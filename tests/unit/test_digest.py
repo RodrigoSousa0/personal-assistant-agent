@@ -72,5 +72,5 @@ def test_a_stored_line_cannot_gain_a_field_or_a_line() -> None:
     line = encode_line(
         DigestFields(DigestKind.PLAN, "dinner | with\nAna", when="friday|9pm", with_whom=None)
     )
-    assert line.count("|") == 4 and "\n" not in line
+    assert line.count("|") == 5 and "\n" not in line
     assert line.split("|")[1] == "dinner / with Ana"

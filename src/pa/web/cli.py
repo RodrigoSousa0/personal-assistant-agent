@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 
 from pa.connectors.whatsapp import WHATSAPP_PROVIDER
@@ -28,9 +29,9 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_chat
 from pa.db.store import open_store
 from pa.memory.conversation import CLI_CHAT_ID
+from pa.ops.backup import instance_lock
 from pa.ops.config import Settings
 from pa.ops.paths import database_path
-from pa.ops.run_status import lock_is_held
 from pa.ops.sources import chat_rows, render_chat_rows, set_chat_excluded
 from pa.web.commands import SitesCaller
 from pa.web.wiring import build_sites_service
@@ -165,11 +166,18 @@ def _forget_chat(args: argparse.Namespace, settings: Settings, chat_ref: str) ->
     db: Path = getattr(args, "db", None) or database_path(settings)
     if not owner_text or not db.is_file():
         raise PaError(ErrorCategory.INVALID_INPUT, NO_DATABASE)
-    if lock_is_held(db):
-        raise PaError(ErrorCategory.PERMISSION_DENIED, "john run is running; stop it first")
     ctx = issue_trusted_context(OwnerId(owner_text), TrustedChannel.CLI, settings.mode)
     erased = 0
-    with open_store(db) as store:
+    # The lock is held for the whole erase, not only checked first: `john run` must not start
+    # between the check and the last deletion.
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(instance_lock(db))
+        except PaError:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "john run is running; stop it first"
+            ) from None
+        store = stack.enter_context(open_store(db))
         for connection in store.connections.list_connections(ctx):
             if connection.provider == WHATSAPP_PROVIDER:
                 erased += erase_chat(store, ctx, connection.connection_id, chat_ref)

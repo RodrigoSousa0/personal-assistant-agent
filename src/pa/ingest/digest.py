@@ -42,18 +42,26 @@ from pa.agents.context_budget import TRIAGE_BUDGET
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import DIGEST
 from pa.core.clock import Clock
-from pa.core.ids import EventId, RunId, new_id
+from pa.core.ids import RunId, new_id
 from pa.core.models import RunOutcome, RunStatus, TrustedContext
 from pa.core.results import ErrorCategory, Failure, PaError
-from pa.db.retention import MAX_DIGEST_ATTEMPTS, digest_done_sql
+from pa.db.retention import MAX_DIGEST_ATTEMPTS, PARTIAL_STAGE, digest_done_sql
 from pa.db.runs import EpisodeRepository, RunRepository
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
+from pa.ingest.chat_gate import ChatAccess, ChatGate
 from pa.ingest.triage import TriageMessage, build_triage_context
 from pa.ingest.triage_fit import estimate_tokens
 from pa.ingest.triage_job import never_reached_model
 from pa.ingest.triage_prompt import flatten
-from pa.memory.digest import DigestFields, DigestKind, Relation, write_digest_items
+from pa.memory.digest import (
+    MAX_SOURCES_PER_ITEM,
+    DigestFields,
+    DigestItem,
+    DigestKind,
+    Relation,
+    write_digest_items,
+)
 
 __all__ = [
     "DIGEST_TEMPLATE_FILE",
@@ -106,27 +114,48 @@ def digest_prompt_version() -> str:
 
 
 def pending_windows(
-    store: Store, ctx: TrustedContext, providers: Collection[str], *, limit: int = 1
+    store: Store,
+    ctx: TrustedContext,
+    providers: Collection[str],
+    *,
+    limit: int = 1,
+    chat_gate: ChatGate | None = None,
 ) -> tuple[str, ...]:
     """Closed windows of the given providers whose triage job succeeded and that have no
-    finished digest, oldest first. A window the digest cannot read stays out after its attempts."""
+    finished digest, oldest first. A window the digest cannot read stays out after its attempts,
+    and so does one read only in part (its run says so) and one whose chat the owner excluded or
+    whose exclusions cannot be read (`chat_gate`)."""
     if not providers:
         return ()
     marks = ", ".join("?" for _ in providers)
     done = digest_done_sql("w", digest_prompt_version())
+    found: list[str] = []
     with store.db.reader() as conn:
         rows = conn.execute(
-            "SELECT w.window_id FROM conversation_windows w JOIN connections k"  # noqa: S608 - code-owned fragments
+            "SELECT w.window_id, w.resource_id, k.provider FROM conversation_windows w"  # noqa: S608 - code-owned fragments
+            " JOIN connections k"
             " ON k.owner_id = w.owner_id AND k.connection_id = w.connection_id"
             f" WHERE w.owner_id = ? AND w.state = 'closed' AND k.provider IN ({marks})"
             " AND EXISTS (SELECT 1 FROM jobs t WHERE t.owner_id = w.owner_id"
             " AND t.kind = 'triage_window' AND t.state = 'succeeded' AND t.source_event_id ="
             " (SELECT x.event_id FROM window_events x WHERE x.window_id = w.window_id"
             " ORDER BY x.position DESC LIMIT 1))"
-            f" AND NOT {done} ORDER BY w.closed_at, w.window_id LIMIT ?",
-            (ctx.owner_id, *providers, limit),
-        ).fetchall()
-    return tuple(row["window_id"] for row in rows)
+            f" AND NOT {done}"
+            " AND NOT EXISTS (SELECT 1 FROM runs p WHERE p.owner_id = w.owner_id"
+            " AND p.window_id = w.window_id AND p.status = 'completed'"
+            " AND p.failure_stage LIKE ?)"
+            " ORDER BY w.closed_at, w.window_id",
+            (ctx.owner_id, *providers, PARTIAL_STAGE + "%"),
+        )
+        for row in rows:
+            if chat_gate is not None and (
+                chat_gate(row["provider"], row["resource_id"]) is not ChatAccess.OPEN
+            ):
+                continue
+            found.append(row["window_id"])
+            if len(found) == limit:
+                break
+    return tuple(found)
 
 
 def _numbered(messages: Sequence[TriageMessage]) -> list[str]:
@@ -142,34 +171,44 @@ def _estimate(instructions: str, prompt: str) -> int:
     return estimate_tokens(instructions + prompt + schema)
 
 
-def _checked(
-    extraction: DigestExtraction, messages: Sequence[TriageMessage]
-) -> tuple[list[DigestFields], tuple[EventId, ...]]:
-    """The items that stand, and the events they cite. An item that cites no message of this
-    window is dropped: the model cannot name evidence that is not there. Wording is not judged."""
-    items: list[DigestFields] = []
-    cited: dict[EventId, None] = {}
+def _checked(extraction: DigestExtraction, messages: Sequence[TriageMessage]) -> list[DigestItem]:
+    """The items that stand, each with the events it cites and whether one of them is the
+    owner's own message. Provenance is per item: an item rests on its own messages and nothing
+    else, so erasing one message removes only the items that cite it.
+
+    Dropped: an item that cites no message of this window (the model cannot name evidence that
+    is not there), one that cites more than `MAX_SOURCES_PER_ITEM` (a claim resting on a
+    thread, not on a message, cannot be traced and erased precisely), and a fact or preference
+    about the owner with no message of the owner among its sources (a contact's words about the
+    owner are not the owner's). `from_owner` is computed here from the message's sender, never
+    read from the model. Wording is not judged."""
+    items: list[DigestItem] = []
     for item in extraction.items:
-        numbers = {n for n in item.messages if 1 <= n <= len(messages)}
-        if not numbers:
+        numbers = sorted({n for n in item.messages if 1 <= n <= len(messages)})
+        if not numbers or len(numbers) > MAX_SOURCES_PER_ITEM:
             continue
         text = flatten(item.text).strip()
         if not text:
             continue
+        from_owner = any(messages[n - 1].is_owner for n in numbers)
+        if item.kind in {DigestKind.OWNER_FACT, DigestKind.PREFERENCE} and not from_owner:
+            continue
         items.append(
-            DigestFields(
-                kind=item.kind,
-                text=text,
-                relation=item.relation,
-                when=None if item.when is None else flatten(item.when).strip() or None,
-                with_whom=None
-                if item.with_whom is None
-                else flatten(item.with_whom).strip() or None,
+            DigestItem(
+                DigestFields(
+                    kind=item.kind,
+                    text=text,
+                    relation=item.relation,
+                    when=None if item.when is None else flatten(item.when).strip() or None,
+                    with_whom=None
+                    if item.with_whom is None
+                    else flatten(item.with_whom).strip() or None,
+                ),
+                tuple(messages[n - 1].event.event_id for n in numbers),
+                from_owner,
             )
         )
-        for number in sorted(numbers):
-            cited[messages[number - 1].event.event_id] = None
-    return items, tuple(cited)
+    return items
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,9 +265,11 @@ async def digest_next_window(
     clock: Clock,
     owner_handles: Collection[str],
     providers: Collection[str],
+    *,
+    chat_gate: ChatGate | None = None,
 ) -> DigestOutcome:
     """Digest the oldest window waiting, if any: one model call at most."""
-    waiting = pending_windows(store, ctx, providers)
+    waiting = pending_windows(store, ctx, providers, chat_gate=chat_gate)
     if not waiting:
         return DigestOutcome.NONE
     return await digest_window(ctx, store, model, clock, owner_handles, waiting[0])
@@ -271,9 +312,12 @@ async def digest_window(
             return DigestOutcome.SKIPPED
         instructions = load_template(DIGEST_TEMPLATE_FILE).body
         # Count the whole prompt and the schema before the call; drop the oldest messages until
-        # it fits, and give up on a window where even the newest one does not.
+        # it fits, and give up on a window where even the newest one does not. A window read in
+        # part is recorded as such: the messages that never reached the model keep their text.
+        read_in_part = False
         while messages and _estimate(instructions, _prompt(messages)) > TRIAGE_BUDGET.input_limit:
             messages = messages[1:]
+            read_in_part = True
         if not messages:
             raise PaError(
                 ErrorCategory.BUDGET_EXHAUSTED, "a digest message exceeds the input budget"
@@ -324,15 +368,15 @@ async def digest_window(
                     clock.now(),
                 )
         stage = "store"
-        items, events = _checked(result.output, messages)
+        items = _checked(result.output, messages)
         if items:
-            write_digest_items(store, clock, ctx, items, events, window_id=window_id)
+            write_digest_items(store, clock, ctx, items, window_id=window_id)
         recorder.record(
             window_id,
             model,
             RunStatus.COMPLETED,
             budget_calls=1,
-            stage=None,
+            stage=PARTIAL_STAGE + "over_budget" if read_in_part else None,
             estimate=estimate,
             usage=usage,
             started_at=started_at,

@@ -100,3 +100,27 @@ def test_the_triggers_and_indexes_that_named_the_tables_are_back(
         "owner_note_history_note",
     ):
         assert wanted in after
+
+
+def test_only_the_digest_may_write_an_info_line(at_029: sqlite3.Connection) -> None:
+    """A model-written or owner-stated line of kind `info` would be read as trusted digest data
+    (or the reverse): the table itself refuses the pairing."""
+    conn = at_029
+    conn.execute("INSERT INTO owners VALUES ('o1', ?)", (STAMP,))
+    _apply(conn, next(m for m in load_migrations() if m.version == 30))
+    for source in ("owner_stated", "model_from_message"):
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO owner_notes VALUES ('o1', 'n1', 'info', 'k', 'x', ?, 't', ?, ?, ?)",
+                (source, STAMP, STAMP, STAMP),
+            )
+    conn.execute(
+        "INSERT INTO owner_notes VALUES ('o1', 'n2', 'info', 'k', 'x', 'chat_digest', 't',"
+        " ?, ?, ?)",
+        (STAMP, STAMP, STAMP),
+    )
+    conn.execute(
+        "INSERT INTO owner_notes VALUES ('o1', 'n3', 'note', NULL, 'y', 'owner_stated', 't',"
+        " ?, ?, ?)",
+        (STAMP, STAMP, STAMP),
+    )  # the other kinds are unchanged

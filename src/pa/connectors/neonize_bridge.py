@@ -68,7 +68,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -85,9 +85,13 @@ from pa.connectors.whatsapp import (
 )
 from pa.core.clock import Clock, SystemClock, ensure_utc
 from pa.core.ids import ConnectionId
+from pa.core.models import RuntimeMode
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.install import install_command
 from pa.ops.secrets import SecretStore, open_windows_secret_store
+
+if TYPE_CHECKING:
+    from pa.ops.config import Settings
 
 WHATSAPP_DIR_NAME = "whatsapp"
 SESSION_FILE_NAME = "session.db"
@@ -376,6 +380,8 @@ class BridgeLog:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA journal_mode=WAL")
+        # A blanked or pruned text must not stay readable in freed pages or in the WAL.
+        self._conn.execute("PRAGMA secure_delete=ON")
         tables = {
             row[0]
             for row in self._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -530,6 +536,7 @@ class BridgeLog:
         cursor = self._conn.execute(
             "UPDATE bridge_log SET text = NULL WHERE seq <= ? AND text IS NOT NULL", (seq,)
         )
+        self._truncate_wal()
         return cursor.rowcount
 
     @_locked
@@ -541,6 +548,7 @@ class BridgeLog:
             "UPDATE bridge_log SET text = NULL WHERE chat_ref = ? AND text IS NOT NULL",
             (chat_ref,),
         )
+        self._truncate_wal()
         return cursor.rowcount
 
     @_locked
@@ -557,7 +565,15 @@ class BridgeLog:
             return 0
         before = self._conn.execute("SELECT COUNT(*) FROM bridge_log").fetchone()[0]
         self.prune_through(int(row[0]))
+        self._truncate_wal()
         return int(before - self._conn.execute("SELECT COUNT(*) FROM bridge_log").fetchone()[0])
+
+    def _truncate_wal(self) -> None:
+        """Fold the WAL into the file and empty it, so a blanked text is gone from both. Best
+        effort: a reader holding the WAL leaves it for the next checkpoint (SQLite reports busy
+        in the result row, not as an error)."""
+        if self._mode is BridgeMode.TEXT:
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     # --- reading -----------------------------------------------------------------------------
 
@@ -1735,8 +1751,28 @@ def _check_seconds(flag: str, value: float, bounds: tuple[float, float]) -> None
         raise PaError(ErrorCategory.INVALID_INPUT, f"{flag} must be between {low:g} and {high:g}")
 
 
+def _pairing_mode(settings: Settings | None) -> tuple[BridgeMode, bool]:
+    """Pairing may write message text only after the same storage gate the live bridge needs:
+    personal mode and a passed admission. Anything else (fixture mode, a failed gate, no
+    settings) pairs in probe mode, which never stores text."""
+    if settings is None or settings.mode is not RuntimeMode.PERSONAL:
+        return BridgeMode.PROBE, False
+    from pa.ops.storage import require_personal_admission
+
+    try:
+        require_personal_admission(settings)
+    except PaError:
+        return BridgeMode.PROBE, False
+    return BridgeMode.TEXT, True
+
+
 def run_whatsapp_pair_command(
-    data_dir: Path, emit: Callable[[str], None], *, timeout_s: float, linger_s: float
+    data_dir: Path,
+    emit: Callable[[str], None],
+    *,
+    timeout_s: float,
+    linger_s: float,
+    settings: Settings | None = None,
 ) -> int:
     """`pa whatsapp pair`: show the QR, wait for the link, print "paired" and the hashed account.
 
@@ -1751,14 +1787,15 @@ def run_whatsapp_pair_command(
         ensure_outside_repository(data_dir)
         key = load_or_create_hash_key(open_windows_secret_store())
         client, classes = open_neonize(session_path(data_dir))
+        mode, checked = _pairing_mode(settings)
         bridge = NeonizeBridge(
             data_dir=data_dir,
             client=client,
             events=classes,
             hasher=IdHasher(key),
             connection_id=ConnectionId("conn_whatsapp_probe"),
-            mode=BridgeMode.TEXT,
-            storage_checked=True,  # `john whatsapp pair` is for the paired personal account
+            mode=mode,
+            storage_checked=checked,
             exclusions=ChatExclusions(whatsapp_dir(data_dir)),
         )
     except PaError as exc:

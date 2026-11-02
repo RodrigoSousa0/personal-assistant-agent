@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -41,6 +42,7 @@ from pa.connectors.neonize_bridge import (
     whatsapp_dir,
 )
 from pa.connectors.whatsapp import (
+    MAX_EXCLUSIONS_BYTES,
     BridgeLoggedOut,
     ChatExclusions,
     ExcludingBridge,
@@ -277,9 +279,11 @@ def test_the_exclusions_file_survives_garbage_and_oversize(tmp_path: Path) -> No
     exclusions.write(frozenset({"chat_b", "chat_a"}))
     assert exclusions.chats == {"chat_a", "chat_b"}
     exclusions.path.write_text("{not json", encoding="utf-8")
-    assert exclusions.chats == frozenset()
-    exclusions.path.write_text('{"chats": ["x"]}' + " " * 70_000, encoding="utf-8")
-    assert exclusions.chats == frozenset()
+    assert exclusions.chats == {"chat_a", "chat_b"}  # the last good set stands in memory
+    assert exclusions.read().readable is False
+    exclusions.path.write_text('{"chats": ["x"]}' + " " * (MAX_EXCLUSIONS_BYTES + 10), "utf-8")
+    assert exclusions.read().readable is False
+    assert ChatExclusions(tmp_path).chats == frozenset()  # a fresh process has no good set
 
 
 def test_a_sqlite_log_with_text_is_one_file_and_reads_by_another_connection(
@@ -302,3 +306,89 @@ def test_a_sqlite_log_with_text_is_one_file_and_reads_by_another_connection(
     with sqlite3.connect(log_path(tmp_path)) as other:
         assert other.execute("SELECT text FROM bridge_log").fetchone()[0] == WORDS_FRIEND
     log.close()
+
+
+# --- review round: fail closed, caching, and scrubbing that leaves nothing behind -------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("damage", ["{not json", '{"chats": "x"}', "[]", "\xff\xfe"])
+async def test_an_unreadable_exclusions_file_withholds_all_text_for_that_read(
+    tmp_path: Path, damage: str
+) -> None:
+    bridge, _, exclusions = await three_chats(tmp_path)
+    first = await ExcludingBridge(bridge, exclusions).read(None, 10)
+    assert [e.withheld for e in first.events] == [False, False, True]
+    exclusions.path.write_bytes(damage.encode("latin-1"))
+
+    broken = await ExcludingBridge(bridge, exclusions).read(None, 10)
+
+    assert all(e.withheld and e.text == "" for e in broken.events)  # nothing is readable
+    assert len(broken.events) == 3  # the cursor still has something to move past
+    exclusions.write(frozenset({HASHER.chat(GROUP2_CHAT)}))  # the owner repairs the file
+    fixed = await ExcludingBridge(bridge, exclusions).read(None, 10)
+    assert [e.withheld for e in fixed.events] == [False, False, True]
+    bridge.close()
+
+
+def test_the_exclusions_are_cached_until_the_file_changes(tmp_path: Path) -> None:
+    exclusions = ChatExclusions(tmp_path)
+    exclusions.write(frozenset({"chat_a"}))
+    opened: list[str] = []
+    real_open = Path.open
+
+    def counting_open(self: Path, *args, **kwargs):  # type: ignore[no-untyped-def] # test spy
+        opened.append(self.name)
+        return real_open(self, *args, **kwargs)
+
+    Path.open = counting_open  # type: ignore[method-assign] # count the reads
+    try:
+        for _ in range(5):
+            assert exclusions.chats == {"chat_a"}
+        reads = len(opened)
+        other = ChatExclusions(tmp_path)  # another process writes later
+        other.write(frozenset({"chat_a", "chat_b"}))
+        assert exclusions.chats == {"chat_a", "chat_b"}
+    finally:
+        Path.open = real_open  # type: ignore[method-assign]
+    assert reads == 1
+
+
+def test_a_write_above_the_size_cap_is_refused_and_leaves_the_file_alone(tmp_path: Path) -> None:
+    exclusions = ChatExclusions(tmp_path)
+    exclusions.write(frozenset({"chat_a"}))
+    too_many = frozenset(f"chat_{i:040d}" for i in range(MAX_EXCLUSIONS_BYTES // 40))
+    with pytest.raises(PaError) as caught:
+        exclusions.write(too_many)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert ChatExclusions(tmp_path).chats == {"chat_a"}
+    assert MAX_EXCLUSIONS_BYTES == 1024 * 1024
+
+
+@pytest.mark.anyio
+async def test_scrubbing_leaves_no_text_in_the_database_or_its_wal(tmp_path: Path) -> None:
+    bridge, _, _ = await three_chats(tmp_path, exclude=None)
+    assert WORDS_FRIEND.encode() in file_bytes(tmp_path)
+
+    assert bridge.log.scrub_chat(HASHER.chat(GROUP_CHAT)) == 1
+    assert WORDS_GROUP.encode() not in file_bytes(tmp_path)  # no manual checkpoint
+
+    assert bridge.scrub_through(4) >= 1
+    stored = file_bytes(tmp_path)
+    assert WORDS_FRIEND.encode() not in stored and WORDS_EXCLUDED.encode() not in stored
+    bridge.close()
+
+
+@pytest.mark.anyio
+async def test_pruning_consumed_rows_leaves_no_text_in_the_database_or_its_wal(
+    tmp_path: Path,
+) -> None:
+    bridge, _, _ = await three_chats(tmp_path, exclude=None)
+    assert WORDS_GROUP.encode() in file_bytes(tmp_path)
+
+    assert bridge.log.prune_consumed(4, NOW + timedelta(days=1)) == 4
+
+    stored = file_bytes(tmp_path)
+    for words in (WORDS_FRIEND, WORDS_GROUP, WORDS_EXCLUDED):
+        assert words.encode() not in stored
+    bridge.close()

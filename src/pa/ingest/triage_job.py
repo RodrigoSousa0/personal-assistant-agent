@@ -38,6 +38,7 @@ from pa.core.results import ErrorCategory, Failure, PaError
 from pa.db.runs import EpisodeRepository, RunRepository
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
+from pa.ingest.chat_gate import ChatAccess, ChatGate
 from pa.ingest.triage import (
     TriageContext,
     build_triage_context,
@@ -384,6 +385,39 @@ async def _process(
     )
 
 
+def _gated(
+    ctx: TrustedContext,
+    store: Store,
+    job: Job,
+    gate: ChatGate | None,
+    worker_id: str,
+    clock: Clock,
+) -> Job | None:
+    """The job as finished or postponed when its chat is not open to processing, else None. A
+    chat the owner excluded after its text was staged is not read from storage either: its job
+    ends without a model call. An exclusion list that cannot be read only postpones the job."""
+    if gate is None or job.source_event_id is None:
+        return None
+    window = WindowRepository(store.db).closed_window_ending_with(ctx, job.source_event_id)
+    if window is None:
+        return None
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT provider FROM connections WHERE owner_id = ? AND connection_id = ?",
+            (ctx.owner_id, window.connection_id),
+        ).fetchone()
+    access = gate("" if row is None else row["provider"], window.resource_id)
+    now = clock.now()
+    if access is ChatAccess.EXCLUDED:
+        return store.jobs.complete(ctx, job.job_id, worker_id, JobState.FAILED, now)
+    if access is ChatAccess.UNKNOWN:
+        with store.writer.transaction() as conn:
+            return store.jobs.defer_in(
+                conn, ctx, job.job_id, worker_id, now + _unavailable_wait(job.attempt), now
+            )
+    return None
+
+
 async def process_triage_jobs(
     ctx: TrustedContext,
     store: Store,
@@ -395,6 +429,7 @@ async def process_triage_jobs(
     lease_for: timedelta,
     *,
     limit: int | None = None,
+    chat_gate: ChatGate | None = None,
 ) -> tuple[Job, ...]:
     """Drain only this owner's due triage-window jobs, serially; no tool/provider dispatch.
 
@@ -413,6 +448,12 @@ async def process_triage_jobs(
         )
         if job is None:
             break
+        held = _gated(ctx, store, job, chat_gate, worker_id, clock)
+        if held is not None:
+            completed.append(held)
+            if held.state is JobState.PENDING:
+                break  # the exclusions cannot be read: the rest would wait for the same file
+            continue
         done = await _process(ctx, store, model, linker, owner_handles, clock, worker_id, job)
         completed.append(done)
         if done.state is JobState.PENDING:

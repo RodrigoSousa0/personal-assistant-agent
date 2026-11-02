@@ -195,3 +195,44 @@ def test_the_help_lists_sources_for_the_owner() -> None:
 def test_exclude_and_include_need_a_chat(verb: str) -> None:
     with pytest.raises(SystemExit):
         build_parser().parse_args(["sources", verb])
+
+
+def test_forget_holds_the_instance_lock_for_the_whole_erase(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check and the erase are one step: `john run` cannot start between them."""
+    import pa.web.cli as cli_module
+    from pa.ops.run_status import lock_is_held
+
+    set_up(rig)
+    seed(rig.settings)
+    ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    with open_store(rig.db) as store:
+        store.connections.register_connection(
+            ctx,
+            Connection(
+                connection_id=ConnectionId("conn_wa_lock"),
+                owner_id=OWNER,
+                provider="whatsapp",
+                provider_principal="snd_owner",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            START,
+        )
+    held: list[bool] = []
+
+    def spy(*args: object, **kwargs: object) -> int:
+        held.append(lock_is_held(rig.db))
+        return 0
+
+    monkeypatch.setattr(cli_module, "erase_chat", spy)
+
+    code, lines = run(
+        rig.settings, "exclude", short_ref(WORK_CHAT), "--forget", "--db", str(rig.db)
+    )
+
+    assert code == 0, lines
+    assert held == [True]
+    assert not lock_is_held(rig.db)  # and it is released afterwards

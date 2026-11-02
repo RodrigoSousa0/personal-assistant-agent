@@ -112,6 +112,7 @@ from pa.db.connection import Database
 from pa.db.retention import BodyRule, drop_processed_bodies
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
+from pa.ingest.chat_gate import ChatGate
 from pa.ingest.digest import DigestOutcome, digest_next_window
 from pa.ingest.retraction import reapply_retractions
 from pa.ingest.triage_job import process_triage_jobs
@@ -356,6 +357,9 @@ class TriageDeps:
     # A content-free standing note about the linker (for example "owner alias not confirmed"),
     # shown beside the health lines; None while there is nothing to say.
     note: Callable[[], str | None] | None = None
+    # Is a chat open to processing? The owner's exclusions, applied to text already staged
+    # (D3.21). None: every window is processed.
+    chat_gate: ChatGate | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1495,6 +1499,7 @@ class Supervisor:
                         TRIAGE_WORKER,
                         TRIAGE_LEASE,
                         limit=1,
+                        chat_gate=deps.chat_gate,
                     )
             if not taken:
                 break
@@ -1546,6 +1551,7 @@ class Supervisor:
                     self._clock,
                     deps.owner_handles,
                     retention.digest_providers,
+                    chat_gate=deps.chat_gate,
                 )
         if outcome is DigestOutcome.UNAVAILABLE:
             if not self.health.failing("digest"):

@@ -24,8 +24,20 @@ included) and the line keeps the union of both sources. Erasing any one source t
 line: it may carry words from that source, and the text it came from is already gone, so it cannot
 be rewritten. That is the conservative side of "forget this chat".
 
-Line format: five fields separated by `|`: `kind|text|relation|when|with_whom` (no padding, so the
-trimmed text of a note cannot lose an empty last field). A `|`
+**Provenance is per item.** An item lists only the events it cites (`DigestItem.events`, at most
+`MAX_SOURCES_PER_ITEM`), so erasing or retracting one message removes the items that cite it and
+no others.
+
+**Who stood behind an item.** `from_owner` is computed by code (a cited message is the owner's)
+and stored in the line. A fact or preference about the owner is only stored with it (the digest
+step enforces that). A later item that cites no owner message never rewrites an owner-backed
+line: it only adds its sources, so a contact cannot change what the owner said.
+
+**One chat cannot crowd out another.** A chat may hold `MAX_ITEMS_PER_CHAT` lines; past that, or
+when the digest as a whole is full, the chat's own least recently used lines go first.
+
+Line format: six fields separated by `|`: `kind|text|relation|when|with_whom|from_owner` (`1` or
+`0`; no padding, so the trimmed text of a note cannot lose an empty last field). A `|`
 inside a value becomes `/`, so a value cannot add a field.
 """
 
@@ -46,6 +58,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text
 from pa.db.store import Store
 from pa.memory.notes import (
+    CAPS,
     EVENT_REF_PREFIX,
     MAX_SOURCES,
     NoteKind,
@@ -55,8 +68,11 @@ from pa.memory.notes import (
 )
 
 __all__ = [
+    "MAX_ITEMS_PER_CHAT",
+    "MAX_SOURCES_PER_ITEM",
     "DigestEntry",
     "DigestFields",
+    "DigestItem",
     "DigestKind",
     "Relation",
     "canonical_key",
@@ -66,6 +82,8 @@ __all__ = [
 ]
 
 SEPARATOR = "|"
+MAX_SOURCES_PER_ITEM = MAX_SOURCES
+MAX_ITEMS_PER_CHAT = 200
 MAX_TEXT_CHARS = 160
 MAX_SHORT_CHARS = 60
 _TURN_PREFIX = "digest:"
@@ -102,6 +120,16 @@ class DigestFields:
 
 
 @dataclass(frozen=True, slots=True)
+class DigestItem:
+    """One item to store: its fields, the events it cites (its sources, and nobody else's) and
+    whether one of them is a message the owner wrote (computed by code from the sender)."""
+
+    fields: DigestFields
+    events: tuple[EventId, ...]
+    from_owner: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class DigestEntry:
     """A stored item. `source` is always `chat_digest`: the line is untrusted third-party
     derived content, and a prompt that carries it is a tainted turn."""
@@ -114,6 +142,7 @@ class DigestEntry:
     with_whom: str | None
     derived_from: tuple[EventId, ...]
     recorded_at: datetime
+    from_owner: bool = False
     source: NoteSource = NoteSource.CHAT_DIGEST
 
 
@@ -128,7 +157,7 @@ def _clean(value: str | None, cap: int) -> str:
     return " ".join(visible.replace("|", "/").split())[:cap].strip()
 
 
-def encode_line(fields: DigestFields) -> str:
+def encode_line(fields: DigestFields, *, from_owner: bool = False) -> str:
     """The stored line, or `invalid_input` when the item has no text."""
     text = _clean(fields.text, MAX_TEXT_CHARS)
     if not text:
@@ -141,6 +170,7 @@ def encode_line(fields: DigestFields) -> str:
         relation,
         _clean(fields.when, MAX_SHORT_CHARS) if is_plan else "",
         _clean(fields.with_whom, MAX_SHORT_CHARS) if is_plan else "",
+        "1" if from_owner else "0",
     )
     return SEPARATOR.join(parts)
 
@@ -156,39 +186,45 @@ def canonical_key(fields: DigestFields) -> str:
     return f"{fields.kind.value}.{slug}.{digest}" if slug else f"{fields.kind.value}.{digest}"
 
 
-def _decode(line: str) -> DigestFields | None:
+def _decode(line: str) -> tuple[DigestFields, bool] | None:
     parts = line.split(SEPARATOR)
-    if len(parts) != 5:
+    if len(parts) != 6 or parts[5] not in {"0", "1"}:
         return None
     try:
         kind = DigestKind(parts[0])
         relation = Relation(parts[2]) if parts[2] else None
     except ValueError:
         return None
-    return DigestFields(kind, parts[1], relation, parts[3] or None, parts[4] or None)
+    return DigestFields(kind, parts[1], relation, parts[3] or None, parts[4] or None), (
+        parts[5] == "1"
+    )
 
 
 def write_digest_items(
     store: Store,
     clock: Clock,
     ctx: TrustedContext,
-    items: Sequence[DigestFields],
-    events: Sequence[EventId],
+    items: Sequence[DigestItem],
     *,
     window_id: str,
 ) -> int:
-    """Store the items of one window, each listing `events` (at most `MAX_SOURCES`) as its
-    sources. Returns how many lines were new. An item whose canonical key is stored already
-    updates that line and adds the sources to it."""
+    """Store the items of one window, each listing its own events (at most
+    `MAX_SOURCES_PER_ITEM`) as its sources. Returns how many lines were new. An item whose
+    canonical key is stored already updates that line and adds its sources to it, except that an
+    item no owner message backs never rewrites a line one does (it only adds its sources)."""
     require_digest_writer(ctx)
-    refs = tuple(f"{EVENT_REF_PREFIX}{event}" for event in dict.fromkeys(events))[:MAX_SOURCES]
     notes = OwnerNotes(store, clock)
     created = 0
     turn = (_TURN_PREFIX + window_id)[:128]
     for item in items:
-        line, key = encode_line(item), canonical_key(item)
+        if not item.events:
+            raise PaError(ErrorCategory.INVALID_INPUT, "a digest item cites a message")
+        refs = tuple(f"{EVENT_REF_PREFIX}{event}" for event in dict.fromkeys(item.events))
+        line = encode_line(item.fields, from_owner=item.from_owner)
+        key = canonical_key(item.fields)
         existing = notes.get_by_key(ctx, NoteKind.INFO, key)
         if existing is None:
+            _make_room_in_chat(store, notes, ctx, item.events[0], len(line), turn)
             notes.save(
                 ctx,
                 kind=NoteKind.INFO,
@@ -199,7 +235,9 @@ def write_digest_items(
                 derived_from=refs,
             )
             created += 1
-        elif existing.text == line:
+            continue
+        stored = _decode(existing.text)
+        if existing.text == line or (stored is not None and stored[1] and not item.from_owner):
             notes.add_sources(ctx, existing.note_id, refs)
         else:
             notes.update(
@@ -211,6 +249,58 @@ def write_digest_items(
                 derived_from=refs,
             )
     return created
+
+
+def _make_room_in_chat(
+    store: Store, notes: OwnerNotes, ctx: TrustedContext, event: EventId, need: int, turn: str
+) -> None:
+    """Before a new line of the chat `event` belongs to is stored, evict that chat's own least
+    recently used lines until the chat is under its quota and the digest has room for the line.
+    Lines that rest on other chats too go last. The digest-wide eviction in `OwnerNotes.save` then
+    only takes another chat's lines when this chat has none left to give."""
+    with store.db.reader() as conn:
+        chat = conn.execute(
+            "SELECT connection_id, resource_id FROM source_events WHERE owner_id = ?"
+            " AND event_id = ?",
+            (ctx.owner_id, event),
+        ).fetchone()
+        if chat is None:
+            return
+        rows = conn.execute(
+            "SELECT n.note_id, length(n.text) AS size,"
+            " EXISTS (SELECT 1 FROM owner_note_derivations d2 JOIN source_events e2"
+            " ON e2.owner_id = d2.owner_id AND 'event:' || e2.event_id = d2.source_ref"
+            " WHERE d2.owner_id = n.owner_id AND d2.note_id = n.note_id"
+            " AND NOT (e2.connection_id = ? AND e2.resource_id = ?)) AS shared"
+            " FROM owner_notes n WHERE n.owner_id = ? AND n.kind = 'info'"
+            " AND n.source = 'chat_digest' AND EXISTS (SELECT 1 FROM owner_note_derivations d"
+            " JOIN source_events e ON e.owner_id = d.owner_id"
+            " AND 'event:' || e.event_id = d.source_ref WHERE d.owner_id = n.owner_id"
+            " AND d.note_id = n.note_id AND e.connection_id = ? AND e.resource_id = ?)"
+            " ORDER BY shared, n.last_used_at, n.created_at, n.rowid",
+            (
+                chat["connection_id"],
+                chat["resource_id"],
+                ctx.owner_id,
+                chat["connection_id"],
+                chat["resource_id"],
+            ),
+        ).fetchall()
+        used = conn.execute(
+            "SELECT COALESCE(SUM(length(text)), 0) FROM owner_notes WHERE owner_id = ?"
+            " AND kind = 'info'",
+            (ctx.owner_id,),
+        ).fetchone()[0]
+    victims: list[str] = []
+    count = len(rows)
+    for row in rows:
+        if count < MAX_ITEMS_PER_CHAT and used + need <= CAPS[NoteKind.INFO]:
+            break
+        victims.append(row["note_id"])
+        count -= 1
+        used -= row["size"]
+    if victims:
+        notes.evict_digest_lines(ctx, victims, turn_id=turn)
 
 
 def digest_items(
@@ -234,9 +324,10 @@ def digest_items(
             (ctx.owner_id, NoteKind.INFO.value, NoteSource.CHAT_DIGEST.value),
         ).fetchall()
         for row in rows:
-            fields = _decode(row["text"])
-            if fields is None or (wanted is not None and fields.kind not in wanted):
+            decoded = _decode(row["text"])
+            if decoded is None or (wanted is not None and decoded[0].kind not in wanted):
                 continue
+            fields, from_owner = decoded
             sources = tuple(
                 EventId(r["source_ref"].removeprefix(EVENT_REF_PREFIX))
                 for r in conn.execute(
@@ -255,6 +346,7 @@ def digest_items(
                     with_whom=fields.with_whom,
                     derived_from=sources,
                     recorded_at=from_text(row["created_at"]),
+                    from_owner=from_owner,
                 )
             )
             if len(found) == limit:

@@ -330,6 +330,44 @@ class OwnerNotes:
             _require_sources_live(conn, ctx.owner_id, sources)
             _add_sources(conn, ctx.owner_id, note_id, sources)
 
+    def evict_digest_lines(
+        self, ctx: TrustedContext, note_ids: Sequence[str], *, turn_id: str
+    ) -> int:
+        """Remove digest lines to make room for newer ones of the same chat. Only `chat_digest`
+        lines of kind `info` can go this way; the history records an `evict`. Returns how many
+        were removed."""
+        require_digest_writer(ctx)
+        _check_turn(turn_id)
+        now = ensure_utc(self._clock.now())
+        removed = 0
+        with self._store.writer.transaction() as conn:
+            for note_id in note_ids:
+                row = conn.execute(
+                    "SELECT * FROM owner_notes WHERE owner_id = ? AND note_id = ? AND kind = ?"
+                    " AND source = ?",
+                    (ctx.owner_id, note_id, NoteKind.INFO.value, NoteSource.CHAT_DIGEST.value),
+                ).fetchone()
+                if row is None:
+                    continue
+                conn.execute(
+                    "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
+                    (ctx.owner_id, note_id),
+                )
+                _history(
+                    conn,
+                    ctx.owner_id,
+                    note_id,
+                    "evict",
+                    NoteKind.INFO,
+                    row["text"],
+                    None,
+                    now,
+                    turn_id,
+                )
+                removed += 1
+            _prune_history(conn, ctx.owner_id)
+        return removed
+
     def get_by_key(self, ctx: TrustedContext, kind: NoteKind, key: str) -> Note | None:
         """The entry with this canonical key, if any (one per owner, kind and key)."""
         require_digest_writer(ctx)

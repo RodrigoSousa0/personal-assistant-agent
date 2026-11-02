@@ -177,42 +177,81 @@ class ChatBridge(Protocol):
 # --- the owner's exclusions --------------------------------------------------------------------
 
 EXCLUSIONS_FILE_NAME = "excluded-chats.json"
-MAX_EXCLUSIONS_BYTES = 64 * 1024  # a damaged or hostile file must not be read whole
+MAX_EXCLUSIONS_BYTES = 1024 * 1024  # a damaged or hostile file must not be read whole
 
 
 @dataclass(frozen=True, slots=True)
+class ExclusionRead:
+    """One read of the exclusions. `readable` is False when the file exists but cannot be
+    trusted (unreadable, malformed, over the cap): the caller must then withhold all text, since
+    it cannot tell which chats the owner excluded. `chats` is then the last good set."""
+
+    chats: frozenset[str]
+    readable: bool = True
+
+
 class ChatExclusions:
     """The chats the owner said John AI must never read, as hashed chat references (never a
     phone number or a name), kept in `<whatsapp folder>/excluded-chats.json`. Everything else is
-    read (AD-31). The file is read on every use, so a change made by `john sources` while
-    `john run` is up takes effect at the next read. Only the owner's commands write it."""
+    read (AD-31). The file is re-read when its modification stamp or size changes, so a change
+    made by `john sources` while `john run` is up takes effect at the next read without a file
+    read per message. Only the owner's commands write it.
 
-    folder: Path
+    Fail closed: a file that exists but is unreadable or malformed does not mean "no exclusions".
+    `read()` says so (`readable=False`) and keeps the last good set in memory."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self._stamp: tuple[int, int] | None = None
+        self._last = ExclusionRead(frozenset())
 
     @property
     def path(self) -> Path:
         return self.folder / EXCLUSIONS_FILE_NAME
 
-    @property
-    def chats(self) -> frozenset[str]:
+    def read(self) -> ExclusionRead:
+        try:
+            info = self.path.stat()
+        except FileNotFoundError:
+            self._stamp = None
+            self._last = ExclusionRead(frozenset())  # never written, or the owner removed it
+            return self._last
+        except OSError:
+            return ExclusionRead(self._last.chats, readable=False)
+        stamp = (info.st_mtime_ns, info.st_size)
+        if stamp == self._stamp:
+            return self._last
         try:
             with self.path.open("rb") as stream:
                 raw_bytes = stream.read(MAX_EXCLUSIONS_BYTES + 1)
             if len(raw_bytes) > MAX_EXCLUSIONS_BYTES:
-                return frozenset()
+                raise ValueError("too large")
             data = json.loads(raw_bytes.decode("utf-8"))
         except (OSError, ValueError):
-            return frozenset()
+            return ExclusionRead(self._last.chats, readable=False)
         raw = data.get("chats") if isinstance(data, dict) else None
         if not isinstance(raw, list):
-            return frozenset()
-        return frozenset(item for item in raw if isinstance(item, str) and item)
+            return ExclusionRead(self._last.chats, readable=False)
+        self._stamp = stamp
+        self._last = ExclusionRead(
+            frozenset(item for item in raw if isinstance(item, str) and item)
+        )
+        return self._last
+
+    @property
+    def chats(self) -> frozenset[str]:
+        """The excluded chats (the last good set while the file cannot be read)."""
+        return self.read().chats
 
     def write(self, chats: frozenset[str]) -> None:
+        payload = json.dumps({"chats": sorted(chats)})
+        if len(payload.encode("utf-8")) > MAX_EXCLUSIONS_BYTES:
+            raise PaError(ErrorCategory.INVALID_INPUT, "too many excluded chats to store")
         self.folder.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_name(self.path.name + ".partial")
-        temporary.write_text(json.dumps({"chats": sorted(chats)}), encoding="utf-8")
+        temporary.write_text(payload, encoding="utf-8")
         temporary.replace(self.path)
+        self._stamp = None  # the next read checks the file it just wrote
 
 
 class ExcludingBridge:
@@ -220,7 +259,9 @@ class ExcludingBridge:
 
     The real bridge also avoids storing the text; this wrapper is the one place the exclusion is
     enforced for every bridge, so a row logged before the owner excluded the chat is still not
-    read. The event stays in the page (the cursor must move past it) with `text=None`."""
+    read. The event stays in the page (the cursor must move past it) with `text=None`. When the
+    exclusions cannot be read, no text is handed over for this read: reading a chat the owner
+    excluded costs more than a message that is withheld because of a damaged file."""
 
     def __init__(self, inner: ChatBridge, exclusions: ChatExclusions) -> None:
         self._inner = inner
@@ -228,11 +269,13 @@ class ExcludingBridge:
 
     async def read(self, after_seq: int | None, limit: int) -> BridgeEvents:
         result = await self._inner.read(after_seq, limit)
-        excluded = self._exclusions.chats
-        if not excluded:
+        state = self._exclusions.read()
+        if state.readable and not state.chats:
             return result
         events = tuple(
-            replace(event, text="", withheld=True) if event.chat_id in excluded else event
+            replace(event, text="", withheld=True)
+            if not state.readable or event.chat_id in state.chats
+            else event
             for event in result.events
         )
         return replace(result, events=events)

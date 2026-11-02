@@ -58,7 +58,7 @@ from pa.cli.program import (
 from pa.connectors.fixture_chat import load_fixture, normalise
 from pa.connectors.gmail import GMAIL_PROVIDER
 from pa.connectors.neonize_bridge import WhatsAppBridgeSupplier, whatsapp_dir
-from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatBridge
+from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatBridge, ChatExclusions
 from pa.core.clock import Clock, ModelReplayClock, SystemClock, VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
@@ -78,6 +78,7 @@ from pa.db.retention import BodyRule
 from pa.db.runs import RunRepository
 from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
+from pa.ingest.chat_gate import ChatAccess, ChatGate
 from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
 from pa.memory.chunk_index import ChunkIndex, HybridEvidenceRetriever
 from pa.memory.dense import DenseIndex, Embedder, OllamaEmbedder
@@ -659,6 +660,22 @@ class RuntimeSeams:
     retention: bool | None = None
 
 
+def _chat_gate(exclusions: ChatExclusions) -> ChatGate:
+    """Triage and the digest ask this before they read a WhatsApp window: a chat the owner
+    excluded is not processed even when its text was staged before, and an exclusion file that
+    cannot be read fails closed (the window waits). Other providers are always open."""
+
+    def gate(provider: str, resource_id: str) -> ChatAccess:
+        if provider != WHATSAPP_PROVIDER:
+            return ChatAccess.OPEN
+        state = exclusions.read()
+        if not state.readable:
+            return ChatAccess.UNKNOWN
+        return ChatAccess.EXCLUDED if resource_id in state.chats else ChatAccess.OPEN
+
+    return gate
+
+
 def _research_setup(settings: Settings, clock: Clock, seams: RuntimeSeams) -> ResearchSetup | None:
     if seams.research is not None:
         return seams.research
@@ -732,7 +749,13 @@ def _runtime_parts(
     def triage(store: Store) -> TriageDeps:
         model = agent_model()
         linker = ProductionLinker(store, clock, owner, settings.mode)
-        return TriageDeps(model, linker, owner_handles(store, owner) | extra, linker.issue)
+        return TriageDeps(
+            model,
+            linker,
+            owner_handles(store, owner) | extra,
+            linker.issue,
+            chat_gate=_chat_gate(ChatExclusions(whatsapp_dir(settings.data_dir))),
+        )
 
     embedders: list[Embedder] = []
     chunks: list[ChunkIndex] = []
@@ -1183,7 +1206,11 @@ def main(
         from pa.connectors.neonize_bridge import run_whatsapp_pair_command
 
         return run_whatsapp_pair_command(
-            settings.data_dir, print, timeout_s=args.timeout_seconds, linger_s=args.linger_seconds
+            settings.data_dir,
+            print,
+            timeout_s=args.timeout_seconds,
+            linger_s=args.linger_seconds,
+            settings=settings,
         )
     if args.command == "probe" and args.name == WHATSAPP_PROBE:
         from pa.ops.live_probes import run_whatsapp_probe_command

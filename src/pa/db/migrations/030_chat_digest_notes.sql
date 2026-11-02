@@ -29,7 +29,9 @@ CREATE TABLE owner_notes_v2 (
     created_at   TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??.??????Z'),
     updated_at   TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.??????Z'),
     last_used_at TEXT NOT NULL CHECK (last_used_at GLOB '????-??-??T??:??:??.??????Z'),
-    PRIMARY KEY (owner_id, note_id)
+    PRIMARY KEY (owner_id, note_id),
+    -- Digest lines are untrusted third-party content and nothing else may claim that kind.
+    CHECK (kind <> 'info' OR source = 'chat_digest')
 );
 INSERT INTO owner_notes_v2 (rowid, owner_id, note_id, kind, key, text, source, turn_id,
     created_at, updated_at, last_used_at)

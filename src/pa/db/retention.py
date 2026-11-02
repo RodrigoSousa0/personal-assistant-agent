@@ -194,6 +194,10 @@ _ASCII_SPACE = "' ' || char(9) || char(10) || char(11) || char(12) || char(13)"
 # Failed digest runs after which a window counts as digested: a window the model cannot read must
 # not hold its text for ever.
 MAX_DIGEST_ATTEMPTS = 3
+# A digest run that read only part of its window (the rest did not fit the budget) is completed
+# but records this prefix as its stage. It does not count as digested: the messages that never
+# reached the model keep their text.
+PARTIAL_STAGE = "partial:"
 _VERSION = re.compile(r"[A-Za-z0-9._-]{1,80}")
 
 
@@ -207,7 +211,8 @@ def digest_done_sql(window: str, version: str) -> str:
         f" AND d.prompt_version = '{version}'"
     )
     return (
-        f"(EXISTS (SELECT 1 {runs} AND d.status = 'completed')"
+        f"(EXISTS (SELECT 1 {runs} AND d.status = 'completed'"
+        f" AND COALESCE(d.failure_stage, '') NOT LIKE '{PARTIAL_STAGE}%')"
         f" OR (SELECT COUNT(*) {runs} AND d.status IN ('failed', 'budget_exhausted'))"
         f" >= {MAX_DIGEST_ATTEMPTS})"
     )
@@ -227,7 +232,14 @@ class BodyRule:
 
 # The event's triage has finished (or none will ever happen).
 def _triage_finished(digest_version: str | None) -> str:
-    digested = "" if digest_version is None else f" AND {digest_done_sql('w', digest_version)}"
+    # Only a window whose triage *succeeded* is digested (the digest follows a successful
+    # triage), so only a succeeded one waits for it: a failed or cancelled window would wait for
+    # a digest that never comes.
+    digested = (
+        ""
+        if digest_version is None
+        else f" AND (t.state <> 'succeeded' OR {digest_done_sql('w', digest_version)})"
+    )
     return (
         "EXISTS (SELECT 1 FROM event_routes r WHERE r.owner_id = e.owner_id"  # noqa: S608 - code-owned fragments, checked version
         " AND r.event_id = e.event_id AND (r.route <> 'triage'"
