@@ -31,6 +31,7 @@ from pa.core.models import (
     EventKind,
     JobKind,
     JobState,
+    QuarantineReason,
     RuntimeMode,
     SyncMode,
     TrustedChannel,
@@ -544,20 +545,42 @@ async def test_a_lone_surrogate_in_a_body_is_stored_cleaned_and_does_not_wedge_t
 
 
 @pytest.mark.anyio
-async def test_a_message_with_unusable_provider_data_ends_the_batch_as_invalid_input(
+async def test_one_poison_message_is_quarantined_and_the_good_ones_around_it_publish(
     store: Store, runner: SyncRunner
 ) -> None:
-    api = FakeGmailApi()
+    """D3.20b B4. The poison message used to end the batch as invalid input; the next run then
+    restarted at page 1 and failed on the same message until it left the window."""
+    api = FakeGmailApi(ignore_query=True)
     api.add_message("m1")
     api.add_message("m2", subject="SECRET-SUBJECT")
+    api.add_message("m3")
     api._messages["m2"] = replace(api._messages["m2"], internal_date_ms=10**18)
-    with pytest.raises(PaError) as err:
-        await runner.run_once(CTX, adapter_for(api), CONN, T1)
+    receipt = await runner.run_once(CTX, adapter_for(api), CONN, T1)
 
-    assert err.value.category is ErrorCategory.INVALID_INPUT
-    assert "SECRET" not in str(err.value)
-    assert events(store) == () and batch_states(store) == ["abandoned"]
-    assert staged_count(store) == 0
+    assert receipt is not None and (receipt.events_new, receipt.quarantined_count) == (2, 1)
+    assert sorted(e.provider_id for e in events(store)) == ["m1", "m3"]
+    assert batch_states(store) == ["published"] and staged_count(store) == 0
+    (row,) = store.sync.list_quarantine(CTX, CONN)
+    assert (row.provider_id, row.reason) == ("m2", QuarantineReason.INVALID_ITEM)
+    assert "SECRET" not in row.model_dump_json()
+    state = store.sync.get_sync_state(CTX, CONN, adapter_for(api).query_fingerprint())
+    assert state is not None and state.quarantined_count == 1 and state.consecutive_failures == 0
+
+
+@pytest.mark.anyio
+async def test_a_message_over_the_client_bounds_is_quarantined_and_the_source_keeps_syncing(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi(unusable_ids={"huge"})
+    api.add_message("m1")
+    api.add_message("huge")
+    first = await runner.run_once(CTX, adapter_for(api), CONN, T1)
+    api.add_message("m2")
+    second = await runner.run_once(CTX, adapter_for(api), CONN, T2)
+
+    assert first is not None and first.quarantined_count == 1
+    assert second is not None and second.events_new == 1  # the source moved on past the poison
+    assert sorted(e.provider_id for e in events(store)) == ["m1", "m2"]
 
 
 @pytest.mark.anyio

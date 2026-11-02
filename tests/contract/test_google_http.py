@@ -29,6 +29,7 @@ from pa.connectors.gmail import (
     GmailAdapter,
     GmailHistoryExpired,
     GmailMessageNotFound,
+    GmailMessageUnusable,
 )
 from pa.connectors.gmail_http import HttpGmailApi
 from pa.connectors.google_auth import CALENDAR_SCOPE, GMAIL_SCOPE, build_google_client
@@ -353,6 +354,33 @@ async def test_a_message_without_a_text_part_has_an_empty_body() -> None:
     assert (await api.get_message("m1")).body == ""
 
 
+async def test_a_message_over_the_part_bound_is_unusable_not_a_provider_failure() -> None:
+    """D3.20b B4: this used to be `source_unavailable`, which pinned the batch to the page that
+    listed the message; it is one item's problem, so the adapter quarantines it."""
+    parts = [{"mimeType": "text/plain", "body": {"data": b64("x")}} for _ in range(501)]
+    payload = {"mimeType": "multipart/mixed", "headers": [], "parts": parts}
+    api, _, _ = gmail_api(lambda r: httpx.Response(200, json=message_json(payload=payload)))
+    with pytest.raises(GmailMessageUnusable) as caught:
+        await api.get_message("m1")
+    assert "500" not in str(caught.value) and BODY_MARKER not in str(caught.value)
+
+
+async def test_a_message_over_the_nesting_bound_is_unusable() -> None:
+    payload: dict[str, object] = {"mimeType": "text/plain", "body": {"data": b64("deep")}}
+    for _ in range(21):
+        payload = {"mimeType": "multipart/mixed", "headers": [], "parts": [payload]}
+    api, _, _ = gmail_api(lambda r: httpx.Response(200, json=message_json(payload=payload)))
+    with pytest.raises(GmailMessageUnusable):
+        await api.get_message("m1")
+
+
+async def test_a_message_at_the_part_bound_is_still_read() -> None:
+    parts = [{"mimeType": "text/plain", "body": {"data": b64("a")}} for _ in range(499)]
+    payload = {"mimeType": "multipart/mixed", "headers": [], "parts": parts}  # 500 with the root
+    api, _, _ = gmail_api(lambda r: httpx.Response(200, json=message_json(payload=payload)))
+    assert (await api.get_message("m1")).body == "\n".join(["a"] * 499)
+
+
 async def test_history_maps_added_deleted_and_the_cursor_fields() -> None:
     api, _, recorder = gmail_api(gmail_route)
     page = await api.list_history("4000", "cursor-1")
@@ -460,12 +488,20 @@ async def test_a_network_failure_is_source_unavailable() -> None:
     assert "ReadTimeout" in str(caught.value)
 
 
-@pytest.mark.parametrize("body", ["not json", "[]", '{"id": 5}'])
-async def test_a_malformed_reply_is_a_typed_error_without_the_body(body: str) -> None:
+@pytest.mark.parametrize("body", ["not json", "[]"])
+async def test_an_undecodable_reply_is_a_typed_error_without_the_body(body: str) -> None:
     api, _, _ = gmail_api(lambda r: httpx.Response(200, text=body))
     with pytest.raises(PaError) as caught:
         await api.get_message("m1")
     assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+
+async def test_a_message_resource_of_the_wrong_shape_is_unusable_not_a_provider_failure() -> None:
+    """A decoded JSON object that is not a message is that one message's problem (D3.20b B4);
+    a body that does not decode at all stays a transient provider failure."""
+    api, _, _ = gmail_api(lambda r: httpx.Response(200, text='{"id": 5}'))
+    with pytest.raises(GmailMessageUnusable):
+        await api.get_message("m1")
 
 
 def gmail_batch() -> SyncBatch:

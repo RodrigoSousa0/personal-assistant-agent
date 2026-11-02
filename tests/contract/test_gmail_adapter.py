@@ -21,6 +21,7 @@ from pa.connectors.gmail import (
     GMAIL_TRUNCATION_MARKER,
     REVISION_ADDED,
     REVISION_DELETED,
+    REVISION_READDED_PREFIX,
     GmailAdapter,
     GmailApiError,
     GmailHistoryPage,
@@ -41,6 +42,7 @@ from pa.core.models import (
     CursorExpired,
     EventKind,
     ProviderPage,
+    QuarantineReason,
     RevisionAuthority,
     SyncBatch,
     SyncMode,
@@ -693,7 +695,9 @@ async def test_a_bad_thread_id_is_invalid_input(bad: str) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_fetched_message_that_answers_for_another_id_is_invalid_input() -> None:
+async def test_a_fetched_message_that_answers_for_another_id_is_rejected_under_the_listed_id() -> (
+    None
+):
     class Confused(FakeGmailApi):
         async def get_message(self, message_id: str) -> GmailMessage:
             message = await super().get_message(message_id)
@@ -701,9 +705,9 @@ async def test_a_fetched_message_that_answers_for_another_id_is_invalid_input() 
 
     api = Confused()
     api.add_message("m1")
-    with pytest.raises(PaError) as err:
-        await make_adapter(api).fetch_page(make_batch(), None, None)
-    assert err.value.category is ErrorCategory.INVALID_INPUT
+    page = await fetch(make_adapter(api), None)
+    assert page.items == ()
+    assert [r.provider_id for r in page.rejected] == ["m1"]  # never the ID the provider made up
 
 
 BAD_HISTORY_IDS = ["", "12a", "\u0661\u0662\u0663", "1" * 21, "-5", "1.5", " 12", "owner_command:1"]
@@ -865,16 +869,58 @@ async def test_a_message_with_a_lone_surrogate_is_staged_with_a_hash_of_the_clea
         {"zone": "Mars/Olympus_Mons"},  # not an IANA zone
     ],
 )
-async def test_a_message_with_bad_provider_data_is_invalid_input_without_echoing_it(
+async def test_a_message_with_bad_provider_data_is_rejected_among_good_ones_without_echoing_it(
     poison: dict[str, object],
 ) -> None:
+    """D3.20b B4: one malformed message used to end the whole batch as invalid input, and the
+    next run failed on the same message again. It is now a rejected item, content-free, and the
+    messages around it are staged."""
     api = FakeGmailApi(ignore_query=True)  # the poisoned date is outside any window
+    api.add_message("m0")
     api.add_message("m1", subject="SECRET-SUBJECT", body="SECRET-BODY")
+    api.add_message("m2")
     api._messages["m1"] = replace(api._messages["m1"], **poison)  # type: ignore[arg-type]  # poison
-    with pytest.raises(PaError) as err:
-        await make_adapter(api).fetch_page(make_batch(), None, None)
-    assert err.value.category is ErrorCategory.INVALID_INPUT
-    assert "SECRET" not in str(err.value) and "Mars" not in str(err.value)
+    page = await fetch(make_adapter(api), None)
+    assert [i.event.provider_id for i in page.items] == ["m0", "m2"]
+    (rejected,) = page.rejected
+    assert (rejected.provider_id, rejected.revision) == ("m1", REVISION_ADDED)
+    assert rejected.reason is QuarantineReason.INVALID_ITEM
+    assert "SECRET" not in repr(page.rejected) and "Mars" not in repr(page.rejected)
+
+
+@pytest.mark.anyio
+async def test_an_unusable_message_is_rejected_and_the_others_are_still_fetched() -> None:
+    """The live client raises `GmailMessageUnusable` for a message over the part or nesting
+    bound: one item's problem, so the fetch of the rest carries on."""
+    api = FakeGmailApi(unusable_ids={"m1"})
+    for name in ("m0", "m1", "m2"):
+        api.add_message(name)
+    page = await fetch(make_adapter(api), None)
+    assert [i.event.provider_id for i in page.items] == ["m0", "m2"]
+    assert [(r.provider_id, r.revision) for r in page.rejected] == [("m1", REVISION_ADDED)]
+
+
+@pytest.mark.anyio
+async def test_an_unusable_message_in_history_is_rejected_and_the_page_still_completes() -> None:
+    api = FakeGmailApi(unusable_ids={"bad"})
+    api.add_message("good")
+    api.add_message("bad")
+    page = await fetch(make_adapter(api), "1000")
+    assert [i.event.provider_id for i in page.items] == ["good"]
+    assert [r.provider_id for r in page.rejected] == ["bad"]
+    assert page.final_token is not None  # the poison does not pin the page
+
+
+@pytest.mark.anyio
+async def test_an_unusable_readded_message_is_rejected_under_a_readded_revision() -> None:
+    api = FakeGmailApi(unusable_ids={"m1"})
+    api.add_message("m1", labels=("INBOX", "CATEGORY_PERSONAL"))
+    api.remove_label("m1", "INBOX")
+    api.add_label("m1", "INBOX")
+    page = await fetch(make_adapter(api), "1000")
+    (rejected,) = page.rejected
+    assert rejected.provider_id == "m1"
+    assert rejected.revision.startswith(REVISION_READDED_PREFIX)
 
 
 # --- the fake's listing cursor ------------------------------------------------------------------

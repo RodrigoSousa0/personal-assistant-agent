@@ -50,6 +50,8 @@ from pa.core.models import (
     CursorExpired,
     EventKind,
     ProviderPage,
+    QuarantineReason,
+    RejectedItem,
     RevisionAuthority,
     SourceEvent,
     StagedEvent,
@@ -117,6 +119,13 @@ class GmailHistoryExpired(GmailApiError):
 
 class GmailMessageNotFound(GmailApiError):
     """The message was deleted between listing and fetching."""
+
+
+class GmailMessageUnusable(GmailApiError):
+    """The message resource arrived but cannot be read: more MIME parts or levels than the client
+    allows, or a shape that is not a message. It is that one message's problem, not the
+    provider's, so the adapter sets it aside (a quarantine row) instead of failing the page, which
+    would pin the source to the page that lists it (D3.20b B4). Carries no message text."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,7 +207,8 @@ class GmailApi(Protocol):
         ...
 
     async def get_message(self, message_id: str) -> GmailMessage:
-        """Raises `GmailMessageNotFound` when the message is gone."""
+        """Raises `GmailMessageNotFound` when the message is gone and `GmailMessageUnusable`
+        when it cannot be read."""
         ...
 
 
@@ -245,6 +255,13 @@ def sender_address(from_header: str) -> str | None:
 def _invalid(what: str) -> PaError:
     # Never echoes the offending value: it is provider or mail content.
     return PaError(ErrorCategory.INVALID_INPUT, f"gmail {what} is invalid")
+
+
+def _rejected(message_id: str, revision: str) -> RejectedItem:
+    """A message set aside: identifiers and a reason, never a subject, sender or error text."""
+    return RejectedItem(
+        provider_id=message_id, revision=revision, reason=QuarantineReason.INVALID_ITEM
+    )
 
 
 def _check_id(value: object, what: str) -> str:
@@ -416,10 +433,12 @@ class GmailAdapter:
         # are picked up by the next incremental run, and a replayed message is a duplicate.
         anchor = position.anchor or _check_history_id(listing.history_id)
         refs = self._unique(self._checked(listing.messages))
-        items = await self._staged_added(batch, self._in_labels(refs))
+        items, rejected = await self._staged_added(batch, self._in_labels(refs))
         if upcoming is None:
-            return ProviderPage(items=items, final_token=anchor)
-        return ProviderPage(items=items, next_page=_Position(anchor, 0, upcoming).encode())
+            return ProviderPage(items=items, final_token=anchor, rejected=rejected)
+        return ProviderPage(
+            items=items, next_page=_Position(anchor, 0, upcoming).encode(), rejected=rejected
+        )
 
     # --- incremental: replay history from the cursor's historyId ---------------------------
 
@@ -442,12 +461,13 @@ class GmailAdapter:
         work = self._history_work(records)
         stop = position.offset + SYNC_PAGE_MAX_ITEMS
         window = work[position.offset : stop]
+        added, rejected = await self._staged_added(
+            batch,
+            [ref for is_add, ref, _ in window if is_add],
+            readded={ref.id for is_add, ref, gained in window if is_add and gained},
+        )
         items = (
-            *await self._staged_added(
-                batch,
-                [ref for is_add, ref, _ in window if is_add],
-                readded={ref.id for is_add, ref, gained in window if is_add and gained},
-            ),
+            *added,
             *(
                 self._deleted_event(
                     batch,
@@ -460,11 +480,15 @@ class GmailAdapter:
         )
         if stop < len(work):
             return ProviderPage(
-                items=items, next_page=_Position(None, stop, position.api_token).encode()
+                items=items,
+                next_page=_Position(None, stop, position.api_token).encode(),
+                rejected=rejected,
             )
         if upcoming is not None:
-            return ProviderPage(items=items, next_page=_Position(None, 0, upcoming).encode())
-        return ProviderPage(items=items, final_token=history_id)
+            return ProviderPage(
+                items=items, next_page=_Position(None, 0, upcoming).encode(), rejected=rejected
+            )
+        return ProviderPage(items=items, final_token=history_id, rejected=rejected)
 
     # --- selection and normalization -------------------------------------------------------
 
@@ -560,12 +584,15 @@ class GmailAdapter:
 
     async def _fetch_all(
         self, refs: Sequence[GmailMessageRef]
-    ) -> list[GmailMessage | GmailMessageNotFound]:
+    ) -> list[GmailMessage | GmailMessageNotFound | GmailMessageUnusable]:
         """`messages.get` for every ref, at most `concurrency` in flight, results in the order of
-        `refs`. A failure is kept in its slot and stops tasks that have not started; the first
-        failure in listing order is raised, as the sequential loop did, and nothing is retried
-        here. Only `Exception` is caught, so cancellation still propagates."""
-        results: list[GmailMessage | GmailMessageNotFound | Exception | None] = [None] * len(refs)
+        `refs`. A message that is gone or unusable is that message's answer and is kept in its
+        slot without stopping the others. Any other failure is kept in its slot and stops tasks
+        that have not started; the first one in listing order is raised, as the sequential loop
+        did, and nothing is retried here. Only `Exception` is caught, so cancellation still
+        propagates."""
+        results: list[GmailMessage | GmailMessageNotFound | GmailMessageUnusable | Exception | None]
+        results = [None] * len(refs)
         limiter = anyio.Semaphore(self._concurrency)
         failed = anyio.Event()
 
@@ -575,7 +602,7 @@ class GmailAdapter:
                     return
                 try:
                     results[index] = await self._api.get_message(ref.id)
-                except GmailMessageNotFound as exc:
+                except (GmailMessageNotFound, GmailMessageUnusable) as exc:
                     results[index] = exc
                 except Exception as exc:
                     results[index] = exc
@@ -584,9 +611,9 @@ class GmailAdapter:
         async with anyio.create_task_group() as group:
             for index, ref in enumerate(refs):
                 group.start_soon(fetch, index, ref)
-        fetched: list[GmailMessage | GmailMessageNotFound] = []
+        fetched: list[GmailMessage | GmailMessageNotFound | GmailMessageUnusable] = []
         for result in results:
-            if isinstance(result, GmailMessageNotFound):
+            if isinstance(result, (GmailMessageNotFound, GmailMessageUnusable)):
                 fetched.append(result)
             elif isinstance(result, Exception):
                 raise result
@@ -599,33 +626,45 @@ class GmailAdapter:
         batch: SyncBatch,
         refs: Sequence[GmailMessageRef],
         readded: Collection[str] = frozenset(),
-    ) -> tuple[StagedEvent, ...]:
+    ) -> tuple[tuple[StagedEvent, ...], tuple[RejectedItem, ...]]:
+        """The staged messages and the ones set aside. A message that cannot be used (the client's
+        bounds, a date or zone out of range, an answer for another ID) becomes a content-free
+        `RejectedItem` under the ID it was listed with, so one poison message cannot end the
+        batch and be met again on every run (D3.20b B4). Provider or transport failures still
+        raise: they say nothing about one message."""
         staged: list[StagedEvent] = []
+        rejected: list[RejectedItem] = []
         for ref, message in zip(refs, await self._fetch_all(refs), strict=True):
             if isinstance(message, GmailMessageNotFound):
                 # Deleted since it was listed: history reports the deletion, so skipping the
                 # fetch loses nothing and the batch need not fail on a race.
+                continue
+            revision = REVISION_READDED_PREFIX + "unusable" if ref.id in readded else REVISION_ADDED
+            if isinstance(message, GmailMessageUnusable):
+                rejected.append(_rejected(ref.id, revision))
                 continue
             if not self._in_filter(message.label_ids):
                 continue  # a stub without labels turned out to be outside the filter
             if self._in_excluded_category(message.label_ids):
                 continue  # the listing's exclusion is server-side; this is the second check
             if message.id != ref.id:
-                raise _invalid("message id")  # the provider answered for another message
+                # The provider answered for another message: set aside under the listed ID,
+                # never the one it made up.
+                rejected.append(_rejected(ref.id, revision))
+                continue
             try:
-                revision = (
-                    REVISION_READDED_PREFIX + _check_history_id(message.history_id)
-                    if message.id in readded
-                    else REVISION_ADDED
-                )
+                if ref.id in readded:
+                    revision = REVISION_READDED_PREFIX + _check_history_id(message.history_id)
                 staged.append(self._added_event(batch, message, revision))
-            except PaError:
-                raise
-            except (ValueError, TypeError, OverflowError) as exc:
-                # One malformed message (date out of range, bad zone, ...) must not surface the
-                # provider's text; the batch ends as invalid input.
-                raise _invalid("message") from exc
-        return tuple(staged)
+            except PaError as exc:
+                if exc.category is not ErrorCategory.INVALID_INPUT:
+                    raise
+                rejected.append(_rejected(ref.id, revision))
+            except (ValueError, TypeError, OverflowError):
+                # One malformed message (date out of range, bad zone, ...): its text is not
+                # surfaced and no cause is chained.
+                rejected.append(_rejected(ref.id, revision))
+        return tuple(staged), tuple(rejected)
 
     def _added_event(
         self, batch: SyncBatch, message: GmailMessage, revision: str = REVISION_ADDED
