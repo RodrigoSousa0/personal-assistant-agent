@@ -25,7 +25,7 @@ that still needs the owner's exact approval.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -33,6 +33,7 @@ from pydantic import ValidationError
 
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.agents.context_builder import MAX_FACT_SLOTS
+from pa.core.canonical import content_hash as hash_content
 from pa.core.canonical import stable_key
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, EventId, JobId
@@ -43,6 +44,7 @@ from pa.core.models import (
     ContextCondition,
     ContextRequest,
     FactQuery,
+    FrozenProfile,
     JobKind,
     Obligation,
     ObligationKind,
@@ -51,21 +53,28 @@ from pa.core.models import (
     SpecialistDomain,
     SpecialistHandoff,
     SpecialistPublication,
+    TrustedChannel,
     TrustedContext,
+    issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.memory.evidence import validate_evidence
+from pa.memory.notes import OwnerNotes
 from pa.memory.stopwords import STOP_WORDS, fold
+from pa.memory.travel_preferences import PREFERENCE_PREDICATES, TravelPreferences
 
 __all__ = [
     "EffectPlanner",
     "HandoffBuilder",
     "PlannedEffect",
+    "ProfileSource",
     "calendar_move_planner",
     "fact_queries",
     "history_query",
+    "owner_notes_source",
+    "preference_queries",
     "request_key",
     "request_key_prefix",
 ]
@@ -110,6 +119,20 @@ def fact_queries(
             (ctx.owner_id, connection_id, MAX_FACT_SLOTS),
         ).fetchall()
     return tuple(FactQuery(subject_id=EntityId(r[0]), predicate=r[1]) for r in rows)
+
+
+def preference_queries(
+    store: Store, ctx: TrustedContext, found: tuple[FactQuery, ...]
+) -> tuple[FactQuery, ...]:
+    """The owner's travel preference slots first, then the slots the connection's facts support,
+    within the slot cap. The preferences are the owner's own words from the control chat, so no
+    connection's support finds them; they are asked for by name (D6.8)."""
+    subject = TravelPreferences.subject_of(store, ctx)
+    if subject is None:
+        return found
+    wanted = tuple(FactQuery(subject_id=subject, predicate=p) for p in PREFERENCE_PREDICATES)
+    rest = tuple(q for q in found if q not in wanted)
+    return (*wanted, *rest)[:MAX_FACT_SLOTS]
 
 
 def history_query(*, quotes: Sequence[str], names: Sequence[str], title: str) -> str:
@@ -162,6 +185,35 @@ def _domain(kind: ObligationKind) -> SpecialistDomain:
     return SpecialistDomain.DEADLINE
 
 
+ProfileSource = Callable[[TrustedContext], FrozenProfile | None]
+OWNER_NOTES_BUDGET_TOKENS = 160  # of the specialist's 3 KB read; the first thing trimmed
+OWNER_NOTES_MAX_CHARS = 400
+
+
+def owner_notes_source(notes: OwnerNotes) -> ProfileSource:
+    """The owner's profile and notes, rendered as whole entries within a small budget, as a pinned
+    `FrozenProfile` (D6.8). None while there is nothing to show or the text would not fit.
+
+    The worker that prepares a task is not an owner channel, but the notes are the owner's own
+    text and this is a read for the owner's own assistant, so the read is made under the CLI
+    channel of the same owner and mode, as the owner-alias confirmation is."""
+
+    def source(ctx: TrustedContext) -> FrozenProfile | None:
+        reader = issue_trusted_context(ctx.owner_id, TrustedChannel.CLI, ctx.mode)
+        rendered = notes.render_notes(reader, OWNER_NOTES_BUDGET_TOKENS)
+        text = rendered.text
+        if (
+            not (rendered.shown_profile or rendered.shown_notes)
+            or len(text) > OWNER_NOTES_MAX_CHARS
+        ):
+            return None
+        return FrozenProfile(
+            owner_id=ctx.owner_id, revision="notes", content=text, content_hash=hash_content(text)
+        )
+
+    return source
+
+
 class HandoffBuilder:
     def __init__(
         self,
@@ -169,17 +221,28 @@ class HandoffBuilder:
         clock: Clock,
         *,
         condition: ContextCondition = ContextCondition.B1,
+        profile_source: ProfileSource | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
         self._condition = condition
+        self._profile_source = profile_source
 
     def build(
-        self, ctx: TrustedContext, obligation: Obligation, attempt: int = 1
+        self,
+        ctx: TrustedContext,
+        obligation: Obligation,
+        attempt: int = 1,
+        *,
+        research: bool = False,
     ) -> SpecialistHandoff | None:
         """The handoff for this obligation, or None when the store lacks what the specialist
         needs (no source window, no triage job, a paused source). None means "not now": nothing
-        is guessed and no model is asked. Another owner's obligation is refused outright."""
+        is guessed and no model is asked. Another owner's obligation is refused outright.
+
+        `research` says the caller will prepare this obligation in the research domain though its
+        kind is not travel (an owner's flight request): its preference slots and notes are then
+        asked for like a travel obligation's."""
         if obligation.owner_id != ctx.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the obligation is another owner's")
         store, owner = self._store, ctx.owner_id
@@ -221,7 +284,15 @@ class HandoffBuilder:
         if connection is None or connection.state is not ConnectionState.ACTIVE:
             return None  # a paused or revoked source is not read for a preparation
         now = self._clock.now()
+        researching = research or _domain(obligation.kind) is SpecialistDomain.RESEARCH
+        profile = (
+            self._profile_source(ctx)
+            if self._profile_source is not None and self._condition.allows_history and researching
+            else None
+        )
         facts = fact_queries(store, ctx, connection_id) if self._condition.allows_temporal else ()
+        if self._condition.allows_temporal and researching:
+            facts = preference_queries(store, ctx, facts)
         query, cited = (
             self._history(ctx, obligation, connection_id, trigger, facts)
             if self._condition.allows_history
@@ -246,6 +317,7 @@ class HandoffBuilder:
                     history_query=query,
                     history_exact_ids=cited,
                     fact_queries=facts,
+                    expected_profile_hash=None if profile is None else profile.content_hash,
                     operational=(
                         OperationalObligation(
                             obligation_id=obligation.obligation_id,

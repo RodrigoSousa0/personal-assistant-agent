@@ -70,6 +70,9 @@ REASON_BEYOND_HORIZON = "beyond_horizon"
 REASON_ZERO_LENGTH = "zero_length"
 REASON_PRINCIPAL_CHANGED = "principal_changed"
 
+# The provider name of a calendar connection (`pa.connectors.calendar.CALENDAR_PROVIDER`; a test
+# keeps the two equal, because the memory layer does not import connectors).
+CALENDAR_PROVIDER = "google_calendar"
 _STATUSES = frozenset({"confirmed", "tentative", "cancelled"})
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _BRUSSELS = ZoneInfo(OWNER_TIMEZONE)
@@ -547,6 +550,17 @@ class CalendarProjection:
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "too many busy slots for one window")
         return BusyReport(window_start=start, window_end=end, slots=slots, coverage=coverage)
 
+    def connected(self, ctx: TrustedContext) -> bool:
+        """Whether the owner has an active calendar connection. Without one, "no busy slot" says
+        nothing about the owner's time and must never be read as free."""
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM connections WHERE owner_id = ? AND provider = ? AND state = ?"
+                " LIMIT 1",
+                (ctx.owner_id, CALENDAR_PROVIDER, ConnectionState.ACTIVE.value),
+            ).fetchone()
+        return row is not None
+
     def free(
         self,
         ctx: TrustedContext,
@@ -638,6 +652,7 @@ class CalendarProjection:
 
 
 __all__ = [
+    "CALENDAR_PROVIDER",
     "MAX_SLOTS",
     "MAX_WINDOW",
     "REASON_BEYOND_HORIZON",

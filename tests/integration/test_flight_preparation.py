@@ -837,3 +837,68 @@ async def test_staged_research_that_was_erased_is_not_written_again_or_pinned(
         with pytest.raises(PaError) as caught:
             stage_research(store, ctx, task, search, stopped, now)
         assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+
+# --- D6.8: the owner's calendar is checked in code, so a clash is dropped and a free day proven --
+
+
+def busy(flight: Flight, start: str, end: str, *, key: str = "ev1") -> None:
+    from tests.integration.test_calendar_specialist import put_calendar
+
+    with open_store(flight.rig.db) as store:
+        put_calendar(store, OWNER, "conn_calendar", key, start, end)
+
+
+async def test_without_a_connected_calendar_the_options_are_not_called_free(
+    tmp_path: Path,
+) -> None:
+    flight = await flight_world(tmp_path)
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "more context is needed" in notice
+    assert "Still open: calendar availability." in notice
+    assert "3 option(s) found" in notice  # shown, but not claimed to fit the owner's time
+
+
+async def test_a_connected_calendar_with_a_free_day_lets_the_options_stand_as_proven(
+    tmp_path: Path,
+) -> None:
+    flight = await flight_world(tmp_path)
+    busy(flight, "2026-12-21T07:30:00+00:00", "2026-12-21T08:30:00+00:00")  # the day after
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "a next step is ready to review" in notice and "3 option(s) found" in notice
+    assert "Still open" not in notice
+    (row,) = query(flight.rig.db, "SELECT output_json FROM specialist_runs")
+    assert json.loads(row[0])["result"]["status"] == "proposed"
+
+
+async def test_an_offer_that_clashes_with_a_calendar_event_is_dropped(tmp_path: Path) -> None:
+    flight = await flight_world(tmp_path)
+    # 09:15-09:45 UTC overlaps the second and third flights (landing 09:30 and 10:00), not the
+    # first (landing 09:00).
+    busy(flight, "2026-12-20T09:15:00+00:00", "2026-12-20T09:45:00+00:00")
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "1 option(s) found" in notice
+    assert "1. Synthetic Air, BRU to LIS, 2026-12-20 07:00+01:00" in notice
+    assert "2. " not in notice
+    (row,) = query(flight.rig.db, "SELECT output_json FROM specialist_runs")
+    assert [o["offer_id"] for o in json.loads(row[0])["result"]["offers"]] == ["FX-100"]
+
+
+async def test_when_every_offer_clashes_the_notice_says_so_and_lists_none(tmp_path: Path) -> None:
+    flight = await flight_world(tmp_path)
+    busy(flight, "2026-12-20T05:00:00+00:00", "2026-12-20T20:00:00+00:00")
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "3 option(s) were read but none fits your calendar or limits." in notice
+    assert "Options (" not in notice and "option(s) found" not in notice

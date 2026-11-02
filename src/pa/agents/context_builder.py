@@ -7,13 +7,14 @@ atomically before releasing any model output or derivative.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pa.agents.context_budget import TRIAGE_BUDGET
 from pa.core.canonical import canonical_json, content_hash
 from pa.core.clock import Clock, ensure_utc
-from pa.core.ids import EntityId, EventId
+from pa.core.ids import ConnectionId, EntityId, EventId
 from pa.core.models import (
     BuiltContext,
     ConnectionState,
@@ -24,6 +25,7 @@ from pa.core.models import (
     EvidenceExcerpt,
     EvidenceSearchResult,
     FactAssertion,
+    FactAuthority,
     FactContext,
     FactQuery,
     FactQueryStatus,
@@ -38,6 +40,7 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.memory.evidence import entity_in, validate_evidence
 from pa.memory.facts import FactService
+from pa.memory.travel_preferences import PREFERENCE_PREDICATES
 from pa.ops.config import RetrievalProfile
 
 if TYPE_CHECKING:
@@ -46,6 +49,8 @@ if TYPE_CHECKING:
     from pa.memory.retrieval import EvidenceRetriever
 
 MAX_FACT_SLOTS = 8
+# Slots that are also read from the owner's own control connection, owner authority only.
+OWNER_SCOPE_PREDICATES = frozenset(PREFERENCE_PREDICATES)
 MAX_ASSERTIONS = 4
 MAX_RELATION_TARGETS = 4
 MAX_TRIGGER_CHARS = 512
@@ -89,6 +94,7 @@ class ContextBuilder:
         retrieval_profile: RetrievalProfile = RetrievalProfile.LEXICAL,
         chunks: ChunkIndex | None = None,
         memory: MemoryIndex | None = None,
+        owner_connections: Sequence[ConnectionId] = (),
     ) -> None:
         if retriever is None:
             from pa.memory.retrieval import EvidenceRetriever
@@ -99,6 +105,11 @@ class ContextBuilder:
         self._retriever: EvidenceRetriever = retriever
         self._retrieval_profile = retrieval_profile
         self._memory = memory
+        # The owner's own control connection(s), trusted wiring. The owner's stated travel
+        # preferences are typed in the control chat, while the trigger of a trip is some other
+        # chat; a preference slot is therefore also read from these connections, and only the
+        # owner-authority assertions count there (D6.8).
+        self._owner_connections = tuple(owner_connections)
         self._hybrid: HybridEvidenceRetriever | None = None
         if retrieval_profile is RetrievalProfile.HYBRID:
             if chunks is None or chunks.dense is None:
@@ -481,6 +492,12 @@ class ContextBuilder:
         *,
         from_relation: bool = False,
     ) -> FactContext:
+        owner_scope = query.predicate in OWNER_SCOPE_PREDICATES and bool(self._owner_connections)
+        if owner_scope:
+            extra = tuple(c for c in self._owner_connections if c not in request.connection_ids)
+            request = request.model_copy(
+                update={"connection_ids": (*request.connection_ids, *extra)[:8]}
+            )
         result = service.query(
             ctx,
             query.subject_id,
@@ -489,6 +506,15 @@ class ContextBuilder:
             known_at=request.cutoff,
             connection_ids=request.connection_ids,
         )
+        if owner_scope:
+            # Beyond the trigger's own connection only the owner's word counts.
+            result = result.model_copy(
+                update={
+                    "assertions": tuple(
+                        a for a in result.assertions if a.authority is FactAuthority.OWNER
+                    )
+                }
+            )
         allowed: list[FactAssertion] = []
         with self._store.db.reader() as conn:
             conn.execute("BEGIN")

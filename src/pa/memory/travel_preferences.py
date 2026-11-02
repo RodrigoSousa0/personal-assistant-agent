@@ -172,7 +172,12 @@ class TravelPreferences:
         self._facts = FactService(store, clock)
 
     def subject_id(self, ctx: TrustedContext) -> EntityId | None:
-        with self._store.db.reader() as conn:
+        return self.subject_of(self._store, ctx)
+
+    @staticmethod
+    def subject_of(store: Store, ctx: TrustedContext) -> EntityId | None:
+        """The travel-preferences entity, once the owner has set anything; None before."""
+        with store.db.reader() as conn:
             return _subject(conn, ctx)
 
     # --- the three writers --------------------------------------------------------------

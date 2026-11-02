@@ -62,6 +62,7 @@ from pa.agents.handoff import (
     EffectPlanner,
     HandoffBuilder,
     PlannedEffect,
+    ProfileSource,
     request_key,
     request_key_prefix,
 )
@@ -171,6 +172,8 @@ class PrepareDeps:
     # nothing reads a site, so such a task is not prepared. The supervisor builds the reader from
     # this once the store is open (`FlightResearch`) and passes it to `prepare_next`.
     research: ResearchSetup | None = None
+    # The owner's profile and notes for a travel preparation (D6.8). None: none are passed.
+    profile_source: ProfileSource | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -485,7 +488,16 @@ async def prepare_next(
     if research is not None:
         gave_up = await _research_phase(ctx, store, deps, research, clock, state, blocking)
     async with model_lock:
-        outcome = await _model_phase(ctx, store, deps, clock, state, research, blocking)
+        outcome = await _model_phase(
+            ctx,
+            store,
+            deps,
+            clock,
+            state,
+            research,
+            blocking,
+            owner_connections=(ConnectionId(adapter.connection_id),),
+        )
     if isinstance(outcome, PrepareReport):
         return replace(outcome, failed=outcome.failed + gave_up)
     prepared, skipped = outcome
@@ -676,9 +688,13 @@ async def _model_phase(
     state: PrepareState,
     research: FlightResearch | None = None,
     blocking: Blocking = run_in_worker,
+    *,
+    owner_connections: tuple[ConnectionId, ...] = (),
 ) -> PrepareReport | tuple[_Prepared, int]:
     obligations = ObligationRepository(store.db)
-    builder = HandoffBuilder(store, clock, condition=deps.condition)
+    builder = HandoffBuilder(
+        store, clock, condition=deps.condition, profile_source=deps.profile_source
+    )
     skipped = 0
     for obligation_id, revision in _candidates(ctx, store):
         retry_at = state.unservable.get((obligation_id, revision))
@@ -757,7 +773,7 @@ async def _model_phase(
                 and await blocking(partial(research.plan, ctx, obligation, clock.now())) is not None
             ):
                 continue  # its read comes first, in the research phase of this or the next pass
-        handoff = await blocking(partial(builder.build, ctx, obligation, attempt))
+        handoff = await blocking(partial(builder.build, ctx, obligation, attempt, research=flight))
         if handoff is not None and flight:
             handoff = with_research(handoff, staged)
         if handoff is None:
@@ -779,6 +795,9 @@ async def _model_phase(
                 chunks=deps.chunks,
                 owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
                 read_hosts=() if research is None else research.hosts,
+                # The owner's stated preferences live on the control chat, not the trigger's.
+                owner_connections=owner_connections,
+                profile_source=deps.profile_source,
             ).prepare(ctx, handoff, episode_key=key)
         except (PaError, AgentRunError, TimeoutError) as exc:
             stale = isinstance(exc, PaError) and exc.category is ErrorCategory.STALE_REVISION

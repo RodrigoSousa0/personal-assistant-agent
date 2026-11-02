@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
+
 from pa.browser.flights import rank_offers
 from pa.core.models import (
     ContextSelection,
@@ -22,9 +25,29 @@ RESEARCH_PREDICATES = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class CalendarCheck:
+    """The owner's busy time over the travel days, as the calendar projection answered it.
+
+    `busy` holds the merged busy and tentative spans (no title, no text). `complete` is true only
+    when a calendar is connected and the projection says nothing was left out (no paused
+    connection, pending update or unexpanded series): only then does "no clash" mean "free"."""
+
+    busy: tuple[tuple[datetime, datetime], ...]
+    complete: bool
+
+
 def evaluate_offers(
-    selection: ContextSelection, request: FlightSearch, offers: tuple[FlightOption, ...]
+    selection: ContextSelection,
+    request: FlightSearch,
+    offers: tuple[FlightOption, ...],
+    calendar: CalendarCheck | None = None,
 ) -> tuple[tuple[FlightOption, ...], bool, tuple[str, ...]]:
+    """Rank the observed offers and drop what the owner's constraints rule out, in code.
+
+    Returns the offers that remain, whether the calendar was checked well enough to call them
+    free (`calendar_proven`), and what is still unknown. The calendar comes from `calendar` (the
+    projection of the owner's real calendar) or from `calendar.available` facts."""
     ranked = rank_offers(request, offers)
     free: list[TimeWindow] = []
     busy: list[TimeWindow] = []
@@ -75,6 +98,14 @@ def evaluate_offers(
             for w in busy
         )
     )
+    if calendar is not None:
+        ranked = tuple(
+            o
+            for o in ranked
+            if not any(
+                o.departure_at < end and start < o.arrival_at for start, end in calendar.busy
+            )
+        )
     if free:
         ranked = tuple(
             o
@@ -87,7 +118,7 @@ def evaluate_offers(
                 for w in free
             )
         )
-    else:
+    elif calendar is None or not calendar.complete:
         unknown.append("current calendar availability")
-    proven = bool(free) and not unknown
+    proven = (bool(free) or (calendar is not None and calendar.complete)) and not unknown
     return ranked, proven, tuple(dict.fromkeys(unknown))
