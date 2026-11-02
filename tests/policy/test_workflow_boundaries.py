@@ -717,6 +717,8 @@ async def test_the_browser_launch_is_not_charged_to_the_active_time_cap(
     # 3.8 s on a laptop running other suites (27 Oct), about 22 s on a loaded hosted Windows runner
     # (2 Nov). A fixed cap failed there, so the cap is measured: one unpatched run (launch
     # included, so it over-counts the steps), doubled. The launch delay only has to exceed the cap.
+    (tmp_path / "measure").mkdir()
+    (tmp_path / "run").mkdir()
     first = make_env(tmp_path / "measure")
     approve(first, workflow_a())
     started = anyio.current_time()
