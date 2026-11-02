@@ -63,6 +63,7 @@ from pydantic_ai.models import Model
 
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
+from pa.actions.proposals import ActionService
 from pa.agents.ask import (
     AskOutcome,
     AskService,
@@ -1729,6 +1730,11 @@ class Supervisor:
                         ctx, store, self._parts.effect_adapters, self._clock, self._settled_effects
                     )
                 )
+        # A confirmation notice holds a preview of a pending change and its clear token: once
+        # its confirmation ended (or it expired) nothing needs them (D4.17a).
+        await self._parts.blocking(
+            lambda: ActionService(store).redact_ended_confirmation_notices(ctx, self._clock.now())
+        )
         await self._note_calendar_health()
         if report.skipped_recovery:
             self.health.note("notices", "paused: the instance is in recovery")

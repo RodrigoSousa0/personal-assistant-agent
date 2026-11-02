@@ -757,9 +757,10 @@ def invited_either_world(
 
 @pytest.mark.anyio
 async def test_an_invitation_becomes_one_minimal_notice_and_the_owner_accepts_it(
-    invited_either_world: World,
+    invited_either_world: World, request: pytest.FixtureRequest
 ) -> None:
     world = invited_either_world
+    minimal = bool(request.node.callspec.params["invited_either_world"])  # type: ignore[attr-defined]  # pytest sets callspec on a parametrized item
     vt = world.vt
 
     async with running(world.supervisor):
@@ -769,15 +770,19 @@ async def test_an_invitation_becomes_one_minimal_notice_and_the_owner_accepts_it
         obligation_id, state, title = str(row[0]), row[1], str(row[2])
         assert state == ObligationState.PROPOSED.value  # an invitation is not assumed
 
-        # One notice: the kind, the due state, the ID, and the commands that follow. Nothing the
-        # source said and no title, with the minimal-replies setting on or off.
+        # One notice. Its first line is code only: the kind, the due state, the ID and the
+        # commands that follow. With full replies a second line shows the cleaned task title
+        # (D4.17a); the minimal-replies setting sends the first line alone, and in neither mode
+        # does any other word of the source appear.
         notices = [t for t in world.replies() if t.startswith("New task")]
-        assert notices == [
+        first = (
             f"New task invitation (deadline), due date unclear. ID {obligation_id}. "
             f"/why {obligation_id} shows the evidence; /accept {obligation_id} keeps it, "
             f"/dismiss {obligation_id} drops it."
-        ]
-        assert title not in notices[0] and "dinner" not in notices[0].lower()
+        )
+        assert notices == [first if minimal else f"{first}\nTask: {title}"]
+        if minimal:
+            assert title not in notices[0] and "dinner" not in notices[0].lower()
 
         # An hour of further ticks: still the one notice.
         await vt.run_for(timedelta(hours=1))

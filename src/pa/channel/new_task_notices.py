@@ -2,7 +2,8 @@
 
 Triage never sends anything. The supervisor's outbox pass calls `deliver_new_task_notices`, which
 finds the owner's obligations that were created recently and have no notice yet, and sends each
-one content-minimal `notify_owner` message through the ordinary effects gateway: `ActionService`
+one short `notify_owner` message (a code-only sentence, then the cleaned task title) through the
+ordinary effects gateway: `ActionService`
 proposes it, `Outbox` dispatches it, the receipt verifier checks it. Nothing here talks to
 Telegram directly and nothing opens a model call, so a stopped model never delays a notice.
 
@@ -33,9 +34,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
+from pa.actions.notice_buttons import ButtonKind, with_buttons
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
-from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
+from pa.channel.notifications import MAX_ATTEMPTS, notice_buttons, notify_owner_payload
 from pa.channel.previews import render_new_task_notice
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId
@@ -208,8 +210,12 @@ def deliver_new_task_notices(
         else:
             counts["known_not_sent"] += 1
 
-    def send(payload: ActionPayload, intent_key: str) -> DispatchOutcome | None:
-        """Propose and dispatch one message; None when nothing was sent from here."""
+    def send(
+        payload: ActionPayload, intent_key: str, plain: ActionPayload | None = None
+    ) -> DispatchOutcome | None:
+        """Propose and dispatch one message; None when nothing was sent from here. `plain` is the
+        same notice without buttons: a notice stored before buttons existed has the same intent
+        and other content, so it is resumed as it was stored."""
         try:
             proposed = actions.propose(
                 ctx,
@@ -225,6 +231,8 @@ def deliver_new_task_notices(
                 return outbox.retry_known_not_sent(ctx, action_id, adapter, now).outcome
             return None  # confirmed, in flight or unresolved: nothing to send from here
         except PaError as exc:
+            if exc.category is ErrorCategory.AMBIGUOUS and plain is not None:
+                return send(plain, intent_key)
             if exc.category in {
                 ErrorCategory.SOURCE_UNAVAILABLE,  # the control connection is not active
                 ErrorCategory.KNOWN_NOT_SENT,  # held by recovery: nothing was written
@@ -246,7 +254,16 @@ def deliver_new_task_notices(
             obligation_id=obligation.obligation_id,
             obligation_revision=obligation.revision,
         )
-        outcome = send(payload, f"new_task:{obligation.obligation_id}:{obligation.revision}")
+        intent_key = f"new_task:{obligation.obligation_id}:{obligation.revision}"
+        # An invitation is decided with accept or dismiss (the /accept and /dismiss service), a
+        # task that is already the owner's gets done and later; both get why.
+        kinds = (
+            (ButtonKind.ACCEPT, ButtonKind.DISMISS, ButtonKind.WHY)
+            if obligation.state is ObligationState.PROPOSED
+            else (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
+        )
+        buttoned = with_buttons(payload, notice_buttons(ctx.owner_id, intent_key, kinds))
+        outcome = send(buttoned, intent_key, payload)
         if outcome is not None:
             tally(outcome)
     folded = _fold_overflow(store, ctx, adapter, now, cap, send)

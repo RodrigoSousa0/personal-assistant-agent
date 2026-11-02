@@ -232,6 +232,44 @@ code = ["src/pa/actions/calendar_events.py", "src/pa/actions/adapters.py", "src/
 tests = ["tests/unit/test_calendar_events.py", "tests/unit/test_calendar_create_receipt.py", "tests/unit/test_effect_adapters.py", "tests/unit/test_previews.py", "tests/unit/test_action_policy.py", "tests/unit/test_google_auth.py", "tests/contract/test_calendar_write.py", "tests/integration/test_calendar_create_gateway.py", "tests/integration/test_migration_027.py", "tests/unit/test_chat_slots.py", "tests/unit/test_owner_router.py", "tests/unit/test_role_cards.py", "tests/integration/test_chat_skills.py", "tests/integration/test_chat_tools.py", "tests/integration/test_chat_runtime.py", "tests/integration/test_chat_parity.py", "tests/integration/test_calendar_live_adapter.py", "tests/integration/test_calendar_health.py", "tests/integration/test_onboard_skills.py", "tests/integration/test_command_parity.py", "tests/policy/test_skill_boundaries.py"]
 gap = "done offline: phase 1 (the calendar_create_event capability and policy revision 2, preview and read-back receipt, create on FakeCalendar, the live Google Calendar writer for create and move against httpx.MockTransport, the calendar.events.owned consent scope, migration 027) and phase 2, skill-driven (the owner's instruction): five chat tools in code (calendar-create-event, calendar-move-event, agenda-lookup, task-list, flight-search), one built-in SKILL.md each tied to its tool by name, /skills in Telegram, the john session and john skills, activation only by the owner's consent through the skill registry, the D4.12 classifier extended so a task command is still one model call and a tool request is two (selection in the first call, slots in the second), code-resolved values and an awaiting-approval proposal, LiveCalendarAdapter wired in personal mode (lazy, fail closed, owner-scoped payload lookup, principal of the calendar connection), doctor and status-line health, advanced-flow onboarding section, setup and operations docs, AD-28. NOT DONE or not proven: no live Google call (the first real create is an owner step); the real local model has not been measured on tool requests (scripted model only; extend tests/local/test_intent_local.py on the laptop); flight-search only records an owner-authored task, because D6.7 preparation needs a linked source window and triage job that such a task lacks, so nothing is searched; fixture mode has no live writer and no chat tools (tests wire them by hand); an owner who has no skill on gets the generic unclear reply, with /skills named in it, for a tool-like request; the shipped SKILL.md files are read from beside the module like the SQL migrations (uv_build packs the whole module tree), not checked in a built wheel. Phase 2 security review fixes (S1-S4, N1-N6): /skills never writes the learning policy and validates before any write, a sealed OwnerConsent replaces the bool, the offer is pinned to the shipped content, an effect tool needs a cue word of its own, agenda and task replies cite their sources and keep no title, approval requests from chat end with the request and use the approval template, intent keys include the connection, a failed health read keeps the previous state, slot phrases are whole words. Policy revision 2 expires any action still pending under revision 1."
 
+[tasks."D4.17a"]
+decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
+status = "partial"
+code = [
+    "src/pa/channel/button_tap.py",
+    "src/pa/channel/tap_handler.py",
+    "src/pa/channel/confirmations.py",
+    "src/pa/channel/result_lines.py",
+    "src/pa/channel/reply_context.py",
+    "src/pa/channel/transport_language.py",
+    "src/pa/channel/telegram.py",
+    "src/pa/channel/owner_router.py",
+    "src/pa/channel/inbound.py",
+    "src/pa/channel/notifications.py",
+    "src/pa/channel/new_task_notices.py",
+    "src/pa/app.py",
+    "src/pa/actions/notice_buttons.py",
+    "src/pa/actions/proposals.py",
+    "src/pa/channel/previews.py",
+    "src/pa/ops/runtime.py",
+]
+tests = [
+    "tests/contract/test_telegram_buttons.py",
+    "tests/contract/test_telegram_channel.py",
+    "tests/integration/test_telegram_buttons.py",
+    "tests/integration/test_confirmations_cli.py",
+    "tests/integration/test_telegram_loop.py",
+    "tests/integration/test_telegram_buttons_fixes.py",
+    "tests/integration/test_new_task_notice.py",
+    "tests/integration/tap_support.py",
+    "tests/unit/test_notice_title.py",
+    "tests/unit/test_router_quotes.py",
+    "tests/unit/test_transport_language.py",
+    "tests/unit/test_result_lines.py",
+    "tests/policy/test_owner_authority.py",
+]
+gap = "D4.17a (transport and buttons, slice/d4.17a-telegram-buttons) is done offline against the fake Bot API and never run live: callback_query is an allowed update, map_callback checks chat type, chat and sender before it reads data, and a tap becomes a ButtonTap (not an InboundMessage); answerCallbackQuery (one fixed symbol) and editMessageReplyMarkup (the stored notice's remaining buttons, or none) are the seventh and eighth allowed methods; reminders of one task and new-task notices carry done, later and why (an invitation only why, a digest none), a confirmation carries confirm and cancel, all as fixed symbols over opaque tokens within 64 bytes; a tap is resolved with ActionService.find_by_button and must sit on its own notice: done completes through the /done path, later moves the reminder to the next 08:00 Brussels digest hour at least an hour away, why sends the /why text and keeps the other buttons, confirm consumes the one-use confirmation then dispatches through the outbox and sends the code-written result line, cancel declines it; a stranger's tap is dropped unanswered, an unknown, expired or reused token, a closed task or a token on another message changes nothing and is answered once with a cross; a swipe-reply to a message John AI sent is a question (never a command) whose quote is kept as a content-free receipt and resolved through sent_messages to the notice's task (task_ref_for_question), while a reply to anything else, a forwarded or an edited one stays refused; from.language_code is kept in memory by provider message ID (English after a restart); ConfirmationRequest, ConfirmationResult and ButtonTap are the interface for D4.17b, with a Telegram presenter (buttons) and a terminal one (y/N, or Not done: needs confirmation plus the john command without a terminal). Security-review fix round (same slice): a confirm that the supervisor or a re-read batch already sent is reported from the stored state (sent, unknown, in progress), never as a failure; ConfirmationRequest is the action ID only and each surface shows the stored, cleaned preview of a waiting action; the confirmation notice is redacted (payload, preview and clear token) as soon as its confirmation ends and by a supervisor sweep for notices nobody tapped (ActionService.redact_confirmation_notice and redact_ended_confirmation_notices, an integration-owner grant in actions/proposals.py); the keyboard stays, unedited, when nothing was spent (no writer for the kind of change, a transient refusal); done compares the notice's pinned task revision; a confirm answers its callback first and sends the result as a message; the terminal y/N follows the transport language (en, pt, fr, de, es, nl, else English); invitation notices carry accept, dismiss and why (ButtonKind.ACCEPT and DISMISS in actions/notice_buttons.py); the new-task notice shows the cleaned task title on a second line except in minimal-reply mode. Not done: the chat agent, the pack and the tools that use these (D4.17b), the removals (D4.17c); the calendar change's own row keeps its title as every calendar action does; nothing was run against the live Bot API"
+
 [tasks."D5.6a"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
 status = "partial"

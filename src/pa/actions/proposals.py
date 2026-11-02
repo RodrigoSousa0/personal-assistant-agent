@@ -23,7 +23,13 @@ from datetime import datetime
 from pydantic import TypeAdapter
 
 from pa.actions.calendar_events import PreparedDelete
-from pa.actions.notice_buttons import BUTTONS_ARGUMENT, NoticeButton, buttons_of
+from pa.actions.notice_buttons import (
+    BUTTONS_ARGUMENT,
+    CONFIRMATION_TEMPLATE,
+    ButtonKind,
+    NoticeButton,
+    buttons_of,
+)
 from pa.actions.policy import (
     OWNER_CHAT_WRITE_CAPABILITIES,
     OWNER_CHAT_WRITE_WINDOW,
@@ -568,6 +574,107 @@ class ActionService:
         if len({action.action_id for action, _ in found}) > 1:
             raise PaError(ErrorCategory.AMBIGUOUS, "more than one notice holds that button")
         return found[0] if found else None
+
+    def confirmation_of(
+        self, ctx: TrustedContext, token_id: str
+    ) -> tuple[StoredAction, bool] | None:
+        """The action a confirmation token was issued for and whether the token is spent (used,
+        declined, expired or superseded), or None for a token this owner never had. Reads only;
+        the token itself is checked and spent by `ApprovalService`."""
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT action_id, outcome FROM confirmation_tokens"
+                " WHERE token_hash = ? AND owner_id = ?",
+                (nonce_digest(token_id), ctx.owner_id),
+            ).fetchone()
+            action = None if row is None else load_action(conn, ctx.owner_id, row["action_id"])
+        if row is None or action is None:
+            return None
+        return action, row["outcome"] is not None
+
+    def redact_confirmation_notice(
+        self, ctx: TrustedContext, notice_id: str, now: datetime
+    ) -> bool:
+        """Drop the stored text and buttons of a confirmation notice whose confirmation has ended.
+
+        The notice holds a preview of a pending change (an event title) and the clear
+        confirmation token. Once the confirmation is used, declined, superseded or expired, or its
+        action is no longer waiting, or the notice itself has expired, nothing needs them: the
+        payload, the preview and the token go (`redacted = 1`, `payload_hash` stays so a replayed
+        proposal still finds the row), and a late tap finds no notice. A notice that was never
+        delivered is cancelled too, so it cannot be sent later. Returns whether it redacted."""
+        with self._store.writer.transaction() as conn:
+            return self._redact_if_ended(conn, ctx, notice_id, now)
+
+    def redact_ended_confirmation_notices(self, ctx: TrustedContext, now: datetime) -> int:
+        """The supervisor's sweep: every confirmation notice of this owner whose confirmation has
+        ended (see `redact_confirmation_notice`), including those nobody tapped. Returns the
+        number redacted."""
+        with self._store.db.reader() as conn:
+            found = conn.execute(
+                "SELECT action_id FROM actions WHERE owner_id = ? AND capability = ?"
+                " AND redacted = 0 AND json_extract(payload_json, '$.arguments.template') = ?"
+                " ORDER BY rowid LIMIT 500",
+                (ctx.owner_id, CapabilityId.NOTIFY_OWNER.value, CONFIRMATION_TEMPLATE),
+            ).fetchall()
+        if not found:
+            return 0
+        redacted = 0
+        with self._store.writer.transaction() as conn:
+            for row in found:
+                redacted += self._redact_if_ended(conn, ctx, row["action_id"], now)
+        return redacted
+
+    @staticmethod
+    def _redact_if_ended(
+        conn: sqlite3.Connection, ctx: TrustedContext, notice_id: str, now: datetime
+    ) -> bool:
+        notice = load_action(conn, ctx.owner_id, notice_id)
+        if (
+            notice is None
+            or notice.redacted
+            or notice.capability is not CapabilityId.NOTIFY_OWNER
+            or notice.payload is None
+            or notice.payload.arguments.get("template") != CONFIRMATION_TEMPLATE
+        ):
+            return False
+        ended = now >= notice.expires_at
+        confirm = next(
+            (b for b in buttons_of(notice.payload) if b.kind is ButtonKind.CONFIRM), None
+        )
+        if not ended and confirm is not None:
+            token = conn.execute(
+                "SELECT action_id, outcome, expires_at FROM confirmation_tokens"
+                " WHERE token_hash = ? AND owner_id = ?",
+                (nonce_digest(confirm.token_id), ctx.owner_id),
+            ).fetchone()
+            waiting = None if token is None else load_action(conn, ctx.owner_id, token["action_id"])
+            ended = (
+                token is None
+                or token["outcome"] is not None
+                or now >= from_text(token["expires_at"])
+                or waiting is None
+                or waiting.state is not ActionState.AWAITING_APPROVAL
+            )
+        elif confirm is None:
+            ended = True  # a confirmation notice with no confirm button has nothing to wait for
+        if not ended:
+            return False
+        conn.execute(
+            "UPDATE actions SET payload_json = NULL, preview = NULL, redacted = 1,"
+            " state = CASE WHEN state IN (?, ?, ?, ?) THEN ? ELSE state END"
+            " WHERE owner_id = ? AND action_id = ? AND redacted = 0",
+            (
+                ActionState.PROPOSED.value,
+                ActionState.AWAITING_APPROVAL.value,
+                ActionState.READY.value,
+                ActionState.KNOWN_NOT_SENT.value,
+                ActionState.CANCELLED.value,
+                ctx.owner_id,
+                notice_id,
+            ),
+        )
+        return True
 
     def find_by_sent_message(
         self, ctx: TrustedContext, connection_id: str, chat_id: str, provider_message_id: str

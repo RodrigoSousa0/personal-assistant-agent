@@ -28,15 +28,18 @@ PA = Path(__file__).resolve().parents[2] / "src" / "pa"
 
 # The actions package is the mechanism itself.
 ALLOWED_PREFIXES = ("actions/",)
-# Modules that decide on the owner's behalf, one reason each. The D4.17 entries are the planned
-# homes of the chat agent's tools and the transport's button callbacks; a name here that has no
-# file yet costs nothing, and a file that appears elsewhere has to be added here on purpose.
+# Modules that decide on the owner's behalf, one reason each. The transport's button handling is
+# D4.17a and its two modules are named for real below; the chat agent's tools (D4.17b) are still
+# planned names. A name here that has no file yet costs nothing, and a file that appears elsewhere
+# has to be added here on purpose.
 ALLOWED_MODULES: dict[str, str] = {
     "channel/commands.py": "the exact /approve and /deny commands (ApprovalService.record)",
     "channel/inbound.py": "the owner's chat messages (D4.17 calendar tools)",
-    "channel/owner_router.py": "routes the owner's authenticated messages and button callbacks",
+    "channel/tap_handler.py": "a tap on a confirm or cancel button: consume or decline the "
+    "confirmation, from the paired owner's own chat (D4.17a)",
+    "channel/confirmations.py": "puts a confirmation to the owner: the Telegram buttons and the "
+    "terminal y/N prompt issue, consume and decline it (D4.17a)",
     "channel/chat_tools.py": "the chat tools that propose calendar changes (D4.15, D4.17)",
-    "channel/telegram.py": "the Yes/No button callbacks (D4.17)",
     "agents/chat_tools.py": "the D4.17 chat agent's tool functions",
     "agents/chat.py": "the D4.17 chat agent",
     "cli/ask.py": "the owner's `john ask` (D4.17)",
@@ -131,13 +134,25 @@ def test_no_forbidden_module_uses_it(module: str) -> None:
     assert module not in FORBIDDEN_MODULES, module
 
 
-def test_today_only_the_mechanism_and_the_approval_command_use_it() -> None:
-    """The owner's chat turn does not exist yet (D4.17); when it lands, this pin changes with it."""
+def test_today_only_the_mechanism_the_approval_command_and_the_confirmation_surfaces_use_it() -> (
+    None
+):
+    """The chat agent's tools do not exist yet (D4.17b); when they land, this pin changes with
+    them. The transport's confirmation surfaces are the two D4.17a modules."""
     assert set(users()) == {
         "actions/policy.py",
         "actions/proposals.py",
         "channel/commands.py",
+        "channel/confirmations.py",
+        "channel/tap_handler.py",
     }
+
+
+def test_the_transport_modules_never_name_the_owner_chat_origin() -> None:
+    """A button handler consumes a confirmation; it never creates an owner-chat proposal."""
+    for module in ("channel/tap_handler.py", "channel/confirmations.py", "channel/telegram.py"):
+        found = uses(ast.parse((PA / module).read_text(encoding="utf-8")))
+        assert "ProposalOrigin.OWNER_CHAT" not in found, module
 
 
 def test_the_checker_sees_each_way_in() -> None:

@@ -846,7 +846,12 @@ def _runtime_parts(
         triage=triage,
         prepare=prepare,
         owner_channel=lambda store: open_telegram_channel(
-            store, env, owner, ask_per_hour=settings.ask_rate_per_hour, sites=sites(store)
+            store,
+            env,
+            owner,
+            ask_per_hour=settings.ask_rate_per_hour,
+            sites=sites(store),
+            effects=effect_adapters,
         ),
         ask=ask,
         effect_adapters=effect_adapters,

@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
+from pa.actions.notice_buttons import ButtonKind, NoticeButton, new_button_token, with_buttons
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService, ProposedAction
@@ -112,6 +113,19 @@ class ReminderReport:
     # The owner channel asked not to be used now (Telegram's flood wait, a blocked chat): the
     # pass stopped before leasing, so no job and no attempt was touched.
     held: bool = False
+
+
+# The buttons of a reminder of one task: finish it, hear about it later, see why.
+REMINDER_BUTTONS = (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
+
+
+def notice_buttons(
+    owner_id: OwnerId, intent_key: str, kinds: tuple[ButtonKind, ...]
+) -> tuple[NoticeButton, ...]:
+    """The buttons of the notice stored under `intent_key`. The token is a hash of the owner, the
+    intent and the kind, so proposing the same notice again builds the same payload and finds the
+    stored action (`new_button_token`). Never used for a confirmation: its token is issued."""
+    return tuple(NoticeButton(kind, new_button_token(owner_id, intent_key, kind)) for kind in kinds)
 
 
 def notify_owner_payload(
@@ -309,6 +323,7 @@ def _send_single(
         texts=list(dict.fromkeys(ordered)),
         intent_key=f"reminder:{item.job.dedupe_key}",
         pin=item.obligation,
+        buttons=REMINDER_BUTTONS,
     )
 
 
@@ -500,6 +515,7 @@ def _send_notice(
     pin: Obligation | None,
     template: str = "reminder",
     evidence: tuple[EvidenceRef, ...] = (),
+    buttons: tuple[ButtonKind, ...] = (),
 ) -> _Outcome:
     """Propose the notice under `intent_key` and dispatch it, then say what became of it.
 
@@ -507,7 +523,13 @@ def _send_notice(
     the same intent exists with other content) moves on to the next one."""
     proposed: ProposedAction | None = None
     result: DispatchResult | None = None
-    for index, text in enumerate(texts):
+    # Every wording with its buttons first, then without them: a notice proposed before buttons
+    # existed (or by a build that sent none) has the same intent and other content, and is
+    # resumed as it was stored instead of being deferred until it expires.
+    variants = [(text, buttons) for text in texts]
+    if buttons:
+        variants += [(text, ()) for text in texts]
+    for index, (text, kinds) in enumerate(variants):
         payload = notify_owner_payload(
             ctx.owner_id,
             target=adapter.chat_id,
@@ -516,6 +538,8 @@ def _send_notice(
             obligation_id=None if pin is None else pin.obligation_id,
             obligation_revision=None if pin is None else pin.revision,
         )
+        if kinds:
+            payload = with_buttons(payload, notice_buttons(ctx.owner_id, intent_key, kinds))
         try:
             # The notice acts on the owner's control connection: pausing or revoking it cancels
             # this reminder instead of sending it later (migration 020).
@@ -532,7 +556,7 @@ def _send_notice(
             elif proposed.state is ActionState.KNOWN_NOT_SENT:
                 result = outbox.retry_known_not_sent(ctx, proposed.proposal.action_id, adapter, now)
         except PaError as exc:
-            if exc.category is ErrorCategory.AMBIGUOUS and index + 1 < len(texts):
+            if exc.category is ErrorCategory.AMBIGUOUS and index + 1 < len(variants):
                 continue
             return _refused(exc)
         break
