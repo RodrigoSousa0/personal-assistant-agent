@@ -51,7 +51,7 @@ def test_the_quickstart_asks_nothing_about_travel(tmp_path: Path) -> None:
 
 def test_the_home_airport_is_written_as_the_owners_preference(tmp_path: Path) -> None:
     world = set_up(tmp_path)
-    console = world.new_console(asks=["BRU"], confirms=[False, False])
+    console = world.new_console(asks=["BRU"], travel=[False])
     assert world.run("travel") == 0, console.text
     assert departure(world) == "BRU"
     assert approved(world) == 0  # nothing was approved without a yes
@@ -59,7 +59,7 @@ def test_the_home_airport_is_written_as_the_owners_preference(tmp_path: Path) ->
 
 def test_an_airport_the_research_cannot_start_from_is_asked_again(tmp_path: Path) -> None:
     world = set_up(tmp_path)
-    console = world.new_console(asks=["MAD", "Atlantis", "LIS"], confirms=[False, False])
+    console = world.new_console(asks=["MAD", "Atlantis", "LIS"], travel=[False])
     assert world.run("travel") == 0, console.text
     assert departure(world) == "LIS"
     assert console.text.count("BRU, LIS") >= 2  # each refusal says what is supported
@@ -78,7 +78,7 @@ def test_the_consent_to_read_a_travel_site_is_written_to_the_settings_file(
 ) -> None:
     world = set_up(tmp_path)
     before = world.env_path.read_text()
-    console = world.new_console(asks=["BRU"], confirms=[True, True, True])
+    console = world.new_console(asks=["BRU"], travel=[True, True, True])
     assert world.run("travel") == 0, console.text
     after = world.env_path.read_text()
     assert after.startswith(before) and "PA_RESEARCH_ENABLED=true" in after
@@ -89,7 +89,7 @@ def test_the_consent_to_read_a_travel_site_is_written_to_the_settings_file(
 def test_declining_the_consent_leaves_the_settings_alone(tmp_path: Path) -> None:
     world = set_up(tmp_path)
     before = world.env_path.read_bytes()
-    console = world.new_console(asks=["BRU"], confirms=[False, False])
+    console = world.new_console(asks=["BRU"], travel=[False])
     assert world.run("travel") == 0, console.text
     assert world.env_path.read_bytes() == before
     assert approved(world) == 0
@@ -97,7 +97,7 @@ def test_declining_the_consent_leaves_the_settings_alone(tmp_path: Path) -> None
 
 def test_running_it_again_does_not_ask_what_is_already_set(tmp_path: Path) -> None:
     world = set_up(tmp_path)
-    world.new_console(asks=["BRU"], confirms=[True, True, True])
+    world.new_console(asks=["BRU"], travel=[True, True, True])
     assert world.run("travel") == 0
     again = world.new_console()
     assert world.run("travel") == 0, again.text

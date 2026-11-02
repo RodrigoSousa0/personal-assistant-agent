@@ -91,6 +91,8 @@ class ScriptedConsole:
     # The answer to "Let John AI use <skill>?" when nobody scripted one: the advanced flow ends in
     # the skills section, which the older tests of the other sections do not care about.
     skills_reply: bool = False
+    travel: list[bool] = field(default_factory=list)  # consent, env line, workflow approval
+    in_travel: bool = False
 
     def say(self, text: str, *, kind: str = "text") -> None:
         self.kinds.append((kind, text))
@@ -114,8 +116,16 @@ class ScriptedConsole:
         self.prompts.append(prompt)
         if prompt.startswith("Let John AI use ") and not self.confirms:
             return self.skills_reply
-        if prompt.startswith("Let John AI read flight prices") and not self.confirms:
-            return False  # the travel section (D6.8): an older test does not care about it
+        # The travel section (D6.8) has its own queue, so an older test that scripted the
+        # confirmations of another section is not shifted by it; unscripted, it answers no.
+        if prompt.startswith("Let John AI read flight prices"):
+            answer = self.travel.pop(0) if self.travel else False
+            self.in_travel = answer
+            return answer
+        if self.in_travel and (
+            prompt.startswith("Add this line to") or prompt.startswith("Approve the flight")
+        ):
+            return self.travel.pop(0) if self.travel else False
         assert self.confirms, f"unexpected question: {prompt}"
         return self.confirms.pop(0)
 

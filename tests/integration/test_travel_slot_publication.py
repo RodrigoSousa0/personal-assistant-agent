@@ -293,3 +293,26 @@ async def test_without_a_fallback_subject_an_unanswered_invitation_has_no_slot(
         store, reply(destination_quote="Lisboa", commitment="invited"), seed_owner=False
     )
     assert read_slots(store, ctx(), obligation).destination is None
+
+
+@pytest.mark.anyio
+async def test_two_trips_in_one_message_each_keep_their_own_span(store: Store) -> None:
+    """Both trips cite the same message, so the event alone cannot tell them apart: the slot is
+    the fact that cites the obligation's own span."""
+    from datetime import timedelta as td
+
+    add(store, 1, "Natal em Lisboa e Páscoa em Madrid?", handle="contact_handle")
+    add(store, 2, "Sim ao Natal.", handle=HANDLE)
+    # A quiet gap closes the first window before the next messages arrive.
+    WindowRepository(store.db).close_due_windows(ctx(), SENT + td(minutes=30))
+    add(store, 40, "E sim à Páscoa também.", handle=HANDLE)
+    close_windows(store)
+    found = await triage(
+        store,
+        reply(destination_quote="Lisboa", when_quote="Natal", title="Christmas travel"),
+        reply(destination_quote="Madrid", when_quote="Páscoa", title="Easter travel"),
+    )
+    by_title = {o.title: o for o in found}
+    assert len(found) == 2
+    assert read_slots(store, ctx(), by_title["Christmas travel"]).destination == "LIS"
+    assert read_slots(store, ctx(), by_title["Easter travel"]).destination == "MAD"

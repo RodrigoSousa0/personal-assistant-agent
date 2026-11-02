@@ -153,7 +153,7 @@ def test_the_check_follows_the_task(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         "not installed (optional)",
     )
     assert before.next_action == "john onboard autostart"
-    assert [s.name for s in onboard._status_of(ctx)][-2:] == ["skills", "autostart"]
+    assert [s.name for s in onboard._status_of(ctx)][-2:] == ["travel", "autostart"]
 
     assert world.run(flow="advanced") == 0
     after = onboard._autostart_check(ctx)
