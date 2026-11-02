@@ -12,6 +12,17 @@ plan change can then see which decision it overturns. Status is one of `proposed
 | [AD-26](AD-26-retrieval-and-workflow-memory.md) | adopted by Rodrigo 26 Oct 2026, in progress | one retrieval core for personal, observation, reference and workflow corpora; workflow memory, routes over clicks, quarantined extraction |
 | [AD-27](AD-27-runtime-owner-channel-and-sources.md) | adopted by Rodrigo 26 Oct 2026, in progress | `pa run` supervisor, owner channel (CLI for tests, WhatsApp first, Telegram fallback), poison quarantine, retraction, Gmail 90-day window, backup and deletion manifest |
 | [AD-28](AD-28-chat-tools-and-calendar-writes.md) | partly superseded by AD-30; sections 3-5 adopted (shipped in D4.15) | `calendar_create_event`, the live Google Calendar writer and the `calendar.events.owned` consent scope (adopted). Sections 1, 2 and 6 (closed tool list, slot call, typed `/approve` for every chat write, consent-gated skills) are replaced by AD-30: direct owner-chat writes, no consent gate, no closed slot list |
-| [AD-29](AD-29-owner-added-mcp-servers.md) | adopted by Rodrigo 1 Nov 2026 | MCP servers the owner adds from the shell: stdio only, every tool off by default and read-only, owner words only, untrusted fenced output, no effects in v1 |
+| [AD-29](AD-29-owner-added-mcp-servers.md) | adopted by Rodrigo 1 Nov 2026, amended by AD-30 on 2 Nov | MCP servers the owner adds from the shell: stdio only, every tool off by default and read-only, no effects in v1. Since AD-30 an enabled tool is a chat-agent tool behind a skill line, with one call per turn, an argument check, and fenced untrusted output that taints the turn (migration 030) |
 | [AD-30](AD-30-john-ai-chat-agent.md) | adopted by Rodrigo 1 Nov 2026 | one tool-calling chat agent per owner turn, guided by templates; context pack with stated coverage; any language; the model edits memory, profile and chat skills; owner-chat calendar writes run directly; read-only web search |
 | [AD-31](AD-31-whatsapp-process-then-forget.md) | adopted by Rodrigo 2 Nov 2026 | every chat is read and processed; raw text is dropped after a grace period and only the derived memory, facts and tasks stay; retention is not erasure |
+
+## Slice ID note (2 November 2026)
+
+The backlog (`docs/plan/implementation-backlog.md`) uses D11.4 for the approximately three-page report and D11.5 for the final demo, clean package and defence check. The repository reused both IDs for other work, so each ID meant two things. The repo's slices are renamed:
+
+| Was (repo) | Now | File |
+|---|---|---|
+| D11.4 setup and tools (slices D11.4a to D11.4g) | **D11.7** (D11.7a to D11.7g) | `docs/slices/D11.7-setup-and-tools.md` |
+| D11.5 one-command installer | **D11.6** | `docs/slices/D11.5-one-command-john.md` (file name kept; code comments, tests and commits that say "D11.5" for the installer are history) |
+
+The backlog IDs **D11.4 (report) and D11.5 (final demo and defence) keep their backlog meaning.** AD-29 and AD-30 were written before the rename and still say "D11.4" for the setup design.
