@@ -62,6 +62,27 @@ changed (the role cards keep the same settings).
 - a public repository method for owner-command events instead of `_record_in`;
 - a dedicated owner-note evidence type for `/correct`.
 
+## Current standing — 3 November 2026 (integration branch, PR #4)
+
+Integration head `3a305e2`, pushed. Every merge below passed the full gate (ruff, format, pyright on
+Linux and Windows, unit, policy, contract, recovery, integration) before its push; hosted CI was
+green on `0b58952` and `d12e0cd`. The 2 November work is in
+[HANDOFF-2026-11-02.md](../agents/HANDOFF-2026-11-02.md).
+
+| Commit | What | Review |
+|---|---|---|
+| `0b58952` | D11.7d guided setup part 2: WhatsApp step (QR on a live Unicode console only, exclusion picker written before the connection, history text cleared if the step is abandoned), web step through `SitesService`, the three skill groups, autostart | security review: no blocker; 3 should-fix items fixed |
+| `d12e0cd` | D11.7e MCP registry (migration 033): owner-only add from a terminal, SHA-256 pins, read gate G1–G5, runner with no client capability, no retries and hard limits, `/mcp` from Telegram, `forget` | security review: 7 should-fix items fixed (hidden SDK retry, server log text on the terminal, `review --yes`, raw tool names, gate deny-list gaps, `.cmd` targets, pin and erasure gaps) |
+| `76f8ae9` | D11.7f MCP tools in the chat agent's list behind skill gating: one call per turn, argument overlap check, fenced answer that taints the turn, footer and `mcp_call` citation | security review: fresh fence per answer, citation never truncated, argument-check bypasses closed; fixes shown to fail on the old code |
+| `3b5fd94`, `3a305e2` | D11.7g chat skills in `/skills` (migration 034 `chat_skills.disabled_at`): on, off, terminal-only delete, consent bound to one version | security review: a disabled skill can no longer be overwritten; consent names the version |
+
+Integration suite at `3a305e2`: 4,668 passed, 52 skipped, plus the one updated owner-notes test
+(54 passed). **Still open for D1–D5 at 100 %:** Rodrigo's laptop acceptance run (GPU probes,
+real-model chat, Google, WhatsApp, live calendar write, backup and restore, Edge, Tavily), the
+D1.1 gate report, D1.6 capacity numbers and the D2.6 joint review. Not verified anywhere: Windows
+process-tree kill for MCP servers, a real third-party MCP server, whether the 4B model picks an MCP
+tool correctly (an evaluation item).
+
 ## Current standing — 28 October 2026 (integration branch, for Andrei's PR)
 
 **Rough completion: about 72% of the whole project** (orchestrator estimate, same method as

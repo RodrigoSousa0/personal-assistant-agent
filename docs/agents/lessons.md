@@ -131,3 +131,11 @@ The full integration suite takes about 30 minutes in the cloud container. Agents
 On 2 Nov a read-only review agent ran `git checkout <commit>` in the orchestrator's checkout while a full gate was running there. The gate then tested a mix of two branches and reported a false failure. So:
 - **Review agents run in their own worktree** (`isolation: worktree`) or read with `git show <rev>:<path>` and `git diff`, never `git checkout`.
 - **The orchestrator's checkout** belongs to the merge gate alone.
+
+## The full gate needs the two-hour background limit (3 Nov 2026)
+
+The integration suite now takes 50–55 minutes and longer when another test run shares the
+machine. A gate started with a 60-minute background limit was stopped before it finished.
+- **Start the gate with the 7,200,000 ms limit**, and run nothing else heavy on the machine while it
+  runs.
+- **Run trial merges' fast suites in a side worktree** before the gate, not during it.
