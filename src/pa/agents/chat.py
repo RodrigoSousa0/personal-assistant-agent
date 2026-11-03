@@ -60,7 +60,6 @@ from pa.agents.roles import CHAT
 from pa.channel.confirmations import ConfirmationRequest
 from pa.channel.fallback_text import FALLBACK, fallback
 from pa.channel.owner_text import Styled, compose_blocks, markdown_to_styled
-from pa.channel.result_lines import not_done
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import EventId
 from pa.core.models import EpisodeBudget, TrustedContext
@@ -412,9 +411,7 @@ class ChatAgent:
         except (ModelAPIError, TimeoutError):
             outcome = ChatOutcome.MODEL_UNAVAILABLE
         except UnexpectedModelBehavior:
-            outcome = ChatOutcome.UNRELIABLE
-            if not state.effects:
-                state.add_effect(not_done(ErrorCategory.INVALID_INPUT.value, language))
+            outcome = ChatOutcome.UNRELIABLE  # "I could not finish that" says it; no second line
         except Exception as exc:  # a bug or a store fault
             if chat_budget.sent == 0:
                 raise  # nothing was asked of the model: the caller may retry
