@@ -366,8 +366,10 @@ async def guarded(
             # 2 Nov, the 4B model re-sent the refused write at once in the same turn.
             state.blocked.update(CALENDAR_WRITES)
         if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
-            state.add_effect(not_done(category, state.language))
+            state.refuse(tool, not_done(category, state.language))
         return f"error: {category} - {exc.failure.message}"
+    if effect:
+        state.recovered(tool)
     state.trace(tool, None)
     return result
 

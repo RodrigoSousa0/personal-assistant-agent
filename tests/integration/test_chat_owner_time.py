@@ -136,6 +136,7 @@ async def test_a_failed_first_create_leaves_the_owners_time_for_the_retry(rig: C
     result = await rig.turn(script, "add dentist Friday 3pm", sent_at=MON_2_NOV)
     assert "error: invalid_input" in script.shown[1]
     assert "\u2705 Added: Dentist · 2026-11-06 15:00" in result.text
+    assert "Not done" not in result.text  # only the final outcome is on the record
 
 
 async def test_a_24_hour_time_in_the_owners_message_creates_without_asking(rig: ChatRig) -> None:
