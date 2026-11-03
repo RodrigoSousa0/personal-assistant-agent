@@ -151,6 +151,30 @@ def test_what_the_owner_stated_is_rendered_and_does_not_taint(rig: ChatRig) -> N
     assert not state.tainted
 
 
+def test_a_long_reply_is_clipped_but_its_record_lines_are_kept(rig: ChatRig) -> None:
+    """A8: the model's words are clipped, what the code did is not."""
+    ctx = owner_ctx()
+    record = "\u2705 Added: Dentist \u00b7 2026-11-06 15:00"
+    first, _ = rig.log.record_exchange(
+        ctx,
+        connection_id=CONTROL_CONN,
+        chat_id="chat_owner_control",
+        provider_message_id="m_long",
+        text="add the dentist",
+        reply="Sure. " + "blah " * 80 + "\n\n" + record,
+        sent_at=rig.clock.now() - timedelta(minutes=1),
+        cited=(),
+        plan={"outcome": "answered", "record_lines": 1},
+    )
+    reader = ChatContextReader(
+        rig.world.store, rig.clock, sources=rig.env.sources, notes=rig.notes, log=rig.log
+    )
+    state = TurnState("turn_x", "msg_x", rig.clock.now())
+    pack = reader.build(ctx, state, "and then?", session_id=first.session_id, before_seq=None)
+    assert f'Record: "{record}"' in pack.text
+    assert "blah " * 80 not in pack.text
+
+
 def test_the_owners_own_file_is_rendered_quoted_and_first_among_the_notes(rig: ChatRig) -> None:
     text, _ = build(rig, john_md="I like short answers.\nNever book before 9am.")
     assert "Owner's own file (john.md):" in text.split("Sources:")[1]

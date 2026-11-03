@@ -433,6 +433,9 @@ class ChatAgent:
             "pack_tokens": pack.tokens,
             "dropped": list(pack.dropped),
             "aliases": state.alias_plan(),
+            # How many lines at the end of the reply are the code's record, so a replay can clip
+            # the model's text and keep the record whole (A8).
+            "record_lines": len(render_lines(state.effects).split("\n")) if state.effects else 0,
         }
         plan.update(diagnostics(state, captured, language))
         send_text: str | None = None
