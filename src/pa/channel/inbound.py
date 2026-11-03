@@ -238,7 +238,7 @@ class OwnerChannelLoop:
         ask_per_hour: int = DEFAULT_ASK_PER_HOUR,
         sites: SitesService | None = None,
         taps: TapHandler | None = None,
-        language_of: Callable[[str], str] | None = None,
+        language_of: Callable[[str], str | None] | None = None,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")

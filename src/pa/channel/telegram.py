@@ -1997,9 +1997,9 @@ class TelegramChannel:
     def adapter(self) -> TelegramOwnerChannel:
         return self._adapter
 
-    def language_of(self, provider_message_id: str) -> str:
+    def language_of(self, provider_message_id: str) -> str | None:
         """The language the sender's app reported for one message (`pa.ops.runtime.LanguagePort`),
-        English when it is unknown, forgotten or the process restarted."""
+        None when it is unknown, forgotten or the process restarted."""
         return self.languages.lookup(provider_message_id)
 
     def send_typing(self) -> bool:

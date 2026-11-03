@@ -1843,7 +1843,7 @@ class Supervisor:
         # never guessed from the owner's words.
         message_id = expired[-1].provider_message_id or ""
         language = (
-            channel.languages.lookup(message_id)
+            channel.languages.lookup(message_id) or DEFAULT_LANGUAGE
             if isinstance(channel, LanguagePort)
             else DEFAULT_LANGUAGE
         )

@@ -96,7 +96,7 @@ class TransportLanguages:
 
     def note(self, provider_message_id: str, language_code: object) -> None:
         """Remember the language of one message. A missing or unusable code is not remembered,
-        so the lookup answers English for it."""
+        so the lookup answers None for it."""
         language = primary_language(language_code)
         if language is None or not provider_message_id:
             return
@@ -106,8 +106,9 @@ class TransportLanguages:
             while len(self._seen) > self._max:
                 self._seen.popitem(last=False)
 
-    def lookup(self, provider_message_id: str) -> str:
-        """The message's language, or `DEFAULT_LANGUAGE` when it is unknown, was forgotten or the
-        process restarted."""
+    def lookup(self, provider_message_id: str) -> str | None:
+        """The message's language, or None when it is unknown, was forgotten or the process
+        restarted. Unknown stays unknown: the context pack must not tell the model the transport
+        said English; code-written fallback text is English for None anyway."""
         with self._lock:
-            return self._seen.get(provider_message_id, DEFAULT_LANGUAGE)
+            return self._seen.get(provider_message_id)
