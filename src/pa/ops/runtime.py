@@ -1801,6 +1801,8 @@ class Supervisor:
             return ASK_IDLE_S
         wake = self._facts_wake = anyio.Event()
         await self._owner_first()
+        if await self._parts.blocking(lambda: self._fresh_questions(deps, 1)):
+            return ASK_YIELD_S  # a question still waits: this pass is not worth the owner's time
         with self._work():
             outcome = await run_owner_facts_pass(
                 self._ask_ctx,
@@ -1814,7 +1816,7 @@ class Supervisor:
             )
         self.health.ok("owner_facts")
         if outcome.worked:
-            return 0.0
+            return ASK_YIELD_S  # yield: a question that arrived meanwhile takes the lock first
         if outcome.unavailable:
             return TRIAGE_UNAVAILABLE_WAIT_S
         await self._wait_for(wake, float(self._settings.run_triage_idle_s))

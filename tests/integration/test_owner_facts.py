@@ -486,3 +486,102 @@ async def test_a_hang_inside_the_call_leaves_a_mark_so_a_restart_does_not_repeat
     again = FactsModel(INTRO)
     assert (await run_pass(rig, again)).worked is False and again.calls == 0
     assert rig.log.facts_reads_since(owner_ctx(), rig.clock.now() - timedelta(days=1)) == 1
+
+
+async def test_a_hanging_model_releases_the_lock_by_the_timeout(
+    rig: ChatRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A6: the model lock is held only for the call, and the call has a short cap."""
+    import anyio
+
+    import pa.agents.owner_facts as module
+
+    await owner_turn(rig, "I am Sam, a design student.")
+    monkeypatch.setattr(module, "CALL_TIMEOUT_S", 0.2)
+
+    async def hang(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        await anyio.sleep(30)
+        raise AssertionError("unreachable")
+
+    hung = FunctionModel(
+        hang,
+        model_name="synthetic-facts",
+        profile={"supports_json_schema_output": True, "supports_thinking": True},
+    )
+    lock = anyio.Lock()
+
+    async def inline(fn):  # type: ignore[no-untyped-def]
+        return fn()
+
+    with anyio.fail_after(5):
+        done = await run_owner_facts_pass(
+            owner_ctx(),
+            model=hung,
+            clock=rig.clock,
+            log=rig.log,
+            notes=rig.notes,
+            blocking=inline,
+            state=PassState(),
+            lock=lock,
+        )
+    assert done.unavailable is True and not lock.locked()
+
+
+async def test_a_very_short_message_is_marked_without_a_model_call(rig: ChatRig) -> None:
+    await owner_turn(rig, "ok", "Fine.")
+    model = FactsModel(INTRO)
+    done = await run_pass(rig, model)
+    assert done.worked is True and model.calls == 0
+    assert (await run_pass(rig, model)).worked is False
+
+
+async def test_a_chat_saved_profile_line_and_the_pass_leave_one_row_for_one_key(
+    rig: ChatRig,
+) -> None:
+    """A7: the chat tool and the pass key a profile line the same way, so the pass replaces the
+    chat model's line instead of adding a contradicting second one."""
+    text = "Remember my name is Rodrigo."
+    stored = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="tg_name",
+        text=text,
+    )
+    save = Call("memory", {"action": "profile", "text": "Name is Rodrigo", "key": "name"})
+    result = await rig.turn(
+        Script([save, "ok"]),
+        text,
+        message_id="tg_name",
+        message_event=stored.event_id,
+        session_id=stored.session_id,
+        before_seq=stored.seq,
+    )
+    rig.log.record_reply(rig.ctx, stored, result.text, cited=result.cited, plan=result.plan)
+    assert lines(rig, NoteKind.PROFILE) == ["Name is Rodrigo"]
+
+    await owner_turn(rig, "My name is Rodrigo De Sousa, by the way.")
+    await run_pass(rig, FactsModel(facts(("profile", "name", "Name: Rodrigo De Sousa"))))
+    assert lines(rig, NoteKind.PROFILE) == ["Name: Rodrigo De Sousa"]
+
+
+async def test_a_profile_key_outside_the_closed_set_is_refused(rig: ChatRig) -> None:
+    text = "Remember my shoe size."
+    stored = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="tg_key",
+        text=text,
+    )
+    bad = Call("memory", {"action": "profile", "text": "Shoe size 42", "key": "shoes"})
+    script = Script([bad, "ok"])
+    await rig.turn(
+        script,
+        text,
+        message_id="tg_key",
+        message_event=stored.event_id,
+        session_id=stored.session_id,
+        before_seq=stored.seq,
+    )
+    assert "error: invalid_input" in script.shown[1] and lines(rig, NoteKind.PROFILE) == []

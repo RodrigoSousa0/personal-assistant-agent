@@ -67,6 +67,7 @@ from pa.agents.chat_context import (
 )
 from pa.agents.chat_state import TurnState
 from pa.agents.evidence import EvidenceItem, EvidenceKind, Retriever
+from pa.agents.fact_keys import MANY_VALUED, FactKey
 from pa.agents.shipped_skills import ShippedSkill, shipped_names, shipped_skill
 from pa.agents.tokens import estimate_tokens
 from pa.channel.commands import (
@@ -110,7 +111,7 @@ from pa.db.store import Store
 from pa.memory.agenda import AgendaReader, split_text
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.feedback import FeedbackService
-from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+from pa.memory.notes import NoteChange, NoteKind, NoteSource, OwnerNotes
 from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, resolve_time
 from pa.obligations.reminders import snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
@@ -1158,20 +1159,48 @@ def _derived(deps: ToolDeps) -> tuple[str, ...]:
     return () if deps.message_event is None else (f"event:{deps.message_event}",)
 
 
+def _profile_key(key: str) -> str | None:
+    """A profile line's key from the closed set of the owner-facts pass, only for a key that has
+    one value (name, age...): a bad key is refused, and a many-valued key keeps no key, as there."""
+    if not key:
+        return None
+    try:
+        chosen = FactKey(key.strip().lower())
+    except ValueError:
+        allowed = ", ".join(k.value for k in FactKey)
+        raise PaError(ErrorCategory.INVALID_INPUT, f"key is one of: {allowed}") from None
+    return None if chosen in MANY_VALUED else chosen.value
+
+
+def _save_or_update(deps: ToolDeps, kind: NoteKind, text: str, key: str | None) -> NoteChange:
+    """Blocking. A keyed profile line replaces the line already under that key, so the chat path
+    and the owner-facts pass never leave two lines for one fact."""
+    env, state = deps.env, deps.state
+    current = None if key is None else env.notes.get_by_key(deps.ctx, kind, key)
+    if current is not None:
+        return env.notes.update(
+            deps.ctx,
+            current.note_id,
+            text=text,
+            turn_id=state.turn_id,
+            source=NoteSource.MODEL_FROM_MESSAGE,
+            derived_from=_derived(deps),
+        )
+    return env.notes.save(
+        deps.ctx,
+        kind=kind,
+        text=text,
+        source=NoteSource.MODEL_FROM_MESSAGE,
+        turn_id=state.turn_id,
+        key=key,
+        derived_from=_derived(deps),
+    )
+
+
 async def _write_note(deps: ToolDeps, kind: NoteKind, text: str, key: str | None, verb: str) -> str:
     edits_required(deps)
     env, state = deps.env, deps.state
-    change = await env.blocking(
-        lambda: env.notes.save(
-            deps.ctx,
-            kind=kind,
-            text=text,
-            source=NoteSource.MODEL_FROM_MESSAGE,
-            turn_id=state.turn_id,
-            key=key,
-            derived_from=_derived(deps),
-        )
-    )
+    change = await env.blocking(lambda: _save_or_update(deps, kind, text, key))
     for gone in change.evicted:
         state.add_effect(object_line("forgot", gone.text, state.language))
         state.unsupply(f"note:{gone.note_id}")
@@ -1228,10 +1257,12 @@ async def memory(
     action: Literal["save", "profile", "update", "forget"],
     text: str = "",
     note: str = "",
+    key: str = "",
 ) -> str:
     """Remember, correct or forget what the owner stated: notes (`save`, `update`, `forget`) and
-    profile lines (`profile`). Every edit is a history row, and the line under the reply says
-    what was kept."""
+    profile lines (`profile`). A profile line may name a `key` (name, age, language, study,
+    home_city, nationality) so a new value replaces the old one. Every edit is a history row, and
+    the line under the reply says what was kept."""
     deps = ctx.deps
 
     async def body() -> str:
@@ -1245,14 +1276,17 @@ async def memory(
             )
         if action in ("save", "profile"):
             kind = NoteKind.PROFILE if action == "profile" else NoteKind.NOTE
-            return await _write_note(deps, kind, text, None, "saved")
+            keyed = _profile_key(key) if action == "profile" else None
+            return await _write_note(deps, kind, text, keyed, "saved")
         if action == "update":
             return await _update_note(deps, note, text)
         if action == "forget":
             return await _forget_note(deps, note)
         raise PaError(ErrorCategory.INVALID_INPUT, "action is save, profile, update or forget")
 
-    return await guarded(ctx, "memory", {"a": action, "t": text, "n": note}, body, effect=True)
+    return await guarded(
+        ctx, "memory", {"a": action, "t": text, "n": note, "k": key}, body, effect=True
+    )
 
 
 def _skill_md(name: str, description: str, body: str) -> str:
