@@ -2604,7 +2604,7 @@ The admission guard and the chat-role renderers count estimated **tokens**, not 
 
 ## The John AI chat agent (D4.17b; AD-30)
 
-Every free-text message of the owner, from Telegram, the `john` session and `john ask`, reaches one
+Every free-text message of the owner, from Telegram or the `john` session, reaches one
 Pydantic AI agent on the local model (`src/pa/agents/chat.py`). The model is an LLM with tools: it
 decides whether to answer, read or change something. No regex, keyword list or phrase list looks at
 what the owner or the model wrote; code checks argument types and ranges, the provenance of IDs, the

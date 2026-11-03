@@ -250,7 +250,7 @@ async def test_the_tool_builds_no_task_itself_and_goes_through_the_one_seam() ->
 
     source = inspect.getsource(module)
     assert "create_owner_authored(" not in source and "record_owner_slots(" not in source
-    assert module.seam_create_flight_task is flight_tasks.create_flight_task
+    assert module.flight_tasks is flight_tasks and not hasattr(module, "create_flight_task")
     assert "TODO" not in source and "FIXME" not in source
 
 

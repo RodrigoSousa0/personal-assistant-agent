@@ -1,6 +1,6 @@
 """The John AI chat agent: one Pydantic AI agent per owner turn (AD-30, D4.17b).
 
-Every free-text turn of the owner, from Telegram, the `john` session or `john ask`, reaches
+Every free-text turn of the owner, from Telegram or the `john` session, reaches
 `ChatAgent.run` through the one compose path (`pa.ops.ask_compose`). The agent is an LLM with
 tools, not a router: the model reads the context pack and decides, by itself, whether to answer,
 to read something or to change something. No regex, keyword list or phrase list looks at what the

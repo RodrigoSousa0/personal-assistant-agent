@@ -64,7 +64,7 @@ from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
 from pa.obligations.service import is_open
 
-# The owner's own surfaces: a Telegram chat turn and the John AI CLI session or `john ask`.
+# The owner's own surfaces: a Telegram chat turn and the John AI CLI session.
 _OWNER_CHAT_CHANNELS = frozenset({TrustedChannel.OWNER_CHAT, TrustedChannel.CLI})
 MAX_PAYLOAD_BYTES = 32768  # the table's CHECK; refuse here with a typed error instead
 _EVIDENCE = TypeAdapter(tuple[EvidenceRef, ...])

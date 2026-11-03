@@ -69,7 +69,7 @@ def cli_language() -> str:
     English when the locale is unset, `C` or not a language tag. The CLI has no sender whose
     language a transport reports, so the operating system's setting stands in for it: the
     locale module first, then the POSIX environment, then the Windows user locale. This is the
-    one reader of it (the terminal session and `john ask` both use it)."""
+    one reader of it (the terminal session uses it)."""
     try:
         name = locale.getlocale()[0]
     except (ValueError, TypeError):

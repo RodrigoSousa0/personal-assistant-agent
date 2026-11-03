@@ -9,8 +9,8 @@ module a `ConfirmationRequest`, and the transport shows it:
   confirm button's `callback_data` is the issued one-use token; the cancel button's is an opaque
   per-notice token. The tap is handled by `pa.channel.tap_handler`, which consumes or declines the
   confirmation and, on confirm, dispatches and tells the owner the result.
-- **CLI** (`CliConfirmations`): a `y/N` prompt in the terminal. Without a terminal (`john ask`
-  from a script, a pipe) nothing is asked: the result is `Not done: needs confirmation` and the
+- **CLI** (`CliConfirmations`): a `y/N` prompt in the terminal. Without a terminal (a script,
+  a pipe) nothing is asked: the result is `Not done: needs confirmation` and the
   `john` command to run, and the change stays unconfirmed until it expires.
 
 **Background proposals (AD-30 12.2).** The same notice serves a proposal John AI made itself

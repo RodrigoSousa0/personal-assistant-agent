@@ -172,3 +172,20 @@ def test_the_harness_keeps_its_module_entry_and_a_run_process_stays_free_of_scor
     parser = _build_parser(scoring=False)
     (sub,) = (a for a in parser._actions if isinstance(a, argparse._SubParsersAction))  # pyright: ignore[reportPrivateUsage] - the registered commands
     assert "validate" not in sub.choices and "run" in sub.choices
+
+
+def test_no_text_names_a_command_that_does_not_exist() -> None:
+    """`john ask` was removed; the owner's text goes to the `john` session. Docs and comments
+    must not send a person to it, and the demo must use `john`, not the old `pa` spelling."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    assert "ask" not in registered("john")
+    files = [
+        *(root / "src").rglob("*.py"),
+        root / "docs" / "operations.md",
+        root / "docs" / "demo.md",
+    ]
+    named = [str(f) for f in files if "john ask" in f.read_text(encoding="utf-8")]
+    assert named == []
+    assert "uv run pa " not in (root / "docs" / "demo.md").read_text(encoding="utf-8")

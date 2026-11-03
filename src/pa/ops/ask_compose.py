@@ -1,11 +1,10 @@
-"""The one compose path of the chat agent (AD-30, D4.17b), shared by Telegram, the `john` session
-and `john ask`.
+"""The one compose path of the chat agent (AD-30, D4.17b), for Telegram and the `john` session.
 
 `ChatParts` is the static half of the chat agent's wiring (the context reader, the notes, the
 skills, the retrieval, the calendar adapter), built once by `pa.app`; each transport adds its own
 control IDs and `blocking` function with `ChatParts.agent` and then calls `answer_chat`. Telegram
-(the supervisor), the `john` session and `john ask` all take that one path, so the same scripted
-turn gives the same reply, effects and provenance in all three.
+(the supervisor) and the `john` session take that one path, so the same scripted turn gives
+the same reply, effects and provenance in both.
 
 Reading is by owner-bound services; the tools write through the services that own the rule.
 """
