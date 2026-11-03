@@ -16,11 +16,13 @@ The masked account arrives as five stars and is drawn in the glyph set's mask ch
 from __future__ import annotations
 
 import getpass
+import importlib
 import re
 import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from typing import IO
 
 from rich.cells import cell_len
 from rich.spinner import Spinner
@@ -83,7 +85,9 @@ class RichConsole:
         read_secret: Callable[[str], str] = getpass.getpass,
         stdin_tty: bool = True,
         monotonic: Callable[[], float] = time.monotonic,
+        qr_writer: Callable[[bytes, IO[str]], None] | None = None,
     ) -> None:
+        self._qr_writer = qr_writer or _segno_writer
         self._ui = ui
         self._sections = tuple(s for s in sections if s != "next")
         self._read = read
@@ -199,6 +203,23 @@ class RichConsole:
             indent=2,
             hang=5,
         )
+
+    # --- the QR code (WhatsApp, D11.7d) -------------------------------------------------------
+
+    def can_draw_qr(self) -> bool:
+        """Only a live terminal that shows Unicode: half-block characters drawn on anything else
+        come out as a pattern no phone can scan."""
+        profile = self._ui.profile
+        return profile.live and profile.unicode and not profile.legacy
+
+    def draw_qr(self, payload: bytes) -> None:
+        """Draw the pairing code in the terminal (segno's compact half-blocks) and keep it on the
+        screen above the wait line."""
+        self._clear_live()
+        self._stop_spinner()
+        self._ui.blank()
+        self._qr_writer(payload, self._ui.console.file)
+        self._ui.blank()
 
     # --- say ----------------------------------------------------------------------------------
 
@@ -476,6 +497,8 @@ class RichConsole:
                 ui.row(Marker.FAILED, label, detail, label_width=width)
             case StepState.TODO:
                 ui.row(Marker.TODO_OPTIONAL, label, detail, label_width=width)
+            case StepState.WARNED:
+                ui.row(Marker.ATTENTION, label, detail, label_width=width)
             case _:
                 ui.row(Marker.SKIPPED, label, detail, label_width=width)
         current.rows += 1
@@ -624,6 +647,12 @@ class RichConsole:
         """Leave the terminal clean: no live line, no spinner."""
         self._clear_live()
         self._stop_spinner()
+
+
+def _segno_writer(payload: bytes, out: IO[str]) -> None:
+    """segno ships with Neonize; it is imported only when a code is drawn."""
+    segno = importlib.import_module("segno")
+    segno.make_qr(payload).terminal(out=out, compact=True)
 
 
 def _capital(text: str) -> str:

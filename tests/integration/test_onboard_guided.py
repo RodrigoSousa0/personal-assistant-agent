@@ -69,7 +69,8 @@ def test_every_step_is_skippable_and_a_second_run_resumes_without_asking_the_nam
 
     assert world.run() == 0, again.text
 
-    assert again.prompts == [SOURCES_QUESTION]  # only the declined, optional step is offered again
+    # Only the declined, optional accounts are offered again.
+    assert again.prompts == [SOURCES_QUESTION, onboard.WHATSAPP_QUESTION]
     assert again.states("settings") == [StepState.ALREADY]
     assert again.states("skills")  # the list is shown every time, and asks nothing
 
@@ -79,8 +80,8 @@ def test_the_skills_step_lists_the_groups_and_asks_nothing(tmp_path: Path) -> No
 
     assert world.run() == 0
 
-    text = world.console.text
-    assert "Built in:" in text and "Written by John AI:" in text and "Installed by you:" in text
+    names = [name for name, _, _ in world.console.steps if name.startswith("skills: ")]
+    assert names == ["skills: built in", "skills: by john", "skills: by you", "skills: calendar"]
     assert [p for p in world.console.prompts if "skill" in p.lower()] == []
 
 

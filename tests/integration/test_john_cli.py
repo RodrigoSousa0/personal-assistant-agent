@@ -55,8 +55,12 @@ class ScriptedRich(RichConsole):
                 "Home airport" in prompt
                 or "read flight prices" in prompt
                 or "Connect Gmail and Google Calendar" in prompt  # sources: unscripted is a no
+                or "Connect WhatsApp" in prompt  # D11.7d: so is the optional WhatsApp offer
+                or "Add a web site" in prompt  # and the web step: no address, no search
+                or "Turn on web search" in prompt
             ):
-                return "" if "Home airport" in prompt else "n"  # the travel section (D6.8)
+                skip = "Home airport" in prompt or "Add a web site" in prompt
+                return "" if skip else "n"  # the travel section (D6.8)
             return self.answers.pop(0)
 
         def read_secret(prompt: str) -> str:

@@ -55,9 +55,10 @@ import os
 import re
 import sqlite3
 import sys
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -101,6 +102,8 @@ from pa.connectors.google_auth import (
     import_client,
     run_google_command,
 )
+from pa.connectors.neonize_bridge import BridgeLog, log_path, whatsapp_dir
+from pa.connectors.whatsapp import ChatExclusions
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
 from pa.core.models import (
@@ -140,12 +143,17 @@ from pa.ops.run_status import lock_is_held
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.service import PROBLEM_SUMMARY, ServiceError, ServiceHost, install, read_status
 from pa.ops.setup_steps import command_for_source
-from pa.ops.sources import SourceRegistry
+from pa.ops.sources import ChatRow, SourceRegistry, chat_rows, set_chat_excluded
 from pa.ops.storage import StorageGuard, find_repo_root
 from pa.web.search import KEY_NAME, WebSearchState, read_key, web_search_state
 
 if TYPE_CHECKING:  # annotations only: the runtime pulls in the model libraries
     from pa.ops.runtime import RuntimeParts
+    from pa.web.fetch import Fetcher
+
+# Links WhatsApp: (data folder, emit, draw the QR, settings) -> exit code. The default is the same
+# Neonize pairing as `john whatsapp pair`, with the QR drawn by the console (D11.7d).
+WhatsAppPair = Callable[[Path, Callable[[str], None], Callable[[bytes], None], Settings], int]
 
 __all__ = [
     "FIXTURE_TELEGRAM_NOTE",
@@ -189,6 +197,7 @@ class StepState(StrEnum):
     FAILED = "failed"
     ALREADY = "already"
     TODO = "todo"
+    WARNED = "warned"  # a `!` row: something to look at that does not stop the run
 
 
 # What a line is, so a front end can style it: plain text, a hint (why, or what to try), a link to
@@ -266,6 +275,7 @@ class PlainConsole:
             StepState.FAILED: "!!!",
             StepState.ALREADY: "  -",
             StepState.TODO: "  ?",
+            StepState.WARNED: "  !",
         }[state]
         if state is StepState.ALREADY:
             detail = f"already done: {detail}" if detail else "already done"
@@ -436,6 +446,13 @@ class OnboardSeams:
     # The autostart section (D11.3c): the Task Scheduler seam. A test passes a host with a fake
     # `schtasks`; the default is the real machine, which only a Windows computer answers for.
     service: ServiceHost | None = None
+    # The WhatsApp, web and skills steps (D11.7d): the pairing, the web fetcher (and its sleep, so a
+    # test crawls instantly) and the three skill groups. Tests pass fakes; Neonize never runs in
+    # one.
+    whatsapp_pair: WhatsAppPair | None = None
+    web_fetcher: Fetcher | None = None
+    web_sleep: Callable[[float], Awaitable[None]] | None = None
+    skill_groups: Callable[[OnboardContext], SkillGroups] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1416,9 +1433,39 @@ CANNOT_SEE: tuple[tuple[str, str, str], ...] = (
 _SOURCE_KIND = {"gmail": "email", "google_calendar": "calendar", "whatsapp": "whatsapp"}
 
 
+WHATSAPP_QUESTION = "Connect WhatsApp now?"
+EXCLUDE_QUESTION = "Chats to leave out, for example 1 3"
+WHATSAPP_COMMAND = command_for_source("whatsapp")  # john whatsapp pair
+WHATSAPP_ONBOARD = f"{ONBOARD} whatsapp"
+PICKER_SHOWN = 4
+PAIR_TIMEOUT_S = 240.0
+PAIR_LINGER_S = 60.0
+TEST_DAYS = 30
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _whatsapp_connected(ctx: OnboardContext) -> bool:
+    return _provider_states(ctx, ("whatsapp",)).get("whatsapp") == "active"
+
+
 def _sources_check(ctx: OnboardContext) -> SectionStatus:
-    if _google_check(ctx).done:
-        return SectionStatus("sources", True, "Gmail and Google Calendar connected", required=False)
+    google, whatsapp = _google_check(ctx).done, _whatsapp_connected(ctx)
+    if google and whatsapp:
+        return SectionStatus(
+            "sources", True, "Gmail, Google Calendar and WhatsApp connected", required=False
+        )
+    if google:
+        return SectionStatus(
+            "sources",
+            False,
+            "Gmail and Google Calendar connected; WhatsApp not connected: John AI cannot see "
+            "your chats",
+            WHATSAPP_ONBOARD,
+            required=False,
+        )
     return SectionStatus(
         "sources",
         False,
@@ -1429,8 +1476,9 @@ def _sources_check(ctx: OnboardContext) -> SectionStatus:
 
 
 def _sources_run(ctx: OnboardContext) -> str:
-    """Offer the Google accounts. A no ends the step as a to-do row (never a failed run): the
-    summary then says what John AI cannot see and which command connects it."""
+    """Offer the Google accounts, then WhatsApp. A no ends the step as a to-do row (never a failed
+    run): the summary then says what John AI cannot see and which command connects it. The two
+    offers are independent: declining Google still offers WhatsApp."""
     status = _sources_check(ctx)
     if status.done:
         return status.detail
@@ -1439,17 +1487,327 @@ def _sources_run(ctx: OnboardContext) -> str:
         raise OnboardStop("demo mode uses demo sources, never your accounts", fix)
     if not ctx.interactive:
         raise OnboardStop(status.detail, fix)
-    ctx.console.say(
-        "Without them John AI cannot see your mail or your calendar. It only reads there; "
-        "the sign-in stays on this computer.",
-        kind="hint",
+    stopped: OnboardStop | None = None
+    if not _google_check(ctx).done:
+        ctx.console.say(
+            "Without them John AI cannot see your mail or your calendar. It only reads there; "
+            "the sign-in stays on this computer.",
+            kind="hint",
+        )
+        if ctx.console.confirm(SOURCES_QUESTION, default=False):
+            try:
+                _google_run(ctx)
+            except OnboardStop as stop:
+                stopped = stop
+        else:
+            stopped = OnboardStop(status.detail, fix)
+    if not _whatsapp_connected(ctx):
+        try:
+            _whatsapp_run(ctx)
+        except OnboardStop as stop:
+            stopped = stopped or stop
+    if stopped is not None:
+        raise stopped
+    return _sources_check(ctx).detail
+
+
+# --- WhatsApp (D11.7d, AD-31) -----------------------------------------------------------------
+
+
+def _whatsapp_check(ctx: OnboardContext) -> SectionStatus:
+    if _whatsapp_connected(ctx):
+        return SectionStatus("whatsapp", True, "WhatsApp connected", required=False)
+    return SectionStatus(
+        "whatsapp",
+        False,
+        "WhatsApp not connected: John AI cannot see your chats",
+        WHATSAPP_ONBOARD,
+        required=False,
     )
-    if not ctx.console.confirm(SOURCES_QUESTION, default=False):
-        raise OnboardStop(status.detail, fix)
-    return _google_run(ctx)
 
 
-# --- skills (list only, R5) -------------------------------------------------------------------
+def _whatsapp_copy(days: int) -> str:
+    kept = (
+        f"drops the message text {days} days after it has been read"
+        if days
+        else "drops the message text as soon as it has been read"
+    )
+    return (
+        "John AI reads every chat on your account, groups included, and never sends a WhatsApp "
+        "message. It keeps what each chat tells it (tasks, plans, people, preferences) and "
+        f"{kept}. It links like WhatsApp Web, through an unofficial bridge: WhatsApp may "
+        "restrict accounts that use one."
+    )
+
+
+def _pair_whatsapp(
+    data_dir: Path,
+    emit: Callable[[str], None],
+    render_qr: Callable[[bytes], None],
+    settings: Settings,
+) -> int:
+    """The pairing of `john whatsapp pair` with the QR drawn by the console. It builds the same
+    bridge as `run_whatsapp_pair_command`, which cannot take a QR callback and is not changed."""
+    from pa.connectors import neonize_bridge as bridge_module
+    from pa.core.ids import ConnectionId
+    from pa.ops.live_probes import ensure_outside_repository
+
+    try:
+        ensure_outside_repository(data_dir)
+        key = bridge_module.load_or_create_hash_key(open_windows_secret_store())
+        client, classes = bridge_module.open_neonize(bridge_module.session_path(data_dir))
+        mode, checked = bridge_module._pairing_mode(settings)
+        bridge = bridge_module.NeonizeBridge(
+            data_dir=data_dir,
+            client=client,
+            events=classes,
+            hasher=bridge_module.IdHasher(key),
+            connection_id=ConnectionId("conn_whatsapp_probe"),
+            mode=mode,
+            storage_checked=checked,
+            exclusions=ChatExclusions(whatsapp_dir(data_dir)),
+        )
+    except PaError as exc:
+        emit(exc.failure.message)
+        return 1
+    try:
+        return asyncio.run(
+            bridge_module.pair_account(
+                bridge,
+                emit=emit,
+                render_qr=render_qr,
+                timeout_s=PAIR_TIMEOUT_S,
+                linger_s=PAIR_LINGER_S,
+            )
+        )
+    finally:
+        bridge.close()
+
+
+def _whatsapp_linked(data_dir: Path) -> bool:
+    """A bridge log with chats in it: the phone linked this computer before (a run that stopped at
+    the picker resumes there instead of drawing a second QR code)."""
+    if not log_path(data_dir).is_file():
+        return False
+    try:
+        return bool(chat_rows(data_dir))
+    except (PaError, OSError, sqlite3.Error):
+        return False
+
+
+def _parse_choice(answer: str, count: int) -> tuple[int, ...] | None:
+    """The numbers typed at the picker (`1 3`, `1,3`), each in 1..count; None when any is not."""
+    picked: list[int] = []
+    for token in answer.replace(",", " ").split():
+        if not token.isdecimal() or not 1 <= int(token) <= count:
+            return None
+        if int(token) not in picked:
+            picked.append(int(token))
+    return tuple(picked)
+
+
+def _chat_line(number: int, row: ChatRow) -> str:
+    kind = "group" if row.is_group else "chat"
+    return f"{number:>3}  {kind:<5} {row.short}  {_plural(row.events, 'message', 'messages')}"
+
+
+def _pick_exclusions(ctx: OnboardContext, rows: Sequence[ChatRow]) -> tuple[ChatRow, ...]:
+    """Show the chats, busiest first, and ask which to leave out. Enter or 0 leaves none out; `m`
+    shows the rest. Every chat is read unless it is named here (AD-31): nothing is picked to opt
+    in."""
+    console = ctx.console
+    ordered = sorted(rows, key=lambda row: (-row.events, row.short))
+    shown = min(PICKER_SHOWN, len(ordered))
+    console.say("Is there a chat John AI should never read? Busiest first:", kind="hint")
+    for number, row in enumerate(ordered[:shown], start=1):
+        console.say(_chat_line(number, row))
+    more = len(ordered) - shown
+    if more:
+        console.say(f"+{more} more: type m to see them", kind="hint")
+    console.say("Press Enter for none.", kind="hint")
+    for attempt in range(1, MAX_TRIES + 1):
+        answer = console.ask(EXCLUDE_QUESTION).strip().lower()
+        if answer in {"", "0"}:
+            return ()
+        if answer == "m":
+            for number, row in enumerate(ordered, start=1):
+                console.say(_chat_line(number, row))
+            continue
+        chosen = _parse_choice(answer, len(ordered))
+        if chosen is not None:
+            return tuple(ordered[number - 1] for number in chosen)
+        console.say(
+            f"Type the numbers of the chats, for example 1 3, or press Enter. "
+            f"Try {attempt} of {MAX_TRIES}.",
+            kind="warn",
+        )
+    raise OnboardStop("The chats to leave out were not understood", WHATSAPP_ONBOARD)
+
+
+def _count_whatsapp(ctx: OnboardContext, days: int = TEST_DAYS) -> int:
+    """Messages of the last `days` days in the bridge log, without the chats the owner left out.
+    Counts only: no text is read into the answer."""
+    data_dir = ctx.settings.data_dir
+    left_out = ChatExclusions(whatsapp_dir(data_dir)).chats
+    since = ctx.clock.now() - timedelta(days=days)
+    log = BridgeLog(log_path(data_dir))
+    try:
+        total = 0
+        after: int | None = None
+        while True:
+            page = log.read(after, 500)
+            if not page.events:
+                return total
+            total += sum(
+                1
+                for event in page.events
+                if event.kind.value == "message"
+                and event.chat_id not in left_out
+                and event.sent_at is not None
+                and event.sent_at >= since
+            )
+            after = page.events[-1].seq
+    finally:
+        log.close()
+
+
+def _whatsapp_run(ctx: OnboardContext) -> str:
+    """Link WhatsApp as a linked device, read every chat, leave out the chats the owner names and
+    register the connection. The exclusions are written before the connection exists, so no chat
+    the owner left out is ever read (AD-31). Optional: the default answer is no."""
+    console, seams = ctx.console, ctx.seams
+    if not _instance_check(ctx).done:
+        raise OnboardStop("the instance is not set up yet", ONBOARD_INSTANCE)
+    status = _whatsapp_check(ctx)
+    if status.done:
+        return status.detail
+    if not ctx.interactive:  # scanning a code and picking chats need the owner
+        raise OnboardStop("WhatsApp needs you at the keyboard", WHATSAPP_ONBOARD)
+    if ctx.settings.mode is RuntimeMode.FIXTURE and not seams.synthetic:
+        raise OnboardStop(
+            "demo mode never connects a real WhatsApp account: it skips the storage checks",
+            f"set PA_MODE=personal in {seams.env_path.name}, then run {WHATSAPP_ONBOARD}",
+        )
+    data_dir = ctx.settings.data_dir
+    console.say(_whatsapp_copy(ctx.settings.chat_body_days), kind="hint")
+    if not console.confirm(WHATSAPP_QUESTION, default=False):
+        raise OnboardStop(status.detail, WHATSAPP_ONBOARD)
+    if _whatsapp_linked(data_dir):
+        console.step("whatsapp: linked", StepState.ALREADY, "this computer is already linked")
+    else:
+        can_draw, draw = _hook(console, "can_draw_qr"), _hook(console, "draw_qr")
+        if can_draw is None or draw is None or not can_draw():
+            console.say(
+                "This terminal cannot draw the QR code. Run john whatsapp pair in Windows "
+                "Terminal.",
+                kind="warn",
+            )
+            raise OnboardStop("WhatsApp is not linked", WHATSAPP_COMMAND)
+        console.say(
+            "On your phone, open WhatsApp, then Settings, Linked devices, Link a device, and "
+            "scan this code:",
+            kind="hint",
+        )
+        lines: list[str] = []
+        pair = seams.whatsapp_pair or _pair_whatsapp
+
+        def show(payload: bytes) -> None:
+            draw(payload)
+
+        code = pair(data_dir, lines.append, show, ctx.settings)
+        if code != 0:
+            raise OnboardStop(
+                f"WhatsApp did not link: {lines[-1] if lines else 'no answer from the bridge'}",
+                WHATSAPP_COMMAND,
+            )
+        console.step("whatsapp: linked", StepState.DONE, "this computer is now a linked device")
+    rows = chat_rows(data_dir)
+    console.step(
+        "whatsapp: chats",
+        StepState.DONE,
+        f"John AI saw {_plural(len(rows), 'chat', 'chats')} and will read all of them",
+    )
+    if rows:
+        left_out = _pick_exclusions(ctx, rows)
+        for row in left_out:
+            set_chat_excluded(data_dir, row.ref, True)
+        if left_out:
+            console.step(
+                "whatsapp: left out",
+                StepState.DONE,
+                f"{_plural(len(left_out), 'chat', 'chats')}. John AI never reads "
+                f"{'it' if len(left_out) == 1 else 'them'}.",
+            )
+    onboarding = OnboardingSeams(
+        secrets=ctx.secret_store(),
+        principals=seams.google_principals,
+        guard=seams.guard,
+        clock=ctx.clock,
+        synthetic=seams.synthetic,
+    )
+    connect = argparse.Namespace(
+        command="connect",
+        provider="whatsapp",
+        owner=None,
+        db=None,
+        list_chats=False,
+        chat=[],
+        remove=[],
+    )
+    said: list[str] = []
+    if run_onboarding_command(connect, ctx.settings, said.append, onboarding) != 0:
+        raise OnboardStop(
+            f"WhatsApp could not be connected: {said[-1] if said else 'see the log'}",
+            WHATSAPP_ONBOARD,
+        )
+    try:
+        count = _count_whatsapp(ctx)
+    except (PaError, OSError, sqlite3.Error):
+        console.step("whatsapp: test", StepState.WARNED, "John AI could not count the messages")
+    else:
+        what = "no messages" if count == 0 else _plural(count, "message", "messages")
+        console.step(
+            "whatsapp: test",
+            StepState.DONE,
+            f"{what} from the last {TEST_DAYS} days {'is' if count == 1 else 'are'} ready for "
+            "John AI when it runs",
+        )
+    return "WhatsApp connected"
+
+
+# --- skills (the three groups, no question, D11.7d) -------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class SkillGroups:
+    """The skills in the three groups of the step: built in, written by John AI, installed by
+    the owner. Names only; a skill never adds a tool."""
+
+    built_in: tuple[str, ...]
+    by_john: tuple[str, ...] = ()
+    by_you: tuple[str, ...] = ()
+
+
+def _skill_groups(ctx: OnboardContext) -> SkillGroups:
+    if ctx.seams.skill_groups is not None:
+        return ctx.seams.skill_groups(ctx)
+    built_in = tuple(skill.name for skill in shipped_skills())
+    owner, db = ctx.settings.run_owner, ctx.db
+    if not owner or not db.is_file():
+        return SkillGroups(built_in)
+    try:
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return SkillGroups(built_in)
+    try:
+        rows = conn.execute(
+            "SELECT name FROM chat_skills WHERE owner_id = ? ORDER BY name", (owner,)
+        ).fetchall()
+    except sqlite3.Error:
+        rows = []
+    finally:
+        conn.close()
+    return SkillGroups(built_in, tuple(str(row[0]) for row in rows))
 
 
 def _skills_check(ctx: OnboardContext) -> SectionStatus:
@@ -1457,13 +1815,57 @@ def _skills_check(ctx: OnboardContext) -> SectionStatus:
 
 
 def _skills_run(ctx: OnboardContext) -> str:
-    """List the skills in their groups and ask nothing: a skill adds no tool, and the chat agent
-    writes its own text skills when asked (AD-30), so there is no choice to make here."""
-    shipped = sorted(skill.name for skill in shipped_skills())
-    ctx.console.say(f"Built in: {', '.join(shipped)}")
-    ctx.console.say("Written by John AI: none yet. Ask it in the chat to write one.", kind="hint")
-    ctx.console.say("Installed by you: none.", kind="hint")
-    return f"{len(shipped)} built in"
+    """List the skills in their three groups and ask nothing: a skill adds no tool, and the chat
+    agent writes its own text skills when asked (AD-30), so there is no choice to make here."""
+    console = ctx.console
+    console.say(
+        "Skills are short notes that tell John AI which tool to use and when, for example for "
+        '"what do I have this week?".',
+        kind="hint",
+    )
+    console.say(
+        "A skill never gives John AI a new tool: it can only reveal tools John AI already has. "
+        "John AI may write text-only skills of its own; you can read, turn off and delete them.",
+        kind="hint",
+    )
+    groups = _skill_groups(ctx)
+    searching = _web_state(ctx) is WebSearchState.ON
+    built = ", ".join(
+        f"{name} (not set up)" if name == "web-search" and not searching else name
+        for name in groups.built_in
+    )
+    console.step("skills: built in", StepState.DONE, built)
+    if groups.by_john:
+        console.step("skills: by john", StepState.DONE, ", ".join(groups.by_john))
+    else:
+        console.step(
+            "skills: by john",
+            StepState.SKIPPED,
+            "none yet: it writes one when you teach it a routine",
+        )
+    if groups.by_you:
+        console.step("skills: by you", StepState.DONE, ", ".join(groups.by_you))
+    else:
+        console.step("skills: by you", StepState.SKIPPED, "none installed")
+    console.say(
+        "Calendar: when you ask, John AI adds, moves or deletes events in your main Google "
+        "Calendar, with no separate approval. It asks with one button first when it read a "
+        "message or page in that turn, or when the event has guests. Nobody is invited or "
+        "emailed.",
+        kind="hint",
+    )
+    if _google_states(ctx).get("google_calendar") != "active":
+        console.step("skills: calendar", StepState.SKIPPED, "off: it needs Google Calendar first")
+    elif _calendar_changes_enabled(ctx):
+        console.step(
+            "skills: calendar", StepState.DONE, "John AI can change your calendar when you ask"
+        )
+    else:
+        console.step(
+            "skills: calendar", StepState.WARNED, "Google does not allow changes to events yet"
+        )
+        console.say(owner_command("google", "consent"), kind="command")
+    return f"{len(groups.built_in)} built in"
 
 
 def _cannot_see(ctx: OnboardContext) -> tuple[tuple[str, str], ...]:
@@ -1644,30 +2046,152 @@ def _web_check(ctx: OnboardContext) -> SectionStatus:
     return SectionStatus("web", False, "not set up (optional)", WEB_COMMAND, required=False)
 
 
+SITE_QUESTION = "Add a web site John AI may read? Paste its address, or press Enter to skip"
+SITE_AGAIN_QUESTION = "Add another web site? Paste its address, or press Enter to skip"
+SITE_CONFIRM_QUESTION = "Let John AI read pages under {address}?"
+SEARCH_QUESTION = "Turn on web search? It needs a Tavily API key."
+FIRST_READ_PAGES = 20
+FIRST_READ_SECONDS = 60.0
+
+
+def _add_site(ctx: OnboardContext, address: str) -> tuple[str, int | None] | None:
+    """Register one trusted site through `SitesService`, the code behind `/sites add`: the
+    proposal (which refuses `http://`), the owner's yes, the confirmation, then a bounded first
+    read. Returns (host, pages read or None when the read did not finish), or None on a no."""
+    import anyio
+
+    from pa.core.models import TrustedChannel, issue_trusted_context
+    from pa.db.store import open_store
+    from pa.memory.chunk_index import ChunkIndex
+    from pa.web.commands import SitesCaller
+    from pa.web.crawl import CrawlLimits, SiteCrawler
+    from pa.web.fetch import HttpxFetcher
+    from pa.web.reference import ReferenceIndex
+    from pa.web.registry import SiteRegistry
+    from pa.web.wiring import build_sites_service, reference_limits
+
+    store = open_store(ctx.db, mode=ctx.settings.mode)
+    try:
+        trusted = issue_trusted_context(ctx.owner, TrustedChannel.CLI, ctx.settings.mode)
+        caller = SitesCaller(trusted, "onboard")
+        sites = build_sites_service(store, ctx.clock, ctx.settings)
+        proposal = sites.add(caller, address)
+        if not ctx.console.confirm(SITE_CONFIRM_QUESTION.format(address=address), default=True):
+            return None
+        sites.confirm(caller, proposal.code)
+        owned = ctx.seams.web_fetcher is None
+        fetcher = HttpxFetcher.create() if ctx.seams.web_fetcher is None else ctx.seams.web_fetcher
+        crawler = SiteCrawler(
+            fetcher,
+            limits=CrawlLimits(pages=FIRST_READ_PAGES, total_timeout_s=FIRST_READ_SECONDS),
+            clock=ctx.clock,
+            sleep=ctx.seams.web_sleep or anyio.sleep,
+        )
+        reference = ReferenceIndex(
+            SiteRegistry(store),
+            ChunkIndex(store),
+            crawler,
+            clock=ctx.clock,
+            limits=reference_limits(ctx.settings),
+        )
+
+        async def read() -> int | None:
+            try:
+                report = await asyncio.wait_for(
+                    reference.refresh_site(trusted, proposal.host),
+                    timeout=FIRST_READ_SECONDS + 5,
+                )
+            except (PaError, TimeoutError):
+                return None
+            finally:
+                if owned and isinstance(fetcher, HttpxFetcher):
+                    await fetcher.aclose()  # on the loop that used it
+            return report.fetched
+
+        return proposal.host, asyncio.run(read())
+    finally:
+        store.close()
+
+
 def _web_run(ctx: OnboardContext) -> str:
+    """The step: trusted web sites first (the same `SitesService` as `/sites add`), then web
+    search. Both are optional and the default answer to the second is no."""
+    if not ctx.interactive:
+        raise OnboardStop("web sites and the key can only be set at a prompt", WEB_COMMAND)
+    if not _instance_check(ctx).done:
+        raise OnboardStop("the instance is not set up yet", ONBOARD_INSTANCE)
+    ctx.console.say(
+        "John AI can answer from web sites you trust, such as your school's or your bank's help "
+        "pages, and search the web when a question needs it.",
+        kind="hint",
+    )
+    sites = _web_sites_part(ctx)
+    search = _web_search_part(ctx)
+    if sites:
+        return f"{_plural(sites, 'web site', 'web sites')}; {search}"
+    return search
+
+
+def _web_sites_part(ctx: OnboardContext) -> int:
+    """Ask for trusted web sites until the owner presses Enter. A refused address (plain http,
+    a bad shape, a duplicate) is explained and asked again, three times at most."""
+    console = ctx.console
+    added, refused = 0, 0
+    while refused < MAX_TRIES:
+        address = console.ask(SITE_QUESTION if added == 0 else SITE_AGAIN_QUESTION).strip()
+        if not address:
+            break
+        try:
+            found = _add_site(ctx, address)
+        except PaError as exc:
+            refused += 1
+            console.say(exc.failure.message, kind="warn")
+            continue
+        if found is None:
+            continue
+        host, pages = found
+        added += 1
+        if not pages:  # None (did not finish) or 0 (nothing could be read)
+            console.step(
+                "web: site", StepState.WARNED, f"{host}: John AI could not read it just now"
+            )
+        else:
+            console.step(
+                "web: site", StepState.DONE, f"{host}: read {_plural(pages, 'page', 'pages')}"
+            )
+        console.say("John AI reads the rest when it runs.", kind="hint")
+    return added
+
+
+def _web_search_part(ctx: OnboardContext) -> str:
     """Store the owner's Tavily API key in the keyring, typed at a hidden prompt. The key is never
     echoed, never written to `.env` and never checked against Tavily here."""
     console = ctx.console
-    if not ctx.interactive:
-        raise OnboardStop("the key can only be typed at a hidden prompt", WEB_COMMAND)
     secrets = ctx.secret_store()
-    if read_key(secrets) is not None and not console.confirm(
-        "A Tavily key is already stored. Replace it?", default=False
-    ):
-        return "web search is on"
-    console.say(
-        "John AI can look something up on the web when you ask. It sends the search words (with "
-        "e-mail addresses, IBANs and long numbers removed) and your key to one service, "
-        "api.tavily.com, and nothing else leaves your computer. Get a key at tavily.com. "
-        "Typing is hidden and the key is stored only in the Windows Credential Manager.",
-        kind="hint",
-    )
-    console.step("web: key", StepState.START)
+    if read_key(secrets) is not None:
+        if not console.confirm("A Tavily key is already stored. Replace it?", default=False):
+            return "web search is on"
+    else:
+        console.say(
+            "John AI can look something up on the web when you ask. It sends the search words "
+            "(with e-mail addresses, IBANs and long numbers removed) and your key to one "
+            "service, api.tavily.com, and nothing else leaves your computer. John AI shows you "
+            "which words it searched. Get a key at tavily.com. Typing is hidden and the key is "
+            "stored only in the Windows Credential Manager.",
+            kind="hint",
+        )
+        if not console.confirm(SEARCH_QUESTION, default=False):
+            console.step(
+                "web: search", StepState.SKIPPED, "off: john web-search enable turns it on later"
+            )
+            return "web search is off"
     for attempt in range(1, MAX_TRIES + 1):
         key = console.ask_secret("Tavily API key").strip()
         if _plausible_key(key):
             secrets.set(KEY_NAME, key)
-            console.step("web: key", StepState.DONE, "saved in the Credential Manager")
+            console.step(
+                "web: search", StepState.DONE, "on: the key is in Windows Credential Manager"
+            )
             break
         console.say(
             f"That does not look like an API key (one word of {MIN_KEY_CHARS} to {MAX_KEY_CHARS} "
@@ -1684,7 +2208,8 @@ def _web_run(ctx: OnboardContext) -> str:
 
 # --- autostart --------------------------------------------------------------------------------
 
-AUTOSTART_QUESTION = "Start John AI automatically when you sign in to Windows?"
+AUTOSTART_QUESTION = "Start John AI when you sign in to Windows?"
+AUTOSTART_SKIP = "Start with Windows: only on Windows. Start John AI with john run."
 AUTOSTART_COMMAND = "john onboard autostart"  # the owner types `john`, never `uv run pa`
 
 
@@ -1723,6 +2248,10 @@ def _autostart_run(ctx: OnboardContext) -> str:
         raise OnboardStop("autostart is only available on Windows", None)
     if not _instance_check(ctx).done:
         raise OnboardStop("the instance is not set up yet", "john onboard instance")
+    existing = _autostart_check(ctx)
+    if existing.done:  # add only what is missing: a task that is there is left as it is
+        console.step("autostart: task", StepState.ALREADY, existing.detail)
+        return existing.detail
     if not ctx.interactive:  # changing what starts at sign-in is the owner's decision
         raise OnboardStop("autostart needs you at the keyboard", AUTOSTART_COMMAND)
     console.say(
@@ -1752,9 +2281,10 @@ _LABELS = {
     "model": "Model",
     "google": "Google",
     "sources": "Sources",
+    "whatsapp": "WhatsApp",
     "skills": "Skills",
     "travel": "Travel",
-    "web": "Web search",
+    "web": "Web",
     "autostart": "Autostart",
 }
 _TITLES = {
@@ -1765,9 +2295,10 @@ _TITLES = {
     "model": "Model",
     "google": "Google",
     "sources": "Sources",
+    "whatsapp": "WhatsApp",
     "skills": "Skills",
     "travel": "Flights",
-    "web": "Web search",
+    "web": "Web",
     "autostart": "Autostart",
 }
 
@@ -1861,8 +2392,16 @@ _SECTIONS: list[Section] = [
         _sources_run,
         required=False,
     ),
+    Section(
+        "whatsapp",
+        "WhatsApp",
+        _whatsapp_check,
+        _whatsapp_run,
+        required=False,
+        named_only=True,
+    ),
+    Section("web", "Web sites and web search", _web_check, _web_run, required=False),
     Section("skills", "Skills", _skills_check, _skills_run, required=False, always=True),
-    Section("web", "Web search key", _web_check, _web_run, required=False, named_only=True),
     Section("travel", "Home airport and flight search", _travel_check, _travel_run, required=False),
     Section(
         "autostart",
@@ -1877,7 +2416,7 @@ _SECTIONS: list[Section] = [
 # Sections a full run leaves out unless `--flow advanced` asks for them: Telegram does not depend
 # on the local model check, and Google needs the owner's own Google Cloud client. Naming one
 # (`john onboard model`) always runs it.
-ADVANCED_ONLY = frozenset({"travel"})
+ADVANCED_ONLY = frozenset({"travel", "web"})
 FLOWS = ("quickstart", "advanced")
 NO_TERMINAL = "No terminal, so nothing was asked."
 
@@ -2144,6 +2683,8 @@ def run_onboard(
             console.say(flow_line(flow), kind="hint")
         for item in selected:
             current = item.name
+            if item.name == "next" and section is None and not ctx.service_host().supported:
+                console.say(AUTOSTART_SKIP, kind="hint")  # one line where autostart does not apply
             if section is None and not item.always:
                 status = item.check(ctx)
                 if status.done:

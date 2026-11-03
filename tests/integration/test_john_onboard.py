@@ -209,7 +209,9 @@ def test_the_advanced_flow_imports_the_client_consents_and_connects_both_sources
             advanced=True,
         )
     }
-    assert statuses["sources"].done and not statuses["sources"].required
+    # Google is connected; WhatsApp (optional, declined) keeps the umbrella step open.
+    assert not statuses["sources"].done and not statuses["sources"].required
+    assert statuses["sources"].detail.startswith("Gmail and Google Calendar connected")
 
 
 def test_running_the_google_section_again_does_nothing_new(
