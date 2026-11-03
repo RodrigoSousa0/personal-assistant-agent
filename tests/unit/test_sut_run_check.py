@@ -72,7 +72,9 @@ def test_the_live_record_reads_the_real_prompts_tools_and_policy_revision() -> N
         "schedule_candidates",
         "calendar_busy",
     }
-    assert record.retrieval == {"profile": "lexical"}
+    assert record.retrieval["profile"] == "lexical"
+    # D4.4 and D4.4r (review B, M6): the retrieval behaviour is pinned beside the profile.
+    assert {"embed_cold_timeout_s", "embedder_digest", "retrieval_source"} <= set(record.retrieval)
     assert live() == record  # deterministic: the same checkout hashes the same
 
 
@@ -191,7 +193,7 @@ def test_freeze_sut_writes_a_record_the_check_accepts(
     assert evaluation_main(["freeze-sut", "--out", str(out), "--model-digest", DIGEST]) == 0
     written = read_sut_freeze(out)
     assert written == live()
-    assert "policy revision 3" in capsys.readouterr().out
+    assert f"policy revision {POLICY_REVISION}" in capsys.readouterr().out
     check_run({Split.FINAL}, out, live(), say=Said())
 
 

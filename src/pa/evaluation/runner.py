@@ -1723,6 +1723,8 @@ def _run_command(args: argparse.Namespace) -> int:
                 model_name=args.model,
                 model_digest=args.model_digest,
                 retrieval_profile=runner.retrieval_profile.value,
+                embedder_model=args.embedder_model,
+                embedder_digest=args.embedder_digest,
             ),
             say=_say,
         )
@@ -1794,6 +1796,14 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         "--model-digest",
         default=None,
         help="the Ollama digest of --model, compared with the freeze (filled on the laptop)",
+    )
+    parser.add_argument(
+        "--embedder-model", default=None, help="the embedding model (default: the product's)"
+    )
+    parser.add_argument(
+        "--embedder-digest",
+        default=None,
+        help="the Ollama digest of the embedder, compared with the freeze (filled on the laptop)",
     )
     parser.add_argument("--order-seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=None, help="where to write runs.json")

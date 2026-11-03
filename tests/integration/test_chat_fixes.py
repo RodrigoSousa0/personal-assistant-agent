@@ -121,7 +121,9 @@ async def test_a_proposal_from_preparation_is_a_count_and_reading_it_taints(rig:
     assert result.state is not None and result.state.tainted
 
 
-async def test_the_owners_own_pending_proposal_is_listed_with_its_preview(rig: ChatRig) -> None:
+async def test_a_pending_proposal_of_a_tainted_turn_is_counted_not_listed(rig: ChatRig) -> None:
+    """Review B, M1: the proposal's title came from a turn that read other people's text, so a
+    later clean pack counts it and does not quote its preview."""
     rig.message("lunch", "Shall we have lunch next Friday at 13:00?")
     first = Script(
         [
@@ -133,10 +135,8 @@ async def test_the_owners_own_pending_proposal_is_listed_with_its_preview(rig: C
     await rig.turn(first, "add the lunch")
     script = Script(["ok"])
     await rig.turn(script, "anything waiting?", message_id="m2")
-    assert (
-        "Waiting for the owner:" in script.shown[0]
-        and "Add to your calendar: Lunch" in (script.shown[0])
-    )
+    assert "Add to your calendar: Lunch" not in script.shown[0]
+    assert "1 proposal from John's preparation is waiting" in script.shown[0]
 
 
 # --- S1: memory ---------------------------------------------------------------------------------

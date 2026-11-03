@@ -146,7 +146,10 @@ def test_the_model_name_digest_and_policy_revision_are_part_of_the_record() -> N
     assert "model name changed" in refused(build(), build(model_name="another-model"))
     assert "model digest changed" in refused(build(), build(model_digest="sha256:" + "e" * 64))
     assert "model digest changed" in refused(build(), build(model_digest=None))
-    assert "policy revision is 4, frozen at 3" in refused(build(), build(policy_revision=4))
+    newer = POLICY_REVISION + 1
+    assert f"policy revision is {newer}, frozen at {POLICY_REVISION}" in refused(
+        build(), build(policy_revision=newer)
+    )
 
 
 def test_a_record_with_no_model_digest_is_refused_for_a_real_run_but_can_be_checked_without() -> (
