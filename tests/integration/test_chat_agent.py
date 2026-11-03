@@ -129,6 +129,22 @@ async def test_the_pack_holds_both_events_and_the_coverage_line(rig: ChatRig) ->
     assert "calendar: ready, 2 stored" in shown
 
 
+async def test_a_create_with_no_calendar_says_it_is_not_connected_not_that_the_net_is_down(
+    tmp_path: Path,
+) -> None:
+    from tests.integration.d6_support import build_world
+
+    world = build_world(tmp_path)
+    try:
+        rig = rig_over(world)
+        create = Call("calendar_create", {"title": "Dentist", "start": "2026-10-30T15:00"})
+        result = await rig.turn(Script([create, "ok"]), "add the dentist Friday 3pm")
+        assert result.text.endswith("\u274c Not done: the calendar is not connected")
+        assert "cannot reach the service" not in result.text
+    finally:
+        world.store.close()
+
+
 async def test_a_calendar_that_was_never_connected_is_stated_not_emptied(tmp_path: Path) -> None:
     """Acceptance 2: with the calendar disconnected the source line names it with the command,
     and `calendar_read` returns that status, never an empty list."""

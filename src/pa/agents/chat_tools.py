@@ -367,7 +367,8 @@ async def guarded(
             # 2 Nov, the 4B model re-sent the refused write at once in the same turn.
             state.blocked.update(CALENDAR_WRITES)
         if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
-            state.refuse(tool, not_done(category, state.language))
+            reason_key = "not_connected" if isinstance(exc, CalendarNotConnected) else category
+            state.refuse(tool, not_done(reason_key, state.language))
         return f"error: {category} - {exc.failure.message}"
     if effect:
         state.recovered(tool)
@@ -512,6 +513,17 @@ def read_event(deps: ToolDeps, ref: str) -> EventRow:
     )
 
 
+class CalendarNotConnected(PaError):
+    """No single active calendar connection: a `source_unavailable` whose record line says the
+    calendar is not connected, not that the network is down."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            ErrorCategory.SOURCE_UNAVAILABLE,
+            f"no single calendar is connected; the owner runs `{command_for_source('calendar')}`",
+        )
+
+
 def calendar_connection(deps: ToolDeps) -> ConnectionId:
     """The one active calendar connection, or `source_unavailable` with the next step."""
     providers = deps.env.sources.calendar_providers
@@ -521,10 +533,7 @@ def calendar_connection(deps: ToolDeps) -> ConnectionId:
         if c.provider in providers and c.state is ConnectionState.ACTIVE
     ]
     if len(active) != 1:
-        raise PaError(
-            ErrorCategory.SOURCE_UNAVAILABLE,
-            f"no single calendar is connected; the owner runs `{command_for_source('calendar')}`",
-        )
+        raise CalendarNotConnected
     return active[0].connection_id
 
 
