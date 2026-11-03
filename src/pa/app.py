@@ -950,6 +950,13 @@ def _runtime_parts(
         if live_whatsapp is not None:
             await live_whatsapp.aclose()
 
+    exclusions = ChatExclusions(whatsapp_dir(settings.data_dir))
+
+    def excluded_chats() -> dict[str, frozenset[str]]:
+        # An unreadable exclusion file drops nothing (the gate treats it as "unknown" too).
+        state = exclusions.read()
+        return {WHATSAPP_PROVIDER: state.chats} if state.readable else {}
+
     def retention(store: Store) -> RetentionDeps | None:
         del store
         if not keep_text:
@@ -965,6 +972,7 @@ def _runtime_parts(
             },
             digest_providers=frozenset({WHATSAPP_PROVIDER}),
             scrub_log=None if live_whatsapp is None else live_whatsapp.live.scrub_through,
+            excluded=excluded_chats,
         )
 
     def prepare(store: Store) -> PrepareDeps:

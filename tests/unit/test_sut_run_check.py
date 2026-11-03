@@ -66,7 +66,7 @@ class Said:
 def test_the_live_record_reads_the_real_prompts_tools_and_policy_revision() -> None:
     record = live()
     assert set(record.prompt_hashes) == set(EVALUATION_ROLES)
-    assert record.policy_revision == POLICY_REVISION == 3
+    assert record.policy_revision == POLICY_REVISION == 4
     assert set(record.tool_schema_hashes) == {
         "current_context",
         "schedule_candidates",

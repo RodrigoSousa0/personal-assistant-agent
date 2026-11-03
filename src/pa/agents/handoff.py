@@ -31,6 +31,7 @@ from typing import Protocol
 
 from pydantic import ValidationError
 
+from pa.actions.calendar_events import BLOCK_TITLE
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.agents.context_builder import MAX_FACT_SLOTS
 from pa.core.canonical import stable_key
@@ -419,6 +420,9 @@ def calendar_move_planner(calendar_connection: ConnectionId) -> EffectPlanner:
                 "calendar_id": repair.calendar_id,
                 "event_id": repair.provider_event_id,
                 "etag": repair.expected_provider_revision,
+                # The repair snapshot carries no event title, so the preview names the block by a
+                # fixed label (code-owned, never message text).
+                "title": BLOCK_TITLE,
                 "start": to_text(repair.slot.start),
                 "end": to_text(repair.slot.end),
             },

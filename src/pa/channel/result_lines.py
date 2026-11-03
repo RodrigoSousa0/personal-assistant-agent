@@ -209,7 +209,10 @@ def effect_line(
         return delete_line(payload, language)
     if payload.capability is CapabilityId.CALENDAR_MOVE_EVENT:
         start, end = _argument_time(payload, "start"), _argument_time(payload, "end")
-        return window_line(Marker.DONE, "moved", None, start, end, language)
+        title = payload.arguments.get("title")
+        return window_line(
+            Marker.DONE, "moved", title if isinstance(title, str) else None, start, end, language
+        )
     raise PaError(ErrorCategory.INVALID_INPUT, "no result line exists for this capability")
 
 

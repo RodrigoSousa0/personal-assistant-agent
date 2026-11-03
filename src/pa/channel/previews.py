@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from pa.actions.calendar_events import parse_create, render_delete_preview
+from pa.actions.calendar_events import clean_title, parse_create, render_delete_preview
 from pa.channel.owner_text import (
     GLYPHS,
     Mark,
@@ -81,10 +81,11 @@ def render_preview(payload: ActionPayload) -> str:
         end = _argument_time(payload, "end")
         if end <= start:
             raise PaError(ErrorCategory.INVALID_INPUT, "the new event end is not after its start")
-        return _clip(
-            f"Move calendar event {_argument_text(payload, 'event_id')} to {_window(start, end)}",
-            MAX_PREVIEW_CHARS,
-        )
+        # The title is shown, not the provider's opaque event ID: the owner confirms the words
+        # on the button, and the payload hash covers them (review B, M3). It goes through the
+        # same one-line sanitiser as a delete, because an invite's title is a stranger's text.
+        title = clean_title(_argument_text(payload, "title"))
+        return _clip(f"Move: {title} to {_window(start, end)}", MAX_PREVIEW_CHARS)
     if payload.capability is CapabilityId.CALENDAR_CREATE_EVENT:
         # `parse_create` re-checks everything the adapter will rely on, so a payload that would
         # be refused at dispatch is refused here, before the owner is asked to approve it.

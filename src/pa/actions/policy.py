@@ -32,7 +32,9 @@ from pa.core.results import ErrorCategory, PaError
 # because consent is never carried across a policy change (plan 24.8).
 # 3: calendar_delete_event, the proposal origin and the direct and confirm-token approval modes
 # (S0b, AD-30). A pending revision-2 action expires on upgrade for the same reason.
-POLICY_REVISION = 3
+# 4: the calendar move carries the event title (payload schema 2), so the words on the button are
+# covered by the payload hash (review B, M3). A pending revision-3 move expires on upgrade.
+POLICY_REVISION = 4
 
 # Default from plan section 9 ("approval lifetime ten minutes"); configurable later through a
 # reviewed policy change, never by a model.
@@ -101,7 +103,7 @@ CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
         CapabilityId.CALENDAR_MOVE_EVENT: CapabilitySpec(
             capability=CapabilityId.CALENDAR_MOVE_EVENT,
             capability_version=1,
-            payload_schema_version=1,
+            payload_schema_version=2,
             effect_class=EffectClass.PROVIDER_WRITE,
             approval=ApprovalRule.OWNER_APPROVAL,
             lifetime=APPROVAL_LIFETIME,
@@ -109,7 +111,7 @@ CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
             # never a blind retry with a refreshed ETag (plan section 8).
             retry_known_not_sent=False,
             verifier="calendar.readback",
-            arguments=frozenset({"calendar_id", "event_id", "etag", "start", "end"}),
+            arguments=frozenset({"calendar_id", "event_id", "etag", "title", "start", "end"}),
             target_required=True,
             owner_chat_writes=True,
         ),

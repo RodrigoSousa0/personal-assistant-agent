@@ -34,6 +34,8 @@ MAX_DURATION = timedelta(hours=12)
 EARLIEST_YEAR = 1970
 LATEST_YEAR = 2200
 MAX_TITLE_CHARS = 120
+# The title a background schedule repair puts on a move: the repair snapshot has no event title.
+BLOCK_TITLE = "Planned work block"
 _EVENT_KEY = re.compile(r"[a-v0-9]{5,1024}")
 # What may stand in a URL path as an event ID. Google's own IDs use this alphabet; a dot is
 # left out on purpose, because `.` and `..` are path segments that an HTTP client resolves.

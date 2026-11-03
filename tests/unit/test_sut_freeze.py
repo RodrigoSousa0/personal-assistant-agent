@@ -66,7 +66,7 @@ def test_the_record_round_trips_through_its_file(tmp_path: Path) -> None:
     write_sut_freeze(path, frozen)
     assert read_sut_freeze(path) == frozen
     assert sut_freeze_bytes(read_sut_freeze(path)) == path.read_bytes()
-    assert frozen.policy_revision == POLICY_REVISION == 3
+    assert frozen.policy_revision == POLICY_REVISION == 4
     require_sut_freeze(read_sut_freeze(path), build())  # the same system is accepted
 
 

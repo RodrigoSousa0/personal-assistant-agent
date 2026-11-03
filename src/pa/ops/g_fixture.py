@@ -29,6 +29,7 @@ from typing import Any
 
 from pa.actions.adapters import FakeCalendar, FakeOwnerChannel
 from pa.actions.approvals import ApprovalService
+from pa.actions.calendar_events import BLOCK_TITLE
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService
@@ -372,6 +373,7 @@ def _move_payload(
             "calendar_id": handoff.schedule.calendar_id,
             "event_id": handoff.schedule.provider_event_id,
             "etag": handoff.schedule.expected_provider_revision,
+            "title": BLOCK_TITLE,
             "start": to_text(slot.start),
             "end": to_text(slot.end),
         },

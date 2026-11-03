@@ -46,6 +46,7 @@ from pa.actions.calendar_events import (
     EventReader,
     calendar_create_payload,
     check_window,
+    clean_title,
     in_band,
     prepare_calendar_delete,
 )
@@ -714,6 +715,7 @@ def _move_payload(
             "calendar_id": row.calendar_id,
             "event_id": row.provider_id,
             "etag": etag,
+            "title": clean_title(row.title),
             "start": to_text(start.replace(second=0, microsecond=0)),
             "end": to_text(end.replace(second=0, microsecond=0)),
         },

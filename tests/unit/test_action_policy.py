@@ -91,7 +91,7 @@ def test_the_calendar_delete_needs_approval_and_is_never_retried_blindly() -> No
 
 
 def test_the_policy_revision_moved_with_the_delete_capability() -> None:
-    assert POLICY_REVISION == 3
+    assert POLICY_REVISION == 4
 
 
 def test_the_registry_cannot_be_changed_at_runtime() -> None:

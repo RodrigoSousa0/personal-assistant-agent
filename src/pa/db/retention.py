@@ -40,7 +40,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -270,6 +270,7 @@ def drop_processed_bodies(
     rules: Mapping[str, BodyRule],
     *,
     limit: int = 500,
+    excluded: Mapping[str, Collection[str]] | None = None,
 ) -> BodyDropReport:
     """Drop the text of processed messages older than their provider's grace period.
 
@@ -280,7 +281,13 @@ def drop_processed_bodies(
     the deletion manifest: this is retention, not erasure, and the derived items stay.
 
     A stored text is shared by every message of the owner with the same words, so it goes only
-    when each of those messages is processed and due. The rest wait for a later pass."""
+    when each of those messages is processed and due. The rest wait for a later pass.
+
+    `excluded` maps a provider to the resources (chats) the owner said must never be read. The
+    digest never runs for them, so waiting for it would keep their text for ever and leave it
+    searchable (review B, M4). Their text is therefore due at once: no grace period, no triage or
+    digest wait. Their chunks go even when another chat shares the words. The derived items stay;
+    erasing those is "forget this chat", a separate act."""
     from pa.memory.chunk_index import MAX_SOURCE_CHARS, RETRACTED_EVENT  # cycle: memory imports db
 
     if limit < 1:
@@ -318,6 +325,41 @@ def drop_processed_bodies(
                 due.setdefault(row["content_hash"], set()).add(row["event_id"])
                 if rule.drop_chunks:
                     chunk_drop.add(row["event_id"])
+        excluded_events: set[str] = set()
+        for provider, chats in (excluded or {}).items():
+            if provider not in rules or not chats:
+                continue
+            ordered = sorted(chats)
+            for start in range(0, len(ordered), 400):
+                part = ordered[start : start + 400]
+                marks = ", ".join("?" for _ in part)
+                for row in conn.execute(
+                    "SELECT e.event_id, e.content_hash FROM source_events e"  # noqa: S608 - placeholders only
+                    " JOIN connections k ON k.owner_id = e.owner_id"
+                    " AND k.connection_id = e.connection_id"
+                    " JOIN source_bodies b ON b.owner_id = e.owner_id"
+                    " AND b.content_hash = e.content_hash"
+                    " WHERE e.owner_id = ? AND k.provider = ? AND e.retention = ?"
+                    f" AND {skip_staged} AND e.resource_id IN ({marks})"
+                    " ORDER BY e.seq LIMIT ?",
+                    (
+                        ctx.owner_id,
+                        provider,
+                        RetentionState.RETAINED.value,
+                        *_STAGED_PREFIXES,
+                        *part,
+                        limit,
+                    ),
+                ).fetchall():
+                    due.setdefault(row["content_hash"], set()).add(row["event_id"])
+                    excluded_events.add(row["event_id"])
+                    chunk_drop.add(row["event_id"])
+        for event_id in excluded_events:
+            conn.execute(
+                "DELETE FROM retrieval_chunks WHERE owner_id = ? AND event_id = ?"
+                " AND corpus = 'personal'",
+                (ctx.owner_id, event_id),
+            )
         events = bodies = 0
         for digest, ready in due.items():
             sharing = {

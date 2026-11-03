@@ -440,7 +440,7 @@ def test_the_limit_is_per_owner_chat_write_and_not_for_worker_proposals(w: World
 
 
 def test_a_pending_revision_2_action_expires_under_revision_3(w: World) -> None:
-    assert POLICY_REVISION == 3
+    assert POLICY_REVISION >= 3
     exact = w.actions.propose(w.ctx, payload(0), intent_key="chat:0", now=w.clock.now())
     direct = chat_propose(w, 1)
     action_id, token = tainted_action(w, 2)  # a third one, awaiting its token
