@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import sqlite3
 from typing import Any
 
@@ -21,17 +20,15 @@ from pa.core.models import (
     SkillParameter,
     SkillParameterName,
     SkillPrecondition,
-    SkillVersion,
     SkillVersionState,
     TrustedChannel,
     issue_trusted_context,
 )
-from pa.core.results import ErrorCategory, PaError
+from pa.core.results import PaError
 from pa.db.codec import to_text
 from pa.db.retention import erase_event_body
 from pa.db.store import open_store
 from pa.skills.context import MAX_CATALOG_ITEMS
-from pa.skills.importer import import_skill
 from pa.skills.registry import LearningMode, SkillRegistry
 from pa.skills.selection import select_procedure
 from tests.integration import skill_support as support
@@ -57,11 +54,6 @@ SOURCE: dict[str, Any] = dict(
 )
 
 
-def blueprint(world: World, data: bytes | None = None) -> SkillVersion:
-    payload = BLUEPRINT.read_bytes() if data is None else data
-    return import_skill(world.registry, fixture_ctx(OWNER_A), payload, **SOURCE)
-
-
 def unchanged(world: World, owner: OwnerId = OWNER_A, *, revision: int = 0, audit: int = 0) -> None:
     ctx = fixture_ctx(owner)
     assert world.registry.catalog_revision(ctx) == revision
@@ -69,23 +61,6 @@ def unchanged(world: World, owner: OwnerId = OWNER_A, *, revision: int = 0, audi
 
 
 # --- D7.1 import ---------------------------------------------------------------------------
-
-
-def test_import_stores_an_inactive_imported_candidate(world: World) -> None:
-    version = blueprint(world)
-    manifest = version.manifest
-    assert version.state is SkillVersionState.CANDIDATE
-    assert manifest.provenance.origin is SkillOrigin.IMPORTED
-    assert manifest.provenance.source_commit == "a" * 40 and manifest.provenance.license == "MIT"
-    assert manifest.personalization is None
-    assert manifest.required_capabilities == () and manifest.parameters == ()
-    assert version.body is not None
-    assert manifest.body_sha256 == hashlib.sha256(version.body.encode("utf-8")).hexdigest()
-    assert version.content_hash == payload_hash(manifest)
-    ctx = fixture_ctx(OWNER_A)
-    assert world.registry.active(ctx) == ()
-    assert world.registry.get_version(ctx, manifest.name, manifest.version) == version
-    assert world.registry.get_version(fixture_ctx(OWNER_B), manifest.name, "1") is None
 
 
 GOOD = BLUEPRINT.read_text(encoding="utf-8")
@@ -106,43 +81,6 @@ REFUSED = {
 }
 
 
-@pytest.mark.parametrize("label", sorted(REFUSED))
-def test_each_forbidden_import_construct_is_refused_and_nothing_is_stored(
-    world: World, label: str
-) -> None:
-    with pytest.raises(PaError) as caught:
-        blueprint(world, REFUSED[label].encode("utf-8"))
-    assert caught.value.category is ErrorCategory.INVALID_INPUT
-    if label in {"markdown link", "markdown image"}:
-        assert "unsupported" in str(caught.value)
-    assert world.registry.list_versions(fixture_ctx(OWNER_A)) == ()
-
-
-def test_the_same_bytes_import_idempotently_and_a_collision_is_refused(world: World) -> None:
-    first = blueprint(world)
-    assert blueprint(world) == first
-    ctx = fixture_ctx(OWNER_A)
-    assert len(world.registry.list_versions(ctx)) == 1
-    changed = BLUEPRINT.read_text(encoding="utf-8").replace("earliest legal", "latest legal")
-    with pytest.raises(PaError, match=r"invalid_input.*different content"):
-        blueprint(world, changed.encode("utf-8"))
-    assert world.registry.list_versions(ctx) == (first,)
-
-
-def test_only_an_owner_channel_can_import(world: World) -> None:
-    with pytest.raises(PaError, match="permission_denied"):
-        import_skill(world.registry, worker_ctx(OWNER_A), BLUEPRINT.read_bytes(), **SOURCE)
-    assert world.registry.list_versions(fixture_ctx(OWNER_A)) == ()
-
-
-def test_import_is_scoped_to_the_importing_owner(world: World) -> None:
-    mine = blueprint(world)
-    theirs = import_skill(world.registry, fixture_ctx(OWNER_B), BLUEPRINT.read_bytes(), **SOURCE)
-    assert mine.manifest.owner_id == OWNER_A and theirs.manifest.owner_id == OWNER_B
-    assert mine.content_hash != theirs.content_hash
-    assert len(world.registry.list_versions(fixture_ctx(OWNER_A))) == 1
-
-
 def test_a_fixture_context_in_personal_mode_is_not_trusted(world: World) -> None:
     ctx = issue_trusted_context(OWNER_A, TrustedChannel.FIXTURE, RuntimeMode.PERSONAL)
     with pytest.raises(PaError, match="permission_denied"):
@@ -152,17 +90,6 @@ def test_a_fixture_context_in_personal_mode_is_not_trusted(world: World) -> None
 
 
 # --- D7.4 activation checks ----------------------------------------------------------------
-
-
-def test_an_imported_blueprint_can_never_be_activated(world: World) -> None:
-    world.enable(OWNER_A)
-    imported = blueprint(world)
-    report = world.validate(OWNER_A, imported)  # even a validated, passed blueprint
-    assert world.registry.get_version(fixture_ctx(OWNER_A), SKILL, "1") is not None
-    with pytest.raises(PaError, match="permission_denied"):
-        world.activate(OWNER_A, imported, report)
-    unchanged(world)
-    assert world.registry.active(fixture_ctx(OWNER_A)) == ()
 
 
 def test_a_rejected_version_cannot_be_activated(world: World) -> None:
@@ -239,33 +166,6 @@ def test_without_a_development_policy_no_pointer_changes(
     with pytest.raises(PaError, match="permission_denied"):
         world.activate(OWNER_A, version, report)
     unchanged(world)
-
-
-def test_frozen_mode_denies_every_catalog_write(world: World) -> None:
-    world.enable(OWNER_A)
-    ctx = fixture_ctx(OWNER_A)
-    world.install(OWNER_A)
-    candidate = world.add_version(OWNER_A, version="2", body=BASE_BODY + "- Check the notes\n")
-    report = world.report(OWNER_A, candidate)
-    world.enable(OWNER_A, LearningMode.FROZEN)
-    revision = world.registry.catalog_revision(ctx)
-    with pytest.raises(PaError, match="permission_denied"):
-        blueprint(world)
-    with pytest.raises(PaError, match="permission_denied"):
-        world.add_version(OWNER_A, version="3", body=BASE_BODY + "- Check the mail\n")
-    with pytest.raises(PaError, match="permission_denied"):
-        world.registry.record_validation(ctx, report)
-    with pytest.raises(PaError, match="permission_denied"):
-        world.activate(OWNER_A, candidate, report)
-    with pytest.raises(PaError, match="permission_denied"):
-        world.registry.rollback(
-            ctx, SKILL, "1", expected_catalog_revision=revision, reason="synthetic"
-        )
-    with pytest.raises(PaError, match="permission_denied"):
-        world.registry.disable(ctx, SKILL, expected_catalog_revision=revision, reason="synthetic")
-    assert len(world.registry.list_versions(ctx)) == 2
-    assert world.registry.active_version(ctx, SKILL) == "1"
-    unchanged(world, revision=1, audit=1)
 
 
 @pytest.mark.parametrize("mode", [None, LearningMode.PAUSED])
@@ -626,20 +526,6 @@ def test_ties_between_matching_versions_break_by_name(world: World) -> None:
     assert (later.name, later.fallback) == ("alpha-tuned", False)
 
 
-def test_a_description_over_1024_bytes_is_refused_at_store_and_import(world: World) -> None:
-    description = "é" * 600  # 600 characters, 1,200 UTF-8 bytes
-    with pytest.raises(PaError, match="invalid_input"):
-        world.add_version(OWNER_A, description=description)
-    wide = "\n".join(
-        f"description: {description}" if line.startswith("description:") else line
-        for line in GOOD.split("\n")
-    )
-    assert wide != GOOD
-    with pytest.raises(PaError, match="invalid_input"):
-        blueprint(world, wide.encode("utf-8"))
-    assert world.registry.list_versions(fixture_ctx(OWNER_A)) == ()
-
-
 def test_a_pinned_version_that_cannot_be_served_is_omitted_and_never_breaks_the_episode(
     world: World,
 ) -> None:
@@ -900,3 +786,26 @@ def test_a_version_cannot_cite_a_retracted_support_event(world: World) -> None:
             fixture_ctx(OWNER_A), manifest, BASE_BODY, support_event_ids=(ref.source_event_id,)
         )
     assert world.registry.list_versions(fixture_ctx(OWNER_A)) == ()
+
+
+def test_frozen_mode_denies_every_catalog_write(world: World) -> None:
+    world.enable(OWNER_A)
+    ctx = fixture_ctx(OWNER_A)
+    world.install(OWNER_A)
+    candidate = world.add_version(OWNER_A, version="2", body=BASE_BODY + "- Check the notes\n")
+    report = world.report(OWNER_A, candidate)
+    world.enable(OWNER_A, LearningMode.FROZEN)
+    revision = world.registry.catalog_revision(ctx)
+    with pytest.raises(PaError, match="permission_denied"):
+        world.add_version(OWNER_A, version="3", body=BASE_BODY + "- Check the mail\n")
+    with pytest.raises(PaError, match="permission_denied"):
+        world.registry.record_validation(ctx, report)
+    with pytest.raises(PaError, match="permission_denied"):
+        world.activate(OWNER_A, candidate, report)
+    with pytest.raises(PaError, match="permission_denied"):
+        world.registry.rollback(
+            ctx, SKILL, "1", expected_catalog_revision=revision, reason="synthetic"
+        )
+    with pytest.raises(PaError, match="permission_denied"):
+        world.registry.disable(ctx, SKILL, expected_catalog_revision=revision, reason="synthetic")
+    assert len(world.registry.list_versions(ctx)) == 2

@@ -18,11 +18,11 @@ Then the demonstrations, in the order of the shared capability spine:
 
 | Command | Shows | Report line |
 |---|---|---|
-| `uv run pa fixture run` | synthetic chat → durable events, window and triage job (no model) | IDs only |
-| `uv run pa fixture d4` | source → validated facts → obligation; replay without inference; correction; stale-edit rejection; schedule repair; mixed/sole-support erasure | `D4_DEMO {...}` |
-| `uv run pa fixture d5` | separate specialist with real in-process MCP reads; schedule and deadline preparations; correction and cancellation invalidation | `D5_DEMO {...}` |
-| `uv run pa fixture g1` | gate G1: one obligation despite a duplicate delivery, a next step prepared without an owner request (the replay script triggers it; no scheduler exists yet), owner notice through the effects gateway with receipt and echo suppression, one reminder, cancellation, owner correction | `G1_DEMO {...}` |
-| `uv run pa fixture g2` | gate G2: changed meeting → exact calendar proposal → owner `/approve` with action ID, payload hash and nonce → fake calendar move, readback receipt → meeting closed on that receipt; study deadline notified and honestly open | `G2_DEMO {...}` |
+| `uv run john fixture run` | synthetic chat → durable events, window and triage job (no model) | IDs only |
+| `uv run john fixture d4` | source → validated facts → obligation; replay without inference; correction; stale-edit rejection; schedule repair; mixed/sole-support erasure | `D4_DEMO {...}` |
+| `uv run john fixture d5` | separate specialist with real in-process MCP reads; schedule and deadline preparations; correction and cancellation invalidation | `D5_DEMO {...}` |
+| `uv run john fixture g1` | gate G1: one obligation despite a duplicate delivery, a next step prepared without an owner request (the replay script triggers it; no scheduler exists yet), owner notice through the effects gateway with receipt and echo suppression, one reminder, cancellation, owner correction | `G1_DEMO {...}` |
+| `uv run john fixture g2` | gate G2: changed meeting → exact calendar proposal → owner `/approve` with action ID, payload hash and nonce → fake calendar move, readback receipt → meeting closed on that receipt; study deadline notified and honestly open | `G2_DEMO {...}` |
 
 Each command exits non-zero and prints a typed failure if any of its checks fails. The
 `d4`, `d5`, `g1` and `g2` demonstrations need a new database file; `fixture run` is idempotent
@@ -48,10 +48,10 @@ scripted. Real-model and live-source evidence are separate (see `docs/delivery/s
 ## Model-backed replays (Rodrigo's laptop only)
 
 ```powershell
-uv run pa doctor --load
+uv run john doctor --load
 uv run pytest -m local_model
-uv run pa fixture run --triage --db "$env:TEMP\pa-christmas-demo.db"
-uv run pa fixture run --triage --cancel --db "$env:TEMP\pa-christmas-demo.db"
+uv run john fixture run --triage --db "$env:TEMP\pa-christmas-demo.db"
+uv run john fixture run --triage --cancel --db "$env:TEMP\pa-christmas-demo.db"
 ```
 
 These need the local Ollama model `pa-qwen3.5-4b:8k` and are serialized on one GPU.

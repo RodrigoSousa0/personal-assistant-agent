@@ -25,9 +25,11 @@ at most `MAX_FOLLOW_UPS` per briefing, sent after the briefing itself.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
+import sqlite3
 import zoneinfo
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -50,6 +52,7 @@ from pa.actions.proposals import ActionService
 from pa.agents.agent_template import load_template
 from pa.agents.chat_context import fenced, new_fence_marker, strip_special
 from pa.agents.context_budget import TRIAGE_BUDGET
+from pa.agents.fact_keys import FactKey
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import BRIEFER
 from pa.agents.tokens import estimate_tokens
@@ -63,6 +66,7 @@ from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, k
 from pa.channel.previews import notice_title, render_new_task_notice, render_preview
 from pa.channel.quiet_hours import QuietHours
 from pa.channel.status import read_status, sync_detail
+from pa.channel.transport_language import primary_language
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import ActionId, ConnectionId
 from pa.core.models import (
@@ -79,6 +83,7 @@ from pa.db.runs import EpisodeRepository
 from pa.db.store import Store
 from pa.ingest.triage_job import never_reached_model
 from pa.memory.agenda import AgendaReader
+from pa.memory.notes import NoteKind, OwnerNotes
 from pa.obligations.service import is_open
 
 _LOG = logging.getLogger(__name__)
@@ -359,12 +364,15 @@ def build_digest(
 # --- text -----------------------------------------------------------------------------------
 
 
-def digest_prompt(digest: BriefingDigest, marker: str | None = None) -> str:
+def digest_prompt(
+    digest: BriefingDigest, marker: str | None = None, language: str | None = None
+) -> str:
     """The model's input: sections of `- item` lines, from typed fields only (titles cleaned).
 
     The items sit in a data fence whose marker is random per call, like the chat pack: a calendar
     title or a message-derived task title is a stranger's text, and it cannot close the fence
-    (review B, M5)."""
+    (review B, M5). The owner's saved language preference, when there is one, is a quoted line
+    of its own, outside the fence."""
     due_heading = "Due today" if digest.kind is BriefingKind.DAILY else "Due this week"
     sections: list[tuple[str, list[str]]] = [
         ("Calendar", [f"{e.when} {e.title}" for e in digest.events]),
@@ -380,7 +388,10 @@ def digest_prompt(digest: BriefingDigest, marker: str | None = None) -> str:
             body.append(f"{heading}:")
             body.extend(f"- {strip_special(item)}" for item in items)
     fence = fenced(marker or new_fence_marker(), "briefing", body)
-    return f"Briefing: {digest.kind.value}, {digest.day.isoformat()}\n{fence}"
+    head = f"Briefing: {digest.kind.value}, {digest.day.isoformat()}"
+    if language:
+        head += f"\nOwner's language preference: {json.dumps(clean_message(language)[:60])}"
+    return f"{head}\n{fence}"
 
 
 def _task_text(task: TaskLine) -> str:
@@ -474,14 +485,43 @@ def foreign_content(text: str, prompt: str) -> bool:
     return any(found not in prompt for pattern in (_ID, _CLOCK) for found in pattern.findall(text))
 
 
-def _usable(text: str) -> str | None:
-    """The model's text if it is a plausible message, else None (code renders the list)."""
+_CLOCK_TIME = re.compile(r"\b\d{1,2}:\d{2}\b")
+
+
+def _digest_facts(digest: BriefingDigest) -> tuple[set[str], set[str]]:
+    """The times and the IDs the digest holds: what a faithful message must repeat."""
+    times: set[str] = set()
+    for event in digest.events:
+        times.update(_CLOCK_TIME.findall(event.when))
+    ids = {t.obligation_id for t in (*digest.due, *digest.overdue, *digest.stale)}
+    ids.update(p.ref for p in digest.pending)
+    return times, ids
+
+
+def _grounded(text: str, digest: BriefingDigest) -> bool:
+    """True when the message repeats every time and task ID of the digest and names no clock
+    time that is not in it. Structure only (clock times and IDs), never the words: a model that
+    drops an ID the owner types back, or adds a meeting at another time, is not used."""
+    times, ids = _digest_facts(digest)
+    if any(identifier not in text for identifier in ids) or any(t not in text for t in times):
+        return False
+    return all(_normal_time(found) in times for found in _CLOCK_TIME.findall(text))
+
+
+def _normal_time(found: str) -> str:
+    hour, _, minute = found.partition(":")
+    return f"{int(hour):02d}:{minute}"
+
+
+def _usable(text: str, digest: BriefingDigest) -> str | None:
+    """The model's text if it is a plausible message that stays inside the digest, else None
+    (code renders the list)."""
     cleaned = clean_message(text)
     if not cleaned or len(cleaned) > MAX_MESSAGE_CHARS:
         return None
     if cleaned.count("\n") + 1 > MAX_MESSAGE_LINES:
         return None
-    return cleaned
+    return cleaned if _grounded(cleaned, digest) else None
 
 
 def clean_message(text: str) -> str:
@@ -506,14 +546,17 @@ async def compose(
     key: str,
     *,
     model_lock: anyio.Lock | None = None,
+    language: str | None = None,
 ) -> tuple[Styled, bool]:
     """`(text, used_model)`. One model call at most, counted against a keyed episode before it is
-    sent. Any failure, an over-budget prompt included, falls back to `render_digest`."""
-    fallback = render_digest(digest)
+    sent. Any failure, an over-budget prompt included, or a text that leaves the digest, falls
+    back to `render_digest`. `language` is the owner's saved language preference: the model is
+    told to write in it, and the code list uses it when it is a language tag."""
+    fallback = render_digest(digest, primary_language(language))
     if model is None or not is_guarded_model(model):
         return fallback, False
     template = load_template(BRIEFER_TEMPLATE_FILE)
-    prompt = digest_prompt(digest)
+    prompt = digest_prompt(digest, language=language)
     # Counted before the call: Ollama truncates silently above the context.
     if estimate_tokens(template.body + prompt) > TRIAGE_BUDGET.input_limit:
         return fallback, False
@@ -524,7 +567,7 @@ async def compose(
     except (PaError, UnexpectedModelBehavior, ValidationError, ModelAPIError, TimeoutError) as exc:
         _LOG.warning("briefing composed by code: model call failed (%s)", type(exc).__name__)
         return fallback, False
-    usable = None if text is None else _usable(text)
+    usable = None if text is None else _usable(text, digest)
     if usable is not None and foreign_content(usable, prompt):
         _LOG.warning("briefing composed by code: model text named something not in the digest")
         usable = None
@@ -726,6 +769,15 @@ def _follow_ups(
     return sent
 
 
+def _saved_language(store: Store, clock: Clock, ctx: TrustedContext) -> str | None:
+    """The owner's saved language preference (the profile line under the `language` key), if any."""
+    try:
+        found = OwnerNotes(store, clock).get_by_key(ctx, NoteKind.PROFILE, FactKey.LANGUAGE.value)
+    except (PaError, sqlite3.Error):
+        return None
+    return None if found is None else found.text
+
+
 async def deliver_briefing(
     ctx: TrustedContext,
     store: Store,
@@ -767,7 +819,10 @@ async def deliver_briefing(
     outcome, digest = await run(look)
     if outcome is not None or digest is None:
         return BriefingReport(outcome or BriefingOutcome.FAILED)
-    text, used_model = await compose(ctx, store, clock, model, digest, key, model_lock=model_lock)
+    language = await run(lambda: _saved_language(store, clock, ctx))
+    text, used_model = await compose(
+        ctx, store, clock, model, digest, key, model_lock=model_lock, language=language
+    )
 
     def send() -> BriefingReport:
         sent = _store_and_send(

@@ -27,7 +27,7 @@ from pa.agents.owner_facts import (
 )
 from pa.core.ids import EventId
 from pa.memory.notes import NoteKind, NoteSource
-from tests.integration.chat_support import ChatRig, Script, make_rig, owner_ctx
+from tests.integration.chat_support import Call, ChatRig, Script, make_rig, owner_ctx
 from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN
 
 pytestmark = pytest.mark.anyio
@@ -81,6 +81,14 @@ INTRO = facts(
     ("profile", "age", "The owner is 31 years old"),
     ("profile", "study", "The owner studies design"),
 )
+
+
+def alias_of(shown: str, needle: str) -> str:
+    for line in shown.splitlines():
+        head = line.split(" ", 1)[0]
+        if needle in line and len(head) >= 2 and head[0] in "ETN" and head[1:].isdigit():
+            return head
+    raise AssertionError(f"no aliased line holds {needle!r}")
 
 
 @pytest.fixture
@@ -385,3 +393,195 @@ async def test_a_pass_that_evicts_nothing_marks_zero(rig: ChatRig) -> None:
     await owner_turn(rig, "I am Sam.")
     await run_pass(rig, FactsModel(facts(("profile", "name", "The owner's name is Sam"))))
     assert plan_of(rig)["owner_facts"]["evicted"] == 0  # type: ignore[index]  # JSON object
+
+
+async def test_a_forget_turn_is_not_read_and_a_forgotten_note_is_not_saved_again(
+    rig: ChatRig,
+) -> None:
+    """The owner says a thing (not yet read by the pass), then asks John to forget it. The
+    chat model deletes the note; the pass must neither read the forget request nor go back to
+    the earlier message and save the same text again (A2)."""
+    await owner_turn(rig, "I prefer aisle seats.", "Noted.")  # unread when the forget comes
+    saved = rig.notes.save(
+        owner_ctx(),
+        kind=NoteKind.NOTE,
+        text="Prefers aisle seats",
+        source=NoteSource.OWNER_STATED,
+        turn_id="turn_chat",
+    ).note
+    text = "Forget that I prefer aisle seats."
+    stored = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="tg_forget",
+        text=text,
+    )
+    script = Script(
+        [lambda shown: Call("memory", {"action": "forget", "note": alias_of(shown, "aisle")}), "ok"]
+    )
+    result = await rig.turn(
+        script,
+        text,
+        message_id="tg_forget",
+        message_event=stored.event_id,
+        session_id=stored.session_id,
+        before_seq=stored.seq,
+    )
+    rig.log.record_reply(rig.ctx, stored, result.text, cited=result.cited, plan=result.plan)
+    assert rig.notes.list(owner_ctx()) == () and saved.note_id
+
+    again = FactsModel(facts(("note", "preference", "Prefers aisle seats")))
+    done = await run_pass(rig, again)
+
+    assert done.worked is False and again.calls == 0
+    assert rig.notes.list(owner_ctx()) == ()
+
+
+async def test_a_turn_that_called_memory_is_not_read_by_the_pass(rig: ChatRig) -> None:
+    text = "Remember I like tea."
+    stored = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="tg_mem",
+        text=text,
+    )
+    script = Script([Call("memory", {"action": "save", "text": "Likes tea"}), "ok"])
+    result = await rig.turn(
+        script,
+        text,
+        message_id="tg_mem",
+        message_event=stored.event_id,
+        session_id=stored.session_id,
+        before_seq=stored.seq,
+    )
+    rig.log.record_reply(rig.ctx, stored, result.text, cited=result.cited, plan=result.plan)
+    model = FactsModel(facts(("note", "other", "Likes tea")))
+    assert (await run_pass(rig, model)).worked is False and model.calls == 0
+
+
+async def test_a_hang_inside_the_call_leaves_a_mark_so_a_restart_does_not_repeat_it(
+    rig: ChatRig,
+) -> None:
+    """M8: the attempt is recorded before the model is called, so a crash or hang in the call
+    is not retried on every restart, and the call is already counted against the day."""
+    await owner_turn(rig, "I am Sam.")
+
+    class Crash(BaseException):
+        """Stands for a process that dies inside the call."""
+
+    async def boom(*_a: object, **_k: object) -> None:
+        raise Crash
+
+    import pa.agents.owner_facts as module
+
+    original = module.read_owner_facts
+    module.read_owner_facts = boom  # type: ignore[assignment]  # simulate dying in the call
+    try:
+        with pytest.raises(Crash):
+            await run_pass(rig, FactsModel(INTRO))
+    finally:
+        module.read_owner_facts = original
+    again = FactsModel(INTRO)
+    assert (await run_pass(rig, again)).worked is False and again.calls == 0
+    assert rig.log.facts_reads_since(owner_ctx(), rig.clock.now() - timedelta(days=1)) == 1
+
+
+async def test_a_hanging_model_releases_the_lock_by_the_timeout(
+    rig: ChatRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A6: the model lock is held only for the call, and the call has a short cap."""
+    import anyio
+
+    import pa.agents.owner_facts as module
+
+    await owner_turn(rig, "I am Sam, a design student.")
+    monkeypatch.setattr(module, "CALL_TIMEOUT_S", 0.2)
+
+    async def hang(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        await anyio.sleep(30)
+        raise AssertionError("unreachable")
+
+    hung = FunctionModel(
+        hang,
+        model_name="synthetic-facts",
+        profile={"supports_json_schema_output": True, "supports_thinking": True},
+    )
+    lock = anyio.Lock()
+
+    async def inline(fn):  # type: ignore[no-untyped-def]
+        return fn()
+
+    with anyio.fail_after(5):
+        done = await run_owner_facts_pass(
+            owner_ctx(),
+            model=hung,
+            clock=rig.clock,
+            log=rig.log,
+            notes=rig.notes,
+            blocking=inline,
+            state=PassState(),
+            lock=lock,
+        )
+    assert done.unavailable is True and not lock.locked()
+
+
+async def test_a_very_short_message_is_marked_without_a_model_call(rig: ChatRig) -> None:
+    await owner_turn(rig, "ok", "Fine.")
+    model = FactsModel(INTRO)
+    done = await run_pass(rig, model)
+    assert done.worked is True and model.calls == 0
+    assert (await run_pass(rig, model)).worked is False
+
+
+async def test_a_chat_saved_profile_line_and_the_pass_leave_one_row_for_one_key(
+    rig: ChatRig,
+) -> None:
+    """A7: the chat tool and the pass key a profile line the same way, so the pass replaces the
+    chat model's line instead of adding a contradicting second one."""
+    text = "Remember my name is Rodrigo."
+    stored = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="tg_name",
+        text=text,
+    )
+    save = Call("memory", {"action": "profile", "text": "Name is Rodrigo", "key": "name"})
+    result = await rig.turn(
+        Script([save, "ok"]),
+        text,
+        message_id="tg_name",
+        message_event=stored.event_id,
+        session_id=stored.session_id,
+        before_seq=stored.seq,
+    )
+    rig.log.record_reply(rig.ctx, stored, result.text, cited=result.cited, plan=result.plan)
+    assert lines(rig, NoteKind.PROFILE) == ["Name is Rodrigo"]
+
+    await owner_turn(rig, "My name is Rodrigo De Sousa, by the way.")
+    await run_pass(rig, FactsModel(facts(("profile", "name", "Name: Rodrigo De Sousa"))))
+    assert lines(rig, NoteKind.PROFILE) == ["Name: Rodrigo De Sousa"]
+
+
+async def test_a_profile_key_outside_the_closed_set_is_refused(rig: ChatRig) -> None:
+    text = "Remember my shoe size."
+    stored = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="tg_key",
+        text=text,
+    )
+    bad = Call("memory", {"action": "profile", "text": "Shoe size 42", "key": "shoes"})
+    script = Script([bad, "ok"])
+    await rig.turn(
+        script,
+        text,
+        message_id="tg_key",
+        message_event=stored.event_id,
+        session_id=stored.session_id,
+        before_seq=stored.seq,
+    )
+    assert "error: invalid_input" in script.shown[1] and lines(rig, NoteKind.PROFILE) == []

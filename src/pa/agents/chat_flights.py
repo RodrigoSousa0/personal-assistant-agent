@@ -12,7 +12,7 @@ which the pack announces with one index line. `skill_gate` is the `prepare` func
 them until then; the bodies check again, so a tool call that arrives some other way (a text call)
 is refused too.
 
-**The seam of D6.8.** `create_flight_task` turns a validated request into a stored task through
+**The seam of D6.8.** `store_flight_task` turns a validated request into a stored task through
 `pa.obligations.flight_tasks.create_flight_task`, the one place that writes the task and its typed
 destination slot (closed place table, owner channel, idempotent per message). It adds the title and
 the per-turn message ID and nothing else.
@@ -49,7 +49,7 @@ from pa.core.clock import to_owner_local
 from pa.core.models import FlightOption, TimeWindow
 from pa.core.results import ErrorCategory, PaError
 from pa.memory.places import airport_for
-from pa.obligations.flight_tasks import create_flight_task as seam_create_flight_task
+from pa.obligations import flight_tasks
 from pa.obligations.service import is_owner_authored
 
 SKILL = "flight-search"
@@ -114,7 +114,7 @@ class FlightTask:
     return_kept: bool
 
 
-def create_flight_task(deps: ToolDeps, request: FlightRequest, seq: int) -> FlightTask:
+def store_flight_task(deps: ToolDeps, request: FlightRequest, seq: int) -> FlightTask:
     """Store the request through the one seam of D6.8 (`pa.obligations.flight_tasks`): an
     owner-authored task titled `Find flights to <place>`, due the outbound day, with the
     destination as a typed slot the preparation step researches. The place is looked up in the
@@ -133,7 +133,7 @@ def create_flight_task(deps: ToolDeps, request: FlightRequest, seq: int) -> Flig
         )
     state, env = deps.state, deps.env
     title = f"{TITLE_PREFIX}{request.destination}"
-    made = seam_create_flight_task(
+    made = flight_tasks.create_flight_task(
         env.store,
         env.clock,
         deps.ctx,
@@ -184,7 +184,7 @@ async def flight_search(
         edits_required(deps)
         request = _request(deps, destination, date, return_date)
         seq = deps.state.next_seq("flight_search")
-        task = await deps.env.blocking(lambda: create_flight_task(deps, request, seq))
+        task = await deps.env.blocking(lambda: store_flight_task(deps, request, seq))
         ref = f"obligation:{task.obligation_id}"
         alias = deps.state.alias_for(ref, f"due {request.day.isoformat()} {task.title}"[:96])
         deps.state.supply(ref)
@@ -295,8 +295,8 @@ __all__ = [
     "SKILL_TOOL_NAMES",
     "FlightRequest",
     "FlightTask",
-    "create_flight_task",
     "offer_line",
     "skill_gate",
     "skill_tools",
+    "store_flight_task",
 ]

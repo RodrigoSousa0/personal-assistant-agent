@@ -182,7 +182,7 @@ async def seed_d5_workflow(
     cid = ConnectionId("conn_d4_study_chat")
     if domain is SpecialistDomain.SCHEDULE:
         kind, cid = ObligationKind.MEETING, ConnectionId("conn_d5_schedule")
-        fixture = json.loads(STUDY_FIXTURE.read_text())
+        fixture = json.loads(STUDY_FIXTURE.read_text(encoding="utf-8"))
         fixture["connection_id"] = cid
         fixture["chats"][0]["chat_id"] = "fixture_schedule"
         fixture["chats"][0]["messages"][0].update(
@@ -317,7 +317,7 @@ async def seed_d5_workflow(
 async def cancel_d5_deadline(path: Path) -> None:
     from pa.app import run_fixture_triage
 
-    fixture = json.loads(STUDY_FIXTURE.read_text())
+    fixture = json.loads(STUDY_FIXTURE.read_text(encoding="utf-8"))
     fixture["chats"][0]["messages"].append(
         {
             "provider_message_id": "d5_cancel_001",

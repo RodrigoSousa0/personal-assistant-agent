@@ -1615,7 +1615,9 @@ class HybridEvidenceRetriever:
                 ).fetchall()
         valid, rejected = _checked(rows)
         by_event = {row["event_id"]: row for row in valid}
-        ordered = [event_id for event_id in first if event_id in by_event]
+        # The events the caller shows anyway (the trigger) never fill a slot, so a partial match
+        # behind them is not cut by the limit.
+        ordered = [e for e in first if e in by_event and e not in exclude]
         excerpts, clipped, stale = _hybrid_excerpts(
             [(by_event[event_id], first[event_id]) for event_id in ordered[: query.limit]],
             query,

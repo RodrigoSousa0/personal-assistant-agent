@@ -33,7 +33,6 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import timedelta
-from enum import StrEnum
 from typing import Annotated, Literal
 
 from anyio import fail_after
@@ -47,6 +46,7 @@ from pa.agents.agent_template import AgentTemplate, owner_facts_template
 from pa.agents.chat_context import fenced, new_fence_marker, strip_special
 from pa.agents.chat_tools import Blocking
 from pa.agents.context_budget import CHAT_BUDGET
+from pa.agents.fact_keys import MANY_VALUED, FactKey
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import OWNER_FACTS
 from pa.agents.tokens import estimate_chat_request
@@ -63,25 +63,9 @@ DAY = timedelta(days=1)
 MAX_FACTS_PER_MESSAGE = 6
 MAX_FACT_CHARS = 160
 MAX_MESSAGE_CHARS = 1_200
-CALL_TIMEOUT_S = 60.0
+CALL_TIMEOUT_S = 15.0  # the model lock is held for the call; a hang must not stall the owner
+MIN_MESSAGE_CHARS = 8  # a shorter message ("ok", "thanks!") holds no durable fact: no call
 GIVE_UP_AFTER = 2  # a message the model could not be reached for is tried this many times
-
-
-class FactKey(StrEnum):
-    """The closed set of keys. The same key replaces an older value, except the many-valued ones."""
-
-    NAME = "name"
-    AGE = "age"
-    LANGUAGE = "language"
-    STUDY = "study"
-    HOME_CITY = "home_city"
-    NATIONALITY = "nationality"
-    PREFERENCE = "preference"
-    OTHER = "other"
-
-
-# The keys that may hold many lines. Every other key has one value: a new one replaces the old.
-MANY_VALUED = (FactKey.PREFERENCE, FactKey.OTHER)
 
 
 class OwnerFactItem(Record):
@@ -269,12 +253,19 @@ async def run_owner_facts_pass(
     used = await blocking(lambda: log.facts_reads_since(ctx, now - DAY))
     if used >= state.daily_calls:
         return FactsPass(False, capped=True)
+    if len(turn.text.strip()) < MIN_MESSAGE_CHARS:  # length only; the words are never read
+        await blocking(lambda: log.facts_mark(ctx, turn, state="skipped"))
+        return FactsPass(True)
+    # Counted and marked before the call: a crash or a hang inside it leaves the mark, so the
+    # message is not asked again on every restart (M8). The mark carries counts and a time only.
+    await blocking(lambda: log.facts_mark(ctx, turn, state="attempting"))
     async with lock if lock is not None else _no_lock():
         read = await read_owner_facts(model, clock, turn.text)
     if read.error is ErrorCategory.SOURCE_UNAVAILABLE:
         tries = state.attempts.get(turn.seq, 0) + 1
         state.attempts[turn.seq] = tries
         if tries < GIVE_UP_AFTER:
+            await blocking(lambda: log.facts_unmark(ctx, turn))
             return FactsPass(False, unavailable=True)
     state.attempts.pop(turn.seq, None)
     report = SaveReport()

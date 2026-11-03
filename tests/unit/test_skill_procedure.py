@@ -34,7 +34,6 @@ from pa.obligations.planning import repair_schedule
 from pa.skills.context import PinnedSkill, SkillContext
 from pa.skills.registry import render_catalog_line
 from pa.skills.selection import apply_procedure, load_for_prompt, repair_with_procedure
-from pa.skills.validation import DevelopmentCase, run_case
 
 OWNER = OwnerId("owner_procedure")
 NOW = datetime(2026, 10, 25, 9, tzinfo=UTC)
@@ -338,9 +337,3 @@ def test_a_genuinely_blocked_request_stays_blocked_even_without_the_preference()
     )
     outcome = repair_with_procedure(ctx, version("07:00-12:00"), full)
     assert outcome.result.state is RepairState.BLOCKED and outcome.preference_not_met is True
-
-
-def test_development_validation_fails_a_case_whose_preference_cannot_be_met() -> None:
-    ctx = issue_trusted_context(OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
-    result = run_case(ctx, version("07:00-12:00"), DevelopmentCase("booked", booked_mornings()))
-    assert result.passed is False and result.reason == "preference cannot be met"

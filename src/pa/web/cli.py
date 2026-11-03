@@ -63,7 +63,10 @@ def add_sources_subcommands(commands: argparse._SubParsersAction[argparse.Argume
     )
     sub = sources.add_subparsers(dest="sources_command")
     for verb, text in (
-        ("exclude", "never read this chat (what was already read stays until you forget it)"),
+        (
+            "exclude",
+            "never read this chat; add --forget to also erase what was read (stop john run first)",
+        ),
         ("include", "read this chat again"),
     ):
         chosen = sub.add_parser(verb, help=text)
@@ -160,7 +163,7 @@ def _run_chats_command(
                     if not row.excluded
                     else f"; {forgotten} messages erased"
                     if forgotten is not None
-                    else "; what was already read stays (add --forget to erase it)"
+                    else "; what was already read stays (stop john run, add --forget to erase it)"
                 )
             )
             return 0

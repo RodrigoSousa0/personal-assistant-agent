@@ -68,6 +68,7 @@ from pa.agents.chat_context import (
 )
 from pa.agents.chat_state import TurnState
 from pa.agents.evidence import EvidenceItem, EvidenceKind, Retriever
+from pa.agents.fact_keys import MANY_VALUED, FactKey
 from pa.agents.shipped_skills import ShippedSkill, shipped_names, shipped_skill
 from pa.agents.tokens import estimate_tokens
 from pa.channel.commands import (
@@ -111,8 +112,8 @@ from pa.db.store import Store
 from pa.memory.agenda import AgendaReader, split_text
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.feedback import FeedbackService
-from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
-from pa.memory.temporal_resolve import ResolvedPrecision, resolve_time
+from pa.memory.notes import NoteChange, NoteKind, NoteSource, OwnerNotes
+from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, resolve_time
 from pa.obligations.reminders import snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
 from pa.ops.setup_steps import command_for_source, fix_copy
@@ -258,9 +259,8 @@ def parse_when(text: str, *, label: str = "time", sent_at: datetime | None = Non
     return in_band(first)
 
 
-def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
-    """A day and time in the owner's words, resolved by the deterministic resolver (D4.10) from
-    the message's own time. Only a certain instant is used; anything else asks the owner."""
+def _resolve_owner_words(text: str, sent_at: datetime) -> ResolvedTime:
+    """The deterministic resolver (D4.10) on the owner's words, from the message's own time."""
     anchor = TemporalAnchor(
         precision=TemporalPrecision.INSTANT,
         provenance=AnchorProvenance.TRANSPORT_RECEIVED,
@@ -269,9 +269,15 @@ def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
     )
     # The writer is the owner, in Brussels: "10:00" is the 24-hour clock, and "for 1 hour" is a
     # length, not a second time (both opt-ins; triage leaves them off).
-    found = resolve_time(
+    return resolve_time(
         text.strip(), anchor, owner_zone=OWNER_TIMEZONE, assume_24h=True, skip_duration=True
     )
+
+
+def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
+    """A day and time in the owner's words, resolved by the deterministic resolver (D4.10) from
+    the message's own time. Only a certain instant is used; anything else asks the owner."""
+    found = _resolve_owner_words(text, sent_at)
     if found.resolved and found.precision is ResolvedPrecision.INSTANT and found.start is not None:
         if not found.certain:
             raise PaError(
@@ -284,6 +290,13 @@ def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
         ErrorCategory.INVALID_INPUT,
         f"the {label} must look like 2026-11-07T15:00 or the owner's words, e.g. Friday 15:00",
     )
+
+
+def _day_due(day: date) -> TimeWindow:
+    """A due that names a day and no time: a date-only window, never a made-up clock time."""
+    if not EARLIEST_YEAR <= day.year <= LATEST_YEAR:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the due is out of range")
+    return TimeWindow(end_day=day, zone=OWNER_TIMEZONE, uncertain=False)
 
 
 def parse_day(text: str, label: str) -> date:
@@ -355,8 +368,11 @@ async def guarded(
             # 2 Nov, the 4B model re-sent the refused write at once in the same turn.
             state.blocked.update(CALENDAR_WRITES)
         if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
-            state.add_effect(not_done(category, state.language))
+            reason_key = "not_connected" if isinstance(exc, CalendarNotConnected) else category
+            state.refuse(tool, not_done(reason_key, state.language))
         return f"error: {category} - {exc.failure.message}"
+    if effect:
+        state.recovered(tool)
     state.trace(tool, None)
     return result
 
@@ -498,6 +514,17 @@ def read_event(deps: ToolDeps, ref: str) -> EventRow:
     )
 
 
+class CalendarNotConnected(PaError):
+    """No single active calendar connection: a `source_unavailable` whose record line says the
+    calendar is not connected, not that the network is down."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            ErrorCategory.SOURCE_UNAVAILABLE,
+            f"no single calendar is connected; the owner runs `{command_for_source('calendar')}`",
+        )
+
+
 def calendar_connection(deps: ToolDeps) -> ConnectionId:
     """The one active calendar connection, or `source_unavailable` with the next step."""
     providers = deps.env.sources.calendar_providers
@@ -507,10 +534,7 @@ def calendar_connection(deps: ToolDeps) -> ConnectionId:
         if c.provider in providers and c.state is ConnectionState.ACTIVE
     ]
     if len(active) != 1:
-        raise PaError(
-            ErrorCategory.SOURCE_UNAVAILABLE,
-            f"no single calendar is connected; the owner runs `{command_for_source('calendar')}`",
-        )
+        raise CalendarNotConnected
     return active[0].connection_id
 
 
@@ -837,9 +861,21 @@ def _task_due(text: str | None, sent_at: datetime | None = None) -> TimeWindow:
         return TimeWindow(uncertain=True)
     stripped = text.strip()
     if _is_iso(stripped) and len(stripped) <= 10:
-        day = parse_day(stripped, "due")
-        end = datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=_ZONE)
-        return TimeWindow(end=end.astimezone(UTC), zone=OWNER_TIMEZONE, uncertain=False)
+        return _day_due(parse_day(stripped, "due"))
+    if sent_at is not None and not _is_iso(stripped):
+        found = _resolve_owner_words(stripped, sent_at)
+        day = found.start_day
+        if (
+            found.resolved
+            and found.date_only
+            and day is not None
+            and found.end_day == day + timedelta(days=1)
+        ):
+            if not found.certain:
+                raise PaError(
+                    ErrorCategory.AMBIGUOUS, "the due is unclear: ask the owner which day"
+                )
+            return _day_due(day)
     return _due_at(parse_when(stripped, label="due", sent_at=sent_at))
 
 
@@ -1137,20 +1173,48 @@ def _derived(deps: ToolDeps) -> tuple[str, ...]:
     return () if deps.message_event is None else (f"event:{deps.message_event}",)
 
 
+def _profile_key(key: str) -> str | None:
+    """A profile line's key from the closed set of the owner-facts pass, only for a key that has
+    one value (name, age...): a bad key is refused, and a many-valued key keeps no key, as there."""
+    if not key:
+        return None
+    try:
+        chosen = FactKey(key.strip().lower())
+    except ValueError:
+        allowed = ", ".join(k.value for k in FactKey)
+        raise PaError(ErrorCategory.INVALID_INPUT, f"key is one of: {allowed}") from None
+    return None if chosen in MANY_VALUED else chosen.value
+
+
+def _save_or_update(deps: ToolDeps, kind: NoteKind, text: str, key: str | None) -> NoteChange:
+    """Blocking. A keyed profile line replaces the line already under that key, so the chat path
+    and the owner-facts pass never leave two lines for one fact."""
+    env, state = deps.env, deps.state
+    current = None if key is None else env.notes.get_by_key(deps.ctx, kind, key)
+    if current is not None:
+        return env.notes.update(
+            deps.ctx,
+            current.note_id,
+            text=text,
+            turn_id=state.turn_id,
+            source=NoteSource.MODEL_FROM_MESSAGE,
+            derived_from=_derived(deps),
+        )
+    return env.notes.save(
+        deps.ctx,
+        kind=kind,
+        text=text,
+        source=NoteSource.MODEL_FROM_MESSAGE,
+        turn_id=state.turn_id,
+        key=key,
+        derived_from=_derived(deps),
+    )
+
+
 async def _write_note(deps: ToolDeps, kind: NoteKind, text: str, key: str | None, verb: str) -> str:
     edits_required(deps)
     env, state = deps.env, deps.state
-    change = await env.blocking(
-        lambda: env.notes.save(
-            deps.ctx,
-            kind=kind,
-            text=text,
-            source=NoteSource.MODEL_FROM_MESSAGE,
-            turn_id=state.turn_id,
-            key=key,
-            derived_from=_derived(deps),
-        )
-    )
+    change = await env.blocking(lambda: _save_or_update(deps, kind, text, key))
     for gone in change.evicted:
         state.add_effect(object_line("forgot", gone.text, state.language))
         state.unsupply(f"note:{gone.note_id}")
@@ -1195,6 +1259,7 @@ async def _forget_note(deps: ToolDeps, note: str) -> str:
         lambda: env.notes.forget(deps.ctx, ref.partition(":")[2], turn_id=state.turn_id)
     )
     state.add_effect(object_line("forgot", gone.text, state.language))
+    state.forgot = True
     # The note is gone, so this reply must not cite it: a reply that cites a note that no longer
     # exists is not live, and "forget that" would erase the answer that says it was forgotten.
     state.unsupply(ref)
@@ -1206,10 +1271,10 @@ async def memory(
     action: Literal["save", "profile", "update", "forget"],
     text: str = "",
     note: str = "",
+    key: str = "",
 ) -> str:
-    """Remember, correct or forget what the owner stated: notes (`save`, `update`, `forget`) and
-    profile lines (`profile`). Every edit is a history row, and the line under the reply says
-    what was kept."""
+    """Remember, correct or forget what the owner stated. A profile line may have a key (name,
+    age...) so a new value replaces the old."""
     deps = ctx.deps
 
     async def body() -> str:
@@ -1223,14 +1288,17 @@ async def memory(
             )
         if action in ("save", "profile"):
             kind = NoteKind.PROFILE if action == "profile" else NoteKind.NOTE
-            return await _write_note(deps, kind, text, None, "saved")
+            keyed = _profile_key(key) if action == "profile" else None
+            return await _write_note(deps, kind, text, keyed, "saved")
         if action == "update":
             return await _update_note(deps, note, text)
         if action == "forget":
             return await _forget_note(deps, note)
         raise PaError(ErrorCategory.INVALID_INPUT, "action is save, profile, update or forget")
 
-    return await guarded(ctx, "memory", {"a": action, "t": text, "n": note}, body, effect=True)
+    return await guarded(
+        ctx, "memory", {"a": action, "t": text, "n": note, "k": key}, body, effect=True
+    )
 
 
 def _skill_md(name: str, description: str, body: str) -> str:
@@ -1419,17 +1487,17 @@ async def site_add(ctx: RunContext[ToolDeps]) -> str:
 _READ = 1
 _EDIT = 0
 _SPEC: tuple[tuple[str, Callable[..., Awaitable[str]], str, int], ...] = (
-    ("calendar_read", calendar_read, "List events from day (YYYY-MM-DD).", _READ),
+    ("calendar_read", calendar_read, "List events from day.", _READ),
     ("calendar_create", calendar_create, "Add timed event (start).", _EDIT),
     ("calendar_move", calendar_move, "Move E# to a new start.", _EDIT),
     ("calendar_delete", calendar_delete, "Delete E#.", _EDIT),
     ("task_create", task_create, "Add untimed to-do (due).", _EDIT),
     ("task_update", task_update, "Act on task T#.", _EDIT),
-    ("search", search, "Search messages, memory, sites, tasks.", _READ),
+    ("search", search, "Search messages, memory, tasks.", _READ),
     ("memory", memory, "Remember or forget.", _EDIT),
     ("source_set", source_set, "Pause or resume a source.", _EDIT),
     ("skill", skill, "View or write a skill.", _EDIT),
-    ("site_add", site_add, "Add the message's address.", _EDIT),
+    ("site_add", site_add, "Add message address.", _EDIT),
 )
 TOOL_NAMES: tuple[str, ...] = tuple(name for name, _, _, _ in _SPEC)
 READ_TOOLS: frozenset[str] = frozenset(name for name, _, _, mode in _SPEC if mode == _READ)

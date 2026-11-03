@@ -380,7 +380,8 @@ class OwnerNotes:
 
     def forget(self, ctx: TrustedContext, note_id: str, *, turn_id: str) -> Note:
         """Remove an entry, on the owner's say-so ("forget that"). Its history keeps who and
-        when, and the text before; a reply that cited it is no longer replayed."""
+        when and the kind of change, but not the text: every row of the note is scrubbed, as
+        erasure does, so "forgotten" is true. A reply that cited it is no longer replayed."""
         require_owner_channel(ctx)
         _check_turn(turn_id)
         now = ensure_utc(self._clock.now())
@@ -390,13 +391,18 @@ class OwnerNotes:
                 "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
                 (ctx.owner_id, note_id),
             )
+            conn.execute(
+                "UPDATE owner_note_history SET before_text = NULL, after_text = NULL"
+                " WHERE owner_id = ? AND note_id = ?",
+                (ctx.owner_id, note_id),
+            )
             _history(
                 conn,
                 ctx.owner_id,
                 note_id,
                 "forget",
                 NoteKind(row["kind"]),
-                row["text"],
+                None,
                 None,
                 now,
                 turn_id,

@@ -583,7 +583,7 @@ def test_the_same_reply_delivered_twice_records_its_quote_once(rig: TapRig) -> N
 # --- the sender's language ------------------------------------------------------------------------
 
 
-def test_the_language_code_is_kept_per_message_and_is_english_after_a_restart(rig: TapRig) -> None:
+def test_the_language_code_is_kept_per_message_and_is_unknown_after_a_restart(rig: TapRig) -> None:
     portuguese = rig.say("ola", sender={**user(), "language_code": "pt-BR"})
     unknown = rig.say("hello")
     stranger_text = rig.say("hola", sender={**user(OTHER_USER_ID), "language_code": "es"})
@@ -591,9 +591,9 @@ def test_the_language_code_is_kept_per_message_and_is_english_after_a_restart(ri
 
     languages = rig.poller.languages
     assert languages.lookup(portuguese) == "pt"
-    assert languages.lookup(unknown) == "en"  # no code sent
-    assert languages.lookup(stranger_text) == "en"  # dropped before anything was read
-    assert TransportLanguages().lookup(portuguese) == "en"  # a restart forgets
+    assert languages.lookup(unknown) is None  # no code sent: unknown stays unknown
+    assert languages.lookup(stranger_text) is None  # dropped before anything was read
+    assert TransportLanguages().lookup(portuguese) is None  # a restart forgets
 
 
 def test_a_notice_stored_before_buttons_existed_is_resumed_as_it_was_stored(rig: TapRig) -> None:

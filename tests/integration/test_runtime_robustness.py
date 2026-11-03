@@ -754,7 +754,7 @@ class LanguageChannel(FakeChannel):
         super().__init__(adapter)
         self.languages = languages
 
-    def language_of(self, provider_message_id: str) -> str:
+    def language_of(self, provider_message_id: str) -> str | None:
         return self.languages.lookup(provider_message_id)
 
 

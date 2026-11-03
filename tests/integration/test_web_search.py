@@ -646,6 +646,14 @@ async def test_the_reply_follows_the_owners_language_and_the_searched_line_is_ne
     assert result.text.endswith(f"Searched: {query}")  # type: ignore[attr-defined]
 
 
+async def test_the_search_record_line_follows_the_catalogue_language(rig: WebRig) -> None:
+    """A16: a result line of the catalogue (pt label, same marker), not fixed English."""
+    script = Script([VIEW, Call("web_search", {"query": "comboio Lisboa"}), "Encontrei."])
+    result = await rig.turn(script, "procura o comboio para Lisboa", language="pt")
+    assert result.text.endswith("✅ Pesquisado: comboio Lisboa")  # type: ignore[attr-defined]
+    assert "Searched:" not in result.text  # type: ignore[attr-defined]
+
+
 # --- fix round: taint source, overlap guard, replay -------------------------------------------
 
 

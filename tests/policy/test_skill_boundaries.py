@@ -48,12 +48,10 @@ def imported_names(tree: ast.Module) -> set[str]:
 
 def test_the_skill_modules_exist() -> None:
     assert {p.name for p in NEW_MODULES} >= {
-        "importer.py",
         "learning.py",
         "registry.py",
         "selection.py",
         "skillmd.py",
-        "validation.py",
     }
 
 
@@ -103,8 +101,8 @@ def test_the_learning_role_is_tool_free_and_typed() -> None:
     assert isinstance(retries, ast.Constant) and retries.value == 0
 
 
-def test_selection_and_validation_involve_no_model() -> None:
-    for name in ("selection.py", "validation.py", "registry.py", "importer.py", "skillmd.py"):
+def test_selection_and_registry_involve_no_model() -> None:
+    for name in ("selection.py", "registry.py", "skillmd.py"):
         assert not any(
             n.startswith(("pydantic_ai", "openai", "pa.agents"))
             for n in imported_names(tree_of(SKILLS / name))

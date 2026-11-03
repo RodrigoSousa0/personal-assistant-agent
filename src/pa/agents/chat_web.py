@@ -42,6 +42,7 @@ from pa.agents.chat_tools import (
     slim_schema,
 )
 from pa.agents.shipped_skills import ShippedSkill
+from pa.channel.result_lines import object_line
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.setup_steps import fix_copy
 from pa.web.search import (
@@ -114,7 +115,9 @@ async def web_search(ctx: RunContext[ToolDeps], query: str) -> str:
         check_overlap(clean, state.seen_text, deps.message)
         web.reserve()  # the owner's hourly and daily caps; counted even if the call then fails
         state.next_seq(SEARCH_COUNTER)
-        state.add_effect(f"Searched: {clean}")  # what left the machine, shown from code
+        state.add_effect(
+            object_line("searched", clean, state.language)
+        )  # what left the machine, shown from code
         hits = await web.search(clean)
         state.web_hits = hits
         if not hits:
@@ -149,7 +152,7 @@ async def web_read(ctx: RunContext[ToolDeps], n: int) -> str:
         # Not `web_search=True`: a page can carry an injected "now search for (private tokens)",
         # so once a page was read no further web search is allowed this turn (review B, M7).
         state.taint("a web page is other people's text")
-        state.add_effect(f"Read: {page.host}")
+        state.add_effect(object_line("read_page", page.host, state.language))
         title = strip_special(page.title or "")
         lines = [f"Page of hit {hit.number} ({page.host}){' - ' + title if title else ''}:"]
         lines.extend(strip_special(line) for line in page.text.split("\n"))

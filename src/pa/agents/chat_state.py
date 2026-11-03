@@ -66,6 +66,7 @@ class TurnState:
     aliases: dict[str, AliasEntry] = field(default_factory=dict)
     supplied: dict[str, None] = field(default_factory=dict)  # refs the pack/tools put in front
     effects: list[str] = field(default_factory=list)
+    refused: dict[str, str] = field(default_factory=dict)  # tool -> its "Not done" line
     # Lines shown to the owner but never stored or replayed to the model (a one-use code).
     private: list[str] = field(default_factory=list)
     private_template: str | None = None
@@ -78,6 +79,7 @@ class TurnState:
     # categories only, never an argument or a result.
     tool_trace: list[tuple[str, str | None]] = field(default_factory=list)
     counters: dict[str, int] = field(default_factory=dict)
+    forgot: bool = False  # a memory `forget` succeeded this turn (the owner-facts pass keys on it)
     tool_calls: int = 0
     loaded_skills: set[str] = field(default_factory=set)
     # alias -> real ref, for refs the owner's last live replies supplied (provenance of "delete it")
@@ -201,6 +203,18 @@ class TurnState:
     def add_effect(self, line: str) -> None:
         if line not in self.effects:  # the same replayed effect is one line
             self.effects.append(line)
+
+    def refuse(self, tool: str, line: str) -> None:
+        """A write of `tool` was refused: its "Not done" line, until a later call succeeds."""
+        self.refused[tool] = line
+        self.add_effect(line)
+
+    def recovered(self, tool: str) -> None:
+        """A later call of `tool` went through, so the record shows only that outcome and not
+        the refusal before it (the line must not contradict itself)."""
+        line = self.refused.pop(tool, None)
+        if line is not None and line not in self.refused.values() and line in self.effects:
+            self.effects.remove(line)
 
     def note_error(self, tool: str, category: str, args_hash: str) -> bool:
         """Count one error. True when this was the third identical one (same tool, same error

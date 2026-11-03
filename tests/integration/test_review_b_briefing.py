@@ -65,7 +65,9 @@ async def test_a_reply_with_a_link_a_command_or_something_foreign_falls_back(
 async def test_a_reply_that_names_only_what_the_digest_holds_is_sent(w: World) -> None:
     due_today(w)
     reply = f"Good morning. {w.obligation_id} is due today."
-    report = await deliver(w, Scripted(reply))
+    model = Scripted(reply)
+    model.faithful = False  # the reply already holds the ID; the helper must not append it again
+    report = await deliver(w, model)
     assert report.used_model is True and notices(w) == [reply]
 
 

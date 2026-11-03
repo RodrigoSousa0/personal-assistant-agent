@@ -95,6 +95,7 @@ MAX_TASK_LINES = 10
 MAX_TITLE_CHARS = 80
 MAX_RECENT_EXCHANGES = 3
 RECENT_TEXT_CHARS = 280
+RECORD_LINE_CHARS = 240
 MAX_QUERY_CHARS = 256
 JOHN_MD_CHARS = 600
 # Token shares per section. The sum is above the budget on purpose: the allocator drops whole
@@ -191,6 +192,18 @@ def new_fence_marker() -> str:
     """A marker that is random per turn: text from a source cannot know it, so it cannot close
     the fence early (after Hermes' defanged `untrusted_tool_result` delimiters)."""
     return secrets.token_hex(4)
+
+
+def _reply_lines(text: str, plan: dict[str, object] | None) -> list[str]:
+    """A past reply for the model: its own words clipped, and the code's record lines (Added,
+    Not done...) whole, because what the code did is what the next turn must not lose."""
+    count = (plan or {}).get("record_lines")
+    rows = text.split("\n")
+    if not isinstance(count, int) or isinstance(count, bool) or not 0 < count < len(rows):
+        return [f"John: {untrusted(text, RECENT_TEXT_CHARS)}"]
+    said = "\n".join(rows[:-count]).strip()
+    kept = [f"Record: {untrusted(row, RECORD_LINE_CHARS)}" for row in rows[-count:]]
+    return [f"John: {untrusted(said, RECENT_TEXT_CHARS)}", *kept]
 
 
 def fenced(marker: str, name: str, lines: Sequence[str]) -> str:
@@ -866,7 +879,7 @@ class ChatContextReader:
             aliases: dict[str, AliasEntry] = {}
             if reply is not None:
                 tainted = bool((reply.plan or {}).get("tainted"))
-                lines.append(f"John: {untrusted(reply.text, RECENT_TEXT_CHARS)}")
+                lines.extend(_reply_lines(reply.text, reply.plan))
                 aliases = aliases_from_plan(reply.plan, reply.cited)
             blocks.append((lines, tainted, aliases))
         # The newest exchanges that fit the share; an older one goes whole, never cut.

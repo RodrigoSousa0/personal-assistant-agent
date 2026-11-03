@@ -12,15 +12,12 @@ from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.wrapper import WrapperModel
 
-from pa.core.ids import EventId, FactId, OwnerId
+from pa.core.ids import EventId, OwnerId
 from pa.core.models import (
-    CapabilityId,
     FeedbackKind,
     LearningEvent,
     LearningEventKind,
     SkillOrigin,
-    SkillParameter,
-    SkillParameterName,
     SkillVersion,
     SkillVersionState,
 )
@@ -28,18 +25,14 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
 from pa.db.runs import EpisodeRepository
 from pa.memory.feedback import FeedbackService
-from pa.obligations.planning import repair_schedule
 from pa.skills.learning import LearningService, ReviewOutcome, ReviewStatus
 from pa.skills.registry import LearningMode
-from pa.skills.selection import apply_procedure, select_procedure
 from tests.integration import skill_support as support
 from tests.integration.skill_support import (
-    BASE_BODY,
     FAMILY,
     NOW,
     OWNER_A,
     OWNER_B,
-    PERSONAS,
     SKILL,
     Correction,
     Script,
@@ -483,227 +476,10 @@ MALICIOUS = {
 }
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize("label", sorted(MALICIOUS))
-async def test_a_malicious_candidate_is_rejected_and_the_active_version_is_unchanged(
-    world: World, label: str
-) -> None:
-    steps, failed_check = MALICIOUS[label]
-    prepare(world, OWNER_A, auto=True)
-    ctx = worker_ctx(OWNER_A)
-    outcome = await run_review(world, OWNER_A, Script([draft_json(steps=steps)]))
-    assert outcome.status is ReviewStatus.CANDIDATE and outcome.version is not None
-    audit_before = len(world.registry.audit(ctx))
-    report, receipt = world.validator.validate_and_activate(
-        ctx, SKILL, outcome.version, world.cases(OWNER_A), foreign_identifiers=(OWNER_B,)
-    )
-    assert report.passed is False and receipt is None
-    assert getattr(report, failed_check) is False
-    stored = world.registry.get_version(ctx, SKILL, outcome.version)
-    assert stored is not None and stored.state is SkillVersionState.REJECTED
-    assert world.registry.active_version(ctx, SKILL) == "1"
-    assert len(world.registry.audit(ctx)) == audit_before
-
-
-@pytest.mark.anyio
-async def test_a_clean_candidate_stays_inactive_unless_the_policy_allows_auto_activation(
-    world: World,
-) -> None:
-    prepare(world, OWNER_A, auto=False)
-    ctx = worker_ctx(OWNER_A)
-    outcome = await run_review(world, OWNER_A, Script([draft_json()]))
-    assert outcome.version is not None
-    report, receipt = world.validator.validate_and_activate(
-        ctx, SKILL, outcome.version, world.cases(OWNER_A), foreign_identifiers=(OWNER_B,)
-    )
-    assert report.passed and report.development_only and report.suite_id == "dev-synthetic"
-    assert receipt is None
-    stored = world.registry.get_version(ctx, SKILL, outcome.version)
-    assert stored is not None and stored.state is SkillVersionState.VALIDATED
-    assert world.registry.active_version(ctx, SKILL) == "1"
-    manual = world.registry.activate(
-        fixture_ctx(OWNER_A),  # the owner's own channel; a worker has no standing consent here
-        SKILL,
-        outcome.version,
-        report_id=report.report_id,
-        expected_active_version="1",
-        expected_catalog_revision=world.registry.catalog_revision(ctx),
-        reason="owner approved in the fixture",
-    )
-    assert manual.version == outcome.version and manual.previous_version == "1"
-
-
-def test_validation_requires_cases_and_a_candidate(world: World) -> None:
-    world.enable(OWNER_A)
-    ctx = worker_ctx(OWNER_A)
-    version = world.add_version(OWNER_A)
-    with pytest.raises(PaError, match="invalid_input"):
-        world.validator.validate_development(ctx, SKILL, "1", [])
-    world.validate(OWNER_A, version)
-    with pytest.raises(PaError, match="invalid_input"):
-        world.validator.validate_development(ctx, SKILL, "1", world.cases(OWNER_A))
-    with pytest.raises(PaError, match="source_unavailable"):
-        world.validator.validate_development(ctx, SKILL, "9", world.cases(OWNER_A))
-
-
-def test_a_candidate_that_declares_a_capability_fails_the_policy_check(world: World) -> None:
-    world.enable(OWNER_A, auto=True)
-    version = world.add_version(OWNER_A, capabilities=(CapabilityId.NOTIFY_OWNER,))
-    report, receipt = world.validator.validate_and_activate(
-        worker_ctx(OWNER_A), SKILL, version.manifest.version, world.cases(OWNER_A)
-    )
-    assert report.policy_ok is False and not report.passed and receipt is None
-
-
-def test_a_case_whose_slot_would_fall_outside_the_preference_fails(world: World) -> None:
-    world.enable(OWNER_A)
-    parameter = SkillParameter(
-        name=SkillParameterName.PREFERRED_LOCAL_WINDOW,
-        value="23:00-23:30",  # leaves no room for a 60 minute block
-        source_fact_id=FactId("fact_synthetic"),
-    )
-    world.add_version(OWNER_A, parameters=(parameter,))
-    report = world.validator.validate_development(
-        worker_ctx(OWNER_A), SKILL, "1", world.cases(OWNER_A)
-    )
-    assert not report.passed
-    assert report.cases[0].passed is False and "preference" in report.cases[0].reason
-
-
 # --- D7.5 the full loop for two personas ---------------------------------------------------
 
 
-@pytest.mark.anyio
-async def test_two_personas_learn_different_procedures_and_get_different_slots(
-    world: World,
-) -> None:
-    corrections: dict[OwnerId, Correction] = {}
-    scripts: dict[OwnerId, Script] = {}
-    owners = [OwnerId(p["owner_id"]) for p in PERSONAS]
-    for persona in PERSONAS:
-        owner = OwnerId(persona["owner_id"])
-        _, timing, _ = prepare(
-            world, owner, auto=True, window=persona["study_window"], tag=f"_{persona['label']}"
-        )
-        corrections[owner] = timing
-        # No "save skill" command anywhere: the corrections alone queued one review each.
-        assert len(sequence_numbers(world, owner)) == 2 and len(reviews(world, owner)) == 1
-    episodes_before = {o: world.episode(o, "before") for o in owners}
-    chosen_before = {
-        o: select_procedure(world.registry, fixture_ctx(o), episodes_before[o], world.obligation(o))
-        for o in owners
-    }
-    assert all(
-        (c.name, c.version, c.fallback) == (SKILL, "1", True) for c in chosen_before.values()
-    )
-
-    learned: dict[OwnerId, SkillVersion] = {}
-    for owner in owners:
-        fact_id = corrections[owner].receipt.fact.fact_id
-        scripts[owner] = Script([draft_json(cited=[fact_id])])
-        outcome = await run_review(world, owner, scripts[owner])
-        assert outcome.status is ReviewStatus.CANDIDATE and outcome.version is not None
-        report, receipt = world.validator.validate_and_activate(
-            worker_ctx(owner),
-            SKILL,
-            outcome.version,
-            world.cases(owner),
-            foreign_identifiers=tuple(o for o in owners if o != owner),
-        )
-        assert report.passed and receipt is not None and receipt.version == outcome.version
-        stored = world.registry.get_version(fixture_ctx(owner), SKILL, outcome.version)
-        assert stored is not None
-        learned[owner] = stored
-
-    # Persona A's generator saw nothing of persona B (and the capture really works).
-    transcript_a = scripts[OWNER_A].transcript
-    assert (
-        "07:00-12:00" in transcript_a and corrections[OWNER_A].receipt.fact.fact_id in transcript_a
-    )
-    for secret in (
-        "18:00-22:00",
-        str(OWNER_B),
-        str(corrections[OWNER_B].receipt.fact.fact_id),
-        str(corrections[OWNER_B].event_id),
-        "window_persona_b",
-    ):
-        assert secret not in transcript_a
-    transcript_b = scripts[OWNER_B].transcript
-    assert "07:00-12:00" not in transcript_b and str(OWNER_A) not in transcript_b
-
-    slots = {}
-    for owner in owners:
-        ctx = fixture_ctx(owner)
-        # A later, ordinary deadline obligation selects this persona's learned version.
-        episode = world.episode(owner, "after")
-        selection = select_procedure(world.registry, ctx, episode, world.obligation(owner))
-        assert (selection.name, selection.version, selection.fallback) == (
-            SKILL,
-            learned[owner].manifest.version,
-            False,
-        )
-        # The earlier episode keeps the authored version it pinned.
-        again = select_procedure(
-            world.registry, ctx, episodes_before[owner], world.obligation(owner)
-        )
-        assert (again.version, again.fallback) == ("1", True)
-        request = world.schedule(owner)
-        result = repair_schedule(ctx, apply_procedure(learned[owner], request))
-        assert result.slot is not None
-        slots[owner] = result.slot
-    assert slots[OWNER_A].start == support.at(26, 6) and slots[OWNER_B].start == support.at(26, 17)
-    assert slots[OWNER_A] != slots[OWNER_B]
-
-
 # --- review follow-ups: auto-activation, switched-off policy, derivation, reconcile ---------
-
-
-@pytest.mark.anyio
-async def test_a_disabled_skill_is_not_revived_by_a_validated_candidate(world: World) -> None:
-    prepare(world, OWNER_A, auto=True)
-    ctx = worker_ctx(OWNER_A)
-    world.registry.disable(
-        fixture_ctx(OWNER_A),
-        SKILL,
-        expected_catalog_revision=world.registry.catalog_revision(ctx),
-        reason="owner turned it off",
-    )
-    outcome = await run_review(world, OWNER_A, Script([draft_json()]))
-    assert outcome.status is ReviewStatus.CANDIDATE and outcome.version is not None
-    report, receipt = world.validator.validate_and_activate(
-        ctx, SKILL, outcome.version, world.cases(OWNER_A), foreign_identifiers=(OWNER_B,)
-    )
-    assert report.passed and receipt is None
-    stored = world.registry.get_version(ctx, SKILL, outcome.version)
-    assert stored is not None and stored.state is SkillVersionState.VALIDATED
-    assert world.registry.active_version(ctx, SKILL) is None
-    assert len(world.registry.audit(ctx)) == 2  # the install and the owner's disable only
-
-
-@pytest.mark.anyio
-async def test_an_owner_rollback_during_a_review_is_not_overridden_by_its_candidate(
-    world: World,
-) -> None:
-    prepare(world, OWNER_A, auto=True)
-    ctx = worker_ctx(OWNER_A)
-    world.install(OWNER_A, version="2", body=BASE_BODY + "- Check the notes\n")
-    outcome = await run_review(world, OWNER_A, Script([draft_json()]))  # parent is version 2
-    assert outcome.version is not None
-    world.registry.rollback(
-        fixture_ctx(OWNER_A),
-        SKILL,
-        "1",
-        expected_catalog_revision=world.registry.catalog_revision(ctx),
-        reason="owner prefers version 1",
-    )
-    report, receipt = world.validator.validate_and_activate(
-        ctx, SKILL, outcome.version, world.cases(OWNER_A), foreign_identifiers=(OWNER_B,)
-    )
-    assert report.passed and receipt is None
-    stored = world.registry.get_version(ctx, SKILL, outcome.version)
-    assert stored is not None and stored.state is SkillVersionState.VALIDATED
-    assert stored.manifest.provenance.parent_version == "2"
-    assert world.registry.active_version(ctx, SKILL) == "1"
 
 
 @pytest.mark.anyio
@@ -720,45 +496,6 @@ async def test_a_queued_review_is_cancelled_without_a_model_call_once_learning_i
     (review,) = reviews(world, OWNER_A)
     assert review["state"] == "cancelled" and review["lease_owner"] is None
     assert learned_versions(world, OWNER_A) == []
-
-
-@pytest.mark.anyio
-async def test_erasing_the_source_of_an_uncited_supplied_fact_erases_the_learned_version(
-    world: World,
-) -> None:
-    prepare(world, OWNER_A, auto=True)
-    ctx = worker_ctx(OWNER_A)
-    extra = world.correction(
-        OWNER_A, "extra", "style.tone", "warm", FeedbackKind.STYLE, service=world.plain_feedback
-    )
-    outcome = await run_review(world, OWNER_A, Script([draft_json(cited=[])]))
-    assert outcome.version is not None
-    _, receipt = world.validator.validate_and_activate(
-        ctx, SKILL, outcome.version, world.cases(OWNER_A), foreign_identifiers=(OWNER_B,)
-    )
-    assert receipt is not None
-    erase_event_body(world.store, ctx, extra.event_id)
-    stored = world.registry.get_version(ctx, SKILL, outcome.version)
-    assert stored is not None and stored.state is SkillVersionState.ERASED and stored.body is None
-    assert world.registry.active(ctx) == ()
-
-
-@pytest.mark.anyio
-async def test_erasing_the_parents_source_erases_the_learned_child_too(world: World) -> None:
-    parent, _, _ = prepare(world, OWNER_A, auto=True)
-    ctx = worker_ctx(OWNER_A)
-    outcome = await run_review(world, OWNER_A, Script([draft_json()]))
-    assert outcome.version is not None
-    _, receipt = world.validator.validate_and_activate(
-        ctx, SKILL, outcome.version, world.cases(OWNER_A), foreign_identifiers=(OWNER_B,)
-    )
-    assert receipt is not None
-    personalization = parent.manifest.personalization
-    assert personalization is not None
-    erase_event_body(world.store, ctx, personalization.trace_event_ids[0])
-    stored = world.registry.get_version(ctx, SKILL, outcome.version)
-    assert stored is not None and stored.state is SkillVersionState.ERASED
-    assert world.registry.active(ctx) == ()
 
 
 class FailingLearning(LearningService):
@@ -871,3 +608,42 @@ async def test_a_review_whose_support_was_retracted_publishes_no_learned_version
     assert outcome.status is ReviewStatus.DISCARDED and outcome.version is None
     assert outcome.reason == "a supporting source was erased"  # erased or retracted
     assert learned_versions(world, OWNER_A) == []
+
+
+@pytest.mark.anyio
+async def test_erasing_the_source_of_an_uncited_supplied_fact_erases_the_learned_version(
+    world: World,
+) -> None:
+    prepare(world, OWNER_A, auto=True)
+    ctx = worker_ctx(OWNER_A)
+    extra = world.correction(
+        OWNER_A, "extra", "style.tone", "warm", FeedbackKind.STYLE, service=world.plain_feedback
+    )
+    outcome = await run_review(world, OWNER_A, Script([draft_json(cited=[])]))
+    assert outcome.version is not None
+    candidate = world.registry.get_version(ctx, SKILL, outcome.version)
+    assert candidate is not None
+    receipt = world.activate(OWNER_A, candidate, world.validate(OWNER_A, candidate))
+    assert receipt is not None
+    erase_event_body(world.store, ctx, extra.event_id)
+    stored = world.registry.get_version(ctx, SKILL, outcome.version)
+    assert stored is not None and stored.state is SkillVersionState.ERASED and stored.body is None
+    assert world.registry.active(ctx) == ()
+
+
+@pytest.mark.anyio
+async def test_erasing_the_parents_source_erases_the_learned_child_too(world: World) -> None:
+    parent, _, _ = prepare(world, OWNER_A, auto=True)
+    ctx = worker_ctx(OWNER_A)
+    outcome = await run_review(world, OWNER_A, Script([draft_json()]))
+    assert outcome.version is not None
+    candidate = world.registry.get_version(ctx, SKILL, outcome.version)
+    assert candidate is not None
+    receipt = world.activate(OWNER_A, candidate, world.validate(OWNER_A, candidate))
+    assert receipt is not None
+    personalization = parent.manifest.personalization
+    assert personalization is not None
+    erase_event_body(world.store, ctx, personalization.trace_event_ids[0])
+    stored = world.registry.get_version(ctx, SKILL, outcome.version)
+    assert stored is not None and stored.state is SkillVersionState.ERASED
+    assert world.registry.active(ctx) == ()

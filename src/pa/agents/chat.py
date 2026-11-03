@@ -1,6 +1,6 @@
 """The John AI chat agent: one Pydantic AI agent per owner turn (AD-30, D4.17b).
 
-Every free-text turn of the owner, from Telegram, the `john` session or `john ask`, reaches
+Every free-text turn of the owner, from Telegram or the `john` session, reaches
 `ChatAgent.run` through the one compose path (`pa.ops.ask_compose`). The agent is an LLM with
 tools, not a router: the model reads the context pack and decides, by itself, whether to answer,
 to read something or to change something. No regex, keyword list or phrase list looks at what the
@@ -60,7 +60,6 @@ from pa.agents.roles import CHAT
 from pa.channel.confirmations import ConfirmationRequest
 from pa.channel.fallback_text import FALLBACK, fallback
 from pa.channel.owner_text import Styled, compose_blocks, markdown_to_styled
-from pa.channel.result_lines import not_done
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import EventId
 from pa.core.models import EpisodeBudget, TrustedContext
@@ -187,6 +186,7 @@ def diagnostics(
     tag = (language or "").lower().split("-")[0]
     return {
         "tool_trace": [[tool, category] for tool, category in state.tool_trace],
+        "forgot": state.forgot,
         "language": tag if tag.isalpha() and 2 <= len(tag) <= MAX_LANGUAGE_CHARS else None,
         "tainted": state.tainted,
         "confirmation_offered": bool(state.confirmations),
@@ -411,9 +411,7 @@ class ChatAgent:
         except (ModelAPIError, TimeoutError):
             outcome = ChatOutcome.MODEL_UNAVAILABLE
         except UnexpectedModelBehavior:
-            outcome = ChatOutcome.UNRELIABLE
-            if not state.effects:
-                state.add_effect(not_done(ErrorCategory.INVALID_INPUT.value, language))
+            outcome = ChatOutcome.UNRELIABLE  # "I could not finish that" says it; no second line
         except Exception as exc:  # a bug or a store fault
             if chat_budget.sent == 0:
                 raise  # nothing was asked of the model: the caller may retry
@@ -432,6 +430,9 @@ class ChatAgent:
             "pack_tokens": pack.tokens,
             "dropped": list(pack.dropped),
             "aliases": state.alias_plan(),
+            # How many lines at the end of the reply are the code's record, so a replay can clip
+            # the model's text and keep the record whole (A8).
+            "record_lines": len(render_lines(state.effects).split("\n")) if state.effects else 0,
         }
         plan.update(diagnostics(state, captured, language))
         send_text: str | None = None

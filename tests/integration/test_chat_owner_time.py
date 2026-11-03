@@ -136,6 +136,7 @@ async def test_a_failed_first_create_leaves_the_owners_time_for_the_retry(rig: C
     result = await rig.turn(script, "add dentist Friday 3pm", sent_at=MON_2_NOV)
     assert "error: invalid_input" in script.shown[1]
     assert "\u2705 Added: Dentist · 2026-11-06 15:00" in result.text
+    assert "Not done" not in result.text  # only the final outcome is on the record
 
 
 async def test_a_24_hour_time_in_the_owners_message_creates_without_asking(rig: ChatRig) -> None:
@@ -276,9 +277,15 @@ async def test_an_unknown_outcome_still_blocks_even_the_read(rig: ChatRig) -> No
 def stored_due(rig: ChatRig) -> list[tuple[str | None, str | None, bool]]:
     found = ObligationRepository(rig.world.store.db).list_obligations(owner_ctx())
     return sorted(
-        (o.due.end.isoformat() if o.due.end else None, o.due.zone, o.due.uncertain)
+        (
+            o.due.end.isoformat()
+            if o.due.end
+            else (o.due.end_day.isoformat() if o.due.end_day else None),
+            o.due.zone,
+            o.due.uncertain,
+        )
         for o in found
-        if o.title in {"Pay the invoice", "A", "B", "Pay"}
+        if o.title in {"Pay the invoice", "A", "B", "Pay", "Pay rent"}
     )
 
 
@@ -295,9 +302,17 @@ async def test_an_iso_due_is_unchanged_by_the_owners_words(rig: ChatRig) -> None
     timed = Script([Call("task_create", {"title": "B", "due": "2026-11-13T09:00"}), "ok"])
     await rig.turn(timed, "pay B Friday 3pm", sent_at=MON_2_NOV, message_id="m2")
     assert stored_due(rig) == [
+        ("2026-11-13", "Europe/Brussels", False),
         ("2026-11-13T08:00:00+00:00", "Europe/Brussels", False),
-        ("2026-11-13T22:59:59+00:00", "Europe/Brussels", False),
     ]
+
+
+async def test_a_task_due_friday_is_date_only_and_shows_no_clock_time(rig: ChatRig) -> None:
+    script = Script([Call("task_create", {"title": "Pay rent", "due": "Friday"}), "ok"])
+    result = await rig.turn(script, "I must pay rent Friday", sent_at=MON_2_NOV, message_id="m1")
+    assert "Task added: Pay rent · due 2026-11-06" in result.text
+    assert "2026-11-06 " not in last_line(result.text)
+    assert stored_due(rig) == [("2026-11-06", "Europe/Brussels", False)]
 
 
 async def test_a_due_in_words_with_an_unclear_owner_message_asks(rig: ChatRig) -> None:

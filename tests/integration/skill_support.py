@@ -68,7 +68,6 @@ from pa.memory.feedback import FeedbackService
 from pa.memory.identity import IdentityService
 from pa.skills.learning import LearningService
 from pa.skills.registry import LearningMode, SkillRegistry
-from pa.skills.validation import DevelopmentCase, DevelopmentValidator
 
 NOW = datetime(2026, 10, 25, 9, 0, tzinfo=UTC)
 SIM = Path(__file__).resolve().parents[2] / "sim" / "skills" / "development"
@@ -171,7 +170,6 @@ class World:
         self.learning = LearningService(store, clock)
         self.feedback = FeedbackService(store, clock, self.learning)
         self.plain_feedback = FeedbackService(store, clock)
-        self.validator = DevelopmentValidator(self.registry)
         self.subjects: dict[OwnerId, EntityId] = {}
 
     # --- sources and facts -------------------------------------------------------------------
@@ -439,9 +437,6 @@ class World:
     def schedule(self, owner: OwnerId) -> ScheduleRepairRequest:
         """Monday 26 Oct 2026 (CET): working 06:00-23:00 local, current block at 13:00 local."""
         return schedule_request(owner)
-
-    def cases(self, owner: OwnerId) -> list[DevelopmentCase]:
-        return [DevelopmentCase("dev-morning-or-evening", self.schedule(owner))]
 
 
 def schedule_request(owner: OwnerId, **changes: Any) -> ScheduleRepairRequest:
