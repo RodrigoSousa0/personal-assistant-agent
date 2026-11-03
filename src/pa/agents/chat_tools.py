@@ -1259,10 +1259,8 @@ async def memory(
     note: str = "",
     key: str = "",
 ) -> str:
-    """Remember, correct or forget what the owner stated: notes (`save`, `update`, `forget`) and
-    profile lines (`profile`). A profile line may name a `key` (name, age, language, study,
-    home_city, nationality) so a new value replaces the old one. Every edit is a history row, and
-    the line under the reply says what was kept."""
+    """Remember, correct or forget what the owner stated. A profile line may have a key (name,
+    age...) so a new value replaces the old."""
     deps = ctx.deps
 
     async def body() -> str:
@@ -1475,17 +1473,17 @@ async def site_add(ctx: RunContext[ToolDeps]) -> str:
 _READ = 1
 _EDIT = 0
 _SPEC: tuple[tuple[str, Callable[..., Awaitable[str]], str, int], ...] = (
-    ("calendar_read", calendar_read, "List events from day (YYYY-MM-DD).", _READ),
+    ("calendar_read", calendar_read, "List events from day.", _READ),
     ("calendar_create", calendar_create, "Add timed event (start).", _EDIT),
     ("calendar_move", calendar_move, "Move E# to a new start.", _EDIT),
     ("calendar_delete", calendar_delete, "Delete E#.", _EDIT),
     ("task_create", task_create, "Add untimed to-do (due).", _EDIT),
     ("task_update", task_update, "Act on task T#.", _EDIT),
-    ("search", search, "Search messages, memory, sites, tasks.", _READ),
+    ("search", search, "Search messages, memory, tasks.", _READ),
     ("memory", memory, "Remember or forget.", _EDIT),
     ("source_set", source_set, "Pause or resume a source.", _EDIT),
     ("skill", skill, "View or write a skill.", _EDIT),
-    ("site_add", site_add, "Add the message's address.", _EDIT),
+    ("site_add", site_add, "Add message address.", _EDIT),
 )
 TOOL_NAMES: tuple[str, ...] = tuple(name for name, _, _, _ in _SPEC)
 READ_TOOLS: frozenset[str] = frozenset(name for name, _, _, mode in _SPEC if mode == _READ)
