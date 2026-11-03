@@ -60,7 +60,7 @@ def test_g3_a_name_with_an_action_token_is_refused_as_changing(name: str, token:
 
 
 def test_g3_matches_whole_tokens_not_substrings() -> None:
-    for name in ("forecast", "offset_lookup", "settings_view", "reorder_hint", "bookmark"):
+    for name in ("forecast", "offset_lookup", "settings_view", "reorder_hint", "lookup"):
         assert gate_descriptor(tool(name)).allowed, name
 
 
@@ -94,8 +94,8 @@ def test_g4_a_hint_that_says_it_writes_refuses_and_a_favourable_hint_never_allow
         ("recipients", {"type": "string"}, "recipients"),
         ("where", {"type": "string", "format": "uri"}, "uri"),
         ("who", {"type": "string", "format": "email"}, "email"),
-        ("target", {"type": "string", "format": "hostname"}, "hostname"),
-        ("addr", {"type": "string", "format": "ipv4"}, "ipv4"),
+        ("place", {"type": "string", "format": "hostname"}, "hostname"),
+        ("where2", {"type": "string", "format": "ipv4"}, "ipv4"),
     ],
 )
 def test_g2_address_like_inputs_are_refused(prop: str, schema: dict[str, Any], token: str) -> None:
@@ -197,3 +197,47 @@ def test_the_card_says_what_would_be_filled_in() -> None:
         ("units", "one of: metric, imperial"),
         ("full", "yes or no"),
     ]
+
+
+@pytest.mark.parametrize(
+    "prop", ["urls", "URLString", "url2", "address", "target", "website", "source", "fileName2"]
+)
+def test_address_words_match_with_digits_plurals_and_acronym_boundaries(prop: str) -> None:
+    assert gate_descriptor(tool(props={prop: {"type": "string"}})).refusal == "takes_address"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["sendmail", "deleteitem", "download", "notify", "cancel", "save", "push", "deletes", "set2"],
+)
+def test_action_words_match_as_prefixes_digits_and_plurals(name: str) -> None:
+    assert gate_descriptor(tool(name)).refusal == "changes_by_name"
+
+
+@pytest.mark.parametrize(
+    "hints",
+    [
+        {"readOnlyHint": "false"},
+        {"destructiveHint": "no"},
+        {"readOnlyHint": 0},
+        {"readOnlyHint": None},
+    ],
+)
+def test_a_hint_that_is_not_a_boolean_is_a_refusal(hints: dict[str, Any]) -> None:
+    assert gate_descriptor(tool(annotations=hints)).refusal == "changes_by_hint"
+
+
+def test_a_raw_third_party_name_is_never_the_stored_key() -> None:
+    from pa.mcp_client.gate import tool_key
+
+    assert tool_key({"name": "forecast"}) == "forecast"
+    bad = tool_key({"name": "a‮b\n"})
+    assert bad.startswith("invalid-") and len(bad) == 16 and bad.isascii()
+    assert bad == tool_key({"name": "a‮b\n"}) != tool_key({"name": "a‮c\n"})
+    assert tool_key({"name": None}).startswith("invalid-")
+
+
+def test_a_lone_surrogate_in_a_descriptor_is_data_not_an_exception() -> None:
+    d = tool(description="x\ud800y")
+    assert descriptor_hash(d).startswith("sha256:")
+    assert gate_descriptor(d).allowed  # the text is never read by the gate

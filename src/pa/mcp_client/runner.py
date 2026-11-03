@@ -124,6 +124,11 @@ def _unavailable(name: str, reason: str) -> McpError:
     return McpError(ErrorCategory.SOURCE_UNAVAILABLE, reason, name)
 
 
+async def _drop_log(message: Any) -> None:
+    """Server log notifications are never read (AD-29: logging is not read in v1)."""
+    return None
+
+
 class McpRunner:
     def __init__(self, limits: Limits | None = None) -> None:
         self.limits = limits or Limits()
@@ -174,6 +179,12 @@ class McpRunner:
                 transport,
                 timeout=self.limits.call_s + 1.0,
                 init_timeout=self.limits.start_s + 1.0,
+                # A server's `InputRequiredResult` would make the SDK retry the call; no hidden
+                # retries: zero rounds, so it is one call and an error.
+                input_required_max_rounds=0,
+                # A server's log text (escape sequences, a fake prompt) must not reach the
+                # terminal: the SDK's default handler would forward it to Python logging.
+                log_handler=_drop_log,
             )
 
             def stderr_bytes() -> int:

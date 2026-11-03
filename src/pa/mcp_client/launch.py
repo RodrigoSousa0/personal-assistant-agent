@@ -65,6 +65,12 @@ FORBIDDEN_ENV_NAMES = frozenset(
         "CURL_CA_BUNDLE",
         "NODE_EXTRA_CA_CERTS",
         "GIT_SSL_CAINFO",
+        "PATH",
+        "PATHEXT",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTHONSTARTUP",
+        "NODE_OPTIONS",
     }
 )
 
@@ -119,6 +125,7 @@ def forbidden_env_name(name: str) -> bool:
     return (
         upper in FORBIDDEN_ENV_NAMES
         or upper.endswith("_PROXY")
+        or upper.startswith(("LD_", "DYLD_"))
         or any(upper.startswith(prefix) for prefix in FORBIDDEN_ENV_PREFIXES)
     )
 
@@ -166,6 +173,9 @@ def plan_launch(
     if _suffix(typed) in SCRIPT_SUFFIXES:
         raise LaunchRefusal("script_target", typed)
     found = which(typed)
+    if found is not None and _suffix(found) in SCRIPT_SUFFIXES:
+        # `which("npx")` answers `npx.CMD` on Windows: a shell script by its resolved name.
+        raise LaunchRefusal("script_target", found)
     if found is None or not Path(found).is_file():
         raise LaunchRefusal("not_found", typed)
     program = str(Path(found).absolute())

@@ -184,3 +184,17 @@ def test_the_environment_is_utf8_plus_the_owners_values_and_secrets_only() -> No
     value = "canary-value"  # pragma: allowlist secret
     env = child_environment({"UNITS": "metric"}, {"WEATHER_API_KEY": value})
     assert env == {"PYTHONUTF8": "1", "UNITS": "metric", "WEATHER_API_KEY": value}
+
+
+def test_a_command_script_found_by_the_search_path_is_refused_by_its_resolved_name() -> None:
+    """On Windows `which("npx")` answers `npx.CMD`: a shell script, whatever was typed."""
+    with pytest.raises(LaunchRefusal) as caught:
+        plan_launch(["npx", "-y", "pkg@1.0.0"], which=lambda _: "C:\\x\\npx.CMD")
+    assert (caught.value.code, caught.value.word) == ("script_target", "C:\\x\\npx.CMD")
+
+
+@pytest.mark.parametrize(
+    "name", ["PATH", "path", "PYTHONPATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS"]
+)
+def test_search_path_and_loader_variables_are_forbidden(name: str) -> None:
+    assert forbidden_env_name(name)

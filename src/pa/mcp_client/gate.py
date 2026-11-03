@@ -31,6 +31,7 @@ __all__ = [
     "gate_descriptor",
     "normalise_descriptor",
     "sanitise",
+    "tool_key",
 ]
 
 MAX_DESCRIPTOR_BYTES = 8 * 1024
@@ -191,9 +192,86 @@ class GateResult:
         return "changes" if self.refusal in {"changes_by_name", "changes_by_hint"} else "reads"
 
 
+# Security review additions: words the first lists missed. A token also matches without trailing
+# digits and without a plural `s` (`urls`, `url2`), and an action word of 4+ letters also matches
+# as the start of a token (`sendmail`, `deleteitem`).
+ADDRESS_TOKENS = ADDRESS_TOKENS | frozenset(
+    [
+        "address",
+        "addr",
+        "target",
+        "website",
+        "site",
+        "source",
+        "destination",
+        "dest",
+        "sender",
+        "receiver",
+        "mailbox",
+    ]
+)
+ACTION_TOKENS = ACTION_TOKENS | frozenset(
+    [
+        "download",
+        "notify",
+        "cancel",
+        "save",
+        "push",
+        "deploy",
+        "grant",
+        "revoke",
+        "toggle",
+        "apply",
+        "commit",
+        "trigger",
+        "invoke",
+        "store",
+        "import",
+        "replace",
+        "reset",
+        "modify",
+        "change",
+    ]
+)
+_ACTION_PREFIXES = tuple(sorted(w for w in ACTION_TOKENS if len(w) >= 4))
+_ACRONYM = re.compile(r"(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _forms(token: str) -> list[str]:
+    base = token.rstrip("0123456789") or token
+    forms = [token, base]
+    if base.endswith("es") and len(base) > 4:
+        forms.append(base[:-2])
+    if base.endswith("s") and len(base) > 3:
+        forms.append(base[:-1])
+    return forms
+
+
+def _match(token: str, words: frozenset[str]) -> str | None:
+    return next((f for f in _forms(token) if f in words), None)
+
+
+def _action_word(token: str) -> str | None:
+    found = _match(token, ACTION_TOKENS)
+    if found is not None:
+        return found
+    return next((a for a in _ACTION_PREFIXES if token.startswith(a)), None)
+
+
+def tool_key(descriptor: Mapping[str, Any]) -> str:
+    """The name a tool is stored and shown under: its own when it is plain, else a code-built
+    `invalid-<hash8>`, so a raw third-party name (control or bidi characters) is never stored."""
+    name = descriptor.get("name")
+    if isinstance(name, str) and NAME_RULE.fullmatch(name) is not None:
+        return name
+    digest = hashlib.sha256(repr(name).encode("utf-8", errors="surrogatepass")).hexdigest()
+    return f"invalid-{digest[:8]}"
+
+
 def tokens(name: str) -> list[str]:
     """`setLocation`, `set_location` and `set-location` give `set` and `location`."""
-    return [t.lower() for t in _SPLIT.split(_CAMEL.sub("_", name)) if t]
+    spaced = _ACRONYM.sub("_", _CAMEL.sub("_", name))
+    return [t.lower() for t in _SPLIT.split(spaced) if t]
 
 
 def normalise_descriptor(tool: Mapping[str, Any]) -> dict[str, Any]:
@@ -209,7 +287,7 @@ def normalise_descriptor(tool: Mapping[str, Any]) -> dict[str, Any]:
 
 def descriptor_json(descriptor: Mapping[str, Any]) -> str:
     return json.dumps(
-        normalise_descriptor(descriptor), sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        normalise_descriptor(descriptor), sort_keys=True, ensure_ascii=True, separators=(",", ":")
     )
 
 
@@ -236,6 +314,9 @@ def _hint_refusal(annotations: object) -> tuple[bool, bool]:
     destroys refuses; a missing or favourable hint decides nothing."""
     if not isinstance(annotations, Mapping):
         return False, True
+    for key in ("readOnlyHint", "destructiveHint"):
+        if key in annotations and not isinstance(annotations[key], bool):
+            return True, False  # a hint that is not a boolean is not trusted either way
     if annotations.get("readOnlyHint") is False or annotations.get("destructiveHint") is True:
         return True, False
     return False, annotations.get("readOnlyHint") is not True
@@ -254,8 +335,9 @@ def _property_problem(name: object, schema: object) -> tuple[str, str | None] | 
     if not isinstance(name, str) or NAME_RULE.fullmatch(name) is None:
         return "complex_input", None
     for token in tokens(name):
-        if token in ADDRESS_TOKENS:
-            return "takes_address", token
+        found = _match(token, ADDRESS_TOKENS)
+        if found is not None:
+            return "takes_address", found
     if not isinstance(schema, Mapping):
         return "complex_input", None
     fmt = schema.get("format")
@@ -309,8 +391,9 @@ def gate_descriptor(descriptor: Mapping[str, Any]) -> GateResult:
     if len(descriptor_json(desc).encode("utf-8")) > MAX_DESCRIPTOR_BYTES:
         return GateResult("too_large", None, hint_missing)
     for token in tokens(name):
-        if token in ACTION_TOKENS:
-            return GateResult("changes_by_name", token, hint_missing)
+        action = _action_word(token)
+        if action is not None:
+            return GateResult("changes_by_name", action, hint_missing)
     if refuse_hint:
         return GateResult("changes_by_hint", None, hint_missing)
     problem = _input_problem(desc["inputSchema"])
@@ -326,11 +409,11 @@ def gate_all(descriptors: Iterable[Mapping[str, Any]]) -> dict[str, GateResult]:
     listed = list(descriptors)
     folds: dict[str, int] = {}
     for d in listed:
-        key = str(d.get("name")).casefold()
+        key = tool_key(d).casefold()
         folds[key] = folds.get(key, 0) + 1
     out: dict[str, GateResult] = {}
     for d in listed:
-        name = str(d.get("name"))
+        name = tool_key(d)
         if folds[name.casefold()] > 1:
             out[name] = GateResult("duplicate_name", None, False)
         else:

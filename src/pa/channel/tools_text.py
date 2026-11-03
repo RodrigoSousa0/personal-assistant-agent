@@ -10,6 +10,7 @@ because the entries never hold one.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Sequence
 from datetime import datetime
 
@@ -328,6 +329,12 @@ def _skills_summary(skills: Sequence[SkillEntry], language: str | None) -> str:
     return word("skills_line", language, on=on, off=off, john=john)
 
 
+def _clean(text: str) -> str:
+    """No control or format (bidi, zero-width) character in a line that names something a third
+    party or the owner typed: they are dropped."""
+    return "".join(ch for ch in text if unicodedata.category(ch) not in {"Cc", "Cf"})
+
+
 def _date(value: datetime | None) -> str:
     return "" if value is None else value.strftime("%Y-%m-%d")
 
@@ -360,7 +367,7 @@ def _mcp_lines(servers: Sequence[McpServerEntry], language: str | None) -> list[
         line = _owner_line(s, language)
         if s.fix is not None:
             line += ". " + word("on_your_computer", language, command=s.fix)
-        lines.append(line)
+        lines.append(_clean(line))
     return lines
 
 
@@ -465,7 +472,7 @@ def mcp_server_text(server: McpServerEntry, language: str | None = None) -> str:
     lines = [head, *(_tool_line(t, language) for t in server.tool_entries)]
     if server.fix is not None:
         lines.append(word("on_your_computer", language, command=server.fix))
-    return "\n".join(lines)
+    return "\n".join(_clean(line) for line in lines)
 
 
 # What the chat says for a verb that only works on the owner's computer, per verb.

@@ -208,3 +208,31 @@ async def test_a_second_user_waits_then_gets_busy(tmp_path: Path) -> None:
 
 def test_the_fake_server_file_is_where_the_support_module_says() -> None:
     assert FAKE_SERVER.is_file()
+
+
+async def test_a_servers_log_text_never_reaches_the_terminal(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    result = await McpRunner(FAST).call(fake_spec(tmp_path / "weather"), "log_it", {})
+
+    seen = capfd.readouterr()
+    assert result.text == "logged"
+    assert seen.err == "" and "fake prompt" not in seen.out
+
+
+async def test_the_client_is_built_with_no_input_required_retry_rounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.mcp_client import runner as runner_module
+
+    built: list[int] = []
+    real = runner_module.Client
+
+    def spy(*args: object, **kwargs: object) -> object:
+        built.append(int(kwargs["input_required_max_rounds"]))  # type: ignore[call-overload]
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(runner_module, "Client", spy)
+    await McpRunner(FAST).discover(fake_spec(tmp_path / "weather"))
+
+    assert built == [0]  # the SDK default retries up to 10 rounds

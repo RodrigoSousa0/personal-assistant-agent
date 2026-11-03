@@ -13,7 +13,6 @@ of control and bidi characters and shown as quoted data.
 
 from __future__ import annotations
 
-import re
 import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -38,8 +37,6 @@ SHELL_VERBS = frozenset({"add", "enable", "on", "review", "try", "forget"})
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 TRY_LINES = 20
-DEFAULT_LABEL_CHARS = 80
-_SENTENCE = re.compile(r"(.+?[.!?])(?:\s|$)")
 
 
 @dataclass(slots=True)
@@ -421,11 +418,8 @@ class McpShell:
             "tells it when the tool applies.",
             indent=2,
         )
-        default = _default_label(description)
-        shown = f" [{default}]" if default else ""
-        label = (
-            ui.read_line(self.read, t(f"  Use it for{shown}: "), tty=self.tty).strip() or default
-        )
+        # The words are the owner's own: Enter never takes the program's description for them.
+        label = ui.read_line(self.read, t("  Use it for: "), tty=self.tty).strip()
         if not label:
             ui.note(Marker.SKIPPED, "Nothing was changed.")
             return 0
@@ -470,7 +464,7 @@ class McpShell:
         record = self._server(name)
         if record is None:
             return EXIT_FAILED
-        if not self.tty and not self.assume_yes:
+        if not self.tty:
             ui.error("This needs a yes or no from you.", None, ui.fix_copy("Run it in a terminal."))
             return EXIT_FAILED
         ui.title(f"{name} · what changed")
@@ -510,19 +504,21 @@ class McpShell:
         for tool in changed:
             before = sanitise(str(tool.descriptor.get("description") or ""), 400)
             after = sanitise(str((tool.pending or {}).get("description") or ""), 400)
+            what = _what_changed(tool.descriptor, tool.pending or {})
             ui.note(
                 Marker.ATTENTION,
                 (tool.name, Role.BOLD),
-                "  its description changed after you turned it on",
+                f"  its {what} changed after you turned it on",
             )
-            ui.blank()
-            ui.line(t(tool.name, ", before"), indent=2)
-            ui.para(before or "(no description)", indent=4)
-            ui.line(t(tool.name, ", now"), indent=2)
-            ui.para(after or "(no description)", indent=4)
-            ui.blank()
+            if "description" in what:
+                ui.blank()
+                ui.line(t(tool.name, ", before"), indent=2)
+                ui.para(before or "(no description)", indent=4)
+                ui.line(t(tool.name, ", now"), indent=2)
+                ui.para(after or "(no description)", indent=4)
+                ui.blank()
             accept = self._ask(f"Turn {tool.name} on again with the new description?")
-            label = tool.label or _default_label(after)
+            label = tool.label or ""  # only the owner's own words, typed earlier or now
             if accept and not label:
                 label = ui.read_line(self.read, t("  Use it for: "), tty=self.tty).strip()
             try:
@@ -655,14 +651,20 @@ def _middle(text: str, room: int) -> str:
     return text[: keep // 3] + "\u2026" + text[-(keep - keep // 3) :]
 
 
-def _default_label(description: str) -> str:
-    """The first sentence of the program's description, clipped, offered as the default words.
-    The owner reads it and accepts or replaces it; nothing is stored without their yes."""
-    if not description:
-        return ""
-    found = _SENTENCE.match(description)
-    first = found.group(1) if found else description
-    return sanitise(first.rstrip(".!?"), DEFAULT_LABEL_CHARS)
+def _what_changed(before: Mapping[str, Any], after: Mapping[str, Any]) -> str:
+    """Which part of a descriptor changed, in the owner's words."""
+    parts: list[str] = []
+    if before.get("description") != after.get("description"):
+        parts.append("description")
+    if before.get("inputSchema") != after.get("inputSchema") or before.get(
+        "outputSchema"
+    ) != after.get("outputSchema"):
+        parts.append("schema")
+    if before.get("annotations") != after.get("annotations"):
+        parts.append("annotations")
+    if before.get("name") != after.get("name") or not parts:
+        parts.append("description")
+    return " and ".join(dict.fromkeys(parts))
 
 
 def _sample(tool: ToolRecord) -> list[str]:

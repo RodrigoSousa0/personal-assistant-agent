@@ -58,7 +58,17 @@ __all__ = [
 
 CALLS_PER_HOUR = 30
 MAX_ARGUMENT_CHARS = 80
-SECRET_LOOKING_PARTS = ("TOKEN", "SECRET", "PASSWORD", "KEY")
+SECRET_LOOKING_PARTS = (
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "KEY",
+    "AUTH",
+    "CRED",
+    "PASSWD",
+    "COOKIE",
+    "BEARER",
+)
 
 
 class AddRefusal(Exception):
@@ -156,6 +166,10 @@ class McpService:
     def start_for_add(self, prepared: PreparedAdd, secret_values: Mapping[str, str]) -> Discovery:
         """Start the confirmed program once to read its tool list. The folder is created for the
         start and removed again if the start fails, so a refused add leaves nothing behind."""
+        plan = prepared.plan
+        if not pins_match(plan.program, plan.program_sha256, plan.script_path, plan.script_sha256):
+            # Swapped between the owner's yes and the start: nothing starts.
+            raise McpError(ErrorCategory.PERMISSION_DENIED, "changed", prepared.name)
         existed = prepared.folder.exists()
         ensure_folder(prepared.folder)
         spec = LaunchSpec(

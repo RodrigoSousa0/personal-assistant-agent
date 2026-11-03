@@ -22,7 +22,8 @@ import json
 import os
 import shutil
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -40,6 +41,7 @@ from pa.mcp_client.gate import (
     gate_all,
     gate_descriptor,
     sanitise,
+    tool_key,
 )
 from pa.mcp_client.launch import LaunchPlan, check_server_name
 from pa.ops.secrets import SecretStore
@@ -61,6 +63,9 @@ __all__ = [
 
 MCP_DIR = "mcp"
 LABEL_MAX = 120
+MAX_TOOLS = 64
+MAX_ARGS_CHARS = 8000
+MAX_ENV_CHARS = 4000
 CALL_OUTCOMES = frozenset({"answered", "error", "timeout", "refused", "too_large"})
 
 
@@ -159,6 +164,21 @@ def erase_folder(folder: Path, data_dir: Path) -> bool:
     return True
 
 
+@contextmanager
+def _typed() -> Iterator[None]:
+    """A value the tables refuse (too long, malformed) is a typed refusal, not a raw error."""
+    try:
+        yield
+    except sqlite3.IntegrityError:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the server's data cannot be stored") from None
+
+
+def _check_listing(discovery: Discovery) -> None:
+    """A typed refusal, never a raw error, for a tool list that cannot be stored."""
+    if len(discovery.tools) > MAX_TOOLS:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the server lists too many tools")
+
+
 def _tool(row: sqlite3.Row) -> ToolRecord:
     return ToolRecord(
         server=row["server"],
@@ -203,7 +223,7 @@ def _stored_descriptor(descriptor: Mapping[str, Any], gated: GateResult) -> str:
     """The canonical JSON to pin. A descriptor the gate called too large is not stored whole (the
     column is capped at 8 KB): its name is enough, since a refused tool is never shown or run."""
     if gated.refusal in {"too_large", "bad_name"}:
-        return json.dumps({"name": str(descriptor.get("name"))[:64]})
+        return json.dumps({"name": tool_key(descriptor)})
     return descriptor_json(descriptor)
 
 
@@ -214,7 +234,7 @@ def _insert_tool(
     descriptor: Mapping[str, Any],
     gated: GateResult,
 ) -> None:
-    name = str(descriptor.get("name"))[:64]
+    name = tool_key(descriptor)
     conn.execute(
         "INSERT INTO mcp_tools (owner_id, server, name, descriptor_hash, state, looks_like,"
         " refusal, refusal_token, hint_missing, descriptor_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -312,8 +332,12 @@ class McpRegistry:
         duplicate check runs in the write transaction."""
         if not check_server_name(name):
             raise PaError(ErrorCategory.INVALID_INPUT, "not a valid server name")
+        _check_listing(discovery)
+        args_text = json.dumps(list(plan.args))
+        if len(args_text) > MAX_ARGS_CHARS or len(json.dumps(dict(env))) > MAX_ENV_CHARS:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the arguments or environment are too long")
         gated = gate_all(discovery.tools)
-        with self._store.writer.transaction() as conn:
+        with _typed(), self._store.writer.transaction() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO owners (owner_id, created_at) VALUES (?, ?)",
                 (ctx.owner_id, to_text(now)),
@@ -331,7 +355,7 @@ class McpRegistry:
                     ctx.owner_id,
                     name,
                     plan.program,
-                    json.dumps(list(plan.args)),
+                    args_text,
                     plan.program_sha256,
                     plan.script_path,
                     plan.script_sha256,
@@ -347,13 +371,11 @@ class McpRegistry:
             )
             seen: set[str] = set()
             for descriptor in discovery.tools:
-                key = str(descriptor.get("name"))[:64]
+                key = tool_key(descriptor)
                 if key in seen:  # a server that lists one name twice keeps its first row
                     continue
                 seen.add(key)
-                _insert_tool(
-                    conn, ctx.owner_id, name, descriptor, gated[str(descriptor.get("name"))]
-                )
+                _insert_tool(conn, ctx.owner_id, name, descriptor, gated[tool_key(descriptor)])
         record = self.get(ctx, name)
         if record is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "no such server")
@@ -367,16 +389,17 @@ class McpRegistry:
         """Compare what the server lists now with the pinned tools. A new tool is `off` (or
         `refused`); a changed one is `changed` and off until reviewed; one the server no longer
         lists is `gone`. Returns the tools whose descriptor changed."""
-        listed = {str(d.get("name"))[:64]: d for d in discovery.tools}
+        _check_listing(discovery)
+        listed = {tool_key(d): d for d in discovery.tools}
         gated = gate_all(discovery.tools)
         changed: list[ReviewItem] = []
-        with self._store.writer.transaction() as conn:
+        with _typed(), self._store.writer.transaction() as conn:
             rows = conn.execute(
                 "SELECT * FROM mcp_tools WHERE owner_id=? AND server=?", (ctx.owner_id, name)
             ).fetchall()
             known = {r["name"]: r for r in rows}
             for key, descriptor in listed.items():
-                result = gated[str(descriptor.get("name"))]
+                result = gated[tool_key(descriptor)]
                 fresh = descriptor_hash(descriptor)
                 row = known.get(key)
                 if row is None:
@@ -666,6 +689,11 @@ class McpRegistry:
         if not erase_target_ok:
             raise PaError(
                 ErrorCategory.INVALID_INPUT, "refusing to erase a folder outside the MCP folder"
+            )
+        if record.secret_env and secrets is None:
+            # Never report success while the keyring secrets would stay behind.
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE, "the secret store is needed to erase the secrets"
             )
         report = ForgetReport(*self.counts(ctx, name))
         # Secrets first: if the keyring fails the rows are still there and the owner can retry.

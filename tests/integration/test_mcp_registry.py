@@ -379,7 +379,9 @@ def test_a_description_change_turns_the_tool_off_and_the_call_is_not_made(
     config = tmp_path / "fake.json"
     config.write_text("{}", encoding="utf-8")
     add_weather(cli, tmp_path, monkeypatch, "--env", f"FAKE_CONFIG={config}")
-    enabled = john_mcp(cli, tmp_path, monkeypatch, "enable", "weather", "forecast", lines=("", "y"))
+    enabled = john_mcp(
+        cli, tmp_path, monkeypatch, "enable", "weather", "forecast", lines=("the forecast", "y")
+    )
     assert tools_of(cli)["forecast"] == "on", enabled.out
     config.write_text(
         json.dumps(
@@ -450,7 +452,9 @@ def test_a_changed_program_file_makes_the_server_changed_and_nothing_starts(
         str(script),
         lines=("y",),
     )
-    john_mcp(cli, tmp_path, monkeypatch, "enable", "weather", "forecast", lines=("", "y"))
+    john_mcp(
+        cli, tmp_path, monkeypatch, "enable", "weather", "forecast", lines=("the forecast", "y")
+    )
     pid_file.unlink()
     script.write_text(script.read_text(encoding="utf-8") + "\n# swapped\n", encoding="utf-8")
 
@@ -562,7 +566,9 @@ def test_forget_removes_rows_secrets_folder_and_stored_replies(
     cli: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     add_weather(cli, tmp_path, monkeypatch, secret=True)
-    john_mcp(cli, tmp_path, monkeypatch, "enable", "weather", "forecast", lines=("", "y"))
+    john_mcp(
+        cli, tmp_path, monkeypatch, "enable", "weather", "forecast", lines=("the forecast", "y")
+    )
     service = McpService(
         cli.w.store,
         cli.w.clock,
