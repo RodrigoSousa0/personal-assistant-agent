@@ -26,6 +26,7 @@ two ways.
 from __future__ import annotations
 
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from pa.actions.calendar_events import clean_title, parse_create, parse_delete
 from pa.channel.owner_text import (
@@ -38,7 +39,7 @@ from pa.channel.owner_text import (
     label,
     reason,
 )
-from pa.core.clock import ensure_utc
+from pa.core.clock import OWNER_TIMEZONE, ensure_utc
 from pa.core.models import ActionPayload, CapabilityId, DispatchOutcome, TimeWindow
 from pa.core.results import ErrorCategory, PaError
 
@@ -155,6 +156,15 @@ def object_line(
     elif due_day is not None:
         builder.add(f" · {label('due', language)} ").date(due_day)
     return builder.record()
+
+
+def program_footer(name: str, at: datetime, language: str | None = None) -> RecordLine:
+    """`From weather, a program you added, 14:32. John AI did not check it.`: the line under a
+    reply that quoted another program's answer (AD-29 5.2.6). Written by code from the owner's
+    own server name and the call's time, never from the program's text."""
+    clock = ensure_utc(at).astimezone(ZoneInfo(OWNER_TIMEZONE))
+    text = label("program_footer", language).format(name=one_line(name), time=f"{clock:%H:%M}")
+    return StyledBuilder().add(text).record()
 
 
 def task_added_line(title: str, due: TimeWindow, language: str | None = None) -> RecordLine:

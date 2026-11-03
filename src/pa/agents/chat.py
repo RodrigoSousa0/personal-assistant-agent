@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -50,6 +51,7 @@ from pydantic_ai.usage import UsageLimits
 from pa.agents.agent_template import AgentTemplate, john_template
 from pa.agents.chat_context import fenced, local_text, strip_special
 from pa.agents.chat_flights import SKILL_OF, SKILL_READ_TOOLS, SKILL_TOOL_NAMES, skill_tools
+from pa.agents.chat_mcp import mcp_tools
 from pa.agents.chat_state import TurnState
 from pa.agents.chat_tools import READ_TOOLS, TOOL_NAMES, ChatEnv, ToolDeps, core_tools
 from pa.agents.chat_web import WEB_READ_TOOLS, WEB_SKILL_OF, WEB_TOOL_NAMES, web_tools
@@ -241,13 +243,17 @@ def compose_text(
 
 
 def build_agent(
-    model: Model, template: AgentTemplate, *, edits: bool = True
+    model: Model,
+    template: AgentTemplate,
+    *,
+    edits: bool = True,
+    extra_tools: Sequence[Tool[ToolDeps]] = (),
 ) -> Agent[ToolDeps, str]:
     """One agent: free text out, the template as instructions, the closed list of core tools.
     Effect and edit tools are not retried on invalid arguments (`retries=0`); read tools once."""
     # The core tools, and the tools of the shipped skills: those are hidden from the request
     # until the model has read their skill in the turn (`pa.agents.chat_flights.skill_gate`).
-    tools = [*core_tools(edits=edits), *skill_tools(edits=edits), *web_tools()]
+    tools = [*core_tools(edits=edits), *skill_tools(edits=edits), *web_tools(), *extra_tools]
     by_name = {tool.name: tool for tool in tools}
     agent: Agent[ToolDeps, str] = Agent(
         model,
@@ -370,10 +376,14 @@ class ChatAgent:
             f"Message from the owner (sent {local_text(sent_at)} {OWNER_TIMEZONE}):\n"
             f"{strip_special(message)[:MAX_MESSAGE_CHARS]}"
         )
+        # The tools of the programs the owner added: hidden from the request until `skill view`.
+        mcp = env.mcp
+        extra = [] if mcp is None else await env.blocking(lambda: mcp_tools(mcp, ctx))
         agent = build_agent(
             ChargedChatModel(self._model, self._clock, chat_budget, input_limit=self._input_limit),
             self._template,
             edits=env.edits_enabled,
+            extra_tools=extra,
         )
         deps = ToolDeps(env, ctx, state, message, message_event)
         outcome = ChatOutcome.ANSWERED

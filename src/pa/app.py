@@ -142,6 +142,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.agents.ask_reference import ReferenceReader
     from pa.agents.ask_sources import SourceStatusReader
     from pa.agents.chat_context import ChatContextReader
+    from pa.agents.chat_mcp import skill_lines
     from pa.agents.chat_tools import CalendarPort
     from pa.agents.chat_web import skills_view
     from pa.agents.llm import build_agent_model
@@ -149,6 +150,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.connectors.calendar_write import LiveCalendarAdapter
     from pa.ingest.digest import digest_prompt_version
     from pa.ingest.triage_job import process_triage_jobs
+    from pa.mcp_client.service import McpService
     from pa.memory.notes import OwnerNotes
     from pa.ops.ask_compose import ChatParts, john_md_reader
     from pa.ops.move_planner import lazy_calendar_move_planner
@@ -180,6 +182,8 @@ _LAZY: dict[str, tuple[str, str]] = {
     "SourceStatusReader": ("pa.agents.ask_sources", "SourceStatusReader"),
     "ChatContextReader": ("pa.agents.chat_context", "ChatContextReader"),
     "skills_view": ("pa.agents.chat_web", "skills_view"),
+    "skill_lines": ("pa.agents.chat_mcp", "skill_lines"),
+    "McpService": ("pa.mcp_client.service", "McpService"),
     "OwnerNotes": ("pa.memory.notes", "OwnerNotes"),
     "SkillRegistry": ("pa.skills.registry", "SkillRegistry"),
     "ChatParts": ("pa.ops.ask_compose", "ChatParts"),
@@ -902,6 +906,9 @@ def _runtime_parts(
             per_hour=settings.web_search_per_hour,
             per_day=settings.web_search_per_day,
         )
+        # Programs the owner added (`john mcp add`, D11.7f): their tools reach the chat agent
+        # only after `skill view <server>`; nothing starts until a real call.
+        mcp = McpService(store, clock, data_dir=settings.data_dir, secrets=secrets)
         chat_agent = ChatParts(
             context=ChatContextReader(
                 store,
@@ -914,6 +921,7 @@ def _runtime_parts(
                 john_md=john_md_reader(settings.data_dir / "john.md"),
                 skills=skills,
                 shipped_skills=lambda: skills_view(shipped_skills(), web),
+                program_skills=lambda ctx: skill_lines(mcp.registry, ctx),
             ),
             notes=notes,
             skills=skills,
@@ -924,6 +932,7 @@ def _runtime_parts(
             calendar=calendar,
             calendar_problem=None if live_calendar is None else live_calendar.problem,
             web=web,
+            mcp=mcp,
         )
         return AskDeps(
             model=model,

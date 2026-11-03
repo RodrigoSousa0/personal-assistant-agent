@@ -702,6 +702,7 @@ LABELS: dict[str, dict[str, str]] = {
         "forgot": "Forgot",
         "searched": "Searched",
         "read_page": "Read",
+        "program_footer": "From {name}, a program you added, {time}. John AI did not check it.",
         "saved": "Saved",
         "updated": "Updated",
         "skill_updated": "Skill updated",
@@ -862,6 +863,9 @@ LABELS: dict[str, dict[str, str]] = {
         "forgot": "Esquecido",
         "searched": "Pesquisado",
         "read_page": "Lido",
+        "program_footer": (
+            "De {name}, um programa que adicionou, {time}. O John AI não o verificou."
+        ),
         "saved": "Guardado",
         "updated": "Atualizado",
         "skill_updated": "Skill atualizada",

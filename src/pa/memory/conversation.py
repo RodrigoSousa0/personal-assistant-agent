@@ -57,7 +57,7 @@ MAX_CITED = 32
 MAX_CITED_CHARS = 200
 # The kinds of source a reply may cite: exactly the ones `live_cited` can check. A reply that cited
 # anything else could never be shown to still exist, so it is refused when it is written.
-CITED_KINDS = frozenset({"event", "obligation", "fact", "note", "reference"})
+CITED_KINDS = frozenset({"event", "obligation", "fact", "note", "reference", "mcp_call"})
 
 
 def check_cited(cited: tuple[str, ...]) -> None:
@@ -771,6 +771,14 @@ class ConversationLog:
                         "SELECT 1 FROM retrieval_chunks WHERE owner_id = ? AND corpus = 'reference'"
                         " AND source_ref = ? AND (expires_at IS NULL OR expires_at > ?) LIMIT 1",
                         (ctx.owner_id, ident, to_text(self._clock.now())),
+                    ).fetchone()
+                elif kind == "mcp_call":
+                    # An answer of an owner-added program (D11.7f): `mcp_call:<server>:<call>`.
+                    # Forgetting the server removes its call rows (and, by trigger, the replies).
+                    server, _, call_id = ident.partition(":")
+                    ok = conn.execute(
+                        "SELECT 1 FROM mcp_calls WHERE owner_id = ? AND server = ? AND call_id = ?",
+                        (ctx.owner_id, server, call_id),
                     ).fetchone()
                 else:
                     ok = None
