@@ -1773,6 +1773,7 @@ def run_whatsapp_pair_command(
     timeout_s: float,
     linger_s: float,
     settings: Settings | None = None,
+    render_qr: Callable[[bytes], None] = render_qr_to_terminal,
 ) -> int:
     """`pa whatsapp pair`: show the QR, wait for the link, print "paired" and the hashed account.
 
@@ -1802,6 +1803,10 @@ def run_whatsapp_pair_command(
         emit(str(exc))
         return 1
     try:
-        return asyncio.run(pair_account(bridge, emit=emit, timeout_s=timeout_s, linger_s=linger_s))
+        return asyncio.run(
+            pair_account(
+                bridge, emit=emit, render_qr=render_qr, timeout_s=timeout_s, linger_s=linger_s
+            )
+        )
     finally:
         bridge.close()

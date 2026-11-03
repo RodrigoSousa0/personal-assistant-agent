@@ -92,6 +92,13 @@ class ScriptedConsole:
     sources: list[bool] = field(default_factory=list)  # "Connect Gmail and Google Calendar now?"
     travel: list[bool] = field(default_factory=list)  # consent, env line, workflow approval
     in_travel: bool = False
+    # D11.7d: each has its own queue like sources and travel; unscripted, the optional step is
+    # declined (WhatsApp, web search), skipped (a web site address) or leaves no chat out.
+    whatsapp: list[bool] = field(default_factory=list)  # "Connect WhatsApp now?"
+    exclude: list[str] = field(default_factory=list)  # "Chats to leave out, for example 1 3"
+    sites: list[str] = field(default_factory=list)  # "Add a web site ..." answers
+    site_yes: list[bool] = field(default_factory=list)  # "Let John AI read pages under ...?"
+    search: list[bool] = field(default_factory=list)  # "Turn on web search? ..."
 
     def say(self, text: str, *, kind: str = "text") -> None:
         self.kinds.append((kind, text))
@@ -101,6 +108,10 @@ class ScriptedConsole:
         self.prompts.append(prompt)
         if self.on_ask is not None:
             self.on_ask(prompt)
+        if prompt.startswith("Add a web site") or prompt.startswith("Add another web site"):
+            return self.sites.pop(0) if self.sites else ""
+        if prompt == onboard.EXCLUDE_QUESTION:
+            return self.exclude.pop(0) if self.exclude else ""
         if prompt == "Home airport" and not self.asks:
             return default or "BRU"  # the travel section (D6.8): an older test does not care
         assert self.asks, f"unexpected prompt: {prompt}"
@@ -123,6 +134,12 @@ class ScriptedConsole:
             prompt.startswith("Add this line to") or prompt.startswith("Approve the flight")
         ):
             return self.travel.pop(0) if self.travel else False
+        if prompt == onboard.WHATSAPP_QUESTION:
+            return self.whatsapp.pop(0) if self.whatsapp else False
+        if prompt.startswith("Let John AI read pages under"):
+            return self.site_yes.pop(0) if self.site_yes else True
+        if prompt == onboard.SEARCH_QUESTION:
+            return self.search.pop(0) if self.search else False
         if prompt == SOURCES_QUESTION:
             # Sources (D11.7c) has its own queue, like the travel section: unscripted, a no.
             return self.sources.pop(0) if self.sources else False
@@ -353,13 +370,15 @@ def test_running_again_skips_every_step_and_changes_nothing(world: World) -> Non
     # they were "already done". The model check is not in the quickstart flow (S9).
     assert again.states("doctor") == [StepState.DONE]
     assert again.states("model") == [StepState.DONE]  # D11.7c: the quickstart checks it
-    assert not any(state is StepState.SKIPPED for _, state, _ in again.steps)
+    # A row inside a step ("skills: by you  none installed") is a dash, not a skipped step.
+    assert not any(state is StepState.SKIPPED and ":" not in name for name, state, _ in again.steps)
     assert again.states("next") == [StepState.START, StepState.DONE]  # the summary always shows
     assert world.env_path.read_bytes() == env_before
     assert world.db.read_bytes() == db_before
     assert len(world.fake.calls) == calls_before  # not even a getMe: nothing new to do
     assert sent_texts(world.fake) == [SETUP_LINE]
-    assert again.prompts == [SOURCES_QUESTION]  # the optional account is still not connected
+    # The optional accounts are still not connected, so both offers are made again.
+    assert again.prompts == [SOURCES_QUESTION, onboard.WHATSAPP_QUESTION]
 
 
 def test_the_telegram_section_alone_reports_each_inner_step_as_already_done(world: World) -> None:
@@ -398,7 +417,7 @@ def test_killed_right_after_the_token_step_the_next_run_continues_at_pairing(wor
     assert resumed.states("instance") == [StepState.ALREADY]
     assert resumed.states("telegram: token") == [StepState.ALREADY]
     assert resumed.states("telegram: pairing")[-1] is StepState.DONE
-    assert resumed.prompts == [SOURCES_QUESTION]  # nothing else is asked again
+    assert resumed.prompts == [SOURCES_QUESTION, onboard.WHATSAPP_QUESTION]  # nothing else
     assert sent_texts(world.fake) == [SETUP_LINE]
 
 
@@ -955,6 +974,7 @@ def test_status_walks_from_nothing_to_done_without_prompting_or_the_network(
         "telegram",
         "model",
         "sources",
+        "web",
         "skills",
         "travel",
         "next",
@@ -1138,10 +1158,10 @@ def test_a_registered_section_runs_in_order_before_the_summary(
     ran: list[str] = []
     register_section(
         Section(
-            "whatsapp",
-            "WhatsApp",
-            lambda _ctx: SectionStatus("whatsapp", False, "not connected", "john onboard whatsapp"),
-            lambda _ctx: ran.append("whatsapp") or "connected",
+            "extras",
+            "Extras",
+            lambda _ctx: SectionStatus("extras", False, "not connected", "john onboard extras"),
+            lambda _ctx: ran.append("extras") or "connected",
         )
     )
 
@@ -1153,15 +1173,16 @@ def test_a_registered_section_runs_in_order_before_the_summary(
         "model",
         "google",
         "sources",
-        "skills",
+        "whatsapp",
         "web",
+        "skills",
         "travel",
         "autostart",
-        "whatsapp",
+        "extras",
         "next",
     )
-    assert world.run("whatsapp") == 0 and ran == ["whatsapp"]
-    assert [s.name for s in world.status()][-2:] == ["whatsapp", "next"]
+    assert world.run("extras") == 0 and ran == ["extras"]
+    assert [s.name for s in world.status()][-2:] == ["extras", "next"]
     with pytest.raises(ValueError, match="already exists"):
         register_section(onboard._SECTIONS[0])
 
@@ -1179,10 +1200,11 @@ QUESTIONS = [
     "Owner name",
     "Bot token",
     SOURCES_QUESTION,  # D11.7c: the quickstart offers the accounts; the mode question is advanced
+    onboard.WHATSAPP_QUESTION,  # D11.7d: and WhatsApp, which stays a no unless the owner says yes
 ]
 
 
-def test_one_command_from_a_fresh_clone_asks_only_three_questions_and_ends_ready(
+def test_one_command_from_a_fresh_clone_asks_only_four_questions_and_ends_ready(
     tmp_path: Path,
 ) -> None:
     world = make_world(tmp_path, asks=[""], secrets=[TOKEN])  # accept the default name

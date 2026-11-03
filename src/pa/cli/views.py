@@ -14,7 +14,7 @@ plain data: it can be turned into JSON, and the screen decides how the program i
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -1622,6 +1622,10 @@ class SectionRow:
     required: bool
     detail: str
     fix: tuple[str, ...]
+    step: int | None = None  # "Step 6 of 8": the position among the numbered steps
+    of: int | None = None
+    consequence: str | None = None  # what John AI cannot do while the step is not done
+    needs_keyboard: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1629,12 +1633,30 @@ class SectionsView:
     rows: tuple[SectionRow, ...]
     missing_required: int
     first_required: str | None  # the command of the first missing required section
+    sees: Mapping[str, bool | int] | None = None
 
 
 _KEYBOARD = {"telegram": "  (needs you at the keyboard)", "google": "  (needs you at the keyboard)"}
 
 
-def build_sections_view(statuses: Sequence[SectionLike]) -> SectionsView:
+_CONSEQUENCE = {
+    "model": "John AI cannot read your sources until the model answers",
+    "sources": "John AI cannot see your mail, calendar or chats",
+    "whatsapp": "John AI cannot see your chats",
+    "web": "John AI cannot answer from web sites or search the web",
+    "autostart": "John AI only notices things while it runs",
+}
+_NEEDS_KEYBOARD = frozenset(
+    {"telegram", "google", "sources", "whatsapp", "web", "autostart", "settings"}
+)
+
+
+def build_sections_view(
+    statuses: Sequence[SectionLike],
+    *,
+    numbered: Sequence[str] = (),
+    sees: Mapping[str, bool | int] | None = None,
+) -> SectionsView:
     rows: list[SectionRow] = []
     for status in statuses:
         if status.name == "next":
@@ -1657,6 +1679,10 @@ def build_sections_view(statuses: Sequence[SectionLike]) -> SectionsView:
                 status.required,
                 safe_text(status.detail),
                 fix,
+                step=numbered.index(status.name) + 1 if status.name in numbered else None,
+                of=len(numbered) if status.name in numbered else None,
+                consequence=None if status.done else _CONSEQUENCE.get(status.name),
+                needs_keyboard=not status.done and status.name in _NEEDS_KEYBOARD,
             )
         )
     missing = [r for r in rows if not r.done and r.required]
@@ -1664,25 +1690,36 @@ def build_sections_view(statuses: Sequence[SectionLike]) -> SectionsView:
         rows=tuple(rows),
         missing_required=len(missing),
         first_required=None if not missing else f"onboard {missing[0].name}",
+        sees=sees,
     )
 
 
 def sections_to_json(view: SectionsView) -> dict[str, object]:
-    return {
+    """Schema 1 only grows keys (spec 3.7): `sees` and, per section, `step`, `of`, `consequence`
+    and `needs_keyboard`."""
+    out: dict[str, object] = {
         "schema": 1,
         "complete": view.missing_required == 0,
         "missing_required": view.missing_required,
         "sections": [
             {
                 "name": r.name,
+                "title": r.title,
+                "step": r.step,
+                "of": r.of,
                 "done": r.done,
                 "required": r.required,
                 "detail": r.detail,
+                "consequence": r.consequence,
+                "needs_keyboard": r.needs_keyboard,
                 "fix": [plain_fix(line).strip() for line in r.fix],
             }
             for r in view.rows
         ],
     }
+    if view.sees is not None:
+        out["sees"] = dict(view.sees)
+    return out
 
 
 # --- helpers shared by screens -----------------------------------------------------------------

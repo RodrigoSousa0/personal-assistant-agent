@@ -1772,3 +1772,54 @@ def test_pairing_in_personal_mode_needs_the_admission_to_pass(
     assert failed["mode"] is BridgeMode.PROBE and failed["storage_checked"] is False
     passed = _pair_with(tmp_path, monkeypatch, settings, _admitted)
     assert passed["mode"] is BridgeMode.TEXT and passed["storage_checked"] is True
+
+
+def test_a_data_folder_inside_the_repository_is_refused_before_any_bridge_is_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pa.connectors.neonize_bridge as bridge_module
+
+    built: list[object] = []
+    monkeypatch.setattr(bridge_module, "NeonizeBridge", lambda **kw: built.append(kw))
+    inside = Path(__file__).resolve().parents[2] / "whatsapp-data-inside-the-repository"
+    lines: list[str] = []
+
+    code = run_whatsapp_pair_command(inside, lines.append, timeout_s=240, linger_s=0)
+
+    assert code == 1 and built == [] and lines
+    assert not inside.exists()
+
+
+def test_the_pair_command_hands_the_qr_callback_to_the_pairing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pa.connectors.neonize_bridge as bridge_module
+
+    seen: dict[str, Any] = {}
+
+    async def fake_pair(bridge: Any, **kwargs: Any) -> int:
+        seen.update(kwargs)
+        return 0
+
+    class Bridge:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(bridge_module, "open_windows_secret_store", lambda: object())
+    monkeypatch.setattr(bridge_module, "load_or_create_hash_key", lambda store: b"k" * 32)
+    monkeypatch.setattr(bridge_module, "open_neonize", lambda path: (object(), object()))
+    monkeypatch.setattr(bridge_module, "NeonizeBridge", Bridge)
+    monkeypatch.setattr(bridge_module, "pair_account", fake_pair)
+    mine = lambda payload: None  # noqa: E731 - a marker object
+    other: list[str] = []
+
+    assert (
+        run_whatsapp_pair_command(tmp_path, other.append, timeout_s=240, linger_s=0, render_qr=mine)
+        == 0
+    )
+    assert seen["render_qr"] is mine
+    assert run_whatsapp_pair_command(tmp_path, other.append, timeout_s=240, linger_s=0) == 0
+    assert seen["render_qr"] is bridge_module.render_qr_to_terminal  # the default is kept
