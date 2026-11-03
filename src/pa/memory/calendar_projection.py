@@ -160,6 +160,10 @@ class ParsedEvent:
     zone: str | None
     has_recurrence: bool
     series_id: str | None = None
+    # H1: the owner organized the event / other people are on it. A header without the lines
+    # (an older stored body) reads as the cautious pair.
+    organizer_is_owner: bool = False
+    has_other_attendees: bool = True
 
 
 class _Unplaceable(PaError):
@@ -244,10 +248,23 @@ def parse_calendar_body(body: str) -> ParsedEvent:
     zone = None if zone in (None, "none", "") else zone
     recurrence = bool(header.get("recurrence"))
     series_id = one("recurring_event_id")
+    organizer_is_owner = one("organizer_self") == "true"
+    other_attendees = one("other_attendees") != "false"
     start_text, end_text = one("start"), one("end")
     if status == "cancelled":
         return ParsedEvent(
-            status, transparency, False, None, None, None, None, zone, recurrence, series_id
+            status,
+            transparency,
+            False,
+            None,
+            None,
+            None,
+            None,
+            zone,
+            recurrence,
+            series_id,
+            organizer_is_owner,
+            other_attendees,
         )
     if start_text is None:
         raise _unprojectable()
@@ -270,6 +287,8 @@ def parse_calendar_body(body: str) -> ParsedEvent:
             zone,
             recurrence,
             series_id,
+            organizer_is_owner,
+            other_attendees,
         )
     if end_text is None:
         raise _unprojectable()
@@ -279,7 +298,18 @@ def parse_calendar_body(body: str) -> ParsedEvent:
     if end < start:
         raise _unprojectable()
     return ParsedEvent(
-        status, transparency, False, start, end, None, None, zone, recurrence, series_id
+        status,
+        transparency,
+        False,
+        start,
+        end,
+        None,
+        None,
+        zone,
+        recurrence,
+        series_id,
+        organizer_is_owner,
+        other_attendees,
     )
 
 
@@ -365,8 +395,9 @@ def project_event_in(
     conn.execute(
         "INSERT INTO calendar_slots (owner_id, connection_id, provider_id, occurrence_key,"
         " event_id, connection_generation, status, transparency, all_day, start_utc, end_utc,"
-        " start_date, end_date, source_zone, has_recurrence, series_id, projected_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " start_date, end_date, source_zone, has_recurrence, series_id, projected_at,"
+        " organizer_is_owner, has_other_attendees)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             owner_id,
             row["connection_id"],
@@ -385,6 +416,8 @@ def project_event_in(
             int(parsed.has_recurrence),
             parsed.series_id,
             to_text(now),
+            int(parsed.organizer_is_owner),
+            int(parsed.has_other_attendees),
         ),
     )
     return REASON_PROJECTED

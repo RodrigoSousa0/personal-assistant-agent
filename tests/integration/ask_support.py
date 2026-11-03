@@ -18,7 +18,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
-from pa.connectors.calendar import CalendarEvent, render_body
+from pa.connectors.calendar import CalendarEvent, CalendarPerson, render_body
 from pa.connectors.fake_calendar import timed
 from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EventId, ObligationId, OwnerId
@@ -108,8 +108,11 @@ def put_event(
     connection: ConnectionId = CALENDAR_CONN,
     updated_minute: int = 0,
     kind: EventKind = EventKind.CALENDAR_CHANGE,
+    stranger: bool = False,
+    guests: bool = False,
 ) -> EventId:
-    """Store a calendar change (the adapter's own rendering) and project it."""
+    """Store a calendar change (the adapter's own rendering) and project it. The owner organized
+    it and nobody else is on it, unless `stranger` (an invite) or `guests` say otherwise."""
     caller = ctx(owner)
     event = CalendarEvent(
         id=provider_id,
@@ -119,6 +122,8 @@ def put_event(
         description=description,
         start=timed(start, "Europe/Brussels"),
         end=timed(end, "Europe/Brussels"),
+        organizer=CalendarPerson(self=not stranger),
+        attendees=(CalendarPerson(self=True), CalendarPerson(self=False)) if guests else (),
     )
     text = "" if kind is EventKind.DELETE else render_body(event)
     event_id = EventId(f"evt_cal_{owner}_{provider_id}_{revision}")

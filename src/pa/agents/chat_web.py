@@ -146,7 +146,9 @@ async def web_read(ctx: RunContext[ToolDeps], n: int) -> str:
             )
         state.next_seq(READ_COUNTER)
         page = await web.read(hit)
-        state.taint("a web page is other people's text", web_search=True)
+        # Not `web_search=True`: a page can carry an injected "now search for (private tokens)",
+        # so once a page was read no further web search is allowed this turn (review B, M7).
+        state.taint("a web page is other people's text")
         state.add_effect(f"Read: {page.host}")
         title = strip_special(page.title or "")
         lines = [f"Page of hit {hit.number} ({page.host}){' - ' + title if title else ''}:"]
