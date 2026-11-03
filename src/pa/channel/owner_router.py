@@ -134,6 +134,11 @@ class ToolsAction(StrEnum):
     CONFIRM = "confirm"  # /sources confirm <code>
     MCP = "mcp"  # /mcp
     MCP_SERVER = "mcp_server"  # /mcp <server>
+    MCP_DISABLE = "mcp_disable"  # /mcp disable <server> <tool>; the argument is "server tool"
+    MCP_OFF = "mcp_off"  # /mcp off <server>
+    # /mcp add|enable|on|review|try|forget (and a disable/off typed without its names): these
+    # happen only on the owner's computer (AD-29). The argument is the verb alone, never the tail.
+    MCP_LOCAL = "mcp_local"
 
 
 _NAME = r"[A-Za-z0-9_.-]{1,64}"
@@ -150,6 +155,14 @@ _TOOLS_GRAMMAR: tuple[tuple[ToolsAction, re.Pattern[str]], ...] = (
         re.compile(r"/sources confirm (?P<argument>[A-Za-z0-9]{4}[- ]?[A-Za-z0-9]{4})"),
     ),
     (ToolsAction.MCP, re.compile(r"/mcp")),
+    (ToolsAction.MCP_DISABLE, re.compile(rf"/mcp disable (?P<argument>{_NAME} {_NAME})")),
+    (ToolsAction.MCP_OFF, re.compile(rf"/mcp off (?P<argument>{_NAME})")),
+    (
+        ToolsAction.MCP_LOCAL,
+        re.compile(
+            r"/mcp (?P<argument>add|enable|on|review|try|forget|disable|off)(?: [^\r\n]{0,300})?"
+        ),
+    ),
     (ToolsAction.MCP_SERVER, re.compile(rf"/mcp (?P<argument>{_NAME})")),
     (ToolsAction.SOURCE, re.compile(rf"/sources (?P<argument>{_NAME})")),
 )
@@ -261,8 +274,9 @@ class SkillsRequest:
 @dataclass(frozen=True, slots=True)
 class ToolsRequest:
     """The owner sent `/tools`, `/sources ...` or `/mcp ...` in the control chat. `argument` is
-    one space-free token (a source name, a server name or a confirmation code), or empty. It
-    names something; the handler looks it up in a closed table, so it is never a command."""
+    one space-free token (a source name, a server name or a confirmation code), or empty; for
+    `/mcp disable` it is two such tokens, a server and a tool, separated by one space. It names
+    something; the handler looks it up in a closed table, so it is never a command."""
 
     action: ToolsAction
     argument: str

@@ -1,0 +1,11 @@
+John AI context · built-in MCP server
+
+✓ Part of John AI. Always on; it cannot be turned off.
+
+  ✓ Server             pa-context-v1, inside John AI (no program is started)
+  ✓ Used by            the step that prepares your tasks, such as flights
+
+Tools
+  calendar_busy
+  current_context
+  schedule_candidates

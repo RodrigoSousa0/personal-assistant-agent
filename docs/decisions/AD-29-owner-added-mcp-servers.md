@@ -3,7 +3,9 @@
 > **Amended by AD-30, 2 November 2026.** How an enabled MCP tool reaches the model changed:
 > section 5.2.5 is rewritten, and its slot rule ("whole words") is replaced. The registry, the launch and read gates, pinning, limits, erasure and audit
 > (sections 5.2.1 to 5.2.4 and 5.2.6 to 5.2.11) are unchanged, except that the migration is
-> **030**, not 029 (029 is taken by S0b, `029_owner_chat_writes_notes.sql`).
+> **033**, not 029 or 030 (029 to 032 were taken first: S0b `029_owner_chat_writes_notes.sql`,
+> `030_chat_digest_notes.sql`, `031_workflow_step_snapshots.sql`,
+> `032_calendar_slot_authorship.sql`).
 >
 > The old isolation guarantee, "the model cannot route the owner's mail, contacts or calendar to
 > a third-party program", **no longer holds as written**. It depended on a cue-word filter and a
@@ -45,7 +47,7 @@ All four are forbidden by AD-9, H-3 and AGENTS.md.
 1. **Only the owner adds a server, and only from the shell.**
    - `john mcp add` needs an interactive terminal and has no `--yes`.
    - No chat command, model output, source text, imported file or hand-edited config adds or changes a server.
-   - The record lives in the database (migration 030). A config file is never read as a source of servers.
+   - The record lives in the database (migration 033). A config file is never read as a source of servers.
    - In the `john` session, `/mcp add` tells the owner to use the shell, because only the shell splits the program and its arguments exactly as typed.
 2. **The launch is the owner's typed command, shown back and confirmed.**
    - stdio only, an argv list, never a shell string. The program is resolved to an absolute path (`shutil.which`) and shown in a card; the owner says yes (default No).
@@ -153,13 +155,13 @@ All four are forbidden by AD-9, H-3 and AGENTS.md.
 
 | Phase 1a (D11.7e): registry | Phase 1b (D11.7f): use in chat | Deferred |
 |---|---|---|
-| Migration 030: `mcp_servers`, `mcp_tools`, `mcp_calls` | Skill line in the pack, `skill view <server>` adds the schemas, MCP tools in the chat agent's list | Remote servers from an owner-pasted URL: `https` only (or loopback `http`), the host shown back and confirmed, no redirects, no proxy variables, an allow-list of that host only, a bearer token through a hidden prompt, the same gates |
+| Migration 033: `mcp_servers`, `mcp_tools`, `mcp_calls` | Skill line in the pack, `skill view <server>` adds the schemas, MCP tools in the chat agent's list | Remote servers from an owner-pasted URL: `https` only (or loopback `http`), the host shown back and confirmed, no redirects, no proxy variables, an allow-list of that host only, a bearer token through a hidden prompt, the same gates |
 | `john mcp add/enable/disable/on/off/review/try/forget`, `/mcp` in chat (list, detail, disable, off; other verbs refused with the local command) | One call per turn, argument check, fenced output that taints the turn, footer, `mcp_call` citations and erasure | `MCP_EFFECT_MAP` to existing capabilities |
 | Launch gate, read gate, hash pins, limits, doctor check, built-in listing | Parity: Telegram, session and `john ask` | Resources and prompts; outputs in the `observation` corpus with a time to live; MCP tools for the D5 specialist; OAuth for MCP; plugin bundles |
 
 ### 5.5 Consequences
 
-- A schema change (030, integration owner).
+- A schema change (033, integration owner).
 - A new package, `src/pa/mcp_client/`.
 - New content-free activity phrases.
 - One more doctor check.
@@ -170,3 +172,47 @@ All four are forbidden by AD-9, H-3 and AGENTS.md.
 - Use `fastmcp.Client` with `StdioTransport(command, args, env=…, cwd=…, keep_alive=False)` directly from code. Check the 4.1 signatures with `inspect.signature` (AGENTS.md).
 - Pass no `sampling_handler`, no `elicitation_handler` and no `roots`.
 - Record `client.protocol_version` at add time.
+
+### 5.7 What D11.7e built (phase 1a), and where it differs from the text above
+
+Recorded 3 November 2026. Everything in 5.2.1 to 5.2.4 and 5.2.8 to 5.2.11 is built; 5.2.5 to
+5.2.7 (the tool in the chat agent's list, its output, its footer) wait for D11.7f.
+
+- **Package** `src/pa/mcp_client/`: `launch` (the launch gate and pins), `gate` (G1 to G5 and the
+  descriptor hash), `runner` (one process per operation, limits, caps), `registry` (the three
+  tables and the tool states), `service` (composes them; the one place a start happens),
+  `commands` (the shell verbs), `words` and `present` (owner-facing sentences, `--json`).
+- **FastMCP 4.1.3 as installed.**
+  - `StdioTransport(command, args, env=, cwd=, keep_alive=False, log_file=)` is used directly.
+    `log_file` must be a real file (the child's stderr is attached to it), so stderr goes to a
+    temporary file inside the server's folder whose size is the only thing kept; it is deleted
+    with the process.
+  - `client.protocol_version` is recorded at `add`. With the installed SDK the negotiated version
+    is `2026-07-28`, and `client.initialize_result` is `None` in that era; the program's name and
+    version come from `client.server_info`.
+  - No `sampling_handler`, `elicitation_handler` or `roots`: a server-side `client_params`
+    shows empty capabilities, and a server's own `create_message`, `list_roots` and `elicit`
+    requests fail (tested with a server that tries all three). FastMCP 4.1's `Context` has no
+    `sample`, so the test server sends the request through `ctx.session`.
+  - The SDK merges `DEFAULT_INHERITED_ENV_VARS` under the environment we pass, so the child's
+    environment is that list, `PYTHONUTF8=1`, the owner's `--env` and the keyring secrets. A
+    forbidden or secret-looking name is refused at `add` and again when the environment is built.
+- **Differences and additions.**
+  - The read gate has one refusal code more than design 4.8 lists: `bad_name` (a tool name outside
+    `[A-Za-z0-9_.-]{1,64}`). Its table cell says "its name is not one John AI accepts".
+  - Every start lists the tools first and compares the descriptor hashes with the pins, a real
+    call included: a changed tool is marked `changed` and is not called.
+  - `john mcp off` and `on` are a per-server switch (`enabled`, `off_since`) that keeps which
+    tools were on. `disable` and `off` go through the same service as the chat (`/mcp disable
+    <server> <tool>`, `/mcp off <server>`); `add`, `enable`, `on`, `review`, `try` and `forget`
+    are shell-only and the chat answers them with the fixed reply naming the command.
+  - A `try` writes nothing (no call record, no activity line). A real call, from phase 1b,
+    writes a call record (hashes, sizes, outcome) and one content-free activity line.
+  - The output cap is applied after the SDK has parsed the reply: more than 64 KB of text is
+    `too_large` and at most 16 KB is kept. The SDK offers no way to cut the pipe earlier, so the
+    20 s call limit is what bounds the memory a hostile reply costs.
+  - The "stored reply" erasure is a SQL trigger on `mcp_servers` (same rule as migrations 025 and
+    028), keyed by the exact prefix `mcp_call:<server>:`. The conversation log's own citation
+    check does not know that kind yet; D11.7f adds it.
+  - A program that was swapped is seen when a server is shown (`/mcp <server>`), started or
+    checked by `john doctor`, not when the list is drawn: the list reads the database only.

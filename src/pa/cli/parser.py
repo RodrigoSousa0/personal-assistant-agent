@@ -55,6 +55,7 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
     ("logs", "", "Recent activity: what ran and what changed"),
     ("pairing", "list | approve", "Approve the Telegram account that asked"),
     ("sources", "[<action>]", "Which WhatsApp chats are read; show, test, disconnect"),
+    ("mcp", "add <name> -- <cmd>", "Add an MCP server (shell only)"),
     ("service", "<action>", "Windows autostart: install, status, uninstall"),
     ("update", "[--check]", "Update John AI to the newest version"),
     ("uninstall", "", "Remove John AI from this computer (your data stays)"),

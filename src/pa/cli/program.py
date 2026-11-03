@@ -65,6 +65,7 @@ from pa.cli.main import (
     run_status,
 )
 from pa.cli.pairing import pairing_approve, pairing_list
+from pa.cli.parser import ProgramParser
 from pa.cli.render import Marker, Ui
 from pa.cli.service import ServiceContext, run_service
 from pa.cli.session import (
@@ -127,6 +128,7 @@ from pa.web.wiring import build_sites_service
 
 if TYPE_CHECKING:  # annotations only: these modules pull in the model libraries
     from pa.cli.ask import CliAsk
+    from pa.mcp_client.runner import Limits
     from pa.ops.runtime import AskDeps
 
 __all__ = [
@@ -206,7 +208,9 @@ def _sources_line(a: argparse.Namespace) -> str:
 
 
 def _mcp_line(a: argparse.Namespace) -> str:
-    return "/mcp" + (f" {a.server}" if getattr(a, "server", None) else "")
+    """`/mcp`, `/mcp <server>`, `/mcp disable <server> <tool>` and `/mcp off <server>`: the chat's
+    own grammar. The verbs that exist on the shell only (`add`, `enable`, ...) never reach it."""
+    return "/mcp" + "".join(f" {word}" for word in getattr(a, "words", None) or ())
 
 
 _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
@@ -269,6 +273,7 @@ class ProgramSeams:
     follow_rounds: int | None = None
     service: ServiceHost | None = None  # the Task Scheduler seam of `john service` (D11.3c)
     install: InstallHost | None = None  # the installed command: update, uninstall, doctor (D11.5)
+    mcp_limits: Limits | None = None  # shorter time limits for the MCP runner in a test (D11.7e)
 
 
 # --- the parser --------------------------------------------------------------------------------
@@ -292,6 +297,26 @@ _FLAG_VERBS = (
 # The old plain-text owner verbs. Without `--db` and `--owner` they run as screens (this module);
 # with either one they keep the exact text scripts were written against.
 SCREEN_OWNER_VERBS = frozenset({"status", "tasks", "why", "inbox", "approve", "deny", "reissue"})
+
+
+class _McpParser(ProgramParser):
+    """`john mcp add <name> [options] -- <program> [arguments]`: everything after the first `--`
+    is the program and its arguments exactly as typed, and argparse must not read any of it
+    (`-y`, `--units`). The head is parsed normally; the tail is appended to `words`."""
+
+    def parse_known_args(  # pyright: ignore[reportIncompatibleMethodOverride] - same contract
+        self, args: Sequence[str] | None = None, namespace: argparse.Namespace | None = None
+    ) -> tuple[argparse.Namespace, list[str]]:
+        tokens = list(args or [])
+        tail: list[str] = []
+        if "--" in tokens:
+            cut = tokens.index("--")
+            tokens, tail = tokens[:cut], tokens[cut + 1 :]
+        parsed, extras = super().parse_known_args(tokens, namespace)
+        if parsed is None:  # argparse only returns None for a parse that already exited
+            raise SystemExit(2)
+        parsed.words = [*parsed.words, *tail]
+        return parsed, extras
 
 
 def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -322,8 +347,28 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         owner(sub)
     skills = commands.add_parser("skills", help="the skills John AI has")
     tools = commands.add_parser("tools", help="everything John AI uses, on one screen")
-    mcp = commands.add_parser("mcp", help="MCP servers: programs that give John AI extra tools")
-    mcp.add_argument("server", nargs="?", help="one server, for example pa-context-v1")
+    mcp = commands.add_parser(
+        "mcp",
+        help="MCP servers: programs that give John AI extra tools that read",
+        description="Without a word it lists the servers; `john mcp <server>` shows one. "
+        "Verbs: add <name> -- <program> [arguments] (asks first, never with --yes), "
+        "enable <server> <tool>, disable <server> <tool>, on|off <server>, review <server>, "
+        "try <server> <tool> [name=value ...], forget <server>.",
+    )
+    mcp.__class__ = _McpParser  # the program after `--` is not ours to parse
+    mcp.add_argument("words", nargs="*", metavar="server-or-verb", help="see the description")
+    mcp.add_argument(
+        "--env", action="append", default=[], metavar="NAME=VALUE", help="a plain value (add)"
+    )
+    mcp.add_argument(
+        "--secret-env",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a secret, typed at a hidden prompt and kept in the secret store (add)",
+    )
+    mcp.add_argument("--yes", action="store_true", help="skip the question (forget only)")
+    add_global_flags(mcp, suppress=True)
     sites = commands.add_parser(
         "sites", help="the web sites John AI may read: list, add, remove, refresh"
     )
@@ -619,6 +664,7 @@ def _tools_service(
         registry=registry,
         telegram=lambda: (paired, None),
         web_search=lambda: web_search_state(settings.web_search, secrets).value,
+        data_dir=settings.data_dir,
     )
 
 
@@ -761,6 +807,8 @@ def _dispatch(
     if world is None:
         return 0 if name == "session" else 1
     try:
+        if name == "mcp" and _mcp_shell_verb(args):
+            return _mcp_shell(args, world, ui, seams, read)
         if name == "status":
             return _status(args, world, ui, _writer(seams))
         if name in _JSON_VERBS and getattr(args, "json", False):
@@ -864,7 +912,47 @@ def _sites_with_options(
     )
 
 
-_JSON_VERBS = ("tasks", "why", "inbox")
+def _mcp_shell_verb(args: argparse.Namespace) -> bool:
+    from pa.mcp_client.commands import SHELL_VERBS
+
+    words = getattr(args, "words", None) or []
+    return bool(words) and words[0] in SHELL_VERBS
+
+
+def _mcp_shell(
+    args: argparse.Namespace,
+    world: World,
+    ui: Ui,
+    seams: ProgramSeams,
+    read: Callable[[str], str],
+) -> int:
+    """`john mcp add|enable|on|review|try|forget`: shell-only verbs. They need the owner at the
+    keyboard, so the router, the session and Telegram do not know them (they only name the
+    command)."""
+    from pa.mcp_client.commands import McpShell
+    from pa.mcp_client.runner import McpRunner
+    from pa.mcp_client.service import McpService
+
+    shell = McpShell(
+        ui,
+        McpService(
+            world.store,
+            world.clock,
+            data_dir=world.settings.data_dir,
+            secrets=world.secrets,
+            runner=McpRunner(seams.mcp_limits) if seams.mcp_limits is not None else None,
+        ),
+        world.channel.ctx,
+        read,
+        seams.read_secret or _hidden_input,
+        _stdin_tty(seams),
+        world.clock.now,
+        assume_yes=bool(getattr(args, "yes", False)),
+    )
+    return shell.run(args.words, env=args.env, secret_env=args.secret_env)
+
+
+_JSON_VERBS = ("tasks", "why", "inbox", "mcp")
 
 
 def _view_json(
@@ -877,6 +965,13 @@ def _view_json(
     def emit(document: dict[str, object]) -> None:
         out(json.dumps(document, indent=2, sort_keys=True) + "\n")
 
+    if name == "mcp":
+        from pa.mcp_client.present import mcp_to_json
+
+        words = list(getattr(args, "words", None) or ())
+        document = mcp_to_json(world.channel.tools.overview(ctx), words[0] if words else None)
+        emit(document)
+        return 1 if "error" in document else 0
     if name == "tasks":
         emit(
             tasks_to_json(

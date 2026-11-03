@@ -1,0 +1,24 @@
+weather | MCP server added by you
+
+! 1 tool changed since you turned it on. Start with: john mcp review weather
+
+  Starts        C:\Tools\weather-mcp\weather-mcp.exe --units metric
+  Program       unchanged since you added it on Mon 26 Oct
+  Says it is    weather-mcp 0.4.1
+  Secrets       WEATHER_API_KEY, in the Windows Credential Manager
+  Folder        C:\Users\demo\AppData\Local\...\weather
+  Last start    today 12:31, ready in 0.8 s
+  Used          4 times in the last 7 days
+
+Tools
+  Tool          State    Looks like  When John AI uses it
+  forecast      on       reads       the weather forecast for a city
+  alerts        changed  reads       off until you review it
+  set_location  refused  changes     never: it looks like it changes something
+
+What it answers is information from another program. John AI labels it and never
+treats it as a fact about you.
+
+  /mcp disable weather forecast    turn one tool off
+  john mcp off weather             stop using every tool of weather
+  john mcp forget weather          remove it and everything John AI kept

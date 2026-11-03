@@ -446,10 +446,18 @@ class Session:
         return channel.tools.overview(channel.ctx)
 
     def _mcp(self, argument: str) -> None:
+        """`/mcp`, `/mcp <server>`, `/mcp disable <server> <tool>`, `/mcp off <server>`. The verbs
+        that exist on the owner's computer only get the chat's fixed reply naming the command."""
+        now = self._s.clock.now()
         if not argument:
-            screens.draw_mcp(self._ui, self._overview())
+            screens.draw_mcp(self._ui, self._overview(), now)
             return
-        self._tools_reply(self._s.channel.run(f"/mcp {argument}"))
+        reply = self._s.channel.run(f"/mcp {argument}")  # also checks a server's pins once
+        key = {"pa-context-v1": "context"}.get(argument.strip().lower(), argument.strip().lower())
+        single = len(argument.split()) == 1 and not reply.refused
+        if single and screens.draw_mcp_server(self._ui, self._overview(), key, now):
+            return
+        self._tools_reply(reply)
 
     def _tools_reply(self, result: LocalResult) -> None:
         """A one-line verdict, then the rest of the reply under it. Fixed words from the shared

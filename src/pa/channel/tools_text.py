@@ -11,8 +11,16 @@ because the entries never hold one.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 
-from pa.ops.tools_catalog import Mark, McpServerEntry, SkillEntry, SourceEntry, ToolsOverview
+from pa.ops.tools_catalog import (
+    Mark,
+    McpServerEntry,
+    McpToolEntry,
+    SkillEntry,
+    SourceEntry,
+    ToolsOverview,
+)
 
 TEXT: dict[str, dict[str, str]] = {
     "en": {
@@ -86,6 +94,48 @@ TEXT: dict[str, dict[str, str]] = {
         "skills_off_note": "off ({note})",
         "no_key": "no Tavily key yet",
         "mcp_server": "{name}: built in, {n} tools that only read: {tools}",
+        "mcp_owner": "{name}: added by you, {on} of {n} tools on",
+        "mcp_owner_tools_changed": (
+            "{name}: added by you, {on} of {n} tools on, {c} changed since you turned them on"
+        ),
+        "mcp_owner_program_changed": (
+            "{name}: added by you, but its program is a different file now, so nothing starts"
+        ),
+        "mcp_owner_off": "{name}: added by you, off since {date}",
+        "mcp_detail_head": (
+            "{name}: MCP server added by you, {state}. What it answers is information from "
+            "another program; John AI labels it and never treats it as a fact about you."
+        ),
+        "mcp_state_ready": "ready",
+        "mcp_state_changed": "its program changed",
+        "mcp_state_off": "off",
+        "mcp_t_on": "{tool}: on, used for {label}",
+        "mcp_t_off": "{tool}: off",
+        "mcp_t_changed": "{tool}: changed, off until you review it",
+        "mcp_t_refused": "{tool}: refused, {why}",
+        "mcp_t_gone": "{tool}: the program no longer lists it",
+        "why_changes_by_name": "its name says {token}; tools from other programs may only read",
+        "why_changes_by_hint": "the program says it changes things",
+        "why_takes_address": "it takes an address or a recipient ({token})",
+        "why_complex_input": "its input is more than plain words and numbers",
+        "why_too_large": "its description is too large",
+        "why_duplicate_name": "two tools share its name",
+        "why_bad_name": "its name is not allowed",
+        "mcp_local": (
+            "That happens only on your computer, where John AI shows you the program before it "
+            "runs it. Run: {command}"
+        ),
+        "mcp_disable_usage": "Say which tool: /mcp disable <server> <tool>",
+        "mcp_off_usage": "Say which server: /mcp off <server>",
+        "mcp_tool_off_done": "{tool} from {server} is off. John AI will not use it.",
+        "mcp_tool_not_on": "{tool} from {server} was not on. Nothing changed.",
+        "mcp_unknown_tool": "{server} has no tool with that name. /mcp {server} lists them.",
+        "mcp_builtin_fixed": "{name} is part of John AI and cannot be turned off.",
+        "mcp_off_done": (
+            "John AI stops using the tools of {server}. Their settings stay; to use them again, "
+            "run: john mcp on {server}"
+        ),
+        "mcp_off_already": "{server} is already off. Nothing changed.",
         "yes": "Yes, disconnect",
         "no": "No",
         "page_sources": "Sources",
@@ -168,6 +218,54 @@ TEXT: dict[str, dict[str, str]] = {
         "skills_off_note": "desligada ({note})",
         "no_key": "ainda sem chave Tavily",
         "mcp_server": "{name}: incluído, {n} ferramentas que só leem: {tools}",
+        "mcp_owner": "{name}: adicionado por ti, {on} de {n} ferramentas ligadas",
+        "mcp_owner_tools_changed": (
+            "{name}: adicionado por ti, {on} de {n} ferramentas ligadas, "
+            "{c} mudaram desde que as ligaste"
+        ),
+        "mcp_owner_program_changed": (
+            "{name}: adicionado por ti, mas o programa é outro ficheiro agora, "
+            "por isso nada arranca"
+        ),
+        "mcp_owner_off": "{name}: adicionado por ti, desligado desde {date}",
+        "mcp_detail_head": (
+            "{name}: servidor MCP adicionado por ti, {state}. O que responde é informação de "
+            "outro programa; o John AI marca-a e nunca a trata como um facto sobre ti."
+        ),
+        "mcp_state_ready": "pronto",
+        "mcp_state_changed": "o programa mudou",
+        "mcp_state_off": "desligado",
+        "mcp_t_on": "{tool}: ligada, usada para {label}",
+        "mcp_t_off": "{tool}: desligada",
+        "mcp_t_changed": "{tool}: mudou, desligada até a reveres",
+        "mcp_t_refused": "{tool}: recusada, {why}",
+        "mcp_t_gone": "{tool}: o programa já não a lista",
+        "why_changes_by_name": (
+            "o nome diz {token}; as ferramentas de outros programas só podem ler"
+        ),
+        "why_changes_by_hint": "o programa diz que altera coisas",
+        "why_takes_address": "recebe um endereço ou um destinatário ({token})",
+        "why_complex_input": "a entrada é mais do que palavras e números simples",
+        "why_too_large": "a descrição é demasiado grande",
+        "why_duplicate_name": "duas ferramentas têm o mesmo nome",
+        "why_bad_name": "o nome não é permitido",
+        "mcp_local": (
+            "Isso só se faz no teu computador, onde o John AI te mostra o programa antes de o "
+            "correr. Corre: {command}"
+        ),
+        "mcp_disable_usage": "Diz qual a ferramenta: /mcp disable <servidor> <ferramenta>",
+        "mcp_off_usage": "Diz qual o servidor: /mcp off <servidor>",
+        "mcp_tool_off_done": "{tool} de {server} está desligada. O John AI não a vai usar.",
+        "mcp_tool_not_on": "{tool} de {server} não estava ligada. Nada mudou.",
+        "mcp_unknown_tool": (
+            "{server} não tem nenhuma ferramenta com esse nome. /mcp {server} lista-as."
+        ),
+        "mcp_builtin_fixed": "{name} faz parte do John AI e não se pode desligar.",
+        "mcp_off_done": (
+            "O John AI deixa de usar as ferramentas de {server}. As definições ficam; para as "
+            "usar outra vez, corre: john mcp on {server}"
+        ),
+        "mcp_off_already": "{server} já está desligado. Nada mudou.",
         "yes": "Sim, desligar",
         "no": "Não",
         "page_sources": "Fontes",
@@ -230,8 +328,40 @@ def _skills_summary(skills: Sequence[SkillEntry], language: str | None) -> str:
     return word("skills_line", language, on=on, off=off, john=john)
 
 
+def _date(value: datetime | None) -> str:
+    return "" if value is None else value.strftime("%Y-%m-%d")
+
+
+def _owner_line(server: McpServerEntry, language: str | None) -> str:
+    """One row of an owner-added server: counts and states only (no program text)."""
+    n = len(server.tool_entries)
+    if server.state == "changed":
+        return word("mcp_owner_program_changed", language, name=server.name)
+    if server.state == "off":
+        return word("mcp_owner_off", language, name=server.name, date=_date(server.off_since))
+    if server.tools_changed:
+        return word(
+            "mcp_owner_tools_changed",
+            language,
+            name=server.name,
+            on=server.tools_on,
+            n=n,
+            c=server.tools_changed,
+        )
+    return word("mcp_owner", language, name=server.name, on=server.tools_on, n=n)
+
+
 def _mcp_lines(servers: Sequence[McpServerEntry], language: str | None) -> list[str]:
-    return [word("mcp_builtin", language, name=s.name, n=len(s.tools)) for s in servers]
+    lines: list[str] = []
+    for s in servers:
+        if s.builtin:
+            lines.append(word("mcp_builtin", language, name=s.name, n=len(s.tools)))
+            continue
+        line = _owner_line(s, language)
+        if s.fix is not None:
+            line += ". " + word("on_your_computer", language, command=s.fix)
+        lines.append(line)
+    return lines
 
 
 def overview_text(ov: ToolsOverview, language: str | None = None) -> str:
@@ -300,10 +430,53 @@ def skills_text(ov: ToolsOverview, language: str | None = None) -> str:
     return "\n".join(lines)
 
 
+def _why(tool: McpToolEntry, language: str | None) -> str:
+    return word(f"why_{tool.refusal}", language, token=tool.refusal_token or "")
+
+
+def _tool_line(tool: McpToolEntry, language: str | None) -> str:
+    match tool.state:
+        case "on":
+            return word("mcp_t_on", language, tool=tool.name, label=tool.label or "")
+        case "changed":
+            return word("mcp_t_changed", language, tool=tool.name)
+        case "refused":
+            return word("mcp_t_refused", language, tool=tool.name, why=_why(tool, language))
+        case "gone":
+            return word("mcp_t_gone", language, tool=tool.name)
+    return word("mcp_t_off", language, tool=tool.name)
+
+
 def mcp_server_text(server: McpServerEntry, language: str | None = None) -> str:
-    return word(
-        "mcp_server", language, name=server.name, n=len(server.tools), tools=", ".join(server.tools)
+    if server.builtin:
+        return word(
+            "mcp_server",
+            language,
+            name=server.name,
+            n=len(server.tools),
+            tools=", ".join(server.tools),
+        )
+    head = word(
+        "mcp_detail_head",
+        language,
+        name=server.name,
+        state=word(f"mcp_state_{server.state}", language),
     )
+    lines = [head, *(_tool_line(t, language) for t in server.tool_entries)]
+    if server.fix is not None:
+        lines.append(word("on_your_computer", language, command=server.fix))
+    return "\n".join(lines)
+
+
+# What the chat says for a verb that only works on the owner's computer, per verb.
+MCP_LOCAL_COMMANDS = {
+    "add": "john mcp add <name> -- <program> [arguments]",
+    "enable": "john mcp enable <server> <tool>",
+    "on": "john mcp on <server>",
+    "review": "john mcp review <server>",
+    "try": "john mcp try <server> <tool> [name=value ...]",
+    "forget": "john mcp forget <server>",
+}
 
 
 def connect_reply(entry: SourceEntry, language: str | None = None) -> str:

@@ -61,12 +61,13 @@ _BOT_URL = re.compile(r"/bot[0-9]{6,12}:[^/\s]*")
 _BEARER = re.compile(r"(?i)\b(bearer|token|secret|password|api[_-]?key)(\s*[=:]\s*|\s+)\S{6,}")
 
 _AREA = re.compile(r"[a-z_]{1,24}")
-_REF = re.compile(r"[a-z]{2,6}_[A-Za-z0-9_]{1,64}")
-_SOURCE = re.compile(r"[a-z_]{1,24}")
+_REF = re.compile(r"[a-z]{2,6}_[A-Za-z0-9_.-]{1,64}")
+# A source is a provider name or an MCP server name (letters, digits and hyphens).
+_SOURCE = re.compile(r"[a-z][a-z0-9_-]{0,23}")
 _LINE = re.compile(
     r"^(?P<at>\S+) INFO " + re.escape(ACTIVITY_LOGGER) + r" area=(?P<area>[a-z_]{1,24})"
-    r" code=(?P<code>[a-z_]{1,32})(?: ref=(?P<ref>[a-z]{2,6}_[A-Za-z0-9_]{1,64}))?"
-    r"(?: n=(?P<n>\d{1,9}))?(?: src=(?P<src>[a-z_]{1,24}))?$"
+    r" code=(?P<code>[a-z_]{1,32})(?: ref=(?P<ref>[a-z]{2,6}_[A-Za-z0-9_.-]{1,64}))?"
+    r"(?: n=(?P<n>\d{1,9}))?(?: src=(?P<src>[a-z][a-z0-9_-]{0,23}))?$"
 )
 
 
