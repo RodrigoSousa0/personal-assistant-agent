@@ -508,7 +508,7 @@ def test_help_text_and_greetings_are_the_same_in_both(worlds: tuple[Rig, Rig, Ri
 
 def test_unknown_and_malformed_commands_are_refused_alike(worlds: tuple[Rig, Rig, Rig]) -> None:
     telegram, service, _ = worlds
-    for line in ("/frobnicate", "/status now", "/skills enable x", "/tasks now"):
+    for line in ("/frobnicate", "/status now", "/skills delete x", "/tasks now"):
         text, refused = telegram_says(telegram, line)
         result = service.local.run(line)
         assert refused and result.category is not None

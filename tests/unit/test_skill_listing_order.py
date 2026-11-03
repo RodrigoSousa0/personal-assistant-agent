@@ -22,10 +22,16 @@ def test_a_reversed_directory_order_gives_the_same_listing(monkeypatch: Any) -> 
         monkeypatch.setattr("pa.skills.listing.require_owner_channel", lambda ctx: None)
         outputs.append(listing.render(cast(TrustedContext, object())))
     assert outputs[0] == outputs[1]
-    lines = outputs[0].splitlines()[1:4]
-    assert [line.split(":")[0] for line in lines] == sorted(names)
+    built_in = outputs[0].split("Built in\n")[1].split("Written by John AI")[0]
+    listed = [
+        line.split(" \u00b7 ")[0].strip() for line in built_in.splitlines() if " \u00b7 " in line
+    ]
+    assert listed == sorted(names)
 
 
 class _NoChat:
     def chat_skills(self, ctx: object) -> list[object]:
+        return []
+
+    def list_versions(self, ctx: object) -> list[object]:
         return []

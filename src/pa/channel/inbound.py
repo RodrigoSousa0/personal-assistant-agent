@@ -186,7 +186,7 @@ HELP_TEXT = (
     "/dismiss <id> \u00b7 drop it\n"
     "/done <id> \u00b7 finish a task\n"
     "/snooze <id> <when> \u00b7 move a reminder\n"
-    "/skills \u00b7 the skills I have\n"
+    "/skills \u00b7 the skills I have; /skills disable <skill> turns one off\n"
     "/sites \u00b7 the web sites I may read\n"
     "/new \u00b7 start a new conversation\n"
     "/forget chat \u00b7 erase our conversation\n"
@@ -419,10 +419,10 @@ class OwnerChannelLoop:
 
     def _skills_request(self, request: SkillsRequest, now: datetime) -> LoopResult:
         try:
-            reply = self._skills.render(self._ctx)
+            reply = self._skills.handle(self._ctx, request.action, request.argument)
         except PaError as exc:
             return self._reply(request.message, _refusal_for(exc), now, refused=True)
-        return self._reply(request.message, reply, now, refused=False)
+        return self._reply(request.message, reply.text, now, refused=reply.refused)
 
     def _sites_request(self, request: SitesRequest, now: datetime) -> LoopResult:
         """`/sites ...` from the owner's control chat. Who is asking comes from this loop's

@@ -66,7 +66,7 @@ from pa.cli.main import (
 )
 from pa.cli.pairing import pairing_approve, pairing_list
 from pa.cli.parser import ProgramParser
-from pa.cli.render import Marker, Ui
+from pa.cli.render import Marker, Ui, t
 from pa.cli.service import ServiceContext, run_service
 from pa.cli.session import (
     SessionServices,
@@ -75,6 +75,7 @@ from pa.cli.session import (
     run_line,
     run_session,
 )
+from pa.cli.theme import Role
 from pa.cli.views import (
     LogEntry,
     OllamaProbe,
@@ -208,6 +209,12 @@ def _sources_line(a: argparse.Namespace) -> str:
     return f"/sources {verb} {a.source}"
 
 
+def _skills_line(a: argparse.Namespace) -> str:
+    """`/skills`, `/skills <skill>` and `/skills enable|disable <skill>`: the chat's own grammar.
+    `delete` is a shell verb and never reaches it."""
+    return "/skills" + "".join(f" {word}" for word in getattr(a, "words", None) or ())
+
+
 def _mcp_line(a: argparse.Namespace) -> str:
     """`/mcp`, `/mcp <server>`, `/mcp disable <server> <tool>` and `/mcp off <server>`: the chat's
     own grammar. The verbs that exist on the shell only (`add`, `enable`, ...) never reach it."""
@@ -230,7 +237,7 @@ _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "pause": lambda a: f"/pause {a.source}",
     "resume": lambda a: f"/resume {a.source}",
     "correct": lambda a: "/correct " + " ".join(a.text),
-    "skills": lambda _a: "/skills",
+    "skills": _skills_line,
     "sites": _sites_line,
     "new": lambda _a: "/new",
     "forget": lambda a: "/forget chat" + (" confirm" if a.confirm else ""),
@@ -346,7 +353,15 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         sub = commands.add_parser(name, help=text)
         sub.add_argument("source", help="gmail, calendar, or a source ID")
         owner(sub)
-    skills = commands.add_parser("skills", help="the skills John AI has")
+    skills = commands.add_parser(
+        "skills",
+        help="the skills John AI has: list, show, turn on or off, delete",
+        description="Without a word it lists the skills; `john skills <skill>` shows one. "
+        "Verbs: enable <skill>, disable <skill>, delete <skill> (a skill John AI wrote; asks "
+        "first unless --yes).",
+    )
+    skills.add_argument("words", nargs="*", metavar="skill-or-verb", help="see the description")
+    skills.add_argument("--yes", action="store_true", help="skip the question (delete only)")
     tools = commands.add_parser("tools", help="everything John AI uses, on one screen")
     mcp = commands.add_parser(
         "mcp",
@@ -808,6 +823,8 @@ def _dispatch(
     if world is None:
         return 0 if name == "session" else 1
     try:
+        if name == "skills" and (getattr(args, "words", None) or [""])[0] == "delete":
+            return _skills_delete(args, world, ui, seams, read)
         if name == "mcp" and _mcp_shell_verb(args):
             return _mcp_shell(args, world, ui, seams, read)
         if name == "status":
@@ -911,6 +928,48 @@ def _sites_with_options(
         interactive=_stdin_tty(seams),
         clock=seams.clock,
     )
+
+
+def _skills_delete(
+    args: argparse.Namespace,
+    world: World,
+    ui: Ui,
+    seams: ProgramSeams,
+    read: Callable[[str], str],
+) -> int:
+    """`john skills delete <skill>`: shell only (a chat message cannot delete a skill). It asks
+    first unless `--yes`, and a line that cannot ask (no terminal) needs `--yes`. The skill's
+    history rows stay."""
+    from pa.skills.listing import SkillListing
+
+    words = list(args.words)
+    if len(words) != 2:
+        ui.error(
+            "john skills delete needs one skill.", None, ui.fix_copy("`john skills` lists them.")
+        )
+        return 2
+    name = words[1]
+    listing = SkillListing(world.store, world.clock)
+    if not args.yes:
+        if not _stdin_tty(seams):
+            ui.error(
+                f"{name} is not deleted: there is no one to ask.",
+                None,
+                ui.fix_copy(f"`john skills delete {name} --yes`"),
+            )
+            return 1
+        answer = ui.read_line(
+            read, t(f"  Delete {name}? Its history stays. ", ("[y/N]", Role.MUTED), ": "), tty=True
+        ).strip()
+        if answer.lower() not in {"y", "yes"}:
+            ui.line(f"{name} is kept.", indent=2)
+            return 0
+    reply = listing.delete(world.channel.ctx, name)
+    if reply.refused:
+        ui.error(reply.text.removeprefix("\u2717 "), None, None)
+        return 1
+    ui.note(Marker.DONE, reply.text.removeprefix("\u2713 "))
+    return 0
 
 
 def _mcp_shell_verb(args: argparse.Namespace) -> bool:

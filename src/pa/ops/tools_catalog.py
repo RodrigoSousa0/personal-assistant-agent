@@ -169,6 +169,7 @@ class CatalogInputs:
     chat_skills: tuple[str, ...]
     mcp_tools: tuple[str, ...]
     mcp_servers: tuple[McpServerEntry, ...] = ()
+    chat_skills_off: tuple[str, ...] = ()  # the chat skills among them that the owner turned off
 
 
 # key, provider, label, what John AI cannot see without it (a text code). WhatsApp has no row in
@@ -278,7 +279,7 @@ def build_overview(i: CatalogInputs) -> ToolsOverview:
         )
         for name in i.shipped_skills
     ]
-    skills += [SkillEntry(name, "by_john", True) for name in i.chat_skills]
+    skills += [SkillEntry(name, "by_john", name not in i.chat_skills_off) for name in i.chat_skills]
     mcp = (
         McpServerEntry("John AI context", True, i.mcp_tools, key="context"),
         *i.mcp_servers,
@@ -383,6 +384,7 @@ def gather_inputs(
         for c in read_status(store, ctx, now).connections
     )
     stats = SiteRegistry(store).stats(ctx)
+    chat = SkillRegistry(store, clock).chat_skills(ctx)
     return CatalogInputs(
         mode=mode,
         owner=ctx.owner_id,
@@ -394,7 +396,8 @@ def gather_inputs(
         pages=sum(s.pages for s in stats),
         web_search=web_search(),
         shipped_skills=tuple(s.name for s in shipped_skills()),
-        chat_skills=tuple(s.name for s in SkillRegistry(store, clock).chat_skills(ctx)),
+        chat_skills=tuple(s.name for s in chat),
+        chat_skills_off=tuple(s.name for s in chat if not s.enabled),
         mcp_tools=builtin_mcp_tools(),
         mcp_servers=owner_mcp_entries(store, ctx, now, data_dir),
     )

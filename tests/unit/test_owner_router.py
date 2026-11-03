@@ -21,6 +21,7 @@ from pa.channel.owner_router import (
     OwnerRouter,
     SitesAction,
     SitesRequest,
+    SkillsAction,
     SkillsRequest,
     SourceContent,
 )
@@ -573,17 +574,39 @@ def test_skills_from_the_owner_is_the_listing() -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "action", "argument"),
+    [
+        ("/skills", SkillsAction.LIST, ""),
+        ("/skills reply-style", SkillsAction.DETAIL, "reply-style"),
+        ("/skills enable reply-style", SkillsAction.ENABLE, "reply-style"),
+        ("/skills disable reply-style", SkillsAction.DISABLE, "reply-style"),
+        ("/skills enable reply-style v3", SkillsAction.ENABLE, "reply-style v3"),
+        ("/skills disable Task_List.v2", SkillsAction.DISABLE, "Task_List.v2"),
+    ],
+)
+def test_the_skills_commands_name_one_skill_by_one_token(
+    text: str, action: SkillsAction, argument: str
+) -> None:
+    """D11.7g: the list, one skill, and the owner's two switches. The argument is only a name."""
+    routed = router().route(msg(text))
+    assert isinstance(routed, SkillsRequest)
+    assert (routed.action, routed.argument) == (action, argument)
+
+
+@pytest.mark.parametrize(
     "text",
     [
-        "/skills enable task-list",
-        "/skills disable task-list",
-        "/skills enable",
-        "/skills toggle task-list",
+        "/skills enable",  # a verb without its skill is malformed, not the detail of "enable"
+        "/skills disable",
+        "/skills delete reply-style",  # deleting is `john skills delete` on the computer only
+        "/skills delete",
+        "/skills toggle task-list now",
+        "/skills enable two names here",
+        "/skills enable x; /approve act_1",
         "/skills  ",
     ],
 )
-def test_the_old_switches_are_gone_and_refused_not_guessed(text: str) -> None:
-    """The consent gate they belonged to was retired (AD-30 11.3): `/skills` takes no argument."""
+def test_a_malformed_skills_line_and_a_chat_delete_are_refused_not_guessed(text: str) -> None:
     assert category_of(router(), msg(text)) is ErrorCategory.INVALID_INPUT
 
 

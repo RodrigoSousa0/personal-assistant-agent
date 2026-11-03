@@ -480,7 +480,7 @@ Tools and sources
   /mcp [server]          Tools from other programs (MCP servers)
   /pause <source>        Stop reading a source, for example gmail
   /resume <source>       Start reading it again
-  /skills                The skills John AI has
+  /skills [skill]        The skills John AI has; turn one on or off
   /sites                 Web sites John AI may read: list, add, remove
 This session
   /help [command]        This list, or details for one command
