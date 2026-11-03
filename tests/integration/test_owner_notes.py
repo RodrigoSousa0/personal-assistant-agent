@@ -667,7 +667,7 @@ def test_the_exchange_writer_refuses_an_unknown_kind_too(cw: ChatWorld) -> None:
 
     from pa.memory.conversation import CITED_KINDS
 
-    assert {"event", "obligation", "fact", "note", "reference"} == CITED_KINDS
+    assert {"event", "obligation", "fact", "note", "reference", "mcp_call"} == CITED_KINDS
     writers = [
         name
         for name, member in inspect.getmembers(type(cw.log), inspect.isfunction)
