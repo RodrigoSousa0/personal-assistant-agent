@@ -18,7 +18,7 @@ import hashlib
 import secrets
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from pydantic import TypeAdapter
 
@@ -106,6 +106,11 @@ def new_nonce() -> str:
 def nonce_digest(nonce: str) -> str:
     """How a nonce is stored: only its SHA-256 is in the database (the preview holds the rest)."""
     return "sha256:" + hashlib.sha256(nonce.encode()).hexdigest()
+
+
+# A source request lives as long as its code (`pa.web.confirm.CODE_TTL`); after that its notice
+# only holds a dead code.
+SOURCE_REQUEST_TTL = timedelta(minutes=10)
 
 
 @dataclass(frozen=True, slots=True)
@@ -606,6 +611,57 @@ class ActionService:
         with self._store.writer.transaction() as conn:
             return self._redact_if_ended(conn, ctx, notice_id, now)
 
+    def redact_source_notice(self, ctx: TrustedContext, notice_id: str) -> bool:
+        """Drop the buttons of a source request notice whose request is over (Yes, No, replaced
+        or expired). Its tokens hold the one-use code of the disconnect, which nothing needs
+        afterwards, so the payload and preview go and a late tap finds no notice."""
+        with self._store.writer.transaction() as conn:
+            return self._redact_source(conn, ctx, notice_id)
+
+    def redact_ended_source_notices(
+        self, ctx: TrustedContext, now: datetime, *, ttl: timedelta
+    ) -> int:
+        """The sweep for source request notices older than the request's life (nobody tapped
+        them, or a newer request replaced them)."""
+        with self._store.db.reader() as conn:
+            found = conn.execute(
+                "SELECT action_id FROM actions WHERE owner_id = ? AND capability = ?"
+                " AND redacted = 0 AND created_at <= ?"
+                " AND json_extract(payload_json, '$.arguments.buttons') LIKE ?"
+                " ORDER BY rowid LIMIT 500",
+                (
+                    ctx.owner_id,
+                    CapabilityId.NOTIFY_OWNER.value,
+                    to_text(now - ttl),
+                    f'%"kind":"{ButtonKind.SOURCE_YES.value}"%',
+                ),
+            ).fetchall()
+        if not found:
+            return 0
+        with self._store.writer.transaction() as conn:
+            return sum(self._redact_source(conn, ctx, row["action_id"]) for row in found)
+
+    @staticmethod
+    def _redact_source(conn: sqlite3.Connection, ctx: TrustedContext, notice_id: str) -> bool:
+        notice = load_action(conn, ctx.owner_id, notice_id)
+        if (
+            notice is None
+            or notice.redacted
+            or notice.capability is not CapabilityId.NOTIFY_OWNER
+            or notice.payload is None
+            or not any(
+                b.kind in {ButtonKind.SOURCE_YES, ButtonKind.SOURCE_NO}
+                for b in buttons_of(notice.payload)
+            )
+        ):
+            return False
+        conn.execute(
+            "UPDATE actions SET payload_json = NULL, preview = NULL, redacted = 1"
+            " WHERE owner_id = ? AND action_id = ? AND redacted = 0",
+            (ctx.owner_id, notice_id),
+        )
+        return True
+
     def redact_ended_confirmation_notices(self, ctx: TrustedContext, now: datetime) -> int:
         """The supervisor's sweep: every confirmation notice of this owner whose confirmation has
         ended (see `redact_confirmation_notice`), including those nobody tapped. Returns the
@@ -617,9 +673,9 @@ class ActionService:
                 " ORDER BY rowid LIMIT 500",
                 (ctx.owner_id, CapabilityId.NOTIFY_OWNER.value, CONFIRMATION_TEMPLATE),
             ).fetchall()
+        redacted = self.redact_ended_source_notices(ctx, now, ttl=SOURCE_REQUEST_TTL)
         if not found:
-            return 0
-        redacted = 0
+            return redacted
         with self._store.writer.transaction() as conn:
             for row in found:
                 redacted += self._redact_if_ended(conn, ctx, row["action_id"], now)

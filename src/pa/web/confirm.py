@@ -140,8 +140,12 @@ class ConfirmationBook[T]:
 
     # --- redeeming ---
 
-    def redeem(self, binding: Binding, typed: str) -> Redeemed[T]:
+    def redeem(self, binding: Binding, typed: str, *, count_wrong: bool = True) -> Redeemed[T]:
         """Consume the code and return the proposal it was issued for.
+
+        `count_wrong=False` is for a button tap: the token was issued by this book, so a stale
+        one (replaced, used or expired) is not a guess and must not lock the owner out. A typed
+        code always counts.
 
         Raises `PaError`: `RATE_LIMITED` while locked, `APPROVAL_EXPIRED` for a code of this chat
         that ran out, `PERMISSION_DENIED` for anything else (wrong, reused, another chat). The
@@ -163,7 +167,8 @@ class ConfirmationBook[T]:
                 ):
                     match = entry
         if match is None or match.binding != binding:
-            self._record_wrong(binding.owner_id, now)
+            if count_wrong:
+                self._record_wrong(binding.owner_id, now)
             raise PaError(ErrorCategory.PERMISSION_DENIED, _INVALID)
         if match.expires_at <= now:
             self._entries.remove(match)

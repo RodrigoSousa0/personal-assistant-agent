@@ -183,6 +183,7 @@ class Session:
         monotonic: Callable[[], float] = time.monotonic,
         in_session: bool = True,
         assume_yes: bool = False,
+        remove_google_signin: bool = False,
     ) -> None:
         self._s = services
         self._ui = ui
@@ -190,6 +191,7 @@ class Session:
         # when one verb runs through here (`run_line`).
         ui.in_session = in_session
         self._assume_yes = assume_yes
+        self._remove_google_signin = remove_google_signin
         self.failed = False  # the last line ended in a refusal or a "no such thing"
         self._input = input_fn
         self._interactive = interactive
@@ -491,8 +493,10 @@ class Session:
         actions = channel.tools.actions
         if not actions.google_signin_removable(channel.ctx):
             return
-        if not self._confirm(
-            "Remove the Google sign-in from this computer as well?", default=False
+        # `--yes` answers the disconnect question only. Removing the sign-in is a second, separate
+        # decision: it needs the explicit flag or a real answer at a terminal, never a default.
+        if not self._remove_google_signin and not self._ask_terminal(
+            "Remove the Google sign-in from this computer as well?"
         ):
             return
         actions.remove_google_signin(channel.ctx)
@@ -886,6 +890,16 @@ class Session:
     def _approval_row(entry: InboxEntry) -> Text:
         return t((short_id(entry.action_id), Role.ID), "  ", entry.preview)
 
+    def _ask_terminal(self, prompt: str) -> bool:
+        """A yes/no that `--yes` never answers: false without a terminal or session to ask in."""
+        if not (self._interactive or self._ui.in_session):
+            return False
+        assume, self._assume_yes = self._assume_yes, False
+        try:
+            return self._confirm(prompt, default=False)
+        finally:
+            self._assume_yes = assume
+
     def _confirm(self, prompt: str, *, default: bool) -> bool:
         if self._assume_yes:
             return True
@@ -955,6 +969,7 @@ def run_line(
     *,
     interactive: bool = True,
     assume_yes: bool = False,
+    remove_google_signin: bool = False,
 ) -> int:
     """Run one line as a `john <verb>` command (see `Session.run_line`)."""
     session = Session(
@@ -964,6 +979,7 @@ def run_line(
         interactive=interactive,
         in_session=False,
         assume_yes=assume_yes,
+        remove_google_signin=remove_google_signin,
     )
     return session.run_line(line)
 

@@ -782,6 +782,7 @@ def _dispatch(
             read,
             interactive=_stdin_tty(seams),
             assume_yes=bool(getattr(args, "yes", False)) or bool(getattr(args, "confirm", None)),
+            remove_google_signin=bool(getattr(args, "remove_google_signin", False)),
         )
     finally:
         world.close()

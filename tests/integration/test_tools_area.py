@@ -369,8 +369,7 @@ def test_no_changes_nothing_and_kills_the_yes_button_of_the_same_request(rig: Ta
 
     assert state_of(rig, connection) == "active"
     assert tools_text.word("nothing_changed") in sent_texts(rig)
-    assert tools_text.word("stale_request") in sent_texts(rig)
-    assert [a["text"] for a in rig.fake.answers] == [OK, NO]
+    assert [a["text"] for a in rig.fake.answers] == [OK, NO]  # the ended request has no notice left
 
 
 def test_a_used_expired_foreign_or_replaced_button_does_nothing(rig: TapRig) -> None:
@@ -380,10 +379,10 @@ def test_a_used_expired_foreign_or_replaced_button_does_nothing(rig: TapRig) -> 
     rig.poll()
     assert state_of(rig, connection) == "revoked"
     sent = len(rig.fake.sent)
-    rig.tap(yes, callback_id="again")  # used twice
+    rig.tap(yes, callback_id="again")  # used twice: its notice is redacted, so nothing is found
     rig.poll()
     assert [a["text"] for a in rig.fake.answers][-1] == NO
-    assert tools_text.word("stale_request") in sent_texts(rig)[sent:]
+    assert len(rig.fake.sent) == sent
 
     other = connect(rig, "google_calendar")
     cal_yes, _ = request_disconnect(rig, "calendar")
@@ -534,6 +533,7 @@ def run_john(
     monkeypatch: pytest.MonkeyPatch,
     *argv: str,
     lines: tuple[str, ...] = (),
+    secrets: Any = None,
 ) -> tuple[int, str]:
     from pa.app import main
     from pa.cli.program import ProgramSeams
@@ -549,7 +549,7 @@ def run_john(
         env={"NO_COLOR": "1"},
         read=Script(*lines),
         stdin_tty=lambda: bool(lines),
-        secrets=paired_secrets(),
+        secrets=paired_secrets() if secrets is None else secrets,
         history=False,
         clock=rig.w.clock,
     )
@@ -591,3 +591,132 @@ def test_john_tools_and_mcp_verbs(
     assert "John AI tools" in out and "WhatsApp" in out
     code, out = run_john(rig, tmp_path, monkeypatch, "mcp")
     assert code == 0 and "John AI context" in out
+
+
+# --- fix round: M1, M2, L3 -----------------------------------------------------------------------
+
+
+def paired_with_google_signin() -> Any:
+    secrets = paired_secrets()
+    secrets.set(REFRESH_TOKEN_KEY, "synthetic-refresh")  # pragma: allowlist secret
+    secrets.set(GRANTED_SCOPES_KEY, "scope")
+    return secrets
+
+
+def test_yes_never_answers_the_google_signin_removal(
+    rig: TapRig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(rig, "gmail", ConnectionState.REVOKED)
+    connect(rig, "google_calendar")
+    secrets = paired_with_google_signin()
+    code, _ = run_john(
+        rig, tmp_path, monkeypatch, "sources", "disconnect", "calendar", "--yes", secrets=secrets
+    )
+    assert code == 0
+    assert secrets.get(REFRESH_TOKEN_KEY) is not None  # --yes does not remove the sign-in
+
+
+def disconnect_calendar_with_signin(
+    rig: TapRig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *extra: str,
+    lines: tuple[str, ...],
+) -> Any:
+    connect(rig, "gmail", ConnectionState.REVOKED)
+    connect(rig, "google_calendar")
+    secrets = paired_with_google_signin()
+    code, _ = run_john(
+        rig,
+        tmp_path,
+        monkeypatch,
+        "sources",
+        "disconnect",
+        "calendar",
+        *extra,
+        lines=lines,
+        secrets=secrets,
+    )
+    assert code == 0
+    return secrets
+
+
+def test_a_real_n_keeps_the_google_signin(
+    rig: TapRig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets = disconnect_calendar_with_signin(rig, tmp_path, monkeypatch, lines=("y", "n"))
+    assert secrets.get(REFRESH_TOKEN_KEY) is not None
+
+
+def test_a_real_y_removes_the_google_signin(
+    rig: TapRig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets = disconnect_calendar_with_signin(rig, tmp_path, monkeypatch, lines=("y", "y"))
+    assert secrets.get(REFRESH_TOKEN_KEY) is None
+
+
+def test_the_explicit_flag_removes_the_google_signin(
+    rig: TapRig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets = disconnect_calendar_with_signin(
+        rig, tmp_path, monkeypatch, "--yes", "--remove-google-signin", lines=()
+    )
+    assert secrets.get(REFRESH_TOKEN_KEY) is None
+
+
+def test_stale_taps_are_not_wrong_codes(rig: TapRig) -> None:
+    connection = connect(rig, "gmail")
+    stale = [request_disconnect(rig)[0] for _ in range(5)]
+    live, _ = request_disconnect(rig)  # replaces the fifth; the first four were replaced earlier
+    for number, token in enumerate(stale):
+        rig.tap(token, message_id=FIRST_MESSAGE_ID + number, callback_id=f"stale{number}")
+    rig.poll()
+    assert state_of(rig, connection) == "active"
+
+    rig.tap(live, message_id=FIRST_MESSAGE_ID + len(stale), callback_id="live")
+    rig.poll()
+    assert state_of(rig, connection) == "revoked"  # five stale taps did not lock the redemption
+
+
+def test_a_typed_wrong_code_still_counts_after_stale_taps(rig: TapRig) -> None:
+    connect(rig, "gmail")
+    assert rig.tools is not None
+    mine = Binding(OWNER, "telegram", str(USER_ID))
+    issued, _ = rig.tools.actions.request(rig.ctx, "gmail", mine)
+    for _ in range(5):
+        rig.tools.decline(mine, "ZZZZ-ZZZZ")  # a tap of a made-up token
+    assert rig.tools.confirm(rig.ctx, issued.code, binding=mine).text != tools_text.word("locked")
+
+
+def test_the_source_notice_holds_no_code_once_the_request_ends(rig: TapRig) -> None:
+    connect(rig, "gmail")
+    yes, _ = request_disconnect(rig)
+    code = yes[len(SOURCE_YES_PREFIX) :]
+    held = rows(
+        rig.w.store, "SELECT payload_json FROM actions WHERE payload_json LIKE ?", f"%{code}%"
+    )
+    assert len(held) == 1  # while the request waits
+
+    rig.tap(yes)
+    rig.poll()
+
+    assert (
+        rows(
+            rig.w.store,
+            "SELECT 1 FROM actions WHERE payload_json LIKE ? OR preview LIKE ?",
+            f"%{code}%",
+            f"%{code}%",
+        )
+        == []
+    )
+
+
+def test_an_unanswered_source_notice_is_redacted_when_the_request_expires(rig: TapRig) -> None:
+    from pa.actions.proposals import SOURCE_REQUEST_TTL, ActionService
+
+    connect(rig, "gmail")
+    yes, _ = request_disconnect(rig)
+    code = yes[len(SOURCE_YES_PREFIX) :]
+    rig.w.clock.advance(SOURCE_REQUEST_TTL + timedelta(minutes=1))
+    ActionService(rig.w.store).redact_ended_confirmation_notices(rig.ctx, rig.w.clock.now())
+    assert rows(rig.w.store, "SELECT 1 FROM actions WHERE payload_json LIKE ?", f"%{code}%") == []

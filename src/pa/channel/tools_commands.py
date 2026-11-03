@@ -214,21 +214,25 @@ class ToolsService:
         binding: Binding,
         language: str | None = None,
         stale: str = "not_waiting",
+        tapped: bool = False,
     ) -> ToolsReply:
         """Redeem a code from this chat and disconnect. A wrong, expired, other-chat or replayed
-        code changes nothing and says so in fixed words."""
+        code changes nothing and says so in fixed words. A stale button (`tapped`) does not count as
+        a wrong code; a typed one does."""
         try:
-            request = self.actions.redeem(binding, code)
+            request = self.actions.redeem(binding, code, count_wrong=not tapped)
         except PaError as exc:
             if exc.category is ErrorCategory.RATE_LIMITED:
                 return ToolsReply(words.word("locked", language), ReplyShape.REFUSED)
             return ToolsReply(words.word(stale, language), ReplyShape.REFUSED)
         return self._apply(ctx, request, language)
 
-    def decline(self, binding: Binding, code: str, language: str | None = None) -> ToolsReply:
+    def decline(
+        self, binding: Binding, code: str, language: str | None = None, *, tapped: bool = True
+    ) -> ToolsReply:
         """The No button: spend the code so the Yes button of the same request is dead too."""
         try:
-            self.actions.redeem(binding, code)
+            self.actions.redeem(binding, code, count_wrong=not tapped)
         except PaError:
             return ToolsReply(words.word("stale_request", language), ReplyShape.REFUSED)
         return ToolsReply(words.word("nothing_changed", language))

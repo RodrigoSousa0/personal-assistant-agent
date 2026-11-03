@@ -93,6 +93,12 @@ def add_sources_subcommands(commands: argparse._SubParsersAction[argparse.Argume
         tool.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
         if verb == "disconnect":
             tool.add_argument("--yes", action="store_true", help="do not ask first")
+            tool.add_argument(
+                "--remove-google-signin",
+                action="store_true",
+                help="also remove the Google sign-in once Gmail and Calendar are both disconnected "
+                "(--yes never does)",
+            )
     add = sub.add_parser("add-site", help="register a trusted web site (asks first)")
     add.add_argument("url", help="the site's address, for example https://docs.example.org/guide")
     add.add_argument(

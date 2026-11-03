@@ -63,13 +63,12 @@ TEXT: dict[str, dict[str, str]] = {
             "This disconnects {label}. John AI stops reading it and stops using what it read; "
             "what it read stays on your computer, unused."
         ),
-        "disconnect_code": "To confirm, send: /sources confirm {code}",
         "disconnect_done": (
             "Disconnected {label}. To connect it again, run {command} on your computer."
         ),
         "disconnect_google": (
             "Google sign-in: on your computer, run john sources disconnect {key} "
-            "to remove it as well."
+            "--remove-google-signin to remove it as well."
         ),
         "nothing_changed": "Nothing changed.",
         "stale_request": (
@@ -146,13 +145,12 @@ TEXT: dict[str, dict[str, str]] = {
             "Isto desliga {label}. O John AI deixa de o ler e de usar o que leu; "
             "o que leu fica no teu computador, sem uso."
         ),
-        "disconnect_code": "Para confirmar, envia: /sources confirm {code}",
         "disconnect_done": (
             "{label} desligado. Para o ligar outra vez, corre {command} no teu computador."
         ),
         "disconnect_google": (
             "Sessão Google: no teu computador, corre john sources disconnect {key} "
-            "para a remover também."
+            "--remove-google-signin para a remover também."
         ),
         "nothing_changed": "Nada mudou.",
         "stale_request": (

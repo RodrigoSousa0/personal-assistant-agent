@@ -197,6 +197,8 @@ class ButtonTapHandler:
             outcome = self._refused(exc, button, shown)
         if button.kind in {ButtonKind.CONFIRM, ButtonKind.CANCEL}:
             self._end_confirmation(notice)
+        elif button.kind in {ButtonKind.SOURCE_YES, ButtonKind.SOURCE_NO}:
+            self._end_source_request(notice)
         return outcome
 
     def _is_the_tapped_message(self, notice: StoredAction, tap: ButtonTap) -> bool:
@@ -234,6 +236,13 @@ class ButtonTapHandler:
             self._actions.redact_confirmation_notice(self._ctx, notice.action_id, self._clock.now())
         except PaError:
             return  # the sweep tries again; the tap itself is already settled
+
+    def _end_source_request(self, notice: StoredAction) -> None:
+        """A Yes or No ends the request, so the notice's buttons (they hold its code) go."""
+        try:
+            self._actions.redact_source_notice(self._ctx, notice.action_id)
+        except PaError:
+            return  # the sweep tries again
 
     def _run(
         self,
@@ -484,7 +493,12 @@ class ButtonTapHandler:
         binding = Binding(self._ctx.owner_id, TELEGRAM_CHANNEL, tap.chat_id)
         if button.kind is ButtonKind.SOURCE_YES:
             reply = tools.confirm(
-                self._ctx, code, binding=binding, language=tap.language, stale="stale_request"
+                self._ctx,
+                code,
+                binding=binding,
+                language=tap.language,
+                stale="stale_request",
+                tapped=True,
             )
         else:
             reply = tools.decline(binding, code, tap.language)

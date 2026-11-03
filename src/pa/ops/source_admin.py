@@ -96,10 +96,10 @@ class SourceActions:
         )
         return issued, wanted.label
 
-    def redeem(self, binding: Binding, code: str) -> DisconnectRequest:
+    def redeem(self, binding: Binding, code: str, *, count_wrong: bool = True) -> DisconnectRequest:
         """Consume a code from this chat. `permission_denied` for anything that is not a live code
         of this chat, `approval_expired` for one that ran out, `rate_limited` while locked."""
-        return self._book.redeem(binding, code).payload
+        return self._book.redeem(binding, code, count_wrong=count_wrong).payload
 
     # --- the effect ---------------------------------------------------------------------------
 
