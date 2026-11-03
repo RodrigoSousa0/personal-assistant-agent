@@ -11,6 +11,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from rich.cells import cell_len
 from rich.text import Text
@@ -19,6 +20,7 @@ from pa.channel import tools_text
 from pa.cli import voice
 from pa.cli.render import (
     Column,
+    Fix,
     Marker,
     Row,
     Ui,
@@ -45,8 +47,9 @@ from pa.cli.views import (
     log_time,
     task_due_text,
 )
+from pa.mcp_client import words
 from pa.ops.doctor import Status
-from pa.ops.tools_catalog import Mark, ToolsOverview
+from pa.ops.tools_catalog import Mark, McpServerEntry, McpToolEntry, ToolsOverview
 
 _MASKED = re.escape(UNICODE.mask) + "|" + re.escape(ASCII.mask)
 _TOKEN = re.compile(rf"(@\w{{3,}}|(?:{_MASKED}){{5}}\d*)")
@@ -781,12 +784,207 @@ def _skills_block(ui: Ui, ov: ToolsOverview) -> None:
 def _mcp_block(ui: Ui, ov: ToolsOverview) -> None:
     ui.heading("MCP servers")
     for server in ov.mcp:
+        if server.builtin:
+            ui.row(
+                Marker.DONE,
+                server.name,
+                f"built in: {len(server.tools)} tools that only read",
+                label_width=18,
+            )
+            continue
+        marker, detail = _mcp_state(server)
+        ui.row(marker, server.name, f"added by you: {detail}", label_width=18)
+
+
+def _day(value: datetime, now: datetime) -> str:
+    """`Tue 27 Oct`: the date alone, in Brussels."""
+    return fmt_when(value.astimezone(_BRUSSELS).date(), now)
+
+
+_BRUSSELS = ZoneInfo("Europe/Brussels")
+
+
+def _mcp_state(server: McpServerEntry, now: datetime | None = None) -> tuple[Marker, str]:
+    """The marker and the few words after an owner-added server's name."""
+    if server.state == "changed":
+        return Marker.ATTENTION, "its program changed since you added it"
+    if server.state == "off":
+        since = (
+            ""
+            if server.off_since is None or now is None
+            else f" since {_day(server.off_since, now)}"
+        )
+        return Marker.SKIPPED, f"off{since}"
+    on = plural(server.tools_on, "tool") + " on"
+    if server.tools_changed:
+        them = "it" if server.tools_changed == 1 else "them"
+        return Marker.ATTENTION, f"{on}, {server.tools_changed} changed since you turned {them} on"
+    return Marker.DONE, on
+
+
+def _mcp_fix(ui: Ui, server: McpServerEntry) -> list[Fix]:
+    if server.state == "off":
+        return [ui.fix_command("mcp", "on", server.key)]
+    return [ui.fix_command("mcp", "review", server.key)] if server.fix else []
+
+
+def draw_mcp(ui: Ui, ov: ToolsOverview, now: datetime | None = None) -> None:
+    """`/mcp`: the built-in server and the ones the owner added (design 4.5)."""
+    moment = now or datetime.now(tz=_BRUSSELS)
+    ui.title("MCP servers", "tools from other programs John AI may use")
+    ui.blank()
+    owned = [m for m in ov.mcp if not m.builtin]
+    attention = [m for m in owned if m.needs_attention]
+    if attention:
+        first = attention[0].fix
+        ui.note(
+            Marker.ATTENTION,
+            (f"{plural(len(attention), 'thing')} {_needs(len(attention))} attention.", Role.BOLD),
+            f" Start with: {first}" if first else "",
+        )
+    elif not owned:
+        ui.note(Marker.DONE, ("Only the built-in server.", Role.BOLD), " You have not added one.")
+    ui.blank()
+    ui.heading("Built in, part of John AI")
+    for server in (m for m in ov.mcp if m.builtin):
         ui.row(
             Marker.DONE,
             server.name,
-            f"built in: {len(server.tools)} tools that only read",
-            label_width=18,
+            f"{len(server.tools)} tools that only read; always on",
+            label_width=20,
         )
+    if owned:
+        ui.heading("Added by you")
+        width = max(len(m.name) for m in owned) + 2
+        for server in owned:
+            marker, detail = _mcp_state(server, moment)
+            ui.row(marker, server.name, detail, fix=_mcp_fix(ui, server), label_width=width)
+    ui.blank()
+    if owned:
+        ui.line("Add one: john mcp add <name> -- <program> [arguments]")
+        ui.line("Details: john mcp <server>")
+    else:
+        ui.para(
+            "An MCP server is a program on this computer that gives John AI extra tools that "
+            "only read, for example a weather forecast or a search in your notes.",
+            muted=True,
+        )
+        ui.line("Add one you trust: john mcp add <name> -- <program> [arguments]")
+
+
+def _tool_when(tool: McpToolEntry) -> str:
+    match tool.state:
+        case "on":
+            return tool.label or ""
+        case "changed":
+            return "off until you review it"
+        case "refused":
+            return "never: " + words.refusal_short(tool.refusal, tool.refusal_token)
+        case "gone":
+            return "the program no longer lists it"
+    return "not used until you turn it on"
+
+
+def draw_mcp_server(ui: Ui, ov: ToolsOverview, key: str, now: datetime) -> bool:
+    """`/mcp <server>`: one server in detail (design 4.5). False when there is no such server."""
+    server = next((m for m in ov.mcp if m.key == key), None)
+    if server is None:
+        return False
+    if server.builtin:
+        ui.title("John AI context", "built-in MCP server")
+        ui.blank()
+        ui.note(
+            Marker.DONE, ("Part of John AI.", Role.BOLD), " Always on; it cannot be turned off."
+        )
+        ui.blank()
+        ui.row(
+            Marker.DONE,
+            "Server",
+            "pa-context-v1, inside John AI (no program is started)",
+            label_width=18,
+            indent=2,
+        )
+        ui.row(
+            Marker.DONE,
+            "Used by",
+            "the step that prepares your tasks, such as flights",
+            label_width=18,
+            indent=2,
+        )
+        ui.blank()
+        ui.heading("Tools")
+        for name in server.tools:
+            ui.line(name, indent=2)
+        return True
+    ui.title(server.name, "MCP server added by you")
+    ui.blank()
+    if server.needs_attention and server.fix:
+        what = (
+            "Its program changed since you added it."
+            if server.state == "changed"
+            else f"{plural(server.tools_changed, 'tool')} changed since you turned "
+            f"{'it' if server.tools_changed == 1 else 'them'} on."
+        )
+        ui.note(Marker.ATTENTION, (what, Role.BOLD), f" Start with: {server.fix}")
+        ui.blank()
+    program = " ".join([server.program or "", *server.args]).strip()
+    facts: list[tuple[str, str]] = [("Starts", program)]
+    if server.added_at is not None:
+        since = _day(server.added_at, now)
+        on = since if since in {"today", "tomorrow"} else f"on {since}"
+        facts.append(
+            (
+                "Program",
+                f"changed since you added it {on}: it is a different file now"
+                if server.state == "changed"
+                else f"unchanged since you added it {on}",
+            )
+        )
+    if server.says_it_is is not None:
+        name, version = server.says_it_is
+        facts.append(("Says it is", f"{name} {version}".strip()))
+    if server.secret_env:
+        facts.append(
+            ("Secrets", ", ".join(server.secret_env) + ", in the Windows Credential Manager")
+        )
+    if server.folder:
+        facts.append(("Folder", shorten_path(server.folder, max(ui.width - 22, 20), ui.glyphs)))
+    if server.last_start is not None:
+        took = (
+            ""
+            if server.last_start_ms is None
+            else f", ready in {server.last_start_ms / 1000:.1f} s"
+        )
+        facts.append(("Last start", fmt_when(server.last_start, now) + took))
+    facts.append(("Used", f"{plural(server.calls_7d, 'time')} in the last 7 days"))
+    for label, value in facts:
+        ui.line(t((f"{label:<14}", Role.MUTED), value), indent=2, hang=16)
+    ui.blank()
+    ui.heading("Tools")
+    ui.table(
+        [Column("Tool"), Column("State"), Column("Looks like"), Column("When John AI uses it")],
+        [
+            [tool.name, tool.state, tool.looks_like, _tool_when(tool)]
+            for tool in server.tool_entries
+        ],
+    )
+    ui.blank()
+    ui.para(
+        "What it answers is information from another program. John AI labels it and never "
+        "treats it as a fact about you.",
+    )
+    ui.blank()
+    shown = next((x for x in server.tool_entries if x.state == "on"), None)
+    pick = shown or (server.tool_entries[0] if server.tool_entries else None)
+    commands = [
+        (f"/mcp disable {server.key} {pick.name if pick else '<tool>'}", "turn one tool off"),
+        (f"john mcp off {server.key}", f"stop using every tool of {server.key}"),
+        (f"john mcp forget {server.key}", "remove it and everything John AI kept"),
+    ]
+    width = max(len(c) for c, _ in commands) + 4
+    for command, what in commands:
+        ui.line(t((command.ljust(width), Role.CMD), what), indent=2, hang=2 + width)
+    return True
 
 
 def draw_sources(ui: Ui, ov: ToolsOverview) -> None:
@@ -809,11 +1007,3 @@ def draw_sources(ui: Ui, ov: ToolsOverview) -> None:
     )
     ui.blank()
     ui.para("/pause gmail stops reading one. /sources gmail shows one in detail.", muted=True)
-
-
-def draw_mcp(ui: Ui, ov: ToolsOverview) -> None:
-    ui.title("MCP servers", "programs that give John AI extra tools")
-    ui.blank()
-    _mcp_block(ui, ov)
-    ui.blank()
-    ui.para(tools_text.word("mcp_hint"), muted=True)

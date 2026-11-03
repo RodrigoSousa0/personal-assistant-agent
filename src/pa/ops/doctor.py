@@ -254,6 +254,46 @@ def _rebuild(conn: sqlite3.Connection, db_path: Path, table: str) -> Check:
 FIXTURE_NOT_NEEDED = "not needed in fixture mode"
 
 
+def check_mcp_servers(db_path: Path | None) -> Check | None:
+    """Each MCP server the owner added: is its program (and script) still the file that was
+    confirmed? None when there is no database or no server. A changed or missing file is a
+    warning, not a failure: the server simply does not start until `john mcp review`. Reads the
+    registry only; nothing is started."""
+    if db_path is None or not db_path.is_file():
+        return None
+    from pa.db.connection import connect
+    from pa.mcp_client.launch import pins_match
+
+    try:
+        conn = connect(db_path)
+        try:
+            rows = conn.execute(
+                "SELECT name, program, program_sha256, script_path, script_sha256, state"
+                " FROM mcp_servers ORDER BY name"
+            ).fetchall()
+        finally:
+            conn.close()
+    except (PaError, sqlite3.Error):
+        return None
+    if not rows:
+        return None
+    bad = [
+        r["name"]
+        for r in rows
+        if r["state"] != "ready"
+        or not pins_match(r["program"], r["program_sha256"], r["script_path"], r["script_sha256"])
+    ]
+    if bad:
+        return Check(
+            "MCP servers",
+            Status.WARN,
+            f"{', '.join(bad)}: the program changed or is missing; it does not start until "
+            "you review it",
+            f"`john mcp review {bad[0]}`",
+        )
+    return Check("MCP servers", Status.OK, f"{len(rows)} added by you; each program unchanged")
+
+
 def check_calendar_changes(secrets: SecretStore) -> Check:
     """Can John AI change the calendar, when the owner asks and then approves (D4.15)?
 
@@ -567,6 +607,9 @@ def run_checks(
 
             db_path = database_path(settings)
         checks.extend(check_fts(db_path, fix=fix))
+        mcp = check_mcp_servers(db_path)
+        if mcp is not None:
+            checks.append(mcp)
     if secrets is not None:
         checks.append(check_calendar_changes(secrets))
     checks.append(check_token_calibration(settings, reset=reset_calibration))

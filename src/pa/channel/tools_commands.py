@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 
 from pa.channel import tools_text as words
 from pa.channel.owner_router import ToolsAction
@@ -24,11 +25,14 @@ from pa.core.clock import Clock
 from pa.core.models import TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
+from pa.mcp_client.launch import pins_match
+from pa.mcp_client.registry import McpRegistry
 from pa.ops import source_probe
 from pa.ops.source_admin import DisconnectRequest, SourceActions, used_by
 from pa.ops.sources import SourceRegistry
 from pa.ops.tools_catalog import (
     ACCOUNTS,
+    McpServerEntry,
     SourceEntry,
     ToolsOverview,
     build_overview,
@@ -76,8 +80,10 @@ class ToolsService:
         registry: Callable[[], SourceRegistry | None] = lambda: None,
         telegram: Callable[[], tuple[bool, str | None]] = lambda: (True, None),
         web_search: Callable[[], str | None] = lambda: None,
+        data_dir: Path | None = None,
     ) -> None:
         self._store = store
+        self._data_dir = data_dir
         self._clock = clock
         self._mode = mode
         self.actions = actions
@@ -99,6 +105,7 @@ class ToolsService:
                 telegram_paired=paired,
                 bot_username=bot,
                 web_search=self._web_search,
+                data_dir=self._data_dir,
             )
         )
 
@@ -131,7 +138,13 @@ class ToolsService:
             case ToolsAction.MCP:
                 return ToolsReply(words.mcp_text(overview, language))
             case ToolsAction.MCP_SERVER:
-                return self._mcp_server(overview, argument, language)
+                return self._mcp_server(ctx, overview, argument, language)
+            case ToolsAction.MCP_DISABLE:
+                return self._mcp_disable(ctx, overview, argument, language)
+            case ToolsAction.MCP_OFF:
+                return self._mcp_off(ctx, overview, argument, language)
+            case ToolsAction.MCP_LOCAL:
+                return self._mcp_local(argument, language)
             case ToolsAction.TEST:
                 return self._test(ctx, overview, argument, language)
             case ToolsAction.CONNECT:
@@ -153,13 +166,76 @@ class ToolsService:
     def _unknown(language: str | None) -> ToolsReply:
         return ToolsReply(words.word("unknown_source", language), ReplyShape.REFUSED)
 
-    @staticmethod
-    def _mcp_server(overview: ToolsOverview, typed: str, language: str | None) -> ToolsReply:
+    def _find_server(self, overview: ToolsOverview, typed: str) -> McpServerEntry | None:
         slug = typed.strip().lower()
         for server in overview.mcp:
-            if slug in {server.name.lower().replace(" ", "-"), "pa-context-v1", "context"}:
-                return ToolsReply(words.mcp_server_text(server, language))
-        return ToolsReply(words.word("unknown_server", language), ReplyShape.REFUSED)
+            if slug in {server.key.lower(), server.name.lower().replace(" ", "-"), "pa-context-v1"}:
+                return server
+        return None
+
+    def _mcp_server(
+        self, ctx: TrustedContext, overview: ToolsOverview, typed: str, language: str | None
+    ) -> ToolsReply:
+        server = self._find_server(overview, typed)
+        if server is None:
+            return ToolsReply(words.word("unknown_server", language), ReplyShape.REFUSED)
+        if not server.builtin and server.state == "ready":
+            # Listing never reads a file; looking at one server does, once, so a program that was
+            # swapped is reported now and marked, not at the next start.
+            record = McpRegistry(self._store).get(ctx, server.key)
+            if record is not None and not pins_match(
+                record.program, record.program_sha256, record.script_path, record.script_sha256
+            ):
+                McpRegistry(self._store).mark_changed(ctx, server.key)
+                server = self._find_server(self.overview(ctx), typed) or server
+        return ToolsReply(words.mcp_server_text(server, language))
+
+    def _mcp_disable(
+        self, ctx: TrustedContext, overview: ToolsOverview, argument: str, language: str | None
+    ) -> ToolsReply:
+        """`/mcp disable <server> <tool>`: turn one tool off. Turning one off is always allowed
+        from the chat (it only removes a capability); turning one on never is."""
+        typed_server, _, typed_tool = argument.partition(" ")
+        server = self._find_server(overview, typed_server)
+        if server is None:
+            return ToolsReply(words.word("unknown_server", language), ReplyShape.REFUSED)
+        if server.builtin:
+            return ToolsReply(
+                words.word("mcp_builtin_fixed", language, name=server.name), ReplyShape.REFUSED
+            )
+        if typed_tool not in server.tools:
+            return ToolsReply(
+                words.word("mcp_unknown_tool", language, server=server.key), ReplyShape.REFUSED
+            )
+        was_on = McpRegistry(self._store).disable_tool(ctx, server.key, typed_tool)
+        key = "mcp_tool_off_done" if was_on else "mcp_tool_not_on"
+        return ToolsReply(words.word(key, language, tool=typed_tool, server=server.key))
+
+    def _mcp_off(
+        self, ctx: TrustedContext, overview: ToolsOverview, argument: str, language: str | None
+    ) -> ToolsReply:
+        server = self._find_server(overview, argument)
+        if server is None:
+            return ToolsReply(words.word("unknown_server", language), ReplyShape.REFUSED)
+        if server.builtin:
+            return ToolsReply(
+                words.word("mcp_builtin_fixed", language, name=server.name), ReplyShape.REFUSED
+            )
+        changed = McpRegistry(self._store).set_enabled(ctx, server.key, False, self._clock.now())
+        key = "mcp_off_done" if changed else "mcp_off_already"
+        return ToolsReply(words.word(key, language, server=server.key))
+
+    @staticmethod
+    def _mcp_local(verb: str, language: str | None) -> ToolsReply:
+        """Adding a server, turning a tool on, reviewing, trying and forgetting need the owner at
+        their computer (AD-29): the chat says so and names the command. A `disable` or `off`
+        typed without its names gets its usage line."""
+        if verb == "disable":
+            return ToolsReply(words.word("mcp_disable_usage", language), ReplyShape.REFUSED)
+        if verb == "off":
+            return ToolsReply(words.word("mcp_off_usage", language), ReplyShape.REFUSED)
+        command = words.MCP_LOCAL_COMMANDS.get(verb, "john mcp")
+        return ToolsReply(words.word("mcp_local", language, command=command), ReplyShape.REFUSED)
 
     def _test(
         self, ctx: TrustedContext, overview: ToolsOverview, typed: str, language: str | None

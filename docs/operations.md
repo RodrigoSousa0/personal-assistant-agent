@@ -1785,6 +1785,36 @@ scripted console) prove it; it has not been run against Telegram.
     last sync, with the owner's own entity so the profile subject check holds; a failure is logged
     (category only) and tried again, never raised. `NextStepService` gets the owner entity too.
 
+## MCP servers the owner adds (D11.7e, AD-29, migration 033)
+
+- Only the owner adds a server, only from a terminal: `john mcp add <name> [--env N=V]
+  [--secret-env N] -- <program> [arguments]`. It shows the program, its arguments and its folder,
+  asks for secrets at a hidden prompt (they go to the Windows Credential Manager under
+  `mcp/<name>/<NAME>` and nowhere else), and starts the program once only after a yes (default
+  No). There is no `--yes`.
+- A shell, inline code (`-c`, `-e`, `--eval`, `-Command`) or a `.bat`, `.cmd` or `.ps1` target is
+  refused; `npx`, `uvx`, `bunx` and `pipx run` without an exact version ask a second time.
+- The program and the first script file in its arguments are pinned by SHA-256. A different file
+  makes the server `changed`: nothing starts until `john mcp review <server>`, and `john doctor`
+  warns (`MCP servers`).
+- Every tool is off after `add`. `john mcp enable <server> <tool>` shows the program's own
+  description, what John AI would fill in, and asks for the owner's "use it for" words. A tool the
+  read gate refuses (action in the name, a writing hint, an address or recipient input, nested or
+  large input, a descriptor over 8 KB) cannot be turned on. A tool whose description changes is
+  `changed` and off until reviewed.
+- `john mcp try <server> <tool> name=value` calls a tool and shows the answer quoted; nothing is
+  stored or logged. `john mcp off <server>` / `on` stop and resume a server; `/mcp disable <server>
+  <tool>` and `/mcp off <server>` work from Telegram, the other verbs are shell-only.
+- `john mcp forget <server>` removes the rows, the keyring secrets, the folder
+  `<data dir>\mcp\<name>\` (only a direct child of `<data dir>\mcp\`; a link is unlinked, not
+  followed) and any stored reply that quoted one of its calls. It cannot erase what the program
+  kept on its own.
+- Limits: start 10 s, `tools/list` 10 s, a call 20 s, one server at a time (a file lock in its
+  folder, 5 s wait), 30 calls an hour, 64 KB read and 16 KB kept. stderr is only counted.
+- Not in this phase: MCP tools in the chat agent's list (D11.7f). Not verified: Windows (the
+  job object that ends the process tree, a window-less child, `CREATE_NO_WINDOW`), a real MCP
+  server other than the test server.
+
 ## Ask John AI: free-text questions in the control chat (D4.11; the answer path is D4.17b)
 
 - **Who is asked.** Plain words from the paired owner in the private control chat. Slash commands

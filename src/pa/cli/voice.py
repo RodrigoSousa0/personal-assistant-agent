@@ -292,7 +292,8 @@ COMMANDS: tuple[CommandSpec, ...] = (
         short="MCP servers",
         detail=(
             "Lists MCP servers: programs that give John AI extra tools that only read. "
-            "Adding a server or turning a tool on happens only on your computer."
+            "/mcp weather shows one. /mcp disable weather forecast turns a tool off. Adding a "
+            "server or turning a tool on happens only on your computer: john mcp add."
         ),
     ),
     CommandSpec(
@@ -741,4 +742,10 @@ ACTIVITY_PHRASES: dict[tuple[str, str], tuple[Marker, str]] = {
     ("action", "approved"): (Marker.DONE, "approved, ready to send"),
     ("action", "sent"): (Marker.DONE, "sent and confirmed"),
     ("action", "unknown"): (Marker.ATTENTION, "sent, never confirmed"),
+    # MCP servers the owner added (D11.7e). `{src}` is the server's name, `{tool}` the tool; no
+    # argument and no output is ever logged.
+    ("mcp", "added"): (Marker.DONE, "{src}: added by you"),
+    ("mcp", "answered"): (Marker.DONE, "{src}: {tool} answered"),
+    ("mcp", "no_answer"): (Marker.FAILED, "{src}: {tool} did not answer"),
+    ("mcp", "refused"): (Marker.ATTENTION, "{src}: a call was refused"),
 }

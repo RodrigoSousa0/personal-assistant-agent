@@ -20,8 +20,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
+from pathlib import Path
 
 from pa.channel.status import age_text
 from pa.core.clock import Clock
@@ -67,10 +68,56 @@ class SkillEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class McpToolEntry:
+    """One tool of an owner-added server, as the screens list it. `label` is the owner's own
+    "use it for" words; nothing a program wrote reaches an entry."""
+
+    name: str
+    state: str  # off, on, changed, refused, gone
+    looks_like: str  # reads, changes
+    label: str | None = None
+    refusal: str | None = None  # a code of the read gate (`changes_by_name`, `takes_address`, ...)
+    refusal_token: str | None = None  # the word of the gate's own list that caused it
+
+
+@dataclass(frozen=True, slots=True)
 class McpServerEntry:
+    """The built-in server (`builtin`, always on) or one the owner added (D11.7e). The rows come
+    from the registry and hold names, states, counts and times; the program's own text (its
+    description, its output) is never in an entry."""
+
     name: str
     builtin: bool
     tools: tuple[str, ...]
+    key: str = ""  # what the owner types after `/mcp`: `context` or the name they chose
+    state: str = "ready"  # ready, changed (the program is a different file), off (john mcp off)
+    off_since: datetime | None = None
+    tool_entries: tuple[McpToolEntry, ...] = ()
+    program: str | None = None
+    args: tuple[str, ...] = ()
+    says_it_is: tuple[str, str] | None = None  # (name, version), sanitised and clipped
+    secret_env: tuple[str, ...] = ()
+    added_at: datetime | None = None
+    last_start: datetime | None = None
+    last_start_ms: int | None = None
+    calls_7d: int = 0
+    folder: str | None = None
+
+    @property
+    def tools_on(self) -> int:
+        return sum(1 for t in self.tool_entries if t.state == "on")
+
+    @property
+    def tools_changed(self) -> int:
+        return sum(1 for t in self.tool_entries if t.state == "changed")
+
+    @property
+    def needs_attention(self) -> bool:
+        return not self.builtin and (self.state == "changed" or self.tools_changed > 0)
+
+    @property
+    def fix(self) -> str | None:
+        return f"john mcp review {self.key}" if self.needs_attention else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,11 +132,14 @@ class ToolsOverview:
 
     @property
     def attention(self) -> int:
-        return sum(1 for s in self.sources if s.needs_attention)
+        return sum(1 for s in self.sources if s.needs_attention) + sum(
+            1 for m in self.mcp if m.needs_attention
+        )
 
     @property
     def first_fix(self) -> str | None:
-        return next((s.fix for s in self.sources if s.needs_attention and s.fix), None)
+        fix = next((s.fix for s in self.sources if s.needs_attention and s.fix), None)
+        return fix or next((m.fix for m in self.mcp if m.fix), None)
 
     def source(self, key: str) -> SourceEntry | None:
         return next((s for s in self.sources if s.key == key), None)
@@ -118,6 +168,7 @@ class CatalogInputs:
     shipped_skills: tuple[str, ...]
     chat_skills: tuple[str, ...]
     mcp_tools: tuple[str, ...]
+    mcp_servers: tuple[McpServerEntry, ...] = ()
 
 
 # key, provider, label, what John AI cannot see without it (a text code). WhatsApp has no row in
@@ -228,7 +279,10 @@ def build_overview(i: CatalogInputs) -> ToolsOverview:
         for name in i.shipped_skills
     ]
     skills += [SkillEntry(name, "by_john", True) for name in i.chat_skills]
-    mcp = (McpServerEntry("John AI context", True, i.mcp_tools),)
+    mcp = (
+        McpServerEntry("John AI context", True, i.mcp_tools, key="context"),
+        *i.mcp_servers,
+    )
     unseen = tuple(
         (e.label, what)
         for key, _provider, _label, what in ACCOUNTS
@@ -236,6 +290,51 @@ def build_overview(i: CatalogInputs) -> ToolsOverview:
         and e.state != "paused"
     )
     return ToolsOverview(i.mode, i.owner, tuple(sources), tuple(skills), mcp, unseen)
+
+
+def owner_mcp_entries(
+    store: Store, ctx: TrustedContext, now: datetime, data_dir: Path | None = None
+) -> tuple[McpServerEntry, ...]:
+    """The servers the owner added, from the registry (a database read; no program is started and
+    no file is read)."""
+    from pa.mcp_client.registry import McpRegistry, server_folder
+
+    registry = McpRegistry(store)
+    week_ago = now - timedelta(days=7)
+    entries: list[McpServerEntry] = []
+    for server in registry.servers(ctx):
+        tools = registry.tools(ctx, server.name)
+        says = (
+            (server.server_name, server.server_version or "")
+            if server.server_name is not None
+            else None
+        )
+        entries.append(
+            McpServerEntry(
+                name=server.name,
+                builtin=False,
+                tools=tuple(t.name for t in tools),
+                key=server.name,
+                state="changed"
+                if server.state == "changed"
+                else ("ready" if server.enabled else "off"),
+                off_since=server.off_since,
+                tool_entries=tuple(
+                    McpToolEntry(t.name, t.state, t.looks_like, t.label, t.refusal, t.refusal_token)
+                    for t in tools
+                ),
+                program=server.program,
+                args=server.args,
+                says_it_is=says,
+                secret_env=server.secret_env,
+                added_at=server.added_at,
+                last_start=server.last_start_at,
+                last_start_ms=server.last_start_ms,
+                calls_7d=registry.calls_since(ctx, week_ago, server.name),
+                folder=None if data_dir is None else str(server_folder(data_dir, server.name)),
+            )
+        )
+    return tuple(entries)
 
 
 def builtin_mcp_tools() -> tuple[str, ...]:
@@ -257,6 +356,7 @@ def gather_inputs(
     telegram_paired: bool,
     bot_username: str | None = None,
     web_search: Callable[[], str | None] = lambda: None,
+    data_dir: Path | None = None,
 ) -> CatalogInputs:
     """Read the state the entries need. Only counts, names and states are read."""
     from pa.agents.shipped_skills import shipped_skills
@@ -296,4 +396,5 @@ def gather_inputs(
         shipped_skills=tuple(s.name for s in shipped_skills()),
         chat_skills=tuple(s.name for s in SkillRegistry(store, clock).chat_skills(ctx)),
         mcp_tools=builtin_mcp_tools(),
+        mcp_servers=owner_mcp_entries(store, ctx, now, data_dir),
     )

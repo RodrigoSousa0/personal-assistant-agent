@@ -1529,9 +1529,17 @@ def activity_entries(records: Sequence[ActivityRecord]) -> list[LogEntry]:
             continue
         marker, template = spec
         source = voice.source_name(record.source) if record.source else "A source"
+        tool = "a tool"
+        if record.area == "mcp":  # a server name the owner chose, and the tool it answered
+            source = record.source or "A program"
+            if record.ref is not None and record.ref.startswith("tool_"):
+                tool = record.ref.removeprefix("tool_")
         count = record.count or 0
-        phrase = template.format(src=source, n=count).replace("1 new items", "1 new item")
-        ref = "" if record.area == "job" else record.ref or ""  # a work item has no owner name
+        phrase = template.format(src=source, n=count, tool=tool).replace(
+            "1 new items", "1 new item"
+        )
+        # A work item has no owner name, and an MCP line already names its server and tool.
+        ref = "" if record.area in {"job", "mcp"} else record.ref or ""
         out.append(
             LogEntry(record.at, LOG_AREA_LABELS.get(record.area, record.area), marker, phrase, ref)
         )
