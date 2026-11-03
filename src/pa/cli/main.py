@@ -223,10 +223,12 @@ def run_sections(
     *,
     as_json: bool = False,
     out: Callable[[str], None] = _stdout,
+    numbered: Sequence[str] = (),
+    sees: Mapping[str, bool | int] | None = None,
 ) -> int:
     """`john onboard --non-interactive`: what is missing and the one next action for each. Exit 1
     when a required section is missing."""
-    view = build_sections_view(statuses)
+    view = build_sections_view(statuses, numbered=numbered, sees=sees)
     if as_json:
         _emit_json(sections_to_json(view), out)
     else:

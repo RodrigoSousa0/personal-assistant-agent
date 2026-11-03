@@ -25,6 +25,7 @@ from pa.cli.render import Ui
 from pa.cli.theme import build_console
 from pa.connectors.neonize_bridge import (
     BridgeLog,
+    BridgeMode,
     IdHasher,
     LogKind,
     LogRow,
@@ -34,7 +35,7 @@ from pa.connectors.neonize_bridge import (
     short_ref,
     whatsapp_dir,
 )
-from pa.connectors.whatsapp import EXCLUSIONS_FILE_NAME, ChatExclusions
+from pa.connectors.whatsapp import EXCLUSIONS_FILE_NAME, BridgeHistoryGone, ChatExclusions
 from pa.core.models import TrustedChannel, issue_trusted_context
 from pa.db.store import open_store
 from pa.ops import onboard, service
@@ -101,6 +102,7 @@ class FakeBridge:
     code: int = 0
     calls: int = 0
     payload: bytes = b"synthetic-qr-payload"
+    text: bool = True  # the history of a linked phone arrives with its message text
 
     def __call__(
         self,
@@ -115,7 +117,9 @@ class FakeBridge:
             emit("the phone did not scan the code in time")
             return self.code
         whatsapp_dir(data_dir).mkdir(parents=True, exist_ok=True)
-        log = BridgeLog(log_path(data_dir), self.world.clock)
+        log = BridgeLog(
+            log_path(data_dir), self.world.clock, BridgeMode.TEXT if self.text else None
+        )
         try:
             now = self.world.clock.now()
             for n, (chat, group, age_days) in enumerate(
@@ -139,6 +143,7 @@ class FakeBridge:
                         is_group=group,
                         sent_at=now - timedelta(days=age_days, minutes=n),
                         time_source=TimeSource.PROVIDER,
+                        text=f"synthetic secret text {n}" if self.text else None,
                     )
                 )
             log.append(
@@ -841,3 +846,174 @@ def test_a_warned_row_has_the_attention_marker() -> None:
     console.step("skills: calendar", StepState.WARNED, "Google does not allow changes yet")
 
     assert "! Calendar Google does not allow changes yet" in flat(buffer.getvalue())
+
+
+# --- fail closed: an abandoned picker leaves no text behind ---------------------------------------
+
+
+def text_rows(world: World) -> int:
+    import sqlite3
+
+    conn = sqlite3.connect(log_path(world.data_dir))
+    try:
+        return int(
+            conn.execute("SELECT COUNT(*) FROM bridge_log WHERE text IS NOT NULL").fetchone()[0]
+        )
+    finally:
+        conn.close()
+
+
+def test_the_seeded_history_holds_text_until_the_step_is_abandoned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, _, console = whatsapp_world(tmp_path, monkeypatch, whatsapp=[True], exclude=[""])
+
+    assert world.run("whatsapp") == 0, console.text
+
+    assert text_rows(world) > 0  # the control: the fake really logs text
+
+
+def test_ctrl_c_at_the_picker_clears_the_history_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, _, _ = whatsapp_world(tmp_path, monkeypatch)
+    console = Interrupting(at=onboard.EXCLUDE_QUESTION, whatsapp=[True])
+    world.console = console
+
+    assert world.run("whatsapp") == 130
+
+    assert text_rows(world) == 0 and not connected(world)
+    assert "history from linking was cleared" in console.text
+
+
+def test_three_bad_answers_clear_the_history_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, _, _ = whatsapp_world(tmp_path, monkeypatch, whatsapp=[True], exclude=["x", "x", "x"])
+
+    assert world.run("whatsapp") == 1
+
+    assert text_rows(world) == 0 and not connected(world)
+
+
+def test_a_failed_exclusion_write_clears_the_history_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, _, _ = whatsapp_world(tmp_path, monkeypatch, whatsapp=[True], exclude=["1"])
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(onboard, "set_chat_excluded", broken)
+
+    assert world.run("whatsapp") == 1
+
+    assert text_rows(world) == 0 and not connected(world)
+
+
+def test_a_pairing_that_fails_clears_the_history_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, bridge, _ = whatsapp_world(tmp_path, monkeypatch, whatsapp=[True])
+    real = bridge.__call__
+
+    def half_then_fail(*args: Any) -> int:
+        real(*args)  # the history arrived ...
+        return 1  # ... and then the link failed
+
+    monkeypatch.setattr(onboard, "_pair_whatsapp", half_then_fail)
+    with_seams(world, monkeypatch, whatsapp_pair=half_then_fail)
+
+    assert world.run("whatsapp") == 1
+
+    assert text_rows(world) == 0
+
+
+# --- the test row and the first read never crash the step -------------------------------
+
+
+def test_a_pruned_bridge_log_is_a_warning_on_the_test_row_not_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, _, console = whatsapp_world(tmp_path, monkeypatch, whatsapp=[True], exclude=[""])
+
+    pruned = {"now": False}
+    real_connect = onboard.run_onboarding_command
+    real_read = BridgeLog.read
+
+    def connect(*args: Any, **kwargs: Any) -> int:
+        code = real_connect(*args, **kwargs)
+        pruned["now"] = True  # the log is pruned after the account joined, before the count
+        return code
+
+    def gone(self: BridgeLog, after: int | None, limit: int) -> Any:
+        if pruned["now"]:
+            raise BridgeHistoryGone("pruned")
+        return real_read(self, after, limit)
+
+    monkeypatch.setattr(onboard, "run_onboarding_command", connect)
+    monkeypatch.setattr(BridgeLog, "read", gone)
+
+    assert world.run("whatsapp") == 0, console.text
+
+    assert console.states("whatsapp: test") == [StepState.WARNED]
+    assert connected(world)
+
+
+def test_an_os_error_in_the_first_read_is_the_could_not_read_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.web.reference import ReferenceIndex
+
+    async def broken(self: ReferenceIndex, ctx: Any, host: str) -> Any:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ReferenceIndex, "refresh_site", broken)
+    web = FakeWeb()
+    serve_docs(web)
+    world = web_world(tmp_path, monkeypatch, web, sites=[f"{BASE}/docs", ""])
+
+    assert world.run("web") == 0, world.console.text
+
+    assert world.console.states("web: site") == [StepState.WARNED]
+    assert "could not read it just now" in world.console.text
+
+
+# --- --non-interactive --json ------------------------------------------------------------------
+
+
+def test_the_json_list_has_sees_and_the_per_step_fields(tmp_path: Path) -> None:
+    import json
+
+    from pa.cli.main import run_sections
+    from tests.cli_support import make_ui
+
+    world = set_up(tmp_path)
+    settings = world.settings(world.env_path)
+    ui, _ = make_ui()
+    out: list[str] = []
+
+    code = run_sections(
+        ui,
+        world.status(advanced=True),
+        as_json=True,
+        out=out.append,
+        numbered=onboard.numbered_sections(advanced=True, autostart=False),
+        sees=onboard.onboarding_sees(settings),
+    )
+
+    doc = json.loads("".join(out))
+    assert code == 0 and doc["schema"] == 1
+    assert doc["sees"] == {
+        "gmail": False,
+        "google_calendar": False,
+        "whatsapp": False,
+        "web_sites": 0,
+    }
+    rows = {row["name"]: row for row in doc["sections"]}
+    sources = rows["sources"]
+    assert (sources["step"], sources["of"]) == (6, 9)  # advanced, no autostart off Windows
+    assert sources["consequence"] == "John AI cannot see your mail, calendar or chats"
+    assert sources["needs_keyboard"] is True
+    assert rows["settings"]["consequence"] is None and rows["settings"]["needs_keyboard"] is False
+    assert rows["web"]["step"] == 7 and rows["skills"]["step"] == 8

@@ -103,7 +103,7 @@ from pa.connectors.google_auth import (
     run_google_command,
 )
 from pa.connectors.neonize_bridge import BridgeLog, log_path, whatsapp_dir
-from pa.connectors.whatsapp import ChatExclusions
+from pa.connectors.whatsapp import BridgeError, ChatExclusions
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
 from pa.core.models import (
@@ -171,6 +171,7 @@ __all__ = [
     "earlier_next_action",
     "first_run_gate",
     "not_set_up",
+    "onboarding_sees",
     "onboarding_status",
     "register_section",
     "run_onboard",
@@ -1546,42 +1547,32 @@ def _pair_whatsapp(
     render_qr: Callable[[bytes], None],
     settings: Settings,
 ) -> int:
-    """The pairing of `john whatsapp pair` with the QR drawn by the console. It builds the same
-    bridge as `run_whatsapp_pair_command`, which cannot take a QR callback and is not changed."""
-    from pa.connectors import neonize_bridge as bridge_module
-    from pa.core.ids import ConnectionId
-    from pa.ops.live_probes import ensure_outside_repository
+    """`john whatsapp pair` with the QR drawn by the console: the same command, the same storage
+    gate, only the drawing callback is the console's."""
+    from pa.connectors.neonize_bridge import run_whatsapp_pair_command
 
+    return run_whatsapp_pair_command(
+        data_dir,
+        emit,
+        timeout_s=PAIR_TIMEOUT_S,
+        linger_s=PAIR_LINGER_S,
+        settings=settings,
+        render_qr=render_qr,
+    )
+
+
+def _scrub_bridge_text(data_dir: Path) -> None:
+    """Blank every logged message text. Run when the step is abandoned between linking and the
+    registration: the history WhatsApp sent on linking must not stay readable in `bridge.db` for
+    chats the owner may have meant to leave out. The rows stay as metadata; chats are read from
+    now on."""
+    if not log_path(data_dir).is_file():
+        return
+    log = BridgeLog(log_path(data_dir))
     try:
-        ensure_outside_repository(data_dir)
-        key = bridge_module.load_or_create_hash_key(open_windows_secret_store())
-        client, classes = bridge_module.open_neonize(bridge_module.session_path(data_dir))
-        mode, checked = bridge_module._pairing_mode(settings)
-        bridge = bridge_module.NeonizeBridge(
-            data_dir=data_dir,
-            client=client,
-            events=classes,
-            hasher=bridge_module.IdHasher(key),
-            connection_id=ConnectionId("conn_whatsapp_probe"),
-            mode=mode,
-            storage_checked=checked,
-            exclusions=ChatExclusions(whatsapp_dir(data_dir)),
-        )
-    except PaError as exc:
-        emit(exc.failure.message)
-        return 1
-    try:
-        return asyncio.run(
-            bridge_module.pair_account(
-                bridge,
-                emit=emit,
-                render_qr=render_qr,
-                timeout_s=PAIR_TIMEOUT_S,
-                linger_s=PAIR_LINGER_S,
-            )
-        )
+        log.scrub_through(log.last_allocated_seq())
     finally:
-        bridge.close()
+        log.close()
 
 
 def _whatsapp_linked(data_dir: Path) -> bool:
@@ -1714,30 +1705,46 @@ def _whatsapp_run(ctx: OnboardContext) -> str:
         def show(payload: bytes) -> None:
             draw(payload)
 
-        code = pair(data_dir, lines.append, show, ctx.settings)
+        try:
+            code = pair(data_dir, lines.append, show, ctx.settings)
+        except KeyboardInterrupt:
+            _scrub_bridge_text(data_dir)  # history may already be logged: fail closed
+            raise
         if code != 0:
+            _scrub_bridge_text(data_dir)
             raise OnboardStop(
                 f"WhatsApp did not link: {lines[-1] if lines else 'no answer from the bridge'}",
                 WHATSAPP_COMMAND,
             )
         console.step("whatsapp: linked", StepState.DONE, "this computer is now a linked device")
-    rows = chat_rows(data_dir)
-    console.step(
-        "whatsapp: chats",
-        StepState.DONE,
-        f"John AI saw {_plural(len(rows), 'chat', 'chats')} and will read all of them",
-    )
-    if rows:
-        left_out = _pick_exclusions(ctx, rows)
-        for row in left_out:
-            set_chat_excluded(data_dir, row.ref, True)
-        if left_out:
-            console.step(
-                "whatsapp: left out",
-                StepState.DONE,
-                f"{_plural(len(left_out), 'chat', 'chats')}. John AI never reads "
-                f"{'it' if len(left_out) == 1 else 'them'}.",
-            )
+    try:
+        rows = chat_rows(data_dir)
+        console.step(
+            "whatsapp: chats",
+            StepState.DONE,
+            f"John AI saw {_plural(len(rows), 'chat', 'chats')} and will read all of them",
+        )
+        if rows:
+            left_out = _pick_exclusions(ctx, rows)
+            for row in left_out:
+                set_chat_excluded(data_dir, row.ref, True)
+            if left_out:
+                console.step(
+                    "whatsapp: left out",
+                    StepState.DONE,
+                    f"{_plural(len(left_out), 'chat', 'chats')}. John AI never reads "
+                    f"{'it' if len(left_out) == 1 else 'them'}.",
+                )
+    except (OnboardStop, KeyboardInterrupt, PaError, OSError, sqlite3.Error):
+        # Fail closed: abandoned here, the history WhatsApp sent on linking would stay in the
+        # bridge log as text for chats the owner may have meant to leave out.
+        _scrub_bridge_text(data_dir)
+        console.say(
+            "The history from linking was cleared. Run john onboard whatsapp again: John AI "
+            "reads your chats from now on.",
+            kind="hint",
+        )
+        raise
     onboarding = OnboardingSeams(
         secrets=ctx.secret_store(),
         principals=seams.google_principals,
@@ -1762,7 +1769,7 @@ def _whatsapp_run(ctx: OnboardContext) -> str:
         )
     try:
         count = _count_whatsapp(ctx)
-    except (PaError, OSError, sqlite3.Error):
+    except (BridgeError, PaError, OSError, sqlite3.Error):
         console.step("whatsapp: test", StepState.WARNED, "John AI could not count the messages")
     else:
         what = "no messages" if count == 0 else _plural(count, "message", "messages")
@@ -2101,7 +2108,7 @@ def _add_site(ctx: OnboardContext, address: str) -> tuple[str, int | None] | Non
                     reference.refresh_site(trusted, proposal.host),
                     timeout=FIRST_READ_SECONDS + 5,
                 )
-            except (PaError, TimeoutError):
+            except (PaError, TimeoutError, OSError):
                 return None
             finally:
                 if owned and isinstance(fetcher, HttpxFetcher):
@@ -2499,6 +2506,39 @@ def onboarding_status(
     if sections is not None:
         return statuses
     return [*statuses, _next_check_from(statuses)]
+
+
+def onboarding_sees(settings: Settings) -> dict[str, bool | int]:
+    """What John AI can see, for `john onboard --non-interactive --json`: the three accounts and
+    the number of trusted web sites. Read-only; nothing is asked and nothing is opened for writing.
+    """
+    seams = OnboardSeams(settings_factory=lambda _path: settings)
+    ctx = OnboardContext(_SilentConsole(), seams, interactive=False)
+    states = _provider_states(ctx, tuple(provider for provider, _, _ in CANNOT_SEE))
+    sites = 0
+    db, owner = ctx.db, settings.run_owner
+    if owner and db.is_file():
+        try:
+            conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+        except sqlite3.Error:
+            conn = None
+        if conn is not None:
+            try:
+                sites = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM web_sites WHERE owner_id = ?", (owner,)
+                    ).fetchone()[0]
+                )
+            except sqlite3.Error:
+                sites = 0
+            finally:
+                conn.close()
+    return {
+        "gmail": states.get("gmail") == "active",
+        "google_calendar": states.get("google_calendar") == "active",
+        "whatsapp": states.get("whatsapp") == "active",
+        "web_sites": sites,
+    }
 
 
 def earlier_next_action(

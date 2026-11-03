@@ -110,6 +110,7 @@ from pa.ops.onboard import (
     flow_line,
     not_set_up,
     numbered_sections,
+    onboarding_sees,
     onboarding_status,
     stdin_is_terminal,
 )
@@ -1195,7 +1196,17 @@ def run_onboard_command(
                 advanced=flow == "advanced",
             )
             as_json = bool(getattr(args, "json", False))
-            code = run_sections(ui, statuses, as_json=as_json, out=_writer(seams))
+            code = run_sections(
+                ui,
+                statuses,
+                as_json=as_json,
+                out=_writer(seams),
+                numbered=numbered_sections(
+                    advanced=flow == "advanced",
+                    autostart=(seams.service or ServiceHost()).supported,
+                ),
+                sees=onboarding_sees(settings),
+            )
             if not as_json:
                 ui.blank()
                 ui.para(flow_line(flow), muted=True)
