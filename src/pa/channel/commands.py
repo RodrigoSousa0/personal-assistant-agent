@@ -60,12 +60,12 @@ from pa.channel.owner_text import (
 from pa.channel.result_lines import one_line
 from pa.channel.status import (
     ConnectionStatus,
+    age_text,
     fact_slot_revision,
     pending_actions,
     read_status,
     recorded_feedback,
     stored_event_identity,
-    sync_detail,
 )
 from pa.cli.voice import source_name
 from pa.core.canonical import content_hash, stable_key
@@ -483,13 +483,27 @@ class OwnerCommandHandler:
         # come first, the sources take the rest, and what does not fit is counted.
         failing = len(_runtime_lines(view)) - 1 if running else 0
         room = MAX_STATUS_LINES - 7 - failing
-        shown = snapshot.connections
-        if len(shown) > room:
-            shown = shown[: max(room - 1, 0)]
-        for connection in shown:
+        # A source with a problem takes a second line ("Problems: ..."), so those come first:
+        # when the list is cut, only healthy sources are counted away, never a gap.
+        entries = [
+            (connection, _problem_text(connection, now))
+            for connection in sorted(snapshot.connections, key=lambda c: not _problem_text(c, now))
+        ]
+        shown: list[tuple[ConnectionStatus, str]] = []
+        used = 0
+        for entry in entries:
+            cost = 2 if entry[1] else 1
+            reserve = 1 if len(shown) + 1 < len(entries) else 0
+            if used + cost + reserve > room:
+                break
+            shown.append(entry)
+            used += cost
+        for connection, problems in shown:
             builder.add(f"\n{_source_line(services, ctx, connection, now)}")
-        if len(snapshot.connections) > len(shown):
-            builder.add(f"\n+{len(snapshot.connections) - len(shown)} {label('more')}")
+            if problems:
+                builder.add(f"\n   {label('problems')}: {problems}")
+        if len(entries) > len(shown):
+            builder.add(f"\n+{len(entries) - len(shown)} {label('more')}")
         waiting_you = sum(
             1
             for o in ObligationService(services.store).list_obligations(ctx)
@@ -1024,6 +1038,27 @@ def _action_word(state: ActionState) -> str:
     return _ACTION_WORDS.get(state, "in progress")
 
 
+def _problem_text(connection: ConnectionStatus, now: datetime) -> str:
+    """What is wrong with one source, in the owner's words; empty for a healthy source. Counts,
+    an age and an error category only: never an item's identifier or content."""
+    parts: list[str] = []
+    if connection.sync_failures and connection.last_failure is not None:
+        parts.append(
+            f"{label('sync_failing')} ({connection.last_failure.value} x{connection.sync_failures})"
+        )
+    if connection.quarantined and connection.oldest_gap_at is not None:
+        age = age_text(now - connection.oldest_gap_at)
+        parts.append(
+            f"{connection.quarantined} {label('quarantined')}, {label('oldest_gap')} {age}"
+        )
+    if connection.unapplied_deletes:
+        key = "deletes_not_applied" if connection.unapplied_deletes > 1 else "delete_not_applied"
+        parts.append(f"{connection.unapplied_deletes} {label(key)}")
+    if connection.coverage_gaps:
+        parts.append(label("rebuild_cap_gap"))
+    return "; ".join(parts)
+
+
 def _source_line(
     services: OwnerCommandServices, ctx: TrustedContext, connection: ConnectionStatus, now: datetime
 ) -> str:
@@ -1039,7 +1074,7 @@ def _source_line(
             else connection.state.value.replace("_", " ")
         )
         return f"{name} \u00b7 {state}"
-    if sync_detail(connection, now):
+    if _problem_text(connection, now):
         return f"{GLYPHS[Marker.UNKNOWN][0]} {name} \u00b7 {label('needs_attention')}"
     if connection.last_published_at is None:
         return f"{name} \u00b7 {label('ok')}"

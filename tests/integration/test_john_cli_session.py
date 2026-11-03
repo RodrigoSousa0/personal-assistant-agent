@@ -168,7 +168,7 @@ def test_scripted_status_tasks_accept_quit_equals_the_telegram_path(
         routed = router(other).route(msg(f"/accept {twin}"))
         assert isinstance(routed, ObligationDecision)
         reply = handler(other).handle(owner_ctx(), routed, other.clock.now()).reply
-        assert reply.startswith("Accepted")
+        assert "Accepted" in reply.splitlines()[0]
         assert state_of(other, twin) == state_of(db, proposed)
     finally:
         other.store.close()

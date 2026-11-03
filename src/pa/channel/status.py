@@ -63,7 +63,7 @@ def sync_detail(connection: ConnectionStatus, now: datetime) -> str:
     if connection.sync_failures and connection.last_failure is not None:
         parts.append(f"sync failing ({connection.last_failure.value} x{connection.sync_failures})")
     if connection.quarantined and connection.oldest_gap_at is not None:
-        age = _age(now - connection.oldest_gap_at)
+        age = age_text(now - connection.oldest_gap_at)
         parts.append(f"{connection.quarantined} quarantined, oldest gap {age}")
     if connection.unapplied_deletes:
         many = connection.unapplied_deletes > 1
@@ -75,7 +75,7 @@ def sync_detail(connection: ConnectionStatus, now: datetime) -> str:
     return "".join(f", {part}" for part in parts)
 
 
-def _age(delta: timedelta) -> str:
+def age_text(delta: timedelta) -> str:
     seconds = max(0, int(delta.total_seconds()))
     for unit, size in (("d", 86_400), ("h", 3_600), ("min", 60)):
         if seconds >= size:

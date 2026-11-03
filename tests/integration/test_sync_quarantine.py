@@ -544,6 +544,11 @@ def status_reply(store: Store, now: datetime) -> str:
     )
 
 
+def problem_lines(reply: str) -> list[str]:
+    """The `Problems:` lines `/status` puts under a source that needs attention."""
+    return [line.strip() for line in reply.splitlines() if line.strip().startswith("Problems:")]
+
+
 def test_status_shows_the_quarantine_count_and_the_oldest_gap_only_for_that_source(
     store: Store,
 ) -> None:
@@ -551,14 +556,12 @@ def test_status_shows_the_quarantine_count_and_the_oldest_gap_only_for_that_sour
     seed(store)
     store.sync.publish_batch(ctx_for(), poison_batch(store).batch_id, T1)
 
-    lines = status_reply(store, T3).splitlines()  # three days and two hours after T0, T1 + 3 d
+    reply = status_reply(store, T3)  # three days and two hours after T0, T1 + 3 d
 
-    quarantined = next(line for line in lines if line.startswith(f"- {CONN}"))
-    clean = next(line for line in lines if line.startswith(f"- {CLEAN}"))
+    (quarantined,) = problem_lines(reply)  # one source has a problem line, the clean one none
     assert "1 quarantined" in quarantined
     assert "oldest gap 3 d" in quarantined
-    assert "quarantined" not in clean and "gap" not in clean  # nothing extra for a clean source
-    reply = "\n".join(lines)
+    assert reply.count("needs attention") == 1
     for leak in (MARKER, "msg_a", "a changed"):
         assert leak not in reply
 
@@ -955,13 +958,12 @@ async def test_status_shows_a_failing_source_and_nothing_extra_for_a_healthy_one
         T0,
     )
 
-    lines = status_reply(store, T2).splitlines()
+    reply = status_reply(store, T2)
 
-    failing = next(line for line in lines if line.startswith(f"- {CONN}"))
-    clean = next(line for line in lines if line.startswith(f"- {CLEAN}"))
+    (failing,) = problem_lines(reply)
     assert failing.endswith("sync failing (source_unavailable x2)")
-    assert "failing" not in clean
-    assert MARKER not in "\n".join(lines)
+    assert reply.count("needs attention") == 1  # the healthy source shows nothing extra
+    assert MARKER not in reply
 
 
 # --- D3.20b: a coverage gap and an unapplied delete are not poison items -------------------------
@@ -972,10 +974,10 @@ def reject_page(store: Store, *rejected: RejectedItem, at: datetime = T0) -> Non
     store.sync.publish_batch(ctx_for(), batch.batch_id, at)
 
 
-def source_line(store: Store, connection: ConnectionId = CONN) -> str:
-    return next(
-        line for line in status_reply(store, T1).splitlines() if line.startswith(f"- {connection}")
-    )
+def source_line(store: Store) -> str:
+    """The one source's problems, as the owner reads them."""
+    (line,) = problem_lines(status_reply(store, T1))
+    return line
 
 
 def test_status_names_a_rebuild_cap_gap_apart_from_poison_counts(store: Store) -> None:
