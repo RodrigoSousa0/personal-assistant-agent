@@ -234,6 +234,11 @@ def _announce(
         ):
             continue
         _, healed = workflows.honed_origin(ctx, w.workflow_id, w.version) or ("", ())
+        parent = (
+            None
+            if w.parent_version is None
+            else workflows.get(ctx, w.workflow_id, w.parent_version)
+        )
         outcome = deliver_workflow_notice(
             ctx,
             store,
@@ -242,6 +247,7 @@ def _announce(
             stored,
             workflows.origin(ctx, w.workflow_id, w.version),
             healed,
+            parent,
         )
         if outcome is not None:
             sent += 1

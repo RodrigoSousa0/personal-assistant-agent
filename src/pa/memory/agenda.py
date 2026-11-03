@@ -37,7 +37,7 @@ MAX_DESCRIPTION_CHARS = 2000
 # retained, was not retracted, and its stored text exists. Every value is bound.
 _QUERY = (
     "SELECT s.event_id, s.start_utc, s.end_utc, s.all_day, s.status, s.source_zone,"  # noqa: S608 - constants only
-    " s.start_date, s.end_date,"
+    " s.start_date, s.end_date, s.organizer_is_owner, s.has_other_attendees,"
     " (SELECT b.body FROM source_bodies b WHERE b.owner_id = s.owner_id"
     " AND b.content_hash = e.content_hash) AS body"
     + _VALID
@@ -67,6 +67,9 @@ class AgendaEvent:
     description: str
     start_date: date | None = None
     end_date: date | None = None
+    # H1: the title could have been chosen by someone else (the owner is not the organizer, or
+    # other people are on the event). Rendering such a title taints the turn.
+    third_party: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +132,9 @@ class AgendaReader:
                         end_date=None
                         if row["end_date"] is None
                         else date.fromisoformat(row["end_date"]),
+                        third_party=(
+                            not row["organizer_is_owner"] or bool(row["has_other_attendees"])
+                        ),
                     )
                 )
             except (ValueError, OverflowError):

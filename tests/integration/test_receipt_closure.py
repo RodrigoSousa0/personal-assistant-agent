@@ -89,6 +89,7 @@ def _confirmed_move(store: Store, obligation_id: ObligationId, revision: int) ->
             "calendar_id": "cal",
             "event_id": "evt",
             "etag": "etag-1",
+            "title": "Meeting",
             "start": to_text(START),
             "end": to_text(END),
         },

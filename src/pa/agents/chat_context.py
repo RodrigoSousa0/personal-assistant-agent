@@ -28,11 +28,11 @@ What is and is not rendered. Text that other people wrote is a count here, never
   of the owner's own chat proposals are listed.
 - Reading any of those takes the `search` tool, and `search` taints the turn (AD-30 11.1).
 
-What is rendered and does not taint (an accepted risk, AD-30 11.1 and its note): event titles in the
-agenda, including the titles of invites other people sent (the connector keeps no organizer, and
-the owner sees those titles in their own calendar), and the notes John saved, which only a clean
-turn can write. A chat skill written in a tainted turn, or a reply from a tainted turn that the
-recent chat replays, taints this turn.
+What is rendered and does not taint: titles of events the owner organized and nobody else is on,
+and the notes John saved, which only a clean turn can write. The title of any other event (an
+invite from someone else, or an event with other attendees) is shown and taints the turn (review
+B, H1), because a stranger can word it. A chat skill written in a tainted turn, or a reply from a
+tainted turn that the recent chat replays, taints this turn.
 
 Untrusted text is quoted as a JSON string, stripped of Qwen special tokens and fence tags, and the
 whole pack sits in one fence whose marker is random per turn, so text cannot close it.
@@ -650,6 +650,10 @@ class ChatContextReader:
     def event_line(state: TurnState, event: AgendaEvent) -> str:
         """`E1 2026-11-02 09:30-10:00 "title"`, with the alias made on the spot."""
         when, title = ChatContextReader.event_parts(event)
+        if event.third_party:
+            # H1: the title could be a stranger's invite. It stays visible, and the turn can no
+            # longer write anything that lasts or delete without a tap.
+            state.taint("an event title written by someone else is shown")
         alias = state.alias_for(f"event:{event.event_id}", f"{when} {title}")
         return f"{alias} {when} {title}"
 
@@ -921,7 +925,11 @@ class ChatContextReader:
         own = [
             r
             for r in rows
-            if r["origin"] == "owner_chat" and r["capability"].startswith("calendar_")
+            if r["origin"] == "owner_chat"
+            and r["capability"].startswith("calendar_")
+            # A preview from a tainted turn carries words from other people (review B, M1): it is
+            # counted, never listed.
+            and not r["tainted"]
         ]
         others = len(rows) - len(own)
         if own:
@@ -943,7 +951,7 @@ def waiting_actions(store: Store, ctx: TrustedContext, now: datetime) -> list[sq
     try:
         with store.db.reader() as conn:
             return conn.execute(
-                "SELECT capability, state, preview, origin FROM actions WHERE owner_id = ?"
+                "SELECT capability, state, preview, origin, tainted FROM actions WHERE owner_id = ?"
                 " AND state IN ('awaiting_approval', 'ready') AND expires_at > ?"
                 " AND preview IS NOT NULL ORDER BY created_at DESC LIMIT 8",
                 (ctx.owner_id, to_text(now)),

@@ -46,6 +46,7 @@ from pa.actions.calendar_events import (
     EventReader,
     calendar_create_payload,
     check_window,
+    clean_title,
     in_band,
     prepare_calendar_delete,
 )
@@ -714,6 +715,7 @@ def _move_payload(
             "calendar_id": row.calendar_id,
             "event_id": row.provider_id,
             "etag": etag,
+            "title": clean_title(row.title),
             "start": to_text(start.replace(second=0, microsecond=0)),
             "end": to_text(end.replace(second=0, microsecond=0)),
         },
@@ -856,7 +858,7 @@ def _open_tasks(deps: ToolDeps) -> tuple[list[str], bool]:
     waiting = [
         r
         for r in waiting_actions(deps.env.store, deps.ctx, deps.env.clock.now())
-        if r["origin"] != "owner_chat"
+        if r["origin"] != "owner_chat" or r["tainted"]
     ]
     if waiting:
         lines.append(f"proposals from John's preparation that wait: {len(waiting)}")
@@ -871,6 +873,9 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
 
     async def body() -> str:
         edits_required(deps)
+        # A task is listed later as the owner's own and surfaces in reminders and briefings, so a
+        # turn that read other people's text cannot add one (review B, M2).
+        refuse_if_tainted(deps, "add a task")
         if due and not _is_iso(due):
             with owner_time_claim(deps, "due") as owner_due:
                 window = (

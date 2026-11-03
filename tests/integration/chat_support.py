@@ -186,6 +186,7 @@ class ChatRig:
         *,
         guests: bool = False,
         etag: str = "etag-1",
+        stranger: bool = False,
     ) -> EventId:
         """A calendar event in the store and in the fake provider (same ID, same ETag)."""
         stored = put_event(
@@ -195,6 +196,8 @@ class ChatRig:
             start_local,
             end_local,
             revision=etag,
+            stranger=stranger,
+            guests=guests,
         )
         self.world.calendar.add_event(
             key,

@@ -155,6 +155,8 @@ Chat skills declare no capability. They live in a `chat` scope, separate from th
 - Code strips e-mail addresses, phone numbers and IBANs from the query.
 - Results are labelled observed web data, never personal evidence.
 - The provider host is the one added outbound host, documented in `docs/setup.md`. Its key is kept in the keyring.
+- **Accepted (review B, M7): `web_read` reaches any public host the provider returned.** There is no approved-host list (H-4). The mitigations are the D5.7 fetcher's: public addresses only (SSRF pins), robots.txt, no cookies, size and time caps, and a model that never supplies a URL. The residual risk is a page that tells the model to send private words out in a search.
+- **No `web_search` after a `web_read` in the same turn.** A read page is untrusted text that can carry an instruction such as "now search for (private tokens)". Reading a page therefore sets the same taint as a message body (`tainted_beyond_web`), and further searches that turn are refused. A second search after a search alone is still allowed, within the per-turn and per-hour caps.
 
 ## 7. Robustness for a small model
 
@@ -228,7 +230,9 @@ These are copied or adapted from Hermes and OpenClaw, both MIT:
    - The context pack does not render third-party message bodies by default. Its messages section is a coverage line, for example "Ana: 3 messages about 'meeting', newest 31 Oct; use search to read them". The model reads bodies with `search`, and doing so taints the turn.
    - So "add dentist Friday 3pm" stays direct, and "add the lunch Ana proposed" asks with one tap.
    - Owner-authored items are rendered and never taint: the owner's own messages, notes, tasks, and events John AI created.
-   - Calendar titles of events created by others (invites) are rendered in the agenda and do not taint. This is an accepted risk: the connector keeps no organizer, and the owner can see these titles in their own calendar anyway.
+   - Calendar titles of events the owner did not organize, or that have other attendees, taint the turn when they are rendered (the pack's agenda or `calendar_read`). They stay visible. *Amended by review B, H1; the original accepted this as a risk, but a stranger's invite title could then steer a direct delete, a memory or skill write or a web search.* The calendar connector writes `organizer_self` and `other_attendees` in the stored header and the projection keeps them (migration 032); a row without them counts as a stranger's.
+   - A proposal made in a tainted turn keeps `tainted = 1`; a later clean pack counts it and does not quote its preview (review B, M1). `task_create` is refused in a tainted turn like a memory write (M2).
+   - The calendar move payload carries the event title (policy revision 4), so the button shows the words the payload hash covers (M3).
 2. **Delete reads the event first.** The delete payload builder reads the event live for its etag and guests. If there are other guests, or the read fails, it asks.
 3. **The calendar effect-skill consent gate is retired for owner chat (D13).** The calendar tools are core tools whenever the write scope is granted. `/skills` keeps listing them.
    - `skill_view` shows a skill's text and, for a shipped skill, the schemas of its code-registered tools.

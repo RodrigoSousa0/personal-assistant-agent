@@ -69,6 +69,14 @@ Two different acts, tested separately and in both orders (`tests/integration/tes
   stays: obligations, facts, the chat digest, memory notes. `/why` and `john why` say "message text
   no longer kept" with the time and sender. The calendar's event text is never dropped. A crash
   between processing and deletion needs no repair: the next pass finds the same rows.
+- **Excluding a chat** (`john sources exclude`; review B, M4) also ends the stored text of that chat.
+  The digest never runs for an excluded chat, so waiting for it would keep its bodies and chunks for
+  ever and leave them searchable. The supervisor passes the exclusion list to retention on every
+  pass, and the text of an excluded chat is then due at once: no grace period, no triage or digest
+  wait; its bodies, raw-text chunks (full-text rows, vectors) and staged copies go at the next pass
+  (within a minute while `john run` is up). The derived items stay (obligations, facts, digest
+  lines already written); removing those is `--forget`. Including the chat again does not bring the
+  text back. Tested in `tests/integration/test_excluded_chat_retention.py`.
 - **Erasure** (`erase_event_body`, `erase_chat`, forgetting a source, `john sources exclude --forget`)
   removes the text *and* what was derived from it, by the triggers above. It does the same whether or
   not retention already dropped the text. A digest line two chats both state rests on both, so

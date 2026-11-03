@@ -183,6 +183,13 @@ class CalendarTime(_Wire):
         return self.date_time if self.date_time is not None else str(self.date)
 
 
+class CalendarPerson(_Wire):
+    """An organizer or attendee. Only the provider's own `self` flag is read (true when the
+    person is the calendar's owner); the address is neither stored nor needed (H1)."""
+
+    is_self: bool = Field(default=False, alias="self")
+
+
 class CalendarEvent(_Wire):
     """The subset of an events resource that this adapter reads. A cancelled tombstone may carry
     little more than `id`, `etag` and `status`, so everything else is optional."""
@@ -198,6 +205,8 @@ class CalendarEvent(_Wire):
     transparency: str = "opaque"
     recurring_event_id: CalendarEventId | None = None
     original_start_time: CalendarTime | None = None
+    organizer: CalendarPerson | None = None
+    attendees: tuple[CalendarPerson, ...] = ()
     updated: Annotated[UtcDatetime | None, BeforeValidator(_updated_or_unknown)] = None
 
 
@@ -457,6 +466,15 @@ def render_body(event: CalendarEvent) -> str:
         header.append(
             f"precision: {(TemporalPrecision.DATE if all_day else TemporalPrecision.INSTANT).value}"
         )
+    # Who wrote the title (H1): an event the owner did not organize, or one with other attendees,
+    # carries words a third party could have chosen. Anything but the provider's explicit
+    # `self: true` on the organizer counts as "not the owner".
+    header.append(
+        f"organizer_self: {'true' if event.organizer and event.organizer.is_self else 'false'}"
+    )
+    header.append(
+        f"other_attendees: {'true' if any(not a.is_self for a in event.attendees) else 'false'}"
+    )
     if event.status != "cancelled":
         # Only the provider's exact "transparent" frees the time; any other value blocks it.
         header.append(

@@ -387,6 +387,9 @@ class RetentionDeps:
     rules: Mapping[str, BodyRule]
     digest_providers: frozenset[str] = frozenset()
     scrub_log: Callable[[int], None] | None = None
+    # Chats the owner excluded, per provider, read on every pass: their stored text is dropped
+    # without waiting for a digest that never runs (review B, M4). None: nothing is excluded.
+    excluded: Callable[[], Mapping[str, frozenset[str]]] | None = None
 
 
 @dataclass(slots=True)
@@ -1631,7 +1634,10 @@ class Supervisor:
         now = self._clock.now()
 
         def run() -> int:
-            report = drop_processed_bodies(self.store, self._ctx, now, retention.rules)
+            excluded = {} if retention.excluded is None else retention.excluded()
+            report = drop_processed_bodies(
+                self.store, self._ctx, now, retention.rules, excluded=excluded
+            )
             if retention.scrub_log is not None:
                 token = self._whatsapp_cursor()
                 if token is not None:

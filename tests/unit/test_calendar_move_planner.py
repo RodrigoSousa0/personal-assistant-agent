@@ -162,6 +162,7 @@ def test_a_proposed_repair_becomes_one_owner_bound_move_on_the_connected_calenda
         "calendar_id": "cal_primary",
         "event_id": "evt_cal_1",
         "etag": "etag-7",
+        "title": "Planned work block",
         "start": "2026-10-26T09:00:00.000000Z",
         "end": "2026-10-26T09:30:00.000000Z",
     }

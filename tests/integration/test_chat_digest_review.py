@@ -147,18 +147,21 @@ async def test_a_contact_cannot_state_a_fact_or_preference_about_the_owner(w: Me
     answers = [
         item("owner_fact", "Owner is allergic to X", [1]),
         item("preference", "Owner likes the aisle", [1]),
-        item("owner_fact", "Owner flies a lot", [1, 2]),  # the owner's message is cited too
+        # Review B, L1: one contact line among the cited ones makes the item third-party.
+        item("owner_fact", "Owner flies a lot", [1, 2]),
         item("preference", "Window seats", [2]),
         item("person", "Ana", [1], relation="friend"),
+        item("person", "Bea", [1, 2], relation="friend"),
     ]
     triage(w, T0 + timedelta(hours=1))
     await run_digest(w, Digester({"NEW messages": answers}))
 
     stored = {i.text: i for i in digest_items(w.store, w.ctx)}
-    assert set(stored) == {"Owner flies a lot", "Window seats", "Ana"}
-    assert stored["Owner flies a lot"].from_owner and stored["Window seats"].from_owner
+    assert set(stored) == {"Window seats", "Ana", "Bea"}
+    assert stored["Window seats"].from_owner
     assert not stored["Ana"].from_owner  # a person a contact mentions is third-party content
-    assert set(stored["Owner flies a lot"].derived_from) == {contact, own}
+    assert not stored["Bea"].from_owner  # cited with an owner line, still not owner-backed
+    assert set(stored["Bea"].derived_from) == {contact, own}
 
 
 # --- M2: a contact cannot overwrite what the owner backed ------------------------------------

@@ -78,6 +78,7 @@ def move(
             "calendar_id": CALENDAR,
             "event_id": event_id,
             "etag": etag,
+            "title": "Dinner",
             "start": start or "2026-12-26T18:00:00.000000Z",
             "end": "2026-12-26T20:00:00.000000Z",
         },

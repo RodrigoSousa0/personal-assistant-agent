@@ -272,6 +272,7 @@ class Run:
                 "calendar_id": "primary",
                 "event_id": "cal_dev_c01_tutorial",
                 "etag": "etag-1",
+                "title": "Tutorial",
                 "start": "2026-11-06T09:00:00Z",
                 "end": "2026-11-06T10:00:00Z",
             },

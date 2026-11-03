@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import zoneinfo
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -47,6 +48,7 @@ from pa.actions.notice_buttons import ButtonKind, with_buttons
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.agents.agent_template import load_template
+from pa.agents.chat_context import fenced, new_fence_marker, strip_special
 from pa.agents.context_budget import TRIAGE_BUDGET
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import BRIEFER
@@ -357,8 +359,12 @@ def build_digest(
 # --- text -----------------------------------------------------------------------------------
 
 
-def digest_prompt(digest: BriefingDigest) -> str:
-    """The model's input: sections of `- item` lines, from typed fields only (titles cleaned)."""
+def digest_prompt(digest: BriefingDigest, marker: str | None = None) -> str:
+    """The model's input: sections of `- item` lines, from typed fields only (titles cleaned).
+
+    The items sit in a data fence whose marker is random per call, like the chat pack: a calendar
+    title or a message-derived task title is a stranger's text, and it cannot close the fence
+    (review B, M5)."""
     due_heading = "Due today" if digest.kind is BriefingKind.DAILY else "Due this week"
     sections: list[tuple[str, list[str]]] = [
         ("Calendar", [f"{e.when} {e.title}" for e in digest.events]),
@@ -368,12 +374,13 @@ def digest_prompt(digest: BriefingDigest) -> str:
         ("Waiting for you", [f"{p.kind} {p.ref}: {p.summary}" for p in digest.pending]),
         ("Sources", [f"{p.source}: {p.detail}" for p in digest.problems]),
     ]
-    lines = [f"Briefing: {digest.kind.value}, {digest.day.isoformat()}"]
+    body: list[str] = []
     for heading, items in sections:
         if items:
-            lines.append(f"{heading}:")
-            lines.extend(f"- {item}" for item in items)
-    return "\n".join(lines)
+            body.append(f"{heading}:")
+            body.extend(f"- {strip_special(item)}" for item in items)
+    fence = fenced(marker or new_fence_marker(), "briefing", body)
+    return f"Briefing: {digest.kind.value}, {digest.day.isoformat()}\n{fence}"
 
 
 def _task_text(task: TaskLine) -> str:
@@ -449,6 +456,24 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
     return _truncate(builder.build(), MAX_MESSAGE_CHARS)
 
 
+# Structure the briefer's text may not contain, whatever the digest says (review B, M5): a link,
+# an address, a slash command or a code span. The briefing reaches the owner as John's own,
+# trusted voice, so a stranger's title must not be able to put a way out of the app in it.
+_LINK = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|\bwww\.|\bmailto:|[\w.+-]+@[\w-]+\.\w")
+_COMMAND = re.compile(r"(?:^|\s)/[A-Za-z]|`")
+_ID = re.compile(r"\b(?:obl|act)_\w+")
+_CLOCK = re.compile(r"(?<![\d:])\d{1,2}:\d{2}(?![\d:])")
+
+
+def foreign_content(text: str, prompt: str) -> bool:
+    """True when the model's `text` holds a link, an address, a command, or an ID or a clock time
+    that the digest it was given does not hold. Checked by structure, never by words: the message
+    may say anything about the items, but it may not name one that is not there."""
+    if _LINK.search(text) or _COMMAND.search(text):
+        return True
+    return any(found not in prompt for pattern in (_ID, _CLOCK) for found in pattern.findall(text))
+
+
 def _usable(text: str) -> str | None:
     """The model's text if it is a plausible message, else None (code renders the list)."""
     cleaned = clean_message(text)
@@ -500,6 +525,9 @@ async def compose(
         _LOG.warning("briefing composed by code: model call failed (%s)", type(exc).__name__)
         return fallback, False
     usable = None if text is None else _usable(text)
+    if usable is not None and foreign_content(usable, prompt):
+        _LOG.warning("briefing composed by code: model text named something not in the digest")
+        usable = None
     return (fallback, False) if usable is None else (Styled(usable), True)
 
 

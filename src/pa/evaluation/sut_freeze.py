@@ -22,6 +22,7 @@ assistant and must never have gold in its process, plan 15.1) can use it.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sys
 from collections.abc import Callable, Collection, Mapping
@@ -49,6 +50,33 @@ def _hash_or_fail(what: str, value: object) -> str:
         raise PaError(
             ErrorCategory.INVALID_INPUT, f"{what} has a value that cannot be hashed"
         ) from exc
+
+
+# The modules whose source holds retrieval behaviour that no setting names (review B, M6): the
+# trigger-only AND fallback and the exclusion of the trigger (D4.4), the cold embedding timeout and
+# the dense lane (D4.4), the fusion constants, the context builder's selection and the
+# shown-source filter of the specialist's result (D4.4r). Their source is hashed whole, so any
+# edit is a new freeze; a formatting-only edit costs a re-freeze, which is the cheap side.
+RETRIEVAL_SOURCES = (
+    "pa.memory.retrieval",
+    "pa.memory.dense",
+    "pa.memory.fusion",
+    "pa.agents.context_builder",
+    "pa.agents.runtime",
+)
+EMBEDDER_UNRECORDED = "unrecorded"
+
+
+def retrieval_source_hash() -> str:
+    """One hash over the source text of `RETRIEVAL_SOURCES`, found without importing them (the
+    evaluation process keeps its import closure small)."""
+    parts: dict[str, str] = {}
+    for name in RETRIEVAL_SOURCES:
+        spec = importlib.util.find_spec(name)
+        if spec is None or spec.origin is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, f"cannot find the source of {name}")
+        parts[name] = content_hash(Path(spec.origin).read_text(encoding="utf-8"))
+    return payload_hash(parts)
 
 
 SUT_FREEZE_FILE = "sut_freeze.json"
@@ -153,6 +181,12 @@ def sut_problems(
             problems.append(f"the prompt of the {role} role changed since the freeze")
     problems.extend(_diff("tool schema", frozen.tool_schema_hashes, live.tool_schema_hashes))
     problems.extend(_diff("retrieval setting", frozen.retrieval, live.retrieval))
+    if (
+        require_model_digest
+        and frozen.retrieval.get("profile") == "hybrid"
+        and frozen.retrieval.get("embedder_digest", EMBEDDER_UNRECORDED) == EMBEDDER_UNRECORDED
+    ):
+        problems.append("the embedder digest is not recorded in the freeze (fill it on the laptop)")
     if frozen.model_name != live.model_name:
         problems.append("the model name changed since the freeze")
     if require_model_digest and frozen.model_digest is None:
@@ -221,12 +255,25 @@ def write_sut_freeze(path: Path, freeze: SutFreeze) -> None:
 
 
 def live_sut_freeze(
-    *, model_name: str, model_digest: str | None, retrieval_profile: str
+    *,
+    model_name: str,
+    model_digest: str | None,
+    retrieval_profile: str,
+    embedder_model: str | None = None,
+    embedder_digest: str | None = None,
+    embed_cold_timeout_s: float | None = None,
+    embed_query_timeout_s: float | None = None,
+    dense_min_cosine: float | None = None,
 ) -> SutFreeze:
     """The system under test as this checkout would run it: the real prompt texts and tool
     descriptors, the retrieval profile the runner uses, the model it was told to use and the
     current action-policy revision. `model_digest` comes from the laptop (the Ollama model's
-    digest); this machine has no model to ask."""
+    digest); this machine has no model to ask. The same goes for `embedder_digest`.
+
+    The retrieval entry holds the profile, the settings D4.4 tuned (cold and warm embedding
+    timeouts, the dense floor), the embedder's name and digest and the hash of the retrieval
+    source. A setting left out is the product default, which is what a pinned evaluation run uses
+    (`pinned_settings` reads no `.env`)."""
     from pa.actions.policy import POLICY_REVISION
     from pa.agents.runtime import _ORCHESTRATOR, specialist_instructions  # pyright: ignore[reportPrivateUsage]  # the live text is the only honest source
     from pa.ingest.triage_prompt import SYSTEM_PROMPT
@@ -249,11 +296,30 @@ def live_sut_freeze(
             "skill_author": SKILL_AUTHOR,
         },
         tool_schemas={name: _descriptor(name) for name in sorted(DESCRIPTIONS)},
-        retrieval={"profile": retrieval_profile},
+        retrieval={
+            "profile": retrieval_profile,
+            "embedder_model": embedder_model or _default("embedding_model"),
+            "embedder_digest": embedder_digest or EMBEDDER_UNRECORDED,
+            # Floats have no canonical form: written as text.
+            "embed_cold_timeout_s": str(embed_cold_timeout_s or _default("embed_cold_timeout_s")),
+            "embed_query_timeout_s": str(
+                embed_query_timeout_s or _default("embed_query_timeout_s")
+            ),
+            "dense_min_cosine": str(
+                dense_min_cosine if dense_min_cosine is not None else _default("dense_min_cosine")
+            ),
+            "retrieval_source": retrieval_source_hash(),
+        },
         model_name=model_name,
         model_digest=model_digest,
         policy_revision=POLICY_REVISION,
     )
+
+
+def _default(field: str) -> Any:
+    from pa.ops.config import Settings
+
+    return Settings.model_fields[field].default
 
 
 # --- The check a run makes ---------------------------------------------------------------------
@@ -303,6 +369,8 @@ def _write_command(args: argparse.Namespace) -> int:
         model_name=args.model,
         model_digest=args.model_digest,
         retrieval_profile=args.retrieval_profile,
+        embedder_model=args.embedder_model,
+        embedder_digest=args.embedder_digest,
     )
     out: Path = args.out
     write_sut_freeze(out, live)
@@ -321,4 +389,6 @@ def add_sut_commands(commands: Any) -> None:
     parser.add_argument("--model", default="pa-qwen3.5-4b:8k")
     parser.add_argument("--model-digest", default=None, help="the Ollama model digest (laptop)")
     parser.add_argument("--retrieval-profile", default="lexical")
+    parser.add_argument("--embedder-model", default=None, help="default: the product's")
+    parser.add_argument("--embedder-digest", default=None, help="the embedder digest (laptop)")
     parser.set_defaults(handler=_write_command)

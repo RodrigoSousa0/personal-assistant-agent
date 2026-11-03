@@ -91,19 +91,49 @@ def _ladder(step: object) -> tuple[Locator, ...]:
     return ()
 
 
-def healed_lines(stored: StoredWorkflow, healed_steps: tuple[int, ...]) -> list[str]:
-    """One line per healed step: its number, the role and the name from the new ladder. Built by
-    code from the stored workflow; a step without a role locator is named by its number only."""
+def _role_text(step: object) -> str | None:
+    role = next((x for x in _ladder(step) if x.kind is LocatorKind.ROLE), None)
+    if role is None or role.name is None:
+        return None
+    return f'{role.value} "{_shown_name(role.name)}"'
+
+
+def _old_control_text(step: object) -> str | None:
+    """The control a step used before it was healed: its role and name when it had them, else its
+    first locator (a label or a test id), so the owner sees what is being replaced."""
+    shown = _role_text(step)
+    if shown is not None:
+        return shown
+    first = next(iter(_ladder(step)), None)
+    if first is None:
+        return None
+    return f'{first.kind.value} "{_shown_name(first.name or first.value)}"'
+
+
+def healed_lines(
+    stored: StoredWorkflow,
+    healed_steps: tuple[int, ...],
+    parent: StoredWorkflow | None = None,
+) -> list[str]:
+    """One line per healed step: its number, the role and the name from the new ladder and, when
+    the version it was honed from is known, the control it replaces (review B, L4: the owner
+    accepts a change, so the notice shows both sides). Built by code from the stored workflows; a
+    step without a role locator is named by its number only."""
     lines: list[str] = []
     for index in healed_steps:
         steps = stored.workflow.steps
         if not 0 <= index < len(steps):
             continue
-        role = next((x for x in _ladder(steps[index]) if x.kind is LocatorKind.ROLE), None)
-        if role is None or role.name is None:
+        new = _role_text(steps[index])
+        if new is None:
             lines.append(f"Step {index + 1}")
-        else:
-            lines.append(f'Step {index + 1}: {role.value} "{_shown_name(role.name)}"')
+            continue
+        line = f"Step {index + 1}: {new}"
+        old_steps = () if parent is None else parent.workflow.steps
+        old = _old_control_text(old_steps[index]) if index < len(old_steps) else None
+        if old is not None and old != new:
+            line += f" ({label('was', None)} {old})"
+        lines.append(line)
     return lines
 
 
@@ -112,6 +142,7 @@ def render_workflow_notice(
     origin: str | None,
     healed_steps: tuple[int, ...] = (),
     language: str | None = None,
+    parent: StoredWorkflow | None = None,
 ) -> Styled:
     """The candidate notice in the owner-text design: a waiting marker, the site in bold, then the
     healed steps, then the payload hash in code style. Every word is a code-set label; the page's
@@ -128,7 +159,7 @@ def render_workflow_notice(
     builder = start_line(Marker.WAITING, f"{label('routine_update', language)}:")
     builder.add(" ").add(w.site_key, Mark.STRONG)
     builder.add(f"\n{label('version', language)} {w.version} \u00b7 {origin or 'updated'}")
-    for line in healed_lines(stored, healed_steps):
+    for line in healed_lines(stored, healed_steps, parent):
         builder.add(f"\n{line}")
     builder.add(f"\n\n{label('accept_or_dismiss', language)}\n")
     builder.add(stored.payload_hash[:19], Mark.CODE)
@@ -143,6 +174,7 @@ def deliver_workflow_notice(
     stored: StoredWorkflow,
     origin: str | None,
     healed_steps: tuple[int, ...] = (),
+    parent: StoredWorkflow | None = None,
 ) -> DispatchOutcome | None:
     """Send the notice for one candidate, once. The intent key names the workflow, the version
     and the hash prefix, so a repeat call finds the stored notice and sends nothing again; None
@@ -153,7 +185,7 @@ def deliver_workflow_notice(
     ref = workflow_ref(stored)
     now: datetime = clock.now()
     intent_key = f"workflow_candidate:{ref}"
-    notice = render_workflow_notice(stored, origin, healed_steps)
+    notice = render_workflow_notice(stored, origin, healed_steps, parent=parent)
     payload = with_buttons(
         notify_owner_payload(
             ctx.owner_id,

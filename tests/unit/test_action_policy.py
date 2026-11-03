@@ -63,7 +63,7 @@ def test_the_calendar_move_needs_approval_and_is_never_retried_blindly() -> None
     assert spec.approval is ApprovalRule.OWNER_APPROVAL
     assert spec.effect_class is EffectClass.PROVIDER_WRITE
     assert spec.retry_known_not_sent is False
-    assert spec.arguments == frozenset({"calendar_id", "event_id", "etag", "start", "end"})
+    assert spec.arguments == frozenset({"calendar_id", "event_id", "etag", "title", "start", "end"})
     assert spec.verifier == "calendar.readback"
 
 
@@ -91,7 +91,7 @@ def test_the_calendar_delete_needs_approval_and_is_never_retried_blindly() -> No
 
 
 def test_the_policy_revision_moved_with_the_delete_capability() -> None:
-    assert POLICY_REVISION == 3
+    assert POLICY_REVISION == 4
 
 
 def test_the_registry_cannot_be_changed_at_runtime() -> None:

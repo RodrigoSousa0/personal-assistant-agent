@@ -373,6 +373,8 @@ async def test_a_healed_notice_names_the_step_role_and_new_name(
     assert report.notified == 1
     text = str(rig.fake.sent[0]["text"])
     assert 'Step 2: textbox "Origin airport"' in text
+    # Review B, L4: the control it replaces is shown too, so Accept is an informed choice.
+    assert 'Step 2: textbox "Origin airport" (was label "From")' in text
 
 
 @pytest.mark.anyio

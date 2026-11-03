@@ -77,6 +77,7 @@ def move(start: str, end: str) -> ActionPayload:
             "calendar_id": "cal_primary",
             "event_id": "evt_dinner",
             "etag": "etag-1",
+            "title": "Dinner",
             "start": start,
             "end": end,
         },
@@ -151,7 +152,7 @@ def test_the_notice_preview_is_its_text_and_is_bounded() -> None:
 
 def test_the_move_preview_shows_brussels_time_not_utc() -> None:
     preview = render_preview(move("2026-12-26T18:00:00.000000Z", "2026-12-26T20:00:00.000000Z"))
-    assert "evt_dinner" in preview
+    assert "Dinner" in preview and "evt_dinner" not in preview
     assert preview.endswith("to 2026-12-26 19:00\u201321:00")  # UTC+1 in December, no zone
 
 

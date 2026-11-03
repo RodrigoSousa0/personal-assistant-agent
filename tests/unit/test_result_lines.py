@@ -82,7 +82,7 @@ def test_a_confirmed_delete_uses_the_receipt_line_of_the_payload() -> None:
     )
 
 
-def test_a_confirmed_move_names_the_new_window_and_no_title() -> None:
+def test_a_confirmed_move_names_the_title_and_the_new_window() -> None:
     spec = spec_for(CapabilityId.CALENDAR_MOVE_EVENT)
     payload = ActionPayload(
         owner_id=OWNER,
@@ -94,13 +94,14 @@ def test_a_confirmed_move_names_the_new_window_and_no_title() -> None:
             "calendar_id": "cal_primary",
             "event_id": "evt_dinner",
             "etag": '"etag-1"',
+            "title": "Dinner",
             "start": "2026-12-26T18:00:00.000000Z",
             "end": "2026-12-26T20:00:00.000000Z",
         },
         policy_revision=POLICY_REVISION,
     )
     assert effect_line(payload, DispatchOutcome.CONFIRMED) == (
-        f"\u2705 Moved: 2026-12-26 19:00{EN_DASH}21:00"
+        f"\u2705 Moved: Dinner \u00b7 2026-12-26 19:00{EN_DASH}21:00"
     )
 
 
