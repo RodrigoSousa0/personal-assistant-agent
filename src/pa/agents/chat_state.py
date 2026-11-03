@@ -83,6 +83,9 @@ class TurnState:
     forgot: bool = False  # a memory `forget` succeeded this turn (the owner-facts pass keys on it)
     tool_calls: int = 0
     loaded_skills: set[str] = field(default_factory=set)
+    # Owner-added servers whose tools `skill view` revealed this turn (D11.7f): a set of its own,
+    # so a chat skill that is named like a server cannot stand in for it.
+    loaded_programs: set[str] = field(default_factory=set)
     # Tokens of the schemas of the programs' tools revealed this turn (D11.7f); the answer of a
     # program is clipped to what they leave of the shared room.
     mcp_schema_tokens: int = 0
@@ -248,9 +251,12 @@ class TurnState:
         one of them must erase the reply), then the aliased refs the tools touched, then the
         aliased refs of the pack, newest first."""
         aliased = {e.ref for e in self.aliases.values()}
-        sourced = [r for r in self.supplied if r not in aliased]
+        # A program's answer first: the cap must never drop the one reference that lets "forget
+        # the server" erase this reply (D11.7f). One call a turn, so it never crowds the rest.
+        calls = [r for r in self.supplied if r.startswith("mcp_call:")]
+        sourced = [r for r in self.supplied if r not in aliased and r not in calls]
         listed = [r for r in reversed(list(self.supplied)) if r in aliased]
-        return tuple(dict.fromkeys([*sourced, *listed]))[:MAX_CITED]
+        return tuple(dict.fromkeys([*calls, *sourced, *listed]))[:MAX_CITED]
 
     def alias_plan(self) -> dict[str, list[str]]:
         """The aliases to store with the reply (`[ref, label]`), only for refs it cites."""

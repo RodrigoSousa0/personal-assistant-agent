@@ -144,10 +144,10 @@ class McpRig:
         return await self.chat.turn(script, text, **kw)
 
 
-def build(tmp_path: Path, *, text: str = ANSWER, seed: bool = True) -> McpRig:
+def build(tmp_path: Path, *, text: str = ANSWER, seed: bool = True, edits: bool = True) -> McpRig:
     world_dir = tmp_path / "world"
     world_dir.mkdir()
-    chat = make_rig(world_dir)
+    chat = make_rig(world_dir, edits=edits)
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     runner = FakeRunner(text)
@@ -398,7 +398,8 @@ async def test_the_answer_is_fenced_with_a_random_marker_and_taints_the_turn(rig
     script = Script([VIEW, FORECAST, "ok"])
     result = await rig.turn(script)
     shown = result_of(script.shown[2])
-    marker = result.state.fence
+    marker = shown.split("\n")[0].split(" ")[0].removeprefix("<third_party_output-")
+    assert marker != result.state.fence and len(marker) == 16  # its own, made after the pack
     assert shown.startswith(f'<third_party_output-{marker} program="weather" tool="forecast"')
     assert 'trust="untrusted"' in shown.split("\n")[0]
     assert shown.rstrip().endswith(f"</third_party_output-{marker}>")

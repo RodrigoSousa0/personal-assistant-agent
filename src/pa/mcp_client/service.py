@@ -23,6 +23,7 @@ from pa.core.clock import Clock
 from pa.core.models import TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
+from pa.mcp_client.args_check import finite_number
 from pa.mcp_client.errors import McpError
 from pa.mcp_client.gate import gate_descriptor
 from pa.mcp_client.launch import (
@@ -471,6 +472,8 @@ def _typed(key: str, prop: Mapping[str, Any], value: object) -> object:
         raise bad
     if kind in {"integer", "number"}:
         if isinstance(value, bool) or not isinstance(value, int | float):
+            raise bad
+        if not finite_number(value):  # before any arithmetic: `float(10**400)` raises
             raise bad
         if kind == "integer" and not float(value).is_integer():
             raise bad

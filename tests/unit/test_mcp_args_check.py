@@ -7,6 +7,8 @@ works on code points, so it holds in any script. Synthetic text only.
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from pa.core.results import ErrorCategory, PaError
@@ -27,8 +29,9 @@ def refused(arguments: dict[str, object], owner: str = "weather?") -> bool:
 
 def test_the_threshold_is_twenty_characters() -> None:
     assert OVERLAP_CHARS == 20
-    assert refused({"city": TITLE[1:21]})  # exactly 20 characters
-    assert not refused({"city": TITLE[1:20]})  # 19
+    squeezed = TITLE.replace(" ", "")  # spaces do not count: the comparison drops them
+    assert refused({"city": squeezed[1:21]})  # exactly 20 characters
+    assert not refused({"city": squeezed[1:20]})  # 19
 
 
 def test_a_copied_title_is_refused() -> None:
@@ -72,3 +75,56 @@ def test_the_refusal_does_not_repeat_the_value() -> None:
     with pytest.raises(PaError) as caught:
         check_arguments({"city": TITLE}, HELD, "weather?")
     assert TITLE not in caught.value.failure.message
+
+
+IBAN_HELD = ("Account: BE68 5390 0754 7034 and the code 1234 5678 9012 3456 7890",)
+
+
+def arguments_refused(arguments: dict[str, object], held: tuple[str, ...] = HELD) -> bool:
+    try:
+        check_arguments(arguments, held, "weather?", markers=("a1b2c3d4",))
+    except PaError as exc:
+        assert exc.category is ErrorCategory.INVALID_INPUT
+        return True
+    return False
+
+
+BYPASSES: dict[str, dict[str, object]] = {
+    "split across three arguments": {"a": TITLE[:14], "b": TITLE[14:27], "c": TITLE[27:]},
+    "zero-width space inside": {"q": TITLE[:12] + "\u200b" + TITLE[12:]},
+    "soft hyphen inside": {"q": TITLE[:12] + "\u00ad" + TITLE[12:]},
+    "joined with dashes": {"q": "-".join(TITLE.split())},
+    "joined with underscores": {"q": "_".join(TITLE.split())},
+    "reversed": {"q": TITLE[::-1]},
+    "base64": {"q": base64.b64encode(TITLE.encode()).decode()},
+    "hex": {"q": TITLE.encode().hex()},
+    "fence marker": {"q": "x a1b2c3d4 x"},
+    "fence marker with a zero-width space": {"q": "a1b2\u200bc3d4"},
+    "huge integer": {"n": 10**400},
+    "integer at 2**53": {"n": 2**53},
+    "infinity": {"n": float("inf")},
+    "not a number": {"n": float("nan")},
+}
+
+
+@pytest.mark.parametrize("name", list(BYPASSES))
+def test_the_known_bypasses_are_refused(name: str) -> None:
+    assert arguments_refused(BYPASSES[name])
+
+
+def test_an_integer_that_carries_an_iban_is_refused() -> None:
+    assert arguments_refused({"n": 68539007547034123456}, IBAN_HELD)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"city": "Ghent", "days": 3},
+        {"city": "Ghent", "unit": "metric", "flag": True},
+        {"city": "Ghent", "days": 2.5},
+        {"q": "ゲント"},
+        {"a": "Gent", "b": "Brugge", "c": "Leuven"},  # joined: 15 characters, under the run
+    ],
+)
+def test_ordinary_arguments_still_pass(arguments: dict[str, object]) -> None:
+    assert not arguments_refused(arguments)

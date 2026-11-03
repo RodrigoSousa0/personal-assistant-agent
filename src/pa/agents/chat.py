@@ -378,7 +378,11 @@ class ChatAgent:
         )
         # The tools of the programs the owner added: hidden from the request until `skill view`.
         mcp = env.mcp
-        extra = [] if mcp is None else await env.blocking(lambda: mcp_tools(mcp, ctx))
+        extra = (
+            []
+            if mcp is None
+            else await env.blocking(lambda: mcp_tools(mcp, ctx, edits=env.edits_enabled))
+        )
         agent = build_agent(
             ChargedChatModel(self._model, self._clock, chat_budget, input_limit=self._input_limit),
             self._template,

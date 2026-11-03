@@ -267,7 +267,7 @@ class McpRunner:
         async with self._hold(spec), self._session(spec) as (client, stderr_bytes):
             listing = await self._list(client, spec, began, stderr_bytes)
             if verify is not None:
-                verify(listing)
+                await anyio.to_thread.run_sync(verify, listing)  # database work, off the loop
             called = time.monotonic()
             try:
                 with anyio.fail_after(self.limits.call_s):
