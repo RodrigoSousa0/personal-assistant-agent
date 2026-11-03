@@ -27,7 +27,7 @@ from pa.agents.owner_facts import (
 )
 from pa.core.ids import EventId
 from pa.memory.notes import NoteKind, NoteSource
-from tests.integration.chat_support import ChatRig, Script, make_rig, owner_ctx
+from tests.integration.chat_support import Call, ChatRig, Script, make_rig, owner_ctx
 from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN
 
 pytestmark = pytest.mark.anyio
@@ -81,6 +81,14 @@ INTRO = facts(
     ("profile", "age", "The owner is 31 years old"),
     ("profile", "study", "The owner studies design"),
 )
+
+
+def alias_of(shown: str, needle: str) -> str:
+    for line in shown.splitlines():
+        head = line.split(" ", 1)[0]
+        if needle in line and len(head) >= 2 and head[0] in "ETN" and head[1:].isdigit():
+            return head
+    raise AssertionError(f"no aliased line holds {needle!r}")
 
 
 @pytest.fixture
@@ -385,3 +393,96 @@ async def test_a_pass_that_evicts_nothing_marks_zero(rig: ChatRig) -> None:
     await owner_turn(rig, "I am Sam.")
     await run_pass(rig, FactsModel(facts(("profile", "name", "The owner's name is Sam"))))
     assert plan_of(rig)["owner_facts"]["evicted"] == 0  # type: ignore[index]  # JSON object
+
+
+async def test_a_forget_turn_is_not_read_and_a_forgotten_note_is_not_saved_again(
+    rig: ChatRig,
+) -> None:
+    """The owner says a thing (not yet read by the pass), then asks John to forget it. The
+    chat model deletes the note; the pass must neither read the forget request nor go back to
+    the earlier message and save the same text again (A2)."""
+    await owner_turn(rig, "I prefer aisle seats.", "Noted.")  # unread when the forget comes
+    saved = rig.notes.save(
+        owner_ctx(),
+        kind=NoteKind.NOTE,
+        text="Prefers aisle seats",
+        source=NoteSource.OWNER_STATED,
+        turn_id="turn_chat",
+    ).note
+    text = "Forget that I prefer aisle seats."
+    stored = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="tg_forget",
+        text=text,
+    )
+    script = Script(
+        [lambda shown: Call("memory", {"action": "forget", "note": alias_of(shown, "aisle")}), "ok"]
+    )
+    result = await rig.turn(
+        script,
+        text,
+        message_id="tg_forget",
+        message_event=stored.event_id,
+        session_id=stored.session_id,
+        before_seq=stored.seq,
+    )
+    rig.log.record_reply(rig.ctx, stored, result.text, cited=result.cited, plan=result.plan)
+    assert rig.notes.list(owner_ctx()) == () and saved.note_id
+
+    again = FactsModel(facts(("note", "preference", "Prefers aisle seats")))
+    done = await run_pass(rig, again)
+
+    assert done.worked is False and again.calls == 0
+    assert rig.notes.list(owner_ctx()) == ()
+
+
+async def test_a_turn_that_called_memory_is_not_read_by_the_pass(rig: ChatRig) -> None:
+    text = "Remember I like tea."
+    stored = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="tg_mem",
+        text=text,
+    )
+    script = Script([Call("memory", {"action": "save", "text": "Likes tea"}), "ok"])
+    result = await rig.turn(
+        script,
+        text,
+        message_id="tg_mem",
+        message_event=stored.event_id,
+        session_id=stored.session_id,
+        before_seq=stored.seq,
+    )
+    rig.log.record_reply(rig.ctx, stored, result.text, cited=result.cited, plan=result.plan)
+    model = FactsModel(facts(("note", "other", "Likes tea")))
+    assert (await run_pass(rig, model)).worked is False and model.calls == 0
+
+
+async def test_a_hang_inside_the_call_leaves_a_mark_so_a_restart_does_not_repeat_it(
+    rig: ChatRig,
+) -> None:
+    """M8: the attempt is recorded before the model is called, so a crash or hang in the call
+    is not retried on every restart, and the call is already counted against the day."""
+    await owner_turn(rig, "I am Sam.")
+
+    class Crash(BaseException):
+        """Stands for a process that dies inside the call."""
+
+    async def boom(*_a: object, **_k: object) -> None:
+        raise Crash
+
+    import pa.agents.owner_facts as module
+
+    original = module.read_owner_facts
+    module.read_owner_facts = boom  # type: ignore[assignment]  # simulate dying in the call
+    try:
+        with pytest.raises(Crash):
+            await run_pass(rig, FactsModel(INTRO))
+    finally:
+        module.read_owner_facts = original
+    again = FactsModel(INTRO)
+    assert (await run_pass(rig, again)).worked is False and again.calls == 0
+    assert rig.log.facts_reads_since(owner_ctx(), rig.clock.now() - timedelta(days=1)) == 1

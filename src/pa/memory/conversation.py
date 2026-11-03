@@ -515,6 +515,14 @@ class ConversationLog:
                 " WHERE o.owner_id = ? AND o.role = 'owner' AND o.event_id IS NOT NULL"
                 " AND o.created_at >= ? AND json_extract(a.plan_json, '$.owner_facts') IS NULL"
                 " AND COALESCE(json_extract(a.plan_json, '$.outcome'), '') <> 'erased'"
+                # A turn in which the chat model already handled memory is not read again, and
+                # neither is anything the owner said before a forget (it could save the forgotten
+                # text again): the trace holds tool names only, `forgot` is a flag.
+                " AND NOT EXISTS (SELECT 1 FROM json_each(a.plan_json, '$.tool_trace') j"
+                " WHERE json_extract(j.value, '$[0]') = 'memory')"
+                " AND NOT EXISTS (SELECT 1 FROM conversation_turns f WHERE f.owner_id = o.owner_id"
+                " AND f.role = 'assistant' AND f.reply_to_seq >= o.seq"
+                " AND json_extract(f.plan_json, '$.forgot') = 1)"
                 " AND EXISTS (SELECT 1 FROM source_events e WHERE e.owner_id = o.owner_id"
                 " AND e.event_id = o.event_id AND e.retention = ? AND NOT EXISTS ("
                 " SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
@@ -558,6 +566,18 @@ class ConversationLog:
                 " '$.owner_facts', json(?)) WHERE owner_id = ? AND role = 'assistant'"
                 " AND reply_to_seq = ?",
                 (mark, ctx.owner_id, owner_turn.seq),
+            )
+        return cursor.rowcount == 1
+
+    def facts_unmark(self, ctx: TrustedContext, owner_turn: Turn) -> bool:
+        """Take back an `attempting` mark so the message is read again (the model was down)."""
+        require_owner_channel(ctx)
+        with self._store.writer.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE conversation_turns SET plan_json = json_remove(plan_json, '$.owner_facts')"
+                " WHERE owner_id = ? AND role = 'assistant' AND reply_to_seq = ?"
+                " AND json_extract(plan_json, '$.owner_facts.state') = 'attempting'",
+                (ctx.owner_id, owner_turn.seq),
             )
         return cursor.rowcount == 1
 

@@ -78,6 +78,7 @@ class TurnState:
     # categories only, never an argument or a result.
     tool_trace: list[tuple[str, str | None]] = field(default_factory=list)
     counters: dict[str, int] = field(default_factory=dict)
+    forgot: bool = False  # a memory `forget` succeeded this turn (the owner-facts pass keys on it)
     tool_calls: int = 0
     loaded_skills: set[str] = field(default_factory=set)
     # alias -> real ref, for refs the owner's last live replies supplied (provenance of "delete it")

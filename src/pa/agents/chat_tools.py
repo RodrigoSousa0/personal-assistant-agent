@@ -1214,6 +1214,7 @@ async def _forget_note(deps: ToolDeps, note: str) -> str:
         lambda: env.notes.forget(deps.ctx, ref.partition(":")[2], turn_id=state.turn_id)
     )
     state.add_effect(object_line("forgot", gone.text, state.language))
+    state.forgot = True
     # The note is gone, so this reply must not cite it: a reply that cites a note that no longer
     # exists is not live, and "forget that" would erase the answer that says it was forgotten.
     state.unsupply(ref)

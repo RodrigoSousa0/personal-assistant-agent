@@ -351,17 +351,21 @@ def test_update_and_forget_refuse_an_unknown_or_foreign_entry(
     assert [n.text for n in notes.list(cw.ctx)] == ["Mine"]
 
 
-def test_forget_removes_the_entry_and_its_sources_and_keeps_the_history(
+def test_forget_removes_the_entry_and_its_sources_and_scrubs_the_history_text(
     cw: ChatWorld, notes: OwnerNotes
 ) -> None:
     entry = save_model(notes, cw, "Allergic to peanuts").note
     gone = notes.forget(cw.ctx, entry.note_id, turn_id="turn_5")
     assert gone.note_id == entry.note_id and notes.list(cw.ctx) == ()
-    # The derivation rows outlive the note: its history still holds its text, and erasure of
-    # the source finds that history through them (see the erasure tests below).
     assert len(notes.sources_of(cw.ctx, entry.note_id)) == 1
     ops = [(h.op, h.before_text, h.after_text) for h in notes.history(cw.ctx, entry.note_id)]
-    assert ops == [("save", None, "Allergic to peanuts"), ("forget", "Allergic to peanuts", None)]
+    assert ops == [("save", None, None), ("forget", None, None)]
+    with cw.store.db.reader() as conn:
+        held = conn.execute(
+            "SELECT count(*) FROM owner_note_history WHERE before_text LIKE '%peanuts%'"
+            " OR after_text LIKE '%peanuts%'"
+        ).fetchone()[0]
+    assert held == 0
 
 
 def test_every_call_that_changes_something_writes_one_history_row(
@@ -703,7 +707,7 @@ def test_forgetting_a_note_and_then_erasing_its_source_leaves_no_text_in_the_his
         derived_from=(ref,),
     )  # fmt: skip
     notes.forget(cw.ctx, entry.note_id, turn_id="t3")  # the owner took it back first
-    assert "warfarin" in history_blob(cw)  # the forget row holds the text for now
+    assert "warfarin" not in history_blob(cw)  # forgetting scrubs the text at once
     assert notes.list(cw.ctx) == () and derivation_rows(cw) == 1  # and the source link survived
 
     erase(cw, ref)

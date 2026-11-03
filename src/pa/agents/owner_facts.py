@@ -269,12 +269,16 @@ async def run_owner_facts_pass(
     used = await blocking(lambda: log.facts_reads_since(ctx, now - DAY))
     if used >= state.daily_calls:
         return FactsPass(False, capped=True)
+    # Counted and marked before the call: a crash or a hang inside it leaves the mark, so the
+    # message is not asked again on every restart (M8). The mark carries counts and a time only.
+    await blocking(lambda: log.facts_mark(ctx, turn, state="attempting"))
     async with lock if lock is not None else _no_lock():
         read = await read_owner_facts(model, clock, turn.text)
     if read.error is ErrorCategory.SOURCE_UNAVAILABLE:
         tries = state.attempts.get(turn.seq, 0) + 1
         state.attempts[turn.seq] = tries
         if tries < GIVE_UP_AFTER:
+            await blocking(lambda: log.facts_unmark(ctx, turn))
             return FactsPass(False, unavailable=True)
     state.attempts.pop(turn.seq, None)
     report = SaveReport()

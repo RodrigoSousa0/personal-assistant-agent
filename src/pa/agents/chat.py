@@ -187,6 +187,7 @@ def diagnostics(
     tag = (language or "").lower().split("-")[0]
     return {
         "tool_trace": [[tool, category] for tool, category in state.tool_trace],
+        "forgot": state.forgot,
         "language": tag if tag.isalpha() and 2 <= len(tag) <= MAX_LANGUAGE_CHARS else None,
         "tainted": state.tainted,
         "confirmation_offered": bool(state.confirmations),
