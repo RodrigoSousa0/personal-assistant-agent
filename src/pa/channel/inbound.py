@@ -419,10 +419,10 @@ class OwnerChannelLoop:
 
     def _skills_request(self, request: SkillsRequest, now: datetime) -> LoopResult:
         try:
-            reply = self._skills.render(self._ctx)
+            reply = self._skills.handle(self._ctx, request.action, request.argument)
         except PaError as exc:
             return self._reply(request.message, _refusal_for(exc), now, refused=True)
-        return self._reply(request.message, reply, now, refused=False)
+        return self._reply(request.message, reply.text, now, refused=reply.refused)
 
     def _sites_request(self, request: SitesRequest, now: datetime) -> LoopResult:
         """`/sites ...` from the owner's control chat. Who is asking comes from this loop's

@@ -181,10 +181,17 @@ class ChatSkill:
     # Third-party text entered the turn that wrote the current text. A turn that loads this skill
     # is then tainted: the body is as untrusted as what it was written from.
     written_in_tainted_turn: bool = False
+    # Set while the owner has the skill turned off (D11.7g): it stays stored, but it leaves the
+    # chat pack's index and the `skill` tool will not read it. None means on.
+    disabled_at: datetime | None = None
 
     @property
     def scope(self) -> SkillScope:
         return SkillScope.CHAT
+
+    @property
+    def enabled(self) -> bool:
+        return self.disabled_at is None
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,6 +263,7 @@ def _chat_skill(row: sqlite3.Row) -> ChatSkill:
         updated_at=from_text(row["updated_at"]),
         skill_id=row["skill_id"],
         written_in_tainted_turn=bool(row["written_in_tainted_turn"]),
+        disabled_at=None if row["disabled_at"] is None else from_text(row["disabled_at"]),
     )
 
 
@@ -1095,9 +1103,10 @@ class SkillRegistry:
         return _chat_skill(held)
 
     def chat_skill_index(self, ctx: TrustedContext) -> ChatSkillIndex:
-        """`name: description` for each chat skill, and whether any was written in a tainted
-        turn (the caller then taints the turn that shows the index)."""
-        skills = self.chat_skills(ctx)
+        """`name: description` for each chat skill the owner has on, and whether any of those
+        was written in a tainted turn (the caller then taints the turn that shows the index). A
+        skill the owner turned off is not listed, so the model never learns it exists."""
+        skills = tuple(skill for skill in self.chat_skills(ctx) if skill.enabled)
         return ChatSkillIndex(
             lines=tuple(f"{skill.name}: {skill.description}" for skill in skills),
             any_tainted=any(skill.written_in_tainted_turn for skill in skills),
@@ -1112,6 +1121,28 @@ class SkillRegistry:
                 "SELECT * FROM chat_skills WHERE owner_id = ? ORDER BY name", (ctx.owner_id,)
             ).fetchall()
         return tuple(_chat_skill(row) for row in rows)
+
+    def set_chat_skill_enabled(self, ctx: TrustedContext, name: str, enabled: bool) -> ChatSkill:
+        """Turn a chat skill on or off on the owner's say-so. Its text, taint flag and history are
+        not touched and no history row is written: this changes whether the skill is read, not
+        what it says. Repeating the same switch changes nothing (the first `disabled_at` stays)."""
+        require_owner_channel(ctx)
+        stamp = ensure_utc(self.clock.now())
+        with self.store.writer.transaction() as conn:
+            held = conn.execute(
+                "SELECT * FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
+            ).fetchone()
+            if held is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
+            if (held["disabled_at"] is None) != enabled:
+                conn.execute(
+                    "UPDATE chat_skills SET disabled_at = ? WHERE owner_id = ? AND name = ?",
+                    (None if enabled else to_text(stamp), ctx.owner_id, name),
+                )
+            row = conn.execute(
+                "SELECT * FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
+            ).fetchone()
+        return _chat_skill(row)
 
     def get_chat_skill(self, ctx: TrustedContext, name: str) -> ChatSkill | None:
         require_trusted(ctx)

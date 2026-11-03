@@ -75,8 +75,8 @@ def test_no_skill_module_defines_a_tool_or_toolset(path: Path) -> None:
 
 def test_an_owner_consent_is_made_in_one_place() -> None:
     """The consent that lets an effect skill be switched on is a sealed value. Only the registry
-    issues one (the `/skills enable` command and the onboarding step that called it are gone,
-    D4.17c); no agent, channel, worker or connector module makes or imports it."""
+    defines it and only the owner view (`/skills enable`, D11.7g) calls it; no agent, channel,
+    worker or connector module makes or imports it."""
     root = SKILLS.parent
     users = {
         p.relative_to(root).as_posix()  # the same on Windows and POSIX
@@ -84,7 +84,31 @@ def test_an_owner_consent_is_made_in_one_place() -> None:
         if "issue_owner_consent" in p.read_text(encoding="utf-8")
         or "OwnerConsent(" in p.read_text(encoding="utf-8")
     }
-    assert users == {"skills/registry.py"}
+    assert users == {"skills/registry.py", "skills/listing.py"}
+
+
+def test_only_the_owners_own_surfaces_import_the_skill_switches() -> None:
+    """D11.7g (H-3 as amended by AD-30): `SkillListing.switch` is the one caller of
+    `issue_owner_consent`, and the only modules that import it are the Telegram loop and the
+    terminal channel and program, each of which hands it a context it built from the owner's own
+    channel. The worker, the agents, the connectors and the learning code never import it, so
+    nothing but an owner command can turn a learned skill on."""
+    root = SKILLS.parent
+    importers = {
+        p.relative_to(root).as_posix()
+        for p in root.rglob("*.py")
+        if "pa.skills.listing" in p.read_text(encoding="utf-8")
+        or "from pa.skills import listing" in p.read_text(encoding="utf-8")
+    }
+    assert importers == {"channel/inbound.py", "cli/local_channel.py", "cli/program.py"}
+
+
+def test_the_switch_is_refused_unless_the_context_is_an_owner_channel() -> None:
+    """The code path that mints the consent checks the channel before anything else."""
+    text = (SKILLS / "listing.py").read_text(encoding="utf-8")
+    for method in ("def switch", "def delete", "def render", "def detail"):
+        body = text.split(method, 1)[1].split("\n    def ", 1)[0]
+        assert "require_owner_channel(ctx)" in body, method
 
 
 def test_the_learning_role_is_tool_free_and_typed() -> None:

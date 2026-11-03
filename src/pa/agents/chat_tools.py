@@ -1348,7 +1348,8 @@ async def _view_skill(deps: ToolDeps, name: str) -> str:
     if shipped is not None:
         return _view_shipped_skill(deps, shipped)
     held = await deps.env.blocking(lambda: deps.env.skills.get_chat_skill(deps.ctx, name))
-    if held is None:
+    if held is None or not held.enabled:
+        # A skill the owner turned off is not there for the model: same answer as an unknown name.
         raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
     deps.state.loaded_skills.add(held.name)
     if held.written_in_tainted_turn:

@@ -191,7 +191,10 @@ class LocalOwnerChannel:
             if isinstance(routed, ConversationRequest):
                 return self._converse(routed)
             if isinstance(routed, SkillsRequest):
-                return LocalResult(self._skills.render(self.ctx))
+                answer = self._skills.handle(self.ctx, routed.action, routed.argument)
+                return LocalResult(
+                    answer.text, ErrorCategory.INVALID_INPUT.value if answer.refused else None
+                )
             if isinstance(routed, SitesRequest):
                 return self._sites_request(routed)
             if isinstance(routed, ToolsRequest):

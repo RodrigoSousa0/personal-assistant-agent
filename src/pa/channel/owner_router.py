@@ -117,9 +117,33 @@ _CONVERSATION_GRAMMAR: tuple[tuple[ConversationAction, re.Pattern[str]], ...] = 
     (ConversationAction.FORGET_CONFIRM, re.compile(r"/forget chat confirm")),
 )
 
-# `/skills` lists the skills John AI has (D4.17c). It takes no argument: the old `enable` and
-# `disable` switches are gone with the consent gate they belonged to (AD-30 11.3).
+# `/skills` lists the skills John AI has (D4.17c). D11.7g brings `/skills <skill>` (one skill in
+# detail) and `/skills enable|disable <skill>` back for the owner, without the old consent card: a
+# skill adds no tool (AD-30 11.3). Deleting a skill is `john skills delete` on the owner's computer
+# only, so it has no chat form here. A skill is named by one space-free token; the handler looks
+# it up in a closed table, so the token is never a command.
 _SKILLS = re.compile(r"/skills")
+
+
+class SkillsAction(StrEnum):
+    LIST = "list"  # /skills
+    DETAIL = "detail"  # /skills <skill>
+    ENABLE = "enable"  # /skills enable <skill>
+    DISABLE = "disable"  # /skills disable <skill>
+
+
+_SKILL_NAME = r"[A-Za-z0-9_.-]{1,64}"
+# The verbs come first and the bare name refuses them, so `/skills enable` alone is a malformed
+# command (not the detail of a skill called "enable") and `/skills delete x` is unknown here.
+_SKILLS_GRAMMAR: tuple[tuple[SkillsAction, re.Pattern[str]], ...] = (
+    (SkillsAction.LIST, _SKILLS),
+    (SkillsAction.ENABLE, re.compile(rf"/skills enable (?P<argument>{_SKILL_NAME})")),
+    (SkillsAction.DISABLE, re.compile(rf"/skills disable (?P<argument>{_SKILL_NAME})")),
+    (
+        SkillsAction.DETAIL,
+        re.compile(rf"/skills (?!(?:enable|disable|delete)$)(?P<argument>{_SKILL_NAME})"),
+    ),
+)
 
 
 class ToolsAction(StrEnum):
@@ -266,9 +290,12 @@ class ConversationRequest:
 
 @dataclass(frozen=True, slots=True)
 class SkillsRequest:
-    """The owner sent `/skills`: the list of the skills John AI has."""
+    """The owner sent `/skills`, `/skills <skill>` or `/skills enable|disable <skill>`. `argument`
+    is one space-free token naming a skill, or empty for the list."""
 
     message: InboundMessage
+    action: SkillsAction = SkillsAction.LIST
+    argument: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -519,8 +546,12 @@ class OwnerRouter:
             if conversation_pattern.fullmatch(message.text):
                 return ConversationRequest(action, message)
 
-        if _SKILLS.fullmatch(message.text):
-            return SkillsRequest(message)
+        for skills_action, skills_pattern in _SKILLS_GRAMMAR:
+            matched = skills_pattern.fullmatch(message.text)
+            if matched is not None:
+                return SkillsRequest(
+                    message, skills_action, matched.groupdict().get("argument") or ""
+                )
 
         for tools_action, tools_pattern in _TOOLS_GRAMMAR:
             matched = tools_pattern.fullmatch(message.text)

@@ -308,6 +308,7 @@ def test_a_chat_skill_has_no_capability_column_anywhere_to_hold_one(world: World
         "updated_at",
         "skill_id",
         "written_in_tainted_turn",
+        "disabled_at",  # D11.7g: the owner's off switch, a timestamp and nothing that grants
     }
 
 

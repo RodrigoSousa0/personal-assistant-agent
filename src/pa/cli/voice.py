@@ -317,14 +317,16 @@ COMMANDS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec(
         "skills",
-        "",
-        "The skills John AI has",
+        "[skill]",
+        "The skills John AI has; turn one on or off",
         GROUPS[3],
-        mutating=False,
+        mutating=True,
+        optional_arg=True,
         short="The skills John AI has",
         detail=(
-            "Lists the skills that ship with John AI and the ones John AI wrote for you in the "
-            "chat. To add, change or remove one, ask John AI in the chat."
+            "Lists the skills that ship with John AI, the ones John AI wrote for you and the ones "
+            "you installed. /skills <skill> shows one; /skills enable <skill> and /skills "
+            "disable <skill> turn it on or off. To change or remove one, ask John AI in the chat."
         ),
     ),
     CommandSpec(
@@ -552,6 +554,8 @@ def reword_reply(
         # The chat ends with the exact line to send; the session asks instead.
         head, _, _ = text.partition(" Send /forget chat confirm")
         return Reply(Marker.ATTENTION, head)
+    if command == "skills" and text.startswith("\u2713 "):
+        return Reply(Marker.DONE, text.removeprefix("\u2713 "))  # the marker is drawn by the Reply
     if text.startswith(("✅ Correction recorded", "✅ Correction already recorded")):
         done = "already " if "already" in text else ""
         return Reply(Marker.DONE, f"Correction {done}recorded.")
@@ -582,6 +586,10 @@ def _reword_refusal(
         return Reply(
             Marker.FAILED, "John AI does not understand that.", "`/help sites` shows how.", category
         )
+    if command == "skills" and message.startswith("\u2717 "):
+        # The skills view words its own refusals (a fixed sentence plus a skill name the router
+        # already limited to one plain token).
+        return Reply(Marker.FAILED, message.removeprefix("\u2717 "), None, category)
     if category == "stale_revision":
         if "connection" in message:
             return Reply(
