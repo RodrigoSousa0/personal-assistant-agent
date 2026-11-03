@@ -137,6 +137,13 @@ def test_only_a_certain_due_instant_before_the_window_ends_is_urgent() -> None:
     assert not is_urgent(date_only, NIGHT, now)
 
 
+def test_a_date_only_due_is_not_urgent_even_on_its_own_day() -> None:
+    """A task due 'Friday' has no hour: even at 22:30 on that Friday it must not wake the owner."""
+    now = utc(24, 20, 30)  # 22:30 CEST on the 24th
+    due_today = _obligation(TimeWindow(end_day=utc(24, 12).date(), uncertain=False))
+    assert not is_urgent(due_today, NIGHT, now)
+
+
 def test_the_adapter_reports_a_hold_only_inside_the_window() -> None:
     clock = VirtualClock(utc(20, 12, 0))  # 14:00 CEST
     inner = FakeOwnerChannel("conn_c", "chat_c", clock)

@@ -5,7 +5,7 @@ Every test here fails when the change it names is reverted. Synthetic data only.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -166,10 +166,10 @@ def test_without_sent_at_the_old_error_stays() -> None:
 # --- 4. a task's due --------------------------------------------------------------------------
 
 
-def test_an_iso_date_due_is_a_whole_local_day() -> None:
+def test_an_iso_date_due_is_a_date_only_day() -> None:
     window = _task_due("2026-11-13")
-    assert window.end == datetime(2026, 11, 13, 22, 59, 59, tzinfo=UTC)
-    assert window.uncertain is False
+    assert window.end is None and window.end_day == date(2026, 11, 13)
+    assert window.zone == "Europe/Brussels" and window.uncertain is False
 
 
 def test_an_iso_date_time_due_is_that_instant() -> None:
@@ -180,10 +180,16 @@ def test_an_iso_date_time_due_is_that_instant() -> None:
 
 def test_a_due_in_words_is_validated_like_any_other() -> None:
     """A day with no time, and a value that is neither ISO nor a day and time, are refused."""
-    assert category_of(lambda: _task_due("Friday", MON_2_NOV)) is ErrorCategory.INVALID_INPUT
     assert category_of(lambda: _task_due("whenever", MON_2_NOV)) is ErrorCategory.INVALID_INPUT
     window = _task_due("Friday 15:00", MON_2_NOV)
     assert window.end == datetime(2026, 11, 6, 14, 0, tzinfo=UTC) and window.uncertain is False
+
+
+@pytest.mark.parametrize("words", ["Friday", "tomorrow", "amanhã"])
+def test_a_due_day_in_words_is_date_only_and_resolved_from_the_message_time(words: str) -> None:
+    window = _task_due(words, MON_2_NOV)
+    expected = date(2026, 11, 6) if words == "Friday" else date(2026, 11, 3)
+    assert window.end is None and window.end_day == expected and window.uncertain is False
 
 
 def test_the_owner_due_goes_through_the_same_range_check() -> None:

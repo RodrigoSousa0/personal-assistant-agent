@@ -111,7 +111,7 @@ from pa.memory.agenda import AgendaReader, split_text
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.feedback import FeedbackService
 from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
-from pa.memory.temporal_resolve import ResolvedPrecision, resolve_time
+from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, resolve_time
 from pa.obligations.reminders import snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
 from pa.ops.setup_steps import command_for_source, fix_copy
@@ -257,9 +257,8 @@ def parse_when(text: str, *, label: str = "time", sent_at: datetime | None = Non
     return in_band(first)
 
 
-def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
-    """A day and time in the owner's words, resolved by the deterministic resolver (D4.10) from
-    the message's own time. Only a certain instant is used; anything else asks the owner."""
+def _resolve_owner_words(text: str, sent_at: datetime) -> ResolvedTime:
+    """The deterministic resolver (D4.10) on the owner's words, from the message's own time."""
     anchor = TemporalAnchor(
         precision=TemporalPrecision.INSTANT,
         provenance=AnchorProvenance.TRANSPORT_RECEIVED,
@@ -268,9 +267,15 @@ def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
     )
     # The writer is the owner, in Brussels: "10:00" is the 24-hour clock, and "for 1 hour" is a
     # length, not a second time (both opt-ins; triage leaves them off).
-    found = resolve_time(
+    return resolve_time(
         text.strip(), anchor, owner_zone=OWNER_TIMEZONE, assume_24h=True, skip_duration=True
     )
+
+
+def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
+    """A day and time in the owner's words, resolved by the deterministic resolver (D4.10) from
+    the message's own time. Only a certain instant is used; anything else asks the owner."""
+    found = _resolve_owner_words(text, sent_at)
     if found.resolved and found.precision is ResolvedPrecision.INSTANT and found.start is not None:
         if not found.certain:
             raise PaError(
@@ -283,6 +288,13 @@ def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
         ErrorCategory.INVALID_INPUT,
         f"the {label} must look like 2026-11-07T15:00 or the owner's words, e.g. Friday 15:00",
     )
+
+
+def _day_due(day: date) -> TimeWindow:
+    """A due that names a day and no time: a date-only window, never a made-up clock time."""
+    if not EARLIEST_YEAR <= day.year <= LATEST_YEAR:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the due is out of range")
+    return TimeWindow(end_day=day, zone=OWNER_TIMEZONE, uncertain=False)
 
 
 def parse_day(text: str, label: str) -> date:
@@ -835,9 +847,21 @@ def _task_due(text: str | None, sent_at: datetime | None = None) -> TimeWindow:
         return TimeWindow(uncertain=True)
     stripped = text.strip()
     if _is_iso(stripped) and len(stripped) <= 10:
-        day = parse_day(stripped, "due")
-        end = datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=_ZONE)
-        return TimeWindow(end=end.astimezone(UTC), zone=OWNER_TIMEZONE, uncertain=False)
+        return _day_due(parse_day(stripped, "due"))
+    if sent_at is not None and not _is_iso(stripped):
+        found = _resolve_owner_words(stripped, sent_at)
+        day = found.start_day
+        if (
+            found.resolved
+            and found.date_only
+            and day is not None
+            and found.end_day == day + timedelta(days=1)
+        ):
+            if not found.certain:
+                raise PaError(
+                    ErrorCategory.AMBIGUOUS, "the due is unclear: ask the owner which day"
+                )
+            return _day_due(day)
     return _due_at(parse_when(stripped, label="due", sent_at=sent_at))
 
 
