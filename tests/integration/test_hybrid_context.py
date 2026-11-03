@@ -549,3 +549,17 @@ def test_at_the_default_floor_hybrid_keeps_the_paraphrase_hit_and_drops_unrelate
     assert found.dense_chunk_ids == (chunk_of[target],)
     assert [e.evidence.source_event_id for e in built.history] == [target]
     assert other not in [e.evidence.source_event_id for e in built.history]
+
+
+def test_the_trigger_does_not_take_the_only_history_slot_in_the_hybrid_profile(w: World) -> None:
+    """A14: the trigger holds every query word and ranks first. With room for one excerpt it used
+    to fill the slot and be dropped afterwards, hiding the partial match behind it."""
+    trigger = w.event("voo lisboa dezembro", observed=T0 + timedelta(hours=2))
+    partial = w.event("voo para lisboa", observed=T0)
+    w.indexed(trigger, partial)
+    w.embed()
+    asked = request(trigger, "voo lisboa dezembro").model_copy(update={"history_limit": 1})
+
+    built = builder(w, RetrievalProfile.HYBRID).build(ctx(), asked)
+
+    assert [e.evidence.source_event_id for e in built.history] == [partial]

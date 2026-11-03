@@ -199,7 +199,9 @@ class ContextBuilder:
                         ctx, history_query, exclude_event_ids=request.trigger_event_ids
                     )
                 else:
-                    found = self._hybrid.search_with_provenance(ctx, history_query)
+                    found = self._hybrid.search_with_provenance(
+                        ctx, history_query, exclude=request.trigger_event_ids
+                    )
                     history = found.result
                     if found.search is not None:
                         provenance = RetrievalProvenance(
