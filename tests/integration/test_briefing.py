@@ -228,7 +228,7 @@ async def test_a_waiting_approval_is_listed_and_gets_its_confirm_notice(w: World
     report = await deliver(w, None)
 
     assert report.outcome is BriefingOutcome.SENT and report.follow_ups == 1
-    assert "Waiting for you\n" in notices(w)[0] and "evt_dinner" in notices(w)[0]
+    assert "Waiting for you\n" in notices(w)[0] and "Move: Dinner" in notices(w)[0]
     assert len(notices(w)) == 2  # the briefing, then the one-tap confirmation
 
 

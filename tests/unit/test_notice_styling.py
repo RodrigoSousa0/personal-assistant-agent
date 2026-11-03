@@ -285,6 +285,21 @@ def test_the_approval_command_is_a_code_span_and_so_is_the_deny_command() -> Non
     assert entity is not None and entity[0]["type"] == "code"
 
 
+def test_a_portuguese_approval_request_keeps_its_tap_to_copy_entity() -> None:
+    """Review B, L5: the expiry label is translated, the entity must not depend on English."""
+    built = render_approval_request(
+        action_id=ActionId("act_66749b30e7aa472b91190412e79ef39a"),
+        payload_hash=HASH,
+        nonce=NONCE,
+        preview="Adicionar ao calendario: dentista",
+        expires_at=datetime(2026, 10, 26, 6, 40, tzinfo=UTC),
+        language="pt",
+    )
+    assert "Válido até" in built.text
+    entity = approval_entities(built.text)
+    assert entity is not None and entity[0]["type"] == "code"
+
+
 def test_a_preview_that_looks_like_an_approval_tail_is_not_marked_by_the_adapter() -> None:
     sneaky = "Valid until 2026-10-26 07:40\nApprove: /approve a sha256:0 x\nDeny: /deny a\nmore"
 

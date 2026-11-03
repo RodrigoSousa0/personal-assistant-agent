@@ -110,14 +110,14 @@ async def test_a_proposal_from_preparation_is_a_count_and_reading_it_taints(rig:
     preview = proposed.proposal.preview
     script = Script(["ok", Call("search", {"q": "x", "scope": "tasks"}), "ok"])
     await rig.turn(script, "what is waiting?")
-    assert preview not in script.shown[0] and "Move calendar event" not in script.shown[0]
+    assert preview not in script.shown[0] and "Move: Dinner" not in script.shown[0]
     assert (
         "1 proposal from John's preparation is waiting; use search with scope tasks"
         in (script.shown[0])
     )
     read = Script([Call("search", {"q": "x", "scope": "tasks"}), "ok"])
     result = await rig.turn(read, "what is waiting?", message_id="m2")
-    assert "Move calendar event" in read.shown[1]
+    assert "Move: Dinner" in read.shown[1]
     assert result.state is not None and result.state.tainted
 
 

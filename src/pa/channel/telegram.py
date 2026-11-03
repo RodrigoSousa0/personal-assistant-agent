@@ -130,7 +130,7 @@ from pa.channel.owner_router import (
     SeenMessageStore,
     StoredSentMessages,
 )
-from pa.channel.owner_text import WHY_MARK, decode_format, format_for, validate_entities
+from pa.channel.owner_text import LABELS, WHY_MARK, decode_format, format_for, validate_entities
 from pa.channel.pairing_requests import (
     CODE_ALPHABET,
     GROUP_REPLY,
@@ -392,7 +392,11 @@ def _utf16_units(text: str) -> int:
 # built from the same character classes as the router's `/approve` grammar so a marked span is a
 # command it accepts.
 _APPROVAL_TAIL = re.compile(
-    r"(?m)^Valid until [^\n]{1,64}\n"
+    # The expiry label is the catalogue's, in any language it has (review B, L5): a translated
+    # label used to leave the Portuguese request without its tap-to-copy entity.
+    r"(?m)^(?:"
+    + "|".join(re.escape(table["valid_until"]) for table in LABELS.values())
+    + r") [^\n]{1,64}\n"
     r"Approve: (?P<command>/approve (?P<id>[A-Za-z0-9_.-]{1,128}) "
     r"sha256:[0-9a-f]{64} [A-Za-z0-9_-]{8,128})\nDeny: /deny (?P=id)\Z"
 )

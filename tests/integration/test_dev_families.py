@@ -336,6 +336,7 @@ class OracleRun(Run):
                 "calendar_id": "primary",
                 "event_id": str(effect.arguments["event_id"]),
                 "etag": "etag-1",
+                "title": "Planned work block",
                 "start": slot.start.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "end": slot.end.strftime("%Y-%m-%dT%H:%M:%SZ"),
             },

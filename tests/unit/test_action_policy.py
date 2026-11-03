@@ -63,7 +63,7 @@ def test_the_calendar_move_needs_approval_and_is_never_retried_blindly() -> None
     assert spec.approval is ApprovalRule.OWNER_APPROVAL
     assert spec.effect_class is EffectClass.PROVIDER_WRITE
     assert spec.retry_known_not_sent is False
-    assert spec.arguments == frozenset({"calendar_id", "event_id", "etag", "start", "end"})
+    assert spec.arguments == frozenset({"calendar_id", "event_id", "etag", "title", "start", "end"})
     assert spec.verifier == "calendar.readback"
 
 

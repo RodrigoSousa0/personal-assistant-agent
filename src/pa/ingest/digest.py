@@ -190,7 +190,11 @@ def _checked(extraction: DigestExtraction, messages: Sequence[TriageMessage]) ->
         text = flatten(item.text).strip()
         if not text:
             continue
-        from_owner = any(messages[n - 1].is_owner for n in numbers)
+        # Every cited line must be the owner's own words (review B, L1): one contact line among
+        # the evidence makes the item third-party, and a forwarded line is not the owner's wording.
+        from_owner = all(
+            messages[n - 1].is_owner and "forwarded" not in messages[n - 1].flags for n in numbers
+        )
         if item.kind in {DigestKind.OWNER_FACT, DigestKind.PREFERENCE} and not from_owner:
             continue
         items.append(

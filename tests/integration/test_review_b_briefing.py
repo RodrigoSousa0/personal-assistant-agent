@@ -15,7 +15,9 @@ from pa.channel.briefing import (
     digest_prompt,
     foreign_content,
 )
-from tests.integration.d6_support import World
+from pa.core.ids import EventId
+from pa.db.retention import erase_event_body
+from tests.integration.d6_support import World, rows
 from tests.integration.test_briefing import Scripted, deliver, due_today, notices, w
 
 __all__ = ["w"]  # the fixture, re-exported for pytest
@@ -72,3 +74,21 @@ def test_foreign_content_is_judged_by_structure() -> None:
     assert not foreign_content("Planning at 09:00, pay obl_1 (26/10)", prompt)
     assert foreign_content("Open the link http://x.example", prompt)
     assert foreign_content("obl_2 is due", prompt)
+
+
+async def test_an_unsent_briefing_notice_is_redacted_when_a_source_is_erased(w: World) -> None:
+    """L3: a briefing notice carries message-derived titles but cites no evidence, so the
+    erasure triggers missed it until it was dispatched. Erasing any source of the owner now
+    cancels and redacts the notices that wait."""
+    due_today(w)
+    w.channel.refuse_next()
+    await deliver(w, Scripted())  # stored, refused by the channel, not sent
+    (before,) = rows(w.store, "SELECT state, redacted FROM actions")
+    assert before["state"] == "known_not_sent" and before["redacted"] == 0
+
+    erase_event_body(w.store, w.ctx, EventId("evt_3"))
+
+    (after,) = rows(w.store, "SELECT state, redacted, payload_json, preview FROM actions")
+    assert after["state"] == "cancelled" and after["redacted"] == 1
+    assert after["payload_json"] is None and after["preview"] is None
+    assert notices(w) == []

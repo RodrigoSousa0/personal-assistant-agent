@@ -315,6 +315,7 @@ def move_payload(
             "calendar_id": CALENDAR_ID,
             "event_id": EVENT_ID,
             "etag": etag,
+            "title": "Dinner",
             "start": to_text(start),
             "end": to_text(end),
         },

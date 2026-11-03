@@ -1131,6 +1131,7 @@ def calendar_planner(request: PlanRequest) -> Sequence[PlannedAction]:
             "calendar_id": "primary",
             "event_id": ids[0],
             "etag": event.etag,
+            "title": "Planned work block",
             "start": "2026-11-06T09:00:00Z",
             "end": "2026-11-06T10:00:00Z",
         },

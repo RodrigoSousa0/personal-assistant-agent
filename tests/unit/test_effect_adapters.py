@@ -44,6 +44,7 @@ def move(etag: str = "etag-1") -> ActionPayload:
             "calendar_id": "cal_primary",
             "event_id": "evt_dinner",
             "etag": etag,
+            "title": "Dinner",
             "start": NEW_START,
             "end": NEW_END,
         },
