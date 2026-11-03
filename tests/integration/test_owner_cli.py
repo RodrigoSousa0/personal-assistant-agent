@@ -153,7 +153,7 @@ def test_inbox_lists_the_waiting_action_with_its_exact_approve_line(
     out = capsys.readouterr().out
     assert "Awaiting approval (1):" in out
     assert action_id in out
-    assert "Move calendar event evt_dinner" in out  # the preview, as the owner consented to it
+    assert "Move: Dinner to " in out  # the preview, as the owner consented to it
     assert f"approve: {line}" in out
     assert f"/deny {action_id}" in out
     assert "valid until" in out
