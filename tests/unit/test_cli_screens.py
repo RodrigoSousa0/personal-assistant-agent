@@ -594,7 +594,8 @@ def test_reply_screen_shortens_ids_and_adds_the_fix() -> None:
     full = "obl_3f2a9c0123456789abcdef0123456789"  # pragma: allowlist secret  (a synthetic ID)
     ui, buffer = make_ui(in_session=True)
     screens.draw_reply(
-        ui, voice.reword_reply("accept", f"Accepted {full}; it is now an open task.")
+        ui,
+        voice.reword_reply("accept", f"\U0001f44d Accepted \u2014 it is now an open task\n{full}"),
     )
     screens.draw_reply(ui, voice.reword_reply("why", NOT_FOUND_TEXT))
     assert buffer.getvalue() == (

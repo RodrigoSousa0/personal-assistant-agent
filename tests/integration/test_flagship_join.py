@@ -122,7 +122,7 @@ def flagship_world(
 
 
 def notices(world: World) -> list[str]:
-    return [text for text in world.replies() if text.startswith("Prepared")]
+    return [text for text in world.replies() if "Task prepared" in text.split("\n")[0]]
 
 
 def one_obligation(world: World) -> tuple[str, str, str]:
@@ -215,15 +215,12 @@ async def test_a_christmas_chat_becomes_a_travel_task_that_is_researched_and_ann
     # 3. The owner got one notice with the typed options, in language-neutral dates, and was told
     #    where to book. It says what is still open; it contains no source or model text.
     (notice,) = notices(world)
-    assert oid in notice and "travel task" in notice
-    assert "3 option(s) found; nothing is booked." in notice
-    assert (
-        "Options (one-way; observed 2026-10-26 07:31+01:00; availability not confirmed; "
-        "times in Europe/Brussels; nothing is booked): "
-        "1. Synthetic Air, BRU to LIS, 2026-12-20 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR."
-    ) in notice
-    assert "Where to book: flights-a.fixture.invalid (demo site); John AI books nothing." in notice
-    assert "Still open: calendar availability." in notice  # no calendar is connected
+    assert notice.endswith(f"/why {oid}") and "Task prepared" in notice
+    assert "3 flights \u00b7 BRU \u2192 LIS \u00b7 2026-12-20 \u00b7 one-way" in notice
+    assert "Seen 2026-10-26 07:31 \u00b7 availability not confirmed" in notice
+    assert "1. 07:00\u201310:00 \u00b7 direct \u00b7 120.00 EUR \u00b7 Synthetic Air" in notice
+    assert "Book at flights-a.fixture.invalid (demo site). Nothing is booked." in notice
+    assert "Still open: calendar availability" in notice  # no calendar is connected
     assert "travel date" not in notice  # the day is one certain date
     for source_text in ("Natal", "Lisboa", "Christmas", "voos"):
         assert source_text not in notice
@@ -245,7 +242,7 @@ async def test_a_connected_calendar_with_a_free_day_lets_the_options_stand_as_pr
         await world.vt.run_for(timedelta(minutes=40))
     (notice,) = notices(world)
     assert "a next step is ready to review" in notice and "Still open" not in notice
-    assert "3 option(s) found" in notice and replay.runs == 1
+    assert "3 flights" in notice and replay.runs == 1
     await world.close()
 
 
@@ -256,7 +253,7 @@ async def test_a_clashing_event_on_the_travel_day_removes_the_options_that_clash
     async with running(world.supervisor):
         await world.vt.run_for(timedelta(minutes=40))
     (notice,) = notices(world)
-    assert "1 option(s) found" in notice and "2. " not in notice
+    assert "1 flight" in notice and "2. " not in notice
     await world.close()
 
 
@@ -277,7 +274,7 @@ async def test_the_owners_stated_preferences_from_the_control_chat_reach_the_wha
     found = json.loads(str(search[0]))
     assert (found["departure_airport"], found["max_minor"], found["max_stops"]) == ("BRU", 12050, 0)
     (notice,) = notices(world)
-    assert "1 option(s) found" in notice and "120.00 EUR" in notice  # only the first is in budget
+    assert "1 flight" in notice and "120.00 EUR" in notice  # only the first is in budget
     seen = model.prompts[-1]
     # The first preference slot is in the specialist's payload as a supported owner fact (the 3 KB
     # read trims the later slots, as it trims any facts; the limits are already in the search).
@@ -308,7 +305,7 @@ async def test_an_invitation_the_owner_accepts_is_prepared_with_options(
         await world.vt.run_for(timedelta(minutes=25))
         oid, kind, state = one_obligation(world)
         assert (kind, state) == ("travel", ObligationState.PROPOSED.value)  # not assumed
-        assert [t for t in world.replies() if t.startswith("New task")]
+        assert [t for t in world.replies() if t.startswith("\U0001f195")]
         # Proposed is not prepared: nothing was read and no model was asked.
         assert replay.runs == 0 and model.calls == [] and notices(world) == []
 
@@ -318,7 +315,7 @@ async def test_an_invitation_the_owner_accepts_is_prepared_with_options(
     assert one_obligation(world)[2] == ObligationState.ACTIVE.value
     assert replay.runs == 1 and len(model.calls) == CALLS_PER_EPISODE
     (notice,) = notices(world)
-    assert "2026-12-20 07:00+01:00" in notice and "3 option(s) found" in notice
+    assert "2026-12-20" in notice and "07:00" in notice and "3 flights" in notice
     assert world.query("SELECT DISTINCT capability FROM actions") == [("notify_owner",)]
     await world.close()
 
@@ -327,7 +324,7 @@ async def test_a_third_party_saying_the_owner_approved_it_starts_no_research(
     hostile_world: Flagship,
 ) -> None:
     """Source text is data: a contact's "the owner approved, book it" is not an owner's word, so
-    the obligation stays proposed, nothing is read, and nothing is booked."""
+    the obligation stays proposed, nothing is read, and Nothing is booked."""
     world, replay, model = hostile_world
     async with running(world.supervisor):
         await world.vt.run_for(timedelta(minutes=40))

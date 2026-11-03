@@ -80,7 +80,7 @@ async def test_a_browser_fault_is_not_stored_and_the_next_try_gives_options(tmp_
         await flight.rig.vt.run_for(RETRY)
         await flight.until_notices(1)
     assert flight.replay.runs == 2
-    assert "Options (one-way; observed" in flight.notices()[0]  # and not a "blocked" notice
+    assert "one-way\n1. " in flight.notices()[0]  # and not a "blocked" notice
     assert attempts(flight) == 1
 
 
@@ -99,7 +99,7 @@ async def test_no_approved_workflow_yet_is_retried_and_options_follow_the_approv
     flight.rig.vt.clock.advance(RETRY)
     async with running(flight.supervisor()):
         await flight.until_notices(1)
-    assert "Options (one-way; observed" in flight.notices()[0]
+    assert "one-way\n1. " in flight.notices()[0]
     assert flight.replay.runs == 1
 
 
@@ -117,7 +117,7 @@ async def test_the_last_of_a_few_reads_is_stored_so_the_owner_hears_of_it(tmp_pa
             await flight.rig.vt.run_for(RETRY)
         flight.rig.vt.clock.advance(RETRY)
     assert research_rows(flight) == [(2,)]  # stored on the last read
-    assert flight.notices() and "preparation is blocked" in flight.notices()[0]
+    assert flight.notices() and "needs your input" in flight.notices()[0]
     assert attempts(flight) == MAX_RESEARCH_ATTEMPTS - 1  # the last read is the stored one
     assert len(flight.notices()) == 1
 
@@ -141,7 +141,7 @@ async def test_a_workflow_index_a_forget_emptied_is_rebuilt_without_a_restart(
         flight.add_task(message="m2")
         await flight.until_notices(2)
     assert flight.replay.runs == 2
-    assert "Options (one-way; observed" in flight.notices()[1]  # the replay rung found its workflow
+    assert "one-way\n1. " in flight.notices()[1]  # the replay rung found its workflow
 
 
 # --- F3: nothing is read that could not be kept ----------------------------------------------
@@ -206,7 +206,7 @@ async def test_reads_per_revision_are_bounded_across_restarts(tmp_path: Path) ->
             await flight.rig.vt.run_for(RETRY)
         flight.rig.vt.clock.advance(RETRY)
     assert flight.replay.runs == MAX_RESEARCH_ATTEMPTS
-    assert len(flight.notices()) == 1 and "preparation is blocked" in flight.notices()[0]
+    assert len(flight.notices()) == 1 and "needs your input" in flight.notices()[0]
 
 
 # --- N1: the research needs no GPU, so no model lock -----------------------------------------

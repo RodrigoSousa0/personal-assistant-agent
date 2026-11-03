@@ -45,8 +45,9 @@ from pydantic import ValidationError
 
 from pa.browser.driver import FixtureBrowser, SiteResponder
 from pa.browser.flights import rank_offers
+from pa.channel.owner_text import Mark, Styled, StyledBuilder, label
 from pa.core.canonical import canonical_json, content_hash, stable_key
-from pa.core.clock import OWNER_TIMEZONE, Clock, to_owner_local
+from pa.core.clock import Clock, to_owner_local
 from pa.core.ids import ConnectionId, EventId, JobId
 from pa.core.models import (
     AnchorProvenance,
@@ -364,51 +365,57 @@ def _price(option: FlightOption) -> str:
     return f"{minor // 100}.{minor % 100:02d} {option.price.currency}"
 
 
-def _when(value: datetime) -> str:
-    """The owner-zone day and time as ISO 8601 with its offset (`2026-12-20 07:00+01:00`): no day
-    or month names, so it reads the same in any language, and the offset says which of the
-    twice-shown hours of the clock change it is."""
-    local = to_owner_local(value)
-    offset = local.strftime("%z")
-    return f"{local:%Y-%m-%d %H:%M}{offset[:3]}:{offset[3:]}"
+def option_lines(offers: Sequence[FlightOption], language: str | None = None) -> Styled:
+    """Up to three typed options for the one prepared notice, with when they were seen.
 
+        3 flights \u00b7 BRU \u2192 LIS \u00b7 2026-12-20 \u00b7 one-way
+        1. 07:00\u201310:00 \u00b7 direct \u00b7 120.00 EUR \u00b7 Synthetic Air
+        2. 07:30\u201310:30 \u00b7 direct \u00b7 121.00 EUR \u00b7 Synthetic Air
 
-def _clock(value: datetime) -> str:
-    local = to_owner_local(value)
-    offset = local.strftime("%z")
-    return f"{local:%H:%M}{offset[:3]}:{offset[3:]}"
+        Seen 2026-10-26 07:31 \u00b7 availability not confirmed
 
-
-def option_lines(offers: Sequence[FlightOption]) -> str:
-    """Up to three typed options for the one prepared notice, with when they were observed.
-
-    The text is language-neutral: ISO dates and times with
-    their offset (the owner zone, Europe/Brussels), codes, the number of stops and the price in
-    its currency; there is no weekday or month name. The options are one-way, and the line says
-    so. Only typed fields: airports, times, stops, price in minor units, and the provider name
-    reduced to letters, digits and spaces (it is page text). Fare rules and baggage stay out; the
-    owner has them from the site, and `/why` shows the evidence. Empty without options."""
+    The route and the day are written once when every shown option has them (a check on typed
+    fields); otherwise each option carries its own. Language-neutral apart from the few words of
+    the catalogue: ISO dates, 24-hour times in the owner's zone (the abbreviation only in the
+    repeated hour), airport codes, stops and the price in its currency. Only typed fields: the
+    provider name is reduced to letters, digits and spaces (it is page text). Fare rules and
+    baggage stay out; `/why` shows the evidence. Empty (no text) without options."""
     if not offers:
-        return ""
+        return Styled("")
+    shown = list(offers[:MAX_SHOWN_OFFERS])
     seen = min(option.observed_at for option in offers)
-    lines = [
-        f"Options (one-way; observed {_when(seen)}; availability not confirmed; "
-        f"times in {OWNER_TIMEZONE}; nothing is booked):"
-    ]
-    for number, option in enumerate(offers[:MAX_SHOWN_OFFERS], 1):
+    routes = {(o.departure_airport, o.arrival_airport) for o in shown}
+    days = {to_owner_local(o.departure_at).date() for o in shown}
+    shared = len(routes) == 1 and len(days) == 1
+    count = len(shown)
+    builder = StyledBuilder()
+    builder.add(f"{count} {label('flight' if count == 1 else 'flights', language)}", Mark.STRONG)
+    if shared:
+        origin, destination = next(iter(routes))
+        builder.add(f" \u00b7 {origin} \u2192 {destination} \u00b7 ").date(next(iter(days)))
+    builder.add(f" \u00b7 {label('one_way', language)}")
+    for number, option in enumerate(shown, 1):
         provider = _SAFE_PROVIDER.sub("", option.provider).strip()[:24] or "airline"
-        stops = "direct" if option.stops == 0 else f"{option.stops} stop(s)"
-        lines.append(
-            f"{number}. {provider}, {option.departure_airport} to {option.arrival_airport}, "
-            f"{_when(option.departure_at)} to {_clock(option.arrival_at)}, "
-            f"{stops}, {_price(option)}."
+        stops = (
+            label("direct", language)
+            if option.stops == 0
+            else f"{option.stops} {label('stop' if option.stops == 1 else 'stops', language)}"
         )
-    return " ".join(lines)
+        builder.add(f"\n{number}. ")
+        if shared:
+            builder.clocks(option.departure_at, option.arrival_at)
+        else:
+            route = f"{option.departure_airport} \u2192 {option.arrival_airport} \u00b7 "
+            builder.add(route).window(option.departure_at, option.arrival_at)
+        builder.add(f" \u00b7 {stops} \u00b7 {_price(option)} \u00b7 {provider}")
+    builder.add(f"\n\n{label('seen', language)} ").moment(seen)
+    builder.add(f" \u00b7 {label('not_confirmed', language)}")
+    return builder.build()
 
 
-def flight_lines(publication: SpecialistPublication) -> str:
+def flight_lines(publication: SpecialistPublication, language: str | None = None) -> Styled:
     """`option_lines` for a stored preparation."""
-    return option_lines(publication.result.offers)
+    return option_lines(publication.result.offers, language)
 
 
 # --- the read --------------------------------------------------------------------------------

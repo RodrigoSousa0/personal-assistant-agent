@@ -1105,7 +1105,7 @@ class PipelineRunner:
                 asking |= self._submit(step, obligation, planned)
         if not asking and CapabilityId.NOTIFY_OWNER in allowed:
             next_step = "" if publication is None else publication.result.next_step
-            text = render_reminder_text(obligation)
+            text = render_reminder_text(obligation).text
             if next_step:
                 text = f"{text} Next step: {next_step}"
             self._notify(

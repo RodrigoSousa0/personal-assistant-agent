@@ -358,7 +358,7 @@ def test_the_approval_request_leaves_through_the_outbox_with_its_entity(w: World
         nonce="nonce1234567",
         preview="🎄 Prepared change",
         expires_at=w.clock.now() + timedelta(hours=24),
-    )
+    ).text
     action_id = propose_notice(w, adapter, request, template=APPROVAL_TEMPLATE)
 
     result = w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now())
@@ -367,7 +367,7 @@ def test_the_approval_request_leaves_through_the_outbox_with_its_entity(w: World
     (body,) = fake.sent
     assert body["text"] == request
     assert body["entities"] == [
-        {"type": "code", "offset": request.index(approve) + 1, "length": len(approve)}
+        {"type": "code", "offset": request.index(approve) + 2, "length": len(approve)}
     ]
     assert all("parse_mode" not in call for _, call in fake.calls)
 
@@ -381,7 +381,7 @@ def test_the_same_lines_in_a_reply_or_a_reminder_leave_without_an_entity(w: Worl
         nonce="nonce1234567",
         preview="Prepared change",
         expires_at=w.clock.now() + timedelta(hours=24),
-    )
+    ).text
     for template in ("owner_reply", "owner_answer", "reminder"):
         action_id = propose_notice(w, adapter, f"{template}: {request}", template=template)
         assert w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now()).outcome is (

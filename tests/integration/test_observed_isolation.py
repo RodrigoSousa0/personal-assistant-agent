@@ -240,9 +240,7 @@ async def test_under_the_hybrid_profile_the_preparation_still_pins_and_the_searc
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert (
-        "Options (one-way; observed" in notice
-    )  # the pin was read by exact ID in the fused search
+    assert "one-way\n1. " in notice  # the pin was read by exact ID in the fused search
     with open_store(flight.rig.db) as store:
         ids = set(staged(store).values())
         chunks = index_of(store, clock)

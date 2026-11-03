@@ -110,7 +110,7 @@ def test_accept_makes_an_invited_obligation_active_with_a_history_row_and_a_remi
     result = s.run(f"/accept {obligation_id}")
 
     assert result.executed is True
-    assert result.reply == f"Accepted {obligation_id}; it is now an open task."
+    assert result.reply == f"\U0001f44d Accepted \u2014 it is now an open task\n{obligation_id}"
     assert PROPOSED_TITLE not in result.reply  # the reply names the ID, never the source's text
     assert state_of(w, obligation_id) == (ObligationState.ACTIVE.value, 2)
     history = rows(
@@ -134,7 +134,9 @@ def test_dismiss_cancels_an_invited_obligation_and_leaves_no_reminder(w: World, 
     result = s.run(f"/dismiss {obligation_id}")
 
     assert result.executed is True
-    assert result.reply == f"Dismissed {obligation_id}; it will not be tracked."
+    assert (
+        result.reply == f"\U0001f5d1\ufe0f Dismissed \u2014 it will not be tracked\n{obligation_id}"
+    )
     assert state_of(w, obligation_id) == (ObligationState.CANCELLED.value, 2)
     assert (
         count(
@@ -159,13 +161,13 @@ def test_tasks_lists_invited_obligations_apart_and_names_both_commands(
 
     lines = reply.splitlines()
     open_header = next(i for i, line in enumerate(lines) if line.startswith("Open tasks"))
-    proposed_header = next(i for i, line in enumerate(lines) if line.startswith("Proposed ("))
-    assert "Open tasks (2):" in reply  # the world's own travel obligation and the seeded one
+    proposed_header = next(i for i, line in enumerate(lines) if line.startswith("Proposed"))
+    assert "Open tasks \u00b7 2" in reply  # the world's own travel obligation and the seeded one
     assert open_id in "\n".join(lines[open_header:proposed_header])
     assert obligation_id not in "\n".join(lines[open_header:proposed_header])
     assert obligation_id in "\n".join(lines[proposed_header:])
-    assert "/accept <id>" in lines[proposed_header] and "/dismiss <id>" in lines[proposed_header]
-    assert "Proposed (1)" in lines[proposed_header]
+    assert lines[-1] == "/accept <id>  /dismiss <id>  /done <id>"
+    assert lines[proposed_header] == "Proposed \u00b7 1"
 
 
 def test_the_minimal_reply_keeps_ids_and_dates_of_invited_tasks_and_drops_their_titles(
@@ -178,8 +180,8 @@ def test_the_minimal_reply_keeps_ids_and_dates_of_invited_tasks_and_drops_their_
     reply = minimal_reply(s.run("/tasks").reply)
 
     assert PROPOSED_TITLE not in reply
-    assert f"{obligation_id} [proposed] due 2026-10-30" in reply
-    assert "Proposed (1)" in reply and "/accept <id>" in reply
+    assert f"2026-10-30 \u00b7 {obligation_id}" in reply and "Proposed \u00b7 1" in reply
+    assert "/accept <id>" in reply
 
 
 def test_tasks_with_only_an_invited_obligation_does_not_call_it_an_open_task(
@@ -192,8 +194,8 @@ def test_tasks_with_only_an_invited_obligation_does_not_call_it_an_open_task(
             conn.execute("UPDATE obligations SET state = 'cancelled'")
         invited(world)
         reply = DecisionSession(world).run("/tasks").reply
-        assert reply.startswith("No open tasks.")
-        assert "Proposed (1)" in reply
+        assert reply.startswith("Proposed \u00b7 1") and "Open tasks" not in reply
+        assert "Proposed \u00b7 1" in reply
     finally:
         world.store.close()
 
@@ -207,7 +209,7 @@ def test_a_decision_on_an_obligation_that_is_not_proposed_changes_nothing(
     result = s.run(f"/accept {w.obligation_id}")  # the world's own obligation is already active
 
     assert result.executed is False
-    assert "is active, not waiting for a decision" in result.reply
+    assert "Not waiting for a decision \u2014 it is open" in result.reply
     assert state_of(w, w.obligation_id) == (ObligationState.ACTIVE.value, 1)
     dismissed = s.run(f"/dismiss {w.obligation_id}")
     assert dismissed.executed is False
@@ -219,7 +221,7 @@ def test_an_unknown_obligation_is_not_found_without_echoing_the_id(w: World, s: 
 
     assert (result.executed, result.reply) == (
         False,
-        "No task with that ID. Send /tasks to see yours.",
+        "\u26a0\ufe0f No task with that ID. Send /tasks to see yours.",
     )
 
 
@@ -300,7 +302,7 @@ def test_a_decision_from_another_owner_or_a_non_owner_channel_is_refused(
         ),
         T0,
     )
-    assert unseen.reply == "No task with that ID. Send /tasks to see yours."
+    assert unseen.reply == "\u26a0\ufe0f No task with that ID. Send /tasks to see yours."
     assert state_of(w, obligation_id)[0] == ObligationState.PROPOSED.value
     assert OwnerId("owner_a") != OTHER
 
@@ -424,7 +426,7 @@ def test_a_deleted_source_takes_the_invitation_out_of_proposed_so_accept_has_not
 
     result = s.run(f"/accept {obligation_id}")
 
-    assert result.executed is False and "not waiting for a decision" in result.reply
+    assert result.executed is False and "Not waiting for a decision" in result.reply
     assert state_of(w, obligation_id)[0] == ObligationState.WAITING_USER.value
 
 

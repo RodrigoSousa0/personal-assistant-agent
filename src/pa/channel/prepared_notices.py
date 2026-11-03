@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from pa.channel.owner_text import Mark, Styled, StyledBuilder, kind_glyph, label
 from pa.core.models import Obligation, SpecialistPublication
 from pa.memory.flags import FLAGGED_SOURCES_CONSTRAINT
 
@@ -19,10 +20,10 @@ PREPARED_TEMPLATE = "prepared"
 APPROVAL_TEMPLATE = "approval_request"
 FLAGGED_NOTICE = "The source looks like it contains instructions; check it before acting."
 
-_STATUS_TEXT = {
-    "proposed": "a next step is ready to review",
-    "needs_context": "a first outline is ready, more context is needed",
-    "blocked": "preparation is blocked and needs your input",
+_STATUS_LABEL = {
+    "proposed": "status_proposed",
+    "needs_context": "status_needs_context",
+    "blocked": "status_blocked",
 }
 
 
@@ -43,7 +44,9 @@ UNKNOWN_LABELS = {
 }
 
 
-def render_unknown(unknown: Sequence[str], *, date_known: bool = False) -> str:
+def render_unknown(
+    unknown: Sequence[str], *, date_known: bool = False, language: str | None = None
+) -> str:
     """The open questions as a list of code-set labels, or "" when there are none. An entry that
     is not a known label (the model may write its own) is counted, never shown.
 
@@ -57,9 +60,10 @@ def render_unknown(unknown: Sequence[str], *, date_known: bool = False) -> str:
     if not labels and not other:
         return ""
     if not labels:
-        return f"{other} open question(s)."
-    more = f" (+{other} more)" if other else ""
-    return "Still open: " + ", ".join(labels) + more + "."
+        noun = label("open_question" if other == 1 else "open_questions", language)
+        return f"{other} {noun}"
+    more = f" (+{other} {label('more', language)})" if other else ""
+    return f"{label('still_open', language)}: " + ", ".join(labels) + more
 
 
 def render_prepared_notice(
@@ -69,29 +73,50 @@ def render_prepared_notice(
     approvals_asked: int = 0,
     notes: Sequence[str] = (),
     date_known: bool = False,
-) -> str:
-    """`notes` are code-written sentences from the caller (why a flight search was or was not
-    made, where the options were read); the model's text is never among them."""
+    flights: Styled | None = None,
+    language: str | None = None,
+) -> Styled:
+    """The one notice that a next step was prepared (D6.7).
+
+        ✈️ Task prepared · more context needed
+        Still open: calendar availability
+
+        3 flights · BRU → LIS · 2026-12-20 · one-way
+        1. 07:00-10:00 · direct · 120.00 EUR · Synthetic Air
+
+        Seen 2026-10-26 07:31 · availability not confirmed
+        Book at flights-a.fixture.invalid (demo site). Nothing is booked.
+
+        /why obl_f3fd54ae96c245eb955fd0cbf33c2c52
+
+    `notes` are code-written sentences from the caller (why a flight search was or was not made,
+    where the options were read); the model's text is never among them. `flights` is the typed
+    option block of `pa.workflows.research.option_lines`. The first line is code only (kind and
+    status) and the last is the `/why` command with the ID, once; the Telegram minimal mode sends
+    those two."""
     result = publication.result
-    oid = obligation.obligation_id
-    # The first line is the code-only sentence (kind, ID, status); the minimal-reply mode of the
-    # Telegram channel sends it alone. Everything after it (what is open, the options, where to
-    # book) follows on the next lines.
-    head = (
-        f"Prepared {obligation.kind.value} task {oid}: "
-        f"{_STATUS_TEXT.get(result.status, 'preparation finished')}."
-    )
-    parts: list[str] = []
-    open_questions = render_unknown(result.unknown, date_known=date_known)
+    status = label(_STATUS_LABEL.get(result.status, "status_finished"), language)
+    builder = StyledBuilder().add(f"{kind_glyph(obligation.kind.value)} ")
+    builder.add(f"{label('task_prepared', language)} \u00b7 {status}", Mark.STRONG)
+    open_questions = render_unknown(result.unknown, date_known=date_known, language=language)
     if open_questions:
-        parts.append(open_questions)
-    if result.offers:
-        parts.append(f"{len(result.offers)} option(s) found; nothing is booked.")
-    parts.extend(notes)
+        builder.add(f"\n{open_questions}")
+    block = flights is not None and bool(flights.text)
+    if flights is not None and block:
+        builder.add("\n\n").append(flights)
+    elif result.offers:
+        count = len(result.offers)
+        noun = label("option" if count == 1 else "options", language)
+        builder.add(f"\n\n{count} {noun}")
+    tail = list(notes)
     if approvals_asked:
-        parts.append(f"{approvals_asked} change(s) wait for your approval.")
+        noun = label("change_waits" if approvals_asked == 1 else "changes_wait", language)
+        tail.append(f"{approvals_asked} {noun}.")
     if FLAGGED_SOURCES_CONSTRAINT in result.constraints:
         # Fixed text, no source content: the flags are advisory, the owner decides.
-        parts.append(FLAGGED_NOTICE)
-    parts.append(f"/why {oid} shows the evidence.")
-    return head + "\n" + " ".join(parts)
+        tail.append(FLAGGED_NOTICE)
+    if tail:
+        builder.add("\n" if block else "\n\n")
+        builder.add("\n".join(tail))
+    builder.add("\n\n").add(f"/why {obligation.obligation_id}", Mark.CODE)
+    return builder.build()

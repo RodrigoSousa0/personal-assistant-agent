@@ -11,11 +11,20 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from pa.actions.calendar_events import parse_create, render_delete_preview
-from pa.channel.owner_text import StyledBuilder
+from pa.channel.owner_text import (
+    GLYPHS,
+    Mark,
+    Marker,
+    Styled,
+    StyledBuilder,
+    kind_glyph,
+    label,
+)
+from pa.channel.result_lines import one_line
 from pa.core.clock import ensure_utc, to_owner_local
 from pa.core.ids import ActionId
 from pa.core.models import ActionPayload, CapabilityId, Obligation, ObligationState, TimeWindow
@@ -26,15 +35,8 @@ MAX_PREVIEW_CHARS = 2000
 MAX_REMINDER_CHARS = 1000
 # A digest of reminders is one notice too: 15 lines of about 105 characters and its frame.
 MAX_DIGEST_CHARS = 1800
-# The last line of a reminder: the two next moves (review of D11.3b, item 9). The digest lists
-# several tasks, so it keeps this generic line; a single reminder names its own task.
-REMINDER_HINT = "Done? /done <id> · Later? /snooze <id> <when>"
-
-
-def reminder_hint(obligation_id: str) -> str:
-    """The hint line of one task's reminder, with that task's real ID (code-generated, never
-    source text), so the owner can copy the commands as they stand."""
-    return f"Done? /done {obligation_id} · Later? /snooze {obligation_id} <when>"
+# A single reminder names its own task and carries buttons that do the jobs of the old hint
+# line, so it has none.
 
 
 def _clip(text: str, limit: int) -> str:
@@ -103,32 +105,23 @@ def render_approval_request(
     nonce: str,
     preview: str,
     expires_at: datetime,
-) -> str:
-    """The owner message that carries the one-use nonce. Shown once, never stored."""
-    return (
-        f"Waiting for approval: {preview}\n"
-        f"Valid until {_local(expires_at)} (Europe/Brussels).\n"
-        f"Approve: /approve {action_id} {payload_hash} {nonce}\n"
-        f"Deny: /deny {action_id}"
-    )
+    language: str | None = None,
+) -> Styled:
+    """The owner message that carries the one-use nonce. Shown once, never stored.
 
-
-def _describe_window(window: TimeWindow) -> str | None:
-    """Dates of a window as the owner reads them, or None when it carries none."""
-    begin = window.start or window.start_day
-    finish = window.end or window.end_day
-    if window.start is None and window.start_day is not None and window.end_day is not None:
-        # A day window's end is exclusive: 30 to 31 October is the 30th alone.
-        begin = window.start_day
-        finish = max(begin, window.end_day - timedelta(days=1))
-
-    def show(value: date) -> str:
-        return _local(value) if isinstance(value, datetime) else value.isoformat()
-
-    if begin is not None and finish is not None and begin != finish:
-        return f"{show(begin)} to {show(finish)}"
-    only = begin if begin is not None else finish
-    return None if only is None else show(only)
+    The three last lines (`Valid until`, `Approve:` and `Deny:`) keep their shape: the terminal,
+    the clipper and the adapter's approval entity read them. The approve line is the exact line
+    the router accepts; everything above it is layout around it."""
+    builder = StyledBuilder()
+    builder.add(f"{GLYPHS[Marker.WAITING][0]} ")
+    builder.add(label("waiting_approval", language), Mark.STRONG)
+    builder.add(f"\n{label('approval_rule', language)}\n\n{preview}\n\n")
+    builder.add(f"{label('valid_until', language)} ").moment(expires_at)
+    builder.add("\nApprove: ")
+    builder.add(f"/approve {action_id} {payload_hash} {nonce}", Mark.CODE)
+    builder.add("\nDeny: ")
+    builder.add(f"/deny {action_id}", Mark.CODE)
+    return builder.build()
 
 
 def _due_day(window: TimeWindow) -> str | None:
@@ -171,54 +164,89 @@ def notice_title(title: str) -> str:
     return cleaned[: MAX_NOTICE_TITLE_CHARS - 1] + "\u2026"
 
 
-def render_new_task_notice(obligation: Obligation) -> str:
+def _due_date(window: TimeWindow) -> date | None:
+    day = _due_day(window)
+    return None if day is None else date.fromisoformat(day)
+
+
+def render_new_task_notice(obligation: Obligation, language: str | None = None) -> Styled:
     """The one message the owner gets when triage turns a message into an obligation.
 
-    The first line is code only: the kind, the due day when it is resolved, the short ID and the
-    commands that follow from it. A second line, `Task: <title>`, shows the cleaned, clipped
-    title so the owner need not ask `/why` to see what the task is (D4.17a, the owner's UX
-    direction). The title comes from third-party text, so the notice is shown only in the
-    owner's own private chat, and the Telegram minimal-reply mode sends the first line alone
-    (`TelegramOwnerChannel`). `/why <id>` shows the evidence, on demand."""
-    day = _due_day(obligation.due)
-    due = f"due {day}" if day is not None else "due date unclear"
-    oid = obligation.obligation_id
-    if obligation.state is ObligationState.PROPOSED:
-        text = (
-            f"New task invitation ({obligation.kind.value}), {due}. ID {oid}. "
-            f"/why {oid} shows the evidence; /accept {oid} keeps it, /dismiss {oid} drops it."
-        )
+        🆕 ✈️ Invitation · due 2026-12-20
+        Christmas in Lisbon
+
+        obl_859af54122b84437ae1ba0872ae7dbbd
+
+    The first line is code only (marker, kind, the headline, the due day when it is resolved);
+    the second is the cleaned title; the ID comes once, last, as code. The buttons carry
+    accept, dismiss and why, so there is no hint line. The title comes from third-party text, so
+    the notice is shown only in the owner's own private chat, and the Telegram minimal-reply mode
+    sends the first and the last line only (`TelegramOwnerChannel`)."""
+    day = _due_date(obligation.due)
+    headline = label(
+        "invitation" if obligation.state is ObligationState.PROPOSED else "new_task", language
+    )
+    builder = StyledBuilder().add(f"{GLYPHS[Marker.NEW][0]} {kind_glyph(obligation.kind.value)} ")
+    builder.add(headline, Mark.STRONG).add(" \u00b7 ")
+    if day is None:
+        builder.add(label("date_unclear", language).lower())
     else:
-        text = (
-            f"New task ({obligation.kind.value}), {due}. ID {oid}. /why {oid} shows the evidence."
-        )
-    title = notice_title(obligation.title)
-    first = _clip(text, MAX_REMINDER_CHARS)
-    return f"{first}\n{TITLE_PREFIX}{title}" if title else first
+        builder.add(f"{label('due', language)} ").date(day)
+    title = one_line(obligation.title)
+    if title:
+        builder.add("\n").add(title, Mark.STRONG)
+    builder.add("\n\n").add(obligation.obligation_id, Mark.CODE)
+    return builder.build()
 
 
-def render_reminder_text(obligation: Obligation, *, was_due: str | None = None) -> str:
+def render_reminder_text(
+    obligation: Obligation, *, was_due: str | None = None, language: str | None = None
+) -> Styled:
     """Reminder copy from plan 16. An uncertain window stays uncertain: the source's own words
     are quoted as a label, and no date is made up.
 
-    A reminder that reaches the owner long after its time ends its first line with
-    ` (was due 08:00)` (D11.3b): `was_due` is the time as `pa.obligations.reminders.was_due_text`
-    writes it. The text is followed by one line with the two next moves for this task
-    (`reminder_hint`).
-    The label and the hint are kept whole when the text has to be clipped to its limit."""
-    title = obligation.title
-    when = _describe_window(obligation.due)
-    if obligation.due.uncertain or when is None:
-        text = f"Possible task — dates unclear: {title}"
-        if obligation.due.label:
-            text += f' (source wording: "{obligation.due.label}")'
-    elif obligation.tentative:
-        text = f"Possible task: {title} — {when}"
+        ⏰ Call the plumber
+        Due 2026-10-27 10:00 · was due 2026-10-24 08:00
+
+    A reminder that reaches the owner long after its time adds `was due`, with the time as
+    `pa.obligations.reminders.was_due_forms` writes it (the dated form when it carries a date).
+    The buttons do the jobs of the old hint line, so there is none."""
+    title = one_line(obligation.title)
+    when = obligation.due
+    builder = StyledBuilder().add(f"{GLYPHS[Marker.REMINDER][0]} ")
+    unclear = when.uncertain or (
+        when.start is None and when.end is None and when.start_day is None and when.end_day is None
+    )
+    if unclear or obligation.tentative:
+        builder.add(f"{label('possible_task', language)}: ")
+    builder.add(title, Mark.STRONG)
+    builder.add("\n")
+    if unclear:
+        builder.add(label("date_unclear", language))
+        quote = one_line(when.label) if when.label else ""
+        if quote:
+            builder.add(f" \u00b7 {label('source', language)}: ")
+            builder.add(f"\u201c{quote}\u201d", Mark.SOFT)
     else:
-        text = f"Reminder: {title} — {when}"
-    label = "" if was_due is None else f" (was due {was_due})"
-    tail = f"\n{reminder_hint(obligation.obligation_id)}"
-    return _clip(text, MAX_REMINDER_CHARS - len(label) - len(tail)) + label + tail
+        builder.add(f"{label('due_cap', language)} ").due(when, language)
+    if was_due is not None:
+        builder.add(f" \u00b7 {label('was_due', language)} ")
+        _was_due(builder, was_due)
+    return builder.build()
+
+
+def _was_due(builder: StyledBuilder, text: str) -> None:
+    """`2026-10-24 08:00` with its date drawn as a date; any other form (a clock, a clock with
+    the zone of the repeated hour) is written as it is."""
+    day, _, rest = text.partition(" ")
+    try:
+        parsed = date.fromisoformat(day)
+    except ValueError:
+        builder.add(text)
+        return
+    builder.date(parsed)
+    if rest:
+        builder.add(f" {rest}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,18 +266,28 @@ def digest_item(obligation: Obligation, reminder_time: str) -> DigestItem:
     )
 
 
-def render_reminder_digest(items: Sequence[DigestItem]) -> str:
+def render_reminder_digest(items: Sequence[DigestItem], language: str | None = None) -> Styled:
     """The one message that stands for several reminders that came due together (D11.3b).
 
+        ⏰ 3 reminders came due together
+
+        ✈️ Due 2026-10-27 · obl_seed_1
+        📌 Date unclear · obl_seed_2
+
+        /tasks
+
     Built from `DigestItem`s only, so nothing a source or the owner wrote can reach it (the same
-    rule as `render_new_task_notice`). The caller keeps the list short enough for one message."""
-    lines = [f"{len(items)} reminders came due together:"]
+    rule as `render_new_task_notice`). The caller keeps the list short enough for one message.
+    Each ID comes once, last on its line, as code."""
+    builder = StyledBuilder().add(f"{GLYPHS[Marker.REMINDER][0]} ")
+    builder.add(f"{len(items)} {label('reminders_together', language)}", Mark.STRONG)
+    builder.add("\n")
     for item in items:
-        due = f"due {item.due_day}" if item.due_day is not None else "due date unclear"
-        lines.append(
-            f"- {item.obligation_id} ({item.kind}), {due}, "
-            f"reminder was set for {item.reminder_time}"
-        )
-    lines.append("Send /tasks for the list, or /why <id> for the evidence.")
-    lines.append(REMINDER_HINT)
-    return _clip("\n".join(lines), MAX_DIGEST_CHARS)
+        builder.add(f"\n{kind_glyph(item.kind)} ")
+        if item.due_day is None:
+            builder.add(label("date_unclear", language))
+        else:
+            builder.add(f"{label('due_cap', language)} ").date(date.fromisoformat(item.due_day))
+        builder.add(" \u00b7 ").add(item.obligation_id, Mark.CODE)
+    builder.add("\n\n").add("/tasks", Mark.CODE)
+    return builder.build()

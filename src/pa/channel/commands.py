@@ -46,8 +46,20 @@ from pa.channel.owner_router import (
     ObligationDecisionKind,
     OwnerChannelConfig,
 )
+from pa.channel.owner_text import (
+    GLYPHS,
+    WHY_MARK,
+    Mark,
+    Marker,
+    Styled,
+    StyledBuilder,
+    due_plain,
+    label,
+    when_plain,
+)
+from pa.channel.result_lines import one_line
 from pa.channel.status import (
-    StatusSnapshot,
+    ConnectionStatus,
     fact_slot_revision,
     pending_actions,
     read_status,
@@ -55,11 +67,13 @@ from pa.channel.status import (
     stored_event_identity,
     sync_detail,
 )
+from pa.cli.voice import source_name
 from pa.core.canonical import content_hash, stable_key
-from pa.core.clock import OWNER_TIMEZONE, to_owner_local
+from pa.core.clock import OWNER_TIMEZONE
 from pa.core.ids import ConnectionId, EntityId, EventId, JobId, OwnerId, new_id
 from pa.core.models import (
     OWNER_COMMAND_PROVIDER_PREFIX,
+    ActionState,
     AnchorProvenance,
     ApprovalDecision,
     ApprovalDecisionKind,
@@ -90,7 +104,7 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.jobs import JobRepository
-from pa.db.retention import DroppedText, dropped_text_notes
+from pa.db.retention import dropped_text_notes
 from pa.db.store import Store
 from pa.memory.conversation import ConversationLog
 from pa.memory.evidence import require_owner_channel
@@ -130,6 +144,9 @@ class CommandResult:
     reply: str
     receipt: ApprovalReceipt | None = None
     feedback: FeedbackReceipt | None = None
+    # The same reply with its spans (bold headings, dates, IDs and commands as code). `reply`
+    # is its plain text; a channel that cannot draw spans (the terminal, minimal mode) uses it.
+    styled: Styled | None = None
 
 
 LISTING_TTL = timedelta(minutes=30)
@@ -137,29 +154,29 @@ LISTING_TTL = timedelta(minutes=30)
 # --- the sentences the owner reads (D11.3b). Each says what happened and what to do, is fixed
 # text, and names nothing the owner or a source wrote. They are the only messages of this module
 # that `PaError(..., owner_visible=True)` carries.
-NOT_FOUND_TEXT = "No task with that ID. Send /tasks to see yours."
+NOT_FOUND_TEXT = "⚠️ No task with that ID. Send /tasks to see yours."
 STALE_TASK_TEXT = (
-    "That task changed in the meantime, so nothing was changed. Send /tasks to see it as it is "
+    "⚠️ That task changed in the meantime, so nothing was changed. Send /tasks to see it as it is "
     "now, then try again."
 )
 STALE_CONNECTION_TEXT = (
-    "That connection changed in the meantime, so nothing was changed. Send /status to see it as "
+    "⚠️ That connection changed in the meantime, so nothing was changed. Send /status to see it as "
     "it is now, then try again."
 )
 STALE_CORRECTION_TEXT = (
-    "Something changed while your correction was being recorded, so it was not recorded. Send "
+    "⚠️ Something changed while your correction was being recorded, so it was not recorded. Send "
     "the correction again."
 )
 EXPIRED_APPROVE_TEXT = (
-    "That approval expired, so nothing was sent or changed. Ask John AI to prepare it again and "
+    "⚠️ That approval expired, so nothing was sent or changed. Ask John AI to prepare it again and "
     "it will send you a new approval line."
 )
 EXPIRED_DENY_TEXT = (
-    "That approval has already expired, so there is nothing left to refuse and nothing will be "
+    "⚠️ That approval has already expired, so there is nothing left to refuse and nothing will be "
     "sent."
 )
 STALE_APPROVAL_TEXT = (
-    "The task this approval was for has changed or is finished, so it no longer applies and "
+    "⚠️ The task this approval was for has changed or is finished, so it no longer applies and "
     "nothing was sent. Ask John AI to prepare it again if you still want it."
 )
 # The sentences a `PaError(..., owner_visible=True)` may carry. `pa.channel.inbound` shows a flagged
@@ -293,9 +310,9 @@ def clean_line(text: str, limit: int) -> str:
 
 
 def local_time(value: datetime) -> str:
-    """Brussels wall time with its zone abbreviation, which tells the two 02:30s of 25 October
-    2026 apart."""
-    return to_owner_local(value).strftime("%Y-%m-%d %H:%M %Z")
+    """Brussels wall time, `2026-10-30 15:00`. The zone is the owner's, so it is not written; the
+    abbreviation appears only in the hour 25 October 2026 repeats."""
+    return when_plain(value)
 
 
 def _day_start(value: date, zone: str | None) -> datetime:
@@ -318,26 +335,7 @@ def _due_instant(window: TimeWindow) -> datetime | None:
 
 def due_text(window: TimeWindow) -> str:
     """The due date as known, never invented: a date-only due stays date-only."""
-    if window.start is not None:
-        text = local_time(window.start)
-    elif window.start_day is not None:
-        text = window.start_day.isoformat()
-    elif window.end is not None:
-        text = f"by {local_time(window.end)}"
-    elif window.end_day is not None:
-        text = f"by {window.end_day.isoformat()}"
-    else:
-        return "not set"
-    return f"{text} (uncertain)" if window.uncertain else text
-
-
-def _text_dropped_note(dropped: DroppedText | None) -> str:
-    """What `/why` says of a message whose text retention dropped (AD-31): never an error, the
-    time it was sent and who sent it (an identifier, not a name)."""
-    if dropped is None:
-        return ""
-    sender = "" if dropped.sender is None else f" from {clean_line(dropped.sender, 40)}"
-    return f" (message text no longer kept; sent {local_time(dropped.observed_at)}{sender})"
+    return due_plain(window)
 
 
 class ConversationCommands:
@@ -392,10 +390,18 @@ class OwnerCommandHandler:
                     raise
                 raise refusal from exc
             if receipt.decision is ApprovalDecisionKind.APPROVE:
-                reply = f"Approved {receipt.action_id}; it is ready to send."
+                styled = _short_reply(
+                    Marker.DONE,
+                    f"{label('approved')} \u2014 {label('ready_to_send')}",
+                    receipt.action_id,
+                )
             else:
-                reply = f"Denied {receipt.action_id}; it will not be proposed again unchanged."
-            return CommandResult(executed=True, reply=reply, receipt=receipt)
+                styled = _short_reply(
+                    "\u2716\ufe0f",
+                    f"{label('denied')} \u2014 {label('will_not_proposed')}",
+                    receipt.action_id,
+                )
+            return CommandResult(executed=True, reply=styled.text, receipt=receipt, styled=styled)
         # The router bound the command to the configured owner; confirm it is also this
         # context's owner, on an owner channel, before anything is read or changed.
         require_owner_channel(ctx)
@@ -406,21 +412,15 @@ class OwnerCommandHandler:
             return CommandResult(executed=False, reply="Command recognised; not available yet.")
         match command.kind:
             case OwnerCommandKind.STATUS:
-                return CommandResult(True, self._status(ctx, services, now))
+                return _styled_result(self._status(ctx, services, now))
             case OwnerCommandKind.TASKS:
-                return CommandResult(True, self._tasks(ctx, services, now))
+                return _styled_result(self._tasks(ctx, services, now))
             case OwnerCommandKind.WHY:
-                return CommandResult(True, self._why(ctx, services, command, now))
+                return self._why(ctx, services, command, now)
             case OwnerCommandKind.PAUSE:
-                return CommandResult(
-                    True,
-                    self._set_state(ctx, services, command.argument, ConnectionState.PAUSED, now),
-                )
+                return self._set_state(ctx, services, command.argument, ConnectionState.PAUSED, now)
             case OwnerCommandKind.RESUME:
-                return CommandResult(
-                    True,
-                    self._set_state(ctx, services, command.argument, ConnectionState.ACTIVE, now),
-                )
+                return self._set_state(ctx, services, command.argument, ConnectionState.ACTIVE, now)
             case OwnerCommandKind.CORRECT:
                 return self._correct(
                     ctx, services, command.argument, command.provider_message_id,
@@ -450,7 +450,7 @@ class OwnerCommandHandler:
         services = self._services
         if services is None:
             return CommandResult(executed=False, reply="Command recognised; not available yet.")
-        return CommandResult(True, self._set_state(ctx, services, connection_id, target, now))
+        return self._set_state(ctx, services, connection_id, target, now)
 
     def correct_text(
         self, ctx: TrustedContext, text: str, provider_message_id: str, received_at: datetime
@@ -465,80 +465,98 @@ class OwnerCommandHandler:
     # --- reads -------------------------------------------------------------------------------
 
     @staticmethod
-    def _status(ctx: TrustedContext, services: OwnerCommandServices, now: datetime) -> str:
+    def _status(ctx: TrustedContext, services: OwnerCommandServices, now: datetime) -> Styled:
+        """How things are, in the owner's words: whether John AI runs, each source with its last
+        read, the open tasks and the approvals. Generations, job counts, connection IDs and the
+        mode are internal and stay out (they are in the logs and in `john status`)."""
         snapshot = read_status(services.store, ctx, now)
-        runtime = _runtime_lines(read_run_view(services.store.db.path))
-        lines = [f"Status ({ctx.mode.value} mode)", *runtime, _connection_summary(snapshot)]
-        # The header, the runtime lines and the four summary lines are fixed; the rest of the 12
-        # lines go to connections.
-        room = MAX_STATUS_LINES - 5 - len(runtime)
+        view = read_run_view(services.store.db.path)
+        running = view.running
+        builder = StyledBuilder().add(label("status"), Mark.STRONG).add(" \u00b7 ")
+        builder.add(label("running") if running else label("not_running"))
+        for line in _runtime_lines(view)[1:]:
+            builder.add(f"\n{GLYPHS[Marker.UNKNOWN][0]} {line.removeprefix('! ')}")
+        active = sum(1 for c in snapshot.connections if c.state is ConnectionState.ACTIVE)
+        builder.add("\n\n").add(label("sources"), Mark.STRONG)
+        builder.add(f" \u00b7 {active} {label('sources_active')}")
+        # The reply stays within `MAX_STATUS_LINES`: the fixed lines and the failing components
+        # come first, the sources take the rest, and what does not fit is counted.
+        failing = len(_runtime_lines(view)) - 1 if running else 0
+        room = MAX_STATUS_LINES - 7 - failing
         shown = snapshot.connections
         if len(shown) > room:
-            shown = shown[: room - 1]
+            shown = shown[: max(room - 1, 0)]
         for connection in shown:
-            published = (
-                "never"
-                if connection.last_published_at is None
-                else local_time(connection.last_published_at)
-            )
-            lines.append(
-                f"- {connection.connection_id}: {connection.state.value}, generation "
-                f"{connection.generation}, last publication {published}"
-                f"{sync_detail(connection, now)}"
-            )
-        hidden = len(snapshot.connections) - len(shown)
-        if hidden:
-            lines.append(f"- +{hidden} more connections")
-        lines.append(f"Jobs: {snapshot.pending_jobs} pending, {snapshot.leased_jobs} leased")
-        lines.append(f"Open obligations: {snapshot.open_obligations}")
-        lines.append(
-            f"Actions: {snapshot.awaiting_approval} awaiting approval, "
-            f"{snapshot.unknown_actions} unknown, {snapshot.expired_approvals} expired"
+            builder.add(f"\n{_source_line(services, ctx, connection, now)}")
+        if len(snapshot.connections) > len(shown):
+            builder.add(f"\n+{len(snapshot.connections) - len(shown)} {label('more')}")
+        waiting_you = sum(
+            1
+            for o in ObligationService(services.store).list_obligations(ctx)
+            if o.state in {ObligationState.WAITING_USER, ObligationState.PROPOSED}
         )
-        return "\n".join(lines)
+        builder.add("\n\n").add(label("tasks"), Mark.STRONG)
+        builder.add(
+            f" \u00b7 {snapshot.open_obligations} {label('open')}"
+            f" \u00b7 {waiting_you} {label('waiting_you')}"
+        )
+        builder.add("\n").add(label("approvals"), Mark.STRONG)
+        builder.add(f" \u00b7 {snapshot.awaiting_approval} {label('waiting')}")
+        if snapshot.expired_approvals:
+            builder.add(f" \u00b7 {snapshot.expired_approvals} {label('expired')}")
+        if snapshot.unknown_actions:
+            builder.add(f"\n{GLYPHS[Marker.UNKNOWN][0]} {snapshot.unknown_actions} ")
+            builder.add("may have been sent, check them; not retried")
+        return builder.build()
 
-    def _tasks(self, ctx: TrustedContext, services: OwnerCommandServices, now: datetime) -> str:
+    def _tasks(self, ctx: TrustedContext, services: OwnerCommandServices, now: datetime) -> Styled:
         everything = [
             obligation
             for obligation in ObligationService(services.store).list_obligations(ctx)
             if is_open(obligation.state)
         ]
         # An invited obligation is not a task of the owner's yet: it is listed apart, with the
-        # two commands that decide it, and never counted among the open tasks.
+        # commands that decide it, and never counted among the open tasks.
         proposed = [o for o in everything if o.state is ObligationState.PROPOSED]
         open_ones = [o for o in everything if o.state is not ObligationState.PROPOSED]
         if not open_ones and not proposed:
             self._listing.remember(ctx.owner_id, TaskListing(now, (), ()))
-            return "No open tasks."
+            return Styled(label("no_open_tasks"))
         latest = datetime.max.replace(tzinfo=UTC)
-        lines: list[str] = []
         open_ones.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
         proposed.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
+        shown_open = open_ones[:MAX_TASKS_SHOWN]
+        shown_proposed = proposed[:MAX_PROPOSED_SHOWN]
         # What is shown is what "the second one" will mean: the listing is remembered as shown.
         self._listing.remember(
             ctx.owner_id,
             TaskListing(
                 now,
-                tuple(o.obligation_id for o in open_ones[:MAX_TASKS_SHOWN]),
-                tuple(o.obligation_id for o in proposed[:MAX_PROPOSED_SHOWN]),
+                tuple(o.obligation_id for o in shown_open),
+                tuple(o.obligation_id for o in shown_proposed),
             ),
         )
-        if open_ones:
-            lines.append(f"Open tasks ({len(open_ones)}):")
-            lines.extend(_task_line(o) for o in open_ones[:MAX_TASKS_SHOWN])
-            if len(open_ones) > MAX_TASKS_SHOWN:
-                lines.append(f"+{len(open_ones) - MAX_TASKS_SHOWN} more")
-        else:
-            lines.append("No open tasks.")
-        if proposed:
-            lines.append(
-                f"Proposed ({len(proposed)}), waiting for you: /accept <id> keeps one, "
-                "/dismiss <id> drops it:"
-            )
-            lines.extend(_task_line(o) for o in proposed[:MAX_PROPOSED_SHOWN])
-            if len(proposed) > MAX_PROPOSED_SHOWN:
-                lines.append(f"+{len(proposed) - MAX_PROPOSED_SHOWN} more")
-        return "\n".join(lines)
+        builder = StyledBuilder()
+        number = 0
+        groups = (
+            (label("open_tasks"), open_ones, shown_open),
+            (label("proposed"), proposed, shown_proposed),
+        )
+        for heading, everyone, shown in groups:
+            if not everyone:
+                continue
+            if builder.length:
+                builder.add("\n\n")
+            builder.add(heading, Mark.STRONG).add(f" \u00b7 {len(everyone)}")
+            for obligation in shown:
+                number += 1
+                _task_entry(builder, number, obligation)
+            if len(everyone) > len(shown):
+                builder.add(f"\n+{len(everyone) - len(shown)} {label('more')}")
+        builder.add("\n\n")
+        for index, command in enumerate(("/accept <id>", "/dismiss <id>", "/done <id>")):
+            builder.add("  " if index else "").add(command, Mark.CODE)
+        return builder.build()
 
     # --- the owner's decision on an invited obligation ---------------------------------------
 
@@ -572,12 +590,9 @@ class OwnerCommandHandler:
             # The undo of "remind me to ...": a task the owner asked for is taken back.
             return self._take_back(ctx, service, obligation, now)
         if obligation.state is not ObligationState.PROPOSED:
-            return CommandResult(
-                executed=False,
-                reply=(
-                    f"{obligation.obligation_id} is {obligation.state.value}, not waiting for "
-                    "a decision; nothing changed."
-                ),
+            return _warning(
+                f"{label('not_waiting')} \u2014 {label('it_is')} {_state_word(obligation.state)}.",
+                obligation.obligation_id,
             )
         accept = decision.kind is ObligationDecisionKind.ACCEPT
         try:
@@ -597,10 +612,18 @@ class OwnerCommandHandler:
                 ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
             ) from exc
         if accept:
-            reply = f"Accepted {decided.obligation_id}; it is now an open task."
+            styled = _short_reply(
+                "\U0001f44d",
+                f"{label('accepted')} \u2014 {label('now_open_task')}",
+                decided.obligation_id,
+            )
         else:
-            reply = f"Dismissed {decided.obligation_id}; it will not be tracked."
-        return CommandResult(executed=True, reply=reply)
+            styled = _short_reply(
+                "\U0001f5d1\ufe0f",
+                f"{label('dismissed')} \u2014 {label('not_tracked')}",
+                decided.obligation_id,
+            )
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
 
     @staticmethod
     def _complete(
@@ -616,17 +639,11 @@ class OwnerCommandHandler:
         support does not refuse it (unlike accepting): finishing only removes work."""
         oid = obligation.obligation_id
         if obligation.state is ObligationState.PROPOSED:
-            return CommandResult(
-                executed=False,
-                reply=(
-                    f"{oid} is only proposed, not a task of yours yet; send /accept {oid} first. "
-                    "Nothing changed."
-                ),
-            )
+            return _only_proposed(oid)
         if obligation.state not in COMPLETABLE_STATES:
-            return CommandResult(
-                executed=False,
-                reply=f"{oid} is {obligation.state.value}, not an active task; nothing changed.",
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label('not_active_task')}.",
+                oid,
             )
         digest = hashlib.sha256(decision.provider_message_id.encode("utf-8")).hexdigest()[:32]
         try:
@@ -643,7 +660,8 @@ class OwnerCommandHandler:
             raise PaError(
                 ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
             ) from exc
-        return CommandResult(executed=True, reply=f"Marked {done.obligation_id} as done.")
+        styled = _short_reply(Marker.DONE, label("done"), done.obligation_id)
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
 
     @staticmethod
     def _snooze(
@@ -661,20 +679,12 @@ class OwnerCommandHandler:
         about in fixed words and changes nothing. No external effect and no model."""
         oid = obligation.obligation_id
         if obligation.state is ObligationState.PROPOSED:
-            return CommandResult(
-                executed=False,
-                reply=(
-                    f"{oid} is only proposed, not a task of yours yet; send /accept {oid} first. "
-                    "Nothing changed."
-                ),
-            )
+            return _only_proposed(oid)
         if obligation.state is not ObligationState.ACTIVE:
-            return CommandResult(
-                executed=False,
-                reply=(
-                    f"{oid} is {obligation.state.value}, not an active task, so it has no "
-                    "reminder to move; nothing changed."
-                ),
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, "
+                f"{label('no_reminder_to_move')}.",
+                oid,
             )
         if decision.when is None or decision.sent_at is None:  # the decision's own invariant
             raise PaError(ErrorCategory.INVALID_INPUT, "a snooze names when")
@@ -699,9 +709,10 @@ class OwnerCommandHandler:
             raise PaError(
                 ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
             ) from exc
-        return CommandResult(
-            executed=True, reply=f"Snoozed {oid}: I will remind you on {local_time(moved.run_at)}."
-        )
+        builder = StyledBuilder().add(f"{GLYPHS[Marker.REMINDER][0]} {label('snoozed_until')} ")
+        builder.moment(moved.run_at).add("\n").add(oid, Mark.CODE)
+        styled = builder.build()
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
 
     @staticmethod
     def _take_back(
@@ -717,14 +728,17 @@ class OwnerCommandHandler:
             raise PaError(
                 ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
             ) from exc
-        return CommandResult(
-            executed=True, reply=f"Dismissed {gone.obligation_id}; it will not be tracked."
+        styled = _short_reply(
+            "\U0001f5d1\ufe0f",
+            f"{label('dismissed')} \u2014 {label('not_tracked')}",
+            gone.obligation_id,
         )
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
 
     @staticmethod
     def _why(
         ctx: TrustedContext, services: OwnerCommandServices, command: OwnerCommand, now: datetime
-    ) -> str:
+    ) -> CommandResult:
         argument = command.argument
         obligation = (
             None
@@ -733,36 +747,44 @@ class OwnerCommandHandler:
         )
         if obligation is None:
             # The same reply for an unknown ID and another owner's: it does not echo the ID.
-            return NOT_FOUND_TEXT
+            return CommandResult(True, NOT_FOUND_TEXT)
         seen: dict[str, datetime] = {}
         for ref in obligation.evidence:
             seen.setdefault(ref.source_event_id, ref.observed_at)
         dropped = dropped_text_notes(services.store, ctx, [EventId(e) for e in seen])
-        evidence = [
-            f"{event} observed {local_time(at)}" + _text_dropped_note(dropped.get(EventId(event)))
-            for event, at in seen.items()
-        ]
-        shown = "; ".join(evidence[:MAX_EVIDENCE_SHOWN])
-        if len(evidence) > MAX_EVIDENCE_SHOWN:
-            shown += f"; +{len(evidence) - MAX_EVIDENCE_SHOWN} more"
-        found = pending_actions(services.store, ctx, obligation.obligation_id, now)
-        actions = "; ".join(f"{a} ({s.value})" for a, s in found[:MAX_ACTIONS_SHOWN]) or "none"
-        if len(found) > MAX_ACTIONS_SHOWN:
-            actions += f"; +{len(found) - MAX_ACTIONS_SHOWN} more"
+        builder = StyledBuilder().add(f"{WHY_MARK} ").add(label("why_this_task"), Mark.STRONG)
+        builder.add(f"\n{label('state')} \u00b7 {_state_word(obligation.state)}")
+        count = len(seen)
+        noun = label("message" if count == 1 else "messages")
+        builder.add(f"\n{label('seen_in')} {count} {noun}")
+        for event, at in list(seen.items())[:MAX_EVIDENCE_SHOWN]:
+            builder.add("\n\u2022 ").moment(at)
+            note = dropped.get(EventId(event))
+            if note is not None:
+                builder.add(f" \u00b7 {label('no_longer_kept')}")
+                if note.sender is not None:
+                    builder.add(f" \u00b7 {clean_line(note.sender, 40)}")
+        if count > MAX_EVIDENCE_SHOWN:
+            builder.add(f"\n\u2022 +{count - MAX_EVIDENCE_SHOWN} {label('more')}")
+        # The next step is the one line that can hold text from a source or a model, so it has
+        # its own marker: the Telegram minimal mode drops every line that starts with it.
         next_action = (
             clean_line(obligation.next_action, MAX_NEXT_ACTION_CHARS)
             if obligation.next_action
             else ""
         )
-        return "\n".join(
-            (
-                f"Obligation {obligation.obligation_id}: {obligation.state.value}, "
-                f"revision {obligation.revision}",
-                f"Evidence ({len(evidence)}): {shown}",
-                f"Next action: {next_action or 'none'}",
-                f"Pending actions: {actions}",
-            )
-        )
+        if next_action:
+            builder.add(f"\n{NEXT_STEP_MARK} {label('next_step')} \u00b7 {next_action}")
+        found = pending_actions(services.store, ctx, obligation.obligation_id, now)
+        if found:
+            builder.add(f"\n{label('pending_actions')}")
+            for action_id, state in found[:MAX_ACTIONS_SHOWN]:
+                builder.add(f"\n\u2022 {_action_word(state)} \u00b7 ")
+                builder.add(str(action_id), Mark.CODE)
+            if len(found) > MAX_ACTIONS_SHOWN:
+                builder.add(f"\n\u2022 +{len(found) - MAX_ACTIONS_SHOWN} {label('more')}")
+        builder.add("\n\n").add(obligation.obligation_id, Mark.CODE)
+        return _styled_result(builder.build())
 
     # --- connection state --------------------------------------------------------------------
 
@@ -773,7 +795,7 @@ class OwnerCommandHandler:
         connection_id: str | None,
         target: ConnectionState,
         now: datetime,
-    ) -> str:
+    ) -> CommandResult:
         if not connection_id:
             raise PaError(ErrorCategory.INVALID_INPUT, "the command needs a connection ID")
         connection = services.store.connections.get_connection(ctx, ConnectionId(connection_id))
@@ -785,12 +807,14 @@ class OwnerCommandHandler:
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED, f"connection is {connection.state.value}"
             )
-        verb = "paused" if target is ConnectionState.PAUSED else "active"
+        name = source_name(connection.provider)
         if connection.state is target:
-            return (
-                f"{connection.connection_id} is already {verb}; nothing changed "
-                f"(generation {connection.generation})."
+            word = label("paused_state") if target is ConnectionState.PAUSED else label("running")
+            warned = _warning(
+                f"{name} {label('is_already')} {word}.",
+                connection.connection_id,
             )
+            return CommandResult(True, warned.reply, styled=warned.styled)
         try:
             # Compare-and-set on the state this command read: a revoke that lands in between
             # is stale_revision, never a resurrection.
@@ -804,15 +828,15 @@ class OwnerCommandHandler:
                 ErrorCategory.STALE_REVISION, STALE_CONNECTION_TEXT, owner_visible=True
             ) from exc
         if target is ConnectionState.PAUSED:
-            effect = "Queued jobs for it were cancelled and open sync batches abandoned."
-            reply = f"Paused {changed.connection_id}; generation {changed.generation}. {effect}"
+            text = f"{label('paused')} {name}. {label('queued_dropped')}."
             if changed.connection_id == services.channel.control_connection_id:
-                reply += (
-                    " This is the control chat's own connection: its pending jobs are cancelled"
-                    " and /correct is refused until /resume."
-                )
-            return reply
-        return f"Resumed {changed.connection_id}; generation {changed.generation}."
+                text += f" {label('control_chat_paused')}"
+            styled = _short_reply("\u23f8\ufe0f", text, changed.connection_id)
+        else:
+            styled = _short_reply(
+                "\u25b6\ufe0f", f"{label('resumed')} {name}.", changed.connection_id
+            )
+        return CommandResult(True, styled.text, styled=styled)
 
     # --- corrections -------------------------------------------------------------------------
 
@@ -950,24 +974,93 @@ def _runtime_lines(view: RuntimeView) -> list[str]:
     return out
 
 
-def _connection_summary(snapshot: StatusSnapshot) -> str:
-    counts = {
-        state: sum(1 for c in snapshot.connections if c.state is state) for state in ConnectionState
-    }
-    parts = [f"{n} {state.value}" for state, n in counts.items() if n]
-    return "Connections: " + (", ".join(parts) if parts else "none")
+NEXT_STEP_MARK = "\u25b8"  # starts the one line of `/why` that can hold outside text
+MAX_TITLE_LIST_CHARS = 60  # a title on a list line; the notice's own title line keeps it whole
+_STATE_MARKERS = {
+    ObligationState.WAITING_USER: Marker.WAITING,
+    ObligationState.WAITING_EXTERNAL: Marker.PROGRESS,
+    ObligationState.BLOCKED: Marker.UNKNOWN,
+}
 
 
-def _task_line(obligation: Obligation) -> str:
-    return (
-        f"{obligation.obligation_id} [{obligation.state.value}] "
-        f"{clean_line(obligation.title, MAX_TITLE_CHARS)} - due {due_text(obligation.due)}"
+def _styled_result(styled: Styled) -> CommandResult:
+    return CommandResult(True, styled.text, styled=styled)
+
+
+def _short_reply(marker: Marker | str, text: str, ident: str) -> Styled:
+    """`<marker> <text>`, then the ID once, last, as code."""
+    glyph = GLYPHS[marker][0] if isinstance(marker, Marker) else marker
+    return StyledBuilder().add(f"{glyph} {text}\n").add(ident, Mark.CODE).build()
+
+
+def _warning(text: str, ident: str) -> CommandResult:
+    """A reply that changed nothing: `⚠️ <text> Nothing changed.` and the ID last."""
+    text = f"{text[:1].upper()}{text[1:]}"
+    styled = _short_reply(Marker.UNKNOWN, f"{text} {label('nothing_changed')}.", ident)
+    return CommandResult(executed=False, reply=styled.text, styled=styled)
+
+
+def _only_proposed(oid: str) -> CommandResult:
+    styled = (
+        StyledBuilder()
+        .add(f"{GLYPHS[Marker.UNKNOWN][0]} {label('only_proposed')} {label('nothing_changed')}.\n")
+        .add(f"/accept {oid}", Mark.CODE)
+        .build()
     )
+    return CommandResult(executed=False, reply=styled.text, styled=styled)
+
+
+def _state_word(state: ObligationState) -> str:
+    return label(f"s_{state.value}")
+
+
+_ACTION_WORDS = {
+    ActionState.AWAITING_APPROVAL: "waiting for your approval",
+    ActionState.UNKNOWN: "may have been sent, check it",
+}
+
+
+def _action_word(state: ActionState) -> str:
+    return _ACTION_WORDS.get(state, "in progress")
+
+
+def _source_line(
+    services: OwnerCommandServices, ctx: TrustedContext, connection: ConnectionStatus, now: datetime
+) -> str:
+    """`Gmail \u00b7 last read 2026-10-26 08:10`, `Telegram \u00b7 ok`, `Gmail \u00b7 paused`, or
+    `⚠️ Gmail \u00b7 needs attention` for a source with a failing sync, quarantined items
+    or deletes it could not apply. The provider's name, never the connection ID."""
+    record = services.store.connections.get_connection(ctx, connection.connection_id)
+    name = source_name("source" if record is None else record.provider)
+    if connection.state is not ConnectionState.ACTIVE:
+        state = (
+            label("paused_state")
+            if connection.state is ConnectionState.PAUSED
+            else connection.state.value.replace("_", " ")
+        )
+        return f"{name} \u00b7 {state}"
+    if sync_detail(connection, now):
+        return f"{GLYPHS[Marker.UNKNOWN][0]} {name} \u00b7 {label('needs_attention')}"
+    if connection.last_published_at is None:
+        return f"{name} \u00b7 {label('ok')}"
+    return f"{name} \u00b7 {label('last_read')} {when_plain(connection.last_published_at)}"
+
+
+def _task_entry(builder: StyledBuilder, number: int, obligation: Obligation) -> None:
+    """`1. <title>` and, indented, `<due> \u00b7 <id>`. The title is one cleaned line of at most
+    `MAX_TITLE_LIST_CHARS`; a marker stands for a task that needs the owner."""
+    title = one_line(obligation.title) or label("untitled")
+    if len(title) > MAX_TITLE_LIST_CHARS:
+        title = title[: MAX_TITLE_LIST_CHARS - 1].rstrip() + "\u2026"
+    marker = _STATE_MARKERS.get(obligation.state)
+    glyph = "" if marker is None else f"{GLYPHS[marker][0]} "
+    builder.add(f"\n{number}. {glyph}{title}\n   ")
+    builder.due(obligation.due).add(" \u00b7 ").add(obligation.obligation_id, Mark.CODE)
 
 
 def _correction_reply(fact: FactReceipt, *, repeat: bool) -> str:
     prefix = "Correction already recorded" if repeat else "Correction recorded"
-    return f"{prefix}; receipt {fact.fact_id} (revision {fact.revision})."
+    return _short_reply(Marker.DONE, prefix, fact.fact_id).text
 
 
 def _record_correction_event(

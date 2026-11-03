@@ -168,7 +168,7 @@ async def test_a_fixture_run_with_no_approved_workflow_approves_the_bundled_one_
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "Options (one-way" in notice and flight.replay.runs == 1
+    assert "one-way\n1. " in notice and flight.replay.runs == 1
     assert isinstance(flight.replay, Replay)
 
 

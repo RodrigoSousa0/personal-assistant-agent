@@ -306,16 +306,24 @@ def test_status_reports_exact_counts_and_no_content(w: World, s: Session) -> Non
     reply = result.reply
     lines = reply.splitlines()
     assert len(lines) <= 12
-    assert "fixture" in lines[0]
-    # The default-targeted move registered the synthetic calendar connection: 3 active.
-    assert "Connections: 3 active, 1 paused, 1 revoked" in reply
-    assert f"Jobs: {pending} pending, 1 leased" in reply
-    assert f"Open obligations: {open_obligations}" in reply
-    assert "Actions: 1 awaiting approval, 1 unknown" in reply
-    source_line = next(line for line in lines if line.startswith(f"- {SOURCE_CONN}"))
-    assert "02:30 CET" in source_line  # Brussels wall time with the zone that disambiguates
-    control_line = next(line for line in lines if line.startswith(f"- {CONTROL_CONN}"))
-    assert "never" in control_line
+    assert lines[0].startswith("Status \u00b7 ")
+    # Owner words: sources by name, counts of tasks and approvals; no generation, job count,
+    # connection ID or mode (those are in `john status` and the logs).
+    assert "Sources \u00b7 3 active" in reply
+    assert f"Tasks \u00b7 {open_obligations} open" in reply
+    assert "Approvals \u00b7 1 waiting" in reply
+    assert pending >= 0
+    for internal in (
+        "generation",
+        "Jobs:",
+        "fixture",
+        "leased",
+        str(SOURCE_CONN),
+        str(CONTROL_CONN),
+    ):
+        assert internal not in reply
+    assert any("last read 2026-10-25 02:30 CET" in line for line in lines)  # the repeated hour
+    assert any(line.endswith("paused") for line in lines)
     # Nothing that identifies content, another owner, a token or the approval nonce.
     for marker in (
         "Synthetic source fixture",
@@ -340,7 +348,7 @@ def test_status_stays_within_twelve_lines_with_many_connections(w: World, s: Ses
     lines = s.run("/status").reply.splitlines()
 
     assert len(lines) <= 12
-    assert any(line.startswith("- +") and "more connection" in line for line in lines)
+    assert any(line.startswith("+") and line.endswith(" more") for line in lines)
 
 
 def test_status_on_an_empty_store_says_so_without_failing(tmp_path: Path) -> None:
@@ -364,7 +372,7 @@ def test_status_on_an_empty_store_says_so_without_failing(tmp_path: Path) -> Non
             owner_ctx(), command, T0
         )
     assert result.executed is True
-    assert "Connections: none" in result.reply
+    assert "Sources \u00b7 0 active" in result.reply
 
 
 class _Clock:
@@ -396,15 +404,16 @@ def test_tasks_orders_by_due_cleans_titles_and_truncates(w: World, s: Session) -
     assert order == sorted(order)  # 27 Oct, 3 Nov, 1 Dec, then no date last
     for line in reply.splitlines():
         assert len(line) < 200
-    assert all(ch not in reply for ch in ("‮", "​", "\x07"))
+    assert all(ch not in reply for ch in ("\u202e", "\u200b", "\x07"))
     assert "\n" not in next(line for line in reply.splitlines() if "Pay" in line)
     title_line = next(line for line in reply.splitlines() if "Book the train" in line)
-    assert "x" * 80 not in title_line  # the title was cut at 80 characters
-    assert "…" in title_line
-    assert "2026-10-27" in title_line  # a date-only due stays date-only
-    instant_line = next(line for line in reply.splitlines() if "Third by" in line)
-    assert "2026-12-01 10:00 CET" in instant_line  # 09:00Z in Brussels winter time
-    assert "[active]" in instant_line and "obl_seed_1" in instant_line
+    assert title_line.startswith("1. ") and len(title_line) <= 3 + 60
+    assert "\u2026" in title_line  # the title was cut at 60 characters
+    detail = reply.splitlines()[reply.splitlines().index(title_line) + 1]
+    assert detail.startswith("   2026-10-27 \u00b7 obl_seed_2")  # a date-only due stays date-only
+    instant_line = next(line for line in reply.splitlines() if "2026-12-01" in line)
+    assert "2026-12-01 10:00 \u00b7 obl_seed_1" in instant_line  # 09:00Z in Brussels winter time
+    assert "[active]" not in reply  # no internal state names
 
 
 def test_tasks_lists_ten_and_counts_the_rest(w: World, s: Session) -> None:
@@ -414,7 +423,7 @@ def test_tasks_lists_ten_and_counts_the_rest(w: World, s: Session) -> None:
 
     reply = s.run("/tasks").reply
 
-    shown = [line for line in reply.splitlines() if line.startswith("obl_")]
+    shown = [line for line in reply.splitlines() if line[:1].isdigit() and ". " in line[:4]]
     assert len(shown) == 10
     assert f"+{open_total - 10} more" in reply
     assert "Task 01" in reply and "Task 13" not in reply  # oldest due first
@@ -440,11 +449,16 @@ def test_why_lists_event_ids_state_next_action_and_pending_actions_without_text(
 
     reply = s.run(f"/why {w.obligation_id}").reply
 
-    assert w.obligation_id in reply
-    assert "active" in reply and "revision 1" in reply
-    assert "evt_1" in reply and "2026-10-24 19:05 CEST" in reply
-    assert "Compare flights and ask" in reply and "‮" not in reply
-    assert proposed.proposal.action_id in reply and "awaiting_approval" in reply
+    lines = reply.splitlines()
+    assert lines[-1] == w.obligation_id  # the ID once, last
+    assert "State \u00b7 open" in reply and "revision" not in reply
+    assert "evt_" not in reply and "\u2022 2026-10-24 19:05" in reply
+    assert any(
+        line.startswith("\u25b8 ") and line.endswith("Compare flights and ask") for line in lines
+    )
+    assert "\u202e" not in reply
+    assert str(proposed.proposal.action_id) in reply and "waiting for your approval" in reply
+    assert "awaiting_approval" not in reply
     for marker in (
         "Synthetic source fixture",
         "Travel home",
@@ -468,10 +482,8 @@ def test_why_says_the_message_text_is_no_longer_kept_with_time_and_sender_never_
 
     reply = s.run(f"/why {w.obligation_id}").reply
 
-    assert "evt_1 observed 2026-10-24 19:05 CEST" in reply
-    assert "message text no longer kept; sent 2026-10-24" in reply
-    assert "from snd_synthetic" in reply
-    assert "Evidence (" in reply and "revision 1" in reply  # the answer is whole
+    assert "\u2022 2026-10-24 19:05 \u00b7 text no longer kept \u00b7 snd_synthetic" in reply
+    assert "Seen in 1 message" in reply  # the answer is whole
 
 
 def test_why_for_another_owners_obligation_equals_an_unknown_id(w: World, s: Session) -> None:
@@ -517,7 +529,7 @@ def test_pause_bumps_generation_cancels_jobs_and_abandons_open_sync_batches(
     after = connection_row(w, SOURCE_CONN)
     assert result.executed is True
     assert (after["state"], after["generation"]) == ("paused", before["generation"] + 1)
-    assert f"generation {after['generation']}" in result.reply
+    assert result.reply.startswith("\u23f8\ufe0f Paused ") and result.reply.endswith(SOURCE_CONN)
     states = {r["job_id"]: r["state"] for r in rows(w.store, "SELECT job_id, state FROM jobs")}
     assert states["job_p1"] == "cancelled" and states["job_l1"] == "cancelled"
     assert states["job_other"] == "pending"  # another connection's work is untouched
@@ -547,13 +559,13 @@ def test_resume_reactivates_a_paused_connection_and_reports_the_new_generation(
 
     after = connection_row(w, SOURCE_CONN)
     assert (after["state"], after["generation"]) == ("active", paused["generation"] + 1)
-    assert result.executed is True and f"generation {after['generation']}" in result.reply
+    assert result.executed is True and result.reply.startswith("\u25b6\ufe0f Resumed ")
 
 
 def test_resuming_an_active_connection_changes_nothing_and_says_so(w: World, s: Session) -> None:
     before = connection_row(w, SOURCE_CONN)
     result = s.run(f"/resume {SOURCE_CONN}")
-    assert "already active" in result.reply
+    assert "is already running" in result.reply
     assert connection_row(w, SOURCE_CONN)["generation"] == before["generation"]
 
 
@@ -752,7 +764,7 @@ def test_pausing_the_control_connection_says_plainly_what_that_does(w: World, s:
     result = s.run(f"/pause {CONTROL_CONN}")
 
     assert "control chat's own connection" in result.reply
-    assert "pending jobs are cancelled" in result.reply
+    assert "Queued work for it was dropped" in result.reply
     assert "/correct is refused until /resume" in result.reply
     # ... and the claim is true: the correction really is refused while it is paused.
     with pytest.raises(PaError) as caught:
@@ -944,7 +956,7 @@ def test_an_expired_approval_is_counted_as_expired_not_awaiting_in_status_why_an
     proposed = propose_move(w)
     action_id = proposed.proposal.action_id
     # Before the window ends it is waiting, as before.
-    assert "Actions: 1 awaiting approval, 0 unknown, 0 expired" in s.run("/status").reply
+    assert "Approvals \u00b7 1 waiting" in s.run("/status").reply
     assert str(action_id) in s.run(f"/why {w.obligation_id}").reply
 
     w.clock.advance(proposed.proposal.expires_at - w.clock.now() + timedelta(seconds=1))
@@ -952,9 +964,9 @@ def test_an_expired_approval_is_counted_as_expired_not_awaiting_in_status_why_an
     # The row is still `awaiting_approval`: nothing has touched it. The commands read the time.
     assert action_state(w.store, action_id) == "awaiting_approval"
     status = s.run("/status").reply
-    assert "Actions: 0 awaiting approval, 0 unknown, 1 expired" in status
+    assert "Approvals \u00b7 0 waiting \u00b7 1 expired" in status
     why = s.run(f"/why {w.obligation_id}").reply
-    assert str(action_id) not in why and "Pending actions: none" in why
+    assert str(action_id) not in why and "Pending actions" not in why
     assert "awaiting" not in s.run("/tasks").reply
     assert action_state(w.store, action_id) == "awaiting_approval"  # reads never write
 
@@ -963,4 +975,4 @@ def test_the_expiry_boundary_is_exclusive_like_the_approval_service(w: World, s:
     proposed = propose_move(w)
     w.clock.advance(proposed.proposal.expires_at - w.clock.now())  # exactly at expires_at
 
-    assert "Actions: 0 awaiting approval, 0 unknown, 1 expired" in s.run("/status").reply
+    assert "Approvals \u00b7 0 waiting \u00b7 1 expired" in s.run("/status").reply

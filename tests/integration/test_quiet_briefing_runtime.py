@@ -113,5 +113,7 @@ async def test_the_briefing_step_sends_one_briefing_after_quiet_hours_across_tic
         texts = [r.text for r in channel.adapter.log]
         states = [r["state"] for r in rows(sup.store, "SELECT state FROM actions")]
 
-    assert sum(t.startswith("Briefing: daily") for t in texts) == 1  # 180 ticks, one briefing
+    assert (
+        sum(t.startswith("\U0001f4c5 Daily briefing") for t in texts) == 1
+    )  # 180 ticks, one briefing
     assert set(states) == {"confirmed"}

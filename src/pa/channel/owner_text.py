@@ -23,12 +23,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 from typing import Self
 from zoneinfo import ZoneInfo
 
 from pa.core.clock import OWNER_TIMEZONE
+from pa.core.models import TimeWindow
 
 MAX_SPANS = 64  # Telegram accepts more; a reply that needs more is not a phone message
 MAX_FORMAT_CHARS = 1500  # a payload string is at most 2,000 characters
@@ -106,6 +107,7 @@ class Marker(StrEnum):
     WAITING = "waiting"
     PROGRESS = "progress"
     REMINDER = "reminder"
+    NEW = "new"
 
 
 GLYPHS: dict[Marker, tuple[str, str]] = {  # (telegram, terminal ascii)
@@ -115,7 +117,22 @@ GLYPHS: dict[Marker, tuple[str, str]] = {  # (telegram, terminal ascii)
     Marker.WAITING: ("\U0001f449", "o"),
     Marker.PROGRESS: ("⏳", "..."),
     Marker.REMINDER: ("⏰", "!"),
+    Marker.NEW: ("\U0001f195", "*"),
 }
+# One symbol per kind of task. A symbol, not a word: it reads the same in every language.
+KIND_GLYPHS = {
+    "travel": "✈️",
+    "bill": "\U0001f9fe",
+    "deadline": "⏳",
+    "meeting": "\U0001f465",
+    "other": "\U0001f4cc",
+}
+
+
+def kind_glyph(kind: str) -> str:
+    return KIND_GLYPHS.get(kind, KIND_GLYPHS["other"])
+
+
 _GLYPH_ASCII = {telegram: ascii_ for telegram, ascii_ in GLYPHS.values()}
 
 
@@ -192,6 +209,11 @@ class StyledBuilder:
         self._spans: list[Span] = []
         self._length = 0
 
+    @property
+    def length(self) -> int:
+        """The characters appended so far."""
+        return self._length
+
     def add(self, text: str, mark: Mark | None = None) -> Self:
         if text:
             if mark is not None:
@@ -229,6 +251,55 @@ class StyledBuilder:
         self.moment(start)
         self.add(f" {EN_DASH} ")
         return self.moment(end)
+
+    def append(self, other: Styled) -> Self:
+        """`other` at the end, with its spans moved to where its text now sits."""
+        for span in other.spans:
+            self._spans.append(span.shifted(self._length))
+        self._parts.append(other.text)
+        self._length += len(other.text)
+        return self
+
+    def clocks(self, start: datetime, end: datetime) -> Self:
+        """`07:00-10:00` (en dash) for a span that begins and ends on one local day; otherwise
+        the start's clock and the end in full (`23:00 - 2026-10-31 01:00`). The zone abbreviation
+        is added only to a clock in the hour that happens twice."""
+        first, last = _local(start), _local(end)
+        self.add(f"{first:%H:%M}{_zone_if_repeated(first)}")
+        if first.date() == last.date():
+            return self.add(f"{EN_DASH}{last:%H:%M}{_zone_if_repeated(last)}")
+        self.add(f" {EN_DASH} ")
+        return self.moment(end)
+
+    def due(self, window: TimeWindow, language: str | None = None) -> Self:
+        """The one due-date rendering of every channel: an instant is a date and a clock, a day
+        is a date, a range joins its ends with an en dash, and an unset window says so. A window
+        marked uncertain ends with `?`. The words come from the catalogue."""
+        self._window_of(window, language)
+        dated = any((window.start, window.end, window.start_day, window.end_day))
+        if window.uncertain and dated:
+            self.add(" ?")
+        return self
+
+    def _window_of(self, window: TimeWindow, language: str | None) -> None:
+        if window.start is not None and window.end is not None and window.start < window.end:
+            self.window(window.start, window.end)
+        elif window.start is not None:
+            self.moment(window.start)
+        elif window.start_day is not None and window.end_day is not None:
+            # A day window's end is exclusive: 30 to 31 October is the 30th alone.
+            last = max(window.start_day, window.end_day - timedelta(days=1))
+            self.date(window.start_day)
+            if last != window.start_day:
+                self.add(EN_DASH).date(last)
+        elif window.start_day is not None:
+            self.date(window.start_day)
+        elif window.end is not None:
+            self.add(f"{label('by', language)} ").moment(window.end)
+        elif window.end_day is not None:
+            self.add(f"{label('by', language)} ").date(window.end_day)
+        else:
+            self.add(label("no_date", language))
 
     def build(self) -> Styled:
         return Styled("".join(self._parts), tuple(self._spans))
@@ -585,6 +656,32 @@ def compose_blocks(model: Styled, records: list[str]) -> Styled:
     return Styled(text, tuple(sorted(spans, key=lambda s: (s.start, -s.end))))
 
 
+# --- fixed text that names commands -----------------------------------------------------------
+
+WHY_MARK = "\u2139\ufe0f"  # the same symbol as the why button
+
+# A command in text that code wrote: `/done`, `/snooze <id> <when>`, `/done obl_seed_1`. An ID has
+# an underscore (`obl_`, `act_`, `conn_`). Only ever applied to fixed code-written text, never to
+# anything a person, a model or a source wrote, so no outside text can become a code span.
+_COMMAND = re.compile(r"(?<![\w/])/[a-z]+(?: (?:<[a-z]+>|[a-z]+_[A-Za-z0-9_.-]*[A-Za-z0-9_]))*")
+
+
+def commands_as_code(text: str) -> Styled:
+    """`text` with each command it names drawn as code (tap to copy). For fixed text only."""
+    spans = tuple(Span(Mark.CODE, m.start(), m.end()) for m in _COMMAND.finditer(text))
+    return Styled(text, spans[:MAX_SPANS])
+
+
+def due_plain(window: TimeWindow, language: str | None = None) -> str:
+    """The due date as plain text, for the terminal and the logs."""
+    return StyledBuilder().due(window, language).build().text
+
+
+def when_plain(value: datetime) -> str:
+    """`2026-10-30 15:00` in the owner's zone, the abbreviation only in the repeated hour."""
+    return StyledBuilder().moment(value).build().text
+
+
 # --- words code says --------------------------------------------------------------------------
 
 LABELS: dict[str, dict[str, str]] = {
@@ -617,6 +714,123 @@ LABELS: dict[str, dict[str, str]] = {
         "no_date": "no date",
         "date_only": "date only",
         "more": "more",
+        "by": "by",
+        "invitation": "Invitation",
+        "new_task": "New task",
+        "possible_task": "Possible task",
+        "date_unclear": "Date unclear",
+        "source": "Source",
+        "was_due": "was due",
+        "due_cap": "Due",
+        "more_new_tasks": "more new tasks",
+        "more_new_task": "more new task",
+        "reminders_together": "reminders came due together",
+        "waiting_approval": "Waiting for your approval",
+        "approval_rule": (
+            "Nothing has changed yet. Only the exact approve line approves; "
+            "\u201cyes\u201d is not enough."
+        ),
+        "valid_until": "Valid until",
+        "needs_your_ok": "Needs your OK",
+        "add_to_calendar_q": "Add to your calendar?",
+        "task_prepared": "Task prepared",
+        "status_proposed": "a next step is ready to review",
+        "status_needs_context": "more context needed",
+        "status_blocked": "needs your input",
+        "status_finished": "preparation finished",
+        "still_open": "Still open",
+        "open_questions": "open questions",
+        "open_question": "open question",
+        "changes_wait": "changes wait for your approval",
+        "change_waits": "change waits for your approval",
+        "options": "options",
+        "option": "option",
+        "one_way": "one-way",
+        "direct": "direct",
+        "stop": "stop",
+        "stops": "stops",
+        "seen": "Seen",
+        "not_confirmed": "availability not confirmed",
+        "nothing_booked": "Nothing is booked.",
+        "book_at": "Book at",
+        "flights": "flights",
+        "flight": "flight",
+        "sign_in_again": "sign in again",
+        "refused_access": "Google refused the sign-in or access.",
+        "open_tasks": "Open tasks",
+        "proposed": "Proposed",
+        "no_open_tasks": "No open tasks.",
+        "status": "Status",
+        "sources": "Sources",
+        "tasks": "Tasks",
+        "approvals": "Approvals",
+        "open": "open",
+        "waiting_you": "waiting for you",
+        "waiting": "waiting",
+        "last_read": "last read",
+        "never": "never",
+        "ok": "ok",
+        "paused_state": "paused",
+        "needs_attention": "needs attention",
+        "running": "running",
+        "snoozed_until": "Snoozed until",
+        "done": "Done",
+        "accepted": "Accepted",
+        "dismissed": "Dismissed",
+        "now_open_task": "it is now an open task",
+        "not_tracked": "it will not be tracked",
+        "approved": "Approved",
+        "denied": "Denied",
+        "ready_to_send": "it is ready to send",
+        "will_not_proposed": "it will not be proposed again unchanged",
+        "evidence": "Evidence",
+        "next_action": "Next action",
+        "pending_actions": "Pending actions",
+        "none": "none",
+        "task": "Task",
+        "state": "State",
+        "observed": "seen",
+        "briefing_calendar": "Calendar",
+        "briefing_due_today": "Due today",
+        "briefing_due_week": "Due this week",
+        "briefing_overdue": "Overdue",
+        "briefing_stale": "Stale",
+        "briefing_waiting": "Waiting for you",
+        "briefing_sources": "Sources",
+        "briefing_daily": "Daily briefing",
+        "briefing_weekly": "Weekly briefing",
+        "all_day": "all day",
+        "untitled": "untitled",
+        "s_proposed": "proposed",
+        "s_active": "open",
+        "s_waiting_user": "waiting for you",
+        "s_waiting_external": "waiting",
+        "s_blocked": "blocked",
+        "s_closed": "done",
+        "s_cancelled": "dropped",
+        "why_this_task": "Why this task",
+        "seen_in": "Seen in",
+        "messages": "messages",
+        "message": "message",
+        "no_longer_kept": "text no longer kept",
+        "next_step": "Next step",
+        "waiting_for_you_n": "waiting for you",
+        "sources_active": "active",
+        "first_read": "ok",
+        "more_tasks": "more",
+        "not_running": "not running",
+        "expired": "expired",
+        "not_waiting": "Not waiting for a decision",
+        "it_is": "it is",
+        "not_active_task": "not an active task",
+        "no_reminder_to_move": "so it has no reminder to move",
+        "nothing_changed": "Nothing changed",
+        "only_proposed": "Only proposed, not your task yet.",
+        "is_already": "is already",
+        "queued_dropped": "Queued work for it was dropped",
+        "control_chat_paused": (
+            "This is the control chat's own connection: /correct is refused until /resume."
+        ),
     },
     "pt": {
         "added": "Adicionado",
@@ -647,6 +861,122 @@ LABELS: dict[str, dict[str, str]] = {
         "no_date": "sem data",
         "date_only": "só a data",
         "more": "mais",
+        "by": "até",
+        "invitation": "Convite",
+        "new_task": "Nova tarefa",
+        "possible_task": "Possível tarefa",
+        "date_unclear": "Data incerta",
+        "source": "Fonte",
+        "was_due": "era para",
+        "due_cap": "Para",
+        "more_new_tasks": "tarefas novas",
+        "more_new_task": "tarefa nova",
+        "reminders_together": "lembretes chegaram ao mesmo tempo",
+        "waiting_approval": "À espera da tua aprovação",
+        "approval_rule": (
+            "Nada mudou ainda. Só a linha exata de aprovação aprova; \u201csim\u201d não chega."
+        ),
+        "valid_until": "Válido até",
+        "needs_your_ok": "Precisa do teu OK",
+        "add_to_calendar_q": "Adicionar ao calendário?",
+        "task_prepared": "Tarefa preparada",
+        "status_proposed": "há um próximo passo para rever",
+        "status_needs_context": "falta contexto",
+        "status_blocked": "precisa de ti",
+        "status_finished": "preparação concluída",
+        "still_open": "Ainda em aberto",
+        "open_questions": "perguntas em aberto",
+        "open_question": "pergunta em aberto",
+        "changes_wait": "alterações esperam a tua aprovação",
+        "change_waits": "alteração espera a tua aprovação",
+        "options": "opções",
+        "option": "opção",
+        "one_way": "só ida",
+        "direct": "direto",
+        "stop": "escala",
+        "stops": "escalas",
+        "seen": "Visto",
+        "not_confirmed": "disponibilidade não confirmada",
+        "nothing_booked": "Nada foi reservado.",
+        "book_at": "Reserva em",
+        "flights": "voos",
+        "flight": "voo",
+        "sign_in_again": "volta a iniciar sessão",
+        "refused_access": "A Google recusou o início de sessão ou o acesso.",
+        "open_tasks": "Tarefas abertas",
+        "proposed": "Propostas",
+        "no_open_tasks": "Sem tarefas abertas.",
+        "status": "Estado",
+        "sources": "Fontes",
+        "tasks": "Tarefas",
+        "approvals": "Aprovações",
+        "open": "abertas",
+        "waiting_you": "à tua espera",
+        "waiting": "à espera",
+        "last_read": "última leitura",
+        "never": "nunca",
+        "ok": "ok",
+        "paused_state": "em pausa",
+        "needs_attention": "precisa de atenção",
+        "running": "a funcionar",
+        "snoozed_until": "Adiado para",
+        "done": "Feito",
+        "accepted": "Aceite",
+        "dismissed": "Descartado",
+        "now_open_task": "agora é uma tarefa aberta",
+        "not_tracked": "não vai ser acompanhado",
+        "approved": "Aprovado",
+        "denied": "Recusado",
+        "ready_to_send": "está pronto para enviar",
+        "will_not_proposed": "não será proposto outra vez sem mudanças",
+        "evidence": "Provas",
+        "next_action": "Próximo passo",
+        "pending_actions": "Ações pendentes",
+        "none": "nenhuma",
+        "task": "Tarefa",
+        "state": "Estado",
+        "observed": "visto",
+        "briefing_calendar": "Calendário",
+        "briefing_due_today": "Para hoje",
+        "briefing_due_week": "Para esta semana",
+        "briefing_overdue": "Em atraso",
+        "briefing_stale": "Paradas",
+        "briefing_waiting": "À tua espera",
+        "briefing_sources": "Fontes",
+        "briefing_daily": "Resumo do dia",
+        "briefing_weekly": "Resumo da semana",
+        "all_day": "o dia todo",
+        "untitled": "sem título",
+        "s_proposed": "proposta",
+        "s_active": "aberta",
+        "s_waiting_user": "à tua espera",
+        "s_waiting_external": "à espera",
+        "s_blocked": "bloqueada",
+        "s_closed": "concluída",
+        "s_cancelled": "descartada",
+        "why_this_task": "Porque esta tarefa",
+        "seen_in": "Vista em",
+        "messages": "mensagens",
+        "message": "mensagem",
+        "no_longer_kept": "texto já não guardado",
+        "next_step": "Próximo passo",
+        "waiting_for_you_n": "à tua espera",
+        "sources_active": "ativas",
+        "first_read": "ok",
+        "more_tasks": "mais",
+        "not_running": "parado",
+        "expired": "expirada",
+        "not_waiting": "Não está à espera de decisão",
+        "it_is": "está",
+        "not_active_task": "não é uma tarefa ativa",
+        "no_reminder_to_move": "por isso não tem lembrete para mover",
+        "nothing_changed": "Nada mudou",
+        "only_proposed": "Só proposta, ainda não é tua.",
+        "is_already": "já está",
+        "queued_dropped": "O trabalho em fila foi cancelado",
+        "control_chat_paused": (
+            "É a ligação do próprio chat de controlo: /correct é recusado até /resume."
+        ),
     },
 }
 
@@ -708,9 +1038,11 @@ __all__ = [
     "DATE_FORMAT",
     "EN_DASH",
     "GLYPHS",
+    "KIND_GLYPHS",
     "LABELS",
     "MAX_SPANS",
     "REASON",
+    "WHY_MARK",
     "Mark",
     "Marker",
     "RecordLine",
@@ -718,14 +1050,18 @@ __all__ = [
     "Styled",
     "StyledBuilder",
     "ascii_line",
+    "commands_as_code",
     "compose_blocks",
     "decode_format",
+    "due_plain",
     "encode_format",
     "format_for",
+    "kind_glyph",
     "label",
     "markdown_to_styled",
     "noon_unix",
     "reason",
     "utf16_units",
     "validate_entities",
+    "when_plain",
 ]

@@ -54,7 +54,7 @@ async def test_the_departure_airport_the_owner_set_is_used_when_nothing_is_confi
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "LIS to BRU" in notice and flight.replay.runs == 1
+    assert "LIS → BRU" in notice and flight.replay.runs == 1
 
 
 async def test_the_owners_stated_airport_wins_over_the_configured_one(tmp_path: Path) -> None:
@@ -67,7 +67,7 @@ async def test_the_owners_stated_airport_wins_over_the_configured_one(tmp_path: 
         ).set_departure_airport(chat_ctx(), "LIS")  # fmt: skip
     async with running(flight.supervisor()):
         await flight.until_notices(1)
-    assert "LIS to OPO" in flight.notices()[0]
+    assert "LIS → OPO" in flight.notices()[0]
 
 
 async def test_a_price_limit_and_a_stops_limit_narrow_the_search_itself(tmp_path: Path) -> None:
@@ -83,7 +83,7 @@ async def test_a_price_limit_and_a_stops_limit_narrow_the_search_itself(tmp_path
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "1 option(s) found" in notice and "120.00 EUR" in notice and "121.00" not in notice
+    assert "1 flight" in notice and "120.00 EUR" in notice and "121.00" not in notice
     search = query(
         flight.rig.db,
         "SELECT b.body FROM source_events e JOIN source_bodies b ON b.content_hash = e.content_hash"
@@ -151,7 +151,7 @@ async def test_the_owners_notes_reach_the_specialist_for_a_flight_preparation(
         await flight.until_notices(1)
     assert "owner_notes" in flight.model.prompts[-1]
     assert "aisle seat" in flight.model.prompts[-1]
-    assert "3 option(s) found" in flight.notices()[0]  # and the preparation went through
+    assert "3 flights" in flight.notices()[0]  # and the preparation went through
 
 
 async def test_without_notes_the_specialists_context_is_exactly_what_it_was(

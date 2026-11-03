@@ -462,7 +462,7 @@ def test_status_draws_the_dashboard_without_flags_and_the_old_text_with_them(
         assert heading in out
     assert not out.startswith("Status (")
     old = call(rig, monkeypatch, "status", "--db", str(rig.db), "--owner", OWNER)
-    assert old[0] == 0 and old[1].startswith("Status (personal mode)")
+    assert old[0] == 0 and old[1].startswith("Status \u00b7 ")
 
 
 def test_status_is_content_free_and_masks_the_account(

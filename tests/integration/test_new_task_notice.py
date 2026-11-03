@@ -123,8 +123,7 @@ def test_a_new_obligation_is_announced_once_with_its_kind_id_and_title_and_none_
     assert report.delivered == 1
     (text,) = sent(w)
     assert text == (
-        f"New task (travel), due date unclear. ID {w.obligation_id}. "
-        f"/why {w.obligation_id} shows the evidence.\nTask: {TITLE}"
+        f"\U0001f195 \u2708\ufe0f New task \u00b7 date unclear\n{TITLE}\n\n{w.obligation_id}"
     )
     assert "Natal" not in text  # the title is shown, the source's due wording is not
     (action,) = rows(w.store, "SELECT state, capability, obligation_id FROM actions")
@@ -142,7 +141,7 @@ def test_a_resolved_due_day_is_shown_as_a_day_and_an_unclear_one_never_as_a_date
             "due": TimeWindow(start_day=date(2026, 12, 24), zone="Europe/Brussels", uncertain=False)
         }
     )
-    assert "due 2026-12-24." in render_new_task_notice(resolved)
+    assert "due 2026-12-24\n" in render_new_task_notice(resolved).text
     instant = resolved.model_copy(
         update={
             "due": TimeWindow(
@@ -150,7 +149,7 @@ def test_a_resolved_due_day_is_shown_as_a_day_and_an_unclear_one_never_as_a_date
             )
         }
     )
-    assert "due 2027-01-22." in render_new_task_notice(instant)
+    assert "due 2027-01-22\n" in render_new_task_notice(instant).text
     # D4.10 resolves "Friday" to a one-day window whose end is exclusive: the due day is the first.
     friday = resolved.model_copy(
         update={
@@ -162,12 +161,12 @@ def test_a_resolved_due_day_is_shown_as_a_day_and_an_unclear_one_never_as_a_date
             )
         }
     )
-    assert "due 2026-10-30." in render_new_task_notice(friday)
+    assert "due 2026-10-30\n" in render_new_task_notice(friday).text
     unclear = resolved.model_copy(
         update={"due": TimeWindow(start_day=date(2026, 12, 24), label="Natal", uncertain=True)}
     )
-    text = render_new_task_notice(unclear)
-    assert "due date unclear" in text and "2026-12-24" not in text and "Natal" not in text
+    text = render_new_task_notice(unclear).text
+    assert "date unclear" in text and "2026-12-24" not in text and "Natal" not in text
 
 
 def test_an_invited_obligation_names_both_commands(w: World) -> None:
@@ -178,9 +177,7 @@ def test_an_invited_obligation_names_both_commands(w: World) -> None:
 
     text = sent(w)[-1]
     assert text == (
-        f"New task invitation (meeting), due 2026-10-30. ID {invited_id}. "
-        f"/why {invited_id} shows the evidence; /accept {invited_id} keeps it, "
-        f"/dismiss {invited_id} drops it.\nTask: {INVITED_TITLE}"
+        f"\U0001f195 \U0001f465 Invitation \u00b7 due 2026-10-30\n{INVITED_TITLE}\n\n{invited_id}"
     )
     assert not text.startswith("/")  # a notice can never be mistaken for a command
 
@@ -313,11 +310,13 @@ async def test_the_supervisor_announces_a_new_obligation_once_across_ticks_and_r
     async with running(rig.supervisor(OWNER)):  # a restart on the same database
         await rig.vt.run_for(timedelta(minutes=10))
 
-    notices = [r.text for r in channel.adapter.log if r.text.startswith("New task")]
-    reminders = [r.text for r in channel.adapter.log if r.text.startswith("Possible task")]
-    assert len(notices) == 1 and notices[0].startswith("New task (travel), due date unclear. ID ")
+    notices = [r.text for r in channel.adapter.log if is_notice(r.text)]
+    reminders = [r.text for r in channel.adapter.log if r.text.startswith("\u23f0 Possible task")]
+    assert len(notices) == 1 and notices[0].startswith(
+        "\U0001f195 \u2708\ufe0f New task \u00b7 date unclear\n"
+    )
     assert len(reminders) == 1  # the 08:00 digest reminder is a different message
-    assert notices[0].endswith(f"\nTask: {TITLE}")
+    assert TITLE in notices[0].split("\n")[1]
     assert world.obligation_id in notices[0]
 
 
@@ -328,7 +327,7 @@ async def test_without_the_flag_the_supervisor_sends_reminders_only(tmp_path: Pa
     async with running(rig.supervisor(OWNER)):
         await rig.vt.run_for(timedelta(minutes=10))
 
-    assert [r.text for r in channel.adapter.log if r.text.startswith("New task")] == []
+    assert [r.text for r in channel.adapter.log if is_notice(r.text)] == []
 
 
 def test_an_invitation_whose_source_the_owner_erased_gets_no_notice(w: World) -> None:
@@ -344,7 +343,12 @@ def test_an_invitation_whose_source_the_owner_erased_gets_no_notice(w: World) ->
 
 # --- the hourly cap (D3.17 item 2) --------------------------------------------------------------
 
-OVERFLOW_LINE = re.compile(r"\+(\d+) more new tasks, see /tasks")
+OVERFLOW_LINE = re.compile("\U0001f195 \\+(\\d+) more new tasks?\n\n/tasks")
+
+
+def is_notice(text: str) -> bool:
+    """A new-task notice, not the overflow line: both start with the new marker."""
+    return text.startswith("\U0001f195") and not text.startswith("\U0001f195 +")
 
 
 def flood(w: World, count: int, *, first: int = 0) -> list[str]:
@@ -414,7 +418,7 @@ def test_a_flood_of_invitations_gives_at_most_the_cap_plus_one_line_and_loses_no
 
     folded = run_passes(w, 59, per_hour=10)
 
-    notices = [text for text in sent(w) if text.startswith("New task")]
+    notices = [text for text in sent(w) if is_notice(text)]
     lines = overflow_lines(w)
     assert len(sent(w)) <= 10 + 1  # the cap, plus the one overflow line
     assert len(notices) == 10 and len(lines) == 1
@@ -423,7 +427,7 @@ def test_a_flood_of_invitations_gives_at_most_the_cap_plus_one_line_and_loses_no
     assert counted == folded == 51 - 10
     assert len(notices) + counted == 51
     # Content-free: a number and a command, nothing a source said.
-    assert lines[0] == f"+{counted} more new tasks, see /tasks"
+    assert lines[0] == f"\U0001f195 +{counted} more new tasks\n\n/tasks"
     assert not any("Synthetic" in line or INVITED_TITLE in line for line in lines)
 
 
@@ -449,7 +453,7 @@ def test_a_new_obligation_after_the_line_is_announced_once_the_hour_has_passed(w
 
     w.clock.advance(timedelta(minutes=61))
     run_passes(w, 5, per_hour=3)
-    announced = [text for text in sent(w)[4:] if text.startswith("New task")]
+    announced = [text for text in sent(w)[4:] if is_notice(text)]
     assert len(announced) == 2 and all(any(i in text for i in late) for text in announced)
     assert len(overflow_lines(w)) == 1
 
@@ -479,7 +483,7 @@ def test_a_refused_overflow_line_is_retried_and_covers_nothing_until_it_is_sent(
 
     delivered = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
     assert delivered.folded == 5
-    assert overflow_lines(w) == ["+5 more new tasks, see /tasks"]
+    assert overflow_lines(w) == ["\U0001f195 +5 more new tasks\n\n/tasks"]
     assert count(w.store, "actions", "capability = 'notify_owner'") == 3  # one action, retried
 
 
@@ -490,7 +494,7 @@ def test_the_cap_defaults_from_the_setting(w: World, monkeypatch: pytest.MonkeyP
     for _ in range(5):
         deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock)
 
-    assert len([t for t in sent(w) if t.startswith("New task")]) == 3
+    assert len([t for t in sent(w) if is_notice(t)]) == 3
     assert len(overflow_lines(w)) == 1
 
 
@@ -564,7 +568,7 @@ def test_the_only_waiting_obligation_dismissed_mid_pass_does_not_crash_the_overf
     report = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=1)
 
     # Counted and covered from the same read, so the line is consistent and nothing escapes.
-    assert report.folded == 1 and overflow_lines(w) == ["+1 more new tasks, see /tasks"]
+    assert report.folded == 1 and overflow_lines(w) == ["\U0001f195 +1 more new task\n\n/tasks"]
 
 
 def test_an_empty_waiting_set_sends_no_overflow_line(w: World) -> None:
@@ -615,4 +619,4 @@ def test_after_the_hour_the_cap_is_free_again_and_waiters_are_announced(w: World
 
     w.clock.advance(timedelta(minutes=61))
     deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
-    assert any(text.startswith("New task") for text in sent(w)[2:])
+    assert any(is_notice(text) for text in sent(w)[2:])

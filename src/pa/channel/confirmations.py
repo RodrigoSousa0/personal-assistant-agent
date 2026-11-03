@@ -32,6 +32,7 @@ result or any log line, so no model message can contain one.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import unicodedata
 from collections.abc import Callable, Mapping
@@ -42,6 +43,7 @@ from typing import Protocol
 
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter, send_hold
 from pa.actions.approvals import ApprovalService
+from pa.actions.calendar_events import parse_create
 from pa.actions.notice_buttons import (
     CONFIRMATION_TEMPLATE,
     ButtonKind,
@@ -52,16 +54,17 @@ from pa.actions.notice_buttons import (
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService, ProposedAction, StoredAction
 from pa.channel.notifications import notify_owner_payload
-from pa.channel.owner_text import RecordLine
+from pa.channel.owner_text import GLYPHS, Mark, Marker, RecordLine, Styled, StyledBuilder, label
 from pa.channel.previews import render_preview
 from pa.channel.result_lines import (
-    IN_PROGRESS_LINE,
     NEEDS_CONFIRMATION_REASON,
-    UNKNOWN_LINE,
     effect_line,
+    in_progress_line,
     needs_confirmation_line,
     not_done,
+    one_line,
     refusal_line,
+    unknown_line,
 )
 from pa.channel.transport_language import DEFAULT_LANGUAGE
 from pa.core.clock import Clock
@@ -116,11 +119,11 @@ def confirmation_request(proposed: ProposedAction) -> ConfirmationRequest:
     return ConfirmationRequest(str(proposed.proposal.action_id))
 
 
-def _refused(category: ErrorCategory) -> RecordLine:
+def _refused(category: ErrorCategory, language: str | None = None) -> RecordLine:
     """The owner-facing refusal phrase, with its typed category kept in the activity log: the
     phrase never shows the category, and nothing else records it on this path."""
     log_activity("refused", category.value)
-    return refusal_line(category)
+    return refusal_line(category, language)
 
 
 def clean_preview(text: str) -> str:
@@ -160,6 +163,36 @@ def _waiting_preview(ctx: TrustedContext, store: Store, request: ConfirmationReq
     return _waiting(ctx, store, request)[1]
 
 
+def confirmation_notice(action: StoredAction, preview: str, language: str | None = None) -> Styled:
+    """The one notice that asks for a tap:
+
+        \U0001f4c5 Add to your calendar?
+        Lunch with Ana
+        2026-10-30 13:00-14:00
+
+    A calendar create is built from its typed payload (title in bold, the window with its date
+    drawn as a date). Any other change shows the stored preview under a short heading, so a move
+    or a delete reads the same as before. The buttons are the answer; there is no hint line."""
+    event = None
+    if (
+        action.payload is not None
+        and action.payload.capability is CapabilityId.CALENDAR_CREATE_EVENT
+    ):
+        with contextlib.suppress(PaError):
+            event = parse_create(action.payload)
+    builder = StyledBuilder()
+    if event is None:
+        builder.add(f"{GLYPHS[Marker.WAITING][0]} ")
+        builder.add(label("needs_your_ok", language), Mark.STRONG).add(f"\n{preview}")
+        return builder.build()
+    builder.add("\U0001f4c5 ").add(label("add_to_calendar_q", language), Mark.STRONG)
+    title = one_line(event.title)
+    if title:
+        builder.add("\n").add(title, Mark.STRONG)
+    builder.add("\n").window(event.start, event.end)
+    return builder.build()
+
+
 class ConfirmationStatus(StrEnum):
     ASKED = "asked"  # shown; the answer comes later (a tap)
     CONFIRMED = "confirmed"  # the owner said yes and the change is verified
@@ -195,6 +228,7 @@ def _settled(
     stored: StoredAction | None,
     payload_line: Callable[[DispatchOutcome], str],
     fallback: ErrorCategory,
+    language: str | None = None,
 ) -> ConfirmedDispatch:
     """The real state of an action another pass may have moved: what the owner is told is read
     from the store, not guessed from the refusal that the claim returned."""
@@ -204,14 +238,14 @@ def _settled(
             DispatchOutcome.CONFIRMED, payload_line(DispatchOutcome.CONFIRMED), state
         )
     if state is ActionState.UNKNOWN:
-        return ConfirmedDispatch(DispatchOutcome.UNKNOWN, UNKNOWN_LINE, state)
+        return ConfirmedDispatch(DispatchOutcome.UNKNOWN, unknown_line(language), state)
     if state is ActionState.DISPATCHING:
-        return ConfirmedDispatch(None, IN_PROGRESS_LINE, state)
+        return ConfirmedDispatch(None, in_progress_line(language), state)
     if state is ActionState.KNOWN_NOT_SENT:
         return ConfirmedDispatch(
             DispatchOutcome.KNOWN_NOT_SENT, payload_line(DispatchOutcome.KNOWN_NOT_SENT), state
         )
-    return ConfirmedDispatch(None, _refused(fallback), state)
+    return ConfirmedDispatch(None, _refused(fallback, language), state)
 
 
 def dispatch_confirmed(
@@ -220,6 +254,7 @@ def dispatch_confirmed(
     action_id: ActionId,
     effects: Mapping[CapabilityId, EffectAdapter],
     now: datetime,
+    language: str | None = None,
 ) -> ConfirmedDispatch:
     """Send a confirmed (`ready`) action once and say what really happened.
 
@@ -235,20 +270,20 @@ def dispatch_confirmed(
     payload = None if stored is None else stored.payload
     adapter = None if payload is None else effects.get(payload.capability)
     if stored is None or payload is None or adapter is None:
-        return ConfirmedDispatch(None, _refused(ErrorCategory.SOURCE_UNAVAILABLE))
+        return ConfirmedDispatch(None, _refused(ErrorCategory.SOURCE_UNAVAILABLE, language))
 
     def line_for(outcome: DispatchOutcome) -> str:
         try:
-            return effect_line(payload, outcome)
+            return effect_line(payload, outcome, language)
         except PaError:
-            return not_done(ErrorCategory.VERIFIER_FAILED.value)
+            return not_done(ErrorCategory.VERIFIER_FAILED.value, language)
 
     if stored.state is not ActionState.READY:
-        return _settled(stored, line_for, ErrorCategory.PERMISSION_DENIED)
+        return _settled(stored, line_for, ErrorCategory.PERMISSION_DENIED, language)
     try:
         result = Outbox(store).dispatch(ctx, action_id, adapter, now)
     except PaError as exc:
-        return _settled(actions.get(ctx, action_id), line_for, exc.category)
+        return _settled(actions.get(ctx, action_id), line_for, exc.category, language)
     return ConfirmedDispatch(result.outcome, line_for(result.outcome), ActionState(result.outcome))
 
 
@@ -286,12 +321,14 @@ class TelegramConfirmations:
             if existing is not None:
                 return asked if existing else self._not_done(ErrorCategory.KNOWN_NOT_SENT)
             token = self._token_for(action, now)
+            notice = confirmation_notice(action, preview)
             payload = with_buttons(
                 notify_owner_payload(
                     self._ctx.owner_id,
                     target=self._adapter.chat_id,
-                    text=preview,
+                    text=notice.text,
                     template=CONFIRMATION_TEMPLATE,
+                    format=notice.format(),
                 ),
                 (
                     NoticeButton(ButtonKind.CONFIRM, token),

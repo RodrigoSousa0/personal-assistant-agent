@@ -83,11 +83,12 @@ def sent(w: World) -> list[str]:
 def test_the_notice_names_the_source_and_the_fix_and_claims_no_cause(
     provider: str, name: str
 ) -> None:
-    text = render_consent_notice(provider)
+    text = render_consent_notice(provider).text
     assert name in text and "john onboard google" in text and "refused" in text
     # A 403 can also be "API not enabled" or "calendar no longer shared": it must not say expired.
     assert "expire" not in text.lower() and "revoke" not in text.lower()
-    assert "\n" not in text and len(text) < 140
+    assert text.count("\n") == 3 and len(text) < 140
+    assert text.splitlines()[-1] == "john onboard google"  # the command is last, once
 
 
 def test_two_refused_runs_in_a_row_send_one_notice(w: World) -> None:
@@ -147,7 +148,7 @@ def test_each_failing_source_gets_its_own_notice_naming_it(w: World) -> None:
     assert (report.affected, report.delivered) == (2, 2)
     assert send(w).delivered == 0
     assert sorted(sent(w)) == sorted(
-        [render_consent_notice("gmail"), render_consent_notice("google_calendar")]
+        [render_consent_notice("gmail").text, render_consent_notice("google_calendar").text]
     )
 
 

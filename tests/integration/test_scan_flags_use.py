@@ -199,7 +199,7 @@ async def test_when_every_source_is_flagged_the_preparation_proceeds_and_the_not
         assert FLAGGED_SOURCES_CONSTRAINT in publication.result.constraints
         obligation = ObligationService(r.store).get_obligation(r.ctx, r.seed.obligation_id)
         assert obligation is not None
-        notice = render_prepared_notice(obligation, publication)
+        notice = render_prepared_notice(obligation, publication).text
         assert FLAGGED_NOTICE in notice
         # Fixed text only: nothing of the source is in the notice.
         assert "saved addresses" not in notice and "example.invalid" not in notice

@@ -302,7 +302,9 @@ def telegram_says(rig: Rig, text: str) -> tuple[str, bool]:
 def same_words(text: str) -> str:
     """The reply with the random part of each ID removed: two worlds built the same way differ
     only in the IDs that are drawn at random."""
-    return re.sub(r"\b(obl|fact|act|evt|entity)_[0-9a-f]{32}\b", r"\1_ID", text)
+    # Whitespace is collapsed: a terminal wraps a long line at its own width (Windows differs from
+    # Linux), and a wrap changes line breaks, never words.
+    return " ".join(re.sub(r"\b(obl|fact|act|evt|entity)_[0-9a-f]{32}\b", r"\1_ID", text).split())
 
 
 @pytest.mark.parametrize("word", sorted(SAMPLES))

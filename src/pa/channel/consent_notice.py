@@ -37,6 +37,7 @@ from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.channel.notifications import notify_owner_payload
+from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, label
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId
 from pa.core.models import (
@@ -86,14 +87,20 @@ class ConsentNoticeReport:
     held: bool = False
 
 
-def render_consent_notice(provider: str) -> str:
+def render_consent_notice(provider: str, language: str | None = None) -> Styled:
     """The one message for a source: its name, what happened and the command. Nothing the
-    provider said, and no claim about why."""
+    provider said, and no claim about why.
+
+        \u26a0\ufe0f Gmail: sign in again
+        Google refused the sign-in or access.
+
+        john onboard google
+    """
     name = SOURCE_NAMES[provider]
-    return (
-        f"Google refused the sign-in or access for {name}. "
-        f"Run {owner_command('onboard', 'google')} to sign in again."
-    )
+    builder = StyledBuilder().add(f"{GLYPHS[Marker.UNKNOWN][0]} ")
+    builder.add(f"{name}: {label('sign_in_again', language)}", Mark.STRONG)
+    builder.add(f"\n{label('refused_access', language)}\n\n")
+    return builder.add(owner_command("onboard", "google"), Mark.CODE).build()
 
 
 def deliver_consent_notice(
@@ -122,11 +129,13 @@ def deliver_consent_notice(
     now = clock.now()
     counts = {"delivered": 0, "unknown": 0, "known_not_sent": 0, "deferred": 0, "failed": 0}
     for row in found:
+        notice = render_consent_notice(row["provider"])
         payload = notify_owner_payload(
             ctx.owner_id,
             target=adapter.chat_id,
-            text=render_consent_notice(row["provider"]),
+            text=notice.text,
             template=CONSENT_NOTICE_TEMPLATE,
+            format=notice.format(),
         )
         last_success = row["last_success"] if row["last_success"] is not None else "never"
         intent_key = f"{CONSENT_NOTICE_TEMPLATE}:{row['connection_id']}:{last_success}"
