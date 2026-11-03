@@ -57,6 +57,7 @@ from pa.channel.confirmations import (
     TelegramConfirmations,
 )
 from pa.channel.notifications import MAX_ATTEMPTS, notice_buttons, notify_owner_payload
+from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, kind_glyph, label
 from pa.channel.previews import notice_title, render_new_task_notice, render_preview
 from pa.channel.quiet_hours import QuietHours
 from pa.channel.status import read_status, sync_detail
@@ -380,13 +381,72 @@ def _task_text(task: TaskLine) -> str:
     return f"{task.obligation_id} [{task.kind}] {task.title}{due}"
 
 
-def render_digest(digest: BriefingDigest) -> str:
-    """The code-rendered briefing: the same sections in fixed words, no model involved. Never
-    empty for a digest with content."""
-    text = digest_prompt(digest)
-    if len(text) <= MAX_MESSAGE_CHARS:
-        return text
-    return text[: MAX_MESSAGE_CHARS - 1] + "…"
+def _truncate(styled: Styled, limit: int) -> Styled:
+    """`styled` cut to `limit` characters with an ellipsis; spans cut by the cut are dropped."""
+    if len(styled.text) <= limit:
+        return styled
+    keep = limit - 1
+    spans = tuple(span for span in styled.spans if span.end <= keep)
+    return Styled(styled.text[:keep] + "\u2026", spans)
+
+
+def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled:
+    """The code-rendered briefing: the same sections in short phrases from the catalogue, no
+    model involved. Never empty for a digest with content.
+
+        \U0001f4c5 Daily briefing \u00b7 2026-11-02
+
+        Calendar
+        09:00\u201310:00 Planning sync
+
+        Due today
+        \u2708\ufe0f Call the plumber \u00b7 obl_seed_1
+
+    One item per line, a blank line between groups, each ID once and last as code. Titles were
+    cleaned when the digest was built (`notice_title`)."""
+    heading = label(
+        "briefing_daily" if digest.kind is BriefingKind.DAILY else "briefing_weekly", language
+    )
+    due_heading = label(
+        "briefing_due_today" if digest.kind is BriefingKind.DAILY else "briefing_due_week",
+        language,
+    )
+    builder = StyledBuilder().add("\U0001f4c5 ").add(heading, Mark.STRONG).add(" \u00b7 ")
+    builder.date(digest.day)
+
+    def section(name: str) -> None:
+        builder.add("\n\n").add(name, Mark.STRONG)
+
+    def task(line: TaskLine) -> None:
+        builder.add(f"\n{kind_glyph(line.kind)} {line.title}")
+        if line.due is not None:
+            builder.add(" \u00b7 ").date(date.fromisoformat(line.due))
+        builder.add(" \u00b7 ").add(line.obligation_id, Mark.CODE)
+
+    if digest.events:
+        section(label("briefing_calendar", language))
+        for event in digest.events:
+            when = event.when.replace("-", "\u2013").replace("all day", label("all_day", language))
+            builder.add(f"\n{when} {event.title}")
+    for name, lines in (
+        (due_heading, digest.due),
+        (label("briefing_overdue", language), digest.overdue),
+        (label("briefing_stale", language), digest.stale),
+    ):
+        if lines:
+            section(name)
+            for line in lines:
+                task(line)
+    if digest.pending:
+        section(label("briefing_waiting", language))
+        for item in digest.pending:
+            builder.add(f"\n{GLYPHS[Marker.WAITING][0]} {item.summary} \u00b7 ")
+            builder.add(item.ref, Mark.CODE)
+    if digest.problems:
+        section(label("briefing_sources", language))
+        for problem in digest.problems:
+            builder.add(f"\n{GLYPHS[Marker.UNKNOWN][0]} {problem.source}: {problem.detail}")
+    return _truncate(builder.build(), MAX_MESSAGE_CHARS)
 
 
 def _usable(text: str) -> str | None:
@@ -421,7 +481,7 @@ async def compose(
     key: str,
     *,
     model_lock: anyio.Lock | None = None,
-) -> tuple[str, bool]:
+) -> tuple[Styled, bool]:
     """`(text, used_model)`. One model call at most, counted against a keyed episode before it is
     sent. Any failure, an over-budget prompt included, falls back to `render_digest`."""
     fallback = render_digest(digest)
@@ -440,7 +500,7 @@ async def compose(
         _LOG.warning("briefing composed by code: model call failed (%s)", type(exc).__name__)
         return fallback, False
     usable = None if text is None else _usable(text)
-    return (fallback, False) if usable is None else (usable, True)
+    return (fallback, False) if usable is None else (Styled(usable), True)
 
 
 async def _call(
@@ -558,7 +618,7 @@ def _store_and_send(
     ctx: TrustedContext,
     adapter: OwnerChannelAdapter,
     clock: Clock,
-    text: str,
+    text: str | Styled,
     intent_key: str,
     *,
     template: str,
@@ -566,13 +626,15 @@ def _store_and_send(
     obligation: Obligation | None = None,
 ) -> bool:
     """Propose one notice under `intent_key` and dispatch it. True when it went out now."""
+    styled = Styled(text) if isinstance(text, str) else text
     payload = notify_owner_payload(
         ctx.owner_id,
         target=adapter.chat_id,
-        text=text,
+        text=styled.text,
         template=template,
         obligation_id=None if obligation is None else obligation.obligation_id,
         obligation_revision=None if obligation is None else obligation.revision,
+        format=styled.format(),
     )
     if buttons:
         payload = with_buttons(payload, notice_buttons(ctx.owner_id, intent_key, tuple(buttons)))

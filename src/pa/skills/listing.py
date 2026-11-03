@@ -28,7 +28,10 @@ class SkillListing:
         self, store: Store, clock: Clock, shipped: Sequence[ShippedSkill] | None = None
     ) -> None:
         self._registry = SkillRegistry(store, clock)
-        self._shipped = tuple(shipped_skills() if shipped is None else shipped)
+        # By name, whatever order the caller or the file system gave: every channel lists the same.
+        self._shipped = tuple(
+            sorted(shipped_skills() if shipped is None else shipped, key=lambda s: s.name)
+        )
 
     def render(self, ctx: TrustedContext) -> str:
         require_owner_channel(ctx)

@@ -273,7 +273,7 @@ def test_approve_with_the_exact_line_records_one_approval(rig: Rig) -> None:
 
     assert count(rig.w.store, "approval_decisions") == 1
     assert action_state(rig.w.store, action_id) == "ready"
-    assert rig.fake.sent[0]["text"] == f"Approved {action_id}; it is ready to send."
+    assert rig.fake.sent[0]["text"] == (f"\u2705 Approved \u2014 it is ready to send\n{action_id}")
 
 
 def test_a_forwarded_approve_is_refused_with_the_fixed_text(rig: Rig) -> None:
@@ -410,8 +410,8 @@ def test_minimal_mode_sends_tasks_without_titles_through_the_real_path(tmp_path:
 
         tasks, why = (body["text"] for body in built.fake.sent)
         assert built.w.obligation_id in tasks and "Travel home" not in tasks
-        assert "[active]" in tasks and " due " in tasks
-        assert "Next action: withheld" in why and built.w.obligation_id in why
+        assert tasks.startswith("Open tasks \u00b7 1") and "1. " in tasks
+        assert "Next step" not in why and built.w.obligation_id in why
     finally:
         built.client.close()
         built.w.store.close()

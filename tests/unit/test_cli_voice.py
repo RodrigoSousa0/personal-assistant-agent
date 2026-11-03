@@ -28,28 +28,28 @@ ACT = "act_5d19e0aaaaaaaaaaaaaaaaaaaaaaaaaa"  # pragma: allowlist secret
     [
         (
             "accept",
-            f"Accepted {OBL}; it is now an open task.",
+            f"\U0001f44d Accepted \u2014 it is now an open task\n{OBL}",
             Marker.DONE,
             f"Accepted {OBL}. It is now one of your tasks.",
             None,
         ),
         (
             "dismiss",
-            f"Dismissed {OBL}; it will not be tracked.",
+            f"\U0001f5d1\ufe0f Dismissed \u2014 it will not be tracked\n{OBL}",
             Marker.DONE,
             f"Dismissed {OBL}. John AI will not track it.",
             None,
         ),
         (
             "accept",
-            f"{OBL} is active, not waiting for a decision; nothing changed.",
+            f"\u26a0\ufe0f Not waiting for a decision \u2014 it is open. Nothing changed.\n{OBL}",
             Marker.SKIPPED,
             f"{OBL} is already one of your tasks. Nothing changed.",
             None,
         ),
         (
             "accept",
-            f"{OBL} is closed, not waiting for a decision; nothing changed.",
+            f"\u26a0\ufe0f Not waiting for a decision \u2014 it is done. Nothing changed.\n{OBL}",
             Marker.SKIPPED,
             f"{OBL} is already finished. Nothing changed.",
             None,
@@ -70,14 +70,14 @@ ACT = "act_5d19e0aaaaaaaaaaaaaaaaaaaaaaaaaa"  # pragma: allowlist secret
         ),
         (
             "approve",
-            f"Approved {ACT}; it is ready to send.",
+            f"\u2705 Approved \u2014 it is ready to send\n{ACT}",
             Marker.DONE,
             f"Approved {ACT}. It is ready to send.",
             None,
         ),
         (
             "deny",
-            f"Denied {ACT}; it will not be proposed again unchanged.",
+            f"\u2716\ufe0f Denied \u2014 it will not be proposed again unchanged\n{ACT}",
             Marker.DONE,
             f"Refused {ACT}. John AI will not propose it again unchanged.",
             None,
@@ -94,18 +94,17 @@ def test_handler_replies_are_reworded(
 def test_connection_replies_use_the_friendly_source_name() -> None:
     paused = voice.reword_reply(
         "pause",
-        "Paused con_gmail; generation 3. Queued jobs for it were cancelled and open sync "
-        "batches abandoned.",
+        "\u23f8\ufe0f Paused Gmail. Queued work for it was dropped.\ncon_gmail",
         source_label="Gmail",
     )
     assert paused.text == "Paused Gmail. John AI stops reading it and drops its queued work."
     assert paused.fix == "`/resume gmail` starts it again."
     assert voice.reword_reply(
-        "resume", "Resumed con_gmail; generation 4.", source_label="Gmail"
+        "resume", "\u25b6\ufe0f Resumed Gmail.\ncon_gmail", source_label="Gmail"
     ).text == ("Resumed Gmail. John AI reads it again.")
     already = voice.reword_reply(
         "pause",
-        "con_gmail is already paused; nothing changed (generation 3).",
+        "\u26a0\ufe0f Gmail is already paused. Nothing changed.\ncon_gmail",
         source_label="Gmail",
     )
     assert (already.marker, already.text) == (

@@ -344,7 +344,9 @@ def test_the_telegram_notice_shows_the_stored_preview_and_refuses_an_action_that
 ) -> None:
     proposed = rig.tainted_create()
     result = rig.confirmations().present(ConfirmationRequest(str(proposed.proposal.action_id)))
-    assert rig.fake.sent[0]["text"] == proposed.proposal.preview
+    assert rig.fake.sent[0]["text"] == (
+        "\U0001f4c5 Add to your calendar?\nDentist\n2026-10-30 15:00\u201316:00"
+    )
     assert result.line == f"\U0001f449 Needs confirmation: {proposed.proposal.preview}"
 
     again = rig.confirmations().present(ConfirmationRequest("act_nope"))
@@ -720,18 +722,19 @@ def test_a_stranger_cannot_accept_an_invitation(rig: TapRig) -> None:
 def test_a_new_task_notice_shows_the_title_on_a_second_line(rig: TapRig) -> None:
     deliver_new_task_notices(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock)
 
-    first, second = rig.fake.sent[0]["text"].split("\n")
-    assert first.startswith("New task (travel), due date unclear. ID ")
-    assert second == "Task: Travel home for Christmas"
+    first, second, blank, last = rig.fake.sent[0]["text"].split("\n")
+    assert first == "\U0001f195 \u2708\ufe0f New task \u00b7 date unclear"
+    assert second == "Travel home for Christmas" and blank == ""
+    assert last == rig.w.obligation_id
 
 
-def test_minimal_reply_mode_sends_the_first_line_only(tmp_path: Path) -> None:
+def test_minimal_reply_mode_sends_the_first_and_the_last_line_only(tmp_path: Path) -> None:
     built = build_tap_rig(tmp_path, minimal=True)
     try:
         deliver_new_task_notices(built.w.ctx, built.w.store, built.adapter, built.w.clock)
         (text,) = [m["text"] for m in built.fake.sent]
-        assert "\n" not in text and "Travel home" not in text and "Task:" not in text
-        assert built.w.obligation_id in text  # the ID and the commands stay
+        assert text.count("\n") == 2 and "Travel home" not in text
+        assert text.endswith(built.w.obligation_id)  # the ID stays
         assert "reply_markup" in built.fake.sent[0]  # the buttons stay
     finally:
         built.close()

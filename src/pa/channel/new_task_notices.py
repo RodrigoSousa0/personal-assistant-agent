@@ -38,6 +38,7 @@ from pa.actions.notice_buttons import ButtonKind, with_buttons
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.channel.notifications import MAX_ATTEMPTS, notice_buttons, notify_owner_payload
+from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, label
 from pa.channel.previews import render_new_task_notice
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId
@@ -115,10 +116,18 @@ class NewTaskReport:
     held: bool = False
 
 
-def render_new_task_overflow(waiting: int) -> str:
-    """The one line that stands for every notice the hourly cap held back. A number and a
-    command, nothing the sources said."""
-    return f"+{waiting} more new tasks, see /tasks"
+def render_new_task_overflow(waiting: int, language: str | None = None) -> Styled:
+    """The one message that stands for every notice the hourly cap held back. A number and a
+    command, nothing the sources said.
+
+        🆕 +3 more new tasks
+
+        /tasks
+    """
+    noun = label("more_new_task" if waiting == 1 else "more_new_tasks", language)
+    builder = StyledBuilder().add(f"{GLYPHS[Marker.NEW][0]} ")
+    builder.add(f"+{waiting} {noun}", Mark.STRONG)
+    return builder.add("\n\n").add("/tasks", Mark.CODE).build()
 
 
 def _scope(ctx: TrustedContext, now: datetime) -> tuple[object, ...]:
@@ -211,7 +220,7 @@ def deliver_new_task_notices(
             counts["known_not_sent"] += 1
 
     def send(
-        payload: ActionPayload, intent_key: str, plain: ActionPayload | None = None
+        payload: ActionPayload, intent_key: str, plain: tuple[ActionPayload, ...] = ()
     ) -> DispatchOutcome | None:
         """Propose and dispatch one message; None when nothing was sent from here. `plain` is the
         same notice without buttons: a notice stored before buttons existed has the same intent
@@ -231,8 +240,8 @@ def deliver_new_task_notices(
                 return outbox.retry_known_not_sent(ctx, action_id, adapter, now).outcome
             return None  # confirmed, in flight or unresolved: nothing to send from here
         except PaError as exc:
-            if exc.category is ErrorCategory.AMBIGUOUS and plain is not None:
-                return send(plain, intent_key)
+            if exc.category is ErrorCategory.AMBIGUOUS and plain:
+                return send(plain[0], intent_key, plain[1:])
             if exc.category in {
                 ErrorCategory.SOURCE_UNAVAILABLE,  # the control connection is not active
                 ErrorCategory.KNOWN_NOT_SENT,  # held by recovery: nothing was written
@@ -246,13 +255,15 @@ def deliver_new_task_notices(
         obligation = obligations.get_obligation(ctx, obligation_id)
         if obligation is None:
             continue
+        notice = render_new_task_notice(obligation)
         payload = notify_owner_payload(
             ctx.owner_id,
             target=adapter.chat_id,
-            text=render_new_task_notice(obligation),
+            text=notice.text,
             template=NEW_TASK_TEMPLATE,
             obligation_id=obligation.obligation_id,
             obligation_revision=obligation.revision,
+            format=notice.format(),
         )
         intent_key = f"new_task:{obligation.obligation_id}:{obligation.revision}"
         # An invitation is decided with accept or dismiss (the /accept and /dismiss service), a
@@ -263,7 +274,17 @@ def deliver_new_task_notices(
             else (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
         )
         buttoned = with_buttons(payload, notice_buttons(ctx.owner_id, intent_key, kinds))
-        outcome = send(buttoned, intent_key, payload)
+        # An older build stored this notice without buttons, or without its style: those come
+        # next, so it is resumed as it was stored.
+        bare = notify_owner_payload(
+            ctx.owner_id,
+            target=adapter.chat_id,
+            text=notice.text,
+            template=NEW_TASK_TEMPLATE,
+            obligation_id=obligation.obligation_id,
+            obligation_revision=obligation.revision,
+        )
+        outcome = send(buttoned, intent_key, (payload, bare))
         if outcome is not None:
             tally(outcome)
     folded = _fold_overflow(store, ctx, adapter, now, cap, send)
@@ -303,11 +324,13 @@ def _fold_overflow(
     if _overflow_attempts(store, ctx, now) >= MAX_ATTEMPTS:
         return 0
     waiting = len(waiting_ids)
+    line = render_new_task_overflow(waiting)
     payload = notify_owner_payload(
         ctx.owner_id,
         target=adapter.chat_id,
-        text=render_new_task_overflow(waiting),
+        text=line.text,
         template=OVERFLOW_TEMPLATE,
+        format=line.format(),
     )
     first = waiting_ids[0]
     outcome = send(payload, f"new_task_overflow:{first}:{waiting}")

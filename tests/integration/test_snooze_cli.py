@@ -42,7 +42,7 @@ def test_the_session_snoozes_a_task_named_by_the_start_of_its_id(w: World, tmp_p
     code, out, _ = converse(w, tmp_path, f"/snooze {prefix} 2026-11-03 09:00", "/quit")
 
     assert code == 0 and "Traceback" not in out
-    assert "Snoozed" in out and "2026-11-03 09:00 CET" in out
+    assert "Snoozed" in out and "2026-11-03 09:00" in out
     assert pending(w) == [datetime(2026, 11, 3, 8, 0, tzinfo=UTC)]
 
 

@@ -80,7 +80,7 @@ from pa.channel.owner_router import (
     SourceContent,
     StoredSentMessages,
 )
-from pa.channel.owner_text import format_for
+from pa.channel.owner_text import Styled, commands_as_code, format_for
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.channel.reply_context import QuotedReplies
 from pa.connectors.base import InboundMessage
@@ -111,64 +111,80 @@ ASK_WINDOW = timedelta(hours=1)
 # Fixed refusal text per category. None of it depends on the message.
 REFUSAL_TEXT: dict[ErrorCategory, str] = {
     ErrorCategory.AMBIGUOUS: (
-        "That does not approve anything. To approve, send /approve with the action ID, payload "
-        "hash and nonce from the approval request."
+        "\u26a0\ufe0f That does not approve anything.\n"
+        "To approve, send /approve with the action ID, payload hash and nonce from the "
+        "approval request."
     ),
     ErrorCategory.INVALID_INPUT: (
-        "I did not understand that. Commands: /status, /tasks, /why, /correct, /pause, /resume, "
-        "/accept, /dismiss, /done, /snooze, /deny, /approve, /skills, /sites, /new, "
-        "/forget chat, /help."
+        "\u26a0\ufe0f I did not understand that.\n\n"
+        "Try /tasks, /status or /help. Everything else you can just tell me."
     ),
     ErrorCategory.PERMISSION_DENIED: (
-        "That message cannot be used as a command. It may be a repeat, forwarded, quoted, "
-        "edited, or not matching the request."
+        "\u26a0\ufe0f That message cannot be used as a command.\n"
+        "It may be a repeat, forwarded, quoted, edited, or not matching the request."
     ),
     # What each remaining category says when the error carries no sentence of its own: what
     # happened, then what to do. None of it depends on the message.
     ErrorCategory.STALE_REVISION: (
-        "That changed while you were deciding, so nothing was changed. Send /status to see where "
-        "things stand, then try again."
+        "\u26a0\ufe0f That changed while you were deciding, so nothing was changed.\n"
+        "Send /status to see where things stand, then try again."
     ),
     ErrorCategory.APPROVAL_EXPIRED: (
-        "That approval expired, so nothing was sent. Ask John AI to prepare it again and it will "
-        "send you a new approval line."
+        "\u26a0\ufe0f That approval expired, so nothing was sent.\n"
+        "Ask John AI to prepare it again and it will send you a new approval line."
     ),
     ErrorCategory.SOURCE_UNAVAILABLE: (
-        "John AI could not reach that source, so nothing was changed. It tries again by itself; "
-        "send /status to see what is failing."
+        "\u26a0\ufe0f John AI could not reach that source, so nothing was changed.\n"
+        "It tries again by itself; send /status to see what is failing."
     ),
     ErrorCategory.RATE_LIMITED: (
-        "The service is limiting requests right now, so nothing was changed. Wait a few minutes "
-        "and try again."
+        "\u26a0\ufe0f The service is limiting requests right now, so nothing was changed.\n"
+        "Wait a few minutes and try again."
     ),
     ErrorCategory.BUDGET_EXHAUSTED: (
-        "John AI used its work budget for this, so nothing was changed. Try again later; send "
-        "/status to see where things stand."
+        "\u26a0\ufe0f John AI used its work budget for this, so nothing was changed.\n"
+        "Try again later; send /status to see where things stand."
     ),
-    ErrorCategory.KNOWN_NOT_SENT: ("Nothing was sent. Send /status to see why, then try again."),
+    ErrorCategory.KNOWN_NOT_SENT: (
+        "\u26a0\ufe0f Nothing was sent.\nSend /status to see why, then try again."
+    ),
     ErrorCategory.UNKNOWN_AFTER_DISPATCH: (
-        "It may have been sent, but John AI could not confirm it and will not send it again. "
-        "Check the result yourself."
+        "\u26a0\ufe0f It may have been sent, but John AI could not confirm it and will not "
+        "send it again.\nCheck the result yourself."
     ),
     ErrorCategory.VERIFIER_FAILED: (
-        "John AI could not confirm the result. Check it yourself; send /status to see where "
-        "things stand."
+        "\u26a0\ufe0f John AI could not confirm the result.\n"
+        "Check it yourself; send /status to see where things stand."
     ),
 }
 # The answer to `/help` and to plain text that is not a command (a first "hello"). Fixed: nothing
 # the owner typed is echoed, and it does not start with "/", so it can never read as a command.
 HELP_TEXT = (
-    "Hi, I'm John AI. I read your selected sources and keep your tasks. Ask me about your day, "
-    'for example "What time is my meeting today?". Or try: /status (how things are), /tasks '
-    "(open and proposed tasks), /why <id> (the evidence), /accept <id> or /dismiss <id> "
-    "(proposed tasks), /done <id> (finish a task), /skills (the skills I have), "
-    "/sites (the web sites I may read: list, add a link, remove), /new (start a new conversation), "
-    "/snooze <id> <when> (move a task's reminder), /forget chat (erase our conversation), "
-    "/help (this list). You can also just tell me: "
-    '"remind me to call the dentist Friday at 10", "accept that task", "move my 3pm to 4pm".'
+    "Hi, I'm John AI. I read your selected sources and keep your tasks.\n"
+    "\n"
+    "Ask me about your day, for example \u201cWhat time is my meeting today?\u201d, or tell me "
+    "what to do: \u201cremind me to call the dentist Friday at 10\u201d, \u201caccept that "
+    "task\u201d, \u201cmove my 3pm to 4pm\u201d.\n"
+    "\n"
+    "/tasks \u00b7 open and proposed tasks\n"
+    "/status \u00b7 how things are\n"
+    "/why <id> \u00b7 the evidence\n"
+    "/accept <id> \u00b7 keep a proposed task\n"
+    "/dismiss <id> \u00b7 drop it\n"
+    "/done <id> \u00b7 finish a task\n"
+    "/snooze <id> <when> \u00b7 move a reminder\n"
+    "/skills \u00b7 the skills I have\n"
+    "/sites \u00b7 the web sites I may read\n"
+    "/new \u00b7 start a new conversation\n"
+    "/forget chat \u00b7 erase our conversation\n"
+    "/pause <id> \u00b7 stop reading a source\n"
+    "/resume <id> \u00b7 read it again\n"
+    "/correct <text> \u00b7 fix something I got wrong\n"
+    "/approve and /deny \u00b7 answer an approval request\n"
+    "/help \u00b7 this list"
 )
 DEFAULT_REFUSAL_TEXT = (
-    "That command could not be completed. Send /status to see where things stand."
+    "\u26a0\ufe0f That command could not be completed.\nSend /status to see where things stand."
 )
 
 
@@ -302,13 +318,13 @@ class OwnerChannelLoop:
                 # understand". Only reached for a fresh, unforwarded message from the owner.
                 usage = bare_command_reply(message.text, self._ctx, self._store, now)
                 if usage is not None:
-                    return self._reply(message, usage, now, refused=False)
+                    return self._reply(message, usage, now, refused=False, commands=True)
             return self._reply(message, _refusal_for(exc), now, refused=True)
         if isinstance(routed, SourceContent | AssistantEcho):
             self._bump("ignored")
             return LoopResult(LoopOutcome.IGNORED)
         if isinstance(routed, HelpRequest):
-            return self._reply(message, HELP_TEXT, now, refused=False)
+            return self._reply(message, HELP_TEXT, now, refused=False, commands=True)
         if isinstance(routed, OwnerQuestion):
             return self._question(routed.message, now)
         if isinstance(routed, ConversationRequest):
@@ -321,7 +337,7 @@ class OwnerChannelLoop:
             result = self._handler.handle(self._ctx, routed, now)
         except PaError as exc:
             return self._reply(message, _refusal_for(exc), now, refused=True)
-        return self._reply(message, result.reply, now, refused=False)
+        return self._reply(message, result.reply, now, refused=False, styled=result.styled)
 
     def process_tap(
         self, tap: ButtonTap, early: Callable[[TapAnswer], None] | None = None
@@ -476,15 +492,24 @@ class OwnerChannelLoop:
         *,
         refused: bool,
         template: str = REPLY_TEMPLATE,
+        styled: Styled | None = None,
+        commands: bool = False,
     ) -> LoopResult:
+        """`styled` carries the spans of a reply code built (a list, a status). `commands` marks
+        the commands named in fixed text as code; a refusal is always fixed text, so it is marked
+        too. Text that holds anything a person, a model or a source wrote never gets either."""
         if self._capped(now):
             self._bump("skipped_rate_limited")
             return LoopResult(LoopOutcome.SKIPPED_RATE_LIMITED, refused=refused)
+        if styled is None and (commands or refused):
+            styled = commands_as_code(text)
+        clipped = clip_reply(text, MAX_REPLY_CHARS, hint="send /tasks")
         payload = notify_owner_payload(
             self._ctx.owner_id,
             target=self._adapter.chat_id,
-            text=clip_reply(text, MAX_REPLY_CHARS, hint="send /tasks"),
+            text=clipped,
             template=template,
+            format=None if styled is None else format_for(text, clipped, styled.format()),
         )
         # Transport IDs only, never text. The revision is part of the key: an edit of a message
         # is a different message and gets its own (refusing) reply.
@@ -588,20 +613,20 @@ REQUEST_TOO_LONG = "This request was too long to show in full."
 # The expiry line `previews.render_approval_request` writes: it is the first of the request's
 # three code-authored last lines (`Valid until`, `Approve:`, `Deny:`).
 _VALID_UNTIL_HEAD = "Valid until "
-_VALID_UNTIL_TAIL = " (Europe/Brussels)."
 
 
 def _expiry_line(text: str) -> tuple[int, str, str | None] | None:
-    """The last `Valid until 2026-10-28 14:00 CET (Europe/Brussels).` line of code-written text:
-    where it starts, the clock and the zone abbreviation (None when the line has none). Checked
-    by structure (an ISO date, `HH:MM`, two to five capitals), never by wording."""
+    """The last `Valid until 2026-10-28 14:00` line of code-written text: where it starts, the
+    clock and the zone abbreviation (None when the line has none, which is every hour but the one
+    the clocks repeat). Checked by structure (an ISO date, `HH:MM`, two to five capitals), never
+    by wording."""
     found: tuple[int, str, str | None] | None = None
     offset = 0
     for line in text.split("\n"):
         start, offset = offset, offset + len(line) + 1
-        if not (line.startswith(_VALID_UNTIL_HEAD) and line.endswith(_VALID_UNTIL_TAIL)):
+        if not line.startswith(_VALID_UNTIL_HEAD):
             continue
-        fields = line[len(_VALID_UNTIL_HEAD) : -len(_VALID_UNTIL_TAIL)].split(" ")
+        fields = line[len(_VALID_UNTIL_HEAD) :].split(" ")
         if len(fields) not in (2, 3):
             continue
         day, clock = fields[0], fields[1]

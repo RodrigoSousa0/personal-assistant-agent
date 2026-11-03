@@ -309,8 +309,8 @@ async def test_commands_stay_commands_and_never_reach_the_model(
         (unknown,) = await say_and_wait(world, "/frobnicate")
         (padded,) = await say_and_wait(world, " /status")
     assert tasks.startswith(("No open tasks", "Open tasks"))
-    assert unknown.startswith("I did not understand that.") and "/new" in unknown
-    assert padded.startswith("I did not understand that.")
+    assert unknown.startswith("\u26a0\ufe0f I did not understand that.") and "/help" in unknown
+    assert padded.startswith("\u26a0\ufe0f I did not understand that.")
     assert models.kinds().count("ask") == 0 and turns(world) == []
     await world.close()
 

@@ -57,10 +57,10 @@ from tests.integration.d6_support import (
 
 
 def expected_text(w: World) -> str:
-    """The world's reminder: the text, then the hint with the task's own ID."""
+    """The world's reminder: the task, then what is known of its date; no hint, buttons do that."""
     return (
-        'Possible task — dates unclear: Travel home for Christmas (source wording: "Natal")\n'
-        f"Done? /done {w.obligation_id} · Later? /snooze {w.obligation_id} <when>"
+        "\u23f0 Possible task: Travel home for Christmas\n"
+        "Date unclear \u00b7 Source: \u201cNatal\u201d"
     )
 
 
@@ -167,7 +167,7 @@ def test_a_crash_between_propose_and_dispatch_resumes_without_a_second_notice(w:
         notify_owner_payload(
             OWNER,
             target=CONTROL_CHAT,
-            text=render_reminder_text(obligation),
+            text=render_reminder_text(obligation).text,
             obligation_id=obligation.obligation_id,
             obligation_revision=obligation.revision,
         ),

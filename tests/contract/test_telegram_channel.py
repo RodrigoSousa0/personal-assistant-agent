@@ -1236,71 +1236,81 @@ def test_fit_message_counts_utf16_units() -> None:
 
 TASKS = "\n".join(
     [
-        "Open tasks (2):",
-        "obl_aaa [active] Book flights to Faro for the family - due 2026-12-20 00:00 CET",
-        "obl_bbb [active] Pay the - due - dentist - due 2027-01-05 09:00 CET",
+        "Open tasks \u00b7 2",
+        "",
+        "1. Book flights to Faro for the family",
+        "   2026-12-20 00:00 \u00b7 obl_aaa",
+        "2. Pay the - due - dentist",
+        "   2027-01-05 09:00 \u00b7 obl_bbb",
         "+3 more",
+        "",
+        "/accept <id>  /dismiss <id>  /done <id>",
     ]
 )
 WHY = "\n".join(
     [
-        "Obligation obl_aaa: active, revision 3",
-        "Evidence (1): evt_1 observed 2026-10-24 19:05 CEST",
-        "Next action: Ask the airline about the Faro fare",
-        "Pending actions: act_9 (awaiting_approval)",
+        "\u2139\ufe0f Why this task",
+        "State \u00b7 open",
+        "Seen in 1 message",
+        "\u2022 2026-10-24 19:05",
+        "\u25b8 Next step \u00b7 Ask the airline about the Faro fare",
+        "",
+        "obl_aaa",
     ]
 )
 
 
-def test_minimal_mode_strips_titles_from_tasks_and_keeps_ids_states_and_dates() -> None:
+def test_minimal_mode_strips_titles_from_tasks_and_keeps_numbers_ids_and_dates() -> None:
     reduced = minimal_reply(TASKS)
 
     assert reduced.split("\n") == [
-        "Open tasks (2):",
-        "obl_aaa [active] due 2026-12-20 00:00 CET",
-        "obl_bbb [active] due 2027-01-05 09:00 CET",
+        "Open tasks \u00b7 2",
+        "",
+        "1. 2026-12-20 00:00 \u00b7 obl_aaa",
+        "2. 2027-01-05 09:00 \u00b7 obl_bbb",
         "+3 more",
+        "",
+        "/accept <id>  /dismiss <id>  /done <id>",
     ]
     for title_word in ("Book", "flights", "Faro", "dentist", "family"):
         assert title_word not in reduced
 
 
-def test_minimal_mode_withholds_the_next_action_of_a_why_reply() -> None:
+def test_minimal_mode_withholds_the_next_step_of_a_why_reply() -> None:
     reduced = minimal_reply(WHY)
 
-    assert "Ask the airline" not in reduced and "Faro" not in reduced
-    assert "Next action: withheld" in reduced
-    assert "Obligation obl_aaa: active, revision 3" in reduced
-    assert "Evidence (1): evt_1 observed 2026-10-24 19:05 CEST" in reduced
-    assert "Pending actions: act_9 (awaiting_approval)" in reduced
+    assert "Ask the airline" not in reduced and "Faro" not in reduced and "Next step" not in reduced
+    assert "State \u00b7 open" in reduced and "obl_aaa" in reduced
+    assert "\u2022 2026-10-24 19:05" in reduced
 
 
 def test_minimal_mode_drops_a_line_it_cannot_parse_rather_than_sending_it() -> None:
-    odd = "Open tasks (1):\nobl_x some unexpected shape with a Title"
-    assert minimal_reply(odd) == "Open tasks (1):"
+    odd = "Open tasks \u00b7 1\nobl_x some unexpected shape with a Title"
+    assert minimal_reply(odd) == "Open tasks \u00b7 1"
 
 
 def test_minimal_mode_keeps_the_footer_of_a_clipped_list() -> None:
     """D11.3b review: the line that says how much was left out must survive the reduction."""
     text = (
-        "Open tasks (12):\n"
-        "obl_1 [active] A private title - due 2026-11-09\n"
+        "Open tasks \u00b7 12\n\n"
+        "1. A private title\n"
+        "   2026-11-09 \u00b7 obl_1\n"
         "+7 more lines, send /tasks"
     )
     assert minimal_reply(text) == (
-        "Open tasks (12):\nobl_1 [active] due 2026-11-09\n+7 more lines, send /tasks"
+        "Open tasks \u00b7 12\n\n1. 2026-11-09 \u00b7 obl_1\n+7 more lines, send /tasks"
     )
     for footer in ("+2 more", "+1 more line", "+9 more lines", "+9 more lines, send /tasks"):
-        assert minimal_reply(f"Open tasks (3):\n{footer}") == f"Open tasks (3):\n{footer}"
-    assert "elsewhere" not in minimal_reply("Open tasks (3):\n+9 more lines, send elsewhere")
+        head = "Open tasks \u00b7 3"
+        assert minimal_reply(f"{head}\n{footer}") == f"{head}\n{footer}"
+    assert "elsewhere" not in minimal_reply("Open tasks \u00b7 3\n+9 more lines, send elsewhere")
 
 
 def test_minimal_mode_leaves_other_replies_alone() -> None:
     for text in (
-        "Status (fixture mode)\nJobs: 0 pending",
-        "Obligation not found.",
-        "No task with that ID. Send /tasks to see yours.",
-        "Snoozed obl_1: I will remind you on 2026-11-03 09:00 CET.",
+        "Status \u00b7 running\n\nSources \u00b7 0 active",
+        "\u26a0\ufe0f No task with that ID. Send /tasks to see yours.",
+        "\u23f0 Snoozed until 2026-11-03 09:00\nobl_1",
         "No open tasks.",
     ):
         assert minimal_reply(text) == text
@@ -1350,7 +1360,7 @@ def test_status_shows_presence_and_masked_ids_but_no_secret(tmp_path: Path) -> N
     shown = "\n".join(present)
     assert "token: present" in shown and f"@{USERNAME}" in shown and "offset: 321" in shown
     assert str(USER_ID) not in shown and TOKEN not in shown
-    assert "last poll: 2026-10-27 10:00 CET" in shown  # shown in Europe/Brussels, not UTC
+    assert "last poll: 2026-10-27 10:00" in shown  # shown in Europe/Brussels, not UTC
     assert "next: john onboard instance" in shown  # no database yet: the one next action
     # Status asks the bot (getMe) and polls for a webhook conflict (getUpdates, nothing
     # confirmed); it never sends and the token is not in a request it prints.
@@ -1782,7 +1792,7 @@ REQUEST = render_approval_request(
     nonce="nonce1234567",
     preview="🎄 Move the synthetic dinner",
     expires_at=NOW + timedelta(hours=24),
-)
+).text
 
 
 def approval_notice(text: str) -> ActionPayload:
@@ -1792,7 +1802,9 @@ def approval_notice(text: str) -> ActionPayload:
 
 def test_the_test_request_is_the_renderers_own_text() -> None:
     assert REQUEST.endswith(f"Approve: {APPROVE}\nDeny: /deny act_1")
-    assert "\nValid until " in REQUEST and REQUEST.startswith("Waiting for approval: ")
+    assert "\nValid until " in REQUEST and REQUEST.startswith(
+        "\U0001f449 Waiting for your approval\n"
+    )
 
 
 def test_the_approve_line_goes_out_with_one_code_entity_in_utf16_units() -> None:
@@ -1802,9 +1814,9 @@ def test_the_approve_line_goes_out_with_one_code_entity_in_utf16_units() -> None
     (body,) = fake.sent
     assert body["text"] == REQUEST and "parse_mode" not in body
     (entity,) = body["entities"]
-    # One emoji sits before the line and is two UTF-16 units, so the unit offset is the
-    # character index plus one.
-    assert entity == {"type": "code", "offset": REQUEST.index(APPROVE) + 1, "length": len(APPROVE)}
+    # Two emoji sit before the line and are two UTF-16 units each, so the unit offset is the
+    # character index plus two.
+    assert entity == {"type": "code", "offset": REQUEST.index(APPROVE) + 2, "length": len(APPROVE)}
     raw = REQUEST.encode("utf-16-le")
     start = entity["offset"]
     assert raw[2 * start : 2 * (start + len(APPROVE))].decode("utf-16-le") == APPROVE
@@ -1832,13 +1844,12 @@ def test_a_request_with_the_preparation_intro_gets_its_entity() -> None:
     )
     fake = FakeTelegram()
     channel(fake).execute(
-        approval_notice(f"A prepared change needs your approval.\n{request}"), "c"
+        approval_notice(f"A prepared change needs your approval.\n{request.text}"), "c"
     )
     (entity,) = fake.sent[0]["entities"]
-    text = fake.sent[0]["text"]  # ASCII before the line, so units equal characters here
-    assert text[entity["offset"] : entity["offset"] + entity["length"]].startswith(
-        "/approve act_9 "
-    )
+    raw = fake.sent[0]["text"].encode("utf-16-le")  # an emoji starts the text: count in units
+    marked = raw[2 * entity["offset"] : 2 * (entity["offset"] + entity["length"])]
+    assert marked.decode("utf-16-le").startswith("/approve act_9 ")
 
 
 @pytest.mark.parametrize(
@@ -1904,7 +1915,7 @@ def test_an_approve_line_forged_inside_the_preview_gets_no_entity() -> None:
         expires_at=NOW + timedelta(hours=24),
     )
     fake = FakeTelegram()
-    channel(fake).execute(approval_notice(request), "corr")
+    channel(fake).execute(approval_notice(request.text), "corr")
     (entity,) = fake.sent[0]["entities"]
     sent = fake.sent[0]["text"].encode("utf-16-le")
     marked = sent[2 * entity["offset"] : 2 * (entity["offset"] + entity["length"])]
@@ -2043,11 +2054,12 @@ def test_a_404_without_a_telegram_error_body_is_an_outage_not_a_bad_token(
 # --- D6.8: the prepared notice in minimal-reply mode ---------------------------------------------
 
 PREPARED = (
-    "Prepared travel task obl_1: a first outline is ready, more context is needed.\n"
-    "Still open: calendar availability. 3 option(s) found; nothing is booked. "
-    "Options (one-way; observed 2026-10-26 07:31+01:00; availability not confirmed; "
-    "times in Europe/Brussels; nothing is booked): 1. Synthetic Air, BRU to LIS, "
-    "2026-12-20 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR. /why obl_1 shows the evidence."
+    "\u2708\ufe0f Task prepared \u00b7 more context needed\n"
+    "Still open: calendar availability\n\n"
+    "1 flight \u00b7 one-way\n"
+    "1. 07:00\u201310:00 \u00b7 direct \u00b7 120.00 EUR \u00b7 Synthetic Air\n\n"
+    "Nothing is booked.\n\n"
+    "/why obl_1"
 )
 
 
@@ -2055,7 +2067,7 @@ def test_minimal_mode_sends_the_first_line_of_a_prepared_notice_only() -> None:
     fake = FakeTelegram()
     channel(fake, minimal=True).execute(notice(PREPARED, template="prepared"), "p1")
     assert fake.sent[0]["text"] == (
-        "Prepared travel task obl_1: a first outline is ready, more context is needed."
+        "\u2708\ufe0f Task prepared \u00b7 more context needed\n\n/why obl_1"
     )
 
 
@@ -2125,21 +2137,21 @@ def test_a_malformed_format_sends_the_content_as_plain_text(format_text: str) ->
 def test_a_text_changed_after_the_spans_were_made_keeps_only_spans_inside_what_is_left() -> None:
     # Minimal-reply mode replaces a title with "withheld": a span over the title must not
     # land on the new text, and a span before it still applies.
-    text = "Obligation obl_1\nNext action: Secret title here"
+    text = "\u2139\ufe0f Why this task\n\u25b8 Next step \u00b7 Secret\nobl_1"
     fake = FakeTelegram()
     payload = notify_owner_payload(
-        OWNER, target=str(USER_ID), text=text, template="owner_reply", format="s:0:10;s:31:6"
+        OWNER, target=str(USER_ID), text=text, template="owner_reply", format="s:3:13;c:38:5"
     )
     channel(fake, minimal=True).execute(payload, "corr")
-    assert fake.sent[0]["text"] == "Obligation obl_1\nNext action: withheld"
-    assert fake.sent[0]["entities"] == [{"type": "bold", "offset": 0, "length": 10}]
+    assert fake.sent[0]["text"] == "\u2139\ufe0f Why this task\nobl_1"
+    assert fake.sent[0]["entities"] == [{"type": "bold", "offset": 3, "length": 13}]
 
 
-def test_an_approval_notice_ignores_a_format_and_keeps_its_own_code_span() -> None:
+def test_an_approval_notice_keeps_its_own_code_span_beside_a_valid_style() -> None:
     fake = FakeTelegram()
     payload = notify_owner_payload(
         OWNER, target=str(USER_ID), text=REQUEST, template=APPROVAL_TEMPLATE, format="s:0:3"
     )
     channel(fake).execute(payload, "corr")
-    (entity,) = fake.sent[0]["entities"]
-    assert entity["type"] == "code"
+    kinds = sorted(e["type"] for e in fake.sent[0]["entities"])
+    assert kinds == ["bold", "code"]

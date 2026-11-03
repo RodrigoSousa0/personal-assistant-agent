@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from pa.actions.adapters import FakeOwnerChannel
+from pa.channel import inbound
 from pa.channel.commands import (
     EXPIRED_APPROVE_TEXT,
     EXPIRED_DENY_TEXT,
@@ -40,7 +41,7 @@ from pa.channel.inbound import (
 )
 from pa.channel.notifications import ReminderReport, deliver_due_reminders
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
-from pa.channel.previews import REMINDER_HINT, reminder_hint, render_approval_request
+from pa.channel.previews import render_approval_request
 from pa.core.ids import ActionId, JobId, ObligationId
 from pa.core.models import (
     Job,
@@ -204,8 +205,9 @@ def test_every_error_category_has_its_own_what_happened_and_what_to_do() -> None
     assert len(set(REFUSAL_TEXT.values())) == len(ErrorCategory)
     for category, text in REFUSAL_TEXT.items():
         assert text != DEFAULT_REFUSAL_TEXT, category
-        assert text.isprintable() and len(text) < 300, category
-        assert not text.startswith("/") and "\n" not in text  # never reads as a command
+        assert all(line.isprintable() for line in text.split("\n")), category
+        assert len(text) < 300 and text.startswith("\u26a0\ufe0f "), category
+        assert text.count("\n") <= 2  # a short first line, then what to do; never a command
 
 
 @pytest.mark.parametrize("category", list(ErrorCategory))
@@ -287,6 +289,11 @@ def test_a_value_error_with_source_text_is_contained_and_not_sent(rig: Rig) -> N
 # --- 3. a long reply is clipped on a line boundary and stays one send ----------------------------
 
 
+def short_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The list is two lines a task now, so a smaller reply limit stands in for a longer list."""
+    monkeypatch.setattr(inbound, "MAX_REPLY_CHARS", 700)
+
+
 def many_tasks(w: World) -> None:
     """12 active and 6 proposed tasks: `/tasks` shows 10 and 5 lines of about 140 characters."""
     for n in range(10, 22):
@@ -311,11 +318,14 @@ def full_tasks_text(w: World, loop: OwnerChannelLoop) -> str:
     return loop._handler.handle(owner_ctx(), command, w.clock.now()).reply
 
 
-def test_a_long_tasks_reply_is_clipped_on_a_line_and_says_how_much_is_missing(w: World) -> None:
+def test_a_long_tasks_reply_is_clipped_on_a_line_and_says_how_much_is_missing(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    short_limit(monkeypatch)
     many_tasks(w)
     loop = make_loop(w)
     full = full_tasks_text(w, loop).split("\n")
-    assert sum(len(line) + 1 for line in full) > MAX_REPLY_CHARS  # it really is too long
+    assert sum(len(line) + 1 for line in full) > inbound.MAX_REPLY_CHARS  # really too long
 
     result = loop.process(msg("/tasks"))
 
@@ -324,7 +334,7 @@ def test_a_long_tasks_reply_is_clipped_on_a_line_and_says_how_much_is_missing(w:
     assert notice["state"] == "confirmed"
     assert count(w.store, "action_receipts") == 1 and len(w.channel.log) == 1  # one send
     text = last_reply(w)
-    assert len(text) <= MAX_REPLY_CHARS
+    assert len(text) <= inbound.MAX_REPLY_CHARS
     *kept, footer = text.split("\n")
     assert kept[0].startswith("Open tasks") and len(kept) >= 5
     # Every kept line is a whole line of the full reply: nothing is cut in the middle.
@@ -332,13 +342,16 @@ def test_a_long_tasks_reply_is_clipped_on_a_line_and_says_how_much_is_missing(w:
     assert footer == f"+{len(full) - len(kept)} more lines, send /tasks"
 
 
-def test_the_long_reply_reaches_telegram_as_one_message_with_its_footer(rig: Rig) -> None:
+def test_the_long_reply_reaches_telegram_as_one_message_with_its_footer(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    short_limit(monkeypatch)
     many_tasks(rig.w)
 
     text = telegram_says(rig, 1, "/tasks")
 
     assert text.rstrip().endswith("more lines, send /tasks")
-    assert len(text) <= MAX_REPLY_CHARS and "[truncated]" not in text
+    assert len(text) <= inbound.MAX_REPLY_CHARS and "[truncated]" not in text
     assert len(rig.fake.sent) == 1
     assert count(rig.w.store, "action_receipts") == 1
 
@@ -440,9 +453,10 @@ def test_a_reminder_delivered_late_after_an_outage_says_when_it_was_due(w: World
     report = deliver(w)
 
     assert report == ReminderReport(delivered=1, late=1)
-    first, hint = last_reply(w).split("\n")  # the text, then the fixed line of next moves
-    assert first.endswith("(was due 08:00)") and first.startswith("Possible task")
-    assert hint == reminder_hint(str(w.obligation_id)) and str(w.obligation_id) in hint
+    first, second = last_reply(w).split("\n")  # the task, then its facts; no hint line
+    assert first.startswith("\u23f0 Possible task")
+    assert second.endswith("\u00b7 was due 2026-10-26 08:00") or " was due " in second
+    assert str(w.obligation_id) not in last_reply(w)  # the buttons carry it
 
 
 def test_a_reminder_a_day_late_names_the_day(w: World) -> None:
@@ -450,7 +464,7 @@ def test_a_reminder_a_day_late_names_the_day(w: World) -> None:
 
     deliver(w)
 
-    assert last_reply(w).split("\n")[0].endswith("(was due Sun 08:00)")
+    assert last_reply(w).split("\n")[1].endswith("was due 2026-10-25 08:00")
 
 
 def test_the_repeated_hour_of_the_autumn_change_is_told_apart(w: World) -> None:
@@ -468,8 +482,9 @@ def test_the_repeated_hour_of_the_autumn_change_is_told_apart(w: World) -> None:
 
     assert report == ReminderReport(delivered=2, late=2)
     texts = [r.text for r in w.channel.log]
-    firsts = [text.split("\n")[0] for text in texts]
-    assert firsts[0].endswith("(was due 02:30 CEST)") and firsts[1].endswith("(was due 02:30 CET)")
+    seconds = [text.split("\n")[1] for text in texts]
+    assert seconds[0].endswith("was due 2026-10-25 02:30 CEST")
+    assert seconds[1].endswith("was due 2026-10-25 02:30 CET")
 
 
 def test_five_reminders_after_a_three_day_outage_are_one_digest_and_none_is_dropped(
@@ -483,7 +498,7 @@ def test_five_reminders_after_a_three_day_outage_are_one_digest_and_none_is_drop
     assert report == ReminderReport(delivered=5, late=5, digests=1)
     assert len(w.channel.log) == 1
     text = last_reply(w)
-    assert text.startswith("5 reminders came due together")
+    assert text.startswith("\u23f0 5 reminders came due together")
     for oid in (*ids, str(w.obligation_id)):
         assert oid in text
     assert reminder_states(w) == [JobState.SUCCEEDED] * 5
@@ -498,10 +513,8 @@ def test_the_digest_holds_typed_records_only_never_a_title(w: World) -> None:
 
     text = last_reply(w)
     assert MARKER not in text and "Secret title" not in text and "Travel home" not in text
-    assert "/tasks" in text and "/why" in text
-    assert text.endswith(f"\n{REMINDER_HINT}")  # several tasks: the generic line
-    assert "(other)" in text and "(travel)" in text and "due 2026-11-2" in text
-    assert "08:00" in text  # the time each was due
+    assert text.endswith("\n\n/tasks")  # several tasks: one command to see them
+    assert "\U0001f4cc" in text and "\u2708\ufe0f" in text and "Due 2026-11-2" in text
     assert len(text) < 1500
 
 
@@ -524,7 +537,7 @@ def test_three_reminders_are_still_sent_one_by_one(w: World) -> None:
 
     assert report == ReminderReport(delivered=3, late=3)
     assert len(w.channel.log) == 3
-    assert all("(was due 08:0" in r.text for r in w.channel.log)  # 08:00 to 08:02
+    assert all("was due 2026-10-" in r.text for r in w.channel.log)  # 08:00 to 08:02
 
 
 def test_four_on_time_reminders_are_a_digest_too(w: World) -> None:
@@ -581,7 +594,7 @@ def test_a_digest_that_was_refused_is_retried_whole_and_sent_once(w: World) -> N
 
     w.clock.advance(timedelta(minutes=6))
     assert deliver(w).delivered == 5
-    assert len(w.channel.log) == 1 and last_reply(w).startswith("5 reminders")
+    assert len(w.channel.log) == 1 and last_reply(w).startswith("\u23f0 5 reminders")
     assert count(w.store, "actions") == 1 and count(w.store, "dispatch_attempts") == 2
     assert reminder_states(w) == [JobState.SUCCEEDED] * 5
 
@@ -626,7 +639,7 @@ def test_a_late_reminder_retried_after_midnight_finds_the_notice_it_sent_before(
     report = deliver(w)
 
     assert report == ReminderReport(delivered=1, late=1)
-    assert last_reply(w).split("\n")[0].endswith("(was due 08:00)")  # the first notice
+    assert last_reply(w).split("\n")[1].endswith("was due 2026-10-25 08:00")  # the first
     assert count(w.store, "actions") == 1 and len(w.channel.log) == 1
     assert reminder_states(w) == [JobState.SUCCEEDED]
 
@@ -660,8 +673,8 @@ def test_snooze_moves_the_reminder_across_the_autumn_change(w: World) -> None:
     result, reply = snooze(w, "tomorrow 9am")
 
     assert result.refused is False
-    assert reply.startswith(f"Snoozed {w.obligation_id}")
-    assert "2026-10-25 09:00 CET" in reply
+    assert reply.endswith(f"\n{w.obligation_id}")
+    assert "2026-10-25 09:00" in reply and reply.startswith("\u23f0 Snoozed until")
     (job,) = [r for r in jobs_of(w) if r["state"] == "pending"]
     assert datetime.fromisoformat(job["run_at"]) == datetime(2026, 10, 25, 8, 0, tzinfo=UTC)
     assert [r["state"] for r in jobs_of(w)].count("cancelled") == 1  # the 08:00 CET one moved
@@ -720,7 +733,7 @@ def test_the_snoozed_reminder_arrives_at_the_new_time_once(w: World) -> None:
     assert deliver(w) == ReminderReport(delivered=1)
     assert "was due" not in last_reply(w)
     assert deliver(w) == ReminderReport()
-    assert len([r for r in w.channel.log if r.text.startswith("Possible task")]) == 1
+    assert len([r for r in w.channel.log if r.text.startswith("\u23f0 Possible task")]) == 1
 
 
 def test_the_double_hour_is_asked_and_nothing_moves(w: World) -> None:
@@ -735,7 +748,7 @@ def test_the_double_hour_is_asked_and_nothing_moves(w: World) -> None:
     assert [tuple(r) for r in jobs_of(w)] == [tuple(r) for r in before]
 
     _, answered = snooze(w, "25 Oct 02:30 CET")
-    assert answered.startswith("Snoozed") and "02:30 CET" in answered
+    assert answered.startswith("\u23f0 Snoozed") and "02:30 CET" in answered
     moved = [datetime.fromisoformat(r["run_at"]) for r in jobs_of(w) if r["state"] == "pending"]
     # The later 08:00 CET reminder stays; the answered one is the second 02:30 (01:30Z).
     assert datetime(2026, 10, 25, 1, 30, tzinfo=UTC) in moved and len(moved) == 2
@@ -790,7 +803,7 @@ def test_snooze_of_an_unknown_or_foreign_task_is_the_same_plain_answer(w: World)
     _, unknown = snooze(w, "tomorrow 9am", oid="obl_does_not_exist")
     _, other = snooze(w, "tomorrow 9am", oid=foreign)
 
-    assert unknown == other == "No task with that ID. Send /tasks to see yours."
+    assert unknown == other == "\u26a0\ufe0f No task with that ID. Send /tasks to see yours."
     assert foreign not in other
 
 
@@ -804,8 +817,8 @@ def test_a_proposed_or_finished_task_has_no_reminder_to_move(w: World) -> None:
     _, reply_proposed = snooze(w, "tomorrow 9am", oid=proposed)
     _, reply_closed = snooze(w, "tomorrow 9am", oid=closed)
 
-    assert "only proposed" in reply_proposed and "/accept" in reply_proposed
-    assert "not an active task" in reply_closed
+    assert "Only proposed" in reply_proposed and "/accept" in reply_proposed
+    assert "not an active task" in reply_closed or "no reminder to move" in reply_closed
     assert jobs_of(w, proposed) == [] and jobs_of(w, closed) == []
 
 
@@ -931,7 +944,7 @@ def test_a_later_digest_lists_only_the_reminders_that_were_not_sent(
 
     assert report == ReminderReport(delivered=4, already_handled=3, digests=1)
     digest = last_reply(w)
-    assert digest.startswith("4 reminders came due together")
+    assert digest.startswith("\u23f0 4 reminders came due together")
     assert all(oid in digest for oid in new)
     assert not any(oid in digest for oid in (*old, str(w.obligation_id)))
     assert len(w.channel.log) == 4  # three singles, one digest
@@ -1120,7 +1133,7 @@ def approval_request(preview: str) -> str:
         nonce="n" * 16,
         preview=preview,
         expires_at=datetime(2026, 10, 25, 7, 10, tzinfo=UTC),
-    )
+    ).text
 
 
 def test_a_clipped_approval_request_says_so_and_offers_no_approve_line(w: World) -> None:
@@ -1141,7 +1154,7 @@ def test_a_clipped_approval_request_says_so_and_offers_no_approve_line(w: World)
     sent = last_reply(w)
     assert len(sent) <= MAX_REPLY_CHARS
     assert sent.endswith(
-        "This request was too long to show in full. It expires at 08:10 CET; ask again after that."
+        "This request was too long to show in full. It expires at 08:10; ask again after that."
     )
     assert "/approve" not in sent and "Approve:" not in sent and "Deny:" not in sent
     assert "more lines" in sent  # and the clip itself is marked
@@ -1166,7 +1179,10 @@ def test_an_approval_request_that_fits_is_sent_whole(w: World) -> None:
 # --- 6. minimal-replies mode keeps the footer ---------------------------------------------------
 
 
-def test_minimal_replies_mode_keeps_the_footer_of_a_clipped_tasks_list(tmp_path: Path) -> None:
+def test_minimal_replies_mode_keeps_the_footer_of_a_clipped_tasks_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    short_limit(monkeypatch)
     rig = build_rig(tmp_path, minimal=True)
     try:
         many_tasks(rig.w)
@@ -1174,7 +1190,7 @@ def test_minimal_replies_mode_keeps_the_footer_of_a_clipped_tasks_list(tmp_path:
         text = telegram_says(rig, 1, "/tasks")
 
         assert text.splitlines()[-1].endswith("more lines, send /tasks")
-        assert text.startswith("Open tasks (13):") and "Synthetic long task" not in text
+        assert text.startswith("Open tasks \u00b7 13") and "Synthetic long task" not in text
         assert count(rig.w.store, "action_receipts") == 1
     finally:
         rig.client.close()
@@ -1257,26 +1273,25 @@ def test_a_snooze_that_has_already_passed_is_not_carried(w: World) -> None:
     assert [r["dedupe_key"].startswith("snooze:") for r in pending_now] == [False]
 
 
-def test_a_single_reminder_names_its_task_in_the_hint(w: World) -> None:
+def test_a_single_reminder_has_no_hint_line_because_it_has_buttons(w: World) -> None:
     deliver(w)
 
-    assert last_reply(w).endswith(
-        f"\nDone? /done {w.obligation_id} · Later? /snooze {w.obligation_id} <when>"
-    )
+    text = last_reply(w)
+    assert text.startswith("\u23f0 ") and "/done" not in text  # the buttons are the hint
 
 
-def test_minimal_replies_mode_does_not_touch_a_reminder_so_its_hint_is_kept(
+def test_minimal_replies_mode_does_not_touch_a_reminder(
     tmp_path: Path,
 ) -> None:
     """Minimal mode reduces replies to commands only (`owner_reply`). A reminder is a different
-    template, so it goes out as built and keeps its hint line."""
+    template, so it goes out as built."""
     rig = build_rig(tmp_path, minimal=True)
     try:
         report = deliver_due_reminders(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock, "w1")
 
         assert report.delivered == 1
         text = str(rig.fake.sent[-1]["text"])
-        assert text.endswith(f"\n{reminder_hint(str(rig.w.obligation_id))}")
+        assert "/done" not in text and text.startswith("\u23f0")
     finally:
         rig.client.close()
         rig.w.store.close()

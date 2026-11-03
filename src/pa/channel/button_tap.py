@@ -45,6 +45,9 @@ class ButtonTap:
     provider_message_id: str
     callback_id: str
     token_id: str
+    # The tapping user's language as the app reports it (`primary_language`), or None. The
+    # answer to a tap is worded in it, English when unknown (AD-30 section 11.7).
+    language: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

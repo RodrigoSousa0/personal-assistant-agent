@@ -7,10 +7,7 @@ import pytest
 
 from pa.channel.inbound import REQUEST_TOO_LONG, clip_approval_request
 
-TAIL = (
-    "Valid until 2026-10-28 14:00 CET (Europe/Brussels).\n"
-    "Approve: /approve act_1 h n\nDeny: /deny act_1"
-)
+TAIL = "Valid until 2026-10-28 14:00 CET\nApprove: /approve act_1 h n\nDeny: /deny act_1"
 LIMIT = 200
 
 
@@ -31,19 +28,18 @@ def test_a_long_request_loses_its_three_last_lines_and_says_when_it_expires() ->
 
 
 def test_a_zone_is_optional() -> None:
-    expiry = "Valid until 2026-10-28 14:00 (Europe/Brussels).\nApprove: /approve a\nDeny: /deny a"
+    expiry = "Valid until 2026-10-28 14:00\nApprove: /approve a\nDeny: /deny a"
     assert "It expires at 14:00;" in clip_approval_request(long_request(expiry), LIMIT)
 
 
 @pytest.mark.parametrize(
     "line",
     [
-        "Valid until 2026-13-45 14:00 CET (Europe/Brussels).",  # not a date
-        "Valid until 2026-10-28 1400 CET (Europe/Brussels).",  # not a clock
-        "Valid until 2026-10-28 14:00 cet (Europe/Brussels).",  # not capitals
-        "Valid until 2026-10-28 14:00 CET (Europe/Lisbon).",  # not the display zone
-        "Valid until 2026-10-28 14:00 CET EXTRA (Europe/Brussels).",  # one field too many
-        "Valid until tomorrow (Europe/Brussels).",
+        "Valid until 2026-13-45 14:00 CET",  # not a date
+        "Valid until 2026-10-28 1400 CET",  # not a clock
+        "Valid until 2026-10-28 14:00 cet",  # not capitals
+        "Valid until 2026-10-28 14:00 CET EXTRA",  # one field too many
+        "Valid until tomorrow",
     ],
 )
 def test_a_line_that_is_not_the_expiry_line_is_not_taken_for_one(line: str) -> None:
@@ -54,6 +50,6 @@ def test_a_line_that_is_not_the_expiry_line_is_not_taken_for_one(line: str) -> N
 
 
 def test_the_last_expiry_line_wins_when_the_preview_quotes_one() -> None:
-    quoted = "Valid until 2026-01-01 09:00 CET (Europe/Brussels).\n"
+    quoted = "Valid until 2026-01-01 09:00 CET\n"
     text = "Move the meeting\n" + quoted + "detail line\n" * 60 + TAIL
     assert "It expires at 14:00 CET;" in clip_approval_request(text, LIMIT)

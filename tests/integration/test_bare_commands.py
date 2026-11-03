@@ -55,7 +55,7 @@ def test_bare_done_lists_the_open_tasks_and_names_the_next_command(rig: Rig) -> 
     reply = ask(rig, "/done")
 
     assert "/done <id>" in reply and rig.w.obligation_id in reply
-    assert "[active]" in reply and TITLE not in reply
+    assert f"/done {rig.w.obligation_id} \u00b7 " in reply and TITLE not in reply
     assert reply != GENERIC and rig.poller.results[0].outcome is LoopOutcome.REPLIED
     assert not reply.startswith("/")  # not something a tap could send back as a command
 
@@ -76,7 +76,7 @@ def test_bare_accept_and_dismiss_list_the_proposed_tasks_only(rig: Rig) -> None:
     dismiss = ask(rig, "/dismiss", 2)
 
     for reply, command in ((accept, "/accept <id>"), (dismiss, "/dismiss <id>")):
-        assert command in reply and proposed in reply and "[proposed]" in reply
+        assert command in reply and f"{command[:-5]} {proposed} \u00b7 " in reply
         assert rig.w.obligation_id not in reply  # an active task cannot be accepted
         assert "Dana" not in reply  # the invitation's title is source text
 
@@ -99,7 +99,6 @@ def test_bare_approve_points_at_the_request_and_lists_what_waits(rig: Rig) -> No
 
     assert waiting.proposal.action_id in reply
     assert "Approve" in reply and "/approve <action id> <hash> <nonce>" in reply
-    assert "john inbox" in reply
     assert waiting.nonce is not None
     assert waiting.nonce not in reply and waiting.proposal.payload_hash not in reply
 
@@ -143,7 +142,7 @@ def test_every_bare_command_gets_a_specific_reply_naming_what_to_send(rig: Rig, 
 
 def test_the_command_with_its_argument_is_unchanged(rig: Rig) -> None:
     reply = ask(rig, f"/why {rig.w.obligation_id}")
-    assert reply.startswith("Obligation ") and "Evidence" in reply
+    assert reply.startswith("\u2139\ufe0f Why this task") and "Seen in" in reply
 
 
 def test_a_bare_word_with_trailing_text_or_space_keeps_the_generic_refusal(rig: Rig) -> None:
@@ -186,7 +185,8 @@ def test_bare_snooze_says_how_to_snooze_and_lists_the_tasks_with_a_reminder(rig:
     reply = ask(rig, "/snooze")
 
     assert "/snooze <id> <when>" in reply and rig.w.obligation_id in reply
-    assert "tomorrow 9am" in reply and "[active]" in reply and TITLE not in reply
+    assert "tomorrow 9am" in reply and "/snooze " + rig.w.obligation_id in reply
+    assert TITLE not in reply
     assert reply != GENERIC and not reply.startswith("/")
 
 

@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from pa.channel.owner_text import Styled
 from pa.core.models import (
     FlightOption,
     Money,
@@ -127,34 +128,48 @@ NOW = datetime(2026, 10, 28, 9, 10, tzinfo=UTC)
 
 
 def test_no_options_give_no_lines() -> None:
-    assert option_lines([]) == ""
+    assert option_lines([]).text == ""
+
+
+def _spans(styled: Styled) -> list[tuple[str, str]]:
+    return [(s.mark.value, styled.text[s.start : s.end]) for s in styled.spans]
 
 
 def test_the_lines_show_typed_fields_as_iso_dates_in_the_owners_zone() -> None:
     text = option_lines([option(0), option(1, stops=1, price=9905)])
-    assert text == (
-        "Options (one-way; observed 2026-10-28 10:00+01:00; availability not confirmed; "
-        "times in Europe/Brussels; nothing is booked): "
-        "1. Synthetic Air, BRU to LIS, 2026-12-20 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR. "
-        "2. Synthetic Air, BRU to LIS, 2026-12-20 07:30+01:00 to 10:30+01:00, 1 stop(s), "
-        "99.05 EUR."
+    assert text.text == (
+        "2 flights \u00b7 BRU \u2192 LIS \u00b7 2026-12-20 \u00b7 one-way\n"
+        "1. 07:00\u201310:00 \u00b7 direct \u00b7 120.00 EUR \u00b7 Synthetic Air\n"
+        "2. 07:30\u201310:30 \u00b7 1 stop \u00b7 99.05 EUR \u00b7 Synthetic Air\n"
+        "\n"
+        "Seen 2026-10-28 10:00 \u00b7 availability not confirmed"
     )
-    assert "wire money" not in text  # fare rules are page text and stay out of the notice
+    assert "wire money" not in text.text  # fare rules are page text and stay out of the notice
+    assert [t for m, t in _spans(text) if m == "date"] == ["2026-12-20", "2026-10-28"]
 
 
 def test_at_most_three_options_are_listed() -> None:
-    text = option_lines([option(n) for n in range(5)])
-    assert text.count(" Synthetic Air, ") == MAX_SHOWN_OFFERS == 3 and "4. " not in text
+    text = option_lines([option(n) for n in range(5)]).text
+    assert text.count(" Synthetic Air") == MAX_SHOWN_OFFERS == 3 and "4. " not in text
+    assert text.startswith("3 flights")
+
+
+def test_options_that_differ_in_route_carry_their_own() -> None:
+    other = option(1).model_copy(update={"arrival_airport": "OPO"})
+    text = option_lines([option(0), other]).text
+
+    assert text.splitlines()[0] == "2 flights \u00b7 one-way"
+    assert "BRU \u2192 OPO \u00b7 2026-12-20 07:30\u201310:30" in text
 
 
 def test_the_observed_time_is_the_oldest_and_always_carries_its_date() -> None:
     older = option(1, observed=datetime(2026, 10, 27, 22, 50, tzinfo=UTC))
-    text = option_lines([option(0), older])
-    assert "observed 2026-10-27 23:50+01:00" in text
+    text = option_lines([option(0), older]).text
+    assert "Seen 2026-10-27 23:50" in text
 
 
 def test_the_text_has_no_weekday_or_month_names_whatever_the_language() -> None:
-    text = option_lines([option(n) for n in range(3)])
+    text = option_lines([option(n) for n in range(3)]).text
     for name in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Dec", "Oct", "yesterday"):
         assert name not in text
 
@@ -174,8 +189,8 @@ def test_the_clock_change_is_told_by_the_offset_not_by_a_day_word() -> None:
             "arrival_at": datetime(2026, 10, 25, 4, 30, tzinfo=UTC),
         }
     )
-    text = option_lines([summer, winter])
-    assert "2026-10-25 02:30+02:00" in text and "2026-10-25 02:30+01:00" in text
+    text = option_lines([summer, winter]).text
+    assert "02:30 CEST" in text and "02:30 CET" in text
 
 
 @pytest.mark.parametrize(
@@ -193,7 +208,8 @@ def test_the_clock_change_is_told_by_the_offset_not_by_a_day_word() -> None:
 def test_the_provider_name_is_reduced_to_letters_digits_and_spaces(
     provider: str, shown: str
 ) -> None:
-    text = option_lines([option(0, provider=provider)])
-    assert f"1. {shown}, BRU to LIS" in text
-    name = text.split("1. ")[1].split(", BRU to LIS")[0]
+    text = option_lines([option(0, provider=provider)]).text
+    line = text.splitlines()[1]
+    assert line.endswith(f"\u00b7 {shown}")
+    name = line.rsplit("\u00b7 ", 1)[1]
     assert all(char.isalnum() or char == " " for char in name)

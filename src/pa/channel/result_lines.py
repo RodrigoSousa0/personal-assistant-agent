@@ -54,7 +54,7 @@ def start_line(marker: Marker, text: str = "") -> StyledBuilder:
     return builder.add(text) if text else builder
 
 
-def _one_line(title: str | None) -> str:
+def one_line(title: str | None) -> str:
     """The one sanitiser for every title inside a record bar: a stored title can hold line
     breaks, bidi marks or zero-width characters that would split or disguise the line. A title
     with nothing printable left is shown as no title."""
@@ -71,9 +71,9 @@ def titled(
 ) -> StyledBuilder:
     """`✅ Added: <title>` with the title in bold; without a title, `✅ Moved:`."""
     builder = start_line(marker, f"{label(label_key, language)}:")
-    one_line = _one_line(title)
-    if one_line:
-        builder.add(" ").add(one_line, Mark.STRONG)
+    shown = one_line(title)
+    if shown:
+        builder.add(" ").add(shown, Mark.STRONG)
     return builder
 
 
@@ -227,6 +227,7 @@ __all__ = [
     "needs_confirmation_line",
     "not_done",
     "object_line",
+    "one_line",
     "refusal_line",
     "start_line",
     "task_added_line",

@@ -51,6 +51,7 @@ from pa.actions.notice_buttons import ButtonKind, NoticeButton, new_button_token
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService, ProposedAction
+from pa.channel.owner_text import Styled
 from pa.channel.previews import digest_item, render_reminder_digest, render_reminder_text
 from pa.channel.quiet_hours import QuietHours, is_urgent
 from pa.core.canonical import stable_key
@@ -80,7 +81,7 @@ from pa.db.codec import to_text
 from pa.db.jobs import JobRepository
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
-from pa.obligations.reminders import is_late, was_due_forms, was_due_text
+from pa.obligations.reminders import is_late, was_due_forms
 
 LEASE_FOR = timedelta(minutes=5)
 MAX_ATTEMPTS = 3
@@ -357,13 +358,12 @@ def _send_single(
     with the other wording. The candidates are therefore every spelling of the same reminder,
     this pass's first, and a conflict with an earlier spelling moves on to the next."""
     now = clock.now()
+    # The late label is the dated form whatever day it is: the weekday form was English, and the
+    # clock-only form hid which day (D11.8).
+    dated = was_due_forms(item.job.run_at)[2]
     plain = render_reminder_text(item.obligation)
-    current = render_reminder_text(item.obligation, was_due=was_due_text(item.job.run_at, now))
-    others = [
-        render_reminder_text(item.obligation, was_due=form)
-        for form in was_due_forms(item.job.run_at)
-    ]
-    ordered = [current, plain, *others] if item.late else [plain, current, *others]
+    current = render_reminder_text(item.obligation, was_due=dated)
+    ordered = [current, plain] if item.late else [plain, current]
     return _send_notice(
         ctx,
         actions,
@@ -560,7 +560,7 @@ def _send_notice(
     adapter: OwnerChannelAdapter,
     now: datetime,
     *,
-    texts: list[str],
+    texts: list[Styled],
     intent_key: str,
     pin: Obligation | None,
     template: str = "reminder",
@@ -576,17 +576,21 @@ def _send_notice(
     # Every wording with its buttons first, then without them: a notice proposed before buttons
     # existed (or by a build that sent none) has the same intent and other content, and is
     # resumed as it was stored instead of being deferred until it expires.
-    variants = [(text, buttons) for text in texts]
+    # The same wording without its style comes next: a notice stored by a build before `format`
+    # existed has the same intent and other content (D11.8).
+    wordings = [*texts, *(Styled(text.text) for text in texts)]
+    variants = [(text, buttons) for text in wordings]
     if buttons:
-        variants += [(text, ()) for text in texts]
+        variants += [(text, ()) for text in wordings]
     for index, (text, kinds) in enumerate(variants):
         payload = notify_owner_payload(
             ctx.owner_id,
             target=adapter.chat_id,
-            text=text,
+            text=text.text,
             template=template,
             obligation_id=None if pin is None else pin.obligation_id,
             obligation_revision=None if pin is None else pin.revision,
+            format=text.format(),
         )
         if kinds:
             payload = with_buttons(payload, notice_buttons(ctx.owner_id, intent_key, kinds))

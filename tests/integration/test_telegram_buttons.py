@@ -235,7 +235,9 @@ def test_why_sends_the_same_evidence_text_as_the_why_command_and_keeps_the_other
     rig.tap(tokens[KIND.WHY])
     rig.poll()
 
-    assert rig.fake.sent[1]["text"] == expected and expected.startswith("Obligation ")
+    assert rig.fake.sent[1]["text"] == expected and expected.startswith(
+        "\u2139\ufe0f Why this task"
+    )
     assert task_state(rig) == "active"
     assert answers(rig) == [OK]
     (row,) = rig.fake.keyboards[0]["reply_markup"]["inline_keyboard"]
@@ -344,7 +346,9 @@ def test_a_confirmation_is_shown_as_confirm_and_cancel_and_nothing_happens_befor
 
     assert result.status is ConfirmationStatus.ASKED
     assert result.line == f"\U0001f449 Needs confirmation: {proposed.proposal.preview}"
-    assert rig.fake.sent[0]["text"] == proposed.proposal.preview
+    assert rig.fake.sent[0]["text"] == (
+        "\U0001f4c5 Add to your calendar?\nDentist\n2026-10-30 15:00\u201316:00"
+    )
     tokens = rig.buttons_on()
     assert set(tokens) == {KIND.CONFIRM, KIND.CANCEL}
     assert all(len(t.encode()) <= 64 for t in tokens.values())
@@ -598,7 +602,7 @@ def test_a_notice_stored_before_buttons_existed_is_resumed_as_it_was_stored(rig:
     plain = notify_owner_payload(
         OWNER,
         target=rig.adapter.chat_id,
-        text=render_new_task_notice(obligation),
+        text=render_new_task_notice(obligation).text,
         template=NEW_TASK_TEMPLATE,
         obligation_id=obligation.obligation_id,
         obligation_revision=obligation.revision,

@@ -200,7 +200,9 @@ def test_a_replayed_command_does_not_run_again_and_gets_no_second_reply(w: World
     second = loop.process(approval)
 
     assert first.outcome is LoopOutcome.REPLIED
-    assert w.channel.log[0].text == f"Approved {proposed.proposal.action_id}; it is ready to send."
+    assert w.channel.log[0].text == (
+        f"\u2705 Approved \u2014 it is ready to send\n{proposed.proposal.action_id}"
+    )
     assert second.outcome is LoopOutcome.DUPLICATE
     assert len(w.channel.log) == 1
     assert count(w.store, "approval_decisions") == 1
@@ -613,11 +615,16 @@ def test_a_worker_context_cannot_write_an_owner_command_event(w: World) -> None:
         assert w.store.events.record_owner_command_event(conn, owner_ctx(), event, body) is True
 
 
-def test_the_unknown_command_refusal_lists_every_command_the_router_accepts() -> None:
-    """The text once stopped at the first eight; `/accept` and `/dismiss` came later (D3.17)."""
+def test_the_help_text_lists_every_command_the_router_accepts_and_the_refusal_points_to_it() -> (
+    None
+):
+    """The list once stopped at the first eight; `/accept` and `/dismiss` came later (D3.17). The
+    refusal itself is short and points at `/help` (D11.8), so the list lives in the help text."""
+    from pa.channel.inbound import HELP_TEXT
     from pa.channel.owner_router import ObligationDecisionKind
 
-    text = REFUSAL_TEXT[ErrorCategory.INVALID_INPUT]
+    assert "/help" in REFUSAL_TEXT[ErrorCategory.INVALID_INPUT]
+    text = HELP_TEXT
     listed = set(re.findall(r"/[a-z]+", text))
     accepted = {f"/{kind.value}" for kind in OwnerCommandKind} | {
         f"/{kind.value}" for kind in ObligationDecisionKind

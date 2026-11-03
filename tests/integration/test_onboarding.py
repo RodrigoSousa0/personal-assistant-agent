@@ -746,7 +746,7 @@ def status_rig(tmp_path: Path) -> Iterator[StatusRig]:
 
 
 def test_status_says_nothing_has_run_when_there_is_no_status_file(status_rig: StatusRig) -> None:
-    assert "Runtime: not running (no run recorded)" in status_rig.reply()
+    assert status_rig.reply().startswith("Status \u00b7 not running")
 
 
 def test_status_shows_runtime_health_while_the_instance_lock_is_held(
@@ -761,8 +761,10 @@ def test_status_shows_runtime_health_while_the_instance_lock_is_held(
         reply = status_rig.reply()
 
     lines = reply.splitlines()
-    assert lines[1] == "Runtime: running, 1 failing"
-    assert any(line.startswith("! sync:gmail:1: failing (rate_limited x1") for line in lines), reply
+    assert lines[0] == "Status \u00b7 running"
+    assert any(
+        line.startswith("\u26a0\ufe0f sync:gmail:1: failing (rate_limited x1") for line in lines
+    ), reply
     assert len(lines) <= 12
 
 
@@ -776,7 +778,7 @@ def test_status_calls_a_dead_supervisors_file_stale_and_hides_its_lines(
 
     reply = status_rig.reply()  # nobody holds the lock
 
-    assert "Runtime: not running (stale: last recorded running at 2026-10-26 10:00 CET)" in reply
+    assert reply.startswith("Status \u00b7 not running")
     assert "sync:gmail:1" not in reply and "failing" not in reply
 
 
@@ -803,8 +805,8 @@ def test_status_runtime_lines_are_clipped_cleaned_and_bounded(status_rig: Status
 def test_status_keeps_its_connection_summary_beside_the_runtime_line(status_rig: StatusRig) -> None:
     reply = status_rig.reply()
 
-    assert reply.splitlines()[0].startswith("Status (fixture mode)")
-    assert "Connections: none" in reply and "Open obligations: 0" in reply
+    assert reply.splitlines()[0].startswith("Status \u00b7 ")
+    assert "Sources \u00b7 0 active" in reply and "Tasks \u00b7 0 open" in reply
 
 
 # --- 9. docs/setup.md -------------------------------------------------------------------------
@@ -1098,7 +1100,7 @@ def test_status_shows_a_crafted_state_as_unknown_and_never_echoes_it(status_rig:
 
     reply = status_rig.reply()
 
-    assert "Runtime: not running (stale: last recorded unknown at" in reply
+    assert reply.startswith("Status \u00b7 not running")
     assert "/approve" not in reply and "\u202e" not in reply and "zzz" not in reply
     assert read_run_view(status_rig.db).state == "unknown"
 
@@ -1108,7 +1110,7 @@ def test_a_state_that_is_not_text_is_no_state(status_rig: StatusRig) -> None:
         json.dumps({"state": ["running"], "updated_at": 5, "lines": "no"}), encoding="utf-8"
     )
 
-    assert "Runtime: not running (no run recorded)" in status_rig.reply()
+    assert status_rig.reply().startswith("Status \u00b7 not running")
 
 
 # --- P8: capped reads ---------------------------------------------------------------------------

@@ -289,16 +289,11 @@ async def test_a_flight_task_twice_within_the_lifetime_runs_the_browser_once(
         await flight.until_notices(1)
     assert flight.replay.runs == 1
     first = flight.notices()[0]
-    assert (
-        "Options (one-way; observed 2026-10-28 10:00+01:00; availability not confirmed; times in "
-        "Europe/Brussels; nothing is booked)" in first
-    )
-    assert (
-        "1. Synthetic Air, BRU to LIS, 2026-12-20 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR."
-        in first
-    )
+    assert "Seen 2026-10-28 10:00 \u00b7 availability not confirmed" in first
+    assert "3 flights \u00b7 BRU \u2192 LIS \u00b7 2026-12-20 \u00b7 one-way" in first
+    assert "1. 07:00\u201310:00 \u00b7 direct \u00b7 120.00 EUR \u00b7 Synthetic Air" in first
     # Where to book: the registered site's name, which code staged; the notice names no URL.
-    assert "Where to book: flights-a.fixture.invalid (demo site); John AI books nothing." in first
+    assert "Book at flights-a.fixture.invalid (demo site). Nothing is booked." in first
     assert "http" not in first
 
     # Ten minutes later the owner asks for the same trip again, in a new message.
@@ -309,7 +304,7 @@ async def test_a_flight_task_twice_within_the_lifetime_runs_the_browser_once(
     assert flight.replay.runs == 1  # the browser did not run again
     second = flight.notices()[1]
     # The notice says when the offers were seen (10:00), not when they were asked for (10:10).
-    assert "observed 2026-10-28 10:00+01:00;" in second and "10:10" not in second
+    assert "Seen 2026-10-28 10:00 " in second and "10:10" not in second
     assert len(flight.model.calls) == 2 * CALLS_PER_EPISODE
     cached = query(
         flight.rig.db, "SELECT count(*) FROM retrieval_chunks WHERE corpus = 'observation'"
@@ -327,9 +322,7 @@ async def test_after_the_lifetime_the_request_runs_the_browser_again(tmp_path: P
     async with running(flight.supervisor()):
         await flight.until_notices(2)
     assert flight.replay.runs == 2
-    first, second = (
-        f"observed {to_owner_local(at):%Y-%m-%d %H:%M}+01:00" for at in flight.replay.at
-    )
+    first, second = (f"Seen {to_owner_local(at):%Y-%m-%d %H:%M} " for at in flight.replay.at)
     assert first in flight.notices()[0] and second in flight.notices()[1]
     assert first != second  # the second notice is about the new read, not the old one
 
@@ -404,7 +397,7 @@ async def test_the_preparation_keeps_the_episode_budget_and_the_prompt_stays_in_
     assert query(flight.rig.db, "SELECT MAX(calls_used) FROM episodes")[0][0] <= 8
     # Three options in the notice, not five.
     (notice,) = flight.notices()
-    assert notice.count(" Synthetic Air, BRU to LIS") == 3 and "4. " not in notice
+    assert notice.count(" Synthetic Air") == 3 and "4. " not in notice
 
 
 @pytest.mark.parametrize(
@@ -536,7 +529,7 @@ async def test_no_approved_workflow_gives_a_blocked_notice_with_no_options_and_n
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "preparation is blocked" in notice and "Options" not in notice
+    assert "needs your input" in notice and "Options" not in notice
     assert flight.replay.runs == 0
     # The owner is told in fixed words what happened and where, not left with "blocked".
     assert (
@@ -555,7 +548,7 @@ async def test_a_run_that_stopped_before_an_effect_is_not_options(
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "Options" not in notice and "preparation is blocked" in notice
+    assert "Options" not in notice and "needs your input" in notice
 
 
 @pytest.mark.parametrize(
@@ -574,7 +567,7 @@ async def test_without_a_complete_search_the_task_is_prepared_without_a_read_and
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "more context is needed" in notice and "Options" not in notice
+    assert "more context needed" in notice and "Options" not in notice
     assert f"No flight search was made: {why}." in notice
     assert flight.replay.runs == 0
 
@@ -642,7 +635,7 @@ async def test_another_owners_flight_task_is_never_read_or_prepared_under_this_o
     assert query(flight.rig.db, "SELECT count(*) FROM obligation_links") == [(0,)]
 
 
-# --- nothing is booked, and page text is not trusted -------------------------------------------
+# --- Nothing is booked, and page text is not trusted -------------------------------------------
 
 
 async def test_the_research_proposes_no_effect_and_books_nothing(tmp_path: Path) -> None:
@@ -654,7 +647,7 @@ async def test_the_research_proposes_no_effect_and_books_nothing(tmp_path: Path)
     assert query(
         flight.rig.db, "SELECT count(*) FROM actions WHERE state = 'awaiting_approval'"
     ) == [(0,)]
-    assert "nothing is booked" in flight.notices()[0]
+    assert "Nothing is booked" in flight.notices()[0]
     (obligation,) = query(flight.rig.db, "SELECT state, receipt_id FROM obligations")
     assert tuple(obligation) == ("active", None)  # a finished run is not a finished task
 
@@ -669,8 +662,8 @@ async def test_a_hostile_provider_name_cannot_put_text_or_links_in_the_notice(
         await flight.until_notices(1)
     (notice,) = flight.notices()
     assert "evil" not in notice and "http" not in notice and "/approve" not in notice
-    assert "Options (one-way; observed 2026-10-28 10:00+01:00" in notice
-    assert "BRU to LIS" in notice
+    assert "Seen 2026-10-28 10:00" in notice
+    assert "BRU → LIS" in notice
 
 
 async def test_the_staged_search_and_read_never_reach_triage(tmp_path: Path) -> None:
@@ -780,7 +773,7 @@ async def test_after_a_forget_the_next_start_finds_the_approved_workflow_and_rea
     async with running(flight.supervisor()):
         await flight.until_notices(2)
     assert flight.replay.runs == 2
-    assert "Options (one-way; observed" in flight.notices()[1]
+    assert "one-way\n1. " in flight.notices()[1]
 
 
 # --- a connection that cannot take the staged events -----------------------------------------
@@ -870,9 +863,9 @@ async def test_without_a_connected_calendar_the_options_are_not_called_free(
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "more context is needed" in notice
-    assert "Still open: calendar availability." in notice
-    assert "3 option(s) found" in notice  # shown, but not claimed to fit the owner's time
+    assert "more context needed" in notice
+    assert "Still open: calendar availability" in notice
+    assert "3 flights" in notice  # shown, but not claimed to fit the owner's time
 
 
 async def test_a_connected_calendar_with_a_free_day_lets_the_options_stand_as_proven(
@@ -884,7 +877,7 @@ async def test_a_connected_calendar_with_a_free_day_lets_the_options_stand_as_pr
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "a next step is ready to review" in notice and "3 option(s) found" in notice
+    assert "a next step is ready to review" in notice and "3 flights" in notice
     assert "Still open" not in notice
     (row,) = query(flight.rig.db, "SELECT output_json FROM specialist_runs")
     assert json.loads(row[0])["result"]["status"] == "proposed"
@@ -899,8 +892,8 @@ async def test_an_offer_that_clashes_with_a_calendar_event_is_dropped(tmp_path: 
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "1 option(s) found" in notice
-    assert "1. Synthetic Air, BRU to LIS, 2026-12-20 07:00+01:00" in notice
+    assert "1 flight" in notice
+    assert "1. 07:00\u201310:00 \u00b7 direct" in notice
     assert "2. " not in notice
     (row,) = query(flight.rig.db, "SELECT output_json FROM specialist_runs")
     assert [o["offer_id"] for o in json.loads(row[0])["result"]["offers"]] == ["FX-100"]
@@ -913,8 +906,8 @@ async def test_when_every_offer_clashes_the_notice_says_so_and_lists_none(tmp_pa
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "3 option(s) were read but none fits your calendar or limits." in notice
-    assert "Options (" not in notice and "option(s) found" not in notice
+    assert "3 options were read but none fits your calendar or limits." in notice
+    assert "one-way" not in notice and " flights \u00b7" not in notice
 
 
 # --- D6.8: a read that found nothing is a stopped read, not a completed one --------------------
@@ -931,7 +924,7 @@ async def test_a_site_that_shows_no_option_is_a_stopped_read_none_found(tmp_path
         "No flight options from flights-a.fixture.invalid (demo site): "
         "The site showed no matching options for this route and day." in notice
     )
-    assert "preparation is blocked" in notice and "Options (" not in notice
+    assert "needs your input" in notice and "Options (" not in notice
     (row,) = query(flight.rig.db, "SELECT output_json FROM specialist_runs")
     assert json.loads(row[0])["result"]["offers"] == []
     read = query(
@@ -983,9 +976,9 @@ async def test_a_calendar_without_a_recent_sync_never_proves_the_day_free(
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "more context is needed" in notice, why
-    assert "Still open: calendar availability." in notice, why
-    assert "3 option(s) found" in notice  # shown, but not called free
+    assert "more context needed" in notice, why
+    assert "Still open: calendar availability" in notice, why
+    assert "3 flights" in notice  # shown, but not called free
 
 
 async def test_a_trip_beyond_the_range_the_sync_reaches_is_not_proven_free(tmp_path: Path) -> None:
@@ -997,7 +990,7 @@ async def test_a_trip_beyond_the_range_the_sync_reaches_is_not_proven_free(tmp_p
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "Still open: calendar availability." in notice
+    assert "Still open: calendar availability" in notice
 
 
 # --- D6.8 fix round: the owner's consent and an active connection, at every read ---------------

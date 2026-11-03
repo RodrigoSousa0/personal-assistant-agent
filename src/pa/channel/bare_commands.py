@@ -30,6 +30,8 @@ import sqlite3
 from datetime import datetime
 
 from pa.channel.commands import MAX_PROPOSED_SHOWN, MAX_TASKS_SHOWN, due_text
+from pa.channel.owner_text import GLYPHS, Marker
+from pa.cli.voice import source_name
 from pa.core.models import ConnectionState, Obligation, ObligationState, TrustedContext
 from pa.core.results import PaError
 from pa.db.codec import to_text
@@ -53,14 +55,24 @@ MAX_ACTIONS_SHOWN = 5
 MAX_CONNECTIONS_SHOWN = 10
 
 
-def _line(obligation: Obligation) -> str:
-    return f"{obligation.obligation_id} [{obligation.state.value}] due {due_text(obligation.due)}"
+def _line(word: str, obligation: Obligation) -> str:
+    """`/done obl_seed_1 \u00b7 2026-10-27 10:00`: the command the owner can copy as it stands, the
+    due date, and a marker for a task that waits for the owner. No title."""
+    marker = (
+        " " + GLYPHS[Marker.WAITING][0] if obligation.state is ObligationState.WAITING_USER else ""
+    )
+    return f"/{word} {obligation.obligation_id} \u00b7 {due_text(obligation.due)}{marker}"
 
 
 def _tasks(
-    ctx: TrustedContext, store: Store, *, states: frozenset[ObligationState] | None, cap: int
+    ctx: TrustedContext,
+    store: Store,
+    word: str,
+    *,
+    states: frozenset[ObligationState] | None,
+    cap: int,
 ) -> list[str] | None:
-    """Task lines for the states asked (None: every open one), or None when the read failed."""
+    """Command lines for the states asked (None: every open one), or None when the read failed."""
     try:
         found = [
             o
@@ -70,14 +82,17 @@ def _tasks(
     except (PaError, sqlite3.Error):
         return None
     found.sort(key=lambda o: o.obligation_id)
-    lines = [_line(o) for o in found[:cap]]
+    lines = [_line(word, o) for o in found[:cap]]
     if len(found) > cap:
         lines.append(f"+{len(found) - cap} more, send /tasks")
     return lines
 
 
-def _waiting_actions(ctx: TrustedContext, store: Store, now: datetime) -> list[str] | None:
-    """IDs of actions that wait for the owner's approval and have not expired."""
+def _waiting_actions(
+    ctx: TrustedContext, store: Store, now: datetime, prefix: str
+) -> list[str] | None:
+    """IDs of actions that wait for the owner's approval and have not expired, each after
+    `prefix` (`/deny ` for a command the owner can copy, nothing for the bare ID)."""
     try:
         with store.db.reader() as conn:
             rows = conn.execute(
@@ -87,28 +102,33 @@ def _waiting_actions(ctx: TrustedContext, store: Store, now: datetime) -> list[s
             ).fetchall()
     except sqlite3.Error:
         return None
-    return [str(row["action_id"]) for row in rows]
+    return [f"{prefix}{row['action_id']}" for row in rows]
 
 
-def _connections(ctx: TrustedContext, store: Store, state: ConnectionState) -> list[str] | None:
+def _connections(
+    ctx: TrustedContext, store: Store, state: ConnectionState, word: str
+) -> list[str] | None:
     try:
         found = [c for c in store.connections.list_connections(ctx) if c.state is state]
     except (PaError, sqlite3.Error):
         return None
-    lines = [f"{c.connection_id} ({c.provider})" for c in found[:MAX_CONNECTIONS_SHOWN]]
+    lines = [
+        f"/{word} {c.connection_id} \u00b7 {source_name(c.provider)}"
+        for c in found[:MAX_CONNECTIONS_SHOWN]
+    ]
     if len(found) > MAX_CONNECTIONS_SHOWN:
         lines.append(f"+{len(found) - MAX_CONNECTIONS_SHOWN} more, send /status")
     return lines
 
 
-def _with_list(head: str, heading: str, lines: list[str] | None, *, none: str) -> str:
-    """`head`, then the candidates under `heading`; `none` when there are none; the head alone
-    when the read failed."""
+def _with_list(head: str, lines: list[str] | None, *, none: str, tip: str = "") -> str:
+    """`head`, a blank line, then the candidates one per line; `none` when there are none; the
+    head alone when the read failed. `tip` follows the head when there is something to tap."""
     if lines is None:
         return head
     if not lines:
-        return f"{head} {none}"
-    return "\n".join([head, heading, *lines])
+        return f"{head}\n\n{none}"
+    return "\n".join([f"{head} {tip}".rstrip(), "", *lines])
 
 
 def _sites_hosts(ctx: TrustedContext, store: Store) -> list[str] | None:
@@ -127,21 +147,21 @@ def _sites_reply(verb: str, ctx: TrustedContext, store: Store) -> str:
         case "add":
             return (
                 "To add a trusted web site, send /sites add <url>, for example "
-                "/sites add https://docs.example.org/guide. John AI shows what it would read and "
-                "a code; nothing is added until you send /sites confirm <code>."
+                "/sites add https://docs.example.org/guide.\n\n"
+                "John AI shows what it would read and a code. Nothing is added until you send "
+                "/sites confirm <code>."
             )
         case "remove":
             return _with_list(
                 "To remove a trusted site and erase what John AI read from it, send "
                 "/sites remove <host>.",
-                "Trusted sites:",
                 _sites_hosts(ctx, store),
                 none="No site is registered. Send /sites to see the list.",
             )
         case _:
             return (
                 "To confirm, send /sites confirm <code> with the code from John AI's last "
-                "/sites add or /sites remove message. A code works once, for ten minutes."
+                "/sites add or /sites remove message.\n\nA code works once, for ten minutes."
             )
 
 
@@ -158,71 +178,76 @@ def bare_command_reply(text: str, ctx: TrustedContext, store: Store, now: dateti
     else:
         word = found.group(1)
     proposed = frozenset({ObligationState.PROPOSED})
+    tap = "Tap a line to copy it."
     match word:
         case "accept" | "dismiss":
             verb = "keep" if word == "accept" else "drop"
             return _with_list(
-                f"To {word} a proposed task, send /{word} <id> (it will {verb} that one).",
-                "Proposed, waiting for you:",
-                _tasks(ctx, store, states=proposed, cap=MAX_PROPOSED_SHOWN),
+                f"Send /{word} <id> to {verb} a proposed task.",
+                _tasks(ctx, store, word, states=proposed, cap=MAX_PROPOSED_SHOWN),
                 none="Nothing is proposed right now. Send /tasks to see your tasks.",
+                tip=tap,
             )
         case "done":
             return _with_list(
-                "To finish a task, send /done <id>.",
-                "Tasks you can finish:",
-                _tasks(ctx, store, states=COMPLETABLE_STATES, cap=MAX_TASKS_SHOWN),
+                "Send /done <id> to finish a task.",
+                _tasks(ctx, store, word, states=COMPLETABLE_STATES, cap=MAX_TASKS_SHOWN),
                 none="There is no open task to finish. Send /tasks to see your tasks.",
+                tip=tap,
             )
         case "snooze":
             return _with_list(
-                "To move a task's reminder, send /snooze <id> <when>, for example "
-                "/snooze <id> tomorrow 9am, /snooze <id> in 2 hours or /snooze <id> friday.",
-                "Tasks with a reminder you can move:",
-                _tasks(ctx, store, states=frozenset({ObligationState.ACTIVE}), cap=MAX_TASKS_SHOWN),
+                "Send /snooze <id> <when> to move a reminder, for example "
+                "/snooze <id> tomorrow 9am or /snooze <id> in 2 hours.",
+                _tasks(
+                    ctx,
+                    store,
+                    word,
+                    states=frozenset({ObligationState.ACTIVE}),
+                    cap=MAX_TASKS_SHOWN,
+                ),
                 none="There is no active task to snooze. Send /tasks to see your tasks.",
+                tip="Tap a line, then add when.",
             )
         case "why":
             return _with_list(
-                "To see the evidence behind a task, send /why <id>.",
-                "Tasks:",
-                _tasks(ctx, store, states=None, cap=MAX_TASKS_SHOWN),
+                "Send /why <id> to see the evidence behind a task.",
+                _tasks(ctx, store, word, states=None, cap=MAX_TASKS_SHOWN),
                 none="There is no task yet. Send /tasks to see your tasks.",
+                tip=tap,
             )
         case "approve":
             return _with_list(
                 "Approving needs the whole Approve line from the approval request John AI sent "
-                "you: /approve <action id> <hash> <nonce>. Open that message and tap its "
-                "Approve line to copy it, then send it as it is. On the computer, john inbox "
-                "lists what waits.",
-                "Waiting for your approval:",
-                _waiting_actions(ctx, store, now),
+                "you: /approve <action id> <hash> <nonce>. Tap that line in the request to copy "
+                "it, then send it as it is.",
+                _waiting_actions(ctx, store, now, ""),
                 none="Nothing waits for your approval right now.",
             )
         case "deny":
             return _with_list(
-                "To refuse a prepared change, send /deny <action id>. On the computer, "
-                "john inbox lists what waits.",
-                "Waiting for your approval:",
-                _waiting_actions(ctx, store, now),
+                "Send /deny <action id> to refuse a prepared change.",
+                _waiting_actions(ctx, store, now, "/deny "),
                 none="Nothing waits for your approval right now.",
+                tip=tap,
             )
         case "correct":
             return (
                 "To correct something John AI got wrong, send /correct followed by your words "
-                "on one line, for example: /correct my dentist appointment moved to Tuesday."
+                "on one line.\n\n"
+                "For example: /correct my dentist appointment moved to Tuesday."
             )
         case "pause":
             return _with_list(
-                "To stop John AI reading a source, send /pause <connection id>.",
-                "Active connections:",
-                _connections(ctx, store, ConnectionState.ACTIVE),
+                "Send /pause <connection id> to stop John AI reading a source.",
+                _connections(ctx, store, ConnectionState.ACTIVE, word),
                 none="No connection is active right now. Send /status to see them.",
+                tip=tap,
             )
         case _:
             return _with_list(
-                "To let John AI read a paused source again, send /resume <connection id>.",
-                "Paused connections:",
-                _connections(ctx, store, ConnectionState.PAUSED),
+                "Send /resume <connection id> to let John AI read a paused source again.",
+                _connections(ctx, store, ConnectionState.PAUSED, word),
                 none="No connection is paused right now. Send /status to see them.",
+                tip=tap,
             )

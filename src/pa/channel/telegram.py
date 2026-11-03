@@ -115,7 +115,12 @@ from pa.actions.adapters import AdapterAck, EffectAdapter, KnownNotSent, effect_
 from pa.actions.approvals import ApprovalService
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, buttons_of
 from pa.channel.button_tap import ButtonTap, TapAnswer
-from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices, local_time
+from pa.channel.commands import (
+    NEXT_STEP_MARK,
+    OwnerCommandHandler,
+    OwnerCommandServices,
+    local_time,
+)
 from pa.channel.inbound import DEFAULT_ASK_PER_HOUR, LoopResult, OwnerChannelLoop
 from pa.channel.new_task_notices import NEW_TASK_TEMPLATE
 from pa.channel.owner_router import (
@@ -125,7 +130,7 @@ from pa.channel.owner_router import (
     SeenMessageStore,
     StoredSentMessages,
 )
-from pa.channel.owner_text import decode_format, format_for, validate_entities
+from pa.channel.owner_text import WHY_MARK, decode_format, format_for, validate_entities
 from pa.channel.pairing_requests import (
     CODE_ALPHABET,
     GROUP_REPLY,
@@ -136,7 +141,7 @@ from pa.channel.pairing_requests import (
 )
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE, PREPARED_TEMPLATE
 from pa.channel.tap_handler import ButtonTapHandler
-from pa.channel.transport_language import TransportLanguages
+from pa.channel.transport_language import TransportLanguages, primary_language
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EntityId, OwnerId
@@ -387,7 +392,7 @@ def _utf16_units(text: str) -> int:
 # built from the same character classes as the router's `/approve` grammar so a marked span is a
 # command it accepts.
 _APPROVAL_TAIL = re.compile(
-    r"(?m)^Valid until [^\n]{1,64} \(Europe/Brussels\)\.\n"
+    r"(?m)^Valid until [^\n]{1,64}\n"
     r"Approve: (?P<command>/approve (?P<id>[A-Za-z0-9_.-]{1,128}) "
     r"sha256:[0-9a-f]{64} [A-Za-z0-9_-]{8,128})\nDeny: /deny (?P=id)\Z"
 )
@@ -413,6 +418,34 @@ def approval_entities(text: str) -> list[dict[str, object]] | None:
             "length": _utf16_units(text[start:end]),
         }
     ]
+
+
+def _box(entity: Mapping[str, object]) -> tuple[int, int]:
+    offset, length = entity["offset"], entity["length"]
+    if not isinstance(offset, int) or not isinstance(length, int):
+        raise ValueError("an entity has an integer offset and length")
+    return offset, offset + length
+
+
+def _approval_and_format_entities(
+    original: str, outgoing: str, format_text: object
+) -> list[dict[str, object]] | None:
+    """The approval entity plus the notice's own style (bold heading, dates), when the two fit
+    together; the approval entity alone otherwise. The command must stay tappable even when the
+    style is stale."""
+    approval = approval_entities(outgoing)
+    if approval is None:
+        return None
+    styled = _format_entities(original, outgoing, format_text) or []
+    taken = approval[0]
+    start, end = _box(taken)
+    apart = [e for e in styled if _box(e)[1] <= start or _box(e)[0] >= end]
+    merged = [*apart, taken]
+    try:
+        validate_entities(merged, _utf16_units(outgoing))
+    except ValueError:
+        return approval
+    return merged
 
 
 def _checked_entities(
@@ -1109,6 +1142,7 @@ def map_callback(
         provider_message_id=f"{binding.chat_id}:{message_id}",
         callback_id=callback_id,
         token_id=data,
+        language=primary_language(sender.get("language_code")),
     )
 
 
@@ -1494,11 +1528,10 @@ class ReachableSeenMessages:
 
 # --- outbound adapter --------------------------------------------------------------------------
 
-_TASK_LINE = re.compile(r"(?P<id>\S+) \[(?P<state>[a-z_]+)\] .* - due (?P<due>.+)")
-_TASK_HEADER = re.compile(
-    r"Open tasks \(\d+\):|No open tasks\.|"
-    r"Proposed \(\d+\), waiting for you: /accept <id> keeps one, /dismiss <id> drops it:"
-)
+_TASK_HEADER = re.compile(r"(?:Open tasks|Proposed) \u00b7 \d+|No open tasks\.")
+_TASK_TITLE = re.compile(r"(?P<number>\d+)\. .*")
+_TASK_DETAIL = re.compile(r"   (?P<due>.+) \u00b7 (?P<id>[A-Za-z0-9_.-]+)")
+_TASK_FOOTER = re.compile(r"/accept <id>  /dismiss <id>  /done <id>")
 
 
 # The "+N more" marker `/tasks` writes, and the clip marker of `inbound.clip_reply` (D11.3b): both
@@ -1508,32 +1541,40 @@ _MORE_MARKER = re.compile(r"\+\d+ more(?: lines?)?(?:, send /tasks)?")
 
 
 def minimal_reply(text: str) -> str:
-    """`/tasks` and `/why` replies reduced to IDs, states and dates: no titles, no next action.
+    """`/tasks` and `/why` replies reduced to numbers, dates and IDs: no titles, no next step.
 
     Fail closed: a line of a recognised reply that does not have the expected shape is dropped
     rather than sent. Other replies are returned unchanged.
     """
     lines = text.split("\n")
-    if lines[0].startswith(("Open tasks", "No open tasks", "Proposed (")):
-        # The headers carry counts and the two decision commands only; every other line must be
-        # a task line or a "+N more" marker, or it is dropped.
+    if lines[0].startswith(("Open tasks", "No open tasks", "Proposed")):
+        # The headers carry counts only and the footer the three decision commands; a task is a
+        # numbered title line (dropped, its number kept) and a detail line with its date and ID.
         kept: list[str] = []
+        number: str | None = None
         for line in lines:
-            task = _TASK_LINE.fullmatch(line)
-            if task is not None:
-                kept.append(f"{task['id']} [{task['state']}] due {task['due']}")
-            elif _MORE_MARKER.fullmatch(line) or _TASK_HEADER.fullmatch(line):
+            title = _TASK_TITLE.fullmatch(line)
+            detail = _TASK_DETAIL.fullmatch(line)
+            if title is not None:
+                number = title["number"]
+            elif detail is not None and number is not None:
+                kept.append(f"{number}. {detail['due']} \u00b7 {detail['id']}")
+                number = None
+            elif not line or any(
+                m.fullmatch(line) for m in (_MORE_MARKER, _TASK_HEADER, _TASK_FOOTER)
+            ):
                 kept.append(line)
         return "\n".join(kept)
-    if lines[0].startswith("Obligation ") and lines[0] != "Obligation not found.":
-        kept = []
-        for line in lines:
-            if line.startswith("Next action:"):
-                kept.append("Next action: withheld")
-            elif line.startswith(("Obligation ", "Evidence (", "Pending actions:")):
-                kept.append(line)
-        return "\n".join(kept)
+    if lines[0].startswith(WHY_MARK):
+        # Every line but the next step, the one that can hold words from a source or a model.
+        return "\n".join(line for line in lines if not line.startswith(NEXT_STEP_MARK))
     return text
+
+
+def _first_and_last(text: str) -> str:
+    """The first and the last line of a notice whose middle can hold words from a source."""
+    lines = text.split("\n")
+    return lines[0] if len(lines) < 2 else f"{lines[0]}\n\n{lines[-1]}"
 
 
 def fit_message(text: str) -> str:
@@ -1634,19 +1675,21 @@ class TelegramOwnerChannel:
         if self._minimal and payload.arguments.get("template") == REPLY_TEMPLATE:
             outgoing = minimal_reply(text)
         elif self._minimal and payload.arguments.get("template") == PREPARED_TEMPLATE:
-            # Kind, ID and status; the open questions, options and site follow on later lines
-            # (the buttons, where the notice has them, are not part of the text and stay).
-            outgoing = text.split("\n", 1)[0]
+            # Kind and status on the first line and the `/why` command on the last; the open
+            # questions, options and site between them are dropped (the buttons, where the
+            # notice has them, are not part of the text and stay).
+            outgoing = _first_and_last(text)
         elif self._minimal and payload.arguments.get("template") == NEW_TASK_TEMPLATE:
-            # The first line of a new-task notice is the code-only sentence (kind, due day, ID);
-            # a task title, which comes from the source's words, follows on later lines.
-            outgoing = text.split("\n", 1)[0]
+            # The first line of a new-task notice is the code-only sentence (kind, due day) and
+            # the last is the ID; the task title, which comes from the source's words, sits
+            # between them and is dropped.
+            outgoing = _first_and_last(text)
         outgoing = fit_message(outgoing)
         if not outgoing.strip():
             raise KnownNotSent("the notice has no text to send")
         # Marked only when the code that built this notice said it is an approval request.
         entities = (
-            approval_entities(outgoing)
+            _approval_and_format_entities(text, outgoing, payload.arguments.get("format"))
             if payload.arguments.get("template") == APPROVAL_TEMPLATE
             else _format_entities(text, outgoing, payload.arguments.get("format"))
         )

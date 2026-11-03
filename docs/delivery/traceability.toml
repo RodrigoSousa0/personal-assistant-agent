@@ -699,14 +699,29 @@ code = [
     "src/pa/agents/chat.py",
     "src/pa/agents/chat_tools.py",
     "src/pa/ops/runtime.py",
+    "src/pa/channel/commands.py",
+    "src/pa/channel/bare_commands.py",
+    "src/pa/channel/briefing.py",
+    "src/pa/channel/confirmations.py",
+    "src/pa/channel/consent_notice.py",
+    "src/pa/channel/new_task_notices.py",
+    "src/pa/channel/prepared_notices.py",
+    "src/pa/channel/tap_handler.py",
+    "src/pa/cli/voice.py",
+    "src/pa/workflows/research.py",
+    "src/pa/ops/prepare.py",
+    "src/pa/skills/listing.py",
 ]
 tests = [
+    "tests/unit/test_notice_styling.py",
+    "tests/unit/test_skill_listing_order.py",
+    "tests/unit/test_previews.py",
     "tests/unit/test_styled_text.py",
     "tests/unit/test_result_lines.py",
     "tests/contract/test_telegram_channel.py",
     "tests/integration/test_chat_compose.py",
 ]
-gap = "readable Telegram messages (docs/slices/D11.8-telegram-formatting.md), part 1 = design slices S1-S4 only: the optional format argument of notify_owner (covered by the payload hash), the English and Portuguese label and reason catalogue, owner_text.py (Styled, entities in UTF-16 units from a closed list, never parse_mode, no link/mention entities, 64 spans), the model Markdown converter, the code-only record blockquote with markers, dates without the zone and with an en-dash range (date_time entity confirmed in the Bot API docs of 2 Nov 2026) and distinct button symbols. Not done (S5, S6, a follow-up slice): notices (reminder, late, digest, new task, prepared, flights, consent, approval layout, tap results), commands (/tasks, /status, /why, help, bare commands), minimal_reply and the CLI voice regexes, the john.agent.md formatting rules (the template is at its token limit), labels for proactive notices by the owner's last language_code. Not verified on a real device: how the date_time, code and blockquote entities and the new button symbols render on Rodrigo's phone and desktop clients"
+gap = "readable Telegram messages (docs/slices/D11.8-telegram-formatting.md), parts 1 and 2 = design slices S1-S6: the format argument of notify_owner, the English and Portuguese catalogue, owner_text.py, the model Markdown converter, the record blockquote, dates without the zone, distinct button symbols, and now the notices (reminder, late reminder, digest, new task, overflow, prepared with typed flight options, consent, confirmation, approval with its exact Approve and Deny lines, tap results worded in the tapping user language, the briefing fallback list) and the commands (/tasks numbered, /status in owner words, /why, help, bare-command guidance, short replies and refusals) with minimal_reply and the CLI voice.reword_reply regexes moved in the same commit. Not done: the john.agent.md formatting rules (the template is at its token limit), notices in the owner last language_code (proactive notices are English until D4.17d), command replies and the approval notice are English only, bare-command guidance and help carry commands as code but not dates as date entities, snooze problem sentences are unrestyled. Not verified on a real device: how the date_time, code and blockquote entities, tap-to-copy of a code span and the new button symbols render on Rodrigo phone and desktop clients"
 
 [tasks."S0a"]
 status = "fixture_done"

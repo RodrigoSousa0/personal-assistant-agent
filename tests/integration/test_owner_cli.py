@@ -132,7 +132,7 @@ def waiting_move_with_request(w: World) -> tuple[ActionId, str, str, str]:
         nonce=proposed.nonce,
         preview=proposed.proposal.preview,
         expires_at=proposed.proposal.expires_at,
-    )
+    ).text
     request_notice(w, text, key=f"approval-request:{proposed.proposal.action_id}")
     line = (
         f"/approve {proposed.proposal.action_id} {proposed.proposal.payload_hash} {proposed.nonce}"
@@ -166,7 +166,7 @@ def test_pa_approve_with_that_line_records_one_cli_approval_and_a_second_use_is_
 
     assert pa(w, tmp_path, "approve", action_id, payload_hash, nonce) == 0
     first = capsys.readouterr().out
-    assert f"Approved {action_id}" in first
+    assert f"Approved \u2014 it is ready to send\n{action_id}" in first
     (decision,) = rows(w.store, "SELECT * FROM approval_decisions")
     assert decision["channel"] == "cli" and decision["decision"] == "approve"
     assert action_state(w.store, action_id) == "ready"
@@ -202,7 +202,10 @@ def test_pa_deny_denies_and_the_action_leaves_the_inbox(
 
     assert pa(w, tmp_path, "deny", action_id) == 0
 
-    assert f"Denied {action_id}" in capsys.readouterr().out
+    assert (
+        f"Denied \u2014 it will not be proposed again unchanged\n{action_id}"
+        in capsys.readouterr().out
+    )
     assert action_state(w.store, action_id) == "denied"
     (decision,) = rows(w.store, "SELECT channel FROM approval_decisions")
     assert decision["channel"] == "cli"
@@ -292,7 +295,7 @@ def test_an_expired_approval_is_not_in_the_inbox_and_is_counted_as_expired(w: Wo
     assert action_state(w.store, action_id) == "awaiting_approval"  # a read never writes
     # And the CLI approve is refused on the service's own clock check.
     result = cli.command("/status")
-    assert "0 awaiting approval, 0 unknown, 1 expired" in result.text
+    assert "Approvals \u00b7 0 waiting \u00b7 1 expired" in result.text
 
 
 def test_the_inbox_shows_no_nonce_it_cannot_prove_and_says_where_to_find_it(w: World) -> None:
@@ -316,7 +319,7 @@ def test_the_inbox_shows_no_nonce_it_cannot_prove_and_says_where_to_find_it(w: W
             nonce=nonce,
             preview="Synthetic preview",
             expires_at=proposed.proposal.expires_at,
-        )
+        ).text
         request_notice(w, text, key=f"forged:{nonce}:{payload_hash}")
     forged = cli.inbox().text
     assert "forged-nonce-value-1" not in forged and "sha256:" + "f" * 64 not in forged

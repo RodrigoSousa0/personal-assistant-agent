@@ -69,6 +69,7 @@ from pa.agents.handoff import (
 from pa.agents.runtime import NextStepService
 from pa.channel.confirmations import TelegramConfirmations, confirmation_request
 from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
+from pa.channel.owner_text import Styled, label
 from pa.channel.prepared_notices import (
     APPROVAL_TEMPLATE,
     PREPARED_TEMPLATE,
@@ -129,6 +130,7 @@ PREPARE_WORKER = "pa_run_prepare"
 PAGE_SIZE = 200
 # Attempts per revision. Only a `stale_revision` outcome consumes one.
 MAX_PREPARE_ATTEMPTS = 3
+MAX_NOTICE_CHARS = 2000  # a payload text is at most 2,000 characters
 # An obligation the builder cannot serve is looked at again after this long.
 UNSERVABLE_RETRY = timedelta(minutes=5)
 _RETRY_STAGE = "prepare-retry"
@@ -362,7 +364,7 @@ def _notify(
     clock: Clock,
     obligation: Obligation,
     *,
-    text: str,
+    text: Styled,
     intent_key: str,
     template: str,
 ) -> bool:
@@ -373,10 +375,11 @@ def _notify(
     payload = notify_owner_payload(
         ctx.owner_id,
         target=adapter.chat_id,
-        text=text,
+        text=text.text,
         template=template,
         obligation_id=obligation.obligation_id,
         obligation_revision=obligation.revision,
+        format=text.format(),
     )
     try:
         proposed = ActionService(store).propose(
@@ -450,8 +453,7 @@ def _propose_effect(
         adapter,
         clock,
         obligation,
-        text=f"A prepared change for {obligation.kind.value} task {obligation.obligation_id} "
-        f"needs your approval.\n{request}"[:2000],
+        text=_capped(request),
         intent_key=f"approval-request:{proposed.proposal.action_id}",
         template=APPROVAL_TEMPLATE,
     )
@@ -882,6 +884,14 @@ def _finish(
     )
 
 
+def _capped(styled: Styled) -> Styled:
+    """`styled` within the 2,000 characters of a payload text; spans cut by the cut are dropped."""
+    if len(styled.text) <= MAX_NOTICE_CHARS:
+        return styled
+    spans = tuple(span for span in styled.spans if span.end <= MAX_NOTICE_CHARS)
+    return Styled(styled.text[:MAX_NOTICE_CHARS], spans)
+
+
 def _notice_text(
     ctx: TrustedContext,
     store: Store,
@@ -889,25 +899,21 @@ def _notice_text(
     obligation: Obligation,
     publication: SpecialistPublication,
     asked: int,
-) -> str:
+) -> Styled:
     """The channel's content-minimal notice, with what the flight research did (or why it did not
     run) and the typed flight options before its closing pointer to `/why`. Built from typed
     fields and fixed words only."""
     notes = _research_notes(ctx, store, research, obligation, publication)
-    base = render_prepared_notice(
-        obligation,
-        publication,
-        approvals_asked=asked,
-        notes=notes,
-        date_known=not obligation.due.uncertain,
+    return _capped(
+        render_prepared_notice(
+            obligation,
+            publication,
+            approvals_asked=asked,
+            notes=notes,
+            date_known=not obligation.due.uncertain,
+            flights=flight_lines(publication),
+        )
     )
-    lines = flight_lines(publication)
-    if not lines:
-        return base[:2000]
-    pointer = f" /why {obligation.obligation_id} shows the evidence."
-    if not base.endswith(pointer):
-        return f"{base} {lines}"[:2000]
-    return f"{base.removesuffix(pointer)} {lines}{pointer}"[:2000]
 
 
 def _site_label(host: str | None) -> str:
@@ -941,10 +947,11 @@ def _research_notes(
     if browser.stop is not BrowserStop.COMPLETED:
         why = browser.explanation if browser.explanation in KNOWN_EXPLANATIONS else None
         return (f"No flight options from {site}: {why or 'the read did not finish.'}",)
-    notes = [f"Where to book: {site}; John AI books nothing."]
+    notes = [f"{label('book_at')} {site}. {label('nothing_booked')}"]
     if browser.offers and not publication.result.offers:
         notes.append(
-            f"{len(browser.offers)} option(s) were read but none fits your calendar or limits."
+            f"{len(browser.offers)} {label('option' if len(browser.offers) == 1 else 'options')}"
+            " were read but none fits your calendar or limits."
         )
     return tuple(notes)
 

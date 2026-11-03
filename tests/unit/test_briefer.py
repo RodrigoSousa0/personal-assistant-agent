@@ -51,15 +51,16 @@ def _digest(**changes: object) -> BriefingDigest:
 
 
 def test_the_prompt_and_the_code_list_hold_every_section_in_order() -> None:
-    text = render_digest(_digest())
-    order = [text.index(h) for h in ("Calendar:", "Due today:", "Overdue:", "Waiting for you:")]
+    text = render_digest(_digest()).text
+    order = [text.index(h) for h in ("Calendar", "Due today", "Overdue", "Waiting for you")]
     assert order == sorted(order)
-    assert text.index("Sources:") > order[-1]
-    assert "09:00-10:00 Synthetic standup" in text
-    assert "obl_1 [bill] Pay the synthetic invoice (due 2026-10-26)" in text
-    assert "proposal obl_3: Maybe a trip" in text
+    assert text.index("Sources") > order[-1]
+    assert "09:00\u201310:00 Synthetic standup" in text
+    assert "\U0001f9fe Pay the synthetic invoice \u00b7 2026-10-26 \u00b7 obl_1" in text
+    assert "\U0001f449 Maybe a trip \u00b7 obl_3" in text
     assert "gmail: sync failing (rate_limited x3)" in text
-    assert text == digest_prompt(_digest())  # the fallback is the model's own input, fixed words
+    # The model still reads the plain sections; only the owner's fallback is styled.
+    assert "Due today:" in digest_prompt(_digest())
 
 
 def test_a_digest_with_nothing_in_it_is_empty_and_a_full_one_is_not() -> None:
@@ -78,8 +79,9 @@ def test_the_weekly_headings_say_this_week() -> None:
 def test_the_code_list_is_capped_not_dropped() -> None:
     many = tuple(TaskLine(f"obl_{n}", "other", "T" * 80, "2026-10-26") for n in range(12))
     text = render_digest(_digest(due=many, overdue=many))
-    assert len(text) <= MAX_MESSAGE_CHARS
-    assert text.startswith("Briefing: daily")
+    assert len(text.text) <= MAX_MESSAGE_CHARS
+    assert text.text.startswith("\U0001f4c5 Daily briefing \u00b7 2026-10-26")
+    assert all(span.end <= len(text.text) for span in text.spans)
 
 
 def test_model_text_keeps_newlines_and_loses_hidden_characters() -> None:

@@ -25,7 +25,7 @@ from pa.ops.setup_steps import fix_copy
 PROPOSED = "proposed"
 PROPOSED_HEADING = "Proposed by John AI"
 # What the chat's handler says first for an unknown or another owner's task (`pa.channel.commands`).
-NOT_FOUND_PREFIX = "No task with that ID."
+NOT_FOUND_PREFIX = "⚠️ No task with that ID."
 
 # Words forbidden in default-mode output (principle P2). `--verbose` may use them.
 FORBIDDEN_WORDS = (
@@ -406,31 +406,31 @@ def reword_reply(
         return _reword_refusal(command, category, text, source_label, subject)
     patterns: tuple[tuple[str, Marker, str, str | None], ...] = (
         (
-            rf"^Accepted (?P<id>{_ID}); it is now an open task\.$",
+            rf"^👍 Accepted — it is now an open task\n(?P<id>{_ID})$",
             Marker.DONE,
             "Accepted {id}. It is now one of your tasks.",
             None,
         ),
         (
-            rf"^Dismissed (?P<id>{_ID}); it will not be tracked\.$",
+            rf"^🗑️ Dismissed — it will not be tracked\n(?P<id>{_ID})$",
             Marker.DONE,
             "Dismissed {id}. John AI will not track it.",
             None,
         ),
         (
-            rf"^Marked (?P<id>{_ID}) as done\.$",
+            rf"^✅ Done\n(?P<id>{_ID})$",
             Marker.DONE,
             "Marked {id} as done.",
             None,
         ),
         (
-            rf"^Approved (?P<id>{_ID}); it is ready to send\.$",
+            rf"^✅ Approved — it is ready to send\n(?P<id>{_ID})$",
             Marker.DONE,
             "Approved {id}. It is ready to send.",
             None,
         ),
         (
-            rf"^Denied (?P<id>{_ID}); it will not be proposed again unchanged\.$",
+            rf"^✖️ Denied — it will not be proposed again unchanged\n(?P<id>{_ID})$",
             Marker.DONE,
             "Refused {id}. John AI will not propose it again unchanged.",
             None,
@@ -440,27 +440,37 @@ def reword_reply(
         match = re.match(pattern, text)
         if match:
             return Reply(marker, template.format(id=match["id"]), fix)
-    match = re.match(rf"^(?P<id>{_ID}) is only proposed, not a task of yours yet", text)
+    match = re.match(
+        rf"^⚠️ Only proposed, not your task yet\. Nothing changed\.\n/accept (?P<id>{_ID})$",
+        text,
+    )
     if match:
         return Reply(
             Marker.SKIPPED,
             f"{match['id']} is only proposed. Nothing changed.",
             f"`/accept {match['id']}` first.",
         )
-    match = re.match(rf"^(?P<id>{_ID}) is (?P<state>[a-z_]+), not an active task", text)
+    match = re.match(
+        rf"^⚠️ It is [a-z ]+, (?:not an active task|so it has no reminder to move)\. "
+        rf"Nothing changed\.\n(?P<id>{_ID})$",
+        text,
+    )
     if match:
         return Reply(Marker.SKIPPED, f"{match['id']} is not an open task. Nothing changed.")
-    match = re.match(rf"^(?P<id>{_ID}) is (?P<state>[a-z_]+), not waiting for a decision", text)
+    match = re.match(
+        rf"^⚠️ Not waiting for a decision — it is (?P<state>[a-z ]+)\. "
+        rf"Nothing changed\.\n(?P<id>{_ID})$",
+        text,
+    )
     if match:
-        state = match["state"]
         what = {
-            "closed": "already finished",
-            "cancelled": "already dropped",
-        }.get(state, "already one of your tasks")
+            "done": "already finished",
+            "dropped": "already dropped",
+        }.get(match["state"], "already one of your tasks")
         return Reply(Marker.SKIPPED, f"{match['id']} is {what}. Nothing changed.")
     if text.startswith(NOT_FOUND_PREFIX):
         return Reply(Marker.FAILED, "No task with that ID.", "`/tasks` lists yours.")
-    match = re.match(rf"^Snoozed (?P<id>{_ID}): I will remind you on (?P<when>.+)\.$", text)
+    match = re.match(rf"^⏰ Snoozed until (?P<when>.+)\n(?P<id>{_ID})$", text)
     if match:
         return Reply(
             Marker.DONE, f"Snoozed {match['id']}. John AI will remind you again on {match['when']}."
@@ -471,18 +481,20 @@ def reword_reply(
     if text == "Command recognised; not available yet.":
         return Reply(Marker.ATTENTION, f"/{command} is not available in this session yet.")
     name = source_label or "the source"
-    match = re.match(rf"^Paused {_ID}; generation \d+\.", text)
+    match = re.match(rf"^⏸️ Paused .+\n{_ID}$", text, re.DOTALL)
     if match:
         return Reply(
             Marker.DONE,
             f"Paused {name}. John AI stops reading it and drops its queued work.",
             f"`/resume {command_argument_hint(source_label)}` starts it again.",
         )
-    if re.match(rf"^Resumed {_ID}; generation \d+\.", text):
+    if re.match(rf"^▶️ Resumed .+\n{_ID}$", text):
         return Reply(Marker.DONE, f"Resumed {name}. John AI reads it again.")
-    match = re.match(rf"^{_ID} is already (?P<verb>paused|active); nothing changed", text)
+    match = re.match(
+        rf"^⚠️ .+ is already (?P<verb>paused|running)\. Nothing changed\.\n{_ID}$", text
+    )
     if match:
-        word = "paused" if match["verb"] == "paused" else "running"
+        word = match["verb"]
         return Reply(Marker.SKIPPED, f"{name} is already {word}. Nothing changed.")
     if text in {no_conversation("new"), no_conversation("forget_ask")}:
         return Reply(Marker.SKIPPED, text)
@@ -495,7 +507,7 @@ def reword_reply(
         # The chat ends with the exact line to send; the session asks instead.
         head, _, _ = text.partition(" Send /forget chat confirm")
         return Reply(Marker.ATTENTION, head)
-    if text.startswith(("Correction recorded", "Correction already recorded")):
+    if text.startswith(("✅ Correction recorded", "✅ Correction already recorded")):
         done = "already " if "already" in text else ""
         return Reply(Marker.DONE, f"Correction {done}recorded.")
     return Reply(Marker.DONE, text)

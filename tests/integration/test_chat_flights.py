@@ -104,7 +104,7 @@ class Flights:
         )
 
     def notices(self) -> list[str]:
-        return [r.text for r in self.w.channel.log if r.text.startswith("Prepared")]
+        return [r.text for r in self.w.channel.log if "Task prepared" in r.text.split("\n")[0]]
 
 
 @pytest.fixture
@@ -419,7 +419,7 @@ async def test_the_seam_makes_the_task_and_the_slot_once_and_the_day_it_built_is
     assert slot_codes(rig) == ["LIS"]
     await flights.prepare()
     (notice,) = flights.notices()
-    assert "2026-12-20 07:00+01:00" in notice
+    assert "2026-12-20" in notice and "07:00" in notice
 
 
 async def test_the_seam_refuses_a_place_outside_the_table_and_a_non_owner_channel(
@@ -454,10 +454,8 @@ async def test_a_flight_request_leads_to_one_prepared_notice_and_the_model_can_r
     report = await flights.prepare()
     assert report.prepared == 1 and report.notices_failed == 0
     (notice,) = flights.notices()
-    assert (
-        "1. Synthetic Air, BRU to LIS, 2026-10-30 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR."
-        in notice
-    )
+    assert "1. 07:00\u201310:00 \u00b7 direct \u00b7 120.00 EUR \u00b7 Synthetic Air" in notice
+    assert "2026-10-30" in notice
     assert flights.replay.runs == 1 and len(flights.model.calls) == CALLS_PER_EPISODE
 
     # The pack: a count line and the alias of the task, never an option.

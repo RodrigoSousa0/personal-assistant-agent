@@ -457,7 +457,7 @@ async def run_g2_demo(path: Path | None = None) -> dict[str, Any]:
             ctx,
             channel,
             clock,
-            text=request_text,
+            text=request_text.text,
             template="approval_request",
             intent_key=f"approval-request:{move_id}",
             obligation_id=schedule.obligation_id,
@@ -474,7 +474,7 @@ async def run_g2_demo(path: Path | None = None) -> dict[str, Any]:
         # The owner copies the exact command shown in the request (action ID, hash, nonce).
         approve_line = next(
             line.removeprefix("Approve: ")
-            for line in request_text.splitlines()
+            for line in request_text.text.splitlines()
             if line.startswith("Approve: /approve ")
         )
         clock.advance(timedelta(minutes=2))

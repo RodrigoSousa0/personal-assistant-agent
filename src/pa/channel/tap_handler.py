@@ -65,7 +65,8 @@ from pa.channel.owner_router import (
     ObligationDecisionKind,
     OwnerChannelConfig,
 )
-from pa.channel.result_lines import TASK_CHANGED_LINE
+from pa.channel.owner_text import Styled, compose_blocks
+from pa.channel.result_lines import task_changed_line
 from pa.channel.workflow_notices import matches, parse_workflow_ref
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.models import (
@@ -260,7 +261,7 @@ class ButtonTapHandler:
         if pinned is not None and obligation.revision != pinned:
             # The notice describes an older version of the task: finishing "it" would finish
             # something the owner has not seen. Say so, in code-written words.
-            self._tell(tap, TASK_CHANGED_LINE, kind="stale")
+            self._tell(tap, task_changed_line(tap.language), kind="stale")
             return TapOutcome(TapAnswer.NO)
         decision = ObligationDecision(
             owner_id=self._ctx.owner_id,
@@ -359,7 +360,8 @@ class ButtonTapHandler:
             received_at=now,
             argument=task,
         )
-        text = self._handler.handle(self._ctx, command, now).reply
+        result = self._handler.handle(self._ctx, command, now)
+        text = result.reply
         keep = tuple(b for b in shown if b.kind is not ButtonKind.WHY)
         if text == NOT_FOUND_TEXT:
             return TapOutcome(TapAnswer.NO, keep)
@@ -372,6 +374,7 @@ class ButtonTapHandler:
             text=text,
             # The template `/why` replies use, so the minimal-reply mode applies to it as well.
             template=REPLY_TEMPLATE,
+            format=None if result.styled is None else result.styled.format(),
         )
         # None: a second tap on the same notice, or nothing could be sent now. Nothing changed.
         return TapOutcome(self._sent_answer(sent), keep)
@@ -403,7 +406,9 @@ class ButtonTapHandler:
             self._remember_consumed(tap.callback_id)
         if early is not None:
             early(TapAnswer.WORKING)  # the work below may be slow; the result follows as a message
-        done = dispatch_confirmed(self._ctx, self._store, action_id, effects, self._clock.now())
+        done = dispatch_confirmed(
+            self._ctx, self._store, action_id, effects, self._clock.now(), tap.language
+        )
         if done.outcome is DispatchOutcome.CONFIRMED:
             # A background proposal belongs to a task that closes on the verified receipt, as it
             # does when the typed line approved it. A chat write has no task: nothing to close.
@@ -464,6 +469,8 @@ class ButtonTapHandler:
             provider_message_id=f"{kind}:{tap.token_id}",
             text=line,
             template=ANSWER_TEMPLATE,
+            # The line sits in the record bar with its title and date drawn, as in a chat reply.
+            format=compose_blocks(Styled(""), [line]).format(),
         )
 
     @staticmethod

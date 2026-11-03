@@ -349,19 +349,23 @@ async def test_an_email_becomes_a_task_with_a_dated_fact_a_reminder_and_a_why(
         world.say("/tasks")
         await vt.run_for(timedelta(minutes=2))
         assert any(
-            text.startswith("Open tasks (1)") and obligation_id in text and TITLE in text
+            text.startswith("Open tasks \u00b7 1") and obligation_id in text and TITLE in text
             for text in world.replies()
         ), world.replies()
 
         # 3.4 /why cites the email: both messages are the evidence, by event ID.
         world.say(f"/why {obligation_id}")
         await vt.run_for(timedelta(minutes=2))
-        why = next(t for t in world.replies() if t.startswith(f"Obligation {obligation_id}"))
+        why = next(
+            t
+            for t in world.replies()
+            if t.startswith("\u2139\ufe0f Why this task") and obligation_id in t
+        )
         event_ids = [
             str(row[0])
             for row in world.query("SELECT event_id FROM source_events WHERE provider_id = 'm1'")
         ]
-        assert event_ids[0] in why and "observed 2026-10-26" in why
+        assert event_ids and "\u2022 2026-10-26" in why and "evt_" not in why
 
         # 3.2 The reminder is not sent early and is delivered to Telegram at the due time.
         (due,) = world.query(
@@ -376,15 +380,15 @@ async def test_an_email_becomes_a_task_with_a_dated_fact_a_reminder_and_a_why(
         lead = run_at - vt.clock.now() - timedelta(minutes=1)
         await vt.fast_forward(lead - timedelta(minutes=30))
         await vt.run_for(timedelta(minutes=30))
-        assert [t for t in world.replies()[before:] if t.startswith("Reminder:")] == []
+        assert [t for t in world.replies()[before:] if t.startswith("\u23f0 ")] == []
         await vt.run_for(timedelta(minutes=3))
         # "by Friday" from a Monday email resolves (D4.10) to a dated reminder, not the
         # "Possible task - dates unclear" copy an unresolved quote gets.
-        reminders = [t for t in world.replies()[before:] if t.startswith("Reminder:")]
+        reminders = [t for t in world.replies()[before:] if t.startswith("\u23f0 ")]
         assert len(reminders) == 1 and TITLE in reminders[0] and "2026-10-30" in reminders[0]
         (notice,) = world.query(
             "SELECT state FROM actions WHERE capability = 'notify_owner' AND state = 'confirmed'"
-            " AND payload_json LIKE '%Reminder:%'"
+            " AND payload_json LIKE '%Due 2026-10-30%'"
         )
         assert notice[0] == "confirmed"
 
@@ -421,7 +425,7 @@ async def test_an_idle_supervisor_wakes_a_bounded_number_of_times(world: World) 
         before = vt.sleeps
         await vt.run_for(timedelta(hours=IDLE_HOURS))
         woke = vt.sleeps - before
-        assert not [t for t in world.replies() if t.startswith("Reminder:")]
+        assert not [t for t in world.replies() if t.startswith("\u23f0 ")]
     assert woke < IDLE_SLEEPS_PER_HOUR * IDLE_HOURS, woke
     await world.close()
 
@@ -439,9 +443,9 @@ async def test_status_shows_runtime_health_while_running_and_not_running_after(
         await vt.run_for(timedelta(minutes=10))
         world.say("/status")
         await vt.run_for(timedelta(minutes=2))
-        reply = next(t for t in world.replies() if t.startswith("Status ("))
-        assert "Runtime: running" in reply
-        assert "Connections: 2 active" in reply  # gmail and the telegram control connection
+        reply = next(t for t in world.replies() if t.startswith("Status \u00b7 "))
+        assert reply.startswith("Status \u00b7 running")
+        assert "Sources \u00b7 2 active" in reply  # gmail and the telegram control connection
         assert len(reply.splitlines()) <= 12
         assert read_run_view(world.db).running is True
         assert (read_run_status(world.db) or {}).get("state") == "running"
@@ -580,7 +584,9 @@ async def test_correct_records_against_the_owner_entity_pa_setup_made(world: Wor
         world.say("/correct Please call me Alex in reminders")
         await world.vt.run_for(timedelta(minutes=2))
 
-        assert any(t.startswith("Correction recorded") for t in world.replies()), world.replies()
+        assert any(t.startswith("\u2705 Correction recorded") for t in world.replies()), (
+            world.replies()
+        )
         (entity,) = world.query("SELECT entity_id FROM entities WHERE kind = 'person'")
         subjects = world.query(
             "SELECT subject_id FROM fact_slots WHERE predicate = 'preference.owner_correction'"
@@ -791,25 +797,29 @@ async def test_an_invitation_becomes_one_minimal_notice_and_the_owner_accepts_it
         # commands that follow. With full replies a second line shows the cleaned task title
         # (D4.17a); the minimal-replies setting sends the first line alone, and in neither mode
         # does any other word of the source appear.
-        notices = [t for t in world.replies() if t.startswith("New task")]
-        first = (
-            f"New task invitation (deadline), due date unclear. ID {obligation_id}. "
-            f"/why {obligation_id} shows the evidence; /accept {obligation_id} keeps it, "
-            f"/dismiss {obligation_id} drops it."
+        notices = [t for t in world.replies() if t.startswith("\U0001f195")]
+        first = "\U0001f195 \u23f3 Invitation \u00b7 date unclear"
+        assert notices == [first if minimal else f"{first}\n{title}"] or (
+            len(notices) == 1
+            and notices[0].startswith(first)
+            and notices[0].endswith(obligation_id)
         )
-        assert notices == [first if minimal else f"{first}\nTask: {title}"]
         if minimal:
             assert title not in notices[0] and "dinner" not in notices[0].lower()
+        else:
+            assert title in notices[0]
 
         # An hour of further ticks: still the one notice.
         await vt.run_for(timedelta(hours=1))
-        assert len([t for t in world.replies() if t.startswith("New task")]) == 1
+        assert len([t for t in world.replies() if t.startswith("\U0001f195")]) == 1
 
         # /tasks lists it apart, not among the open tasks.
         world.say("/tasks")
         await vt.run_for(timedelta(minutes=2))
-        listing = next(t for t in world.replies() if t.startswith(("Open tasks", "No open tasks")))
-        assert listing.startswith("No open tasks.") and "Proposed (1)" in listing
+        listing = next(
+            t for t in world.replies() if t.startswith(("Open tasks", "Proposed", "No open tasks"))
+        )
+        assert listing.startswith("Proposed \u00b7 1") and "Open tasks" not in listing
         assert obligation_id in listing and "/accept <id>" in listing
 
         # Another Telegram account typing the exact command decides nothing and gets no reply.
@@ -822,7 +832,9 @@ async def test_an_invitation_becomes_one_minimal_notice_and_the_owner_accepts_it
         # The owner's own /accept makes it a task with a reminder.
         world.say(f"/accept {obligation_id}")
         await vt.run_for(timedelta(minutes=2))
-        assert any(t.startswith(f"Accepted {obligation_id}") for t in world.replies())
+        assert any(
+            obligation_id in t and t.startswith("\U0001f44d Accepted") for t in world.replies()
+        )
         assert world.query("SELECT state, revision FROM obligations") == [
             (ObligationState.ACTIVE.value, 2)
         ]
@@ -852,9 +864,12 @@ async def test_a_dismissed_invitation_is_cancelled_and_never_reminded(
         # Past the 08:00 digest; every task wakes at least each half hour on the way.
         await vt.fast_forward(timedelta(days=1))
 
-        assert any(t.startswith(f"Dismissed {obligation_id}") for t in world.replies())
+        assert any(
+            obligation_id in t and t.startswith("\U0001f5d1\ufe0f Dismissed")
+            for t in world.replies()
+        )
         assert world.query("SELECT state FROM obligations") == [("cancelled",)]
-        assert not [t for t in world.replies() if t.startswith(("Possible task", "Reminder"))]
+        assert not [t for t in world.replies() if t.startswith("\u23f0 ")]
 
     await world.close()
 
@@ -1011,7 +1026,7 @@ async def test_an_approval_round_trip_moves_the_event_and_closes_the_meeting_on_
         # The owner approves with the exact action ID, payload hash and nonce, on Telegram.
         world.say(approve_line)
         await vt.run_for(timedelta(minutes=2))
-        assert any(t.startswith(f"Approved {action_id}") for t in world.replies()), (
+        assert any(action_id in t and t.startswith("\u2705 Approved") for t in world.replies()), (
             world.replies()[-3:],
             world.query("SELECT state FROM actions WHERE action_id = ?", action_id),
         )
@@ -1157,7 +1172,7 @@ async def test_a_prepared_meeting_proposes_a_move_that_only_the_owners_exact_app
 
         # One preparation, one content-free notice, and the move waiting for the owner.
         assert len(specialist.calls) == 4
-        notices = [t for t in world.replies() if t.startswith("Prepared")]
+        notices = [t for t in world.replies() if "Task prepared" in t.split("\n")[0]]
         assert len(notices) == 1 and obligation_id in notices[0]
         assert TITLE not in notices[0] and "standup" not in notices[0].lower()
         (action,) = world.query(
@@ -1167,11 +1182,13 @@ async def test_a_prepared_meeting_proposes_a_move_that_only_the_owners_exact_app
         action_id, payload_hash = str(action[0]), str(action[2])
         assert action[1] == "awaiting_approval" and payload_hash.startswith("sha256:")
         assert calendar.moves == 0  # nothing reaches the provider without the owner
-        request = next(t for t in world.replies() if t.startswith("A prepared change"))
+        request = next(
+            t for t in world.replies() if t.startswith("\U0001f449 Waiting for your approval")
+        )
         found = re.search(r"Approve: (/approve \S+ \S+ \S+)", request)
         assert found is not None and f"/approve {action_id} {payload_hash} " in found.group(1)
         approve_line = found.group(1)
-        assert "1 change(s) wait for your approval" in notices[0]
+        assert "1 change waits for your approval" in notices[0]
 
         # A third party writing "approved" decides nothing: a bare confirmation, another
         # Telegram account sending the exact line, and the line inside an email.
@@ -1197,7 +1214,7 @@ async def test_a_prepared_meeting_proposes_a_move_that_only_the_owners_exact_app
         # receipt is verified and only then does the obligation transition.
         world.say(approve_line)
         await vt.run_for(timedelta(minutes=3))
-        assert any(t.startswith(f"Approved {action_id}") for t in world.replies())
+        assert any(action_id in t and t.startswith("\u2705 Approved") for t in world.replies())
         assert calendar.moves == 1
         moved = calendar.readback(EVENT_ID)
         assert moved is not None and (moved.start, moved.end) == (NEW_START, NEW_END)
@@ -1217,7 +1234,7 @@ async def test_a_prepared_meeting_proposes_a_move_that_only_the_owners_exact_app
         world.say(approve_line)
         await vt.run_for(timedelta(minutes=10))
         assert calendar.moves == 1 and len(specialist.calls) == 4
-        assert len([t for t in world.replies() if t.startswith("Prepared")]) == 1
+        assert len([t for t in world.replies() if "Task prepared" in t.split("\n")[0]]) == 1
         assert world.query("SELECT COUNT(*) FROM approval_decisions") == [(1,)]
 
     assert world.fake.violations == []

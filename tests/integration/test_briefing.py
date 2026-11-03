@@ -135,14 +135,14 @@ async def test_a_useless_model_answer_is_replaced_by_the_code_list(w: World, rep
     report = await deliver(w, Scripted(reply))
     assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, False)
     (text,) = notices(w)
-    assert text.startswith("Briefing: daily") and w.obligation_id in text
+    assert text.startswith("\U0001f4c5 Daily briefing") and w.obligation_id in text
 
 
 @pytest.mark.anyio
 async def test_without_a_model_the_code_list_is_sent(w: World) -> None:
     due_today(w)
     assert (await deliver(w, None)).used_model is False
-    assert "Due today:" in notices(w)[0]
+    assert "\n\nDue today\n" in notices(w)[0]
 
 
 @pytest.mark.anyio
@@ -156,7 +156,7 @@ async def test_a_failing_model_falls_back_to_the_code_list(w: World) -> None:
         WORKER, w.store, w.channel, w.clock, quiet=NIGHT, model=FunctionModel(boom)
     )
     assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, False)
-    assert notices(w)[0].startswith("Briefing: daily")
+    assert notices(w)[0].startswith("\U0001f4c5 Daily briefing")
 
 
 @pytest.mark.anyio
@@ -170,7 +170,7 @@ async def test_a_prompt_over_the_token_budget_never_reaches_the_model(
     report = await deliver(w, model)
 
     assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, False)
-    assert model.calls == 0 and notices(w)[0].startswith("Briefing: daily")
+    assert model.calls == 0 and notices(w)[0].startswith("\U0001f4c5 Daily briefing")
 
 
 @pytest.mark.anyio
@@ -228,7 +228,7 @@ async def test_a_waiting_approval_is_listed_and_gets_its_confirm_notice(w: World
     report = await deliver(w, None)
 
     assert report.outcome is BriefingOutcome.SENT and report.follow_ups == 1
-    assert "Waiting for you:" in notices(w)[0] and "approval" in notices(w)[0]
+    assert "Waiting for you\n" in notices(w)[0] and "evt_dinner" in notices(w)[0]
     assert len(notices(w)) == 2  # the briefing, then the one-tap confirmation
 
 
@@ -244,7 +244,7 @@ async def test_a_source_problem_is_one_line_with_the_provider_and_no_identifier(
     await deliver(w, None)
 
     (text,) = notices(w)
-    assert "Sources:" in text and "chat_fixture: paused" in text
+    assert "Sources\n" in text and "chat_fixture: paused" in text
     assert "conn_family_chat" not in text
 
 

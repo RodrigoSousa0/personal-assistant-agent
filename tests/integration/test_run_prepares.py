@@ -143,7 +143,7 @@ def sent(channel: FakeChannel) -> list[str]:
 
 
 def prepared_notices(channel: FakeChannel) -> list[str]:
-    return [t for t in sent(channel) if t.startswith("Prepared")]
+    return [t for t in sent(channel) if "Task prepared" in t.split("\n")[0]]
 
 
 def preparation_rows(db: Path) -> list[tuple[Any, ...]]:
@@ -565,7 +565,7 @@ async def test_the_christmas_travel_obligation_is_prepared_in_the_research_domai
         await rig.vt.run_for(timedelta(minutes=10))
 
     (notice,) = prepared_notices(channel)
-    assert str(obligation[0]) in notice and "travel task" in notice
+    assert str(obligation[0]) in notice and notice.startswith("\u2708\ufe0f Task prepared")
     assert "Natal" not in notice and "Christmas" not in notice  # no source text, no title
     (stored,) = query(rig.db, "SELECT output_json FROM specialist_runs WHERE state = 'completed'")
     result = json.loads(stored[0])["result"]
