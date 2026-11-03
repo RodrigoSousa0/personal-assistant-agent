@@ -109,6 +109,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text, to_text
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
+from pa.mcp_client.service import McpService
 from pa.memory.agenda import AgendaReader, split_text
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.feedback import FeedbackService
@@ -174,6 +175,8 @@ class ChatEnv:
     sites: SitesService | None = None
     # On-request web search (D5.8); None when the process has none. Its `ready()` also needs a key.
     web: WebSearch | None = None
+    # Programs the owner added with `john mcp add` (D11.7f); None when the process has none.
+    mcp: McpService | None = None
     # Calendar and task edits are offered only in a mode that may make them (AD-30 section 8: the
     # edit tools are not registered in promotion, pilot or final evaluation modes).
     edits_enabled: bool = True
@@ -1347,6 +1350,13 @@ async def _view_skill(deps: ToolDeps, name: str) -> str:
     shipped = shipped_skill(name)
     if shipped is not None:
         return _view_shipped_skill(deps, shipped)
+    if deps.env.mcp is not None:
+        # An owner-added program: its tools are revealed for the turn like a shipped skill's.
+        from pa.agents.chat_mcp import view_server  # imported here: chat_mcp builds on this module
+
+        viewed = await deps.env.blocking(lambda: view_server(deps, name))
+        if viewed is not None:
+            return viewed
     held = await deps.env.blocking(lambda: deps.env.skills.get_chat_skill(deps.ctx, name))
     if held is None:
         raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")

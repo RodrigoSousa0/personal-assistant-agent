@@ -43,6 +43,7 @@ Nothing here writes. The pack records the references of the items it rendered
 
 from __future__ import annotations
 
+import contextlib
 import json
 import secrets
 import sqlite3
@@ -344,6 +345,7 @@ class ChatContextReader:
         john_md: Callable[[], str | None] | None = None,
         skills: SkillRegistry | None = None,
         shipped_skills: Sequence[ShippedSkill] | Callable[[], Sequence[ShippedSkill]] = (),
+        program_skills: Callable[[TrustedContext], Sequence[str]] | None = None,
         count_tokens: Callable[[str], int] = estimate_tokens,
         budget: int = PACK_BUDGET,
     ) -> None:
@@ -359,6 +361,8 @@ class ChatContextReader:
         # A function, so an index line can follow the state of a feature (the `web-search` line
         # says `not set up` until a key is stored) without restarting the process.
         self._shipped = shipped_skills if callable(shipped_skills) else tuple(shipped_skills)
+        # The index lines of the programs the owner added (D11.7f): their own words, code-built.
+        self._program_skills = program_skills
         self._count = count_tokens
         self._budget = budget
         self._agenda = AgendaReader(store.db)
@@ -846,6 +850,10 @@ class ChatContextReader:
         draft = _Draft("skills")
         listed = self._shipped() if callable(self._shipped) else self._shipped
         shipped = [f"- {skill.index_line}" for skill in listed]
+        if self._program_skills is not None:
+            # A registry that cannot be read lists nothing; the turn goes on.
+            with contextlib.suppress(PaError, sqlite3.Error):
+                shipped.extend(f"- {line}" for line in self._program_skills(ctx))
         written: list[str] = []
         tainted = False
         if self._skills is not None:

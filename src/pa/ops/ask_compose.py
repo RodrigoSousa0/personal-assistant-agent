@@ -30,6 +30,7 @@ from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, OwnerId
 from pa.core.models import TrustedContext
 from pa.db.store import Store
+from pa.mcp_client.service import McpService
 from pa.memory.conversation import Turn
 from pa.memory.notes import OwnerNotes
 from pa.skills.registry import SkillRegistry
@@ -82,6 +83,7 @@ class ChatParts:
     calendar_id: str = "primary"
     edits_enabled: bool = True
     web: WebSearch | None = None
+    mcp: McpService | None = None
 
     def agent(
         self,
@@ -117,6 +119,7 @@ class ChatParts:
             sites=sites,
             edits_enabled=self.edits_enabled,
             web=self.web,
+            mcp=self.mcp,
         )
         return ChatAgent(model, clock, env)
 

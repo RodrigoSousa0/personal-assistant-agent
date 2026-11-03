@@ -29,6 +29,7 @@ from pa.agents.ask_sources import SourceStatusReader
 from pa.agents.chat import ChatAgent
 from pa.agents.chat_context import ChatContextReader
 from pa.agents.chat_tools import ChatEnv
+from pa.agents.role_tools import ChatBudget
 from pa.agents.shipped_skills import shipped_skills
 from pa.core.clock import VirtualClock
 from pa.core.ids import EpisodeId, EventId, new_id
@@ -160,6 +161,7 @@ class ChatRig:
         language: str | None = None,
         minimal: bool = False,
         episode: EpisodeBudget | None = None,
+        budget: ChatBudget | None = None,
     ) -> Any:
         self.counter += 1
         mid = message_id or f"msg_{self.counter}"
@@ -175,6 +177,7 @@ class ChatRig:
             episode=episode or EpisodeBudget(episode_id=EpisodeId(new_id("episode"))),
             language=language,
             minimal=minimal,
+            budget=budget,
         )
 
     def event(

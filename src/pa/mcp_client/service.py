@@ -15,6 +15,7 @@ import json
 import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from pa.core.clock import Clock
 from pa.core.models import TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
+from pa.mcp_client.args_check import finite_number
 from pa.mcp_client.errors import McpError
 from pa.mcp_client.gate import gate_descriptor
 from pa.mcp_client.launch import (
@@ -53,6 +55,7 @@ __all__ = [
     "AddRefusal",
     "McpService",
     "PreparedAdd",
+    "PreparedCall",
     "canonical_arguments",
 ]
 
@@ -91,6 +94,20 @@ class PreparedAdd:
     env: Mapping[str, str]
     secret_env: tuple[str, ...]
     folder: Path
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedCall:
+    """A call that passed every check and has not started yet."""
+
+    ctx: TrustedContext
+    server: str
+    tool: str
+    arguments: dict[str, object]
+    spec: LaunchSpec
+    verify: Callable[[Discovery], None]
+    at: datetime
+    record_call: bool
 
 
 def canonical_arguments(arguments: Mapping[str, object]) -> str:
@@ -296,6 +313,35 @@ class McpService:
         gate (checked here again, on the pinned descriptor), the arguments only the schema's own
         properties. `record_call=False` is the owner's `try`: nothing is written and nothing is
         logged. A program that does not answer is `source_unavailable` and is not repeated."""
+        prepared = self.prepare_call(ctx, server, tool, arguments, record_call=record_call)
+        try:
+            result = run_sync(
+                lambda: self._runner.call(
+                    prepared.spec, tool, prepared.arguments, verify=prepared.verify
+                )
+            )
+        except PaError as exc:
+            self.note_failed_call(prepared, exc)
+            raise
+        self.note_answer(prepared, result)
+        return result
+
+    # The chat agent runs inside an event loop, so it cannot use `run_sync`; it takes the three
+    # steps itself: `prepare_call` and the two `note_*` writes off the loop (they touch the
+    # database), `run_prepared` on it. One path, so the rules are written once.
+
+    def prepare_call(
+        self,
+        ctx: TrustedContext,
+        server: str,
+        tool: str,
+        arguments: Mapping[str, object],
+        *,
+        record_call: bool,
+    ) -> PreparedCall:
+        """Every check that comes before the program starts: server and tool states, the read gate
+        on the pinned descriptor, the arguments against the schema, the hourly limit and the pins.
+        Nothing starts here."""
         record = self._require(ctx, server)
         if not record.enabled and record_call:
             raise PaError(ErrorCategory.PERMISSION_DENIED, f"{server} is turned off")
@@ -320,44 +366,58 @@ class McpService:
             if now_pinned is None or now_pinned.state not in {"on", "off"}:
                 raise McpError(ErrorCategory.PERMISSION_DENIED, "tool_changed", server, tool)
 
-        try:
-            result = run_sync(lambda: self._runner.call(spec, tool, checked, verify=verify))
-        except PaError as exc:
-            if record_call:
-                silent = exc.category is ErrorCategory.SOURCE_UNAVAILABLE
-                self.registry.record_call(
-                    ctx,
-                    server,
-                    tool,
-                    at=now,
-                    outcome="timeout" if silent else "refused",
-                    duration_ms=0,
-                    size=0,
-                    output_sha256=None,
-                    args_sha256=_args_hash(checked),
-                )
-                log_activity(
-                    "mcp",
-                    "no_answer" if silent else "refused",
-                    ref=_tool_ref(tool),
-                    source=server,
-                )
-            raise
-        if record_call:
-            self.registry.record_call(
-                ctx,
-                server,
-                tool,
-                at=now,
-                outcome=result.outcome,
-                duration_ms=result.duration_ms,
-                size=result.bytes,
-                output_sha256=result.output_sha256,
-                args_sha256=_args_hash(checked),
-            )
-            code = "answered" if result.outcome == "answered" else "refused"
-            log_activity("mcp", code, ref=_tool_ref(tool), source=server)
-        return result
+        return PreparedCall(ctx, server, tool, checked, spec, verify, now, record_call)
+
+    async def run_prepared(self, prepared: PreparedCall) -> CallResult:
+        """Start the program and make the one call (async; no database access in it, except the
+        pin comparison `verify` makes before the tool runs)."""
+        return await self._runner.call(
+            prepared.spec, prepared.tool, prepared.arguments, verify=prepared.verify
+        )
+
+    def note_failed_call(self, prepared: PreparedCall, exc: PaError) -> str | None:
+        """Record a call that did not run to an answer. Returns the call ID, None for a `try`."""
+        if not prepared.record_call:
+            return None
+        silent = exc.category is ErrorCategory.SOURCE_UNAVAILABLE
+        call_id = self.registry.record_call(
+            prepared.ctx,
+            prepared.server,
+            prepared.tool,
+            at=prepared.at,
+            outcome="timeout" if silent else "refused",
+            duration_ms=0,
+            size=0,
+            output_sha256=None,
+            args_sha256=_args_hash(prepared.arguments),
+        )
+        log_activity(
+            "mcp",
+            "no_answer" if silent else "refused",
+            ref=_tool_ref(prepared.tool),
+            source=prepared.server,
+        )
+        return call_id
+
+    def note_answer(self, prepared: PreparedCall, result: CallResult) -> str | None:
+        """Record a call the program answered (an error answer included). Returns the call ID,
+        None for a `try`."""
+        if not prepared.record_call:
+            return None
+        call_id = self.registry.record_call(
+            prepared.ctx,
+            prepared.server,
+            prepared.tool,
+            at=prepared.at,
+            outcome=result.outcome,
+            duration_ms=result.duration_ms,
+            size=result.bytes,
+            output_sha256=result.output_sha256,
+            args_sha256=_args_hash(prepared.arguments),
+        )
+        code = "answered" if result.outcome == "answered" else "refused"
+        log_activity("mcp", code, ref=_tool_ref(prepared.tool), source=prepared.server)
+        return call_id
 
     def forget(self, ctx: TrustedContext, name: str) -> ForgetReport:
         """Erase a server: rows, stored replies that cited it, keyring secrets and folder."""
@@ -412,6 +472,8 @@ def _typed(key: str, prop: Mapping[str, Any], value: object) -> object:
         raise bad
     if kind in {"integer", "number"}:
         if isinstance(value, bool) or not isinstance(value, int | float):
+            raise bad
+        if not finite_number(value):  # before any arithmetic: `float(10**400)` raises
             raise bad
         if kind == "integer" and not float(value).is_integer():
             raise bad

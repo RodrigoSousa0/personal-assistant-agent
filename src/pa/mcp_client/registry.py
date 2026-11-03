@@ -704,6 +704,7 @@ class McpRegistry:
                 if secrets.get(key) is not None:
                     secrets.delete(key)
         with self._store.writer.transaction() as conn:
+            _scrub_tool_traces(conn, ctx.owner_id, f"mcp_{name}_")
             conn.execute(
                 "DELETE FROM mcp_servers WHERE owner_id=? AND name=?", (ctx.owner_id, name)
             )
@@ -715,3 +716,34 @@ class McpRegistry:
 def _clean_label(label: str | None) -> str | None:
     words = sanitise(label or "", LABEL_MAX)
     return words or None
+
+
+def _scrub_tool_traces(conn: sqlite3.Connection, owner_id: str, prefix: str) -> None:
+    """Remove the `mcp_<server>_*` entries from the `tool_trace` of stored plans. A trace holds
+    only tool names and error categories, but the name says which program the owner asked about,
+    and a refused call is not cited, so the erasure trigger would not reach it. Plain data edit,
+    no schema change."""
+    rows = conn.execute(
+        "SELECT seq, plan_json FROM conversation_turns WHERE owner_id=? AND plan_json IS NOT NULL"
+        " AND instr(plan_json, ?) > 0",
+        (owner_id, prefix),
+    ).fetchall()
+    for row in rows:
+        try:
+            plan = json.loads(row["plan_json"])
+        except ValueError:
+            continue
+        trace = plan.get("tool_trace") if isinstance(plan, dict) else None
+        if not isinstance(trace, list):
+            continue
+        kept = [
+            entry
+            for entry in trace
+            if not (isinstance(entry, list) and entry and str(entry[0]).startswith(prefix))
+        ]
+        if len(kept) != len(trace):
+            plan["tool_trace"] = kept
+            conn.execute(
+                "UPDATE conversation_turns SET plan_json=? WHERE owner_id=? AND seq=?",
+                (json.dumps(plan, sort_keys=True), owner_id, row["seq"]),
+            )

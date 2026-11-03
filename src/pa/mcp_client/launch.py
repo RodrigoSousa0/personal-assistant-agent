@@ -108,7 +108,22 @@ def file_sha256(path: str | Path) -> str:
 # Words `john mcp` and `/mcp` use as verbs, and the built-in server's names: a server with one of
 # them as its name could not be shown or switched by name.
 RESERVED_NAMES = frozenset(
-    ["add", "enable", "disable", "on", "off", "review", "try", "forget", "context", "pa-context-v1"]
+    [
+        "add",
+        "enable",
+        "disable",
+        "on",
+        "off",
+        "review",
+        "try",
+        "forget",
+        "context",
+        "pa-context-v1",
+        # Chat skills that ship with John AI: `skill view <name>` would read the shipped one, so a
+        # server of that name could never be offered in the chat (D11.7f).
+        "web-search",
+        "flight-search",
+    ]
 )
 
 

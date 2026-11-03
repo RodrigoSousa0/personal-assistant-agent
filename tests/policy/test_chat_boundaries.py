@@ -42,6 +42,8 @@ CHAT_MODULES = (
     "agents/chat_tools.py",
     "agents/chat_flights.py",
     "agents/chat_web.py",
+    "agents/chat_mcp.py",  # D11.7f: tools of programs the owner added
+    "mcp_client/args_check.py",  # D11.7f: the structural argument check
     "agents/prepared_offers.py",
     "agents/shipped_skills.py",
     "agents/agent_template.py",
