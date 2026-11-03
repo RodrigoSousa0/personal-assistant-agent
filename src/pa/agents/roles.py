@@ -140,7 +140,7 @@ BRIEFER = RoleCard(
     purpose="Tool-free, one-call rewrite of a typed morning or weekly digest into a short message "
     "in the owner's language (D6.9). Its guidance is `briefer.agent.md`.",
     # Pinned against the template's content hash by tests/unit/test_briefer.py.
-    prompt_version="briefer-agent-9d4a14af2c4f",
+    prompt_version="briefer-agent-de22d503c470",
     thinking=False,  # thinking on spent the output budget before any answer (docs/probes)
     max_output_tokens=384,  # at most 900 characters of text
     request_limit=1,  # one call; on any failure code renders the list instead

@@ -3,6 +3,7 @@ channel is the in-memory fake. Nothing here calls a real model, provider or cloc
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
@@ -40,6 +41,7 @@ class Scripted:
 
     def __init__(self, reply: str = "Good morning. One bill is due today.") -> None:
         self.reply = reply
+        self.faithful = True
         self.calls = 0
         self.prompts: list[str] = []
         self.model = FunctionModel(self._answer)
@@ -47,6 +49,11 @@ class Scripted:
     def _answer(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         self.calls += 1
         self.prompts.append(repr(messages))
+        if self.faithful and self.reply.strip():
+            # A faithful model repeats the IDs and times of the digest it was given.
+            facts = re.findall(r"obl_\w+|act_\w+|\b\d\d:\d\d\b", self.prompts[-1])
+            self.reply = " ".join([self.reply, *dict.fromkeys(facts)])
+            self.faithful = False
         return ModelResponse(parts=[TextPart(self.reply)])
 
 
@@ -136,6 +143,48 @@ async def test_a_useless_model_answer_is_replaced_by_the_code_list(w: World, rep
     assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, False)
     (text,) = notices(w)
     assert text.startswith("\U0001f4c5 Daily briefing") and w.obligation_id in text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "template",
+    ["Good morning. Meeting at 14:30 with Sam.", "Good morning, a quiet day."],
+    ids=["invented time", "task id left out"],
+)
+async def test_a_message_that_leaves_the_digest_is_replaced_by_the_code_list(
+    w: World, template: str
+) -> None:
+    due_today(w)
+    model = Scripted(template)
+    model.faithful = False
+    report = await deliver(w, model)
+    assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, False)
+    assert w.obligation_id in notices(w)[0] and "14:30" not in notices(w)[0]
+
+
+@pytest.mark.anyio
+async def test_the_saved_language_reaches_the_model_and_the_code_list(w: World) -> None:
+    from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+
+    due_today(w)
+    OwnerNotes(w.store, w.clock).save(
+        w.ctx,
+        kind=NoteKind.PROFILE,
+        text="pt",
+        source=NoteSource.OWNER_STATED,
+        turn_id="t1",
+        key="language",
+    )
+    model = Scripted()
+    await deliver(w, model)
+    assert 'preference: \\"pt\\"' in model.prompts[0] or 'preference: "pt"' in model.prompts[0]
+    # A model whose text leaves the digest: the code list follows the saved language tag.
+    w.clock.set_wall(MORNING + timedelta(days=1))
+    due_today(w, TODAY_10 + timedelta(days=1))
+    bad = Scripted("Meeting at 14:30.")
+    bad.faithful = False
+    await deliver(w, bad)
+    assert "Daily briefing" not in notices(w)[-1]
 
 
 @pytest.mark.anyio
@@ -279,6 +328,7 @@ async def test_the_weekly_review_covers_the_next_seven_days_and_stale_tasks(w: W
     digest = build_digest(w.store, w.ctx, w.clock.now(), BriefingKind.WEEKLY)
     assert [t.obligation_id for t in digest.stale] == [w.obligation_id] and not digest.due
 
-    report = await deliver(w, Scripted("Your week."))
-    assert report.outcome is BriefingOutcome.SENT and notices(w) == ["Your week."]
+    model = Scripted("Your week.")
+    report = await deliver(w, model)
+    assert report.outcome is BriefingOutcome.SENT and notices(w) == [model.reply]
     assert (await deliver(w, Scripted("Your week."))).outcome is BriefingOutcome.DONE
