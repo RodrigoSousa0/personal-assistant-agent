@@ -57,7 +57,7 @@ from pa.connectors.google_auth import (
     check_reconsent_principal,
 )
 from pa.connectors.neonize_bridge import BridgeLog, log_path
-from pa.connectors.whatsapp import WHATSAPP_PROVIDER
+from pa.connectors.whatsapp import WHATSAPP_PROVIDER, BridgeError
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
@@ -523,7 +523,14 @@ def _scan_own_sender(log: BridgeLog) -> str:
     found: set[str] = set()
     after: int | None = None
     for _ in range(_SCAN_PAGES):
-        page = log.read(after, _SCAN_PAGE)
+        try:
+            page = log.read(after, _SCAN_PAGE)
+        except BridgeError as exc:
+            # A pruned or unreadable log is the bridge's state, not a crash of the command.
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                "the WhatsApp bridge log cannot be read; run john whatsapp pair again",
+            ) from exc
         if not page.events:
             break
         for event in page.events:
