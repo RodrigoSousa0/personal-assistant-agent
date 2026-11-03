@@ -45,6 +45,7 @@ from pa.channel.telegram import (
     minimal_replies_setting,
     telegram_connection_id,
 )
+from pa.channel.tools_commands import ToolsService
 from pa.channel.transport_language import cli_language
 from pa.cli import screens, voice
 from pa.cli.console import RichConsole
@@ -117,6 +118,8 @@ from pa.ops.paths import database_path, default_env_path, env_search_paths
 from pa.ops.run_status import lock_is_held, read_run_status, read_run_view
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.service import ServiceHost
+from pa.ops.source_admin import SourceActions
+from pa.ops.sources import SourceRegistry
 from pa.ops.storage import StorageGuard
 from pa.web.commands import SitesService
 from pa.web.search import web_search_state
@@ -156,6 +159,9 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "resume": "resume",
     "skills": "skills",
     "sites": "sites",
+    "tools": "tools",
+    "sources": "sources",
+    "mcp": "mcp",
     "help": "help",
     "new": "new",
     "forget": "forget",
@@ -187,7 +193,25 @@ def _sites_line(a: argparse.Namespace) -> str:
     return "/sites" + "".join(f" {word}" for word in words)
 
 
+# `john sources show|test|connect|disconnect ...` (D11.7a/b): the D3.21 `exclude` and `include` and
+# the developer site verbs of the same parser keep their own handlers.
+SOURCES_TOOL_VERBS = frozenset({"show", "test", "connect", "disconnect"})
+
+
+def _sources_line(a: argparse.Namespace) -> str:
+    verb = a.sources_command
+    if verb == "show":
+        return "/sources" + (f" {a.source}" if a.source else "")
+    return f"/sources {verb} {a.source}"
+
+
+def _mcp_line(a: argparse.Namespace) -> str:
+    return "/mcp" + (f" {a.server}" if getattr(a, "server", None) else "")
+
+
 _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
+    "tools": lambda _a: "/tools",
+    "mcp": _mcp_line,
     "tasks": lambda a: "/tasks" + (" all" if getattr(a, "all", False) else ""),
     "why": lambda a: f"/why {a.obligation_id}",
     "inbox": lambda _a: "/inbox",
@@ -297,6 +321,9 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         sub.add_argument("source", help="gmail, calendar, or a source ID")
         owner(sub)
     skills = commands.add_parser("skills", help="the skills John AI has")
+    tools = commands.add_parser("tools", help="everything John AI uses, on one screen")
+    mcp = commands.add_parser("mcp", help="MCP servers: programs that give John AI extra tools")
+    mcp.add_argument("server", nargs="?", help="one server, for example pa-context-v1")
     sites = commands.add_parser(
         "sites", help="the web sites John AI may read: list, add, remove, refresh"
     )
@@ -324,7 +351,20 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     forget.add_argument("--yes", action="store_true", help="skip the question")
     help_ = commands.add_parser("help", help="the commands John AI understands")
     help_.add_argument("topic", nargs="?", help="one command, for example approve")
-    for sub in (accept, dismiss, done, snooze, correct, skills, sites, new, forget, help_):
+    for sub in (
+        accept,
+        dismiss,
+        done,
+        snooze,
+        correct,
+        skills,
+        sites,
+        new,
+        forget,
+        help_,
+        tools,
+        mcp,
+    ):
         owner(sub)
 
     logs = commands.add_parser(
@@ -515,6 +555,9 @@ def open_world(
             conversation=conversation,
             ask=ask,
             sites=sites,
+            tools=_tools_service(
+                settings, owner, store, secrets, clock, paired=control is not None
+            ),
         )
         return World(
             settings,
@@ -532,6 +575,51 @@ def open_world(
     except BaseException:
         store.close()
         raise
+
+
+def _tools_service(
+    settings: Settings,
+    owner: OwnerId,
+    store: Store,
+    secrets: SecretStore | None,
+    clock: Clock,
+    *,
+    paired: bool,
+) -> ToolsService:
+    """The Tools commands of the terminal: the same service the Telegram loop uses. `sources test`
+    builds the real read-only adapters on first use (personal mode with a keyring only), and web
+    search is read from the settings and the keyring each time."""
+    built: list[SourceRegistry] = []
+
+    def registry() -> SourceRegistry | None:
+        if secrets is None or settings.mode is not RuntimeMode.PERSONAL:
+            return None
+        if not built:
+            from pa.connectors.neonize_bridge import whatsapp_dir
+            from pa.ops.sources import HttpGoogleApis, StoreHolder, register_real_sources
+
+            made = SourceRegistry(settings)
+            register_real_sources(
+                made,
+                owner=owner,
+                secrets=secrets,
+                google=HttpGoogleApis(secrets, clock=clock),
+                holder=StoreHolder(),
+                whatsapp_folder=whatsapp_dir(settings.data_dir),
+                clock=clock,
+            )
+            built.append(made)
+        return built[0]
+
+    return ToolsService(
+        store,
+        clock,
+        mode=settings.mode.value,
+        actions=SourceActions(store, clock, secrets=secrets),
+        registry=registry,
+        telegram=lambda: (paired, None),
+        web_search=lambda: web_search_state(settings.web_search, secrets).value,
+    )
 
 
 def _ask_builder(
@@ -626,6 +714,8 @@ def run_program_command(
     command: str | None = args.command
     if command is None and prog == "john":
         name = "session"
+    elif command == "sources" and getattr(args, "sources_command", None) in SOURCES_TOOL_VERBS:
+        name = "sources"
     elif command in {
         "status",
         "doctor",
@@ -684,7 +774,7 @@ def _dispatch(
                 interactive=_stdin_tty(seams),
                 readline_module=readline_or_none() if seams.history else None,
             )
-        line = _LINE_VERBS[name](args)
+        line = _sources_line(args) if name == "sources" else _LINE_VERBS[name](args)
         return run_line(
             services,
             ui,
@@ -1113,7 +1203,10 @@ def run_onboard_command(
             return code
         console = RichConsole(
             ui,
-            sections=numbered_sections(),
+            sections=numbered_sections(
+                advanced=flow == "advanced",
+                autostart=(seams.service or ServiceHost()).supported,
+            ),
             read=seams.read or input,
             read_secret=seams.read_secret or _hidden_input,
             stdin_tty=tty,

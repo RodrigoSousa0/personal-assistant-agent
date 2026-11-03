@@ -98,16 +98,21 @@ It runs these sections in order:
 | `doctor` | The environment and storage checks of `john doctor`. It stops at the first failing check and says how to fix it (section 9). |
 | `instance` | `john setup` for that owner: data folder, database, manifest key, owner entity. |
 | `telegram` | The bot token, the webhook, pairing, the connection and one setup message (below). |
-| `model` | Optional, in the advanced flow (or by name, `john onboard model`): checks that the local Ollama answers and has the model. If Ollama is not running it says so in one line and waits for you to start it (Enter retries, `skip` carries on). Telegram does not depend on it: a skipped model is listed as to do. |
-| `google` | Optional, in the advanced flow: asks for the path of the desktop OAuth client file you downloaded (section 5.1), stores it in the keyring, opens the Google consent in your browser and connects Gmail and Google Calendar. Each step is skipped when its result already exists, so a stopped run resumes. Not available in demo mode. |
+| `model` | Optional, in both flows (or by name, `john onboard model`): checks that the local Ollama answers and has the model. If Ollama is not running it says so in one line and waits for you to start it (Enter retries, `skip` carries on). Telegram does not depend on it: a skipped model is listed as to do. |
+| `sources` | Optional, in both flows: asks `Connect Gmail and Google Calendar now?` (No by default). A no is a to-do row, never a failed run: the summary then names what John AI cannot see and the command that connects it. A yes runs `google`. |
+| `skills` | Lists the skills in three groups (built in, written by John AI, installed by you). It asks nothing. |
+| `google` | By name only (`john onboard google`; `sources` runs it for you): asks for the path of the desktop OAuth client file you downloaded (section 5.1), stores it in the keyring, opens the Google consent in your browser and connects Gmail and Google Calendar. Each step is skipped when its result already exists, so a stopped run resumes. Not available in demo mode. |
 | `web` | Optional, by name only (`john onboard web`; a full run leaves it out): asks for your Tavily API key at a hidden prompt and stores it in the Credential Manager (section 7.4). The key is not checked until the first search. |
-| `autostart` | Optional, in the advanced flow, on Windows only (or by name, `john onboard autostart`): offers to start John AI when you sign in, with No as the default. A yes creates the same task as `john service install` (section 7.2). Quickstart never asks. |
+| `autostart` | Optional, in both flows, on Windows only (or by name, `john onboard autostart`): offers to start John AI when you sign in, with No as the default. A yes creates the same task as `john service install` (section 7.2). |
 | `next` | A summary: the mode, the real paths of the settings file, the data folder and the database, a checklist, how to start (`john run`), which bot to message, and one command per section to change it later. |
 
-Run one section with `john onboard telegram`. `--flow quickstart` (the default) is
-Telegram only: settings, checks, your data and Telegram. `--flow advanced` also runs the `model`
-check and `google`. A full run says which flow it is ("Flow: quickstart (Telegram only). --flow
-advanced adds Google and the model."). Naming a section always runs it. With `--non-interactive` it
+Run one section with `john onboard telegram`. `--flow quickstart` (the default) asks for your
+owner name only (the mode is personal), then runs the checks, your data, Telegram, the `model`
+check, the `sources` offer, the `skills` list and, on Windows, `autostart`; every shown step is
+numbered and every optional one can be skipped. `--flow advanced` also asks the mode question
+(`personal` or `demo`) and offers flight search. A full run says which flow it is ("Flow:
+quickstart. --flow advanced adds the mode question and flight search."). Naming a section always
+runs it. With `--non-interactive` it
 never prompts: it lists what is left, with the one next action for each section, and exits 1
 while a required section is missing (`--json` prints the same as one document). Without a
 terminal on standard input (piped or closed) it behaves the same way and says "No terminal, so

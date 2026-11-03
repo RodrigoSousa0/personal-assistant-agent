@@ -141,6 +141,7 @@ from pa.channel.pairing_requests import (
 )
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE, PREPARED_TEMPLATE
 from pa.channel.tap_handler import ButtonTapHandler
+from pa.channel.tools_commands import ToolsService
 from pa.channel.transport_language import TransportLanguages, primary_language
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock, SystemClock
@@ -163,6 +164,8 @@ from pa.memory.owner_profile import OwnerProfile
 from pa.ops.install import owner_command
 from pa.ops.live_probes import ensure_outside_repository
 from pa.ops.secrets import SecretStore, open_windows_secret_store
+from pa.ops.source_admin import SourceActions
+from pa.ops.sources import SourceRegistry
 from pa.web.commands import SitesService
 
 API_HOST = "api.telegram.org"
@@ -191,11 +194,21 @@ BUTTON_LABELS: dict[ButtonKind, str] = {
     ButtonKind.CANCEL: "\u2716\ufe0f",  # heavy multiplication x
     ButtonKind.ACCEPT: "\U0001f44d",  # thumbs up
     ButtonKind.DISMISS: "\U0001f5d1\ufe0f",  # wastebasket
+    # The `/tools` hub: symbols only (language-neutral); the notice text names each page.
+    ButtonKind.PAGE_SOURCES: "\U0001f4e5",  # inbox tray
+    ButtonKind.PAGE_SKILLS: "\U0001f9e9",  # puzzle piece
+    ButtonKind.PAGE_SITES: "\U0001f310",  # globe
+    ButtonKind.PAGE_WEB: "\U0001f50e",  # magnifier
+    ButtonKind.PAGE_MCP: "\U0001f50c",  # plug
+    ButtonKind.PAGE_SETTINGS: "\u2699\ufe0f",  # gear
+    ButtonKind.SOURCE_YES: "\u2705",
+    ButtonKind.SOURCE_NO: "\u2716\ufe0f",
 }
 MAX_CALLBACK_DATA_BYTES = 64  # Bot API limit for `callback_data`
 MAX_CALLBACK_ID_CHARS = 64
 MAX_ANSWERED_CALLBACKS = 128
-MAX_NOTICE_BUTTONS = 3
+MAX_NOTICE_BUTTONS = 6
+BUTTONS_PER_ROW = 3
 
 TOKEN_SHAPE = re.compile(r"[0-9]{6,12}:[A-Za-z0-9_-]{30,}")  # ASCII digits only
 _USERNAME = re.compile(r"[A-Za-z0-9_]{3,64}")
@@ -354,29 +367,19 @@ class MenuCommand:
     description: str
 
 
-# The command menu Telegram shows the owner (D11.3a). It is the ONE table the menu is built from:
-# fixed by code, never model or source text. Commands that take an argument are listed too; the
-# owner types the argument after choosing (the descriptions say so). Left out on purpose:
-# `/start` (Telegram sends it itself; it is an alias of `/help`) and `/forget` (destructive, and
-# it needs the word `chat`). `tests/contract/test_telegram_channel.py` fails when a command here
-# is not accepted by `owner_router`, when a command without an argument is missing here, and when
-# an entry has no `john` verb in `pa.cli.program.OWNER_COMMAND_VERBS`.
+# The command menu Telegram shows the owner: five commands (D11.7, R3). It is the ONE table the
+# menu is built from, fixed by code, never model or source text. Every other command is reached
+# through `/tools` (a hub with buttons) or in plain words to John AI, and the full command parser
+# still accepts each of them when typed. `tests/contract/test_telegram_channel.py` fails when a
+# command here is not accepted by `owner_router`, when the menu is not these five, and when a
+# typed command stops parsing; an entry also needs a `john` verb in
+# `pa.cli.program.OWNER_COMMAND_VERBS`.
 OWNER_MENU: tuple[MenuCommand, ...] = (
-    MenuCommand("status", "What John AI is doing right now"),
     MenuCommand("tasks", "Your tasks, as John AI sees them"),
-    MenuCommand("help", "What John AI can do for you"),
+    MenuCommand("status", "What John AI is doing right now"),
+    MenuCommand("tools", "Everything John AI uses: sources, skills, MCP"),
     MenuCommand("new", "Start a fresh chat with John AI"),
-    MenuCommand("accept", "Keep a task John AI proposed (add its ID)"),
-    MenuCommand("dismiss", "Drop a task John AI proposed (add its ID)"),
-    MenuCommand("done", "Tell John AI a task is finished (add its ID)"),
-    MenuCommand("snooze", "Move a task's reminder for John AI (add its ID and when)"),
-    MenuCommand("why", "Why John AI has a task (add its ID)"),
-    MenuCommand("approve", "Approve what John AI prepared (paste its line)"),
-    MenuCommand("deny", "Refuse what John AI prepared (add its ID)"),
-    MenuCommand("correct", "Tell John AI what it got wrong (add your words)"),
-    MenuCommand("sites", "Web sites John AI may read: list, add, remove"),
-    MenuCommand("pause", "Pause a source for John AI (add its ID)"),
-    MenuCommand("resume", "Let John AI read a source again (add its ID)"),
+    MenuCommand("help", "What John AI can do for you"),
 )
 
 
@@ -491,13 +494,15 @@ def keyboard(buttons: Sequence[NoticeButton]) -> dict[str, object]:
     as `callback_data`. Refuses an empty, long or oversized list, so nothing past Telegram's
     limits is sent (a `callback_data` is at most 64 bytes)."""
     if not 1 <= len(buttons) <= MAX_NOTICE_BUTTONS:
-        raise TelegramApiError(ErrorCategory.INVALID_INPUT, "a keyboard has 1-3 buttons")
-    row: list[dict[str, str]] = []
+        raise TelegramApiError(ErrorCategory.INVALID_INPUT, "a keyboard has 1-6 buttons")
+    cells: list[dict[str, str]] = []
     for button in buttons:
         if len(button.token_id.encode("utf-8")) > MAX_CALLBACK_DATA_BYTES:
             raise TelegramApiError(ErrorCategory.INVALID_INPUT, "a button token is too long")
-        row.append({"text": BUTTON_LABELS[button.kind], "callback_data": button.token_id})
-    return {"inline_keyboard": [row]}
+        cells.append({"text": BUTTON_LABELS[button.kind], "callback_data": button.token_id})
+    # Up to three buttons are one row, as every notice has always been; the hub wraps into two.
+    rows = [cells[i : i + BUTTONS_PER_ROW] for i in range(0, len(cells), BUTTONS_PER_ROW)]
+    return {"inline_keyboard": rows}
 
 
 class TelegramClient:
@@ -2093,6 +2098,27 @@ def conversation_services(
     return log, profile
 
 
+def _tools_service(
+    store: Store,
+    env: TelegramEnvironment,
+    web_search: Callable[[], str | None] | None,
+    registry: Callable[[], SourceRegistry | None] | None,
+) -> ToolsService:
+    """The one Tools service of this channel: the loop issues disconnect codes in it and the tap
+    handler redeems them. Telegram is paired by definition. `web_search` (the state word the
+    process computes from its settings and the keyring) and `registry` (the process's source
+    registry, for `/sources test`) come from the caller that owns them; without them the web
+    search row says it is off and a test says the source cannot be read from here."""
+    return ToolsService(
+        store,
+        env.clock,
+        mode=env.mode.value,
+        actions=SourceActions(store, env.clock, secrets=env.secret_store()),
+        registry=registry or (lambda: None),
+        web_search=web_search or (lambda: None),
+    )
+
+
 def build_telegram_channel(
     store: Store,
     *,
@@ -2104,6 +2130,8 @@ def build_telegram_channel(
     ask_per_hour: int | None = None,
     sites: SitesService | None = None,
     effects: Mapping[CapabilityId, EffectAdapter] | None = None,
+    web_search: Callable[[], str | None] | None = None,
+    registry: Callable[[], SourceRegistry | None] | None = None,
 ) -> TelegramChannel:
     """Wire the router, handler, adapter, loop and poller for an existing store. The paired
     Telegram connection must be active.
@@ -2166,6 +2194,7 @@ def build_telegram_channel(
         conversation, profile = conversation_services(store, ctx, env.clock, connection_id)
         typing = TypingIndicator(client, binding.chat_id)
     languages = TransportLanguages()
+    tools = _tools_service(store, env, web_search, registry)
     taps = ButtonTapHandler(
         ctx=ctx,
         store=store,
@@ -2174,6 +2203,7 @@ def build_telegram_channel(
         adapter=adapter,
         clock=env.clock,
         effects=effects,
+        tools=tools,
     )
     loop = OwnerChannelLoop(
         ctx=ctx,
@@ -2190,6 +2220,7 @@ def build_telegram_channel(
         sites=sites,
         taps=taps,
         language_of=languages.lookup,
+        tools=tools,
     )
     files = TelegramFiles(env.data_dir, binding.bot_id)
     poller = TelegramPoller(
@@ -2339,6 +2370,8 @@ def open_telegram_channel(
     ask_per_hour: int | None = None,
     sites: SitesService | None = None,
     effects: Mapping[CapabilityId, EffectAdapter] | None = None,
+    web_search: Callable[[], str | None] | None = None,
+    registry: Callable[[], SourceRegistry | None] | None = None,
 ) -> TelegramChannel | None:
     """The owner channel for `pa run`: None when the keyring holds no pairing (the CLI stays the
     channel), otherwise the poller and adapter for the paired bot. Nothing is sent or polled
@@ -2364,6 +2397,8 @@ def open_telegram_channel(
             ask_per_hour=ask_per_hour,
             sites=sites,
             effects=effects,
+            web_search=web_search,
+            registry=registry,
         )
     except BaseException:
         client.close()

@@ -151,7 +151,11 @@ class RichConsole:
         self._stop_spinner()
         self._current = None
         ui.blank()
-        ui.note(Marker.DONE, ("You are set up.", Role.BOLD))
+        if summary.cannot_see:
+            # P9: a setup that leaves an account out is not "all set": say what is missing.
+            ui.note(Marker.ATTENTION, ("You are set up, with gaps.", Role.BOLD))
+        else:
+            ui.note(Marker.DONE, ("You are set up.", Role.BOLD))
         ui.blank()
         width = max((cell_len(row.title) for row in summary.rows), default=0) + 1
         for row in summary.rows:
@@ -166,6 +170,14 @@ class RichConsole:
                 else (Marker.TODO_REQUIRED if row.required else Marker.TODO_OPTIONAL)
             )
             ui.row(marker, row.title, detail_text, fix=fixes, label_width=width)
+        for what, command in summary.cannot_see:
+            ui.row(
+                Marker.TODO_OPTIONAL,
+                what.partition(":")[0],
+                what.partition(": ")[2],
+                fix=self._next_fixes(command),
+                label_width=width,
+            )
         if summary.model_pending:
             ui.para(
                 "Telegram works without the model, but John AI cannot read your sources until "

@@ -2864,3 +2864,20 @@ Limits: no live Tavily call has been made (tests use `httpx.MockTransport`); the
 checked, not the key; the owner's hourly and daily counters are per process; a query is not checked
 against the owner's contact names or against text copied from personal data (AD-30 6 names only the
 stripping).
+
+## The Tools area (D11.7a, D11.7b)
+
+One set of entries (`src/pa/ops/tools_catalog.py`) feeds every channel; the words come from
+`src/pa/channel/tools_text.py` (English and Portuguese in Telegram, English in the terminal).
+
+- `/tools` (Telegram, the `john` session) or `john tools`: sources, the web, skills and MCP
+  servers on one screen. In Telegram it carries one button per page; a tap shows that page.
+- `/sources`, `/sources <source>`, `/sources test <source>`, `/mcp [server]`; in the shell
+  `john sources show|test|connect|disconnect` and `john mcp`. `test` reads the first page and
+  counts it; nothing is stored. `connect` in a chat is a fixed reply that names the local command.
+- `/sources disconnect <source>` asks with Yes and No buttons whose token is a one-use code bound
+  to the owner, the chat and the request (ten minutes, five wrong codes lock it). The typed
+  `/sources confirm <code>` works for the same entry. Disconnect is the existing revoke: jobs are
+  cancelled and the generation moves on; what was read stays on the computer, unused. The Google
+  sign-in is removed only after both Google sources are disconnected and you said yes.
+- The Telegram menu is `/tasks /status /tools /new /help`; every other command still works typed.

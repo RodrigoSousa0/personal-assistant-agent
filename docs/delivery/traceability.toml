@@ -681,8 +681,35 @@ gap = "The one-command installer (repo slice D11.5, renamed D11.6 on 2 Nov; see 
 
 [tasks."D11.7"]
 decision = "docs/decisions/AD-29-owner-added-mcp-servers.md"
-status = "not_started"
-gap = "setup and tools design (repo slice D11.4 renamed D11.7 on 2 Nov), reconciled with AD-30 and AD-31: docs/slices/D11.7-setup-and-tools.md, slices D11.7a-g; waits for D4.17c+d, D3.21 and D5.8"
+status = "partial"
+code = [
+    "src/pa/ops/tools_catalog.py",
+    "src/pa/ops/source_admin.py",
+    "src/pa/ops/source_probe.py",
+    "src/pa/ops/onboard.py",
+    "src/pa/channel/tools_text.py",
+    "src/pa/channel/tools_commands.py",
+    "src/pa/channel/owner_router.py",
+    "src/pa/channel/inbound.py",
+    "src/pa/channel/tap_handler.py",
+    "src/pa/channel/telegram.py",
+    "src/pa/actions/notice_buttons.py",
+    "src/pa/cli/screens.py",
+    "src/pa/cli/session.py",
+    "src/pa/cli/program.py",
+]
+tests = [
+    "tests/integration/test_tools_area.py",
+    "tests/integration/test_onboard_guided.py",
+    "tests/integration/test_command_parity.py",
+    "tests/contract/test_telegram_channel.py",
+    "tests/contract/test_telegram_buttons.py",
+    "tests/integration/test_onboard.py",
+    "tests/integration/test_john_onboard.py",
+    "tests/integration/test_john_cli.py",
+    "tests/integration/test_service_onboard.py",
+]
+gap = "setup and tools design (repo slice D11.4 renamed D11.7 on 2 Nov), reconciled with AD-30 and AD-31: docs/slices/D11.7-setup-and-tools.md. Done offline on slice/d11.7abc-setup-tools: D11.7a (the /tools hub with one inline button per page, /sources, /sources <source>, /sources test, /mcp, john tools, john sources show, john mcp, the Telegram menu is exactly /tasks /status /tools /new /help while every typed command still parses, the banner and the Sources block say what John AI cannot see), D11.7b (/sources disconnect with a Yes/No button whose token is a one-use code bound to owner, channel and chat, a typed /sources confirm code as fallback, john sources disconnect with a y/N, revoke through set_connection_state, removal of the Google sign-in only after both Google sources are disconnected and the owner said yes) and D11.7c (the quickstart is name only, model check, sources, skills list, start with Windows, summary; the mode question moved to the advanced flow; every shown step is numbered; declining Google ends with the gap verdict and the consequence rows, exit 0). Not done: D11.7a skill detail /skills <skill> and the snapshot files of the design (the screens are drawn from the same entries and tested on content and width), the Telegram test question and the pinned questions Start?, Test it now?, Did the message arrive?, the counts line in the Google step (needs the source_probe wired into onboarding), the WhatsApp step and exclusion picker and the web step (D11.7d), the MCP registry (D11.7e, migration 032), MCP in chat (D11.7f, g). Not verified: a real terminal, a real Telegram, the Windows autostart step on Windows."
 
 [tasks."D11.8"]
 decision = "docs/decisions/AD-30-john-ai-chat-agent.md"

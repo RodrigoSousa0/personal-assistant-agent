@@ -1,0 +1,269 @@
+"""The Tools commands, one service for every channel (D11.7a/b).
+
+`/tools`, `/sources [source]`, `/sources test|disconnect|connect|confirm ...` and `/mcp [server]`
+arrive from the owner router as a `ToolsRequest`; the Telegram loop, the `john` session and the
+`john <verb>` commands all hand it to `ToolsService.handle`, so the three cannot say different
+things. The service reads the entries of `pa.ops.tools_catalog`, writes the words from
+`pa.channel.tools_text` in the transport's language, and changes nothing itself: a disconnect goes
+through `pa.ops.source_admin` (the existing revoke), a test through `pa.ops.source_probe`.
+
+Who is asking is never in the request: the caller passes the `Binding` (owner, channel, chat) it
+got from the transport. A confirmation code is bound to that binding, so a code issued in one chat
+does nothing in another, and the owner of a code is the owner of the chat, never a name in text.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+
+from pa.channel import tools_text as words
+from pa.channel.owner_router import ToolsAction
+from pa.core.clock import Clock
+from pa.core.models import TrustedContext
+from pa.core.results import ErrorCategory, PaError
+from pa.db.store import Store
+from pa.ops import source_probe
+from pa.ops.source_admin import DisconnectRequest, SourceActions, used_by
+from pa.ops.sources import SourceRegistry
+from pa.ops.tools_catalog import (
+    ACCOUNTS,
+    SourceEntry,
+    ToolsOverview,
+    build_overview,
+    gather_inputs,
+    source_key,
+)
+from pa.web.confirm import Binding
+
+
+class ReplyShape(StrEnum):
+    TEXT = "text"
+    HUB = "hub"  # the overview, with one button per page
+    CONFIRM = "confirm"  # a disconnect request waiting for a tap, a y/N or a typed code
+    REFUSED = "refused"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolsReply:
+    text: str
+    shape: ReplyShape = ReplyShape.TEXT
+    code: str | None = None  # the one-use code of a CONFIRM, for a caller that asks y/N itself
+    label: str | None = None
+    legend: str | None = None  # what each hub button opens; only a channel with buttons shows it
+
+
+TELEGRAM_CHANNEL = "telegram"  # the channel half of a confirmation binding
+# The Yes and No buttons of a disconnect carry `sy<code>` and `sn<code>`: the one-use code of the
+# pending request, after a two-letter prefix that the tap handler skips.
+SOURCE_YES_PREFIX = "sy"
+SOURCE_NO_PREFIX = "sn"
+SOURCE_TOKEN_LENGTH = 2
+
+# The pages a hub button shows, in the order of the buttons (the keys are `ButtonKind` values).
+HUB_PAGES = ("sources", "skills", "sites", "web", "mcp", "settings")
+
+
+class ToolsService:
+    def __init__(
+        self,
+        store: Store,
+        clock: Clock,
+        *,
+        mode: str,
+        actions: SourceActions,
+        registry: Callable[[], SourceRegistry | None] = lambda: None,
+        telegram: Callable[[], tuple[bool, str | None]] = lambda: (True, None),
+        web_search: Callable[[], str | None] = lambda: None,
+    ) -> None:
+        self._store = store
+        self._clock = clock
+        self._mode = mode
+        self.actions = actions
+        self._registry = registry
+        self._telegram = telegram
+        self._web_search = web_search
+
+    # --- the entries --------------------------------------------------------------------------
+
+    def overview(self, ctx: TrustedContext) -> ToolsOverview:
+        paired, bot = self._telegram()
+        return build_overview(
+            gather_inputs(
+                self._store,
+                ctx,
+                self._clock.now(),
+                mode=self._mode,
+                clock=self._clock,
+                telegram_paired=paired,
+                bot_username=bot,
+                web_search=self._web_search,
+            )
+        )
+
+    # --- the commands -------------------------------------------------------------------------
+
+    def handle(
+        self,
+        ctx: TrustedContext,
+        action: ToolsAction,
+        argument: str,
+        *,
+        binding: Binding,
+        language: str | None = None,
+    ) -> ToolsReply:
+        overview = self.overview(ctx)
+        match action:
+            case ToolsAction.HUB:
+                return ToolsReply(
+                    words.overview_text(overview, language),
+                    ReplyShape.HUB,
+                    legend=words.hub_legend(language),
+                )
+            case ToolsAction.SOURCES:
+                return ToolsReply(words.sources_text(overview, language))
+            case ToolsAction.SOURCE:
+                entry = self._entry(overview, argument)
+                if entry is None:
+                    return self._unknown(language)
+                return ToolsReply(words.source_text(entry, language))
+            case ToolsAction.MCP:
+                return ToolsReply(words.mcp_text(overview, language))
+            case ToolsAction.MCP_SERVER:
+                return self._mcp_server(overview, argument, language)
+            case ToolsAction.TEST:
+                return self._test(ctx, overview, argument, language)
+            case ToolsAction.CONNECT:
+                entry = self._entry(overview, argument)
+                if entry is None or entry.fix is None:
+                    return self._unknown(language)
+                return ToolsReply(words.connect_reply(entry, language))
+            case ToolsAction.DISCONNECT:
+                return self._disconnect(ctx, overview, argument, binding, language)
+            case ToolsAction.CONFIRM:
+                return self.confirm(ctx, argument, binding=binding, language=language)
+
+    @staticmethod
+    def _entry(overview: ToolsOverview, typed: str) -> SourceEntry | None:
+        key = source_key(typed)
+        return None if key is None else overview.source(key)
+
+    @staticmethod
+    def _unknown(language: str | None) -> ToolsReply:
+        return ToolsReply(words.word("unknown_source", language), ReplyShape.REFUSED)
+
+    @staticmethod
+    def _mcp_server(overview: ToolsOverview, typed: str, language: str | None) -> ToolsReply:
+        slug = typed.strip().lower()
+        for server in overview.mcp:
+            if slug in {server.name.lower().replace(" ", "-"), "pa-context-v1", "context"}:
+                return ToolsReply(words.mcp_server_text(server, language))
+        return ToolsReply(words.word("unknown_server", language), ReplyShape.REFUSED)
+
+    def _test(
+        self, ctx: TrustedContext, overview: ToolsOverview, typed: str, language: str | None
+    ) -> ToolsReply:
+        entry = self._entry(overview, typed)
+        if entry is None or entry.provider is None:
+            return self._unknown(language)
+        label = words.label_of(entry, language)
+        connections = self._store.connections.list_connections(ctx, provider=entry.provider)
+        connection = connections[-1] if connections else None
+        why = source_probe.refusal(connection)
+        if why is not None or connection is None:
+            key = "why_" + (why or "not connected").replace(" ", "_")
+            return ToolsReply(
+                words.word("test_refused", language, label=label, why=words.word(key, language)),
+                ReplyShape.REFUSED,
+            )
+        registry = self._registry()
+        if registry is None:
+            return ToolsReply(words.word("test_failed", language, label=label), ReplyShape.REFUSED)
+        try:
+            result = source_probe.probe(registry, connection, self._clock.now())
+        except PaError:
+            return ToolsReply(words.word("test_failed", language, label=label), ReplyShape.REFUSED)
+        key = "test_more" if result.more else "test_ok"
+        return ToolsReply(words.word(key, language, label=label, n=result.items))
+
+    # --- disconnecting ------------------------------------------------------------------------
+
+    def _disconnect(
+        self,
+        ctx: TrustedContext,
+        overview: ToolsOverview,
+        typed: str,
+        binding: Binding,
+        language: str | None,
+    ) -> ToolsReply:
+        entry = self._entry(overview, typed)
+        if entry is None or entry.key not in {key for key, *_ in ACCOUNTS}:
+            return self._unknown(language)
+        if entry.connection_id is None or entry.state in {"revoked", "forgotten"}:
+            return ToolsReply(words.source_text(entry, language), ReplyShape.REFUSED)
+        issued, label = self.actions.request(ctx, entry.key, binding)
+        text = words.disconnect_prompt(label, language, used_by(entry.key))
+        return ToolsReply(text, ReplyShape.CONFIRM, code=issued.code, label=label)
+
+    def confirm(
+        self,
+        ctx: TrustedContext,
+        code: str,
+        *,
+        binding: Binding,
+        language: str | None = None,
+        stale: str = "not_waiting",
+    ) -> ToolsReply:
+        """Redeem a code from this chat and disconnect. A wrong, expired, other-chat or replayed
+        code changes nothing and says so in fixed words."""
+        try:
+            request = self.actions.redeem(binding, code)
+        except PaError as exc:
+            if exc.category is ErrorCategory.RATE_LIMITED:
+                return ToolsReply(words.word("locked", language), ReplyShape.REFUSED)
+            return ToolsReply(words.word(stale, language), ReplyShape.REFUSED)
+        return self._apply(ctx, request, language)
+
+    def decline(self, binding: Binding, code: str, language: str | None = None) -> ToolsReply:
+        """The No button: spend the code so the Yes button of the same request is dead too."""
+        try:
+            self.actions.redeem(binding, code)
+        except PaError:
+            return ToolsReply(words.word("stale_request", language), ReplyShape.REFUSED)
+        return ToolsReply(words.word("nothing_changed", language))
+
+    def _apply(
+        self, ctx: TrustedContext, request: DisconnectRequest, language: str | None
+    ) -> ToolsReply:
+        try:
+            done = self.actions.disconnect(ctx, request)
+        except PaError:
+            return ToolsReply(words.word("stale_request", language), ReplyShape.REFUSED)
+        fix = next((a for a in ACCOUNTS if a[0] == done.key), None)
+        entry_fix = "john onboard google" if fix and fix[1] != "whatsapp" else "john whatsapp pair"
+        text = words.word("disconnect_done", language, label=done.label, command=entry_fix)
+        if done.google_signin_removable:
+            text += "\n" + words.word("disconnect_google", language, key=done.key)
+        return ToolsReply(text)
+
+    # --- hub pages (a tap on a button shows the page as if the owner had typed it) ------------
+
+    def page(self, ctx: TrustedContext, name: str, language: str | None = None) -> str:
+        overview = self.overview(ctx)
+        match name:
+            case "sources":
+                return words.sources_text(overview, language)
+            case "mcp":
+                return words.mcp_text(overview, language)
+            case "web":
+                entry = overview.source("web_search")
+                return "" if entry is None else words.source_text(entry, language)
+            case "sites":
+                entry = overview.source("sites")
+                return "" if entry is None else words.source_text(entry, language)
+            case "skills":
+                return words.skills_text(overview, language)
+            case "settings":
+                return words.word("settings_text", language)
+        raise PaError(ErrorCategory.INVALID_INPUT, "not a Tools page")

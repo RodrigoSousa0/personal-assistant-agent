@@ -243,15 +243,24 @@ def test_the_keyboard_is_one_row_of_fixed_symbols_over_the_tokens() -> None:
         "\u2716\ufe0f",
         "\U0001f44d",
         "\U0001f5d1\ufe0f",
+        "\U0001f4e5",
+        "\U0001f9e9",
+        "\U0001f310",
+        "\U0001f50e",
+        "\U0001f50c",
+        "\u2699\ufe0f",
     }
+    # The hub's page symbols are new (D11.7): symbols only, never words.
 
 
-def test_a_keyboard_of_zero_or_four_buttons_is_refused() -> None:
+def test_a_keyboard_of_zero_or_seven_buttons_is_refused_and_six_wrap_into_two_rows() -> None:
     one = NoticeButton(ButtonKind.DONE, TOKEN_ID)
     with pytest.raises(TelegramApiError):
         keyboard([])
     with pytest.raises(TelegramApiError):
-        keyboard([one] * 4)
+        keyboard([one] * 7)
+    first, second = keyboard([one] * 6)["inline_keyboard"]  # type: ignore[misc]  # rows
+    assert len(first) == 3 and len(second) == 3
 
 
 def test_send_message_puts_the_keyboard_in_the_body_and_nothing_else_changes() -> None:

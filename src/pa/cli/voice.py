@@ -129,7 +129,13 @@ class CommandSpec:
     short: str = ""  # a shorter summary for a compact screen
 
 
-GROUPS = ("What is happening", "Decide", "Teach and control", "This session")
+GROUPS = (
+    "What is happening",
+    "Decide",
+    "Teach and control",
+    "Tools and sources",
+    "This session",
+)
 
 COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(
@@ -252,10 +258,48 @@ COMMANDS: tuple[CommandSpec, ...] = (
         detail="Records what you type as a correction. The text is kept as your own words.",
     ),
     CommandSpec(
+        "tools",
+        "",
+        "Everything John AI uses, on one screen",
+        GROUPS[3],
+        short="Everything John AI uses",
+        detail=(
+            "Shows everything John AI uses on one screen: the sources it reads, the web, your "
+            "Telegram chat, its skills and its MCP servers, starting with what needs your "
+            "attention."
+        ),
+    ),
+    CommandSpec(
+        "sources",
+        "[source]",
+        "What John AI reads, and what it cannot see",
+        GROUPS[3],
+        mutating=True,
+        optional_arg=True,
+        short="What John AI reads",
+        detail=(
+            "Lists what John AI can read and what it cannot see yet. /sources gmail shows one "
+            "source. /sources test gmail counts what John AI can see now and stores nothing. "
+            "/sources disconnect gmail stops reading it and asks first."
+        ),
+    ),
+    CommandSpec(
+        "mcp",
+        "[server]",
+        "Tools from other programs (MCP servers)",
+        GROUPS[3],
+        optional_arg=True,
+        short="MCP servers",
+        detail=(
+            "Lists MCP servers: programs that give John AI extra tools that only read. "
+            "Adding a server or turning a tool on happens only on your computer."
+        ),
+    ),
+    CommandSpec(
         "pause",
         "<source>",
         "Stop reading a source, for example gmail",
-        GROUPS[2],
+        GROUPS[3],
         "source",
         mutating=True,
         short="Stop reading a source",
@@ -265,7 +309,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "resume",
         "<source>",
         "Start reading it again",
-        GROUPS[2],
+        GROUPS[3],
         "source",
         mutating=True,
         detail="John AI starts reading a paused source again.",
@@ -274,7 +318,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "skills",
         "",
         "The skills John AI has",
-        GROUPS[2],
+        GROUPS[3],
         mutating=False,
         short="The skills John AI has",
         detail=(
@@ -286,7 +330,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "sites",
         "",
         "Web sites John AI may read: list, add, remove",
-        GROUPS[2],
+        GROUPS[3],
         mutating=True,
         optional_arg=True,
         short="Web sites John AI may read",
@@ -321,11 +365,11 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "help",
         "[command]",
         "This list, or details for one command",
-        GROUPS[3],
+        GROUPS[4],
         optional_arg=True,
     ),
-    CommandSpec("clear", "", "Clear the screen", GROUPS[3]),
-    CommandSpec("quit", "", "Leave (Ctrl-D works too)", GROUPS[3]),
+    CommandSpec("clear", "", "Clear the screen", GROUPS[4]),
+    CommandSpec("quit", "", "Leave (Ctrl-D works too)", GROUPS[4]),
 )
 COMMAND_NAMES = tuple(spec.name for spec in COMMANDS)
 _SPEC = {spec.name: spec for spec in COMMANDS}
@@ -597,6 +641,10 @@ STEP_TITLES = {
     "telegram": "Telegram",
     "model": "Model",
     "google": "Google",
+    "sources": "Sources",
+    "skills": "Skills",
+    "travel": "Flights",
+    "autostart": "Start with Windows",
     "next": "Summary",
 }
 STEP_LABELS = {

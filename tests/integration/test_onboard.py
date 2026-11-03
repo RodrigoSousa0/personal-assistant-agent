@@ -35,6 +35,7 @@ from pa.ops.onboard import (
     MODE_QUESTION,
     NOT_SET_UP,
     OWNER_QUESTION,
+    SOURCES_QUESTION,
     OnboardSeams,
     PlainConsole,
     Section,
@@ -88,6 +89,7 @@ class ScriptedConsole:
     kinds: list[tuple[str, str]] = field(default_factory=list)  # (kind, text) of every `say`
     countdowns: list[int] = field(default_factory=list)
     on_ask: Callable[[str], None] | None = None  # a test's hook: the world reacts to a question
+    sources: list[bool] = field(default_factory=list)  # "Connect Gmail and Google Calendar now?"
     travel: list[bool] = field(default_factory=list)  # consent, env line, workflow approval
     in_travel: bool = False
 
@@ -121,6 +123,9 @@ class ScriptedConsole:
             prompt.startswith("Add this line to") or prompt.startswith("Approve the flight")
         ):
             return self.travel.pop(0) if self.travel else False
+        if prompt == SOURCES_QUESTION:
+            # Sources (D11.7c) has its own queue, like the travel section: unscripted, a no.
+            return self.sources.pop(0) if self.sources else False
         assert self.confirms, f"unexpected question: {prompt}"
         return self.confirms.pop(0)
 
@@ -266,7 +271,7 @@ def make_world(
 
 
 def fresh_answers() -> dict[str, Any]:
-    return {"asks": ["owner_alice", "personal"], "secrets": [TOKEN]}
+    return {"asks": ["owner_alice"], "secrets": [TOKEN]}
 
 
 @pytest.fixture
@@ -306,7 +311,7 @@ def test_one_run_from_nothing_pairs_connects_and_says_hello(world: World) -> Non
     assert world.fake.methods() <= {"getMe", "getUpdates", "sendMessage", "deleteWebhook"}
     assert all(state is not StepState.FAILED for _, state, _ in world.console.steps)
     assert str(USER_ID) not in world.console.text  # the account is shown masked only
-    assert all(s.done for s in world.status())
+    assert all(s.done for s in world.status() if s.required)
 
 
 def test_the_setup_message_goes_through_the_outbox_and_is_receipted(world: World) -> None:
@@ -347,14 +352,14 @@ def test_running_again_skips_every_step_and_changes_nothing(world: World) -> Non
     # The checks ask the machine every time; a run that just asked says so instead of claiming
     # they were "already done". The model check is not in the quickstart flow (S9).
     assert again.states("doctor") == [StepState.DONE]
-    assert again.states("model") == []
+    assert again.states("model") == [StepState.DONE]  # D11.7c: the quickstart checks it
     assert not any(state is StepState.SKIPPED for _, state, _ in again.steps)
     assert again.states("next") == [StepState.START, StepState.DONE]  # the summary always shows
     assert world.env_path.read_bytes() == env_before
     assert world.db.read_bytes() == db_before
     assert len(world.fake.calls) == calls_before  # not even a getMe: nothing new to do
     assert sent_texts(world.fake) == [SETUP_LINE]
-    assert again.prompts == []
+    assert again.prompts == [SOURCES_QUESTION]  # the optional account is still not connected
 
 
 def test_the_telegram_section_alone_reports_each_inner_step_as_already_done(world: World) -> None:
@@ -393,7 +398,7 @@ def test_killed_right_after_the_token_step_the_next_run_continues_at_pairing(wor
     assert resumed.states("instance") == [StepState.ALREADY]
     assert resumed.states("telegram: token") == [StepState.ALREADY]
     assert resumed.states("telegram: pairing")[-1] is StepState.DONE
-    assert resumed.prompts == []
+    assert resumed.prompts == [SOURCES_QUESTION]  # nothing else is asked again
     assert sent_texts(world.fake) == [SETUP_LINE]
 
 
@@ -425,7 +430,7 @@ def test_an_expired_code_stops_with_one_next_action_and_the_next_run_resumes(wor
 
 
 def test_a_revoked_token_is_named_as_such_and_asked_for_again(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN, TOKEN])
+    world = make_world(tmp_path, asks=["owner_alice"], secrets=[TOKEN, TOKEN])
     world.fake.script["getMe"] = [lambda _r: failure(401, "Unauthorized")]
 
     assert world.run() == 0, world.console.text
@@ -435,7 +440,7 @@ def test_a_revoked_token_is_named_as_such_and_asked_for_again(tmp_path: Path) ->
 
 
 def test_the_third_wrong_token_ends_the_run_and_stores_nothing(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN] * 3)
+    world = make_world(tmp_path, asks=["owner_alice"], secrets=[TOKEN] * 3)
     world.fake.script["getMe"] = [lambda _r: failure(401, "Unauthorized")] * 3
 
     assert world.run() == 1
@@ -451,9 +456,7 @@ def test_the_third_wrong_token_ends_the_run_and_stores_nothing(tmp_path: Path) -
 
 
 def test_a_malformed_token_is_refused_before_any_network_call(tmp_path: Path) -> None:
-    world = make_world(
-        tmp_path, asks=["owner_alice", "personal"], secrets=["not-a-token", "12345", TOKEN]
-    )
+    world = make_world(tmp_path, asks=["owner_alice"], secrets=["not-a-token", "12345", TOKEN])
 
     assert world.run() == 0
 
@@ -463,7 +466,7 @@ def test_a_malformed_token_is_refused_before_any_network_call(tmp_path: Path) ->
 
 
 def test_a_stored_token_that_stopped_working_is_offered_for_replacement(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN], confirms=[True])
+    world = make_world(tmp_path, asks=["owner_alice"], secrets=[TOKEN], confirms=[True])
     world.secrets.set(TOKEN_KEY, TOKEN)  # the fake rejects its first getMe, as a revoked one
     world.fake.script["getMe"] = [lambda _r: failure(401, "Unauthorized")]
 
@@ -476,7 +479,7 @@ def test_a_stored_token_that_stopped_working_is_offered_for_replacement(tmp_path
 
 
 def test_a_network_failure_is_not_blamed_on_the_token(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
+    world = make_world(tmp_path, asks=["owner_alice"], secrets=[TOKEN])
     world.fake.script["getMe"] = [lambda _r: httpx.Response(502)]
 
     assert world.run() == 1
@@ -512,7 +515,7 @@ def world_with_stored_token(tmp_path: Path, **console_fields: Any) -> tuple[Worl
     """Settings and the instance exist and the keyring already holds a token (the owner stored
     a fresh one after revoking the old one); nothing is paired yet."""
     backend = CountingBackend()
-    world = make_world(tmp_path, asks=["owner_alice", "personal"])
+    world = make_world(tmp_path, asks=["owner_alice"])
     world.secrets = SecretStore(backend)
     assert world.run("settings") == 0 and world.run("instance") == 0
     backend.values[("personal-assistant-agent", TOKEN_KEY)] = TOKEN
@@ -829,7 +832,7 @@ def test_an_existing_dotenv_is_never_overwritten_and_its_secret_looking_keys_are
 
 
 def test_an_invalid_owner_is_asked_again_with_the_rule(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["Bad Owner!", "x", "owner_ok", "personal"])
+    world = make_world(tmp_path, asks=["Bad Owner!", "x", "owner_ok"])
 
     assert world.run("settings") == 0
 
@@ -851,7 +854,7 @@ def test_the_owner_default_comes_from_the_os_user(tmp_path: Path) -> None:
 def test_an_invalid_mode_is_refused(tmp_path: Path) -> None:
     world = make_world(tmp_path, asks=["owner_ok", "weird", "weird", "weird"])
 
-    assert world.run("settings") == 1
+    assert world.run("settings", flow="advanced") == 1
 
     assert not world.env_path.exists()
 
@@ -860,7 +863,7 @@ def test_an_invalid_mode_is_refused(tmp_path: Path) -> None:
 
 
 def test_the_first_failing_storage_check_stops_the_run_with_its_fix(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["owner_alice", "personal"])
+    world = make_world(tmp_path, asks=["owner_alice"])
     world.encrypted = False
 
     assert world.run() == 1
@@ -899,7 +902,7 @@ def test_non_interactive_without_settings_names_the_one_next_action(tmp_path: Pa
 
 
 def test_non_interactive_without_a_token_never_asks_for_one(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["owner_alice", "personal"])
+    world = make_world(tmp_path, asks=["owner_alice"])
     assert world.run("settings") == 0 and world.run("instance") == 0
     world.new_console()
 
@@ -935,11 +938,14 @@ def test_status_walks_from_nothing_to_done_without_prompting_or_the_network(
 ) -> None:
     before = {s.name: s for s in world.status()}
 
-    assert [s.name for s in world.status()] == [  # S9: quickstart is Telegram only
+    assert [s.name for s in world.status()] == [  # D11.7c: the guided quickstart
         "settings",
         "doctor",
         "instance",
         "telegram",
+        "model",
+        "sources",
+        "skills",
         "next",
     ]
     assert [s.name for s in world.status(advanced=True)] == [
@@ -948,7 +954,8 @@ def test_status_walks_from_nothing_to_done_without_prompting_or_the_network(
         "instance",
         "telegram",
         "model",
-        "google",
+        "sources",
+        "skills",
         "travel",
         "next",
     ]
@@ -959,7 +966,7 @@ def test_status_walks_from_nothing_to_done_without_prompting_or_the_network(
     calls = len(world.fake.calls)
     after = world.status()
 
-    assert all(s.done for s in after) and after[-1].next_action == "john run"
+    assert all(s.done for s in after if s.required) and after[-1].next_action == "john run"
     assert len(world.fake.calls) == calls  # the query is offline
 
 
@@ -1145,6 +1152,8 @@ def test_a_registered_section_runs_in_order_before_the_summary(
         "telegram",
         "model",
         "google",
+        "sources",
+        "skills",
         "web",
         "travel",
         "autostart",
@@ -1168,15 +1177,15 @@ def test_the_setup_guide_names_the_onboard_command() -> None:
 
 QUESTIONS = [
     "Owner name",
-    "Use your real accounts (personal) or a safe demo (demo)?",
     "Bot token",
+    SOURCES_QUESTION,  # D11.7c: the quickstart offers the accounts; the mode question is advanced
 ]
 
 
 def test_one_command_from_a_fresh_clone_asks_only_three_questions_and_ends_ready(
     tmp_path: Path,
 ) -> None:
-    world = make_world(tmp_path, asks=["", ""], secrets=[TOKEN])  # accept both defaults
+    world = make_world(tmp_path, asks=[""], secrets=[TOKEN])  # accept the default name
     assert not world.env_path.exists() and not world.data_dir.exists()
 
     assert world.run() == 0, world.console.text
@@ -1188,7 +1197,7 @@ def test_one_command_from_a_fresh_clone_asks_only_three_questions_and_ends_ready
     assert sent_texts(world.fake) == [SETUP_LINE]
     settings = world.settings(world.env_path)
     assert not not_set_up(settings, need_binding=True, secrets=world.secrets)
-    assert all(s.done for s in world.status())  # settings, doctor, instance, telegram, model
+    assert all(s.done for s in world.status() if s.required)  # settings, doctor, instance, telegram
     gates = [
         first_run_gate(build_parser().parse_args(argv), settings, [].append, secrets=world.secrets)
         for argv in (["run"], ["telegram", "pair"], ["connect", "telegram"], [])
@@ -1201,7 +1210,6 @@ def test_one_command_from_a_fresh_clone_asks_only_three_questions_and_ends_ready
     assert str(world.db) in text and "owner_aliceexample" in text
     assert "[done] Settings" in text and "[done] Instance" in text
     assert "[done] Telegram" in text
-    assert "Model" not in text.split("Flow:", 1)[1].split("done next", 1)[0]  # S9: advanced only
     lines = world.console.lines
     banner = next(i for i, line in enumerate(lines) if line.startswith("Mode: PERSONAL"))
     done_settings = next(i for i, line in enumerate(lines) if line.startswith("done settings"))
@@ -1213,10 +1221,11 @@ def test_one_command_from_a_fresh_clone_asks_only_three_questions_and_ends_ready
 
 def test_a_dotenv_without_a_mode_gets_it_added_after_the_diff_and_a_yes(tmp_path: Path) -> None:
     world = make_world(tmp_path, asks=["personal"], confirms=[True])
+    flow = "advanced"
     original = b"\xef\xbb\xbfPA_RUN_OWNER=owner_hand\r\nPA_OLLAMA_URL=http://127.0.0.1:11434\r\n"
     world.env_path.write_bytes(original)
 
-    assert world.run("settings") == 0, world.console.text
+    assert world.run("settings", flow=flow) == 0, world.console.text
 
     assert world.console.prompts == [MODE_QUESTION, "Add this line to .env?"]
     assert "+PA_MODE=personal" in world.console.text and "--- .env" in world.console.text
@@ -1228,7 +1237,7 @@ def test_declining_the_added_line_leaves_the_file_untouched(tmp_path: Path) -> N
     world = make_world(tmp_path, asks=["personal"], confirms=[False])
     world.env_path.write_bytes(b"PA_RUN_OWNER=owner_hand")  # no trailing newline either
 
-    assert world.run("settings") == 1
+    assert world.run("settings", flow="advanced") == 1
 
     # pragma: allowlist nextline secret
     assert world.env_path.read_bytes() == b"PA_RUN_OWNER=owner_hand"
@@ -1241,7 +1250,7 @@ def test_a_missing_newline_is_supplied_before_the_added_line(tmp_path: Path) -> 
     world = make_world(tmp_path, asks=["fixture"], confirms=[True])
     world.env_path.write_bytes(b"PA_RUN_OWNER=owner_hand")
 
-    assert world.run("settings") == 0
+    assert world.run("settings", flow="advanced") == 0
 
     # pragma: allowlist nextline secret
     expected = b"PA_RUN_OWNER=owner_hand\nPA_MODE=fixture\n"
@@ -1256,7 +1265,7 @@ def test_the_demo_mode_is_answered_as_demo_and_kept_as_the_name_the_code_knows(
     world = make_world(tmp_path, asks=["owner_x", "nonsense", "Demo"], confirms=[True])
     world.env_path.write_bytes(b"# my settings\n")
 
-    assert world.run("settings") == 0, world.console.text
+    assert world.run("settings", flow="advanced") == 0, world.console.text
 
     assert "Answer personal or demo." in world.console.text
     # pragma: allowlist nextline secret
@@ -1278,7 +1287,7 @@ def test_a_dotenv_with_neither_key_gets_both_after_one_confirmation(tmp_path: Pa
     world = make_world(tmp_path, asks=["owner_x", "fixture"], confirms=[True])
     world.env_path.write_bytes(b"# my settings\n")
 
-    assert world.run("settings") == 0
+    assert world.run("settings", flow="advanced") == 0
 
     assert world.console.prompts == [OWNER_QUESTION, MODE_QUESTION, "Add these lines to .env?"]
     # pragma: allowlist nextline secret
@@ -1382,13 +1391,13 @@ def test_naming_the_model_section_with_ollama_down_is_a_hard_failure(tmp_path: P
 
 
 def test_a_missing_model_is_reported_without_waiting_for_the_owner(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["", ""])
+    world = make_world(tmp_path, asks=[""])
     world.ollama = "no_model"
     assert world.run("settings") == 0
 
     assert world.run("model") == 1  # interactive, but nothing to wait for
 
-    assert world.console.prompts == [OWNER_QUESTION, MODE_QUESTION]
+    assert world.console.prompts == [OWNER_QUESTION]
     assert "ollama create pa-qwen3.5-4b:8k -f models/Modelfile" in world.console.text
 
 
@@ -1720,13 +1729,16 @@ def test_a_model_left_for_later_is_a_todo_step_and_a_finished_one_is_not(tmp_pat
     assert not any(detail.startswith("already done") for _, _, detail in world.console.steps)
 
 
-def test_the_quickstart_flow_is_telegram_only_and_says_so(world: World) -> None:
-    """S9: the default run covers settings, checks, data and Telegram. The model check and Google
-    come with `--flow advanced`; naming a section still runs it."""
+def test_the_quickstart_is_the_guided_flow_and_says_so(world: World) -> None:
+    """D11.7c (replaces the S9 "Telegram only" quickstart): the default run covers settings,
+    checks, data, Telegram, the model check, the sources offer and the skills list. Only the mode
+    question and flight search come with `--flow advanced`."""
     assert world.run() == 0, world.console.text
-    assert world.console.text.count("Flow: quickstart (Telegram only).") == 1
-    assert "--flow advanced adds Google and the model." in world.console.text
-    assert world.console.states("model") == [] and world.console.states("google") == []
+    assert world.console.text.count("Flow: quickstart.") == 1
+    assert "--flow advanced adds the mode question" in world.console.text
+    assert world.console.states("model") == [StepState.DONE]  # a live check: done, not already
+    assert world.console.states("sources")[-1] is StepState.TODO  # declined: a to-do, not a failure
+    assert world.console.states("google") == []  # google runs inside sources, or by name
     advanced = world.new_console(asks=[""])  # no Google client file: that section stays to do
     assert world.run(flow="advanced") == 0, advanced.text
     assert advanced.text.count("Flow: advanced") == 1 and "Flow: quickstart" not in advanced.text
@@ -1811,7 +1823,7 @@ def test_the_exhausted_attempts_message_names_the_onboard_command(world: World) 
 def test_demo_mode_says_the_telegram_step_uses_a_real_bot(tmp_path: Path) -> None:
     world = make_world(tmp_path, asks=["", "fixture"], secrets=[TOKEN])
 
-    assert world.run() == 0, world.console.text
+    assert world.run(flow="advanced") == 0, world.console.text
 
     assert (onboard.FIXTURE_TELEGRAM_NOTE, "warn") in [(t, k) for k, t in world.console.kinds]
     assert "real Telegram bot" in world.console.text

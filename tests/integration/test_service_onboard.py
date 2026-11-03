@@ -73,28 +73,26 @@ def advanced_answers(autostart: bool) -> dict[str, Any]:
 # --- the section --------------------------------------------------------------------------------
 
 
-def test_autostart_is_an_optional_advanced_only_windows_only_section() -> None:
+def test_autostart_is_an_optional_windows_only_section_of_both_flows() -> None:
     section = next(s for s in onboard._SECTIONS if s.name == "autostart")
 
-    assert "autostart" in section_names() and "autostart" in onboard.ADVANCED_ONLY
+    assert "autostart" in section_names() and "autostart" not in onboard.ADVANCED_ONLY
     assert section.required is False and section.available is not None
 
 
-def test_the_quickstart_never_offers_it_and_never_touches_the_scheduler(
+def test_the_quickstart_offers_it_on_windows_and_a_no_touches_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = FakeSchtasks()
     world = set_up_world(tmp_path)
     pretend_windows(world, fake, monkeypatch)
-    world.console = Recording()
+    world.console = Recording(confirms=[False, False])
 
     assert world.run() == 0, world.console.text
     assert world.run(flow="quickstart") == 0
 
-    assert world.console.states("autostart") == []
-    assert QUESTION not in world.console.prompts
-    assert fake.calls == [] and fake.tasks == {}
-    assert "autostart" not in [s.name for s in world.status()]
+    assert QUESTION in world.console.prompts  # D11.7c: the guided quickstart asks (default No)
+    assert fake.tasks == {}  # a no installs nothing
 
 
 def test_the_advanced_flow_asks_with_no_as_default_and_a_yes_installs_the_task(

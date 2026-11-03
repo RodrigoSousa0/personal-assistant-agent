@@ -24,7 +24,9 @@ from enum import StrEnum
 from pa.core.models import ActionPayload, CapabilityId
 from pa.core.results import ErrorCategory, PaError
 
-MAX_BUTTONS = 3
+MAX_BUTTONS = (
+    6  # the `/tools` hub has one button per page (D11.7a); every other notice has 3 or fewer
+)
 MAX_TOKEN_CHARS = 40
 # Letters, digits, underscore and dash. No ":" and no "." means no "sha256:..." form can pass.
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{1,40}")
@@ -45,6 +47,16 @@ class ButtonKind(StrEnum):
     # wired to the same accept and dismiss service as `/accept` and `/dismiss`.
     ACCEPT = "accept"
     DISMISS = "dismiss"
+    # The `/tools` hub (D11.7a): a tap shows that page, as if the owner had typed its command.
+    PAGE_SOURCES = "page_sources"
+    PAGE_SKILLS = "page_skills"
+    PAGE_SITES = "page_sites"
+    PAGE_WEB = "page_web"
+    PAGE_MCP = "page_mcp"
+    PAGE_SETTINGS = "page_settings"
+    # A source disconnect (D11.7b): the token is the one-use code of the pending request.
+    SOURCE_YES = "source_yes"
+    SOURCE_NO = "source_no"
 
 
 @dataclass(frozen=True, slots=True)

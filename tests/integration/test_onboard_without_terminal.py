@@ -90,7 +90,7 @@ def test_a_machine_that_is_set_up_but_unpaired_is_not_paired_or_given_a_token(
     """The settings and the database exist, the keyring is empty: without a terminal the
     Telegram section cannot ask for a token, so it stores none and pairs nobody."""
     world, backend = fresh(tmp_path)
-    world.new_console(asks=["owner_alice", "personal"])
+    world.new_console(asks=["owner_alice"])
     assert world.run("settings") == 0 and world.run("instance") == 0
     backend.writes.clear()
     calls_before = list(world.fake.calls)
@@ -102,7 +102,7 @@ def test_a_machine_that_is_set_up_but_unpaired_is_not_paired_or_given_a_token(
 
 def test_a_stored_token_is_only_checked_never_replaced_without_a_terminal(tmp_path: Path) -> None:
     world, backend = fresh(tmp_path)
-    world.new_console(asks=["owner_alice", "personal"])
+    world.new_console(asks=["owner_alice"])
     assert world.run("settings") == 0 and world.run("instance") == 0
     backend.values[("personal-assistant-agent", TOKEN_KEY)] = TOKEN
     backend.writes.clear()
@@ -119,7 +119,7 @@ def test_the_instance_section_may_create_the_database_and_its_own_manifest_key_o
     manifest (a random key made by the program, not something the owner typed or an account
     credential). It stores nothing else and calls no provider."""
     world, backend = fresh(tmp_path)
-    world.new_console(asks=["owner_alice", "personal"])
+    world.new_console(asks=["owner_alice"])
     assert world.run("settings") == 0
     calls_before = list(world.fake.calls)
     code, _ = john(world, "onboard", "instance")

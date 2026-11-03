@@ -70,10 +70,19 @@ def test_accept_and_dismiss_are_buttons_with_symbols_and_survive_the_argument_ro
         ButtonKind.CANCEL: "\u2716\ufe0f",
         ButtonKind.ACCEPT: "\U0001f44d",
         ButtonKind.DISMISS: "\U0001f5d1\ufe0f",
+        ButtonKind.PAGE_SOURCES: "\U0001f4e5",
+        ButtonKind.PAGE_SKILLS: "\U0001f9e9",
+        ButtonKind.PAGE_SITES: "\U0001f310",
+        ButtonKind.PAGE_WEB: "\U0001f50e",
+        ButtonKind.PAGE_MCP: "\U0001f50c",
+        ButtonKind.PAGE_SETTINGS: "\u2699\ufe0f",
+        ButtonKind.SOURCE_YES: "\u2705",
+        ButtonKind.SOURCE_NO: "\u2716\ufe0f",
     }
-    # Six symbols for seven kinds: done and confirm share one on purpose (both finish
-    # something); accept, dismiss, cancel, why and later never share one.
-    assert len({BUTTON_LABELS[k] for k in ButtonKind}) == 6
+    # Twelve symbols for fifteen kinds: done, confirm and the source Yes share one on purpose
+    # (all say yes); cancel and the source No share another; accept, dismiss, why, later and
+    # every hub page never share one.
+    assert len({BUTTON_LABELS[k] for k in ButtonKind}) == 12
 
 
 def test_an_outcome_can_leave_the_keyboard_as_it_is() -> None:

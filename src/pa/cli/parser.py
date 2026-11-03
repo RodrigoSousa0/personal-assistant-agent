@@ -54,7 +54,7 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
     ("doctor", "", "Check this computer"),
     ("logs", "", "Recent activity: what ran and what changed"),
     ("pairing", "list | approve", "Approve the Telegram account that asked"),
-    ("sources", "[exclude|include]", "Which WhatsApp chats are read"),
+    ("sources", "[<action>]", "Which WhatsApp chats are read; show, test, disconnect"),
     ("service", "<action>", "Windows autostart: install, status, uninstall"),
     ("update", "[--check]", "Update John AI to the newest version"),
     ("uninstall", "", "Remove John AI from this computer (your data stays)"),

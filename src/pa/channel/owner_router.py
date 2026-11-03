@@ -122,6 +122,39 @@ _CONVERSATION_GRAMMAR: tuple[tuple[ConversationAction, re.Pattern[str]], ...] = 
 _SKILLS = re.compile(r"/skills")
 
 
+class ToolsAction(StrEnum):
+    """The Tools area (D11.7a/b): the hub, the source pages and the source actions."""
+
+    HUB = "hub"  # /tools
+    SOURCES = "sources"  # /sources
+    SOURCE = "source"  # /sources <source>
+    TEST = "test"  # /sources test <source>
+    DISCONNECT = "disconnect"  # /sources disconnect <source>
+    CONNECT = "connect"  # /sources connect <source>
+    CONFIRM = "confirm"  # /sources confirm <code>
+    MCP = "mcp"  # /mcp
+    MCP_SERVER = "mcp_server"  # /mcp <server>
+
+
+_NAME = r"[A-Za-z0-9_.-]{1,64}"
+# One space-free token per argument, matched against the whole line, as the sites grammar does.
+# The verbs come before the bare `/sources <name>`, so a source cannot be named `test`.
+_TOOLS_GRAMMAR: tuple[tuple[ToolsAction, re.Pattern[str]], ...] = (
+    (ToolsAction.HUB, re.compile(r"/tools")),
+    (ToolsAction.SOURCES, re.compile(r"/sources")),
+    (ToolsAction.TEST, re.compile(rf"/sources test (?P<argument>{_NAME})")),
+    (ToolsAction.DISCONNECT, re.compile(rf"/sources disconnect (?P<argument>{_NAME})")),
+    (ToolsAction.CONNECT, re.compile(rf"/sources connect (?P<argument>{_NAME})")),
+    (
+        ToolsAction.CONFIRM,
+        re.compile(r"/sources confirm (?P<argument>[A-Za-z0-9]{4}[- ]?[A-Za-z0-9]{4})"),
+    ),
+    (ToolsAction.MCP, re.compile(r"/mcp")),
+    (ToolsAction.MCP_SERVER, re.compile(rf"/mcp (?P<argument>{_NAME})")),
+    (ToolsAction.SOURCE, re.compile(rf"/sources (?P<argument>{_NAME})")),
+)
+
+
 class SitesAction(StrEnum):
     LIST = "list"
     ADD = "add"
@@ -222,6 +255,17 @@ class ConversationRequest:
 class SkillsRequest:
     """The owner sent `/skills`: the list of the skills John AI has."""
 
+    message: InboundMessage
+
+
+@dataclass(frozen=True, slots=True)
+class ToolsRequest:
+    """The owner sent `/tools`, `/sources ...` or `/mcp ...` in the control chat. `argument` is
+    one space-free token (a source name, a server name or a confirmation code), or empty. It
+    names something; the handler looks it up in a closed table, so it is never a command."""
+
+    action: ToolsAction
+    argument: str
     message: InboundMessage
 
 
@@ -365,6 +409,7 @@ class OwnerRouter:
         | ConversationRequest
         | SkillsRequest
         | SitesRequest
+        | ToolsRequest
         | OwnerQuestion
         | SourceContent
         | AssistantEcho
@@ -462,6 +507,13 @@ class OwnerRouter:
 
         if _SKILLS.fullmatch(message.text):
             return SkillsRequest(message)
+
+        for tools_action, tools_pattern in _TOOLS_GRAMMAR:
+            matched = tools_pattern.fullmatch(message.text)
+            if matched is None:
+                continue
+            argument = matched.groupdict().get("argument") or ""
+            return ToolsRequest(tools_action, argument, message)
 
         for sites_action, sites_pattern in _SITES_GRAMMAR:
             if sites_pattern.fullmatch(message.text) is None:

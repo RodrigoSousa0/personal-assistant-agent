@@ -67,6 +67,7 @@ from pydantic import ValidationError
 
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
+from pa.agents.shipped_skills import shipped_skills
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.telegram import (
     BINDING_KEY,
@@ -138,6 +139,7 @@ from pa.ops.paths import RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
 from pa.ops.run_status import lock_is_held
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.service import PROBLEM_SUMMARY, ServiceError, ServiceHost, install, read_status
+from pa.ops.setup_steps import command_for_source
 from pa.ops.sources import SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
 from pa.web.search import KEY_NAME, WebSearchState, read_key, web_search_state
@@ -312,6 +314,8 @@ class SetupSummary:
     bot: str
     model_pending: bool
     later: tuple[tuple[str, str], ...]  # (command, what it does)
+    # P9: (what John AI cannot see, the command that connects it) for each account not connected
+    cannot_see: tuple[tuple[str, str], ...] = ()
 
 
 def mask_account(user_id: int) -> str:
@@ -345,6 +349,10 @@ def plain_summary(say: Callable[..., None], summary: SetupSummary) -> None:
         if not row.done and row.next_action:
             line += f"  -> {row.next_action}"
         say(line)
+    if summary.cannot_see:
+        say("John AI cannot see everything yet:", kind="warn")
+        for what, command in summary.cannot_see:
+            say(f"    {what}  -> {command}")
     say(f"Start John AI: {RUN_COMMAND}", kind="command")
     say(f"Then send /status to {summary.bot}.")
     if summary.model_pending:
@@ -677,7 +685,11 @@ def _settings_run(ctx: OnboardContext) -> str:
             f"{ONBOARD} settings",
         )
     mode = ctx.settings.mode.value
-    if need_mode:
+    if need_mode and not ctx.advanced:
+        # R2: the quickstart asks the owner's name and nothing else. Real accounts are the point
+        # of the program, so the mode is personal; the demo is a choice of the advanced flow.
+        mode = RuntimeMode.PERSONAL.value
+    elif need_mode:
         mode = _ask_valid(
             ctx,
             MODE_QUESTION,
@@ -1280,7 +1292,12 @@ GOOGLE_NOT_CONNECTED = "Gmail and Google Calendar not connected"
 
 
 def _google_states(ctx: OnboardContext) -> dict[str, str]:
-    """The state of the owner's Gmail and Calendar connections, read from the database without
+    """The state of the owner's Gmail and Calendar connections."""
+    return _provider_states(ctx, GOOGLE_PROVIDER_NAMES)
+
+
+def _provider_states(ctx: OnboardContext, providers: Sequence[str]) -> dict[str, str]:
+    """The state of the owner's connections to `providers`, read from the database without
     opening it for writing. Empty before there is a database or an owner."""
     owner = ctx.settings.run_owner
     db = ctx.db
@@ -1291,10 +1308,11 @@ def _google_states(ctx: OnboardContext) -> dict[str, str]:
     except sqlite3.Error:
         return {}
     try:
+        marks = ", ".join("?" for _ in providers)  # placeholders only; the values are bound
         rows = conn.execute(
-            "SELECT provider, state FROM connections WHERE owner_id = ? AND provider IN (?, ?)"
-            " AND state <> 'forgotten'",
-            (owner, *GOOGLE_PROVIDER_NAMES),
+            "SELECT provider, state FROM connections WHERE owner_id = ? AND provider IN "  # noqa: S608
+            f"({marks}) AND state <> 'forgotten'",
+            (owner, *providers),
         ).fetchall()
     except sqlite3.Error:
         return {}
@@ -1384,6 +1402,79 @@ def _google_run(ctx: OnboardContext) -> str:
             )
         console.step(f"google: {provider}", StepState.DONE, "Connected")
     return "Gmail and Google Calendar connected"
+
+
+# --- sources (the umbrella over google, D11.7c) -----------------------------------------------
+
+SOURCES_QUESTION = "Connect Gmail and Google Calendar now?"
+# What John AI cannot see without each account (P9): (provider, name, what it would read).
+CANNOT_SEE: tuple[tuple[str, str, str], ...] = (
+    ("gmail", "Gmail", "your mail"),
+    ("google_calendar", "Google Calendar", "your calendar"),
+    ("whatsapp", "WhatsApp", "your chats"),
+)
+_SOURCE_KIND = {"gmail": "email", "google_calendar": "calendar", "whatsapp": "whatsapp"}
+
+
+def _sources_check(ctx: OnboardContext) -> SectionStatus:
+    if _google_check(ctx).done:
+        return SectionStatus("sources", True, "Gmail and Google Calendar connected", required=False)
+    return SectionStatus(
+        "sources",
+        False,
+        "not connected: John AI cannot see your mail or your calendar",
+        command_for_source("email"),
+        required=False,
+    )
+
+
+def _sources_run(ctx: OnboardContext) -> str:
+    """Offer the Google accounts. A no ends the step as a to-do row (never a failed run): the
+    summary then says what John AI cannot see and which command connects it."""
+    status = _sources_check(ctx)
+    if status.done:
+        return status.detail
+    fix = command_for_source("email")
+    if ctx.settings.mode is RuntimeMode.FIXTURE and not ctx.seams.synthetic:
+        raise OnboardStop("demo mode uses demo sources, never your accounts", fix)
+    if not ctx.interactive:
+        raise OnboardStop(status.detail, fix)
+    ctx.console.say(
+        "Without them John AI cannot see your mail or your calendar. It only reads there; "
+        "the sign-in stays on this computer.",
+        kind="hint",
+    )
+    if not ctx.console.confirm(SOURCES_QUESTION, default=False):
+        raise OnboardStop(status.detail, fix)
+    return _google_run(ctx)
+
+
+# --- skills (list only, R5) -------------------------------------------------------------------
+
+
+def _skills_check(ctx: OnboardContext) -> SectionStatus:
+    return SectionStatus("skills", True, f"{len(shipped_skills())} built in", required=False)
+
+
+def _skills_run(ctx: OnboardContext) -> str:
+    """List the skills in their groups and ask nothing: a skill adds no tool, and the chat agent
+    writes its own text skills when asked (AD-30), so there is no choice to make here."""
+    shipped = sorted(skill.name for skill in shipped_skills())
+    ctx.console.say(f"Built in: {', '.join(shipped)}")
+    ctx.console.say("Written by John AI: none yet. Ask it in the chat to write one.", kind="hint")
+    ctx.console.say("Installed by you: none.", kind="hint")
+    return f"{len(shipped)} built in"
+
+
+def _cannot_see(ctx: OnboardContext) -> tuple[tuple[str, str], ...]:
+    """(what John AI cannot see, the command that connects it) for every account that is not
+    connected, read from the database and the setup table (P9)."""
+    states = _provider_states(ctx, tuple(provider for provider, _, _ in CANNOT_SEE))
+    return tuple(
+        (f"{name}: John AI cannot see {what}", command_for_source(_SOURCE_KIND[provider]))
+        for provider, name, what in CANNOT_SEE
+        if states.get(provider) != "active"
+    )
 
 
 def _calendar_changes_enabled(ctx: OnboardContext) -> bool:
@@ -1660,6 +1751,8 @@ _LABELS = {
     "telegram": "Telegram",
     "model": "Model",
     "google": "Google",
+    "sources": "Sources",
+    "skills": "Skills",
     "travel": "Travel",
     "web": "Web search",
     "autostart": "Autostart",
@@ -1671,6 +1764,8 @@ _TITLES = {
     "telegram": "Telegram",
     "model": "Model",
     "google": "Google",
+    "sources": "Sources",
+    "skills": "Skills",
     "travel": "Flights",
     "web": "Web search",
     "autostart": "Autostart",
@@ -1733,6 +1828,7 @@ def _next_run(ctx: OnboardContext) -> str:
         bot=_bot_name(ctx),
         model_pending=any(not s.done for s in statuses if s.name == "model"),
         later=tuple(later),
+        cannot_see=_cannot_see(ctx),
     )
     draw = _hook(console, "summary")
     if draw is not None:
@@ -1750,7 +1846,22 @@ _SECTIONS: list[Section] = [
     Section("instance", "Database and owner", _instance_check, _instance_run),
     Section("telegram", "Telegram control channel", _telegram_check, _telegram_run),
     Section("model", "Local model", _model_check, _model_run, required=False, live=True),
-    Section("google", "Gmail and Google Calendar", _google_check, _google_run, required=False),
+    Section(
+        "google",
+        "Gmail and Google Calendar",
+        _google_check,
+        _google_run,
+        required=False,
+        named_only=True,
+    ),
+    Section(
+        "sources",
+        "Sources: Gmail and Google Calendar",
+        _sources_check,
+        _sources_run,
+        required=False,
+    ),
+    Section("skills", "Skills", _skills_check, _skills_run, required=False, always=True),
     Section("web", "Web search key", _web_check, _web_run, required=False, named_only=True),
     Section("travel", "Home airport and flight search", _travel_check, _travel_run, required=False),
     Section(
@@ -1766,7 +1877,7 @@ _SECTIONS: list[Section] = [
 # Sections a full run leaves out unless `--flow advanced` asks for them: Telegram does not depend
 # on the local model check, and Google needs the owner's own Google Cloud client. Naming one
 # (`john onboard model`) always runs it.
-ADVANCED_ONLY = frozenset({"model", "google", "travel", "autostart"})
+ADVANCED_ONLY = frozenset({"travel"})
 FLOWS = ("quickstart", "advanced")
 NO_TERMINAL = "No terminal, so nothing was asked."
 
@@ -1774,18 +1885,25 @@ NO_TERMINAL = "No terminal, so nothing was asked."
 def flow_line(flow: str | None) -> str:
     """Which sections a full run covers, said once at the start (the default is quickstart)."""
     if flow == "advanced":
-        return "Flow: advanced (Telegram, the local model check and Google)."
-    return "Flow: quickstart (Telegram only). --flow advanced adds Google and the model."
+        return "Flow: advanced (quickstart steps, the mode question and flight search)."
+    return "Flow: quickstart. --flow advanced adds the mode question and flight search."
 
 
 def section_names() -> tuple[str, ...]:
     return tuple(section.name for section in _SECTIONS)
 
 
-def numbered_sections() -> tuple[str, ...]:
-    """The sections a front end counts as steps ("2/4 Checks"): the required ones. The optional
-    model check is shown but not numbered."""
-    return tuple(s.name for s in _SECTIONS if s.required and s.name != "next")
+def numbered_sections(*, advanced: bool = False, autostart: bool = True) -> tuple[str, ...]:
+    """The sections a front end counts as steps ("Step 5 of 8"): every step the flow shows,
+    optional ones included. `autostart` says whether this computer can offer it (Windows)."""
+    return tuple(
+        s.name
+        for s in _SECTIONS
+        if s.name != "next"
+        and not s.named_only
+        and (advanced or s.name not in ADVANCED_ONLY)
+        and (autostart or s.name != "autostart")
+    )
 
 
 def register_section(section: Section) -> None:
@@ -1967,7 +2085,7 @@ def add_onboard_subcommand(
 def _open(ctx: OnboardContext, selected: Sequence[Section], *, full: bool, announced: bool) -> None:
     """The first lines of a run. A console with an `opening` hook draws its own title; any other
     gets the mode line, which is what the run must state first."""
-    numbered = numbered_sections()
+    numbered = numbered_sections(advanced=ctx.advanced, autostart=ctx.service_host().supported)
     done = 0
     if full and announced:
         done = sum(1 for s in selected if s.name in numbered and s.check(ctx).done)

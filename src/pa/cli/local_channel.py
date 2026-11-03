@@ -41,7 +41,9 @@ from pa.channel.owner_router import (
     OwnerRouter,
     SitesRequest,
     SkillsRequest,
+    ToolsRequest,
 )
+from pa.channel.tools_commands import ReplyShape, ToolsService
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, OwnerId
@@ -56,9 +58,11 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.memory.conversation import CLI_CHAT_ID
 from pa.memory.feedback import FeedbackService
+from pa.ops.source_admin import SourceActions
 from pa.skills.listing import SkillListing
 from pa.web.commands import ReplyKind as SitesReplyKind
 from pa.web.commands import SitesCaller, SitesService
+from pa.web.confirm import Binding
 from pa.web.registry import SiteRegistry
 
 _HANDLE = "cli"
@@ -71,6 +75,7 @@ class ReplyKind(StrEnum):
     HELP = "help"  # /help, /start or a greeting: the fixed help text
     CONVERSATION = "conversation"  # /new, /forget chat [confirm]
     SITES = "sites"  # /sites, /sites add|remove|confirm|refresh
+    TOOLS = "tools"  # /tools, /sources ..., /mcp ... (D11.7)
     QUESTION = "question"  # free text, answered by the ask path
 
 
@@ -123,6 +128,7 @@ class LocalOwnerChannel:
         conversation: ConversationCommands | None = None,
         ask: AskPort | None = None,
         sites: SitesService | None = None,
+        tools: ToolsService | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
@@ -142,6 +148,12 @@ class LocalOwnerChannel:
         # Every line is a fresh message, so replay protection has nothing to protect.
         self._router = OwnerRouter(self._config, InMemorySeenMessages(), clock)
         self._skills = SkillListing(store, clock)
+        # The same service the Telegram loop uses; its disconnect codes live in it.
+        self.tools = (
+            tools
+            if tools is not None
+            else ToolsService(store, clock, mode=mode.value, actions=SourceActions(store, clock))
+        )
         self._handler = OwnerCommandHandler(
             ApprovalService(store),
             OwnerCommandServices(
@@ -182,6 +194,8 @@ class LocalOwnerChannel:
                 return LocalResult(self._skills.render(self.ctx))
             if isinstance(routed, SitesRequest):
                 return self._sites_request(routed)
+            if isinstance(routed, ToolsRequest):
+                return self._tools_request(routed)
             if isinstance(routed, OwnerQuestion):
                 return LocalResult(self._question(routed.message.text), kind=ReplyKind.QUESTION)
             if not isinstance(routed, OwnerCommand | ObligationDecision):
@@ -195,6 +209,17 @@ class LocalOwnerChannel:
                 if usage is not None:
                     return LocalResult(usage)
             return LocalResult(str(exc), exc.category.value)
+
+    def _tools_request(self, request: ToolsRequest) -> LocalResult:
+        """The same service as Telegram, on the CLI channel. A disconnect answers with its code so
+        the caller can put a y/N to the owner and then send `/sources confirm <code>`; the terminal
+        never has to show the code."""
+        binding = Binding(self.ctx.owner_id, _HANDLE, CLI_CHAT_ID)
+        reply = self.tools.handle(
+            self.ctx, request.action, request.argument, binding=binding, language="en"
+        )
+        refused = ErrorCategory.INVALID_INPUT.value if reply.shape is ReplyShape.REFUSED else None
+        return LocalResult(reply.text, refused, kind=ReplyKind.TOOLS, confirm_code=reply.code)
 
     def _sites_request(self, request: SitesRequest) -> LocalResult:
         """The same service and the same grammar as Telegram. The caller is this computer's owner
