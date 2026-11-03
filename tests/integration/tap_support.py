@@ -37,6 +37,7 @@ from pa.channel.telegram import (
     conversation_services,
     telegram_connection_id,
 )
+from pa.channel.tools_commands import ToolsService
 from pa.core.ids import ConnectionId
 from pa.core.models import (
     ActionPayload,
@@ -52,6 +53,7 @@ from pa.core.models import (
 from pa.memory.conversation import ConversationLog
 from pa.memory.feedback import FeedbackService
 from pa.memory.identity import IdentityService
+from pa.ops.source_admin import SourceActions
 from tests.integration.d6_support import (
     OWNER,
     T0,
@@ -66,6 +68,7 @@ from tests.integration.telegram_support import (
     USER_ID,
     FakeTelegram,
     callback,
+    memory_secrets,
     message,
     update,
 )
@@ -93,6 +96,7 @@ class TapRig:
     loop: OwnerChannelLoop
     ctx: TrustedContext
     next_update: int = 1
+    tools: ToolsService | None = None
 
     @property
     def date(self) -> int:
@@ -220,6 +224,14 @@ def build_tap_rig(
         CapabilityId.CALENDAR_MOVE_EVENT: calendar,
         CapabilityId.CALENDAR_DELETE_EVENT: calendar,
     }
+    # One Tools service for the loop and the tap handler, as `build_telegram_channel` builds it:
+    # the loop issues disconnect codes in it and a tap redeems them.
+    tools = ToolsService(
+        w.store,
+        w.clock,
+        mode="fixture",
+        actions=SourceActions(w.store, w.clock, secrets=memory_secrets()),
+    )
     taps = ButtonTapHandler(
         ctx=ctx,
         store=w.store,
@@ -230,6 +242,7 @@ def build_tap_rig(
         effects=adapters
         if effects is True
         else (None if effects is False else effects(calendar) if callable(effects) else effects),
+        tools=tools,
     )
     log, profile = conversation_services(w.store, ctx, w.clock, CONN)
     loop = OwnerChannelLoop(
@@ -250,6 +263,7 @@ def build_tap_rig(
         conversation=log,
         profile=profile,
         taps=taps,
+        tools=tools,
     )
     files = TelegramFiles(tmp_path / "data", BOT_ID, clock=w.clock)
     poller = TelegramPoller(
@@ -260,7 +274,7 @@ def build_tap_rig(
         files=files,
         clock=w.clock,
     )
-    return TapRig(w, fake, poller, adapter, client, handler, log, loop, ctx)
+    return TapRig(w, fake, poller, adapter, client, handler, log, loop, ctx, tools=tools)
 
 
 def notice_buttons_of(rig: TapRig, index: int = 0) -> list[NoticeButton]:

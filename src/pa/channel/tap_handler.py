@@ -17,6 +17,8 @@ and the task come from the stored notice.
 |         | candidate                                                                       |
 | confirm | `consume_confirmation`, then the outbox dispatch, then the code-written line    |
 | cancel  | `decline_confirmation` of the confirmation the notice carries                   |
+| page_*  | the `/tools` hub (D11.7a): shows that page, the keyboard stays                  |
+| source_yes / source_no | a source disconnect (D11.7b): the token holds the one-use code |
 
 A tap whose token matches no delivered, live notice of this owner and chat, a notice that has
 expired, a token already used, or a notice that is not the message that was tapped changes
@@ -67,6 +69,11 @@ from pa.channel.owner_router import (
 )
 from pa.channel.owner_text import Styled, compose_blocks
 from pa.channel.result_lines import task_changed_line
+from pa.channel.tools_commands import (
+    SOURCE_TOKEN_LENGTH,
+    TELEGRAM_CHANNEL,
+    ToolsService,
+)
 from pa.channel.workflow_notices import matches, parse_workflow_ref
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.models import (
@@ -83,6 +90,7 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.obligations.reminders import next_digest_time, snooze_reminder
 from pa.obligations.service import ObligationService
+from pa.web.confirm import Binding
 from pa.workflows.approval import WorkflowApprovals
 from pa.workflows.memory import WorkflowMemory
 from pa.workflows.model import WorkflowState
@@ -137,6 +145,7 @@ class ButtonTapHandler:
         adapter: OwnerChannelAdapter,
         clock: Clock,
         effects: Mapping[CapabilityId, EffectAdapter] | None = None,
+        tools: ToolsService | None = None,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")
@@ -147,6 +156,7 @@ class ButtonTapHandler:
         self._adapter = adapter
         self._clock = clock
         self._effects = effects
+        self._tools = tools
         self._actions = ActionService(store)
         self._approvals = ApprovalService(store)
 
@@ -247,6 +257,17 @@ class ButtonTapHandler:
                 return self._confirm(tap, shown, now, early)
             case ButtonKind.CANCEL:
                 return self._cancel(shown, now)
+            case (
+                ButtonKind.PAGE_SOURCES
+                | ButtonKind.PAGE_SKILLS
+                | ButtonKind.PAGE_SITES
+                | ButtonKind.PAGE_WEB
+                | ButtonKind.PAGE_MCP
+                | ButtonKind.PAGE_SETTINGS
+            ):
+                return self._page(tap, button)
+            case ButtonKind.SOURCE_YES | ButtonKind.SOURCE_NO:
+                return self._source_choice(tap, button)
 
     # --- the buttons -------------------------------------------------------------------------
 
@@ -429,6 +450,46 @@ class ButtonTapHandler:
             return TapOutcome(TapAnswer.NO)
         self._approvals.decline_confirmation(self._ctx, confirm.token_id, now)
         return TapOutcome(TapAnswer.OK)
+
+    # --- the Tools area (D11.7a/b) -------------------------------------------------------------
+
+    def _page(self, tap: ButtonTap, button: NoticeButton) -> TapOutcome:
+        """Show the page the button names. The keyboard stays, so the owner can open another."""
+        tools = self._tools
+        if tools is None:
+            return TapOutcome(TapAnswer.NO)
+        text = tools.page(self._ctx, button.kind.value.removeprefix("page_"), tap.language)
+        if not text:
+            return TapOutcome(TapAnswer.NO, None)
+        sent = deliver_owner_answer(
+            self._ctx,
+            self._store,
+            self._adapter,
+            self._clock,
+            # The callback names this tap, so a redelivered update never shows the page twice.
+            provider_message_id=f"page:{tap.callback_id}",
+            text=text,
+            template=REPLY_TEMPLATE,
+        )
+        return TapOutcome(self._sent_answer(sent), None)
+
+    def _source_choice(self, tap: ButtonTap, button: NoticeButton) -> TapOutcome:
+        """Yes disconnects, No drops the request. The token is the code of a request held for
+        this owner and this chat, so an old, used, foreign or replayed button does nothing; the
+        keyboard goes whatever the answer, as the request is over."""
+        tools = self._tools
+        code = button.token_id[SOURCE_TOKEN_LENGTH:]
+        if tools is None:
+            return TapOutcome(TapAnswer.NO)
+        binding = Binding(self._ctx.owner_id, TELEGRAM_CHANNEL, tap.chat_id)
+        if button.kind is ButtonKind.SOURCE_YES:
+            reply = tools.confirm(
+                self._ctx, code, binding=binding, language=tap.language, stale="stale_request"
+            )
+        else:
+            reply = tools.decline(binding, code, tap.language)
+        self._tell(tap, reply.text, kind=f"source_{tap.callback_id}")
+        return TapOutcome(TapAnswer.NO if reply.shape.value == "refused" else TapAnswer.OK)
 
     # --- a confirm tap that is delivered twice ------------------------------------------------
 

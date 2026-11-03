@@ -212,6 +212,7 @@ def test_the_command_table_is_consistent() -> None:
         "pause",
         "resume",
         "sites",
+        "sources",
         "new",
         "forget",
     }

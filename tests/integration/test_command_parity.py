@@ -99,7 +99,14 @@ SAMPLES: dict[str, str] = {
     "forget": "/forget chat",
     "skills": "/skills",
     "sites": "/sites",
+    "tools": "/tools",
+    "sources": "/sources",
+    "mcp": "/mcp",
 }
+# The Tools area draws designed screens in the terminal and a text with buttons in Telegram; both
+# come from the same entries (`pa.ops.tools_catalog`). `test_the_tools_commands_*` below compares
+# them on the facts instead of the line-for-line reword the other commands use.
+TOOLS_WORDS = frozenset({"tools", "sources", "mcp"})
 # How a sample is written as `john <verb> ...`: the arguments after the verb name.
 VERB_ARGS: dict[str, list[str]] = {
     "why": ["obl_seed_3"],
@@ -114,6 +121,9 @@ VERB_ARGS: dict[str, list[str]] = {
     "resume": ["conn_family_chat"],
     "forget": ["chat"],
     "skills": [],
+    "tools": [],
+    "sources": ["show"],
+    "mcp": [],
 }
 EXTRA_WORDS = {"start": "help"}  # `/start` is Telegram's name for the help request
 
@@ -138,6 +148,7 @@ def router_commands() -> set[str]:
         owner_router._DECISION_GRAMMAR,
         owner_router._CONVERSATION_GRAMMAR,
         owner_router._SITES_GRAMMAR,
+        owner_router._TOOLS_GRAMMAR,
     ):
         for _, pattern in table:
             words |= command_words(pattern)
@@ -307,7 +318,7 @@ def same_words(text: str) -> str:
     return " ".join(re.sub(r"\b(obl|fact|act|evt|entity)_[0-9a-f]{32}\b", r"\1_ID", text).split())
 
 
-@pytest.mark.parametrize("word", sorted(SAMPLES))
+@pytest.mark.parametrize("word", sorted(SAMPLES.keys() - TOOLS_WORDS))
 def test_the_command_service_gives_telegrams_reply_or_refusal(
     worlds: tuple[Rig, Rig, Rig], word: str
 ) -> None:
@@ -377,7 +388,7 @@ def reworded(word: str, text: str, category: str | None, *, in_session: bool = F
 LEGACY = {"status", "tasks", "why", "approve", "deny"}
 
 
-@pytest.mark.parametrize("word", sorted(SAMPLES))
+@pytest.mark.parametrize("word", sorted(SAMPLES.keys() - TOOLS_WORDS))
 def test_the_verb_says_the_same_as_telegram(
     worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str
 ) -> None:
@@ -423,7 +434,7 @@ def test_the_screen_verbs_show_the_facts_the_session_shows(
         assert "revision" not in out  # the chat's plain "active, revision 1" text
 
 
-@pytest.mark.parametrize("word", sorted(SAMPLES))
+@pytest.mark.parametrize("word", sorted(SAMPLES.keys() - TOOLS_WORDS))
 def test_the_session_says_the_same_as_telegram(
     worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str
 ) -> None:
@@ -609,3 +620,36 @@ def test_snooze_keeps_the_task_and_its_reminder_in_step_in_both(
         ]
 
     assert jobs(telegram) == jobs(service) and len(jobs(telegram)) == 1
+
+
+# --- the Tools area: the same entries in both channels (D11.7a) ----------------------------------
+
+
+@pytest.mark.parametrize("word", sorted(TOOLS_WORDS))
+def test_the_tools_commands_say_the_same_in_the_chat_and_the_command_service(
+    worlds: tuple[Rig, Rig, Rig], word: str
+) -> None:
+    telegram, service, _ = worlds
+    text, refused = telegram_says(telegram, SAMPLES[word])
+    local = service.local.run(SAMPLES[word])
+    assert not refused and local.category is None
+    # Telegram adds the legend of the hub buttons; the entries' lines are the same.
+    assert same_words(local.text) in same_words(text)
+
+
+@pytest.mark.parametrize("word", sorted(TOOLS_WORDS))
+def test_the_tools_verbs_and_the_session_show_the_facts_the_chat_shows(
+    worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str
+) -> None:
+    _, _, cli = worlds
+    code, out = john(
+        cli, tmp_path, monkeypatch, OWNER_COMMAND_VERBS[word] or word, *VERB_ARGS[word]
+    )
+    assert code == 0, out
+    _, session = john(cli, tmp_path, monkeypatch, lines=(SAMPLES[word], "/quit"))
+    for shown in (out, session):
+        assert "Traceback" not in shown
+        if word != "mcp":
+            assert "Gmail" in shown and "WhatsApp" in shown and "cannot see" in shown
+        else:
+            assert "John AI context" in shown

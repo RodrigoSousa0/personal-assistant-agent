@@ -60,6 +60,7 @@ from datetime import date, datetime, timedelta
 from enum import StrEnum
 
 from pa.actions.adapters import OwnerChannelAdapter
+from pa.actions.notice_buttons import ButtonKind, NoticeButton, new_button_token, with_buttons
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.channel.bare_commands import bare_command_reply
@@ -79,10 +80,20 @@ from pa.channel.owner_router import (
     SkillsRequest,
     SourceContent,
     StoredSentMessages,
+    ToolsRequest,
 )
 from pa.channel.owner_text import Styled, commands_as_code, format_for
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.channel.reply_context import QuotedReplies
+from pa.channel.tools_commands import (
+    HUB_PAGES,
+    SOURCE_NO_PREFIX,
+    SOURCE_YES_PREFIX,
+    TELEGRAM_CHANNEL,
+    ReplyShape,
+    ToolsReply,
+    ToolsService,
+)
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId
@@ -92,8 +103,10 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.memory.conversation import MAX_TURN_CHARS, ConversationLog
 from pa.memory.owner_profile import OwnerProfile
+from pa.ops.source_admin import SourceActions
 from pa.skills.listing import SkillListing
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, ReplyKind, SitesCaller, SitesService
+from pa.web.confirm import Binding
 from pa.web.registry import SiteRegistry
 
 RECEIPT_RETENTION = timedelta(days=30)
@@ -239,6 +252,7 @@ class OwnerChannelLoop:
         sites: SitesService | None = None,
         taps: TapHandler | None = None,
         language_of: Callable[[str], str] | None = None,
+        tools: ToolsService | None = None,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")
@@ -268,6 +282,10 @@ class OwnerChannelLoop:
         self._actions = ActionService(store)
         self._skills = SkillListing(store, clock)
         self._language_of = language_of
+        # The Tools commands (D11.7). A loop built without one gets a service of its own, whose
+        # pending disconnect codes then live only here; `build_telegram_channel` passes the one
+        # that the tap handler shares, so a button redeems what this loop issued.
+        self._tools = tools if tools is not None else _default_tools(store, clock, ctx)
         # The pending confirmation codes live in the service, so `john run` passes the one instance
         # that the plain-language `add_site` action uses too; a loop built without one (the
         # standalone runner, a test) gets a service of its own.
@@ -333,6 +351,8 @@ class OwnerChannelLoop:
             return self._skills_request(routed, now)
         if isinstance(routed, SitesRequest):
             return self._sites_request(routed, now)
+        if isinstance(routed, ToolsRequest):
+            return self._tools_request(routed, now)
         try:
             result = self._handler.handle(self._ctx, routed, now)
         except PaError as exc:
@@ -423,6 +443,55 @@ class OwnerChannelLoop:
             template=SITES_PROPOSAL_TEMPLATE if reply.code else REPLY_TEMPLATE,
         )
 
+    def _tools_request(self, request: ToolsRequest, now: datetime) -> LoopResult:
+        """`/tools`, `/sources ...`, `/mcp ...` from the owner's control chat. The binding comes
+        from this loop's trusted configuration, never from the message; a hub reply carries one
+        button per page and a disconnect request carries Yes and No."""
+        message = request.message
+        language = (
+            None if self._language_of is None else self._language_of(message.provider_message_id)
+        )
+        binding = Binding(self._ctx.owner_id, TELEGRAM_CHANNEL, self._config.control_chat_id)
+        try:
+            reply = self._tools.handle(
+                self._ctx, request.action, request.argument, binding=binding, language=language
+            )
+        except PaError as exc:
+            return self._reply(message, _refusal_for(exc), now, refused=True)
+        text = reply.text if reply.legend is None else f"{reply.text}\n{reply.legend}"
+        return self._reply(
+            message,
+            text,
+            now,
+            refused=reply.shape is ReplyShape.REFUSED,
+            commands=True,
+            buttons=self._tools_buttons(message, reply),
+        )
+
+    def _tools_buttons(
+        self, message: InboundMessage, reply: ToolsReply
+    ) -> tuple[NoticeButton, ...]:
+        if reply.shape is ReplyShape.HUB:
+            intent = self._reply_intent(message)
+            kinds = [ButtonKind(f"page_{page}") for page in HUB_PAGES]
+            return tuple(
+                NoticeButton(kind, new_button_token(self._ctx.owner_id, intent, kind))
+                for kind in kinds
+            )
+        if reply.shape is ReplyShape.CONFIRM and reply.code is not None:
+            return (
+                NoticeButton(ButtonKind.SOURCE_YES, SOURCE_YES_PREFIX + reply.code),
+                NoticeButton(ButtonKind.SOURCE_NO, SOURCE_NO_PREFIX + reply.code),
+            )
+        return ()
+
+    @staticmethod
+    def _reply_intent(message: InboundMessage) -> str:
+        return (
+            f"owner_reply:{message.connection_id}:{message.chat_id}:"
+            f"{message.provider_message_id}:{message.revision}"
+        )
+
     def _conversation_request(self, request: ConversationRequest, now: datetime) -> LoopResult:
         commands = self._conversation_commands
         if commands is None:
@@ -494,6 +563,7 @@ class OwnerChannelLoop:
         template: str = REPLY_TEMPLATE,
         styled: Styled | None = None,
         commands: bool = False,
+        buttons: tuple[NoticeButton, ...] = (),
     ) -> LoopResult:
         """`styled` carries the spans of a reply code built (a list, a status). `commands` marks
         the commands named in fixed text as code; a refusal is always fixed text, so it is marked
@@ -511,12 +581,11 @@ class OwnerChannelLoop:
             template=template,
             format=None if styled is None else format_for(text, clipped, styled.format()),
         )
+        if buttons:
+            payload = with_buttons(payload, buttons)
         # Transport IDs only, never text. The revision is part of the key: an edit of a message
         # is a different message and gets its own (refusing) reply.
-        intent_key = (
-            f"owner_reply:{message.connection_id}:{message.chat_id}:"
-            f"{message.provider_message_id}:{message.revision}"
-        )
+        intent_key = self._reply_intent(message)
         try:
             proposed = self._actions.propose(
                 self._ctx,
@@ -566,6 +635,12 @@ class OwnerChannelLoop:
             while self._recent and now - self._recent[0] >= self._window:
                 self._recent.popleft()
             return len(self._recent) >= self._max_replies
+
+
+def _default_tools(store: Store, clock: Clock, ctx: TrustedContext) -> ToolsService:
+    """The Tools service of a loop that was not given one: no secrets, no source registry, so a
+    disconnect works and a test says the source cannot be read from here."""
+    return ToolsService(store, clock, mode=ctx.mode.value, actions=SourceActions(store, clock))
 
 
 def _refusal_text(category: ErrorCategory) -> str:

@@ -66,8 +66,8 @@ def test_non_interactive_lists_what_is_missing_with_one_action_each(tmp_path: Pa
         ("Telegram", "john onboard telegram"),
     ):
         assert section in out and action in out
-    assert "Flow: quickstart (Telegram only)." in out  # S9: Telegram only, and it says so
-    assert "Google" not in out.split("Flow:")[0]  # not even as an optional row
+    assert "Flow: quickstart." in out  # D11.7c: the guided quickstart, and it says so
+    assert "Sources" in out.split("Flow:")[0]  # the optional accounts step is listed
     assert not world.env_path.exists() and not world.data_dir.exists()  # nothing was written
     assert world.fake.calls == []  # and Telegram was not asked
 
@@ -81,10 +81,11 @@ def test_the_json_form_names_every_section_and_exits_one_while_a_required_one_is
     assert code == 1 and document["schema"] == 1
     names = [row["name"] for row in document["sections"]]
     assert names[:4] == ["settings", "doctor", "instance", "telegram"]
-    assert "google" not in names and "model" not in names  # S9: quickstart is Telegram only
+    assert "sources" in names and "model" in names and "skills" in names  # D11.7c
+    assert "google" not in names and "travel" not in names  # google is inside sources
     code, out = entry(world, "onboard", "--non-interactive", "--json", "--flow", "advanced")
     names = [row["name"] for row in json.loads(out)["sections"]]
-    assert "google" in names and "model" in names
+    assert "travel" in names and "model" in names
 
 
 def test_without_a_terminal_onboard_does_not_prompt(tmp_path: Path) -> None:
@@ -96,7 +97,7 @@ def test_without_a_terminal_onboard_does_not_prompt(tmp_path: Path) -> None:
 
 def test_a_finished_setup_lists_everything_done_and_exits_zero(tmp_path: Path) -> None:
     world = make_world(tmp_path)
-    world.console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[world_token()])  # type: ignore[assignment]
+    world.console = ScriptedRich(answers=["owner_alice"], secrets=[world_token()])  # type: ignore[assignment]
     assert world.run() == 0
     code, out = entry(world, "onboard", "--non-interactive")
     assert code == 0 and "Everything is set up. Start John AI: john run" in out
@@ -174,7 +175,7 @@ def test_a_full_quickstart_run_leaves_google_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world, calls = google_world(tmp_path, monkeypatch, RuntimeMode.PERSONAL)
-    console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[world_token()])
+    console = ScriptedRich(answers=["owner_alice"], secrets=[world_token()])
     assert run_advanced(world, console, None, "quickstart") == 0, console.text
     assert console.states("google") == [] and calls == []
 
@@ -185,7 +186,9 @@ def test_the_advanced_flow_imports_the_client_consents_and_connects_both_sources
     """Acceptance 2, interactive half for the new section: scripted answers, fakes at the edges."""
     world, calls = google_world(tmp_path, monkeypatch, RuntimeMode.PERSONAL)
     path = client_file(tmp_path)
-    console = ScriptedRich(answers=["owner_alice", "personal", str(path)], secrets=[world_token()])
+    console = ScriptedRich(
+        answers=["owner_alice", "personal", "y", str(path)], secrets=[world_token()]
+    )
     assert run_advanced(world, console, None, "advanced") == 0, console.text
     assert calls == ["consent"]
     assert world.secrets.get(CLIENT_ID_KEY) is not None
@@ -206,7 +209,7 @@ def test_the_advanced_flow_imports_the_client_consents_and_connects_both_sources
             advanced=True,
         )
     }
-    assert statuses["google"].done and not statuses["google"].required
+    assert statuses["sources"].done and not statuses["sources"].required
 
 
 def test_running_the_google_section_again_does_nothing_new(
@@ -214,7 +217,8 @@ def test_running_the_google_section_again_does_nothing_new(
 ) -> None:
     world, calls = google_world(tmp_path, monkeypatch, RuntimeMode.PERSONAL)
     first = ScriptedRich(
-        answers=["owner_alice", "personal", str(client_file(tmp_path))], secrets=[world_token()]
+        answers=["owner_alice", "personal", "y", str(client_file(tmp_path))],
+        secrets=[world_token()],
     )
     assert run_advanced(world, first, None, "advanced") == 0
     again = ScriptedRich(answers=[], secrets=[])
@@ -227,7 +231,7 @@ def test_google_resumes_after_a_consent_that_did_not_finish(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world, calls = google_world(tmp_path, monkeypatch, RuntimeMode.PERSONAL)
-    setup = ScriptedRich(answers=["owner_alice", "personal"], secrets=[world_token()])
+    setup = ScriptedRich(answers=["owner_alice"], secrets=[world_token()])
     assert run_advanced(world, setup, None, "quickstart") == 0, setup.text
     console = ScriptedRich(answers=[str(client_file(tmp_path))], secrets=[])
     monkeypatch.setattr(onboard, "run_google_command", lambda *a, **k: 1)  # the browser step fails
@@ -247,10 +251,11 @@ def test_in_a_full_advanced_run_a_google_failure_is_a_to_do_and_the_run_goes_on(
     """Google is optional: it fails without ending the run, and the summary lists it as to do."""
     world, _ = google_world(tmp_path, monkeypatch, RuntimeMode.PERSONAL)
     console = ScriptedRich(
-        answers=["owner_alice", "personal", str(tmp_path / "nope.json")], secrets=[world_token()]
+        answers=["owner_alice", "personal", "y", str(tmp_path / "nope.json")],
+        secrets=[world_token()],
     )
     assert run_advanced(world, console, None, "advanced") == 0, console.text
-    assert console.states("google")[-1] is StepState.TODO
+    assert console.states("sources")[-1] is StepState.TODO
     assert "lient file is missing or not valid JSON" in console.text
     assert "john onboard google" in console.text
 
@@ -260,7 +265,7 @@ def test_demo_mode_never_connects_a_real_google_account(
 ) -> None:
     world, calls = google_world(tmp_path, monkeypatch, RuntimeMode.PERSONAL)
     console = ScriptedRich(answers=["owner_alice", "fixture"], secrets=[world_token()])
-    assert run_advanced(world, console, None, "quickstart") == 0, console.text
+    assert run_advanced(world, console, None, "advanced") == 0, console.text
     seams = world.seams()  # not synthetic: this is what a missed PA_MODE=personal looks like
     plain = ScriptedConsole()
     code = run_onboard("google", non_interactive=False, console=plain, seams=seams)
@@ -272,7 +277,7 @@ def test_a_missing_or_wrong_client_file_stops_with_the_one_action(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world, calls = google_world(tmp_path, monkeypatch, RuntimeMode.PERSONAL)
-    setup = ScriptedRich(answers=["owner_alice", "personal"], secrets=[world_token()])
+    setup = ScriptedRich(answers=["owner_alice"], secrets=[world_token()])
     assert run_advanced(world, setup, None, "quickstart") == 0, setup.text
     console = ScriptedRich(answers=[str(tmp_path / "nope.json")], secrets=[])
     assert run_advanced(world, console, "google", None) == 1

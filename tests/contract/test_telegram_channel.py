@@ -1620,11 +1620,17 @@ def test_typing_to_a_chat_other_than_the_paired_one_is_refused_and_counts_as_rej
 # The menu is one code-owned table (`OWNER_MENU`). These tests keep it in step with what the
 # router accepts and with the command-line verbs, so a command cannot be in one place only.
 
+# The menu is exactly these five commands (D11.7, R3). Everything else is reached through the
+# `/tools` hub or in plain words, and every typed command still parses (`TYPED_SAMPLES`).
 SAMPLE_LINES = {
-    "status": "/status",
     "tasks": "/tasks",
-    "help": "/help",
+    "status": "/status",
+    "tools": "/tools",
     "new": "/new",
+    "help": "/help",
+}
+TYPED_SAMPLES = {
+    **SAMPLE_LINES,
     "accept": "/accept obl_1",
     "dismiss": "/dismiss obl_1",
     "done": "/done obl_1",
@@ -1636,11 +1642,35 @@ SAMPLE_LINES = {
     "sites": "/sites",
     "pause": "/pause conn_1",
     "resume": "/resume conn_1",
+    "skills": "/skills",
+    "sources": "/sources",
+    "mcp": "/mcp",
+    "forget": "/forget chat",
 }
+_REACHED = "reached through /tools or in plain words (R3); the typed command still parses"
 # Router words that are deliberately not in the menu, each with its reason.
 NOT_IN_THE_MENU = {
     "start": "Telegram sends /start itself when the bot is opened; it is an alias of /help",
     "forget": "destructive and takes a fixed word (/forget chat); the owner types it on purpose",
+    **{
+        word: _REACHED
+        for word in [
+            "accept",
+            "dismiss",
+            "done",
+            "snooze",
+            "why",
+            "approve",
+            "deny",
+            "correct",
+            "sites",
+            "pause",
+            "resume",
+            "skills",
+            "sources",
+            "mcp",
+        ]
+    },
 }
 
 
@@ -1682,9 +1712,11 @@ def grammar_words() -> tuple[set[str], set[str]]:
         owner_router._DECISION_GRAMMAR,  # pyright: ignore[reportPrivateUsage] - same
         owner_router._CONVERSATION_GRAMMAR,  # pyright: ignore[reportPrivateUsage] - same
         owner_router._SITES_GRAMMAR,  # pyright: ignore[reportPrivateUsage] - same
+        owner_router._TOOLS_GRAMMAR,  # pyright: ignore[reportPrivateUsage] - same
     )
     patterns = [pattern for table in tables for _, pattern in table]
     patterns.append(owner_router._HELP)  # pyright: ignore[reportPrivateUsage] - same
+    patterns.append(owner_router._SKILLS)  # pyright: ignore[reportPrivateUsage] - same
     for pattern in patterns:
         text = pattern.pattern
         group = re.match(r"/\(\?:([\w|]+)\)$", text)
@@ -1726,7 +1758,12 @@ def test_every_menu_command_is_accepted_by_the_router_and_every_bare_command_is_
         routed = route(line)
         assert isinstance(
             routed,
-            OwnerCommand | ObligationDecision | HelpRequest | ConversationRequest | SitesRequest,
+            OwnerCommand
+            | ObligationDecision
+            | HelpRequest
+            | ConversationRequest
+            | SitesRequest
+            | owner_router.ToolsRequest,
         ), line
     assert {e.name for e in OWNER_MENU} == set(SAMPLE_LINES)
 
@@ -1740,10 +1777,37 @@ def test_the_menu_check_reports_a_command_the_router_learns_or_loses(
     monkeypatch.undo()
     stray = (*OWNER_MENU, MenuCommand("frobnicate", "John AI: not a command"))
     assert "/frobnicate: in the menu but not accepted by the router" in menu_problems(stray)
-    assert "/status: in the menu twice" in menu_problems((*OWNER_MENU, OWNER_MENU[0]))
-    assert any(p.startswith("/status: takes no argument") for p in menu_problems(OWNER_MENU[1:]))
+    first = OWNER_MENU[0].name
+    assert f"/{first}: in the menu twice" in menu_problems((*OWNER_MENU, OWNER_MENU[0]))
+    assert any(p.startswith(f"/{first}: takes no argument") for p in menu_problems(OWNER_MENU[1:]))
     forget = (*OWNER_MENU, MenuCommand("forget", "John AI: erase the chat"))
     assert any(p.startswith("/forget: listed although") for p in menu_problems(forget))
+
+
+def test_telegram_menu_is_the_five_commands() -> None:
+    assert [entry.name for entry in OWNER_MENU] == ["tasks", "status", "tools", "new", "help"]
+    assert len(OWNER_MENU) == 5
+
+
+def test_every_typed_command_still_parses() -> None:
+    """The full parser is unchanged by the short menu: each command that left the menu still
+    routes when typed (R3)."""
+    from pa.channel.owner_router import ToolsRequest
+
+    every, _ = grammar_words()
+    assert {w for w in every if w != "start"} == set(TYPED_SAMPLES)
+    for word, line in TYPED_SAMPLES.items():
+        routed = route(line)
+        assert isinstance(
+            routed,
+            OwnerCommand
+            | ObligationDecision
+            | HelpRequest
+            | ConversationRequest
+            | SitesRequest
+            | ToolsRequest
+            | owner_router.SkillsRequest,
+        ), (word, line)
 
 
 def test_the_menu_matches_the_command_line_verbs() -> None:

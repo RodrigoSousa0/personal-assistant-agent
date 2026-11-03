@@ -51,7 +51,11 @@ class ScriptedRich(RichConsole):
 
         def read(prompt: str) -> str:
             self.prompts.append(prompt)
-            if not self.answers and ("Home airport" in prompt or "read flight prices" in prompt):
+            if not self.answers and (
+                "Home airport" in prompt
+                or "read flight prices" in prompt
+                or "Connect Gmail and Google Calendar" in prompt  # sources: unscripted is a no
+            ):
                 return "" if "Home airport" in prompt else "n"  # the travel section (D6.8)
             return self.answers.pop(0)
 
@@ -61,7 +65,7 @@ class ScriptedRich(RichConsole):
 
         super().__init__(
             ui,
-            sections=sections or numbered_sections(),
+            sections=sections or numbered_sections(autostart=False),  # the tests run on Linux
             read=read,
             read_secret=read_secret,
             stdin_tty=tty,
@@ -91,7 +95,7 @@ def rich_world(
     tmp_path: Path, extra_answers: list[str] | None = None, **kw: object
 ) -> tuple[World, ScriptedRich]:
     world = make_world(tmp_path)
-    answers = ["owner_alice", "personal", *(extra_answers or [])]
+    answers = ["owner_alice", *(extra_answers or [])]
     console = ScriptedRich(answers=answers, secrets=[TOKEN], **kw)  # type: ignore[arg-type]
     world.console = console  # type: ignore[assignment]  # duck-typed: the world reads .code()
     return world, console
@@ -103,7 +107,7 @@ def test_the_full_guided_run_completes_every_section_with_the_rich_console(
     """Acceptance 2, interactive half: scripted answers, all sections done, nothing else asked."""
     world, console = rich_world(tmp_path)
     assert world.run() == 0, console.text
-    assert all(s.done for s in world.status())
+    assert all(s.done for s in world.status() if s.required)
     # The pinned questions are asked, in this order, and nothing else (the answers are not echoed
     # on a terminal; the prompts carry the indent and the muted default).
     asked = [re.sub(r"\x01.*?\x02", "", p) for p in console.prompts]
@@ -112,7 +116,7 @@ def test_the_full_guided_run_completes_every_section_with_the_rich_console(
     assert "Pair your Telegram account" in text
     assert f"https://t.me/{USERNAME}?start={console.code()}" in text
     assert TOKEN not in text
-    assert "Step 4 of 4: Telegram" in text
+    assert "Step 4 of 7: Telegram" in text
     assert console.states("telegram: connection") == [StepState.DONE]
     assert console.countdowns
 
@@ -129,7 +133,7 @@ def test_a_second_run_shows_every_section_as_already_done(tmp_path: Path) -> Non
 
 def test_piped_input_echoes_each_answer_and_refuses_the_hidden_prompt(tmp_path: Path) -> None:
     world = make_world(tmp_path)
-    console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[TOKEN], tty=False)
+    console = ScriptedRich(answers=["owner_alice"], secrets=[TOKEN], tty=False)
     world.console = console  # type: ignore[assignment]
     code = world.run()
     assert code == 1  # the token can only be typed at a hidden prompt
@@ -142,7 +146,7 @@ def test_piped_input_echoes_each_answer_and_refuses_the_hidden_prompt(tmp_path: 
 
 def test_ctrl_c_at_a_prompt_leaves_a_clean_stop_message(tmp_path: Path) -> None:
     world = make_world(tmp_path)
-    console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[])
+    console = ScriptedRich(answers=["owner_alice"], secrets=[])
 
     def interrupt(prompt: str) -> str:
         raise KeyboardInterrupt
@@ -161,7 +165,7 @@ def test_unused_stop_class_is_importable() -> None:
 @pytest.mark.parametrize("profile", ["plain80", "ascii80", "plain60"])
 def test_the_run_prints_nothing_wider_than_the_screen(tmp_path: Path, profile: str) -> None:
     world = make_world(tmp_path)
-    console = ScriptedRich(profile, answers=["owner_alice", "personal"], secrets=[TOKEN])
+    console = ScriptedRich(profile, answers=["owner_alice"], secrets=[TOKEN])
     world.console = console  # type: ignore[assignment]
     assert world.run() == 0
     width = make_profile(profile).width
@@ -173,7 +177,7 @@ def test_the_run_prints_nothing_wider_than_the_screen(tmp_path: Path, profile: s
 def test_ctrl_c_at_each_question_stops_cleanly_with_130(tmp_path: Path, interrupt_at: int) -> None:
     """The owner name, the mode question and the hidden token prompt each end in a clean stop."""
     world = make_world(tmp_path)
-    console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[TOKEN])
+    console = ScriptedRich(answers=["owner_alice"], secrets=[TOKEN])
     calls = {"n": 0}
 
     def maybe_interrupt(value: str) -> str:
@@ -247,14 +251,24 @@ def hooked_world(tmp_path: Path, **fields: object) -> tuple[World, HookedConsole
     return world, console
 
 
-def test_only_the_required_sections_are_numbered_steps() -> None:
-    assert numbered_sections() == ("settings", "doctor", "instance", "telegram")
+def test_every_step_the_flow_shows_is_numbered_optional_ones_included() -> None:
+    assert numbered_sections(autostart=False) == (
+        "settings",
+        "doctor",
+        "instance",
+        "telegram",
+        "model",
+        "sources",
+        "skills",
+    )
+    assert numbered_sections()[-1] == "autostart" and "travel" not in numbered_sections()
+    assert "travel" in numbered_sections(advanced=True)
 
 
 def test_a_fresh_run_opens_without_a_mode_and_announces_it_after_settings(tmp_path: Path) -> None:
-    world, console = hooked_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
+    world, console = hooked_world(tmp_path, asks=["owner_alice"], secrets=[TOKEN])
     assert world.run() == 0
-    assert console.opened == [Opening(mode=None, owner=None, done=0, total=4, full=True)]
+    assert console.opened == [Opening(mode=None, owner=None, done=0, total=7, full=True)]
     assert console.modes == ["personal"]
     # With a hook the plain mode line is not printed as well.
     assert not any("Mode:" in line for line in console.lines)
@@ -263,32 +277,32 @@ def test_a_fresh_run_opens_without_a_mode_and_announces_it_after_settings(tmp_pa
 def test_a_resumed_run_opens_with_the_mode_the_owner_and_how_many_steps_are_done(
     tmp_path: Path,
 ) -> None:
-    world, _ = hooked_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
+    world, _ = hooked_world(tmp_path, asks=["owner_alice"], secrets=[TOKEN])
     assert world.run() == 0
     again = HookedConsole()
     world.console = again  # type: ignore[assignment]
     assert world.run() == 0
     assert again.opened == [
-        Opening(mode="personal", owner="owner_alice", done=4, total=4, full=True)
+        Opening(mode="personal", owner="owner_alice", done=6, total=7, full=True)
     ]
     assert again.modes == []
 
 
 def test_a_single_section_run_has_no_introduction(tmp_path: Path) -> None:
-    world, console = hooked_world(tmp_path, asks=["owner_alice", "personal"])
+    world, console = hooked_world(tmp_path, asks=["owner_alice"])
     assert world.run("settings") == 0
     assert console.opened[0].full is False and console.opened[0].done == 0
 
 
 def test_a_console_without_hooks_gets_the_plain_mode_line_and_summary(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
+    world = make_world(tmp_path, asks=["owner_alice"], secrets=[TOKEN])
     assert world.run() == 0
     text = world.console.text
     assert "Mode: PERSONAL" in text and "Summary" in text and "Start John AI: john run" in text
 
 
 def test_the_summary_is_data_with_real_values_and_the_account_masked(tmp_path: Path) -> None:
-    world, console = hooked_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
+    world, console = hooked_world(tmp_path, asks=["owner_alice"], secrets=[TOKEN])
     assert world.run() == 0
     (summary,) = console.summaries
     by_name = {row.name: row for row in summary.rows}
@@ -318,7 +332,10 @@ def test_default_output_shows_no_connection_id_and_no_numeric_account(tmp_path: 
     assert "Paired with •••••" in text and "Only this account can control John AI." in text
     assert "Mode: PERSONAL" not in text and "[done]" not in text
     assert text.startswith("John AI setup\nTakes about 3 minutes.")
-    assert "✓ You are set up." in text and "Start John AI:  john run" in text
+    # Sources were declined, so the setup says it has gaps and what John AI cannot see (P9).
+    assert "You are set up, with gaps." in text and "Start John AI:  john run" in text
+    assert "John AI cannot see your mail" in text and "john onboard google" in text
+    assert "John AI cannot see your chats" in text
     assert f"Then send /status to @{USERNAME} in Telegram." in text
 
 
@@ -327,14 +344,14 @@ def test_a_fresh_run_says_checked_now_for_checks_and_the_model(tmp_path: Path) -
     assert world.run(flow="advanced") == 0
     lines = console.text.splitlines()
     assert any(
-        line.startswith("✓ Step 2 of 4: Checks ") and "already" not in line for line in lines
+        line.startswith("✓ Step 2 of 7: Checks ") and "already" not in line for line in lines
     )
-    assert any(line.startswith("✓ Model ") and "already" not in line for line in lines)
+    assert any(line.startswith("✓ Step 5 of 7: Model ") and "already" not in line for line in lines)
 
 
 def test_the_third_rejected_token_stops_with_the_spec_block(tmp_path: Path) -> None:
     world = make_world(tmp_path)
-    console = ScriptedRich(answers=["owner_demo", "personal"], secrets=[TOKEN] * 3)
+    console = ScriptedRich(answers=["owner_demo"], secrets=[TOKEN] * 3)
     world.console = console  # type: ignore[assignment]
     world.fake.script["getMe"] = [lambda _r: failure(401, "Unauthorized")] * 3
     assert world.run() == 1
@@ -378,7 +395,7 @@ def test_the_hidden_prompt_refusal_names_the_command_to_run_in_a_terminal(
     tmp_path: Path,
 ) -> None:
     world = make_world(tmp_path)
-    console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[TOKEN], tty=False)
+    console = ScriptedRich(answers=["owner_alice"], secrets=[TOKEN], tty=False)
     world.console = console  # type: ignore[assignment]
     assert world.run() == 1
     assert console.text.rstrip().endswith("→ Run john onboard telegram in a terminal.")
@@ -386,7 +403,7 @@ def test_the_hidden_prompt_refusal_names_the_command_to_run_in_a_terminal(
 
 def test_fix_lines_name_john_whichever_program_the_run_started_as(tmp_path: Path) -> None:
     world = make_world(tmp_path)
-    console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[TOKEN], tty=False)
+    console = ScriptedRich(answers=["owner_alice"], secrets=[TOKEN], tty=False)
     world.console = console  # type: ignore[assignment]
     assert world.run() == 1
     assert console.text.rstrip().endswith("→ Run john onboard telegram in a terminal.")

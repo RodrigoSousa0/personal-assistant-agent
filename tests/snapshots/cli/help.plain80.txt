@@ -13,12 +13,16 @@ Decide
   /reissue <approval>    New approval code when the old one is lost
 Teach and control
   /correct <text>        Tell John AI something it got wrong
+  /new                   Start a new conversation
+  /forget chat           Erase our conversation
+Tools and sources
+  /tools                 Everything John AI uses, on one screen
+  /sources [source]      What John AI reads, and what it cannot see
+  /mcp [server]          Tools from other programs (MCP servers)
   /pause <source>        Stop reading a source, for example gmail
   /resume <source>       Start reading it again
   /skills                The skills John AI has
   /sites                 Web sites John AI may read: list, add, remove
-  /new                   Start a new conversation
-  /forget chat           Erase our conversation
 This session
   /help [command]        This list, or details for one command
   /clear                 Clear the screen

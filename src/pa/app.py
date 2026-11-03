@@ -130,7 +130,7 @@ from pa.ops.storage import StorageGuard
 from pa.web.cli import add_sources_subcommands, run_sources_command
 from pa.web.commands import SitesService
 from pa.web.fetch import Fetcher, HttpxFetcher
-from pa.web.search import build_web_search
+from pa.web.search import build_web_search, web_search_state
 from pa.web.wiring import WebServices, build_sites_service, build_web_services
 from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
 
@@ -1001,6 +1001,8 @@ def _runtime_parts(
             ask_per_hour=settings.ask_rate_per_hour,
             sites=sites(store),
             effects=effect_adapters,
+            web_search=lambda: web_search_state(settings.web_search, secrets).value,
+            registry=lambda: registry,
         ),
         # Presence only: tells "no bot token" from "no pairing" in the line `john run` prints.
         telegram_configured=lambda: env.secret_store().get(TOKEN_KEY) is not None,

@@ -49,6 +49,7 @@ from pa.core.models import ObligationState
 from pa.core.results import PaError
 from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
+from pa.ops.tools_catalog import ToolsOverview
 
 __all__ = [
     "LineEditing",
@@ -92,7 +93,7 @@ def history_allowed(line: str) -> bool:
         and word not in _NO_HISTORY
         and _CODE.search(stripped) is None
         # A confirmation code is shown as ABCD-EFGH, which the pairing-code pattern misses.
-        and not (word == "sites" and " confirm" in stripped.lower())
+        and not (word in {"sites", "sources"} and " confirm" in stripped.lower())
     )
 
 
@@ -334,6 +335,12 @@ class Session:
                 self._simple("skills", f"/skills {argument}".strip(), argument)
             case "sites":
                 self._sites(argument)
+            case "tools":
+                screens.draw_tools(self._ui, self._overview())
+            case "mcp":
+                self._mcp(argument)
+            case "sources":
+                self._sources(argument)
             case "new":
                 self._send("new", "/new", "")
             case "forget":
@@ -429,6 +436,69 @@ class Session:
         self._draw_sites(confirmed)
         self.failed = self.failed or confirmed.refused
         self._cache.at = -1.0
+
+    # --- the Tools area (D11.7) ---------------------------------------------------------------
+
+    def _overview(self) -> ToolsOverview:
+        channel = self._s.channel
+        return channel.tools.overview(channel.ctx)
+
+    def _mcp(self, argument: str) -> None:
+        if not argument:
+            screens.draw_mcp(self._ui, self._overview())
+            return
+        self._tools_reply(self._s.channel.run(f"/mcp {argument}"))
+
+    def _tools_reply(self, result: LocalResult) -> None:
+        """A one-line verdict, then the rest of the reply under it. Fixed words from the shared
+        catalogue; nothing a source or a model wrote can be in it."""
+        ui = self._ui
+        head, *rest = result.text.split("\n")
+        ui.note(Marker.FAILED if result.refused else Marker.DONE, head)
+        for line in rest:
+            ui.line(line, indent=2)
+        self.failed = self.failed or result.refused
+
+    def _sources(self, argument: str) -> None:
+        """`/sources`, `/sources <source>`, `test`, `connect` and `disconnect`. A disconnect shows
+        what it does, asks yes or no (the chat shows buttons instead), then sends the one-use code
+        itself, so the code never has to be typed and never reaches the history."""
+        ui = self._ui
+        words = argument.split()
+        if not words:
+            screens.draw_sources(ui, self._overview())
+            return
+        result = self._s.channel.run(f"/sources {argument}")
+        self._tools_reply(result)
+        self._cache.at = -1.0
+        if words[0] != "disconnect" or result.refused or result.confirm_code is None:
+            return
+        if not (self._assume_yes or self._interactive or ui.in_session):
+            self.failed = True
+            screens.draw_not_a_terminal(ui)
+            return
+        if not self._confirm(f"Disconnect {words[1] if len(words) > 1 else 'it'}?", default=False):
+            ui.note(Marker.SKIPPED, "Nothing was changed.")
+            return
+        done = self._s.channel.run(f"/sources confirm {result.confirm_code}")
+        self._tools_reply(done)
+        if not done.refused:
+            self._offer_google_signin_removal()
+
+    def _offer_google_signin_removal(self) -> None:
+        """When both Google sources are now disconnected, ask whether to remove the sign-in too."""
+        channel = self._s.channel
+        actions = channel.tools.actions
+        if not actions.google_signin_removable(channel.ctx):
+            return
+        if not self._confirm(
+            "Remove the Google sign-in from this computer as well?", default=False
+        ):
+            return
+        actions.remove_google_signin(channel.ctx)
+        self._ui.note(
+            Marker.DONE, "Removed the Google sign-in. john onboard google signs in again."
+        )
 
     def _draw_sites(self, result: LocalResult) -> None:
         """A `/sites` reply: the first line as the verdict, the others (the proposal's details,

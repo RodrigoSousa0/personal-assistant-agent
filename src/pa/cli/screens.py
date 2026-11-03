@@ -12,8 +12,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from rich.cells import cell_len
 from rich.text import Text
 
+from pa.channel import tools_text
 from pa.cli import voice
 from pa.cli.render import (
     Column,
@@ -44,6 +46,7 @@ from pa.cli.views import (
     task_due_text,
 )
 from pa.ops.doctor import Status
+from pa.ops.tools_catalog import Mark, ToolsOverview
 
 _MASKED = re.escape(UNICODE.mask) + "|" + re.escape(ASCII.mask)
 _TOKEN = re.compile(rf"(@\w{{3,}}|(?:{_MASKED}){{5}}\d*)")
@@ -678,3 +681,139 @@ def draw_not_a_terminal(ui: Ui) -> None:
         None,
         ui.fix_copy("Run it in a terminal, or add `--yes`."),
     )
+
+
+# --- the Tools area (D11.7a) --------------------------------------------------------------------
+
+_TOOLS_MARKER = {
+    Mark.OK: Marker.DONE,
+    Mark.WARN: Marker.ATTENTION,
+    Mark.FAIL: Marker.FAILED,
+    Mark.OFF: Marker.SKIPPED,
+    Mark.NONE: Marker.TODO_OPTIONAL,
+}
+_TOOLS_GROUPS = (("accounts", "Sources"), ("web", "The web"), ("control", "Control chat"))
+
+
+def _source_block(ui: Ui, ov: ToolsOverview, groups: Sequence[tuple[str, str]]) -> None:
+    for group, heading in groups:
+        entries = [e for e in ov.sources if e.group == group]
+        if not entries:
+            continue
+        ui.heading(heading)
+        width = max(cell_len(tools_text.label_of(e)) for e in entries) + 2
+        for entry in entries:
+            fix = [ui.fix_copy(f"`{entry.fix}`")] if entry.fix and entry.mark is not Mark.OK else []
+            ui.row(
+                _TOOLS_MARKER[entry.mark],
+                tools_text.label_of(entry),
+                tools_text.describe(entry),
+                fix=fix,
+                label_width=width,
+            )
+
+
+def _needs(count: int) -> str:
+    return "needs" if count == 1 else "need"
+
+
+def _verdict(ui: Ui, ov: ToolsOverview) -> None:
+    if ov.attention:
+        first = ov.first_fix
+        rest = f" Start with: {first}" if first else ""
+        ui.note(
+            Marker.ATTENTION,
+            (
+                f"{plural(ov.attention, 'thing')} {_needs(ov.attention)} attention.",
+                Role.BOLD,
+            ),
+            rest,
+        )
+    else:
+        ui.note(Marker.DONE, ("Everything you set up works.", Role.BOLD))
+    if ov.unseen:
+        names = ", ".join(label for label, _ in ov.unseen)
+        ui.para(f"Not connected: {names}.", indent=2, muted=True)
+
+
+def draw_tools(ui: Ui, ov: ToolsOverview) -> None:
+    """`/tools`: every source, the skills and the MCP servers on one screen (design 4.2)."""
+    ui.title("John AI tools", mode_label(ov.mode), ov.owner)
+    ui.blank()
+    _verdict(ui, ov)
+    ui.blank()
+    _source_block(ui, ov, _TOOLS_GROUPS)
+    _skills_block(ui, ov)
+    _mcp_block(ui, ov)
+    ui.blank()
+    ui.line(
+        t(
+            ("Details:", Role.MUTED),
+            " ",
+            ui.slash("/sources"),
+            ", ",
+            ui.slash("/skills"),
+            ", ",
+            ui.slash("/mcp"),
+            ", ",
+            ui.slash("/sites"),
+        )
+    )
+
+
+def _skills_block(ui: Ui, ov: ToolsOverview) -> None:
+    ui.heading("Skills")
+    on = [s.name for s in ov.skills if s.on and s.origin == "built_in"]
+    john = [s for s in ov.skills if s.origin == "by_john"]
+    off = [s for s in ov.skills if not s.on]
+    ui.row(Marker.DONE, "On", ", ".join(on) or "none", label_width=14)
+    if john:
+        ui.row(
+            Marker.DONE, "By John AI", plural(len(john), "text skill") + " it wrote", label_width=14
+        )
+    for skill in off:
+        note = tools_text.word(skill.note) if skill.note else ""
+        ui.row(
+            Marker.SKIPPED, "Off", f"{skill.name} ({note})" if note else skill.name, label_width=14
+        )
+
+
+def _mcp_block(ui: Ui, ov: ToolsOverview) -> None:
+    ui.heading("MCP servers")
+    for server in ov.mcp:
+        ui.row(
+            Marker.DONE,
+            server.name,
+            f"built in: {len(server.tools)} tools that only read",
+            label_width=18,
+        )
+
+
+def draw_sources(ui: Ui, ov: ToolsOverview) -> None:
+    """`/sources`: what John AI can read and what it cannot see (design 4.3)."""
+    ui.title("Sources", "what John AI can read")
+    ui.blank()
+    accounts = [e for e in ov.sources if e.group == "accounts"]
+    connected = sum(1 for e in accounts if e.mark is Mark.OK)
+    ui.note(
+        Marker.DONE if connected == len(accounts) else Marker.ATTENTION,
+        (f"{connected} of {len(accounts)} accounts connected.", Role.BOLD),
+    )
+    if ov.unseen:
+        ui.para(
+            f"Not connected: {', '.join(label for label, _ in ov.unseen)}.", indent=2, muted=True
+        )
+    ui.blank()
+    _source_block(
+        ui, ov, (("accounts", "Your accounts"), ("web", "The web"), ("control", "Control chat"))
+    )
+    ui.blank()
+    ui.para("/pause gmail stops reading one. /sources gmail shows one in detail.", muted=True)
+
+
+def draw_mcp(ui: Ui, ov: ToolsOverview) -> None:
+    ui.title("MCP servers", "programs that give John AI extra tools")
+    ui.blank()
+    _mcp_block(ui, ov)
+    ui.blank()
+    ui.para(tools_text.word("mcp_hint"), muted=True)

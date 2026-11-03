@@ -1005,7 +1005,7 @@ def build_status_view(
             VRow(
                 Marker.TODO_OPTIONAL,
                 "Google",
-                "Gmail and Google Calendar not connected (optional)",
+                "not connected: John AI cannot see your mail or calendar",
                 (fix_copy("google"),),
                 kind="info",
                 area="sources",
@@ -1344,6 +1344,17 @@ def build_banner_view(i: StatusInputs) -> BannerView:
                 Marker.ATTENTION,
                 plural(i.unconfirmed, "action") + " sent, never confirmed",
                 fix="`/inbox`",
+            )
+        )
+    connected = any(s.provider != "telegram" and s.state == "active" for s in i.sources)
+    if i.mode != "fixture" and not connected:
+        # P9: an owner who connected nothing is told what John AI cannot see (D11.7). The row
+        # appears only then, so someone who chose not to connect WhatsApp is not nagged.
+        rows.append(
+            BannerRow(
+                Marker.TODO_OPTIONAL,
+                "John AI cannot see your mail, calendar or chats",
+                fix=fix_copy("google"),
             )
         )
     return BannerView(i.mode, i.owner, tuple(rows), i.env_path)

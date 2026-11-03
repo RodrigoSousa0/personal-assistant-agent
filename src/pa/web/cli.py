@@ -76,6 +76,23 @@ def add_sources_subcommands(commands: argparse._SubParsersAction[argparse.Argume
                 action="store_true",
                 help="also erase what was already read from this chat (stop `john run` first)",
             )
+    # The Tools area (D11.7a/b): the same lines as `/sources ...` in the session and the chat.
+    for verb, text in (
+        ("show", "what John AI reads and what it cannot see yet; name a source for one"),
+        ("test", "read now and count what John AI can see; nothing is stored"),
+        ("connect", "connect a source (the matching john onboard step)"),
+        ("disconnect", "stop reading a source and using what it read (asks first)"),
+    ):
+        tool = sub.add_parser(verb, help=text)
+        tool.add_argument(
+            "source",
+            nargs="?" if verb == "show" else None,
+            help="gmail, calendar or whatsapp",
+        )
+        tool.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR)")
+        tool.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
+        if verb == "disconnect":
+            tool.add_argument("--yes", action="store_true", help="do not ask first")
     add = sub.add_parser("add-site", help="register a trusted web site (asks first)")
     add.add_argument("url", help="the site's address, for example https://docs.example.org/guide")
     add.add_argument(
