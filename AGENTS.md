@@ -67,8 +67,10 @@ uv run john eval validate sim/development     # evaluation commands (developer)
   answers in the owner's language; code-rendered text is language-neutral (AD-30).
 - External effects: typed `ActionProposal` with a canonical payload hash → approval → atomic
   dispatch claim → receipt check. Approval is the exact one-use owner approval (action ID +
-  payload hash + nonce), except that a calendar create, move or delete asked for in an
-  authenticated owner chat turn runs directly; a turn that read third-party text, or a delete of
+  payload hash + nonce), typed or given by the one-use button token bound to that action, payload
+  hash, owner and channel (AD-30 12.2); a message from a third party is never either. The
+  exception: a calendar create, move or delete asked for in an authenticated owner chat turn runs
+  directly; a turn that read third-party text, or a delete of
   an event with guests, needs a one-use code-issued confirmation first (AD-30). Outcomes are
   `confirmed`, `known_not_sent` or `unknown`; `unknown` never retries automatically. Turn off
   hidden retries in model, framework, MCP and HTTP write paths. There is no payment capability.
