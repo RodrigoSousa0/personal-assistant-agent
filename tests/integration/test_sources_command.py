@@ -191,6 +191,16 @@ def test_the_help_lists_sources_for_the_owner() -> None:
     assert "sources" in john_help() and "Which WhatsApp chats are read" in john_help()
 
 
+def test_the_exclude_help_names_the_flag_that_erases_and_the_run_it_needs_stopped(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["sources", "--help"])
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "--forget" in shown and "stop john run first" in shown
+    assert "stays until you forget it" not in shown
+
+
 @pytest.mark.parametrize("verb", ["exclude", "include"])
 def test_exclude_and_include_need_a_chat(verb: str) -> None:
     with pytest.raises(SystemExit):
