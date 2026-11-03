@@ -14,7 +14,6 @@ The text is written by code from IDs and counts: no page text, no model text.
 
 from __future__ import annotations
 
-import unicodedata
 from datetime import datetime
 
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
@@ -22,6 +21,8 @@ from pa.actions.notice_buttons import ButtonKind, with_buttons
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.channel.notifications import notice_buttons, notify_owner_payload
+from pa.channel.owner_text import Mark, Marker, Styled, label
+from pa.channel.result_lines import one_line, start_line
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId
 from pa.core.models import ActionState, DispatchOutcome, TrustedContext
@@ -72,10 +73,10 @@ def matches(stored: StoredWorkflow, ref: tuple[str, int, str]) -> bool:
 
 
 def _shown_name(name: str) -> str:
-    """The control's name as the owner reads it: control, format (bidi) and separator characters
-    dropped, capped. It is page text, so nothing but this cleaned, short form is shown."""
-    kept = "".join(c for c in name if unicodedata.category(c)[0] not in "CZ" or c == " ")
-    return kept[:_NAME_CHARS]
+    """The control's name as the owner reads it: the one title sanitiser of the result lines
+    (control, format and separator characters become spaces), then capped. It is page text, so
+    nothing but this cleaned, short form is shown."""
+    return one_line(name)[:_NAME_CHARS]
 
 
 def _ladder(step: object) -> tuple[Locator, ...]:
@@ -107,17 +108,31 @@ def healed_lines(stored: StoredWorkflow, healed_steps: tuple[int, ...]) -> list[
 
 
 def render_workflow_notice(
-    stored: StoredWorkflow, origin: str | None, healed_steps: tuple[int, ...] = ()
-) -> str:
+    stored: StoredWorkflow,
+    origin: str | None,
+    healed_steps: tuple[int, ...] = (),
+    language: str | None = None,
+) -> Styled:
+    """The candidate notice in the owner-text design: a waiting marker, the site in bold, then the
+    healed steps, then the payload hash in code style. Every word is a code-set label; the page's
+    control names pass `one_line` and a cap.
+
+        \U0001f449 Routine update ready: flights-a.fixture.invalid
+        Version 2 · healed
+        Step 2: textbox "Email"
+
+        Accept to use it or Dismiss to drop it.
+        sha256:0123456789abcdef
+    """
     w = stored.workflow
-    why = origin or "updated"
-    head = (
-        f"A saved routine for {w.site_key} ({w.workflow_id}) has an updated version "
-        f"{w.version}: {why}. "
-    )
-    controls = "".join(f"{line}\n" for line in healed_lines(stored, healed_steps))
-    tail = f"Accept to use it or Dismiss to drop it. Payload {stored.payload_hash[:19]}"
-    return (head + ("\n" + controls if controls else "") + tail)[:900]
+    builder = start_line(Marker.WAITING, f"{label('routine_update', language)}:")
+    builder.add(" ").add(w.site_key, Mark.STRONG)
+    builder.add(f"\n{label('version', language)} {w.version} \u00b7 {origin or 'updated'}")
+    for line in healed_lines(stored, healed_steps):
+        builder.add(f"\n{line}")
+    builder.add(f"\n\n{label('accept_or_dismiss', language)}\n")
+    builder.add(stored.payload_hash[:19], Mark.CODE)
+    return builder.build()
 
 
 def deliver_workflow_notice(
@@ -138,11 +153,13 @@ def deliver_workflow_notice(
     ref = workflow_ref(stored)
     now: datetime = clock.now()
     intent_key = f"workflow_candidate:{ref}"
+    notice = render_workflow_notice(stored, origin, healed_steps)
     payload = with_buttons(
         notify_owner_payload(
             ctx.owner_id,
             target=adapter.chat_id,
-            text=render_workflow_notice(stored, origin, healed_steps),
+            text=notice.text,
+            format=notice.format(),
             template=WORKFLOW_TEMPLATE,
         ),
         notice_buttons(ctx.owner_id, intent_key, (ButtonKind.ACCEPT, ButtonKind.DISMISS)),

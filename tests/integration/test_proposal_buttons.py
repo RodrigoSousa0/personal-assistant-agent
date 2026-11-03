@@ -69,7 +69,7 @@ def button_notice(world: World) -> tuple[int, dict[str, str]]:
     `callback_data` of each (by the symbol shown on it)."""
     for index, body in enumerate(world.fake.sent):
         markup = body.get("reply_markup")
-        if markup and body["text"].startswith("Move calendar event"):
+        if markup and "Needs your OK" in body["text"].splitlines()[0]:
             row = markup["inline_keyboard"][0]
             return 9001 + index, {b["text"]: b["callback_data"] for b in row}
     raise AssertionError("no notice with buttons was sent")
@@ -120,7 +120,9 @@ async def test_the_proposal_comes_with_a_typed_line_and_one_tap_notice(
     async with running(world.supervisor):
         await proposed(world)
     replies = world.replies()
-    assert any(t.startswith("A prepared change") and "/approve" in t for t in replies)
+    assert any(
+        t.startswith("\U0001f449 Waiting for your approval") and "/approve" in t for t in replies
+    )
     _, data = button_notice(world)
     assert set(data) == {CONFIRM, CANCEL}
     assert world.query("SELECT COUNT(*) FROM confirmation_tokens") == [(1,)]
@@ -192,7 +194,7 @@ async def test_the_typed_approve_line_still_works_and_a_later_tap_is_refused(
         line = next(
             t.split("Approve: ", 1)[1].split("\n", 1)[0]
             for t in world.replies()
-            if t.startswith("A prepared change")
+            if t.startswith("\U0001f449 Waiting for your approval")
         )
         world.say(line)
         await world.vt.run_for(timedelta(minutes=3))
@@ -218,7 +220,7 @@ async def test_a_tap_first_then_the_typed_line_changes_nothing(
         line = next(
             t.split("Approve: ", 1)[1].split("\n", 1)[0]
             for t in world.replies()
-            if t.startswith("A prepared change")
+            if t.startswith("\U0001f449 Waiting for your approval")
         )
         press(world, data[CONFIRM], message_id)
         await world.vt.run_for(timedelta(minutes=2))
@@ -247,7 +249,7 @@ async def test_cancel_denies_it_for_good_like_the_typed_deny(
         line = next(
             t.split("Approve: ", 1)[1].split("\n", 1)[0]
             for t in world.replies()
-            if t.startswith("A prepared change")
+            if t.startswith("\U0001f449 Waiting for your approval")
         )
         world.say(line)
         await world.vt.run_for(timedelta(minutes=2))

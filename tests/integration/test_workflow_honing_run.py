@@ -396,10 +396,11 @@ async def test_a_hostile_name_in_a_healed_line_is_cleaned_and_capped(honing: Hon
     forged = dataclasses.replace(
         stored, workflow=stored.workflow.model_copy(update={"steps": tuple(steps)})
     )
-    text = render_workflow_notice(forged, "healed", (1,))
+    text = render_workflow_notice(forged, "healed", (1,)).text
     line = next(row for row in text.splitlines() if row.startswith("Step 2"))
     assert "\u202e" not in text and "\x00" not in text and "\n" not in line
-    assert line == 'Step 2: textbox "' + ("Paynow" + "x" * 80)[:40] + '"'
+    # The one-line title sanitiser turns control characters into spaces, then the cap applies.
+    assert line == 'Step 2: textbox "' + ("Pay now " + "x" * 80)[:40] + '"'
 
 
 @pytest.mark.anyio

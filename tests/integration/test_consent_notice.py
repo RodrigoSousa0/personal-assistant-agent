@@ -97,7 +97,7 @@ def test_two_refused_runs_in_a_row_send_one_notice(w: World) -> None:
     report = send(w)
 
     assert (report.affected, report.delivered) == (1, 1)
-    assert sent(w) == [render_consent_notice("gmail")]
+    assert sent(w) == [render_consent_notice("gmail").text]
     (action,) = rows(w.store, "SELECT state, capability, payload_json FROM actions")
     assert (action["state"], action["capability"]) == ("confirmed", "notify_owner")
     assert CONSENT_NOTICE_TEMPLATE in action["payload_json"]
@@ -166,7 +166,7 @@ def test_a_healthy_source_never_resets_a_failing_one(w: World) -> None:
         if step % 12 == 0:
             send(w)
     assert send(w).delivered == 0
-    assert sent(w) == [render_consent_notice("google_calendar")]
+    assert sent(w) == [render_consent_notice("google_calendar").text]
     assert len(rows(w.store, "SELECT 1 FROM actions")) == 1
 
 
