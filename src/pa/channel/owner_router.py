@@ -137,7 +137,10 @@ _SKILL_NAME = r"[A-Za-z0-9_.-]{1,64}"
 # command (not the detail of a skill called "enable") and `/skills delete x` is unknown here.
 _SKILLS_GRAMMAR: tuple[tuple[SkillsAction, re.Pattern[str]], ...] = (
     (SkillsAction.LIST, _SKILLS),
-    (SkillsAction.ENABLE, re.compile(rf"/skills enable (?P<argument>{_SKILL_NAME})")),
+    (
+        SkillsAction.ENABLE,
+        re.compile(rf"/skills enable (?P<argument>{_SKILL_NAME}(?: v?[A-Za-z0-9_.-]{{1,32}})?)"),
+    ),
     (SkillsAction.DISABLE, re.compile(rf"/skills disable (?P<argument>{_SKILL_NAME})")),
     (
         SkillsAction.DETAIL,

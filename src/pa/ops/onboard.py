@@ -1808,13 +1808,16 @@ def _skill_groups(ctx: OnboardContext) -> SkillGroups:
         return SkillGroups(built_in)
     try:
         rows = conn.execute(
-            "SELECT name FROM chat_skills WHERE owner_id = ? ORDER BY name", (owner,)
+            "SELECT name, disabled_at FROM chat_skills WHERE owner_id = ? ORDER BY name", (owner,)
         ).fetchall()
     except sqlite3.Error:
         rows = []
     finally:
         conn.close()
-    return SkillGroups(built_in, tuple(str(row[0]) for row in rows))
+    # A skill the owner turned off is still listed, marked, so the list matches `/skills`.
+    return SkillGroups(
+        built_in, tuple(f"{row[0]} (off)" if row[1] is not None else str(row[0]) for row in rows)
+    )
 
 
 def _skills_check(ctx: OnboardContext) -> SectionStatus:

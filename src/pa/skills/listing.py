@@ -104,7 +104,8 @@ class SkillListing:
             case "detail":
                 return self.detail(ctx, argument)
             case "enable":
-                return self.switch(ctx, argument, on=True)
+                name, _, version = argument.partition(" ")
+                return self.switch(ctx, name, on=True, version=version or None)
             case "disable":
                 return self.switch(ctx, argument, on=False)
         raise PaError(ErrorCategory.INVALID_INPUT, "not a skills command")
@@ -210,8 +211,12 @@ class SkillListing:
 
     # --- the switches ---------------------------------------------------------------------
 
-    def switch(self, ctx: TrustedContext, name: str, *, on: bool) -> SkillsReply:
-        """`/skills enable|disable <skill>`, from an owner channel."""
+    def switch(
+        self, ctx: TrustedContext, name: str, *, on: bool, version: str | None = None
+    ) -> SkillsReply:
+        """`/skills enable|disable <skill>`, from an owner channel. `version` (`enable x v3`) is
+        the version the owner read; a different newest version is refused, never switched on
+        under a consent given for another."""
         require_owner_channel(ctx)
         if any(s.name == name for s in self._shipped):
             return SkillsReply(f"✗ {name} ships with John AI and has no switch.", refused=True)
@@ -220,10 +225,12 @@ class SkillListing:
             self._registry.set_chat_skill_enabled(ctx, name, on)
             return SkillsReply(_switched(name, on))
         if scope is SkillScope.PROCEDURE:
-            return self._switch_procedure(ctx, name, on)
+            return self._switch_procedure(ctx, name, on, version)
         return _unknown(name)
 
-    def _switch_procedure(self, ctx: TrustedContext, name: str, on: bool) -> SkillsReply:
+    def _switch_procedure(
+        self, ctx: TrustedContext, name: str, on: bool, asked: str | None = None
+    ) -> SkillsReply:
         current = self._registry.active_version(ctx, name)
         if not on:
             if current is not None:
@@ -245,6 +252,13 @@ class SkillListing:
             report_id = self._registry.passed_report_id(ctx, name, label)
             if report_id is None:
                 continue
+            if asked is not None and asked not in {label, f"v{label}"}:
+                return SkillsReply(
+                    f"\u2717 {name} cannot be turned on as {asked}: the newest version that "
+                    f"passed its checks is v{label}.\n"
+                    f"\u2192 /skills enable {name} v{label} turns that one on.",
+                    refused=True,
+                )
             self._registry.activate(
                 ctx,
                 name,
@@ -253,9 +267,14 @@ class SkillListing:
                 expected_active_version=None,
                 expected_catalog_revision=self._registry.catalog_revision(ctx),
                 reason=SWITCH_REASON,
-                consent=issue_owner_consent(ctx, name),
+                consent=issue_owner_consent(ctx, name, label),
             )
-            return SkillsReply(_switched(name, True))
+            does = (
+                "changes" if is_effect_bearing(version.manifest.required_capabilities) else "reads"
+            )
+            return SkillsReply(
+                f"\u2713 {name} v{label} ({does}) is on. John AI uses it when it fits."
+            )
         return SkillsReply(
             f"✗ {name} cannot be turned on: it did not pass its checks.", refused=True
         )

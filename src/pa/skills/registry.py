@@ -282,6 +282,9 @@ class OwnerConsent:
 
     owner_id: OwnerId
     skill: str
+    # The exact version the owner agreed to, so a version validated after they read the listing
+    # is not switched on under this consent (D11.7g).
+    version: str
     _seal: object = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -292,20 +295,23 @@ class OwnerConsent:
             )
 
 
-def issue_owner_consent(ctx: TrustedContext, skill: str) -> OwnerConsent:
-    """Consent for `skill`, from an owner channel only (never the worker)."""
+def issue_owner_consent(ctx: TrustedContext, skill: str, version: str) -> OwnerConsent:
+    """Consent for one version of `skill`, from an owner channel only (never the worker)."""
     require_trusted(ctx)
     if not _may_consent(ctx):
         raise PaError(ErrorCategory.PERMISSION_DENIED, "consent needs the owner's own channel")
-    return OwnerConsent(ctx.owner_id, skill, _seal=_CONSENT_SEAL)
+    return OwnerConsent(ctx.owner_id, skill, version, _seal=_CONSENT_SEAL)
 
 
-def _consent_holds(consent: OwnerConsent | None, ctx: TrustedContext, name: str) -> bool:
+def _consent_holds(
+    consent: OwnerConsent | None, ctx: TrustedContext, name: str, version: str
+) -> bool:
     return (
         isinstance(consent, OwnerConsent)
         and consent._seal is _CONSENT_SEAL
         and consent.owner_id == ctx.owner_id
         and consent.skill == name
+        and consent.version == version
         and _may_consent(ctx)
     )
 
@@ -751,7 +757,7 @@ class SkillRegistry:
         with self.store.writer.transaction() as conn:
             row = None
             shipped = False
-            if shipped_content_hash is not None and _consent_holds(consent, ctx, name):
+            if shipped_content_hash is not None and _consent_holds(consent, ctx, name, version):
                 row = _validated_row(conn, ctx, name, version)
                 shipped = row["content_hash"] == shipped_content_hash
             if shipped:
@@ -762,7 +768,7 @@ class SkillRegistry:
                 _require_development_in(conn, ctx)
             _require_activation_authority_in(conn, ctx)
             row = _validated_row(conn, ctx, name, version)
-            _require_activatable(row, ctx, consented=_consent_holds(consent, ctx, name))
+            _require_activatable(row, ctx, consented=_consent_holds(consent, ctx, name, version))
             _require_passed_report(conn, ctx, row, report_id)
             current = _pointer_version(conn, ctx.owner_id, name)
             if current != expected_active_version:
@@ -975,6 +981,10 @@ class SkillRegistry:
                 "SELECT * FROM chat_skills WHERE owner_id = ? AND name = ?",
                 (ctx.owner_id, parsed.name),
             ).fetchone()
+            if held is not None and held["disabled_at"] is not None:
+                # The owner turned it off: the model gets the answer for a name that is not there,
+                # and cannot replace text the owner has not seen (a later enable would revive it).
+                raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
             if held is not None and held["content_hash"] == digest:
                 return ChatSkillWrite(_chat_skill(held), created=False, unchanged=True)
             for ref in sources:

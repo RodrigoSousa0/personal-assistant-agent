@@ -1380,6 +1380,9 @@ async def skill(
             raise PaError(ErrorCategory.INVALID_INPUT, "action is view or write")
         refuse_if_tainted(deps, "write a skill")
         held = await deps.env.blocking(lambda: deps.env.skills.get_chat_skill(deps.ctx, name))
+        if held is not None and not held.enabled:
+            # Turned off by the owner: the same answer as a name that is not there.
+            raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
         text = about or (held.description if held is not None else "")
         if not text:
             raise PaError(ErrorCategory.INVALID_INPUT, "a new skill needs about (its description)")

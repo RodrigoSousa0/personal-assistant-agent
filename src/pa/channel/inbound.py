@@ -186,7 +186,7 @@ HELP_TEXT = (
     "/dismiss <id> \u00b7 drop it\n"
     "/done <id> \u00b7 finish a task\n"
     "/snooze <id> <when> \u00b7 move a reminder\n"
-    "/skills \u00b7 the skills I have\n"
+    "/skills \u00b7 the skills I have; /skills disable <skill> turns one off\n"
     "/sites \u00b7 the web sites I may read\n"
     "/new \u00b7 start a new conversation\n"
     "/forget chat \u00b7 erase our conversation\n"

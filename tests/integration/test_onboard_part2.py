@@ -646,6 +646,28 @@ def test_the_default_groups_read_the_shipped_skills_and_the_chat_skills_in_the_d
     assert groups.by_john == () and groups.by_you == ()
 
 
+def test_the_default_groups_mark_a_chat_skill_the_owner_turned_off(tmp_path: Path) -> None:
+    """D11.7g: the onboarding list matches `/skills`: a skill that is off says so."""
+    from pa.core.clock import SystemClock
+    from pa.core.ids import OwnerId
+    from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
+    from pa.db.store import open_store
+    from pa.skills.registry import SkillRegistry
+
+    world = set_up(tmp_path)
+    ctx = onboard.OnboardContext(world.console, world.seams(), interactive=False)
+    owner = OwnerId(ctx.settings.run_owner or "")
+    trusted = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, RuntimeMode.PERSONAL)
+    with open_store(ctx.db) as store:
+        registry = SkillRegistry(store, SystemClock())
+        for name in ("reply-style", "packing-list"):
+            text = f"---\nname: {name}\ndescription: Use when asked\n---\nKeep it short.\n"
+            registry.write_chat_skill(trusted, text, turn_id="t1", tainted=False)
+        registry.set_chat_skill_enabled(trusted, "reply-style", False)
+
+    assert onboard._skill_groups(ctx).by_john == ("packing-list", "reply-style (off)")
+
+
 # --- autostart ---------------------------------------------------------------------------------
 
 

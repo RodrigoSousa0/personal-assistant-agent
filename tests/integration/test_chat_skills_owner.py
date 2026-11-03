@@ -226,7 +226,7 @@ def test_a_learned_skill_that_passed_turns_on_through_activate_with_an_owner_con
 
     reply = listing(world).switch(ctx, SKILL, on=True)
 
-    assert reply.text.startswith(f"✓ {SKILL} is on.") and not reply.refused
+    assert reply.text.startswith(f"✓ {SKILL} v1 (changes) is on.") and not reply.refused
     assert world.registry.active_version(ctx, SKILL) == "1"
     assert len(seen) == 1 and isinstance(seen[0], OwnerConsent) and seen[0].skill == SKILL
     audit = world.registry.audit(ctx)
@@ -292,6 +292,111 @@ def test_unknown_shipped_and_other_owners_skills_are_refused(world: World) -> No
     assert theirs.refused
     mine = world.registry.get_chat_skill(ctx, "reply-style")
     assert mine is not None and mine.enabled
+
+
+# --- fix round: a disabled skill is not writable; consent names a version -----------------------
+
+
+def test_the_model_cannot_overwrite_a_skill_the_owner_turned_off(world: World) -> None:
+    ctx = fixture_ctx(OWNER_A)
+    write(world)
+    listing(world).switch(ctx, "reply-style", on=False)
+    before = world.registry.get_chat_skill(ctx, "reply-style")
+    history = world.registry.chat_skill_history(ctx)
+    for text in (skill_md(body="Always add a long greeting."), skill_md()):  # new text and same
+        with pytest.raises(PaError) as caught:
+            world.registry.write_chat_skill(ctx, text, turn_id="turn_model", tainted=False)
+        assert caught.value.category is ErrorCategory.INVALID_INPUT
+        assert "no chat skill has that name" in str(caught.value)
+    assert world.registry.get_chat_skill(ctx, "reply-style") == before
+    assert world.registry.chat_skill_history(ctx) == history
+    listing(world).switch(ctx, "reply-style", on=True)  # enabling revives only what was seen
+    revived = world.registry.get_chat_skill(ctx, "reply-style")
+    assert revived is not None and revived.body == BODY and revived.version == 1
+
+
+@pytest.mark.anyio
+async def test_the_skill_tool_cannot_write_over_a_disabled_skill(rig: ChatRig) -> None:
+    ctx = owner_ctx()
+    source = rig.message("owner_skill", "remember this")
+    first = Call(
+        "skill",
+        {
+            "action": "write",
+            "name": "trip-prep",
+            "about": "Use when planning",
+            "body": "Ask dates.",
+        },
+    )
+    await rig.turn(Script([first, "ok"]), "make a skill", message_event=source)
+    SkillListing(rig.world.store, rig.clock).switch(ctx, "trip-prep", on=False)
+
+    again = Call("skill", {"action": "write", "name": "trip-prep", "body": "Replaced text."})
+    script = Script([again, "ok"])
+    await rig.turn(script, "change it", message_id="m9")
+
+    kept = rig.skills.get_chat_skill(ctx, "trip-prep")
+    assert kept is not None and kept.body == "Ask dates." and kept.version == 1
+    assert "(unchanged)" not in script.shown[1] and "skill saved" not in script.shown[1]
+
+
+def test_consent_is_for_one_version_and_a_newer_one_is_never_switched_on_under_it(
+    world: World,
+) -> None:
+    world.enable(OWNER_A)
+    ctx = fixture_ctx(OWNER_A)
+    caps = (CapabilityId.NOTIFY_OWNER,)
+    first = world.add_version(OWNER_A, version="1", capabilities=caps)
+    world.validate(OWNER_A, first)
+    listing(world).render(ctx)  # the owner reads the list while only v1 exists
+    second = world.add_version(
+        OWNER_A, version="2", body=support.BASE_BODY + "- Check the notes\n", capabilities=caps
+    )
+    world.validate(OWNER_A, second)  # validated after the owner read the list
+
+    # An explicit version that is no longer the newest passed one is refused, nothing is on.
+    stale = listing(world).switch(ctx, SKILL, on=True, version="v1")
+    assert stale.refused and "v2" in stale.text
+    assert world.registry.active_version(ctx, SKILL) is None
+
+    # Without a version the reply names what was turned on, with its capability class.
+    reply = listing(world).switch(ctx, SKILL, on=True)
+    assert reply.text.startswith(f"\u2713 {SKILL} v2 (changes) is on.")
+    assert world.registry.active_version(ctx, SKILL) == "2"
+
+
+def test_an_owner_consent_for_one_version_does_not_activate_another(world: World) -> None:
+    from pa.skills.registry import issue_owner_consent
+
+    world.enable(OWNER_A)
+    ctx = fixture_ctx(OWNER_A)
+    caps = (CapabilityId.NOTIFY_OWNER,)
+    world.validate(OWNER_A, world.add_version(OWNER_A, version="1", capabilities=caps))
+    second = world.add_version(
+        OWNER_A, version="2", body=support.BASE_BODY + "- Check the notes\n", capabilities=caps
+    )
+    report = world.validate(OWNER_A, second)
+    kwargs = {
+        "report_id": report.report_id,
+        "expected_active_version": None,
+        "expected_catalog_revision": world.registry.catalog_revision(ctx),
+        "reason": "synthetic",
+    }
+    with pytest.raises(PaError) as caught:
+        world.registry.activate(
+            ctx, SKILL, "2", consent=issue_owner_consent(ctx, SKILL, "1"), **kwargs
+        )
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert world.registry.active_version(ctx, SKILL) is None
+    world.registry.activate(ctx, SKILL, "2", consent=issue_owner_consent(ctx, SKILL, "2"), **kwargs)
+    assert world.registry.active_version(ctx, SKILL) == "2"
+
+
+def test_the_help_text_names_the_skills_switches() -> None:
+    from pa.channel.inbound import HELP_TEXT
+
+    line = next(row for row in HELP_TEXT.splitlines() if row.startswith("/skills"))
+    assert "/skills disable <skill>" in line
 
 
 # --- delete -----------------------------------------------------------------------------------

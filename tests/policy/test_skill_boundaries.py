@@ -87,20 +87,49 @@ def test_an_owner_consent_is_made_in_one_place() -> None:
     assert users == {"skills/registry.py", "skills/listing.py"}
 
 
+def _imports_listing(path: Path) -> bool:
+    """Does this file import `pa.skills.listing` (or `listing` from `pa.skills`) in any form?"""
+    for node in ast.walk(tree_of(path)):
+        if isinstance(node, ast.Import) and any(
+            alias.name == "pa.skills.listing" for alias in node.names
+        ):
+            return True
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        module = node.module or ""
+        if module == "pa.skills.listing" or (node.level > 0 and module.endswith("listing")):
+            return True
+        names_it = any(alias.name == "listing" for alias in node.names)
+        if names_it and (module == "pa.skills" or (node.level > 0 and module in ("", "skills"))):
+            return True
+    return False
+
+
 def test_only_the_owners_own_surfaces_import_the_skill_switches() -> None:
     """D11.7g (H-3 as amended by AD-30): `SkillListing.switch` is the one caller of
     `issue_owner_consent`, and the only modules that import it are the Telegram loop and the
     terminal channel and program, each of which hands it a context it built from the owner's own
     channel. The worker, the agents, the connectors and the learning code never import it, so
-    nothing but an owner command can turn a learned skill on."""
+    nothing but an owner command can turn a learned skill on. The check reads the syntax tree, so
+    `from pa.skills import listing` and `import pa.skills.listing as x` count too."""
     root = SKILLS.parent
-    importers = {
-        p.relative_to(root).as_posix()
-        for p in root.rglob("*.py")
-        if "pa.skills.listing" in p.read_text(encoding="utf-8")
-        or "from pa.skills import listing" in p.read_text(encoding="utf-8")
-    }
+    importers = {p.relative_to(root).as_posix() for p in root.rglob("*.py") if _imports_listing(p)}
     assert importers == {"channel/inbound.py", "cli/local_channel.py", "cli/program.py"}
+
+
+def test_the_import_check_catches_every_spelling(tmp_path: Path) -> None:
+    spellings = {
+        "a.py": "from pa.skills.listing import SkillListing\n",
+        "b.py": "from pa.skills import listing\n",
+        "c.py": "import pa.skills.listing as switches\n",
+        "d.py": "def f():\n    from pa.skills import listing as x\n",
+        "e.py": "from .listing import SkillListing\n",
+        "f.py": "from pa.skills.registry import SkillRegistry\n",
+    }
+    for name, source in spellings.items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    found = {name for name in spellings if _imports_listing(tmp_path / name)}
+    assert found == {"a.py", "b.py", "c.py", "d.py", "e.py"}
 
 
 def test_the_switch_is_refused_unless_the_context_is_an_owner_channel() -> None:

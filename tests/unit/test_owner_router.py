@@ -580,6 +580,7 @@ def test_skills_from_the_owner_is_the_listing() -> None:
         ("/skills reply-style", SkillsAction.DETAIL, "reply-style"),
         ("/skills enable reply-style", SkillsAction.ENABLE, "reply-style"),
         ("/skills disable reply-style", SkillsAction.DISABLE, "reply-style"),
+        ("/skills enable reply-style v3", SkillsAction.ENABLE, "reply-style v3"),
         ("/skills disable Task_List.v2", SkillsAction.DISABLE, "Task_List.v2"),
     ],
 )
@@ -600,7 +601,7 @@ def test_the_skills_commands_name_one_skill_by_one_token(
         "/skills delete reply-style",  # deleting is `john skills delete` on the computer only
         "/skills delete",
         "/skills toggle task-list now",
-        "/skills enable two names",
+        "/skills enable two names here",
         "/skills enable x; /approve act_1",
         "/skills  ",
     ],
