@@ -386,7 +386,12 @@ def parse_token_reply(response: httpx.Response) -> _TokenReply:
 class SignInExpired(PaError):
     """A refresh was answered `invalid_grant`: the stored sign-in is proven useless (Google's
     Testing mode expires it after seven days, or the owner revoked it). Still a `permission_denied`
-    `PaError`, so every existing handler treats it as before."""
+    `PaError`, so every existing handler treats it as before.
+
+    `refresh_token` is set by `check_stored_sign_in` to the exact token that was proven dead; it
+    is never part of the message or the repr."""
+
+    refresh_token: str | None = None
 
 
 def token_failure(response: httpx.Response, *, refreshing: bool) -> PaError:
@@ -400,7 +405,7 @@ def token_failure(response: httpx.Response, *, refreshing: bool) -> PaError:
     if body is not None:
         code = body.get("error")
     if code == "invalid_grant":
-        if refreshing:
+        if refreshing and status == 400:  # Google's documented status; others are not proof
             return SignInExpired(
                 ErrorCategory.PERMISSION_DENIED,
                 f"consent expired or revoked; {_CONSENT_HINT}",
@@ -530,19 +535,34 @@ class GoogleTokenSource:
 
 async def check_stored_sign_in(
     store: SecretStore, transport: httpx.AsyncBaseTransport | None = None
-) -> None:
+) -> str:
     """One fresh refresh attempt with the stored sign-in, at the moment of asking (never a cached
-    flag). Returns when Google accepts it. Raises `SignInExpired` when Google answers
-    `invalid_grant`, and a plain `PaError` for anything else (network error, 5xx, rate limit, an
-    unknown client): those prove nothing about the token, so no caller may clear it."""
+    flag). Returns the refresh token it tested when Google accepts it. Raises `SignInExpired`
+    (carrying the tested token) when Google answers `invalid_grant`, and a plain `PaError` for
+    anything else (network error, 5xx, rate limit, an unknown client): those prove nothing about
+    the token, so no caller may clear it."""
+    tested = store.get(REFRESH_TOKEN_KEY)
     async with build_google_client(transport) as client:
-        await GoogleTokenSource(store, client).access_token()
+        try:
+            await GoogleTokenSource(store, client).access_token()
+        except SignInExpired as dead:
+            dead.refresh_token = tested
+            raise
+    return tested or ""
 
 
-def clear_expired_sign_in(store: SecretStore) -> None:
+def clear_expired_sign_in(store: SecretStore, expected: str | None) -> None:
     """Delete only the dead sign-in (refresh token and granted scopes). The OAuth client and the
     recorded account stay, so the next consent still compares the account. Call it only after
-    `check_stored_sign_in` raised `SignInExpired` and the owner said yes."""
+    `check_stored_sign_in` raised `SignInExpired` and the owner said yes. It deletes only while
+    the stored token is still the one that was proven dead (the owner may have consented in
+    another window while the question was open); otherwise it refuses and clears nothing."""
+    if not expected or store.get(REFRESH_TOKEN_KEY) != expected:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "the stored Google sign-in changed while you were asked; nothing was cleared, "
+            f"run {owner_command('google', 'consent')} again",
+        )
     for key in (REFRESH_TOKEN_KEY, GRANTED_SCOPES_KEY):
         store.delete(key)
     _log.warning("google: cleared the expired stored sign-in on the owner's confirmation")
@@ -939,7 +959,7 @@ def _resolve_unrecorded(
         emit(dead.failure.message)
         if not confirm("Clear the expired Google sign-in and sign in again?"):
             raise PaError(ErrorCategory.PERMISSION_DENIED, dead.failure.message) from None
-        clear_expired_sign_in(store)
+        clear_expired_sign_in(store, dead.refresh_token)
         emit("cleared the expired sign-in; the OAuth client is kept")
         return
     except PaError as other:

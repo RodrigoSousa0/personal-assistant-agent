@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import logging
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -23,10 +24,24 @@ from pa.connectors.google_auth import (
     GRANTED_SCOPES_KEY,
     PRINCIPAL_KEY,
     REFRESH_TOKEN_KEY,
+    SignInExpired,
+    clear_expired_sign_in,
     run_google_command,
+    token_failure,
 )
+from pa.core.ids import ConnectionId, OwnerId
+from pa.core.models import (
+    Connection,
+    ConnectionState,
+    RuntimeMode,
+    TrustedChannel,
+    issue_trusted_context,
+)
+from pa.core.results import PaError
+from pa.db.store import open_store
 from pa.ops import onboard
 from pa.ops.onboard import StepState, run_onboard
+from pa.ops.paths import RUN_ACTIVE_MESSAGE, database_path
 from pa.ops.secrets import SecretStore
 from tests.integration.test_connection_lifecycle import (
     OTHER_PRINCIPAL,
@@ -221,7 +236,13 @@ def test_a_recorded_account_still_refuses_a_different_account() -> None:
 
 
 def google_section(
-    tmp_path: Path, store: SecretStore, google: Google, answers: list[str], *, tty: bool = True
+    tmp_path: Path,
+    store: SecretStore,
+    google: Google,
+    answers: list[str],
+    *,
+    tty: bool = True,
+    prepare: Callable[[World], None] | None = None,
 ) -> tuple[int, ScriptedRich, Browser, World]:
     world = make_world(tmp_path)
     setup = ScriptedRich(answers=["owner_alice"], secrets=[world_token()])
@@ -238,6 +259,8 @@ def google_section(
     recorded = store.get(PRINCIPAL_KEY)
     if recorded is not None:
         world.secrets.set(PRINCIPAL_KEY, recorded)
+    if prepare is not None:
+        prepare(world)
     browser = Browser(grant())
     seams = world.seams()
     seams.google_principals = FakePrincipals()
@@ -345,6 +368,91 @@ def test_the_onboard_failure_line_carries_the_connect_reason(
     assert code == 1
     assert f"gmail could not be connected: {reason}" in text.lower()
     assert "john onboard google" in text
+
+
+def test_the_clear_refuses_when_the_token_changed_between_the_check_and_the_yes() -> None:
+    """TOCTOU: another window consented while the question was open; the new token survives."""
+    store, google = dead_store(), Google()
+
+    def swap_then_yes(_question: str) -> bool:
+        store.set(REFRESH_TOKEN_KEY, NEW_TOKEN)
+        return True
+
+    code, out, browser = run_cli(store, google, confirm=swap_then_yes)
+    assert code == 1 and "changed while you were asked" in out
+    assert store.get(REFRESH_TOKEN_KEY) == NEW_TOKEN
+    assert browser.urls == []
+    no_canary(out)
+
+
+def test_clear_expired_sign_in_needs_the_exact_token_that_was_tested() -> None:
+    store = dead_store()
+    for expected in (None, "", NEW_TOKEN):
+        with pytest.raises(PaError):
+            clear_expired_sign_in(store, expected)
+        assert store.get(REFRESH_TOKEN_KEY) == DEAD_TOKEN
+    clear_expired_sign_in(store, DEAD_TOKEN)
+    assert store.get(REFRESH_TOKEN_KEY) is None and store.get(GRANTED_SCOPES_KEY) is None
+    assert store.get(CLIENT_ID_KEY) == CLIENT_ID
+
+
+def test_onboarding_google_is_refused_while_john_run_holds_the_instance_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    google = Google()
+    held = {"on": False}
+    monkeypatch.setattr(onboard, "lock_is_held", lambda _db: held["on"])
+
+    def prepare(_world: World) -> None:
+        held["on"] = True
+
+    code, console, browser, world = google_section(
+        tmp_path, dead_store(), google, [], prepare=prepare
+    )
+    assert code == 1 and RUN_ACTIVE_MESSAGE in " ".join(console.text.split()).lower()
+    assert google.refreshes == 0 and browser.urls == []
+    assert world.secrets.get(REFRESH_TOKEN_KEY) == DEAD_TOKEN
+
+
+@pytest.mark.parametrize("status", [401, 403, 200])
+def test_invalid_grant_only_counts_as_dead_with_status_400(status: int) -> None:
+    response = httpx.Response(status, json={"error": "invalid_grant"})
+    failure = token_failure(response, refreshing=True)
+    assert not isinstance(failure, SignInExpired)
+    dead = token_failure(httpx.Response(400, json={"error": "invalid_grant"}), refreshing=True)
+    assert isinstance(dead, SignInExpired)
+
+
+def test_onboarding_does_not_offer_the_clear_when_forgotten_google_connections_exist(
+    tmp_path: Path,
+) -> None:
+    def forget_one(world: World) -> None:
+        db = database_path(world.settings(world.env_path))
+        owner = OwnerId("owner_alice")
+        trusted = issue_trusted_context(owner, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+        now = datetime(2026, 10, 27, 9, tzinfo=UTC)
+        with open_store(db, now=now) as opened:
+            made = Connection(
+                connection_id=ConnectionId("conn_gmail_old"),
+                owner_id=owner,
+                provider="gmail",
+                provider_principal=PRINCIPAL,
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            )
+            opened.connections.register_connection(trusted, made, now)
+            opened.connections.set_connection_state(
+                trusted, made.connection_id, ConnectionState.FORGOTTEN, now
+            )
+
+    google = Google()
+    code, console, browser, world = google_section(
+        tmp_path, dead_store(), google, ["y"], prepare=forget_one
+    )
+    assert code == 1 and EXPIRED in console.text
+    assert not any("Clear the expired" in p for p in console.prompts)
+    assert world.secrets.get(REFRESH_TOKEN_KEY) == DEAD_TOKEN
+    assert browser.urls == [] and google.exchanges == 0
 
 
 def test_john_connect_gmail_message_is_unchanged(tmp_path: Path) -> None:

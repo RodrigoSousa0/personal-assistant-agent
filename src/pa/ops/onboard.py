@@ -100,6 +100,7 @@ from pa.connectors.google_auth import (
     CLIENT_ID_KEY,
     REFRESH_TOKEN_KEY,
     SignInExpired,
+    _stored_google_connections,
     check_stored_sign_in,
     clear_expired_sign_in,
     import_client,
@@ -1349,6 +1350,16 @@ def _google_check(ctx: OnboardContext) -> SectionStatus:
     return SectionStatus("google", False, GOOGLE_NOT_CONNECTED, f"{ONBOARD} google", required=False)
 
 
+def _has_forgotten_google(ctx: OnboardContext) -> bool:
+    owner = ctx.settings.run_owner
+    if not owner or not ctx.db.is_file():
+        return False
+    try:
+        return bool(_stored_google_connections(ctx.db, owner)[1])
+    except PaError:
+        return False
+
+
 def _google_check_stored_sign_in(ctx: OnboardContext, secrets: SecretStore) -> None:
     """A stored refresh token is not proof of a sign-in: Google's Testing mode expires it after
     seven days. One refresh attempt decides. Accepted: carry on. `invalid_grant`: show why, offer
@@ -1360,11 +1371,18 @@ def _google_check_stored_sign_in(ctx: OnboardContext, secrets: SecretStore) -> N
     except SignInExpired as dead:
         reason = dead.failure.message
         ctx.console.say(reason, kind="hint")
+        # Forgotten Google connections with no account on record: the next consent would accept
+        # any account, so the clear is not offered here (same reasoning as `john google consent`).
+        if _has_forgotten_google(ctx):
+            raise OnboardStop(reason, fix) from None
         if not ctx.console.confirm(
             "Clear the expired Google sign-in and sign in again?", default=False
         ):
             raise OnboardStop(reason, fix) from None
-        clear_expired_sign_in(secrets)
+        try:
+            clear_expired_sign_in(secrets, dead.refresh_token)
+        except PaError as changed:
+            raise OnboardStop(changed.failure.message, fix) from None
         ctx.console.say("Cleared the expired sign-in; your Google client is kept.", kind="hint")
     except PaError as exc:
         raise OnboardStop(exc.failure.message, f"{ONBOARD} google") from None
@@ -2741,7 +2759,9 @@ def run_onboard(
         ]
         if not selected:
             raise OnboardStop(f"there is no section {section!r}", f"{ONBOARD} --help")
-        if any(s.name in {"instance", "telegram"} for s in selected) and lock_is_held(ctx.db):
+        if any(s.name in {"instance", "telegram", "google"} for s in selected) and lock_is_held(
+            ctx.db
+        ):
             raise OnboardStop(
                 RUN_ACTIVE_MESSAGE, f"stop john run (Ctrl-C in its window), then run {ONBOARD}"
             )
