@@ -770,6 +770,88 @@ async def test_the_triage_worker_drains_sync_jobs_one_at_a_time(tmp_path: Path) 
     assert len([j for j in jobs if j.kind.value == "triage_window"]) == 4
 
 
+def _triage_rig(tmp_path: Path, db: Path, item: FakeItem, calls: list[str]) -> Rig:
+    vt = VirtualTime()
+    mail, _ = provider(vt, {None: FakePage((item,), final_token="t")})
+    answer = json.dumps(
+        {
+            "kind": "travel",
+            "commitment": "none",
+            "owner_must_act": False,
+            "when_quote": None,
+            "destination_quote": None,
+            "origin_airport_quote": None,
+            "title": "Trip",
+        }
+    )
+
+    async def respond(messages: Any, info: Any) -> ModelResponse:
+        calls.append(str(messages))
+        return ModelResponse(
+            parts=[TextPart(answer)], usage=RequestUsage(input_tokens=200, output_tokens=40)
+        )
+
+    model = FunctionModel(
+        respond,
+        model_name="synthetic-triage",
+        profile={"supports_thinking": True, "supports_json_schema_output": True},
+    )
+    rig = make_rig(
+        tmp_path,
+        {"conn_mail": mail},
+        db=db,
+        triage=lambda store: TriageDeps(model, NullLinker(), frozenset({"owner_handle"})),
+    )
+    rig.vt = vt
+    rig.parts.clock, rig.parts.sleep = vt.clock, vt.sleep
+    return rig
+
+
+@pytest.mark.anyio
+async def test_a_window_the_old_rule_refused_is_retried_once_when_the_worker_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import pa.ingest.triage as triage_module
+    import pa.ingest.triage_job as triage_job_module
+
+    db = tmp_path / "pa.db"
+    seed(db, ("conn_mail", "fake_mail"))
+    item = FakeItem("big", "Vens cá no Natal? " + "texto longo. " * 3000, kind=EventKind.MESSAGE)
+    calls: list[str] = []
+
+    # First process: the size rule as it was before the change. Nothing fits, nothing is sent,
+    # and the job ends as the old worker left it (a budget failure at the bare stage `context`).
+    with monkeypatch.context() as old:
+        old.setattr(
+            triage_module,
+            "TRIAGE_BUDGET",
+            type(triage_module.TRIAGE_BUDGET)(
+                context_window=8192, input_cap=1500, output_tokens=1024, safety_tokens=1024
+            ),
+        )
+        old.setattr(triage_job_module, "FIT_FAILURE_STAGE", "context")
+        rig = _triage_rig(tmp_path, db, item, calls)
+        async with running(rig.supervisor()) as sup:
+            await rig.vt.run_for(timedelta(minutes=3))
+            failed = [
+                j for j in sup.store.jobs.list_jobs(sup.ctx) if j.kind.value == "triage_window"
+            ]
+    assert [j.state for j in failed] == [JobState.FAILED] and not calls
+
+    # Second process: the current rule. The window goes back to pending once, is read as an
+    # excerpt and triaged; the activity log says so with counts only.
+    caplog.set_level("INFO", logger="pa.activity")
+    rig = _triage_rig(tmp_path, db, item, calls)
+    async with running(rig.supervisor()) as sup:
+        await rig.vt.run_for(timedelta(minutes=3))
+        jobs = [j for j in sup.store.jobs.list_jobs(sup.ctx) if j.kind.value == "triage_window"]
+    assert [j.state for j in jobs] == [JobState.SUCCEEDED] and len(calls) == 1
+    lines = [r.getMessage() for r in caplog.records if r.name == "pa.activity"]
+    assert any("code=requeued_fit n=1" in line for line in lines)
+    assert any("area=triage code=cut_messages" in line and " n=1" in line for line in lines)
+    assert not any("texto longo" in line for line in lines)
+
+
 # --- acceptance 6: the owner channel poller ---------------------------------------------------
 
 

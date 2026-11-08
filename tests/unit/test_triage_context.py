@@ -114,11 +114,10 @@ def test_leadin_is_trimmed_oldest_first_before_admission() -> None:
     assert estimate <= 6144
 
 
-def test_new_multibyte_window_over_budget_is_rejected_without_trial_generation() -> None:
-    from pa.core.results import PaError
-
-    with pytest.raises(PaError, match="input budget"):
-        fit_context(context((message("明" * 1600, owner=True),)))
+def test_new_multibyte_window_over_budget_is_rebuilt_without_trial_generation() -> None:
+    fitted, prompt, estimate = fit_context(context((message("明" * 1600, owner=True),)))
+    assert fitted.new[0].omitted > 0 and estimate <= 6144
+    assert "more characters not shown" in prompt
 
 
 # --- D4.14a: the rule window admission uses must agree with the gate triage applies -------------
@@ -153,9 +152,6 @@ def test_the_admission_rule_ignores_empty_bodies_as_triage_does() -> None:
     assert not window_fits_triage(["明" * 1600])
 
 
-def test_a_message_too_large_alone_is_a_budget_failure_not_invalid_input() -> None:
-    from pa.core.results import ErrorCategory, PaError
-
-    with pytest.raises(PaError) as caught:
-        fit_context(context((message("明" * 1600, owner=True),)))
-    assert caught.value.category is ErrorCategory.BUDGET_EXHAUSTED
+def test_a_message_too_large_alone_is_shortened_not_refused() -> None:
+    fitted, _, estimate = fit_context(context((message("明" * 1600, owner=True),)))
+    assert len(fitted.new) == 1 and fitted.left_out == 0 and estimate <= 6144

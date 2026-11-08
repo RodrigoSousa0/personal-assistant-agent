@@ -28,7 +28,15 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
-from pa.ingest.triage_fit import REPAIR_INSTRUCTION, SCHEMA, estimate_tokens
+from pa.ingest.triage_fit import (
+    EXCERPT_CAPS,
+    FIT_FAILURE_MESSAGE,
+    LAST_RESORT_CAPS,
+    REPAIR_INSTRUCTION,
+    SCHEMA,
+    cut_point,
+    estimate_tokens,
+)
 from pa.ingest.triage_prompt import SYSTEM_PROMPT, message_line, render_user_prompt
 from pa.memory.places import airport_for
 from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, due_window, resolve_time
@@ -49,6 +57,21 @@ class TriageMessage:
     event: SourceEvent
     body: str
     is_owner: bool
+    # How many characters of `body` the model is shown (None: all). Set only by `fit_context`.
+    shown: int | None = None
+
+    @property
+    def visible(self) -> str:
+        """The text the model sees: the whole body, or a prefix of it cut on a character
+        boundary. Evidence is only ever taken from this text, so a span can never point at words
+        the model did not read."""
+        if self.shown is None or self.shown >= len(self.body):
+            return self.body
+        return self.body[: cut_point(self.body, self.shown)]
+
+    @property
+    def omitted(self) -> int:
+        return len(self.body) - len(self.visible)
 
     @property
     def flags(self) -> tuple[str, ...]:
@@ -69,7 +92,13 @@ class TriageMessage:
         anchor = self.event.anchor
         at = anchor.at or self.event.observed_at
         local = at.astimezone(ZoneInfo(anchor.zone or OWNER_TIMEZONE)).strftime("%H:%M")
-        return message_line("owner" if self.is_owner else "contact", local, self.body, self.flags)
+        return message_line(
+            "owner" if self.is_owner else "contact",
+            local,
+            self.visible,
+            self.flags,
+            self.omitted,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +106,13 @@ class TriageContext:
     window: ConversationWindow
     new: tuple[TriageMessage, ...]
     earlier: tuple[TriageMessage, ...] = ()
+    # Older NEW messages that did not fit and were not shown (the window is read in part).
+    left_out: int = 0
+
+    @property
+    def cut(self) -> int:
+        """How many shown NEW messages were shortened."""
+        return sum(1 for m in self.new if m.omitted)
 
 
 def build_triage_context(
@@ -108,24 +144,68 @@ def build_triage_context(
 
 def render_and_estimate(context: TriageContext, *, repair: bool = False) -> tuple[str, int]:
     """Keep rejected-attempt telemetry on the same full rendering as admission."""
-    prompt = render_user_prompt([m.line for m in context.earlier], [m.line for m in context.new])
+    prompt = render_user_prompt(
+        [m.line for m in context.earlier], [m.line for m in context.new], left_out=context.left_out
+    )
     if repair:
         prompt += REPAIR_INSTRUCTION
     return prompt, estimate_tokens(SYSTEM_PROMPT + prompt + SCHEMA)
 
 
+def _capped(messages: tuple[TriageMessage, ...], cap: int) -> tuple[TriageMessage, ...]:
+    """Each message longer than `cap` characters shown as its first `cap` characters."""
+    return tuple(replace(m, shown=cap) if len(m.body) > cap else m for m in messages)
+
+
 def fit_context(context: TriageContext, *, repair: bool = False) -> tuple[TriageContext, str, int]:
+    """Rebuild the context until the whole request fits, or refuse. Never returns one over the
+    limit, because Ollama would truncate the start of it silently.
+
+    Order, each step only if the one before did not fit: drop the lead-in (oldest first); shorten
+    every long new message to a head excerpt, stepping the cap down; keep only the newest
+    messages that fit at the smallest cap (the rest are counted in `left_out`); as a last
+    resort shorten the one newest message further. A budget failure is left for a request that
+    nothing can make fit.
+    """
     if not context.new:
         raise PaError(ErrorCategory.INVALID_INPUT, "no retained new messages")
+
+    def fits(trial: TriageContext) -> tuple[str, int] | None:
+        prompt, estimate = render_and_estimate(trial, repair=repair)
+        return (prompt, estimate) if estimate <= TRIAGE_BUDGET.input_limit else None
+
+    current = context
     while True:
-        prompt, estimate = render_and_estimate(context, repair=repair)
-        if estimate <= TRIAGE_BUDGET.input_limit:
-            return context, prompt, estimate
-        if not context.earlier:
-            # One message too large to read alone: nothing left to drop, and splitting a
-            # message would change what it says. A budget failure, not a malformed input.
-            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "triage context exceeds input budget")
-        context = replace(context, earlier=context.earlier[1:])
+        found = fits(current)
+        if found is not None:
+            return current, *found
+        if not current.earlier:
+            break
+        current = replace(current, earlier=current.earlier[1:])
+    for cap in EXCERPT_CAPS:
+        trial = replace(current, new=_capped(current.new, cap))
+        found = fits(trial)
+        if found is not None:
+            return trial, *found
+    smallest = _capped(current.new, EXCERPT_CAPS[-1])
+    for dropped in range(1, len(smallest)):
+        trial = replace(current, new=smallest[dropped:], left_out=current.left_out + dropped)
+        found = fits(trial)
+        if found is not None:
+            return trial, *found
+    newest = replace(
+        current,
+        new=smallest[-1:],
+        left_out=current.left_out + len(smallest) - 1,
+    )
+    for cap in LAST_RESORT_CAPS:
+        trial = replace(newest, new=_capped(newest.new, cap))
+        found = fits(trial)
+        if found is not None:
+            return trial, *found
+    # Nothing is left to cut without changing what the owner's mail says: a budget failure, not
+    # a malformed input.
+    raise PaError(ErrorCategory.BUDGET_EXHAUSTED, FIT_FAILURE_MESSAGE)
 
 
 def _evidence(message: TriageMessage, start: int, end: int) -> EvidenceRef:
@@ -195,7 +275,9 @@ def derive_command(
         if quote is None:
             continue
         for message in (*context.new, *context.earlier):
-            offset = message.body.find(quote)
+            # Only the text the model was shown: a quote found in a part it never saw is not
+            # something it read.
+            offset = message.visible.find(quote)
             if offset >= 0:
                 quotes[field] = quote
                 if field == "when_quote":
@@ -222,10 +304,10 @@ def derive_command(
         return None, tuple(notes)
     for message in context.new:
         if message.is_owner or intent is LinkIntent.CANCEL:
-            evidence.append(_evidence(message, 0, len(message.body)))
+            evidence.append(_evidence(message, 0, len(message.visible)))
     # An invitation without a quote still needs code-built evidence for its proposal.
     if not evidence:
-        evidence.extend(_evidence(m, 0, len(m.body)) for m in context.new)
+        evidence.extend(_evidence(m, 0, len(m.visible)) for m in context.new)
     if not evidence:
         return None, tuple(notes)
     when = quotes["when_quote"]

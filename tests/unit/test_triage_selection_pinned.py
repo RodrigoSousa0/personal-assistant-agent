@@ -57,12 +57,12 @@ def test_the_fitted_selection_is_identical_to_the_one_before_the_token_meter() -
         "leadin_400x10": (6, 5965),
         "new_1500_leadin": (2, 5790),
         "new_2400_alone": (0, 5863),
-        "new_2700_alone": ("refused", "budget_exhausted"),
-        "new_2900_alone": ("refused", "budget_exhausted"),
+        "new_2700_alone": (0, 5696),  # D3.x fit-v2: was refused, now an excerpt of the message
+        "new_2900_alone": (0, 5696),  # D3.x fit-v2: was refused, now an excerpt of the message
         "cjk_700": (0, 5563),
-        "cjk_900": ("refused", "budget_exhausted"),
+        "cjk_900": (0, 5196),  # D3.x fit-v2: was refused, now an excerpt of the message
         "accented_1300": (0, 6063),
-        "accented_1500": ("refused", "budget_exhausted"),
+        "accented_1500": (0, 5696),  # D3.x fit-v2: was refused, now an excerpt of the message
     }
 
 

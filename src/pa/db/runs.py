@@ -210,6 +210,17 @@ class RunRepository:
             ).fetchall()
         return tuple(_record(row) for row in rows)
 
+    def last_stage(self, ctx: TrustedContext, job_id: str) -> str | None:
+        """The `failure_stage` of the job's newest run, or None (no run, or no stage). For
+        content-free reporting of how a window was read."""
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT failure_stage FROM runs WHERE owner_id = ? AND job_id = ?"
+                " ORDER BY rowid DESC LIMIT 1",
+                (ctx.owner_id, job_id),
+            ).fetchone()
+        return None if row is None else row["failure_stage"]
+
     def completed(
         self, ctx: TrustedContext, window_id: str, prompt_version: str, model_id: str
     ) -> RecordedRun | None:

@@ -141,8 +141,9 @@ gap = "after D6 and the live source gates"
 
 [tasks."D4.1"]
 status = "fixture_done"
-code = ["src/pa/ingest/triage.py", "src/pa/ingest/triage_job.py", "src/pa/ingest/triage_prompt.py", "src/pa/agents/roles.py", "src/pa/db/runs.py"]
-tests = ["tests/integration/test_triage_job.py", "tests/unit/test_triage_prompt.py", "tests/unit/test_role_cards.py", "tests/local/test_triage_live.py"]
+code = ["src/pa/ingest/triage.py", "src/pa/ingest/triage_job.py", "src/pa/ingest/triage_prompt.py", "src/pa/ingest/triage_fit.py", "src/pa/agents/roles.py", "src/pa/db/runs.py", "src/pa/db/jobs.py", "src/pa/ops/runtime.py"]
+tests = ["tests/integration/test_triage_job.py", "tests/unit/test_triage_prompt.py", "tests/unit/test_role_cards.py", "tests/local/test_triage_live.py", "tests/unit/test_triage_cut.py", "tests/unit/test_triage_context.py", "tests/unit/test_triage_selection_pinned.py", "tests/integration/test_run_supervisor.py"]
+gap = "D3.x fit-v2 (offline, synthetic only): a window over the input limit is rebuilt to fit instead of failing: lead-in dropped, then each new message shown as a 4000/2000/1000/500-character prefix cut on a character boundary with a code-written `[… N more characters not shown]` marker and a system NOTE line, then only the newest messages that fit (the rest counted as left out), never a request over 6,144 estimated tokens; evidence is taken from the shown text only; a cut window is a completed run whose stage records the cut and left-out counts, also logged as counts; failed windows whose newest run is the old size refusal are requeued once when the worker starts (they cannot be requeued twice). Measured only with the byte meter and FunctionModel: the real model has not read a cut email (needs the integration owner's local run), and quality of triage from an excerpt, and of a structural clean-up of quoted history, is not measured."
 
 [tasks."D4.2"]
 status = "fixture_done"

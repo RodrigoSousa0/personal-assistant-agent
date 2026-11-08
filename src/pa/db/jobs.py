@@ -363,6 +363,45 @@ class JobRepository:
             conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
         )
 
+    def requeue_failed_by_last_run(
+        self,
+        ctx: TrustedContext,
+        now: datetime,
+        kind: JobKind,
+        *,
+        stage: str,
+        message: str,
+    ) -> int:
+        """Put failed jobs of `kind` back to pending when the LAST run recorded for the job is a
+        budget failure that made no model call, with exactly this `stage` and `message`. Returns
+        how many.
+
+        This is the one-time retry for a failure that a later rule would no longer cause (a
+        window too large for the old fit). It cannot loop: the retry records a newer run, which
+        is no longer the old pair, so the job is not selected again. The queue state changes in
+        one statement; the attempt count and the job's episode (no call was ever charged) stay.
+        """
+        with self._db.writer.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL, run_at = ?"
+                " WHERE owner_id = ? AND kind = ? AND state = ?"
+                " AND EXISTS (SELECT 1 FROM runs r WHERE r.owner_id = jobs.owner_id"
+                " AND r.job_id = jobs.job_id AND r.status = 'budget_exhausted'"
+                " AND r.model_calls = 0 AND r.failure_stage = ? AND r.failure_message = ?"
+                " AND r.rowid = (SELECT MAX(x.rowid) FROM runs x WHERE x.owner_id = r.owner_id"
+                " AND x.job_id = r.job_id))",
+                (
+                    JobState.PENDING.value,
+                    to_text(now),
+                    ctx.owner_id,
+                    kind.value,
+                    JobState.FAILED.value,
+                    stage,
+                    message,
+                ),
+            )
+            return cursor.rowcount
+
     # --- reads -----------------------------------------------------------------------------
 
     def get_job(self, ctx: TrustedContext, job_id: JobId) -> Job | None:
