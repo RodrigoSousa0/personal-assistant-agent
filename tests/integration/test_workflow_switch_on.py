@@ -169,6 +169,60 @@ def test_a_read_only_workflow_says_reads(taps: TapRig, lab: Lab) -> None:
     assert "v1 (reads)" in texts(taps)[0]
 
 
+def test_steps_that_fit_get_a_button_and_steps_over_the_cap_get_none(
+    taps: TapRig, lab: Lab
+) -> None:
+    from pa.channel.workflow_switch import MAX_NOTICE_CHARS, compose_notice
+
+    def body(lines: int) -> str:
+        return "# Goal\n\nSteps:\n" + "".join(
+            f"- step {i} " + "x" * 80 + "\n" for i in range(lines)
+        )
+
+    probe = lab.version("9", passed=None)  # a candidate: stored, never offered, only rendered
+    fits = 1  # the largest body whose every step is shown, found by rendering, not guessed
+    while compose_notice(probe.model_copy(update={"body": body(fits + 1)}))[1]:
+        fits += 1
+    shown, complete = compose_notice(probe.model_copy(update={"body": body(fits)}))
+    assert complete and len(shown.text) <= MAX_NOTICE_CHARS
+    lab.version("1", body=body(fits))
+    assert lab.offer() == 1
+    assert taps.fake.sent[-1].get("reply_markup")  # at the cap: a button
+    lab.version("2", body=body(fits + 1))
+    assert lab.offer() == 1
+    last = taps.fake.sent[-1]
+    assert not last.get("reply_markup")  # over the cap: no button
+    assert f"/skills {NAME}" in str(last["text"]) and "Too long" in str(last["text"])
+
+
+def test_a_notice_that_cannot_be_rendered_does_not_block_the_next_offer(
+    taps: TapRig, lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pa.channel.workflow_switch as module
+
+    lab.version("1")
+    real = module.compose_notice
+    calls = {"n": 0}
+
+    def flaky(version: SkillVersion, language: str | None = None):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if version.manifest.version == "1":
+            raise ValueError("synthetic")
+        return real(version, language)
+
+    monkeypatch.setattr(module, "compose_notice", flaky)
+    assert lab.offer() == 0
+    lab.version("2")
+    assert lab.offer() == 1  # the failure of one version did not stop the next
+
+
+def test_a_drafted_line_is_a_code_span(taps: TapRig, lab: Lab) -> None:
+    lab.version(body="# Goal\n\nSteps:\n- Visit example.com and ping @someone\n")
+    assert lab.offer() == 1
+    entities = taps.fake.sent[0].get("entities") or []
+    assert any(e["type"] == "code" for e in entities)
+
+
 def test_a_long_workflow_is_cut_to_fit_one_notice(taps: TapRig, lab: Lab) -> None:
     long_body = "# Goal\n\nSteps:\n" + "".join(f"- step {i} " + "x" * 80 + "\n" for i in range(60))
     lab.version(body=long_body)

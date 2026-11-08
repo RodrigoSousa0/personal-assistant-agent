@@ -31,6 +31,7 @@ from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
 from pa.skills.registry import (
     ChatSkill,
+    LearningMode,
     SkillRegistry,
     SkillScope,
     issue_owner_consent,
@@ -108,6 +109,8 @@ class SkillListing:
                 return self.switch(ctx, name, on=True, version=version or None)
             case "disable":
                 return self.switch(ctx, argument, on=False)
+            case "learning":
+                return self.set_learning(ctx, on=argument == "on")
         raise PaError(ErrorCategory.INVALID_INPUT, "not a skills command")
 
     # --- the list -------------------------------------------------------------------------
@@ -228,6 +231,25 @@ class SkillListing:
             return self._switch_procedure(ctx, name, on, version)
         return _unknown(name)
 
+    def set_learning(self, ctx: TrustedContext, *, on: bool) -> SkillsReply:
+        """`/skills learning on|off`, from an owner channel: whether John AI may draft and test
+        workflows by itself (AD-33). It never switches a workflow on. A frozen catalog (an
+        evaluation freeze) is not the owner's to thaw from here."""
+        require_owner_channel(ctx)
+        policy = self._registry.learning_policy(ctx)
+        if policy is not None and policy.mode is LearningMode.FROZEN:
+            return SkillsReply("\u2717 Learning is frozen for an evaluation run.", refused=True)
+        self._registry.set_learning_policy(
+            ctx,
+            LearningMode.DEVELOPMENT if on else LearningMode.PAUSED,
+            auto_activate_non_effect=False,
+        )
+        return SkillsReply(
+            "\u2713 John AI drafts and tests workflows by itself; you switch each one on."
+            if on
+            else "\u2713 John AI stops drafting workflows. Skills already on stay on."
+        )
+
     def switch_on_offered(
         self, ctx: TrustedContext, name: str, version: str, content_hash: str
     ) -> SkillsReply:
@@ -245,6 +267,7 @@ class SkillListing:
             or any(s.name == name for s in self._shipped)
             or self._registry.scope_of(ctx, name) is not SkillScope.PROCEDURE
             or self._registry.active_version(ctx, name) is not None
+            or not self._registry.support_intact(ctx, name, version)
         ):
             return SkillsReply(f"\u2717 {name} cannot be turned on as shown.", refused=True)
         return self._switch_procedure(ctx, name, True, version)

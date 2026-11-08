@@ -64,6 +64,7 @@ __all__ = [
     "WorkflowAnswer",
     "WorkflowOffer",
     "WorkflowSwitchOns",
+    "compose_notice",
     "offer_pending",
     "pending_versions",
     "render_notice",
@@ -76,7 +77,10 @@ GEAR_GLYPH = "⚙️"
 MAX_NOTICE_CHARS = 1800
 _GOAL_CHARS = 160
 _CHANNEL = "telegram"
-_CUT = "…"
+_TOO_LONG = (
+    "\u2026 Too long to show in full here, so there is no Switch on button."
+    " Read it with /skills {name}."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,9 +179,12 @@ def _body_lines(body: str) -> list[str]:
     return [clean_preview(line) for line in body.strip().splitlines() if line.strip()]
 
 
-def render_notice(version: SkillVersion, language: str | None = None) -> Styled:
+def compose_notice(version: SkillVersion, language: str | None = None) -> tuple[Styled, bool]:
     """`⚙️ I learned a workflow: <name> v<N> (reads|changes) — <goal>` and the stored steps, one
-    printable line each, cut at `MAX_NOTICE_CHARS` with an ellipsis line."""
+    printable line each, and whether every step is shown. Drafted lines are code spans, so
+    Telegram links no domain, mention or command in them. When the steps do not fit in
+    `MAX_NOTICE_CHARS` the text says so and points to `/skills <name>`; the caller sends no Switch
+    on button then, because a tap must never approve text the owner could not read."""
     manifest = version.manifest
     does = "changes" if is_effect_bearing(manifest.required_capabilities) else "reads"
     goal = manifest.personalization.goal if manifest.personalization else manifest.description
@@ -185,17 +192,23 @@ def render_notice(version: SkillVersion, language: str | None = None) -> Styled:
     builder.add(f"{GEAR_GLYPH} ")
     builder.add(label("workflow_learned", language), Mark.STRONG)
     builder.add(
-        f": {clean_preview(manifest.name)} v{clean_preview(manifest.version)} ({does})"
-        f" — {clean_preview(goal)[:_GOAL_CHARS]}"
+        f": {clean_preview(manifest.name)} v{clean_preview(manifest.version)} ({does}) \u2014 "
     )
+    builder.add(clean_preview(goal)[:_GOAL_CHARS], Mark.CODE)
     used = len(builder.build().text)
+    reserve = len(_TOO_LONG.format(name=manifest.name)) + 1
     for line in _body_lines(version.body or ""):
-        if used + 1 + len(line) > MAX_NOTICE_CHARS - 2:
-            builder.add(f"\n{_CUT}")
-            break
-        builder.add(f"\n{line}")
+        if used + 1 + len(line) > MAX_NOTICE_CHARS - reserve:
+            builder.add("\n" + _TOO_LONG.format(name=clean_preview(manifest.name)))
+            return builder.build(), False
+        builder.add("\n")
+        builder.add(line, Mark.CODE)
         used += 1 + len(line)
-    return builder.build()
+    return builder.build(), True
+
+
+def render_notice(version: SkillVersion, language: str | None = None) -> Styled:
+    return compose_notice(version, language)[0]
 
 
 def pending_versions(ctx: TrustedContext, registry: SkillRegistry) -> tuple[SkillVersion, ...]:
@@ -215,7 +228,9 @@ def pending_versions(ctx: TrustedContext, registry: SkillRegistry) -> tuple[Skil
         ):
             continue
         name = version.manifest.name
-        if registry.passed_report_id(ctx, name, version.manifest.version) is not None:
+        if registry.passed_report_id(
+            ctx, name, version.manifest.version
+        ) is not None and registry.support_intact(ctx, name, version.manifest.version):
             newest[name] = version  # list_versions is oldest first
     return tuple(v for name, v in newest.items() if registry.active_version(ctx, name) is None)
 
@@ -237,8 +252,7 @@ def offer_pending(
         offer = WorkflowOffer(version.manifest.name, version.manifest.version, version.content_hash)
         if book.already_offered(offer) or send_hold(adapter) is not None:
             continue
-        code = book.offer(Binding(str(ctx.owner_id), _CHANNEL, adapter.chat_id), offer)
-        if _present(ctx, store, adapter, clock, offer, version, code, language):
+        if _present(ctx, store, adapter, clock, offer, version, book, language):
             sent += 1
         book.mark_offered(offer)
     return sent
@@ -251,26 +265,30 @@ def _present(
     clock: Clock,
     offer: WorkflowOffer,
     version: SkillVersion,
-    code: str,
+    book: WorkflowSwitchOns,
     language: str | None,
 ) -> bool:
-    styled = render_notice(version, language)
-    payload = with_buttons(
-        notify_owner_payload(
+    actions = ActionService(store)
+    now = clock.now()
+    try:
+        # Inside the try: one version that cannot be rendered must not block the later offers.
+        styled, complete = compose_notice(version, language)
+        payload = notify_owner_payload(
             ctx.owner_id,
             target=adapter.chat_id,
             text=styled.text,
             template=CONFIRMATION_TEMPLATE,
             format=styled.format(),
-        ),
-        (
-            NoticeButton(ButtonKind.WF_ON, WF_ON_PREFIX + code),
-            NoticeButton(ButtonKind.WF_NO, WF_NO_PREFIX + code),
-        ),
-    )
-    actions = ActionService(store)
-    now = clock.now()
-    try:
+        )
+        if complete:
+            code = book.offer(Binding(str(ctx.owner_id), _CHANNEL, adapter.chat_id), offer)
+            payload = with_buttons(
+                payload,
+                (
+                    NoticeButton(ButtonKind.WF_ON, WF_ON_PREFIX + code),
+                    NoticeButton(ButtonKind.WF_NO, WF_NO_PREFIX + code),
+                ),
+            )
         proposed = actions.propose(
             ctx,
             payload,
@@ -281,6 +299,6 @@ def _present(
         if proposed.state is not ActionState.READY:
             return False  # shown before (even by an earlier run): never twice
         sent = Outbox(store).dispatch(ctx, proposed.proposal.action_id, adapter, now)
-    except PaError:
+    except (PaError, ValueError):
         return False
     return sent.outcome is not DispatchOutcome.KNOWN_NOT_SENT

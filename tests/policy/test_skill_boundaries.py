@@ -324,7 +324,6 @@ FORBIDDEN_SWITCHES = {
     "switch_on",
     "switch_on_offered",
     "rollback",
-    "set_learning_policy",
 }
 
 
@@ -334,6 +333,8 @@ def test_the_development_validator_and_the_idle_pass_never_activate(name: str) -
     is the only activation. Neither module calls or imports `activate`, a consent or a switch."""
     path = SKILLS / name
     assert not _called_names(tree_of(path)) & FORBIDDEN_SWITCHES, name
+    if name == "validation.py":
+        assert "set_learning_policy" not in _called_names(tree_of(path))
     assert "issue_owner_consent" not in path.read_text(encoding="utf-8")
 
 
@@ -354,3 +355,10 @@ def test_validation_involves_no_model() -> None:
             n.startswith(("pydantic_ai", "openai", "pa.agents"))
             for n in imported_names(tree_of(SKILLS / name))
         ), name
+
+
+def test_the_whole_supervisor_never_activates_or_switches_on() -> None:
+    """Nothing in `ops/runtime.py` calls `activate`, a switch or a consent: the owner's tap path
+    lives in the channel modules, never in the supervisor."""
+    tree = tree_of(SKILLS.parent / "ops" / "runtime.py")
+    assert not _called_names(tree) & (FORBIDDEN_SWITCHES | {"set_learning_policy"})

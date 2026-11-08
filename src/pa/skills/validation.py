@@ -14,7 +14,9 @@ one tap (`pa.channel.workflow_switch`); this module has no way to do it and neve
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import unicodedata
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -119,7 +121,10 @@ def leakage_problems(body: str, trace_bodies: Collection[str]) -> tuple[str, ...
 
 
 def _shingles(text: str) -> set[str]:
-    flat = " ".join(text.casefold().split())
+    """Runs of `QUOTE_LIMIT + 1` characters after NFKC (fullwidth and decomposed forms), casefold
+    and dropping everything that is not a letter or digit, so spacing and punctuation cannot hide a
+    copied run."""
+    flat = "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
     size = QUOTE_LIMIT + 1
     return {flat[i : i + size] for i in range(max(0, len(flat) - size + 1))}
 
@@ -211,7 +216,7 @@ class DevelopmentValidator:
             and hashlib.sha256(body.encode("utf-8")).hexdigest() == manifest.body_sha256
         )
         isolation_ok = self._isolated(ctx, stored, foreign_identifiers)
-        leakage_ok = not leakage_problems(body, self._trace_bodies(ctx, stored))
+        leakage_ok = not leakage_problems(body, self._private_texts(ctx, stored))
         results = tuple(run_case(ctx, stored, case) for case in cases)
         report = ValidationReport(
             report_id=new_id("report"),
@@ -266,6 +271,8 @@ class DevelopmentValidator:
         body = stored.body or ""
         if manifest.owner_id != ctx.owner_id:
             return False
+        if not self._registry.support_intact(ctx, manifest.name, manifest.version):
+            return False  # evidence retracted or erased since the draft was written
         if any(identifier and identifier in body for identifier in foreign_identifiers):
             return False
         personalization = manifest.personalization
@@ -304,12 +311,45 @@ class DevelopmentValidator:
                 )
             )
 
-    def _trace_bodies(self, ctx: TrustedContext, stored: SkillVersion) -> list[str]:
-        personalization = stored.manifest.personalization
-        if personalization is None:
-            return []
-        bodies = (
-            self._registry.store.events.get_body(ctx, event_id)
-            for event_id in personalization.trace_event_ids
-        )
-        return [text for text in bodies if text]
+    def _private_texts(self, ctx: TrustedContext, stored: SkillVersion) -> list[str]:
+        """What the body must not quote: every source body the version rests on (its support
+        rows, so the evidence of the facts and of the parent too) and the values of the owner's
+        timing and style facts, which are what the generator was shown."""
+        texts: list[str] = []
+        with self._registry.store.db.reader() as conn:
+            event_ids = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT source_event_id FROM skill_version_support"
+                    " WHERE owner_id = ? AND name = ? AND version = ?",
+                    (ctx.owner_id, stored.manifest.name, stored.manifest.version),
+                )
+            ]
+            payloads = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT payload_json FROM fact_changes WHERE owner_id = ? AND erased = 0"
+                    " AND (predicate LIKE 'timing.%' OR predicate LIKE 'style.%')",
+                    (ctx.owner_id,),
+                )
+            ]
+        for event_id in event_ids:
+            text = self._registry.store.events.get_body(ctx, EventId(event_id))
+            if text:
+                texts.append(text)
+        for payload in payloads:
+            try:
+                texts.extend(_strings(json.loads(payload)))
+            except ValueError:
+                continue
+        return texts
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [t for item in value.values() for t in _strings(item)]
+    if isinstance(value, list):
+        return [t for item in value for t in _strings(item)]
+    return []

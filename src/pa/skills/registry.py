@@ -598,6 +598,22 @@ class SkillRegistry:
             ).fetchall()
         return tuple(version_from_row(row) for row in rows)
 
+    def support_intact(self, ctx: TrustedContext, name: str, version: str) -> bool:
+        """Every source event the version rests on is still retained and not retracted. A version
+        whose evidence was retracted is not validated, offered or switched on (an erasure moves
+        it to ERASED itself; a provider delete only leaves a retraction row)."""
+        require_trusted(ctx)
+        with self.store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM skill_version_support s WHERE s.owner_id = ? AND s.name = ?"
+                " AND s.version = ? AND NOT EXISTS (SELECT 1 FROM source_events e WHERE"
+                " e.owner_id = s.owner_id AND e.event_id = s.source_event_id"
+                " AND e.retention = 'retained' AND NOT EXISTS (SELECT 1 FROM source_retractions r"
+                " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id)) LIMIT 1",
+                (ctx.owner_id, name, version),
+            ).fetchone()
+        return row is None
+
     def passed_report_id(self, ctx: TrustedContext, name: str, version: str) -> str | None:
         """The newest passed report for this exact stored version, or None."""
         require_trusted(ctx)

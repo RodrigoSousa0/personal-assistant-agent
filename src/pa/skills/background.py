@@ -106,6 +106,33 @@ def next_candidate(
     return None
 
 
+def ensure_learning_policy(registry: SkillRegistry, owner_ctx: TrustedContext) -> bool:
+    """AD-33 says John drafts and tests alone: with no policy row yet (nothing set it, nobody
+    turned it off) the first idle step sets development learning, through the registry's own
+    owner-channel API, with no auto-activation. An owner's `/skills learning off` is a row and
+    stays. True when it was set now. The caller passes the owner-chat context and only in
+    personal mode."""
+    if registry.learning_policy(owner_ctx) is not None:
+        return False
+    registry.set_learning_policy(
+        owner_ctx, LearningMode.DEVELOPMENT, auto_activate_non_effect=False
+    )
+    return True
+
+
+def foreign_owner_ids(registry: SkillRegistry, ctx: TrustedContext) -> tuple[str, ...]:
+    """The IDs (only the IDs) of the other owners this database holds, as a deny list for the
+    isolation check: a draft that names one of them leaked from somewhere it should not have. No
+    row of theirs is read. A single-owner install has none, and then the structural isolation
+    (every query here is keyed by this owner) is all there is."""
+    with registry.store.db.reader() as conn:
+        rows = conn.execute(
+            "SELECT owner_id FROM owners WHERE owner_id <> ? ORDER BY owner_id LIMIT 64",
+            (ctx.owner_id,),
+        ).fetchall()
+    return tuple(row[0] for row in rows)
+
+
 def validate_next(
     registry: SkillRegistry, ctx: TrustedContext, clock: Clock, state: BackgroundState
 ) -> ValidationReport | None:
@@ -124,7 +151,13 @@ def validate_next(
     state.last_validation = now
     validator = DevelopmentValidator(registry)
     try:
-        return validator.validate_development(ctx, name, version, development_cases(ctx.owner_id))
+        return validator.validate_development(
+            ctx,
+            name,
+            version,
+            development_cases(ctx.owner_id),
+            foreign_identifiers=foreign_owner_ids(registry, ctx),
+        )
     except PaError as exc:
         return validator.record_failure(ctx, name, version, f"not validated: {exc.category.value}")
 

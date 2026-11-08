@@ -131,3 +131,15 @@ place to decide that a skill should exist: a single "remember" is a fact, not a 
   an improved version of an active skill is validated but not offered until the owner turns the
   older one off. A review needs a validated parent in the family; without one it fails with no model
   call. Not verified on the real model.
+- **Security review follow-ups (8 Nov).** A version whose source events were retracted or erased
+  is not validated, not offered and refused on the tap (`SkillRegistry.support_intact`). A notice
+  whose steps do not fit in 1,800 characters carries no Switch on button and points to
+  `/skills <name>`; drafted lines are code spans. The leak check compares NFKC, casefolded,
+  alphanumeric-only runs of 21 characters against every supporting source body and the owner's
+  timing and style fact values. Isolation is structural (every query is keyed by the owner) plus a
+  deny list: the IDs of the other owners in the database, never their rows. The review prompt
+  fences the parent text and the fact values.
+- **Learning is on by default.** In personal mode the first idle step with no policy row sets
+  `development` learning (no auto-activation) and logs it. The owner turns it off or on with
+  `/skills learning on|off` (also `john skills learning on|off`), owner channel only; a frozen
+  catalog is not thawed from there.

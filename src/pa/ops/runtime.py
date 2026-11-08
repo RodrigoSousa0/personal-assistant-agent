@@ -150,7 +150,7 @@ from pa.ops.run_status import STATUS_FILE_SUFFIX, read_run_status
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
-from pa.skills.background import BackgroundState, run_background_pass
+from pa.skills.background import BackgroundState, ensure_learning_policy, run_background_pass
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SitesService
 from pa.web.confirm import Binding
@@ -1908,6 +1908,10 @@ class Supervisor:
         await self._owner_first()
         if await self._parts.blocking(lambda: self._fresh_questions(deps, 1)):
             return ASK_YIELD_S  # a question still waits: the owner's turn comes first
+        if self._settings.mode is RuntimeMode.PERSONAL:
+            registry = SkillRegistry(self.store, self._clock)
+            if await self._parts.blocking(lambda: ensure_learning_policy(registry, self._ask_ctx)):
+                _LOG.info("skill_work learning_on (development; the owner switches each on)")
         with self._work():
             outcome = await run_background_pass(
                 self._worker_ctx,

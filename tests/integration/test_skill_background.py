@@ -22,7 +22,7 @@ from pa.actions.notice_buttons import ButtonKind
 from pa.channel.skill_confirm import SkillUndos
 from pa.channel.telegram import BUTTON_LABELS
 from pa.channel.workflow_switch import pending_versions
-from pa.core.ids import OwnerId
+from pa.core.ids import EventId, OwnerId
 from pa.core.models import (
     CapabilityId,
     FeedbackKind,
@@ -513,3 +513,135 @@ async def test_without_the_switch_the_supervisor_drafts_nothing(
     assert both.review_calls == 0
     assert world.query("SELECT 1 FROM skill_versions WHERE version LIKE 'l-%'") == []
     await world.close()
+
+
+# --- security review fixes --------------------------------------------------------------------
+
+
+def test_a_retracted_source_blocks_validation_the_offer_and_the_tap(world: World) -> None:
+    from pa.skills.listing import SkillListing
+
+    prepare(world)
+    ctx = worker_ctx(OWNER_A)
+    candidate = add_learned(world, "2")
+    # The draft was written; then the provider deleted the message the correction came from.
+    world.retract(OWNER_A, EventId(f"evt_{OWNER_A}_trace_{SKILL}_2"))
+    report = DevelopmentValidator(world.registry).validate_development(
+        ctx, SKILL, "2", development_cases(OWNER_A)
+    )
+    assert report.isolation_ok is False and not report.passed
+    # A version validated before the retraction is no longer offered, and the tap refuses it.
+    other = add_learned(
+        world, "3", body="# Plan\n\nSteps:\n- Read the dates\n\nStop when:\n- Done\n"
+    )
+    world.validate(OWNER_A, other)
+    assert [v.manifest.version for v in pending_versions(ctx, world.registry)] == ["3"]
+    world.retract(OWNER_A, EventId(f"evt_{OWNER_A}_trace_{SKILL}_3"))
+    # Only the authored parent (its own evidence intact) is still on offer, not the draft.
+    assert [v.manifest.version for v in pending_versions(ctx, world.registry)] == ["1"]
+    reply = SkillListing(world.store, world.clock).switch_on_offered(
+        fixture_ctx(OWNER_A), SKILL, "3", other.content_hash
+    )
+    assert reply.refused and world.registry.active_version(ctx, SKILL) is None
+    assert candidate.manifest.version == "2"
+
+
+def test_the_leak_check_sees_fact_values_and_unicode_variants(world: World) -> None:
+    from pa.skills.validation import leakage_problems
+
+    fact_value = "always study right after the morning coffee"
+    assert leakage_problems(f"Remember: {fact_value}.", [fact_value])
+    # Fullwidth letters and a decomposed accent are the same text after NFKC.
+    fullwidth = "".join(chr(ord(c) + 0xFEE0) if "a" <= c <= "z" else c for c in fact_value)
+    assert leakage_problems(fullwidth, [fact_value])
+    spaced = "  ".join(fact_value.split())
+    assert leakage_problems(spaced.upper(), [fact_value])
+    assert not leakage_problems("a plain sentence about nothing in particular", [fact_value])
+
+
+def test_a_body_copying_an_owner_fact_value_fails_leakage(world: World) -> None:
+    prepare(world, window="07:00-12:00")
+    world.correction(
+        OWNER_A,
+        "habit",
+        "style.habit",
+        "keep every answer short and friendly",
+        FeedbackKind.STYLE,
+        service=world.plain_feedback,
+    )
+    add_learned(
+        world,
+        "2",
+        body="# Plan\n\nSteps:\n- Keep every answer short and friendly\n\nStop when:\n- Done\n",
+    )
+    report = DevelopmentValidator(world.registry).validate_development(
+        worker_ctx(OWNER_A), SKILL, "2", development_cases(OWNER_A)
+    )
+    assert report.leakage_ok is False
+
+
+async def test_the_pass_names_other_owners_ids_as_foreign_identifiers(world: World) -> None:
+    world.enable(OWNER_A)
+    add_learned(world, "2", body=f"# Plan\n\nSteps:\n- Ask {OWNER_B}\n\nStop when:\n- Done\n")
+    result = await one_pass(world, Script([draft_json()]), BackgroundState())
+    assert result.report is not None and result.report.isolation_ok is False
+
+
+def test_learning_is_switched_on_once_when_no_policy_exists_and_an_off_stays_off(
+    world: World,
+) -> None:
+    from pa.skills.background import ensure_learning_policy
+
+    owner = fixture_ctx(OWNER_A)
+    assert world.registry.learning_policy(owner) is None
+    assert ensure_learning_policy(world.registry, owner) is True
+    policy = world.registry.learning_policy(owner)
+    assert policy is not None and policy.mode is LearningMode.DEVELOPMENT
+    assert policy.auto_activate_non_effect is False
+    world.registry.set_learning_policy(owner, LearningMode.PAUSED, auto_activate_non_effect=False)
+    assert ensure_learning_policy(world.registry, owner) is False
+    paused = world.registry.learning_policy(owner)
+    assert paused is not None and paused.mode is LearningMode.PAUSED
+
+
+def test_the_owner_toggle_is_owner_channel_only_and_never_thaws_a_freeze(world: World) -> None:
+    from pa.skills.listing import SkillListing
+
+    listing = SkillListing(world.store, world.clock)
+    owner = fixture_ctx(OWNER_A)
+    assert listing.handle(owner, "learning", "on").refused is False
+    policy = world.registry.learning_policy(owner)
+    assert policy is not None and policy.mode is LearningMode.DEVELOPMENT
+    assert listing.handle(owner, "learning", "off").refused is False
+    paused = world.registry.learning_policy(owner)
+    assert paused is not None and paused.mode is LearningMode.PAUSED
+    with pytest.raises(PaError, match="permission_denied"):
+        listing.handle(worker_ctx(OWNER_A), "learning", "on")
+    world.enable(OWNER_A, LearningMode.FROZEN)
+    assert listing.handle(owner, "learning", "on").refused is True
+    frozen = world.registry.learning_policy(owner)
+    assert frozen is not None and frozen.mode is LearningMode.FROZEN
+
+
+def test_the_router_knows_the_learning_toggle_and_keeps_a_skill_named_learning_out() -> None:
+    from pa.channel.owner_router import _SKILLS_GRAMMAR, SkillsAction
+
+    def action(text: str) -> tuple[SkillsAction, str] | None:
+        for kind, pattern in _SKILLS_GRAMMAR:
+            if (m := pattern.fullmatch(text)) is not None:
+                return kind, m.groupdict().get("argument") or ""
+        return None
+
+    assert action("/skills learning on") == (SkillsAction.LEARNING, "on")
+    assert action("/skills learning off") == (SkillsAction.LEARNING, "off")
+    assert action("/skills learning maybe") is None
+    assert action("/skills learning") is None
+
+
+async def test_the_review_prompt_fences_the_parent_text_and_the_fact_values(world: World) -> None:
+    prepare(world)
+    script = Script([draft_json()])
+    await one_pass(world, script, BackgroundState())
+    prompt = script.transcript
+    assert "<data-" in prompt and " procedure>" in prompt and " preferences>" in prompt
+    assert "07:00-12:00" in prompt  # the value is still shown, inside the fence
