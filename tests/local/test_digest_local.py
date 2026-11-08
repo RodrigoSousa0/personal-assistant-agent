@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from pydantic_ai import models
+from tests.integration.digest_chat_fixture import CHATS, OWNER_HANDLE, build_digest_chats
 from tests.integration.memory_support import T0, build_mem_world
 from tests.integration.test_body_retention import triage
 
@@ -23,25 +24,6 @@ from pa.ops.config import Settings
 
 pytestmark = pytest.mark.local_model
 
-CHATS = {
-    "pt": [
-        "Vens cá a casa no Natal? A Ana, a tua irmã, também vem.",
-        "Sim, depois dos exames. Vejo voos amanhã.",
-    ],
-    "en": [
-        "Dinner with Mark from work on Friday at 7pm at the Italian place?",
-        "Great, I'll book it. I'm allergic to nuts, remember.",
-    ],
-    "nl": [
-        "Zullen we zaterdag naar oma gaan? Ze woont in Gent.",
-        "Ja, ik neem de trein van 10 uur.",
-    ],
-    "fr": [
-        "Tu viens au mariage de Camille en juin ? Elle est ma cousine.",
-        "Oui, je préfère les vols directs.",
-    ],
-}
-
 
 def test_the_digest_reads_multilingual_windows_within_budget_and_keeps_short_typed_items(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -49,16 +31,9 @@ def test_the_digest_reads_multilingual_windows_within_budget_and_keeps_short_typ
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", True)
     model = build_agent_model(Settings())
     world = build_mem_world(tmp_path, dense=False)
-    for number, lines in enumerate(CHATS.values()):
-        for offset, text in enumerate(lines):
-            event = world.message(
-                text, at=T0 + timedelta(hours=number, minutes=offset), key=f"c{number}m{offset}"
-            )
-            with world.store.writer.transaction() as conn:
-                conn.execute(
-                    "UPDATE source_events SET resource_id = ? WHERE event_id = ?",
-                    (f"chat_local_{number}", event),
-                )
+    # One closed window per chat, two lines each, the second the owner's. The offline test
+    # `test_digest_chat_fixture.py` proves the shape; a split window hid the owner's line (7 Nov).
+    build_digest_chats(world)
     triage(world, T0 + timedelta(days=1))
 
     outcomes = []
@@ -67,7 +42,12 @@ def test_the_digest_reads_multilingual_windows_within_budget_and_keeps_short_typ
     async def run() -> None:
         for _ in range(len(CHATS) * 3):
             outcome = await digest_next_window(
-                world.ctx, world.store, model, world.chat.clock, frozenset(), {"chat_fixture"}
+                world.ctx,
+                world.store,
+                model,
+                world.chat.clock,
+                frozenset({OWNER_HANDLE}),
+                {"chat_fixture"},
             )
             if outcome is DigestOutcome.NONE:
                 break

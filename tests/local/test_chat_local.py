@@ -62,8 +62,16 @@ async def ask_real(
     message_id: str = "m1",
     language: str | None = None,
     message_event: EventId | None = None,
+    stored: bool = True,
 ) -> ChatResult:
-    """One owner message through the real model. The agent's own clock spends real time."""
+    """One owner message through the real model. The agent's own clock spends real time.
+
+    A live turn always has its stored message (`message_event`), and the memory tool's refusals
+    depend on it, so by default the text is stored first. Without one, a junk note is refused for
+    lack of a source and the 7 Nov joke-to-memory fault stayed hidden. `stored=False` is the
+    rare case that wants no message."""
+    if message_event is None and stored:
+        message_event = rig.message(f"owner_{message_id}", text)
     # BaseSettings supports _env_file; its synthesized signature omits that private option.
     settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
     agent = ChatAgent(build_agent_model(settings), ModelReplayClock(NOW), rig.env)
@@ -99,6 +107,22 @@ async def test_one_plus_one_is_one_call_and_no_tool(rig: ChatRig) -> None:
 async def test_a_joke_is_a_plain_answer(rig: ChatRig) -> None:
     result = await ask_real(rig, "tell me a short joke")
     assert result.text.strip() and result.state is not None and result.state.tool_calls == 0
+
+
+async def test_a_joke_saves_no_note_and_shows_no_result_line(rig: ChatRig) -> None:
+    """D4.17g (7 Nov, 3 of 3): the model logged the request ("the owner asked for a joke") as a
+    note. With the message stored, as live, that note would have been saved and shown."""
+    result = await ask_real(rig, "tell me a short joke", message_id="joke_live")
+    assert rig.notes.list(rig.ctx) == ()
+    assert result.state is not None and result.state.effects == []
+    assert not result.text.rstrip().splitlines()[-1].startswith(("Saved:", "Not done"))
+
+
+async def test_a_sum_opens_no_skill(rig: ChatRig) -> None:
+    """D4.17g (7 Nov, 3 of 3): "1+1" opened a skill, which also unlocked its tools."""
+    result = await ask_real(rig, "whats 1+1?", message_id="sum_live")
+    assert "2" in result.text
+    assert result.state is not None and result.state.tool_calls == 0
 
 
 async def test_do_i_have_any_meetings_names_the_two_events(rig: ChatRig) -> None:

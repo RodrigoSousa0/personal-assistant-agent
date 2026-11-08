@@ -157,6 +157,19 @@ def test_with_the_skill_read_and_the_full_pack_the_request_still_has_room(
 
 
 def test_the_index_lines_fit_the_skills_share_of_the_pack() -> None:
-    header = "Skills (read one with the skill tool, action view):\n"
+    header = "Skills (open one with the skill tool only if the request needs it):\n"
     lines = "".join(f"- {skill.index_line}\n" for skill in shipped_skills())
     assert estimate_tokens(header + lines) <= SHARES["skills"] // 2
+
+
+def test_the_template_keeps_memory_and_skills_for_a_request_that_needs_them() -> None:
+    """D4.17g (7 Nov GPU run): the model logged a joke as a note and opened a skill for 1+1. The
+    guidance is in the template, the tool description and the pack header, not in code."""
+    body = john_template().body
+    assert "- Jokes, sums, general questions: no tool and no skill.\n" in body
+    memory_rule = next(line for line in body.splitlines() if line.startswith("- memory:"))
+    assert "asks to remember, correct or forget" in memory_rule
+    assert "never a log of what was asked or done" in memory_rule and "Why:" in memory_rule
+    assert "noted without you" not in body
+    described = {d.name: d.description for d in tool_definitions()}
+    assert "on request only" in (described["memory"] or "")

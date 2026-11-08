@@ -104,7 +104,7 @@ CHAT = RoleCard(
     "guidance is the shipped template `john.agent.md`.",
     # The template's content hash is its version; tests/unit/test_chat_template.py pins this
     # string against the file, so editing the template forces an edit here.
-    prompt_version="john-agent-8ff92c70b117",
+    prompt_version="john-agent-cd15a7a9e13b",
     thinking=False,  # thinking on spent the output budget before any answer (docs/probes)
     max_output_tokens=512,  # a reply plus one tool call; the budget keeps 1,024 in reserve
     request_limit=8,  # the episode's eight calls: tool rounds, re-asks and the final text
@@ -128,7 +128,7 @@ DIGEST = RoleCard(
     "(people, preferences, plans, facts about the owner), so the raw text can be dropped (D3.21). "
     "Its guidance is the shipped template `digest.agent.md`.",
     # The template's content hash is its version; tests/unit/test_digest.py pins this string.
-    prompt_version="digest-agent-8720b150582e",
+    prompt_version="digest-agent-09568d2c3f4e",
     thinking=False,  # thinking on spent the output budget before any JSON (docs/probes)
     max_output_tokens=768,  # up to eight short items plus the JSON framing
     request_limit=1,  # one call per window; a bad answer is recorded, never repaired

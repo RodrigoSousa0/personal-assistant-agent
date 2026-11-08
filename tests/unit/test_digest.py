@@ -74,3 +74,13 @@ def test_a_stored_line_cannot_gain_a_field_or_a_line() -> None:
     )
     assert line.count("|") == 5 and "\n" not in line
     assert line.split("|")[1] == "dinner / with Ana"
+
+
+def test_the_template_asks_for_every_person_a_short_plan_and_the_owner_s_own_facts() -> None:
+    """D4.17g (7 Nov GPU run): no person items in 8 windows, plan texts copied the message."""
+    body = load_template(DIGEST_TEMPLATE_FILE).body
+    assert "Every named person is their own `person` item" in body
+    assert "even when the person is also in a plan" in body
+    assert "never copy a message and never write a question" in body
+    assert "is an `owner_fact` or a `preference` from the owner's line" in body
+    assert "Copy quotes exactly and never translate" in body

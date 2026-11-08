@@ -1508,7 +1508,7 @@ _SPEC: tuple[tuple[str, Callable[..., Awaitable[str]], str, int], ...] = (
     ("task_create", task_create, "Add untimed to-do (due).", _EDIT),
     ("task_update", task_update, "Act on task T#.", _EDIT),
     ("search", search, "Search messages, memory, tasks.", _READ),
-    ("memory", memory, "Remember or forget.", _EDIT),
+    ("memory", memory, "Remember, correct or forget on request only.", _EDIT),
     ("source_set", source_set, "Pause or resume a source.", _EDIT),
     ("skill", skill, "View or write a skill.", _EDIT),
     ("site_add", site_add, "Add message address.", _EDIT),
