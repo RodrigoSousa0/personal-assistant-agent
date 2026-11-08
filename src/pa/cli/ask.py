@@ -43,6 +43,7 @@ from pa.channel.confirmations import ConfirmationPort, ConfirmationRequest
 from pa.channel.inbound import ASK_WINDOW
 from pa.channel.transport_language import cli_language
 from pa.cli.lazy_ask import MODEL_LOCK_NAME, RUNNING_LINE, SESSION_BUSY_LINE, LazyCliAsk
+from pa.cli.reply import Reply, split_reply
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, EpisodeId, new_id
 from pa.core.models import EpisodeBudget, TrustedContext
@@ -199,6 +200,9 @@ class CliAsk:
         # What the tools already did is the record. If the reply cannot be stored, the owner
         # still gets the result lines (and the code, if one was made), never a bare failure.
         shown = result.text + (f"\n\n{result.private_text}" if result.private_text else "")
+        effects = tuple(result.state.effects) if result.state is not None else ()
+        model, records = split_reply(result.text, effects)
+        reply = Reply(shown, model=model, records=records, private=result.private_text or "")
         try:
             stored = deps.log.record_reply(
                 self._ctx, turn, result.text, cited=result.cited, plan=result.plan
@@ -218,7 +222,7 @@ class CliAsk:
         if not live:
             return fallback("empty", self._language)
         self.pending = result.confirmations
-        return shown
+        return reply
 
     def _admit(self, now: datetime) -> bool:
         """The hourly cap on accepted questions, counted in the conversation log: the questions

@@ -44,6 +44,7 @@ from pa.channel.owner_router import (
     ToolsRequest,
 )
 from pa.channel.tools_commands import ReplyShape, ToolsService
+from pa.cli.reply import Reply
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, OwnerId
@@ -109,6 +110,9 @@ class LocalResult:
     # The one-use code of a `/sites add` or `/sites remove` proposal, for a caller that asks
     # yes or no itself and then sends `/sites confirm <code>` (the chat shows the code instead).
     confirm_code: str | None = None
+    # A question's answer with its parts (the model's words, the lines code wrote, a private code)
+    # kept apart; `text` is the same text joined (v2 section 8.3 a).
+    reply: Reply | None = None
 
     @property
     def refused(self) -> bool:
@@ -200,7 +204,12 @@ class LocalOwnerChannel:
             if isinstance(routed, ToolsRequest):
                 return self._tools_request(routed)
             if isinstance(routed, OwnerQuestion):
-                return LocalResult(self._question(routed.message.text), kind=ReplyKind.QUESTION)
+                answer = self._question(routed.message.text)
+                return LocalResult(
+                    answer,
+                    kind=ReplyKind.QUESTION,
+                    reply=answer if isinstance(answer, Reply) else None,
+                )
             if not isinstance(routed, OwnerCommand | ObligationDecision):
                 raise PaError(ErrorCategory.INVALID_INPUT, "not an owner command")
             return LocalResult(self._handler.handle(self.ctx, routed, now).reply)

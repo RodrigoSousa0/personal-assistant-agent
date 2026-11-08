@@ -1,0 +1,11 @@
+<ESC>[38;2;127;240;224m     ██╗ ██████╗ ██╗  ██╗███╗   ██╗<ESC>[0m<ESC>[38;2;255;158;122m    █████╗ ██╗<ESC>[0m
+<ESC>[38;2;127;240;224m     ██║██╔═══██╗██║  ██║████╗  ██║<ESC>[0m<ESC>[38;2;255;158;122m   ██╔══██╗██║<ESC>[0m   <ESC>[1mJohn AI<ESC>[0m <ESC>[38;2;141;153;166m0.1.0<ESC>[0m
+<ESC>[38;2;63;217;200m     ██║██║   ██║███████║██╔██╗ ██║<ESC>[0m<ESC>[38;2;255;158;122m   ███████║██║<ESC>[0m   <ESC>[38;2;141;153;166myour local assistant<ESC>[0m
+<ESC>[38;2;34;184;207m██   ██║██║   ██║██╔══██║██║╚██╗██║<ESC>[0m<ESC>[38;2;255;158;122m   ██╔══██║██║<ESC>[0m
+<ESC>[38;2;76;154;255m╚█████╔╝╚██████╔╝██║  ██║██║ ╚████║<ESC>[0m<ESC>[38;2;255;158;122m   ██║  ██║██║<ESC>[0m   personal mode<ESC>[38;2;141;153;166m · <ESC>[0mowner_demo
+<ESC>[38;2;76;154;255m ╚════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝<ESC>[0m<ESC>[38;2;255;158;122m   ╚═╝  ╚═╝╚═╝<ESC>[0m   <ESC>[38;2;141;153;166mWed 28 Oct · 14:32<ESC>[0m
+
+<ESC>[38;2;91;217;138m✓<ESC>[0m John AI is running  <ESC>[38;2;141;153;166mlast tick 12 s ago<ESC>[0m
+<ESC>[38;2;91;217;138m✓<ESC>[0m 2 open tasks        <ESC>[38;2;141;153;166m1 proposed task to review<ESC>[0m
+
+Type <ESC>[1mjohn help<ESC>[0m for commands, <ESC>[1m/quit<ESC>[0m to leave.

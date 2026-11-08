@@ -1,0 +1,7 @@
+<ESC>[1;38;2;249;199;79mJohn AI<ESC>[0m
+  <ESC>[38;2;163;158;147m│<ESC>[0m Saturday evening is free from 18:00. Dinner with Mark is
+  <ESC>[38;2;163;158;147m│<ESC>[0m on Friday at 19:00 and has guests, so I need your OK
+  <ESC>[38;2;163;158;147m│<ESC>[0m before I move it.
+
+  <ESC>[38;2;126;226;168m▌<ESC>[0m <ESC>[38;2;126;226;168m✓<ESC>[0m Moved: <ESC>[1mDinner with Mark<ESC>[0m · 2026-10-31 19:00–21:00
+  <ESC>[1;38;2;249;199;79m▌<ESC>[0m <ESC>[1;38;2;249;199;79m○<ESC>[0m Waiting for you: confirm the move

@@ -1,0 +1,5 @@
+  <ESC>[1;38;2;255;107;107m╭─ <ESC>[0m<ESC>[1;38;2;255;107;107m✗<ESC>[0m <ESC>[1mSomething unexpected went wrong.<ESC>[0m<ESC>[1;38;2;255;107;107m <ESC>[0m<ESC>[1;38;2;255;107;107m─────────────────╮<ESC>[0m
+  <ESC>[1;38;2;255;107;107m│<ESC>[0m No details are printed, to keep your data private.   <ESC>[1;38;2;255;107;107m│<ESC>[0m
+  <ESC>[1;38;2;255;107;107m│<ESC>[0m <ESC>[38;2;163;158;147m→<ESC>[0m Run it again with <ESC>[1m--verbose<ESC>[0m for the error type and <ESC>[1;38;2;255;107;107m│<ESC>[0m
+  <ESC>[1;38;2;255;107;107m│<ESC>[0m   place.                                             <ESC>[1;38;2;255;107;107m│<ESC>[0m
+  <ESC>[1;38;2;255;107;107m╰──────────────────────────────────────────────────────╯<ESC>[0m

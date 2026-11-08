@@ -29,8 +29,15 @@ from rich.spinner import Spinner
 from rich.text import Text
 
 from pa.cli import voice
+from pa.cli.art import BannerFacts
 from pa.cli.render import Fix, LiveLine, Marker, Ui, fmt_clock, shorten_path, t
-from pa.cli.screens import draw_demo_block, draw_stopped, mode_label, styled_detail
+from pa.cli.screens import (
+    draw_demo_block,
+    draw_stopped,
+    mode_fact,
+    mode_label,
+    styled_detail,
+)
 from pa.cli.theme import Role, readline_safe, strip_paste_markers
 from pa.cli.views import DOCTOR_NAMES
 from pa.ops.onboard import (
@@ -120,7 +127,18 @@ class RichConsole:
             )
             if opening.owner:
                 facts.append(opening.owner)
-        ui.title("John AI setup", *facts)
+        fresh = opening.full and opening.done == 0
+        welcome = BannerFacts(
+            t(("John AI setup", Role.BOLD)),
+            t((f"{len(self._sections)} steps, about 3 minutes", Role.MUTED)),
+            (mode_fact(ui, opening.mode, opening.owner),) if opening.mode is not None else (),
+        )
+        # The wide banner welcomes a fresh full run on a terminal; every other run, and a pipe,
+        # opens with the title (a strip on a terminal).
+        if fresh and ui.banner(welcome):
+            ui.blank()
+        else:
+            ui.title("John AI setup", *facts)
         if opening.mode == "fixture":
             draw_demo_block(ui, None)
         done = opening.done
@@ -129,6 +147,8 @@ class RichConsole:
                 ui.line(f"All {opening.total} steps are done already.")
             else:
                 ui.line(f"Picking up where you left off: {done} of {opening.total} steps are done.")
+                if ui.profile.decor:
+                    ui.progress(done, opening.total)
         else:
             if opening.full:
                 ui.line(
@@ -443,12 +463,15 @@ class RichConsole:
             if current is not None:
                 self._flush_held(current)
             ui.blank()
-            ui.note(
-                Marker.FAILED,
-                (f"Stopped at {title}.", Role.BOLD),
-                " ",
-                _sentence(short),
-            )
+            if ui.profile.decor:
+                ui.error_card(f"Stopped at {title}.", _sentence(short))
+            else:
+                ui.note(
+                    Marker.FAILED,
+                    (f"Stopped at {title}.", Role.BOLD),
+                    " ",
+                    _sentence(short),
+                )
             if self._done:
                 ui.para(_kept(self._done), indent=2, muted=True)
             self._stop_open = True
@@ -522,7 +545,10 @@ class RichConsole:
             return
         current.heading_open = True
         label = f"{current.number} {current.title}".strip()
-        self._ui.line(t((label, Role.BOLD)))
+        if self._ui.profile.decor:
+            self._ui.step_rule(label)
+        else:
+            self._ui.line(t((label, Role.BOLD)))
 
     # --- wording that belongs to the console --------------------------------------------------
 

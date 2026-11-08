@@ -1,0 +1,8 @@
+<ESC>[38;2;255;226;154m  ╻ ┏━┓ ╻ ╻ ┏┓╻<ESC>[0m<ESC>[38;2;255;143;163m    ┏━┓ ╻<ESC>[0m   <ESC>[1mJohn AI<ESC>[0m <ESC>[38;2;163;158;147m0.1.0<ESC>[0m
+<ESC>[38;2;249;199;79m  ┃ ┃ ┃ ┣━┫ ┃┗┫<ESC>[0m<ESC>[38;2;255;143;163m    ┣━┫ ┃<ESC>[0m   <ESC>[38;2;255;159;90mnot set up yet<ESC>[0m
+<ESC>[38;2;243;114;44m┗━┛ ┗━┛ ╹ ╹ ╹ ╹<ESC>[0m<ESC>[38;2;255;143;163m    ╹ ╹ ╹<ESC>[0m
+
+  John AI needs an owner name, a Telegram bot and a quick check of this
+  computer. Setup takes about 3 minutes, and you can stop and continue.
+
+  Run  <ESC>[1mjohn onboard<ESC>[0m

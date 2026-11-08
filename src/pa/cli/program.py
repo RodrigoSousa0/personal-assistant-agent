@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -47,7 +48,7 @@ from pa.channel.telegram import (
 )
 from pa.channel.tools_commands import ToolsService
 from pa.channel.transport_language import cli_language
-from pa.cli import screens, voice
+from pa.cli import appearance, screens, voice
 from pa.cli.console import RichConsole
 from pa.cli.lazy_ask import LazyCliAsk
 from pa.cli.lifecycle import LifecycleContext, run_uninstall, run_update
@@ -66,6 +67,7 @@ from pa.cli.main import (
 )
 from pa.cli.pairing import pairing_approve, pairing_list
 from pa.cli.parser import ProgramParser
+from pa.cli.prefs import CliPrefs, PrefsLoad, load_prefs
 from pa.cli.render import Marker, Ui, t
 from pa.cli.service import ServiceContext, run_service
 from pa.cli.session import (
@@ -304,6 +306,8 @@ class ProgramSeams:
 _FLAG_VERBS = (
     "status",
     "doctor",
+    "skin",
+    "theme",
     "logs",
     "onboard",
     "pairing",
@@ -509,6 +513,20 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
             help="allow another account while John AI is already paired",
         )
         add_global_flags(sub, suppress=True)
+    skin = commands.add_parser(
+        "skin",
+        help="choose the colours of the command line",
+        description="Without a name, lists the four skins. With one, saves it in cli.json in the "
+        "data folder. JOHN_SKIN overrides it for one run.",
+    )
+    skin.add_argument("name", nargs="?", help="ember, harbor, ansi or mono")
+    theme = commands.add_parser(
+        "theme",
+        help="say whether your terminal background is dark or light",
+        description="Without a word, shows the setting. dark, light or auto is saved in cli.json "
+        "in the data folder. JOHN_THEME overrides it for one run.",
+    )
+    theme.add_argument("mode", nargs="?", help="dark, light or auto")
     status = commands.choices.get("status")
     if status is not None:
         status.add_argument(
@@ -769,9 +787,20 @@ def _stdin_tty(seams: ProgramSeams) -> bool:
     return (seams.stdin_tty or stdin_is_terminal)()
 
 
-def _ui(args: argparse.Namespace, seams: ProgramSeams) -> Ui:
+def _prefs(seams: ProgramSeams, settings: Settings | None = None) -> PrefsLoad:
+    """The owner's saved look (`cli.json`). Without settings (onboarding runs before there are
+    any) the data folder is the one the environment names; a folder that cannot be read gives the
+    defaults."""
+    try:
+        data_dir = (settings or load_settings(seams)).data_dir
+    except Exception:  # settings that cannot load must not stop a command from drawing
+        return PrefsLoad(CliPrefs())
+    return load_prefs(data_dir)
+
+
+def _ui(args: argparse.Namespace, seams: ProgramSeams, settings: Settings | None = None) -> Ui:
     stream = seams.stdout if seams.stdout is not None else sys.stdout
-    return build_ui(stream, seams.env, flags_from_args(args))
+    return build_ui(stream, seams.env, flags_from_args(args), prefs=_prefs(seams, settings).prefs)
 
 
 def _services(world: World, seams: ProgramSeams) -> SessionServices:
@@ -798,6 +827,8 @@ def run_program_command(
     elif command in {
         "status",
         "doctor",
+        "skin",
+        "theme",
         "logs",
         "pairing",
         "service",
@@ -808,7 +839,7 @@ def run_program_command(
         name = str(command)
     else:
         return None
-    ui = _ui(args, seams)
+    ui = _ui(args, seams, settings)
     read = seams.read or input
     return guarded(lambda: _dispatch(name, args, settings, ui, seams, read), ui)
 
@@ -823,6 +854,8 @@ def _dispatch(
 ) -> int:
     if name == "doctor":
         return _doctor(args, settings, ui, seams)
+    if name in {"skin", "theme"}:
+        return _appearance(name, args, settings, ui, seams)
     if name == "logs":
         return _logs(args, settings, ui, seams)
     if name == "pairing":
@@ -1135,7 +1168,7 @@ def run_bare_session(
 ) -> int:
     """`john` alone. Not set up: the card, and at a terminal an offer to start `onboard`."""
     seams = seams or ProgramSeams()
-    ui = _ui(args, seams)
+    ui = _ui(args, seams, settings)
     read = seams.read or input
     tty = _stdin_tty(seams)
     owner = settings.run_owner
@@ -1191,7 +1224,21 @@ def _doctor(args: argparse.Namespace, settings: Settings, ui: Ui, seams: Program
         ollama_url=settings.ollama_url,
         as_json=bool(args.json),
         out=_writer(seams),
+        prefs_problem=load_prefs(settings.data_dir).problem,
+        terminal=True,
     )
+
+
+def _appearance(
+    name: str, args: argparse.Namespace, settings: Settings, ui: Ui, seams: ProgramSeams
+) -> int:
+    """`john skin [name]` and `john theme [mode]`: saved in `cli.json` in the data folder. They
+    need no database, so they work before John AI is set up."""
+    loaded = load_prefs(settings.data_dir)
+    env = seams.env if seams.env is not None else os.environ
+    if name == "skin":
+        return appearance.run_skin(ui, settings.data_dir, args.name, loaded=loaded, env=env)
+    return appearance.run_theme(ui, settings.data_dir, args.mode, loaded=loaded, env=env)
 
 
 def _log_fetcher(
@@ -1502,7 +1549,7 @@ def first_run_for(
     seams = seams or ProgramSeams()
     if prog != "john":
         return first_run_gate(args, settings, print, secrets=seams.secrets)
-    ui = _ui(args, seams)
+    ui = _ui(args, seams, settings)
 
     def card(_line: str) -> None:
         screens.draw_not_set_up(ui, _searched(seams))

@@ -16,9 +16,9 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import TextIO
 
-from pa.cli import screens
+from pa.cli import appearance, screens
 from pa.cli.render import Marker, Ui, mask_id, t
-from pa.cli.theme import Flags, Profile, Role, build_console, detect_profile
+from pa.cli.theme import Flags, PrefsView, Profile, Role, build_console, detect_profile
 from pa.cli.views import (
     LogEntry,
     LogsView,
@@ -70,6 +70,12 @@ def add_global_flags(parser: argparse.ArgumentParser, *, suppress: bool = False)
         "--no-color", action="store_true", default=default, help="same as NO_COLOR=1"
     )
     parser.add_argument("--ascii", action="store_true", default=default, help="use ASCII symbols")
+    parser.add_argument(
+        "--screen-reader",
+        action="store_true",
+        default=default,
+        help="no art or animation, numbered menus",
+    )
 
 
 def flags_from_args(args: argparse.Namespace) -> Flags:
@@ -78,6 +84,7 @@ def flags_from_args(args: argparse.Namespace) -> Flags:
         ascii=bool(getattr(args, "ascii", False)),
         verbose=bool(getattr(args, "verbose", False)),
         json=bool(getattr(args, "json", False)),
+        screen_reader=bool(getattr(args, "screen_reader", False)),
     )
 
 
@@ -87,15 +94,17 @@ def build_ui(
     flags: Flags | None = None,
     *,
     in_session: bool = False,
+    prefs: PrefsView | None = None,
 ) -> Ui:
     """The `Ui` for this run. A stream that cannot carry the Unicode glyphs gets the ASCII set,
-    and its errors mode becomes `replace`, so a stray character can never raise on output."""
+    and its errors mode becomes `replace`, so a stray character can never raise on output. `prefs`
+    are the owner's saved skin, background and screen-reader choice (`pa.cli.prefs`)."""
     environment = os.environ if env is None else env
     flags = flags or Flags()
     with contextlib.suppress(AttributeError, OSError, ValueError):
         reconfigure = stream.reconfigure  # type: ignore[attr-defined]  # only a real text stream has it
         reconfigure(errors="replace")
-    profile: Profile = detect_profile(stream, environment, flags)
+    profile: Profile = detect_profile(stream, environment, flags, prefs=prefs)
     return Ui(
         build_console(profile, stream),
         profile,
@@ -147,14 +156,25 @@ def run_doctor(
     ollama_url: str,
     as_json: bool = False,
     out: Callable[[str], None] = _stdout,
+    prefs_problem: str | None = None,
+    terminal: bool = False,
 ) -> int:
     """`john doctor`: the checks as a list with the fix under each failure. Exit 1 when any
-    check failed; warnings are listed but do not fail."""
+    check failed; warnings are listed but do not fail. `terminal` adds the informational group
+    "This terminal" (skin, symbols, keyboard); it never changes the exit code."""
     if as_json:
         _emit_json(doctor_to_json(checks), out)
     else:
+        rows = (
+            appearance.build_terminal_rows(ui.profile, prefs_problem=prefs_problem)
+            if terminal
+            else ()
+        )
         screens.draw_doctor(
-            ui, build_doctor_view(checks, load=load, mode=mode), ollama_url=ollama_url
+            ui,
+            build_doctor_view(checks, load=load, mode=mode),
+            ollama_url=ollama_url,
+            terminal=rows,
         )
     return 1 if any(c.status.value == "fail" for c in checks) else 0
 
@@ -292,7 +312,7 @@ def guarded(
         return 0
     except PaError as exc:
         what, do = ERROR_COPY.get(exc.category.value, ERROR_COPY["permission_denied"])
-        ui.error(what, None, ui.fix_copy(do), category=exc.category.value)
+        ui.error_card(what, None, ui.fix_copy(do), category=exc.category.value)
         return 1
     except Exception as exc:
         screens.draw_unexpected(ui, exc)

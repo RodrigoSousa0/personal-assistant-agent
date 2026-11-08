@@ -1,0 +1,10 @@
+<ESC>[1;36m     _    ___    _   _   _   _<ESC>[0m<ESC>[1m         _      ___<ESC>[0m
+<ESC>[1;36m    | |  / _ \  | | | | | \ | |<ESC>[0m<ESC>[1m       / \    |_ _|<ESC>[0m
+<ESC>[1;36m _  | | | | | | | |_| | |  \| |<ESC>[0m<ESC>[1m      / _ \    | |<ESC>[0m
+<ESC>[1;36m| |_| | | |_| | |  _  | | |\  |<ESC>[0m<ESC>[1m     / ___ \   | |<ESC>[0m
+<ESC>[1;36m \___/   \___/  |_| |_| |_| \_|<ESC>[0m<ESC>[1m    /_/   \_\ |___|<ESC>[0m
+<ESC>[1mJohn AI setup<ESC>[0m | personal mode | owner_demo
+
+Takes about 3 minutes. Nothing leaves this computer except calls to Telegram.
+Stop any time with Ctrl-C. Run <ESC>[1mjohn onboard<ESC>[0m again to continue where you
+stopped.

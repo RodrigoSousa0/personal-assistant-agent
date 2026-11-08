@@ -1,0 +1,9 @@
+<ESC>[38;2;255;226;154m     ██╗ ██████╗ ██╗  ██╗███╗   ██╗<ESC>[0m<ESC>[38;2;255;143;163m    █████╗ ██╗<ESC>[0m
+<ESC>[38;2;255;226;154m     ██║██╔═══██╗██║  ██║████╗  ██║<ESC>[0m<ESC>[38;2;255;143;163m   ██╔══██╗██║<ESC>[0m   <ESC>[1mJohn AI setup<ESC>[0m
+<ESC>[38;2;249;199;79m     ██║██║   ██║███████║██╔██╗ ██║<ESC>[0m<ESC>[38;2;255;143;163m   ███████║██║<ESC>[0m   <ESC>[38;2;163;158;147m7 steps, about 3 minutes<ESC>[0m
+<ESC>[38;2;248;150;30m██   ██║██║   ██║██╔══██║██║╚██╗██║<ESC>[0m<ESC>[38;2;255;143;163m   ██╔══██║██║<ESC>[0m
+<ESC>[38;2;243;114;44m╚█████╔╝╚██████╔╝██║  ██║██║ ╚████║<ESC>[0m<ESC>[38;2;255;143;163m   ██║  ██║██║<ESC>[0m   personal mode<ESC>[38;2;163;158;147m · <ESC>[0mowner_demo
+<ESC>[38;2;243;114;44m ╚════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝<ESC>[0m<ESC>[38;2;255;143;163m   ╚═╝  ╚═╝╚═╝<ESC>[0m
+
+Takes about 3 minutes. Nothing leaves this computer except calls to Telegram.
+Stop any time with Ctrl-C. Run <ESC>[1mjohn onboard<ESC>[0m again to continue where you stopped.

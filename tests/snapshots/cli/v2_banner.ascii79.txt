@@ -1,0 +1,11 @@
+<ESC>[1;36m     _    ___    _   _   _   _<ESC>[0m<ESC>[1m         _      ___<ESC>[0m
+<ESC>[1;36m    | |  / _ \  | | | | | \ | |<ESC>[0m<ESC>[1m       / \    |_ _|<ESC>[0m
+<ESC>[1;36m _  | | | | | | | |_| | |  \| |<ESC>[0m<ESC>[1m      / _ \    | |<ESC>[0m
+<ESC>[1;36m| |_| | | |_| | |  _  | | |\  |<ESC>[0m<ESC>[1m     / ___ \   | |<ESC>[0m
+<ESC>[1;36m \___/   \___/  |_| |_| |_| \_|<ESC>[0m<ESC>[1m    /_/   \_\ |___|<ESC>[0m
+<ESC>[1mJohn AI<ESC>[0m 0.1.0 | personal mode | owner_demo | Wed 28 Oct 14:32
+
+<ESC>[32m+<ESC>[0m John AI is running  last tick 12 s ago
+<ESC>[32m+<ESC>[0m 2 open tasks        1 proposed task to review
+
+Type <ESC>[1mjohn help<ESC>[0m for commands, <ESC>[1m/quit<ESC>[0m to leave.

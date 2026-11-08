@@ -30,6 +30,7 @@ from pa.channel.owner_text import ascii_line
 from pa.cli import screens, voice
 from pa.cli.local_channel import LocalOwnerChannel, LocalResult, ReplyKind
 from pa.cli.render import Marker, Ui, mask_id, short_id, strip_controls, t
+from pa.cli.reply import Reply
 from pa.cli.theme import ASCII, Role
 from pa.cli.views import (
     InboxEntry,
@@ -61,6 +62,7 @@ __all__ = [
 ]
 
 PICK_MAX = 9
+WORKING_LINE = "Working on it..."  # the screen reader's one line while the model answers
 CACHE_S = 2.0
 _READ_ONLY = frozenset(spec.name for spec in voice.COMMANDS if not spec.mutating)
 _NO_HISTORY = frozenset({"approve", "correct", "reissue"})
@@ -355,6 +357,8 @@ class Session:
         """Plain words go through the owner router like a Telegram message: a greeting gets the
         help text, a question the answer. The answer is model text: controls are stripped."""
         ui = self._ui
+        if ui.profile.screen_reader:
+            ui.line(WORKING_LINE)  # no animation: one line, then the result (v2 section 5.4)
         with ui.spinner(f"Thinking{ui.glyphs.ellipsis}"):
             result: LocalResult = self._s.channel.run(text)
         if result.refused:
@@ -363,6 +367,11 @@ class Session:
             return
         if result.kind is ReplyKind.QUESTION and not self._s.channel.can_ask:
             screens.draw_free_text(ui)
+            return
+        reply = result.reply
+        if reply is not None and (ui.profile.decor or ui.profile.screen_reader):
+            self._draw_turn(reply)
+            self._cache.at = -1.0
             return
         plain = ui.glyphs is ASCII  # the marker emoji of a result line have ASCII twins
         for piece in result.text.splitlines():
@@ -377,6 +386,33 @@ class Session:
                 if clean:
                     ui.line(ascii_line(clean) if plain else clean)
         self._cache.at = -1.0  # a recorded session may have changed what completes
+
+    def _draw_turn(self, reply: Reply) -> None:
+        """A turn on a terminal or for a screen reader (v2 section 2.7): the model's words in the
+        gutter under the code-written label, a blank line, then the result lines behind their
+        record bars. Model text is never drawn as a system line (P13): the bars are drawn from
+        `reply.records` and from the confirmation lines, both written by code."""
+        ui = self._ui
+        if reply.model.strip():
+            ui.reply(reply.model)
+        if reply.records:
+            if reply.model.strip():
+                ui.blank()
+            ui.records(reply.records)
+        for line in reply.private.splitlines():
+            clean = strip_controls(line).strip()
+            if clean:
+                ui.blank()
+                ui.line(clean)
+        confirmed = [
+            clean
+            for line in self._s.channel.confirm_pending()
+            if (clean := strip_controls(line).strip())
+        ]
+        if confirmed:
+            if reply.model.strip() or reply.records:
+                ui.blank()
+            ui.records(confirmed)
 
     def _forget(self, argument: str) -> None:
         """`/forget chat` explains, then asks; `/forget chat confirm` is the exact line that

@@ -9,8 +9,10 @@ move the cursor or change what the owner reads.
 
 The heading, aligned `marker label detail` row and indented fix line follow the helpers of Hermes
 `hermes_cli/status.py` and `doctor_report.py` (NousResearch/hermes-agent at commit
-5938f04aacee521c07e6e896f68b9e33f33a3697, MIT, see docs/upstream-reuse.md); the rest is this
-project's own.
+5938f04aacee521c07e6e896f68b9e33f33a3697, MIT, see docs/upstream-reuse.md). The title inlined in
+the top rule of a panel (`Ui.panel`, `Ui.error_card`) is the idea of Hermes
+`hermes_cli/cli_panel.py` at 40804ce4074c561220c4a766e116e07b4873b1c3 (idea only, nothing copied);
+the rest is this project's own.
 
 Layout is computed here, in terminal cells (`rich.cells.cell_len`), after the glyph set was chosen,
 so a row aligns on a Unicode and on an ASCII console. Rich only emits the styled text.
@@ -37,7 +39,20 @@ from rich.live import Live
 from rich.status import Status
 from rich.text import Text
 
-from pa.cli.theme import Glyphs, Profile, Role, readline_safe
+from pa.channel.owner_text import GLYPHS as _TELEGRAM_GLYPHS
+from pa.channel.owner_text import Mark, RecordLine
+from pa.channel.owner_text import Marker as _ReplyMarker
+from pa.cli import art
+from pa.cli.theme import (
+    RESULT_MARKERS,
+    Glyphs,
+    Profile,
+    ResultKind,
+    Role,
+    ascii_safe,
+    readline_safe,
+    result_glyph,
+)
 from pa.core.clock import OWNER_TIMEZONE
 from pa.ops.install import owner_command
 
@@ -53,6 +68,7 @@ __all__ = [
     "fmt_ago",
     "fmt_clock",
     "fmt_clock_time",
+    "fmt_day_time",
     "fmt_in",
     "fmt_when",
     "mask_id",
@@ -288,6 +304,16 @@ def fmt_when(value: datetime | date | None, now: datetime, *, uncertain: bool = 
     return label + clock + (" (uncertain)" if uncertain else "")
 
 
+def fmt_day_time(value: datetime, sep: str = " ") -> str | None:
+    """`Wed 28 Oct 14:32` in Brussels (`sep` goes between the date and the time), or None when the
+    value is naive or absurd. For the clock beside the banner."""
+    local = _local(value)
+    if local is None:
+        return None
+    day = f"{_WEEKDAYS[local.weekday()]} {local.day} {_MONTHS[local.month - 1]}"
+    return f"{day}{sep}{local:%H:%M}"
+
+
 def fmt_clock_time(value: datetime) -> str:
     """`14:13:02` local, for the activity log."""
     local = _local(value)
@@ -343,6 +369,61 @@ _OWNER_VERBS = (
 )
 _SLASH_COMMAND = re.compile(rf"`/({_OWNER_VERBS})((?: [^`]*)?)`")
 _SHELL_COMMAND = re.compile(rf"`john ({_OWNER_VERBS})((?: [^`]*)?)`")
+
+
+_BOX_AND_BLOCK = range(0x2500, 0x25A0)  # box drawing and block elements
+
+
+def model_line(text: str) -> str:
+    """One line of model text made safe for the gutter: controls, escape and bidi characters
+    become spaces or vanish (`strip_controls`), and box-drawing and block characters are removed,
+    so the text cannot draw a record bar or a panel edge (P13)."""
+    return "".join(char for char in strip_controls(text) if ord(char) not in _BOX_AND_BLOCK)
+
+
+_KIND_OF_MARKER = {
+    _ReplyMarker.DONE: ResultKind.DONE,
+    _ReplyMarker.FAILED: ResultKind.NOT_DONE,
+    _ReplyMarker.UNKNOWN: ResultKind.UNKNOWN,
+    _ReplyMarker.WAITING: ResultKind.WAITING,
+    _ReplyMarker.PROGRESS: ResultKind.IN_PROGRESS,
+    _ReplyMarker.REMINDER: ResultKind.REMINDER,
+    _ReplyMarker.NEW: ResultKind.NEW_TASK,
+}
+
+
+def _classify(line: str) -> tuple[ResultKind | None, str, tuple[tuple[int, int], ...]]:
+    """The kind of a code-written result line from its first symbol (the marker emoji of
+    Telegram's result lines), the rest of the line, and the bold spans of its title shifted to the
+    rest. A line that starts with no marker has no kind. Only the first symbol is read, never a
+    word."""
+    spans = tuple(
+        (span.start, span.end)
+        for span in (line.spans if isinstance(line, RecordLine) else ())
+        if span.mark is Mark.STRONG
+    )
+    ordered = sorted(_TELEGRAM_GLYPHS.items(), key=lambda item: -len(item[1][0]))
+    for marker, (emoji, _ascii) in ordered:
+        if line.startswith(emoji):
+            cut = len(emoji) + (1 if line[len(emoji) :].startswith(" ") else 0)
+            shifted = tuple((a - cut, b - cut) for a, b in spans if a >= cut)
+            return _KIND_OF_MARKER[marker], line[cut:], shifted
+    return None, line, spans
+
+
+def _styled_rest(rest: str, spans: tuple[tuple[int, int], ...], *, bold: bool) -> Text:
+    """The words of a result line: the title spans bold on a terminal, everything else plain.
+    Controls are stripped; nothing is read as markup."""
+    out: list[Part] = []
+    cursor = 0
+    for start, end in sorted(spans):
+        if start < cursor or end > len(rest):
+            continue
+        out.append(rest[cursor:start])
+        out.append((rest[start:end], Role.BOLD) if bold else rest[start:end])
+        cursor = end
+    out.append(rest[cursor:])
+    return t(*out)
 
 
 # --- building blocks --------------------------------------------------------------------------
@@ -454,6 +535,7 @@ class Ui:
     clock: Callable[[], float] = field(default=time.monotonic)
     _blank_pending: bool = field(default=False, init=False)
     _printed: bool = field(default=False, init=False)
+    _after_rule: bool = field(default=False, init=False)  # the title strip's rule was just drawn
 
     # --- low level ----------------------------------------------------------------------------
 
@@ -466,6 +548,7 @@ class Ui:
         return self.profile.glyphs
 
     def _emit(self, line: Text) -> None:
+        self._after_rule = False
         if self._blank_pending and self._printed:
             self.console.print(Text(), soft_wrap=True)
         self._blank_pending = False
@@ -475,7 +558,11 @@ class Ui:
         self.console.print(line, soft_wrap=True, crop=False, overflow="ignore", no_wrap=True)
 
     def blank(self) -> None:
-        """At most one blank line in a row, never at the start of the output."""
+        """At most one blank line in a row, never at the start of the output, and none under the
+        title strip, whose rule already separates it from what follows."""
+        if self._after_rule:
+            self._after_rule = False
+            return
         self._blank_pending = True
 
     def flush_blank(self) -> None:
@@ -581,14 +668,25 @@ class Ui:
 
     # --- structure ----------------------------------------------------------------------------
 
-    def title(self, name: str, *facts: str | tuple[str, Role]) -> None:
+    def title(
+        self,
+        name: str,
+        *facts: str | tuple[str, Role],
+        screen: str | None = None,
+        strip_only: bool = False,
+    ) -> None:
         """The product name and facts after a middle dot, muted unless a fact carries its own
         role (`demo mode` is a warning). A long owner name is cut so the line never passes the
-        width."""
+        width. On a terminal (`Profile.decor`) it is the title strip instead: the same name and
+        facts with a rule under them. `screen` names the screen when `name` is only the product;
+        `strip_only` draws nothing in a pipe, for a screen that has no v1 title line."""
+        head = [(fact, Role.MUTED) if isinstance(fact, str) else fact for fact in facts]
+        if self.profile.decor:
+            self.strip(name, head, screen=screen)
+            return
+        if strip_only:
+            return
         sep = f" {self.glyphs.sep} "
-        head: list[tuple[str, Role]] = [
-            (fact, Role.MUTED) if isinstance(fact, str) else fact for fact in facts
-        ]
 
         def length() -> int:
             return cell_len(name) + sum(cell_len(sep + text) for text, _ in head)
@@ -603,6 +701,34 @@ class Ui:
         for text, role in head:
             out = t(out, (sep, Role.MUTED), (text, role))
         self._emit(out)
+
+    def strip(
+        self, name: str, facts: Sequence[tuple[str, Role]], *, screen: str | None = None
+    ) -> None:
+        """The title strip (v2 section 4.0): the brand glyph and the screen name on the left, the
+        facts right-aligned, a rule under them. When both do not fit the facts move under the
+        name. Decoration (P12): the words are the v1 title line's."""
+        glyphs = self.glyphs
+        left = t((glyphs.brand, Role.BRAND2), " ")
+        if name == "John AI" or name.startswith("John AI "):
+            rest = name.removeprefix("John AI").strip() or (screen or "")
+            left = t(left, ("John AI", Role.ACCENT), " " if rest else "", (rest, Role.BOLD))
+        else:
+            left = t(left, (name, Role.BOLD))
+        sep = f" {glyphs.sep} "
+        facts_text = t()
+        for index, (text, role) in enumerate(facts):
+            facts_text = t(facts_text, (sep, Role.MUTED) if index else "", (text, role))
+        # Facts never pass the width; when they do not fit beside the name they go under it.
+        if not facts:
+            self._emit(left)
+        elif _w(left) + 2 + _w(facts_text) <= self.width:
+            self._emit(t(left, " " * (self.width - _w(left) - _w(facts_text)), facts_text))
+        else:
+            self._emit(left)
+            self._emit(t(" " * INDENT, self.clip(facts_text, self.width - INDENT)))
+        self._emit(t((glyphs.rule * self.width, Role.BORDER)))
+        self._after_rule = True
 
     def heading(self, text: str, count: int | None = None, *, indent: int = 0) -> None:
         extra = "" if count is None else f" ({count})"
@@ -763,8 +889,14 @@ class Ui:
         room = self.width - 2 * INDENT
         self._emit(t(" " * (2 * INDENT), t(shorten(text.plain, room, self.glyphs))))
 
-    def panel(self, lines: Sequence[Text | str], *, title: str | None = None) -> None:
-        """The single panel style: a rounded box, muted border, bold title, indented by 2. The
+    def panel(
+        self,
+        lines: Sequence[Text | str],
+        *,
+        title: str | Text | None = None,
+        border: Role = Role.BORDER,
+    ) -> None:
+        """The single panel style: a rounded box, `border` role, bold title, indented by 2. The
         box is `min(width - 2, 64)` cells wide counting the indent. A line holding a URL is
         never cut, so the box grows to hold it."""
         box = self.glyphs.box
@@ -779,9 +911,9 @@ class Ui:
             for line in wrapped
         ]
         inner = max([inner, *(_w(line) for line in wrapped)])
-        border = Role.MUTED
         if title:
-            head = t((box.top_left + box.top + " ", border), (title, Role.BOLD), (" ", border))
+            title_text = t((title, Role.BOLD)) if isinstance(title, str) else title
+            head = t((box.top_left + box.top + " ", border), title_text, (" ", border))
             fill = inner + 4 - _w(head) - 1
             top = t(head, (box.top * max(fill, 1) + box.top_right, border))
         else:
@@ -818,6 +950,124 @@ class Ui:
             self.para(f"(category: {category})", indent=INDENT, muted=True)
         steps = (do,) if isinstance(do, Fix) else tuple(do or ())
         self.fix(*steps, indent=INDENT)
+
+    def error_card(
+        self,
+        what: str | Text,
+        why: str | Text | None = None,
+        do: Fix | Sequence[Fix] | None = None,
+        *,
+        category: str | None = None,
+        joined: bool = False,
+    ) -> None:
+        """An error after which the command ends (v2 section 4.6): on a terminal a panel whose
+        border is `error` and whose title is the marker and the "what happened" sentence, with the
+        why and the fix inside. The marker and the words carry the meaning; the border colour only
+        repeats it (P3). Without a terminal it is the three lines of `error`; `joined` keeps one
+        line where the v1 copy was one sentence."""
+        if not self.profile.decor:
+            if joined and why:
+                self.error(t(what, " ", why), None, do, category=category)
+            else:
+                self.error(what, why, do, category=category)
+            return
+        glyphs = self.glyphs
+        sentence = what if isinstance(what, str) else what.plain
+        head = t((glyphs.failed, Role.ERROR), " ", (sentence, Role.BOLD))
+        # A sentence too long for the title goes in the body, so the top rule never overflows.
+        room = min(self.width - INDENT, PANEL_MAX) - INDENT - 4
+        in_title = _w(head) + 4 <= room
+        body: list[Text] = [] if in_title else [head]
+        if why:
+            body.append(t(why) if isinstance(why, str) else why)
+        if self.verbose and category:
+            body.append(t((f"(category: {category})", Role.MUTED)))
+        steps = (do,) if isinstance(do, Fix) else tuple(do or ())
+        arrow = t((glyphs.fix, Role.MUTED), " ")
+        for item in steps:  # a fix that wraps hangs under its first word, as outside a card
+            for index, piece in enumerate(wrap_text(item.text, room - _w(arrow))):
+                body.append(t(arrow, piece) if index == 0 else t(" " * _w(arrow), piece))
+        self.panel(body, title=head if in_title else None, border=Role.ERROR)
+
+    # --- the banner, the reply and the setup bar -----------------------------------------------
+
+    def banner(self, facts: art.BannerFacts, *, small: bool = False) -> bool:
+        """The banner (v2 section 1.1): drawn only on a terminal, never in a pipe, `--json` or the
+        screen-reader profile (`Profile.decor`). Returns whether it was drawn; the caller prints
+        the v1 title line otherwise."""
+        if not self.profile.decor:
+            return False
+        glyphs = self.glyphs
+        lines = art.banner(
+            self.profile, facts, ellipsis=glyphs.ellipsis, sep=glyphs.sep, small=small
+        )
+        for line in lines:
+            self._emit(line)
+        return bool(lines)
+
+    def reply(self, model_text: str) -> None:
+        """The model's words (P13): the code-written label `John AI`, then the text in a muted
+        gutter, unstyled, wrapped, with box and block characters removed so it cannot draw a bar
+        or a panel. Markup and escape sequences are only ever literal text here. A screen reader
+        gets the label and the plain lines."""
+        reader = self.profile.screen_reader
+        self._emit(t(("John AI", Role.ACCENT)))
+        gutter = self.glyphs.gutter
+        room = self.width - (0 if reader else INDENT + 2)
+        for raw in model_text.splitlines():
+            line = " ".join(model_line(raw).split())
+            for piece in wrap_text(t(line), room) if line else [t()]:
+                if reader:
+                    self._emit(piece)
+                elif piece.plain:
+                    self._emit(t(" " * INDENT, (gutter, Role.MUTED), " ", piece))
+                else:
+                    self._emit(t(" " * INDENT, (gutter, Role.MUTED)))
+
+    def records(self, lines: Sequence[str]) -> None:
+        """The result lines code wrote under a reply. On a terminal each sits behind a record bar
+        in its marker's role, with the marker of the terminal's tier (emoji, one-cell glyph or
+        ASCII); a screen reader gets the words alone (the label says what the marker did). The bar
+        is drawn only here, for lines code wrote: nothing the model writes reaches this method."""
+        for line in lines:
+            kind, rest, spans = _classify(line)
+            if self.profile.screen_reader:
+                for piece in wrap_text(_styled_rest(rest, spans, bold=False), self.width):
+                    self._emit(piece)
+                continue
+            if not self.profile.unicode:
+                rest = ascii_safe(rest)
+            glyph = result_glyph(self.profile, kind) if kind is not None else ""
+            role = RESULT_MARKERS[kind].role if kind is not None else Role.MUTED
+            lead = t((glyph, role), " ") if glyph else t()
+            body = t(lead, _styled_rest(rest, spans, bold=True))
+            room = self.width - INDENT - 2
+            hang = " " * _w(lead)
+            for index, piece in enumerate(wrap_text(body, room, room)):
+                bar = t(" " * INDENT, (self.glyphs.record_bar, role), " ")
+                self._emit(t(bar, piece) if index == 0 else t(bar, hang, piece))
+
+    def progress(self, done: int, total: int) -> None:
+        """The setup progress bar: `ok` for done, `muted` for the rest. Decoration (P12): the
+        sentence above it says the same."""
+        glyphs = self.glyphs
+        count = f"{done}/{total}"
+        width = max(self.width - 2 - len(count), 4)
+        filled = min(width, -(-width * done // total)) if total else 0
+        self._emit(
+            t(
+                (glyphs.bar_fill * filled, Role.OK),
+                (glyphs.bar_rest * (width - filled), Role.MUTED),
+                "  ",
+                (count, Role.BOLD),
+            )
+        )
+
+    def step_rule(self, text: str) -> None:
+        """A step header between rules in `accent` (v2 section 4.2)."""
+        rule = self.glyphs.step_rule
+        head = t((rule * 2 + " ", Role.ACCENT), (text, Role.ACCENT), " ")
+        self._emit(t(head, (rule * max(self.width - _w(head), 2), Role.ACCENT)))
 
     # --- feedback -----------------------------------------------------------------------------
 

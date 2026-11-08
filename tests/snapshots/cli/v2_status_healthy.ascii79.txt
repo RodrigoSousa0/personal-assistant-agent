@@ -1,0 +1,19 @@
+<ESC>[36m*<ESC>[0m <ESC>[1;36mJohn AI<ESC>[0m <ESC>[1mstatus<ESC>[0m                                     personal mode | owner_demo
+-------------------------------------------------------------------------------
+<ESC>[32m+<ESC>[0m <ESC>[1mHealthy.<ESC>[0m 1 thing is waiting for you: <ESC>[1mjohn tasks<ESC>[0m
+
+<ESC>[1;36mRuntime<ESC>[0m
+  <ESC>[32m+<ESC>[0m John AI            running, last tick 12 s ago
+<ESC>[1;36mModel<ESC>[0m
+  <ESC>[32m+<ESC>[0m pa-qwen3.5-4b:8k   loaded, context 8192
+  <ESC>[32m+<ESC>[0m Search             finds your words and their meaning
+<ESC>[1;36mSources<ESC>[0m
+  <ESC>[32m+<ESC>[0m Gmail              last read 6 min ago
+  <ESC>[32m+<ESC>[0m Google Calendar    last read 6 min ago
+<ESC>[1;36mTelegram<ESC>[0m
+  <ESC>[32m+<ESC>[0m <ESC>[36m@john_example_bot<ESC>[0m  paired with <ESC>[36m*****4821<ESC>[0m, last poll 3 s ago
+<ESC>[1;36mTasks<ESC>[0m
+  <ESC>[32m+<ESC>[0m Open               2
+  <ESC>[33m!<ESC>[0m Proposed tasks     1 waiting for your decision
+      -> <ESC>[1mjohn tasks<ESC>[0m
+  <ESC>[32m+<ESC>[0m Approvals          none waiting

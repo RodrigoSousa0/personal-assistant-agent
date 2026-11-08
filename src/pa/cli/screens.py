@@ -16,14 +16,18 @@ from zoneinfo import ZoneInfo
 from rich.cells import cell_len
 from rich.text import Text
 
+from pa import __version__
 from pa.channel import tools_text
 from pa.cli import voice
+from pa.cli.appearance import TerminalRow, draw_terminal_group
+from pa.cli.art import BannerFacts
 from pa.cli.render import (
     Column,
     Fix,
     Marker,
     Row,
     Ui,
+    fmt_day_time,
     fmt_in,
     fmt_when,
     plural,
@@ -113,11 +117,66 @@ def draw_demo_block(ui: Ui, env_path: str | None) -> None:
     ui.fix(ui.fix_copy(f"To use your own accounts, set `PA_MODE=personal` in {where}"), indent=2)
 
 
-def draw_banner(ui: Ui, view: BannerView, *, tab_hint: bool) -> None:
-    demo = view.mode == "fixture"
-    ui.title(
-        "John AI", (mode_label(view.mode), Role.WARN) if demo else mode_label(view.mode), view.owner
+def mode_fact(ui: Ui, mode: str, owner: str | None) -> Text:
+    """ "personal mode", the owner and a separator, with the mode in `warn` when it is demo mode."""
+    shown = (mode_label(mode), Role.WARN) if mode == "fixture" else mode_label(mode)
+    sep = f" {ui.glyphs.sep} "
+    return t(shown, (sep, Role.MUTED), owner) if owner else t(shown)
+
+
+def banner_facts(
+    ui: Ui, title: str, *, mode: str | None, owner: str, now: datetime | None, version: str
+) -> BannerFacts:
+    """The facts beside the art (v2 section 1.1): product and version, the mode and owner, the
+    local date and time. Facts only: nothing that changes between runs, nothing from the network."""
+    sep = f" {ui.glyphs.sep} "
+    facts: list[Text] = []
+    if mode is not None:
+        facts.append(mode_fact(ui, mode, owner))
+    clock = None if now is None else fmt_day_time(now, sep if ui.profile.unicode else " ")
+    if clock:
+        facts.append(t((clock, Role.MUTED)))
+    return BannerFacts(
+        t((title, Role.BOLD), " ", (version, Role.MUTED)),
+        t(("your local assistant", Role.MUTED)),
+        tuple(facts),
     )
+
+
+def draw_john_help(ui: Ui, text: str, groups: Sequence[str], *, version: str = __version__) -> None:
+    """`john --help` on a terminal: the small banner, then the plain help text with its group
+    headings in `accent` and each verb or flag in `cmd`. Nothing is added or reworded (P12): the
+    plain text is `parser.john_help()`."""
+    facts = BannerFacts(
+        t(("John AI", Role.BOLD), " ", (version, Role.MUTED)),
+        facts=(t(("your local assistant", Role.MUTED)),),
+    )
+    if ui.banner(facts, small=True):
+        ui.blank()
+    headings = {*groups, "Options (before or after the command)"}
+    for line in text.splitlines():
+        if line in headings:
+            ui.heading(line)
+        elif line.startswith("  ") and not line.startswith("   ") and line.strip():
+            verb = line.split()[0]
+            gap = len(line) - len(line.lstrip()) + len(verb)
+            tail = line[gap:]
+            ui.line(t("  ", (verb, Role.CMD), tail))
+        else:
+            ui.line(t(line)) if line else ui.blank()
+
+
+def draw_banner(ui: Ui, view: BannerView, *, tab_hint: bool, version: str = __version__) -> None:
+    demo = view.mode == "fixture"
+    facts = banner_facts(
+        ui, "John AI", mode=view.mode, owner=view.owner, now=view.now, version=version
+    )
+    if not ui.banner(facts):
+        ui.title(
+            "John AI",
+            (mode_label(view.mode), Role.WARN) if demo else mode_label(view.mode),
+            view.owner,
+        )
     ui.blank()
     width = max(len(row.text) for row in view.rows) + 2
     for row in view.rows:
@@ -146,6 +205,8 @@ def _muted_copy(ui: Ui, text: str) -> Text:
 
 
 def draw_help(ui: Ui, topic: str | None = None) -> None:
+    if topic is None:
+        ui.title("John AI help", "type a command, or ask", strip_only=True)
     if topic is not None:
         spec = voice.spec_for(topic.lstrip("/").lower())
         if spec is None:
@@ -418,7 +479,10 @@ def _verdict_rest(ui: Ui, view: StatusView) -> tuple[str, Text | str]:
 def draw_status(ui: Ui, view: StatusView) -> None:
     demo = view.mode == "fixture"
     ui.title(
-        "John AI", (mode_label(view.mode), Role.WARN) if demo else mode_label(view.mode), view.owner
+        "John AI",
+        (mode_label(view.mode), Role.WARN) if demo else mode_label(view.mode),
+        view.owner,
+        screen="status",
     )
     ui.blank()
     head, rest = _verdict_rest(ui, view)
@@ -477,7 +541,13 @@ _DOCTOR_MARKER = {
 }
 
 
-def draw_doctor(ui: Ui, view: DoctorView, *, ollama_url: str) -> None:
+def draw_doctor(
+    ui: Ui,
+    view: DoctorView,
+    *,
+    ollama_url: str,
+    terminal: Sequence[TerminalRow] = (),
+) -> None:
     ui.title("John AI health check", mode_label(view.mode))
     ui.blank()
     all_rows = [Row(_DOCTOR_MARKER[r.status], r.label) for _, group in view.groups for r in group]
@@ -504,6 +574,8 @@ def draw_doctor(ui: Ui, view: DoctorView, *, ollama_url: str) -> None:
                 label_width=width,
                 verbose=row.name,
             )
+    if terminal:
+        draw_terminal_group(ui, terminal, label_width=width)
     ui.blank()
     if view.problems:
         ui.verdict(
@@ -637,10 +709,15 @@ def draw_sections(ui: Ui, view: SectionsView) -> None:
         ui.note(Marker.DONE, "Everything is set up. Start John AI: ", ui.cmd("run"))
 
 
-def draw_not_set_up(ui: Ui, searched: Sequence[str] = ()) -> None:
+def draw_not_set_up(ui: Ui, searched: Sequence[str] = (), *, version: str = __version__) -> None:
     """The first-run card. `searched` names the folders a `.env` was looked for in, so a person
     who has one somewhere else can see why it was not used."""
-    ui.line(t(("John AI", Role.ACCENT), " isn't set up yet."))
+    card = BannerFacts(
+        t(("John AI", Role.BOLD), " ", (version, Role.MUTED)),
+        facts=(t(("not set up yet", Role.WARN)),),
+    )
+    if not ui.banner(card, small=True):  # the small letters and the one fact, on a terminal
+        ui.line(t(("John AI", Role.ACCENT), " isn't set up yet."))
     ui.blank()
     if ui.profile.compact:
         ui.para(
@@ -668,10 +745,11 @@ def draw_stopped(ui: Ui, done: Sequence[str], resume: str | None) -> None:
 
 
 def draw_unexpected(ui: Ui, exc: BaseException) -> None:
-    ui.error(
-        "Something unexpected went wrong. No details are printed, to keep your data private.",
-        None,
+    ui.error_card(
+        "Something unexpected went wrong.",
+        "No details are printed, to keep your data private.",
         ui.fix_copy("Run it again with `--verbose` for the error type and place."),
+        joined=True,
     )
     if ui.verbose:
         place = type(exc).__module__

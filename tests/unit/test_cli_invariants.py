@@ -284,27 +284,33 @@ def test_no_secret_or_content_in_status_logs_banner_or_pairing() -> None:
             assert "•••••4821" in out or "4821" not in out
 
 
-# --- the style system lives in two modules ------------------------------------------------
+# --- the style system lives in three modules ---------------------------------------------
 
 GLYPHS = "✓✗○–→›•·…╭╮╰╯│─"
+NEW_GLYPHS = "◆━╌▌┊❯●"  # the v2 glyph set (brand, step rule, progress, record bar, gutter marks)
+ART = "█╗╔═╝║╚╻┏┓┃┣┫┛┗╹"  # the banner letters: `art.py` only
+HEX_COLOUR = re.compile(r"#[0-9A-Fa-f]{6}\b")
 COLOUR_IN_A_STRING = re.compile(r"""["'][^"']*\b(red|green|yellow|cyan|magenta|blue)\b""")
 
 
-def test_no_colour_ansi_or_glyph_literal_outside_the_theme() -> None:
-    """P7: colours, escapes and glyphs are named in `theme.py` only. `render.py` and the screens
-    use a Role or a Marker."""
+def test_no_colour_ansi_hex_or_glyph_literal_outside_the_theme_and_the_art() -> None:
+    """P7: colours (names and hex values), escapes and glyphs are named in `theme.py` only, and the
+    banner letters in `art.py` only. `render.py` and the screens use a Role or a Marker."""
     offenders: list[str] = []
     for path in sorted(SRC.glob("*.py")):
-        if path.name == "theme.py":
-            continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            code = line.split("#", 1)[0]
-            if "\x1b" in line or "\\x1b" in line or "\\033" in line:
-                offenders.append(f"{path.name}:{number}: escape")
-            if any(glyph in code for glyph in GLYPHS):
-                offenders.append(f"{path.name}:{number}: glyph")
-            if COLOUR_IN_A_STRING.search(code) and "Role" not in code:
-                offenders.append(f"{path.name}:{number}: colour name")
+            code = line.split("#", 1)[0] if not HEX_COLOUR.search(line) else line
+            if path.name != "theme.py":
+                if "\x1b" in line or "\\x1b" in line or "\\033" in line:
+                    offenders.append(f"{path.name}:{number}: escape")
+                if path.name != "art.py" and any(glyph in code for glyph in GLYPHS + NEW_GLYPHS):
+                    offenders.append(f"{path.name}:{number}: glyph")
+                if HEX_COLOUR.search(line):
+                    offenders.append(f"{path.name}:{number}: hex colour")
+                if COLOUR_IN_A_STRING.search(code) and "Role" not in code:
+                    offenders.append(f"{path.name}:{number}: colour name")
+            if path.name != "art.py" and any(char in code for char in ART):
+                offenders.append(f"{path.name}:{number}: art character")
     assert not offenders, offenders
 
 
