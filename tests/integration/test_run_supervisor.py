@@ -1761,3 +1761,45 @@ async def test_the_outbox_pass_offers_the_google_consent_notice(
         await rig.vt.run_for(timedelta(minutes=2))
 
     assert calls and all(adapter is channel.adapter for adapter in calls)
+
+
+@pytest.mark.anyio
+async def test_a_rate_limited_sync_logs_the_call_reason_header_and_backoffs_and_shows_the_sentence(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from pa.connectors.base import RateLimited
+    from pa.ops.logging import ACTIVITY_LOGGER, parse_activity_line
+
+    caplog.set_level(logging.INFO, logger=ACTIVITY_LOGGER)
+    db = tmp_path / "pa.db"
+    seed(db, ("conn_bad", "fake_mail"))
+    vt = VirtualTime()
+    limited = RateLimited(
+        "gmail rate limited on messages.get (HTTP 403, reason userRateLimitExceeded, "
+        "no Retry-After)",
+        reason="userRateLimitExceeded",
+        call="messages.get",
+    )
+    limited.backoffs = 3
+    bad, _ = provider(vt, query="bad", fail_with=limited)
+    rig = make_rig(tmp_path, {"conn_bad": bad}, db=db)
+    rig.vt = vt
+    rig.parts.clock, rig.parts.sleep = vt.clock, vt.sleep
+    async with running(rig.supervisor()) as sup:
+        await vt.run_for(HOUR)
+        line = next(x for x in sup.health.status_lines() if "fake_mail:1" in x)
+    assert "rate_limited" in line  # a provider outside the Google ones shows the category only
+    # For Gmail the supervisor shows the code-written sentence as it is.
+    shown = runtime_module._detail(limited, message=True)  # pyright: ignore[reportPrivateUsage]
+    assert shown == "rate_limited: " + limited.failure.message
+    records = [
+        parse_activity_line(f"2026-11-08T10:00:00Z INFO {r.name} {r.getMessage()}")
+        for r in caplog.records
+        if r.name == ACTIVITY_LOGGER
+    ]
+    why = [r for r in records if r is not None and r.code == "rate_limit_why"]
+    assert why and why[0].count == 3
+    assert why[0].ref == "why_userRateLimitExceeded.no_retry_after.messages.get"
+    assert any(r is not None and r.code == "rate_limited" for r in records)

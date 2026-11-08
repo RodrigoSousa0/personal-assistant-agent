@@ -35,9 +35,25 @@ class RateLimited(PaError):
     A subclass, so every handler of `PaError` and its category still sees what it did; only a
     reader that may repeat an idempotent GET after a pause looks at `retry_after_s`."""
 
-    def __init__(self, message: str, *, retry_after_s: float | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        retry_after_s: float | None = None,
+        reason: str | None = None,
+        call: str | None = None,
+        retry_after_present: bool = False,
+    ) -> None:
         super().__init__(ErrorCategory.RATE_LIMITED, message)
         self.retry_after_s = retry_after_s
+        # Diagnostics, all code-written: Google's validated reason token (`[A-Za-z]{1,40}`), the
+        # fixed name of the call that failed and whether the header was there at all. Nothing
+        # else of the response body is kept.
+        self.reason = reason
+        self.call = call
+        self.retry_after_present = retry_after_present
+        # In-page pauses taken before the reader gave up; set by the reader that paused.
+        self.backoffs = 0
 
 
 class InboundMessage(Record):

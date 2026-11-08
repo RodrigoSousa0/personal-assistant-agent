@@ -363,3 +363,47 @@ def test_the_sources_row_for_permission_denied_still_shows_the_command() -> None
         healthy_inputs(), sources=(source(5, sync_failures=2, last_failure="permission_denied"),)
     )
     assert gmail_row(denied).fix == ("`john onboard google`",)
+
+
+# --- D3.3 diagnostics: the real rendering, every path -------------------------------------------
+
+LIMITED_LINE = (
+    "sync:gmail:1: failing (rate_limited: gmail rate limited on messages.get (HTTP 403, "
+    "reason userRateLimitExceeded, no Retry-After) x7, never ok)"
+)
+
+
+@pytest.mark.parametrize("profile", ["plain80", "plain60"])
+def test_the_rendered_status_never_sends_a_rate_limit_to_onboarding(profile: str) -> None:
+    from tests.cli_support import make_ui
+
+    from pa.cli.render import mask_id
+    from pa.cli.screens import draw_status
+
+    inputs = with_lines(LIMITED_LINE)
+    ui, buffer = make_ui(profile)
+    view = build_status_view(
+        inputs, compact=ui.profile.compact, mask=lambda uid: mask_id(uid, ui.glyphs)
+    )
+    draw_status(ui, view)
+    text = buffer.getvalue()
+    assert "onboard" not in text and "Start with: john onboard" not in text
+    assert "retries" in text  # the runtime row says so
+    assert view.first_fix is None or "onboard" not in view.first_fix
+    assert view.attention == 0 and view.verdict != "attention"
+
+
+def test_the_json_status_has_no_command_for_a_rate_limited_runtime_row() -> None:
+    import json
+
+    data = status_to_json(build_status_view(with_lines(LIMITED_LINE)))
+    assert data["attention"] == 0 and data["problems"] == []  # nothing for the owner to do
+    assert "onboard" not in json.dumps(data)
+
+
+def test_the_telegram_status_lines_carry_no_command() -> None:
+    from pa.channel.commands import _runtime_lines  # pyright: ignore[reportPrivateUsage]
+
+    lines = _runtime_lines(replace(RUNNING, lines=(LIMITED_LINE,)))
+    assert any("rate limited on messages.get" in x for x in lines)
+    assert not any("onboard" in x for x in lines)
