@@ -556,7 +556,7 @@ async def test_a_valid_chat_skill_is_listed_next_turn_and_viewing_it_adds_no_too
     assert made.text.endswith("Skill updated: trip-prep")
     script = Script([Call("skill", {"action": "view", "name": "trip-prep"}), "ok"])
     await rig.turn(script, "plan a trip", message_id="m2")
-    assert "Skills (open one with the skill tool only if the request needs it):" in script.shown[0]
+    assert "Skills (only for a request about one of these):" in script.shown[0]
     assert "trip-prep: Use when the owner plans a trip" in script.shown[0]
     assert "Ask for dates and the airport before anything else." in script.shown[1]
     assert script.tool_names[0] == script.tool_names[1]

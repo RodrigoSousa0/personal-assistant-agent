@@ -139,3 +139,8 @@ machine. A gate started with a 60-minute background limit was stopped before it 
 - **Start the gate with the 7,200,000 ms limit**, and run nothing else heavy on the machine while it
   runs.
 - **Run trial merges' fast suites in a side worktree** before the gate, not during it.
+
+## The chat template's small-talk wording is fragile (8 Nov 2026)
+
+On the real 4B model, one word decides whether a joke opens an invented skill. "just answer; never call skill" passed; "never skill" failed 3 of 3; adding "Why: phones." to the brevity rule brought the joke failures back in 4 of 8 runs.
+- **After any edit to `john.agent.md`, the pack header or a tool description**, the laptop reruns `tests/local/test_chat_local.py` three times before the change merges. Offline tests only pin the text.

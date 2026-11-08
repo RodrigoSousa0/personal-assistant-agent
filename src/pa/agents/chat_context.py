@@ -866,7 +866,7 @@ class ChatContextReader:
                 tainted = bool(written) and index.any_tainted
         if not shipped and not written:
             return draft
-        draft.lines.append("Skills (open one with the skill tool only if the request needs it):")
+        draft.lines.append("Skills (only for a request about one of these):")
         draft.lines.extend(shipped)
         draft.lines.extend(written)
         if tainted:
