@@ -239,3 +239,13 @@ def test_the_renderer_accepts_its_own_marker_and_nothing_else() -> None:
         render_user_prompt([], [line.replace("12,345", "12345")])
     with pytest.raises(ValueError):
         message_line("contact", "19:02", "x", omitted=-1)
+
+
+def test_a_body_that_opens_with_combining_marks_still_keeps_a_non_empty_excerpt() -> None:
+    """Security review, 8 Nov: a sender could fail a window with a body of combining marks,
+    because the walk-back reached 0 and the empty excerpt made an empty evidence span."""
+    from pa.ingest.triage_fit import cut_point
+
+    body = "́" * 5_000 + "text"
+    end = cut_point(body, 500)
+    assert 0 < end <= 500

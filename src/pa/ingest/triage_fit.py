@@ -100,7 +100,10 @@ def cut_point(body: str, limit: int) -> int:
         _continues(body[end]) or body[end - 1] == "\u200d" or "\ud800" <= body[end - 1] <= "\udbff"
     ):
         end -= 1
-    return end
+    # A body that opens with a run of combining marks or joiners has no clean boundary before
+    # the cap. An empty excerpt would give an empty evidence span and fail the window, so cut at
+    # the cap instead: evidence is checked against the shown prefix, so a split cluster is safe.
+    return end if end > 0 else max(0, limit)
 
 
 def fit_stage(cut: int, left_out: int) -> str | None:
