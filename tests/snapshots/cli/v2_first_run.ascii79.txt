@@ -1,0 +1,11 @@
+<ESC>[1;36m     _    ___    _   _   _   _<ESC>[0m<ESC>[1m         _      ___<ESC>[0m
+<ESC>[1;36m    | |  / _ \  | | | | | \ | |<ESC>[0m<ESC>[1m       / \    |_ _|<ESC>[0m
+<ESC>[1;36m _  | | | | | | | |_| | |  \| |<ESC>[0m<ESC>[1m      / _ \    | |<ESC>[0m
+<ESC>[1;36m| |_| | | |_| | |  _  | | |\  |<ESC>[0m<ESC>[1m     / ___ \   | |<ESC>[0m
+<ESC>[1;36m \___/   \___/  |_| |_| |_| \_|<ESC>[0m<ESC>[1m    /_/   \_\ |___|<ESC>[0m
+<ESC>[1mJohn AI<ESC>[0m 0.1.0 | <ESC>[33mnot set up yet<ESC>[0m
+
+  John AI needs an owner name, a Telegram bot and a quick check of this
+  computer. Setup takes about 3 minutes, and you can stop and continue.
+
+  Run  <ESC>[1mjohn onboard<ESC>[0m

@@ -1,0 +1,31 @@
+<ESC>[36m*<ESC>[0m <ESC>[1;36mJohn AI<ESC>[0m <ESC>[1mhelp<ESC>[0m                                           type a command, or ask
+-------------------------------------------------------------------------------
+<ESC>[1;36mWhat is happening<ESC>[0m
+  <ESC>[1m/status<ESC>[0m                How John AI is doing: run state, model, sources
+  <ESC>[1m/tasks<ESC>[0m                 Your open tasks and the ones John AI proposes
+  <ESC>[1m/why<ESC>[0m <task>            Why a task exists: evidence and next step
+  <ESC>[1m/inbox<ESC>[0m                 Approvals waiting for you
+<ESC>[1;36mDecide<ESC>[0m
+  <ESC>[1m/accept<ESC>[0m <task>         Keep a proposed task
+  <ESC>[1m/dismiss<ESC>[0m <task>        Drop a proposed task
+  <ESC>[1m/done<ESC>[0m <task>           Mark one of your tasks as finished
+  <ESC>[1m/snooze<ESC>[0m <task> <when>  Move the reminder of one of your tasks
+  <ESC>[1m/approve<ESC>[0m <approval>    Approve an action, after you have seen it
+  <ESC>[1m/deny<ESC>[0m <approval>       Refuse an action
+  <ESC>[1m/reissue<ESC>[0m <approval>    New approval code when the old one is lost
+<ESC>[1;36mTeach and control<ESC>[0m
+  <ESC>[1m/correct<ESC>[0m <text>        Tell John AI something it got wrong
+  <ESC>[1m/new<ESC>[0m                   Start a new conversation
+  <ESC>[1m/forget<ESC>[0m chat           Erase our conversation
+<ESC>[1;36mTools and sources<ESC>[0m
+  <ESC>[1m/tools<ESC>[0m                 Everything John AI uses, on one screen
+  <ESC>[1m/sources<ESC>[0m [source]      What John AI reads, and what it cannot see
+  <ESC>[1m/mcp<ESC>[0m [server]          Tools from other programs (MCP servers)
+  <ESC>[1m/pause<ESC>[0m <source>        Stop reading a source, for example gmail
+  <ESC>[1m/resume<ESC>[0m <source>       Start reading it again
+  <ESC>[1m/skills<ESC>[0m [skill]        The skills John AI has; turn one on or off
+  <ESC>[1m/sites<ESC>[0m                 Web sites John AI may read: list, add, remove
+<ESC>[1;36mThis session<ESC>[0m
+  <ESC>[1m/help<ESC>[0m [command]        This list, or details for one command
+  <ESC>[1m/clear<ESC>[0m                 Clear the screen
+  <ESC>[1m/quit<ESC>[0m                  Leave (Ctrl-D works too)

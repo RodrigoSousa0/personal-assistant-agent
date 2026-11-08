@@ -1,0 +1,9 @@
+
+✓ You are set up.
+
+  ✓ Settings  personal mode, owner_demo
+  ✓ Telegram  @john_example_bot paired with •••••4821
+
+Next
+  1  Start John AI:  john run
+  2  Then send /status to @john_example_bot in Telegram.

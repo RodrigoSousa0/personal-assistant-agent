@@ -1,0 +1,8 @@
+  ╻ ┏━┓ ╻ ╻ ┏┓╻    ┏━┓ ╻   John AI 0.1.0
+  ┃ ┃ ┃ ┣━┫ ┃┗┫    ┣━┫ ┃   personal mode · owner_demo
+┗━┛ ┗━┛ ╹ ╹ ╹ ╹    ╹ ╹ ╹   Wed 28 Oct · 14:32
+
+✓ John AI is running  last tick 12 s ago
+✓ 2 open tasks        1 proposed task to review
+
+Type john help for commands, /quit to leave.

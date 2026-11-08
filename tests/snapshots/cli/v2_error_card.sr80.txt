@@ -1,0 +1,3 @@
+✗ Something unexpected went wrong. No details are printed, to keep your data
+  private.
+  → Run it again with --verbose for the error type and place.

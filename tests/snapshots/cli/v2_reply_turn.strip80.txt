@@ -1,0 +1,6 @@
+John AI
+  │ Saturday evening is free from 18:00. Dinner with Mark is on Friday at 19:00
+  │ and has guests, so I need your OK before I move it.
+
+  ▌ ✓ Moved: Dinner with Mark · 2026-10-31 19:00–21:00
+  ▌ ○ Waiting for you: confirm the move

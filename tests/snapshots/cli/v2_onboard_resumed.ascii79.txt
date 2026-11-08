@@ -1,0 +1,4 @@
+<ESC>[36m*<ESC>[0m <ESC>[1;36mJohn AI<ESC>[0m <ESC>[1msetup<ESC>[0m                                      personal mode | owner_demo
+-------------------------------------------------------------------------------
+Picking up where you left off: 2 of 4 steps are done.
+<ESC>[32m#####################################<ESC>[0m.....................................  <ESC>[1m2/4<ESC>[0m

@@ -1,0 +1,12 @@
+<ESC>[36m*<ESC>[0m <ESC>[1;36mJohn AI<ESC>[0m <ESC>[1mhealth check<ESC>[0m                                            personal mode
+-------------------------------------------------------------------------------
+<ESC>[1;36mThis computer<ESC>[0m
+  <ESC>[32m+<ESC>[0m Python           3.12.13
+<ESC>[1;36mStorage and secrets<ESC>[0m
+  <ESC>[1;31mx<ESC>[0m Disk encryption  Not verified for the data folder
+<ESC>[1;36mThis terminal<ESC>[0m
+  <ESC>[32m+<ESC>[0m Colours          classic console: the ansi skin, 16 colours
+  <ESC>[32m+<ESC>[0m Symbols          ASCII only (classic console): Windows Terminal draws more
+  <ESC>[32m+<ESC>[0m Keyboard         typed commands only (no prompt_toolkit)
+
+<ESC>[1;31mx<ESC>[0m <ESC>[1m1 problem.<ESC>[0m Fix it, then run <ESC>[1mjohn doctor<ESC>[0m again.

@@ -1,0 +1,11 @@
+<ESC>[36m     ██╗ ██████╗ ██╗  ██╗███╗   ██╗<ESC>[0m<ESC>[1;36m    █████╗ ██╗<ESC>[0m
+<ESC>[36m     ██║██╔═══██╗██║  ██║████╗  ██║<ESC>[0m<ESC>[1;36m   ██╔══██╗██║<ESC>[0m   <ESC>[1mJohn AI<ESC>[0m <ESC>[2m0.1.0<ESC>[0m
+<ESC>[36m     ██║██║   ██║███████║██╔██╗ ██║<ESC>[0m<ESC>[1;36m   ███████║██║<ESC>[0m   <ESC>[2myour local assistant<ESC>[0m
+<ESC>[36m██   ██║██║   ██║██╔══██║██║╚██╗██║<ESC>[0m<ESC>[1;36m   ██╔══██║██║<ESC>[0m
+<ESC>[36m╚█████╔╝╚██████╔╝██║  ██║██║ ╚████║<ESC>[0m<ESC>[1;36m   ██║  ██║██║<ESC>[0m   personal mode<ESC>[2m · <ESC>[0mowner_demo
+<ESC>[36m ╚════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝<ESC>[0m<ESC>[1;36m   ╚═╝  ╚═╝╚═╝<ESC>[0m   <ESC>[2mWed 28 Oct · 14:32<ESC>[0m
+
+<ESC>[32m✓<ESC>[0m John AI is running  <ESC>[2mlast tick 12 s ago<ESC>[0m
+<ESC>[32m✓<ESC>[0m 2 open tasks        <ESC>[2m1 proposed task to review<ESC>[0m
+
+Type <ESC>[1mjohn help<ESC>[0m for commands, <ESC>[1m/quit<ESC>[0m to leave.

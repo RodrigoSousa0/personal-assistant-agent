@@ -1,0 +1,9 @@
+
+<ESC>[32m+<ESC>[0m <ESC>[1mYou are set up.<ESC>[0m
+
+  <ESC>[32m+<ESC>[0m Settings  personal mode, owner_demo
+  <ESC>[32m+<ESC>[0m Telegram  <ESC>[36m@john_example_bot<ESC>[0m paired with <ESC>[36m*****4821<ESC>[0m
+
+<ESC>[1;36mNext<ESC>[0m
+  1  Start John AI:  <ESC>[1mjohn run<ESC>[0m
+  2  Then send <ESC>[1m/status<ESC>[0m to <ESC>[36m@john_example_bot<ESC>[0m in Telegram.

@@ -157,6 +157,12 @@ def run_update(ui: Ui, ctx: LifecycleContext, *, check: bool = False) -> int:
     1 when it was refused or failed and the screen said what to do."""
     installer = install_command(windows=ctx.host.windows)
     label = "Looking for a newer version" if check else "Updating John AI"
+    recorded = read_record(ctx.host.layout().record)
+    ui.title(
+        "John AI update",
+        f"follows {recorded.channel}" if recorded is not None else "not set up by the installer",
+        strip_only=True,
+    )
     with ui.spinner(label):
         result = update(ctx.host, check_only=check)
     if ctx.as_json:
@@ -175,7 +181,7 @@ def run_update(ui: Ui, ctx: LifecycleContext, *, check: bool = False) -> int:
         return 0 if result.problem is None else 1
     if result.problem is not None:
         what, why, fix = _update_copy(result, installer)
-        ui.error(what, why, ui.fix_copy(fix), category=result.problem.value)
+        ui.error_card(what, why, ui.fix_copy(fix), category=result.problem.value)
         return 1
     before, after = (result.before or "")[:SHORT], (result.after or "")[:SHORT]
     if check:

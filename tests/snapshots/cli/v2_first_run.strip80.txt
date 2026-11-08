@@ -1,0 +1,8 @@
+  ╻ ┏━┓ ╻ ╻ ┏┓╻    ┏━┓ ╻   John AI 0.1.0
+  ┃ ┃ ┃ ┣━┫ ┃┗┫    ┣━┫ ┃   not set up yet
+┗━┛ ┗━┛ ╹ ╹ ╹ ╹    ╹ ╹ ╹
+
+  John AI needs an owner name, a Telegram bot and a quick check of this
+  computer. Setup takes about 3 minutes, and you can stop and continue.
+
+  Run  john onboard

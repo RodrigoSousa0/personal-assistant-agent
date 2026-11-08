@@ -1,0 +1,11 @@
+     ██╗ ██████╗ ██╗  ██╗███╗   ██╗<ESC>[1m    █████╗ ██╗<ESC>[0m
+     ██║██╔═══██╗██║  ██║████╗  ██║<ESC>[1m   ██╔══██╗██║<ESC>[0m   <ESC>[1mJohn AI<ESC>[0m 0.1.0
+     ██║██║   ██║███████║██╔██╗ ██║<ESC>[1m   ███████║██║<ESC>[0m   your local assistant
+██   ██║██║   ██║██╔══██║██║╚██╗██║<ESC>[1m   ██╔══██║██║<ESC>[0m
+╚█████╔╝╚██████╔╝██║  ██║██║ ╚████║<ESC>[1m   ██║  ██║██║<ESC>[0m   personal mode · owner_demo
+ ╚════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝<ESC>[1m   ╚═╝  ╚═╝╚═╝<ESC>[0m   Wed 28 Oct · 14:32
+
+✓ John AI is running  last tick 12 s ago
+✓ 2 open tasks        1 proposed task to review
+
+Type <ESC>[1mjohn help<ESC>[0m for commands, <ESC>[1m/quit<ESC>[0m to leave.

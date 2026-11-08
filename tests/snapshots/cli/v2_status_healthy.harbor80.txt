@@ -1,0 +1,19 @@
+<ESC>[38;2;63;217;200m◆<ESC>[0m <ESC>[1;38;2;63;217;200mJohn AI<ESC>[0m <ESC>[1mstatus<ESC>[0m                                      <ESC>[38;2;141;153;166mpersonal mode<ESC>[0m<ESC>[38;2;141;153;166m · <ESC>[0m<ESC>[38;2;141;153;166mowner_demo<ESC>[0m
+<ESC>[38;2;62;85;99m────────────────────────────────────────────────────────────────────────────────<ESC>[0m
+<ESC>[38;2;91;217;138m✓<ESC>[0m <ESC>[1mHealthy.<ESC>[0m 1 thing is waiting for you: <ESC>[1mjohn tasks<ESC>[0m
+
+<ESC>[1;38;2;63;217;200mRuntime<ESC>[0m
+  <ESC>[38;2;91;217;138m✓<ESC>[0m John AI            running, last tick 12 s ago
+<ESC>[1;38;2;63;217;200mModel<ESC>[0m
+  <ESC>[38;2;91;217;138m✓<ESC>[0m pa-qwen3.5-4b:8k   loaded, context 8192
+  <ESC>[38;2;91;217;138m✓<ESC>[0m Search             finds your words and their meaning
+<ESC>[1;38;2;63;217;200mSources<ESC>[0m
+  <ESC>[38;2;91;217;138m✓<ESC>[0m Gmail              last read 6 min ago
+  <ESC>[38;2;91;217;138m✓<ESC>[0m Google Calendar    last read 6 min ago
+<ESC>[1;38;2;63;217;200mTelegram<ESC>[0m
+  <ESC>[38;2;91;217;138m✓<ESC>[0m <ESC>[38;2;140;203;255m@john_example_bot<ESC>[0m  paired with <ESC>[38;2;140;203;255m•••••4821<ESC>[0m, last poll 3 s ago
+<ESC>[1;38;2;63;217;200mTasks<ESC>[0m
+  <ESC>[38;2;91;217;138m✓<ESC>[0m Open               2
+  <ESC>[38;2;247;192;74m!<ESC>[0m Proposed tasks     1 waiting for your decision
+      <ESC>[38;2;141;153;166m→<ESC>[0m <ESC>[1mjohn tasks<ESC>[0m
+  <ESC>[38;2;91;217;138m✓<ESC>[0m Approvals          none waiting

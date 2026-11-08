@@ -1,0 +1,9 @@
+     ██╗ ██████╗ ██╗  ██╗███╗   ██╗    █████╗ ██╗
+     ██║██╔═══██╗██║  ██║████╗  ██║   ██╔══██╗██║   John AI setup
+     ██║██║   ██║███████║██╔██╗ ██║   ███████║██║   7 steps, about 3 minutes
+██   ██║██║   ██║██╔══██║██║╚██╗██║   ██╔══██║██║
+╚█████╔╝╚██████╔╝██║  ██║██║ ╚████║   ██║  ██║██║   personal mode · owner_demo
+ ╚════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝   ╚═╝  ╚═╝╚═╝
+
+Takes about 3 minutes. Nothing leaves this computer except calls to Telegram.
+Stop any time with Ctrl-C. Run john onboard again to continue where you stopped.
