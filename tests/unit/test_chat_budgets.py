@@ -172,9 +172,9 @@ def test_the_template_keeps_memory_and_skills_for_a_request_that_needs_them() ->
     guidance is in the template, the tool description and the pack header, not in code."""
     body = john_template().body
     assert "- Jokes, sums, general questions: just answer; never call skill.\n" in body
-    memory_rule = next(line for line in body.splitlines() if "never call memory" in line)
+    memory_rule = next(line for line in body.splitlines() if "Asked to remember something" in line)
     assert memory_rule == (
-        "- Asked to remember something: just say you will keep it; never call memory. memory only"
+        "- Asked to remember something: just say you will keep it; call no tool. memory only"
         " corrects or forgets a note N# shown here."
     )
     assert "noted without you" not in body

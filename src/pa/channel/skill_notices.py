@@ -32,7 +32,6 @@ from pa.actions.proposals import ActionService
 from pa.channel.confirmations import (
     ConfirmationResult,
     ConfirmationStatus,
-    clean_preview,
     stdin_is_interactive,
     yes_answers,
 )
@@ -50,6 +49,7 @@ from pa.channel.skill_confirm import (
     SKILL_YES_PREFIX,
     SkillConfirmations,
     SkillRequest,
+    skill_preview,
 )
 from pa.channel.transport_language import DEFAULT_LANGUAGE
 from pa.core.clock import Clock
@@ -61,17 +61,7 @@ from pa.ops.install import owner_command
 from pa.skills.registry import SkillRegistry
 from pa.web.confirm import Binding
 
-__all__ = ["CliSkillRequests", "TelegramSkillRequests", "skill_preview"]
-
-MAX_PREVIEW_CHARS = 1200
-
-
-def skill_preview(request: SkillRequest) -> str:
-    """The held text as lines the owner can read: control and bidi characters become spaces, the
-    line breaks stay."""
-    lines = [request.name, request.about, *request.body.splitlines()]
-    text = "\n".join(clean_preview(line) for line in lines if line.strip())
-    return text if len(text) <= MAX_PREVIEW_CHARS else text[: MAX_PREVIEW_CHARS - 1] + "…"
+__all__ = ["CliSkillRequests", "TelegramSkillRequests"]
 
 
 class TelegramSkillRequests:
@@ -102,7 +92,7 @@ class TelegramSkillRequests:
         builder = StyledBuilder()
         builder.add(f"{GLYPHS[Marker.WAITING][0]} ")
         builder.add(label("needs_your_ok", language), Mark.STRONG)
-        builder.add(f"\n{skill_preview(request)}")
+        builder.add(f"\n{skill_preview(request.name, request.about, request.body)}")
         notice = builder.build()
         payload = with_buttons(
             notify_owner_payload(
@@ -169,12 +159,17 @@ class CliSkillRequests:
 
     def present(self, request: SkillRequest) -> ConfirmationResult:
         if not self._interactive:
+            # The proposal lives in this process only: a later `john` could not redeem it, so the
+            # hint is to ask again where a person can answer, and the code is spent now.
+            self._skills.decline(self._binding, request.code)
             return ConfirmationResult(
                 ConfirmationStatus.NOT_DONE,
-                f"{not_done(NEEDS_CONFIRMATION_REASON)} (run `{owner_command()}` to confirm)",
+                f"{not_done(NEEDS_CONFIRMATION_REASON)}"
+                f" (ask again in `{owner_command()}` or in Telegram)",
             )
         try:
-            answer = self._prompt(f"{skill_preview(request)}\nSave this skill? [{self._yes[0]}/N] ")
+            shown = skill_preview(request.name, request.about, request.body)
+            answer = self._prompt(f"{shown}\nSave this skill? [{self._yes[0]}/N] ")
         except (EOFError, KeyboardInterrupt):
             answer = ""
         if answer.strip().casefold() not in self._yes:

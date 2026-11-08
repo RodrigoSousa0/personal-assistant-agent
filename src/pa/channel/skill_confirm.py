@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pa.channel.confirmations import clean_preview
 from pa.channel.result_lines import DECLINED_REASON, not_done, object_line
 from pa.core.canonical import payload_hash
 from pa.core.clock import Clock
@@ -39,6 +40,22 @@ __all__ = [
     "SkillWrite",
     "skill_markdown",
 ]
+
+
+# The whole text is shown to the owner before Yes, never shortened. The binding limit is the owner
+# notice's own: its text holds 2,000 characters (`ActionPayload`), well under a Telegram message's
+# 4,096. The notice adds a heading line (about 30), so 1,900 leaves room for every transport
+# language's label.
+MAX_PREVIEW_CHARS = 1900
+TOO_LONG = "the skill is too long to show the owner in full; shorten it"
+
+
+def skill_preview(name: str, about: str, body: str) -> str:
+    """The text the owner reads before they tap: name, description and the whole body, one printable
+    line per line (control and bidi characters become spaces). Never cut: `request` refuses a
+    skill whose preview would not fit."""
+    lines = [name, about, *body.strip().splitlines()]
+    return "\n".join(clean_preview(line) for line in lines if line.strip())
 
 
 def skill_markdown(name: str, description: str, body: str) -> str:
@@ -88,6 +105,8 @@ class SkillConfirmations:
         validate it, so a skill that could never be stored is never offered. A newer proposal
         for the same name replaces the older one, whose button then stops working."""
         parse_chat_skill_md(skill_markdown(write.name, write.about, write.body))
+        if len(skill_preview(write.name, write.about, write.body)) > MAX_PREVIEW_CHARS:
+            raise PaError(ErrorCategory.INVALID_INPUT, TOO_LONG)
         issued = self._book.issue(
             binding, write, digest=write.digest(), subject=f"skill:{write.name}"
         )

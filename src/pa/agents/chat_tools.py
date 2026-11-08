@@ -89,6 +89,7 @@ from pa.channel.result_lines import (
 )
 from pa.channel.result_lines import unknown_line as unknown_line_for
 from pa.channel.skill_confirm import SkillConfirmations, SkillWrite
+from pa.channel.tools_commands import TELEGRAM_CHANNEL
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
@@ -186,7 +187,7 @@ class ChatEnv:
     # cannot ask, so `skill write` refuses. `confirm_channel` is the channel half of the code's
     # binding ("telegram", or the terminal's); the chat half is `control_chat_id`.
     skill_confirm: SkillConfirmations | None = None
-    confirm_channel: str = "telegram"
+    confirm_channel: str = TELEGRAM_CHANNEL
     actions: ActionService = field(init=False)
     approvals: ApprovalService = field(init=False)
     outbox: Outbox = field(init=False)

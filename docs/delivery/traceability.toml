@@ -1048,12 +1048,16 @@ code = [
     "src/pa/actions/notice_buttons.py",
     "src/pa/actions/proposals.py",
     "src/pa/channel/telegram.py",
+    "src/pa/agents/templates/john.agent.md",
+    "src/pa/agents/roles.py",
 ]
 tests = [
     "tests/integration/test_chat_skill_confirm.py",
     "tests/integration/test_chat_agent.py",
     "tests/integration/test_chat_skills_owner.py",
     "tests/unit/test_notice_title.py",
+    "tests/unit/test_chat_template.py",
+    "tests/unit/test_chat_budgets.py",
     "tests/local/test_chat_local.py",
 ]
 gap = "D4.17i (owner decision 8 Nov, Ask before writing): skill write in a chat turn validates as before and stores nothing; it holds the text in an in-memory ConfirmationBook (the D11.7b source-disconnect mechanism, no actions row, no migration, no policy change) and the owner's Yes tap or the terminal y/N writes exactly the held text with history. No, expiry, replay, another owner, chat or channel, and a changed digest write nothing; a tainted turn still refuses. Proven offline against a scripted model, the real tap handler and the supervisor. Not verified on the real model: the laptop must rerun tests/local/test_chat_local.py (the remember test now also asserts chat_skills is empty). Pending proposals are lost on a restart (ten-minute codes); the 24-skill cap and a procedure-name clash are only seen at the tap."

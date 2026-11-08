@@ -20,14 +20,18 @@ import pytest
 
 from pa.actions.notice_buttons import ButtonKind
 from pa.actions.proposals import SOURCE_REQUEST_TTL, ActionService
+from pa.agents.chat_tools import ChatEnv
 from pa.channel.confirmations import ConfirmationStatus
 from pa.channel.skill_confirm import (
+    MAX_PREVIEW_CHARS,
     SKILL_YES_PREFIX,
     SkillConfirmations,
     SkillWrite,
+    skill_preview,
 )
 from pa.channel.skill_notices import CliSkillRequests, TelegramSkillRequests
 from pa.channel.telegram import BUTTON_LABELS
+from pa.channel.tools_commands import TELEGRAM_CHANNEL
 from pa.cli.ask import CLI_CHANNEL, CliAsk
 from pa.core.ids import EntityId
 from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
@@ -353,6 +357,10 @@ async def test_the_supervisor_shows_buttons_and_the_tap_stores_the_skill(
 # --- 5. the terminal: the same proposal is a y/N prompt ------------------------------------------
 
 
+def port_binding() -> Binding:
+    return Binding(str(OWNER), CLI_CHANNEL, CONTROL_CHAT)
+
+
 def terminal(
     rig: ChatRig, answer: str, *, interactive: bool = True
 ) -> tuple[CliSkillRequests, list[str]]:
@@ -401,7 +409,11 @@ async def test_in_the_terminal_without_a_tty_nothing_is_asked_or_stored(rig: Cha
     done = port.present(result.skill_requests[0])
     assert done.status is ConfirmationStatus.NOT_DONE
     assert done.line.startswith("❌ Not done: needs your confirmation")
+    # A proposal lives in this process only, so the hint is to ask again, never "to confirm".
+    assert "ask again in `john` or in Telegram" in done.line and "to confirm" not in done.line
     assert prompts == [] and stored(rig) == []
+    # The code was spent: it cannot be redeemed afterwards from anywhere.
+    assert [a.stored for a in rig.tap_skills(result, binding=port_binding())] == [False]
 
 
 async def test_a_telegram_code_does_not_work_in_the_terminal(rig: ChatRig) -> None:
@@ -466,3 +478,64 @@ async def test_cliask_puts_the_proposal_to_the_owner_after_the_reply(
         await anyio.to_thread.run_sync(session.close)
         store.close()
     await world.close()
+
+
+# --- 6. the owner reads the whole text before Yes ------------------------------------------------
+
+
+def text_at(limit: int, name: str = "seat-pref") -> str:
+    """A plain body that makes the owner's preview exactly `limit` characters."""
+    length = limit - len(name) - 1 - len(ABOUT) - 1
+    body = ("word " * (length // 5 + 1))[:length]
+    return body[:-1] + "x" if body.endswith(" ") else body
+
+
+def long_write(body: str) -> Call:
+    return Call("skill", {"action": "write", "name": "seat-pref", "body": body, "about": ABOUT})
+
+
+def test_the_cap_leaves_room_in_one_telegram_message() -> None:
+    assert MAX_PREVIEW_CHARS + 100 <= 2000 < 4096  # the owner notice text holds 2,000
+
+
+async def test_a_body_over_the_cap_is_refused_and_holds_nothing(rig: ChatRig) -> None:
+    book: ConfirmationBook[SkillWrite] = ConfirmationBook(rig.clock)
+    rig.env.skill_confirm = SkillConfirmations(rig.clock, book=book)
+    script = Script([long_write(text_at(MAX_PREVIEW_CHARS + 1)), "ok"])
+    result = await rig.turn(script, "remember", message_event=rig.message("o1", "remember"))
+
+    assert result.skill_requests == () and stored(rig) == []
+    assert book.pending(rig.binding()) == 0
+    assert "too long to show the owner in full; shorten it" in script.shown[1]
+    assert "Needs confirmation" not in result.text
+
+
+async def test_a_body_exactly_at_the_cap_is_shown_whole_and_yes_stores_exactly_it(
+    rig: ChatRig,
+) -> None:
+    body = text_at(MAX_PREVIEW_CHARS)
+    result = await propose(rig, long_write(body))
+    (request,) = result.skill_requests
+    shown = skill_preview(request.name, request.about, request.body)
+    assert len(shown) == MAX_PREVIEW_CHARS and "\u2026" not in shown and body in shown
+
+    assert [a.stored for a in rig.tap_skills(result)] == [True]
+    held = rig.skills.get_chat_skill(owner_ctx(), "seat-pref")
+    assert held is not None and held.body == body
+
+
+def test_the_telegram_notice_at_the_cap_shows_every_character_in_one_message(
+    taps: TapRig,
+) -> None:
+    assert taps.skills is not None
+    body = text_at(MAX_PREVIEW_CHARS)
+    request = taps.skills.request(
+        Binding(str(OWNER), "telegram", str(USER_ID)), SkillWrite("seat-pref", ABOUT, body, "t1")
+    )
+    TelegramSkillRequests(taps.ctx, taps.w.store, taps.adapter, taps.w.clock).present(request)
+    sent = str(taps.fake.sent[0]["text"])
+    assert body in sent and "\u2026" not in sent and len(sent) < 4096
+
+
+def test_the_chat_env_binds_codes_to_the_shared_telegram_channel_name() -> None:
+    assert ChatEnv.__dataclass_fields__["confirm_channel"].default == TELEGRAM_CHANNEL
