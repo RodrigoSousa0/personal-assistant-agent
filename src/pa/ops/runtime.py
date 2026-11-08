@@ -1877,7 +1877,7 @@ class Supervisor:
             )
             notices = TelegramSkillNotices(self._ask_ctx, self.store, adapter, self._clock)
             failed = await self._parts.blocking(
-                lambda: notices.present(code, learned.name, learned.description)
+                lambda: notices.present(code, learned.name, learned.description, learned.body)
             )
             if failed is not None:
                 _LOG.warning("skill_learner notice not sent (%s)", failed.value)

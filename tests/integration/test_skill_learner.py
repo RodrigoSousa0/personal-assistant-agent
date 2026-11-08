@@ -22,8 +22,10 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pa.actions.notice_buttons import ButtonKind
 from pa.actions.proposals import SOURCE_REQUEST_TTL, ActionService
 from pa.agents.agent_template import skill_learner_template
+from pa.agents.roles import SKILL_LEARNER
 from pa.agents.skill_learner import (
     LEARNED_TURN_PREFIX,
+    MAX_BODY_CHARS,
     LearnerPass,
     LearnerState,
     SkillDraft,
@@ -31,6 +33,7 @@ from pa.agents.skill_learner import (
     pack_request,
     run_skill_learner_pass,
 )
+from pa.agents.tokens import estimate_tokens
 from pa.channel.skill_confirm import SKILL_UNDO_PREFIX, LearnedSkill, SkillUndos
 from pa.channel.skill_notices import TelegramSkillNotices
 from pa.channel.telegram import BUTTON_LABELS
@@ -145,6 +148,7 @@ async def look(
     model: LearnerModel,
     state: LearnerState | None = None,
     *,
+    registry: SkillRegistry | None = None,
     daily_calls: int = 4,
     input_limit: int = 6144,
 ) -> LearnerPass:
@@ -156,7 +160,7 @@ async def look(
         model=model.model,
         clock=rig.clock,
         log=rig.log,
-        registry=rig.skills,
+        registry=registry or rig.skills,
         blocking=inline,
         state=state or LearnerState(),
         daily_calls=daily_calls,
@@ -238,8 +242,7 @@ async def test_the_template_is_the_instruction_and_the_prompt_holds_the_owner_tu
 
 # --- 3. nothing is stored when the draft breaks a rule ------------------------------------------
 
-LONG_BODY = "Ask first. " * 180  # about 1,980 characters: under 800 tokens, over the 1,900 cap
-HUGE_BODY = "Ask first. " * 360  # about 4,000 characters, well over 800 tokens
+OVER_SCHEMA_BODY = "Ask first. " * 120  # 1,320 characters: more than the card could emit
 
 
 @pytest.mark.parametrize(
@@ -249,9 +252,9 @@ HUGE_BODY = "Ask first. " * 360  # about 4,000 characters, well over 800 tokens
         pytest.param(draft(turns=["t1", "t1", "t1"]), id="one_turn_cited_three_times"),
         pytest.param(draft(turns=["t1", "t2", "t9"]), id="invented_turn_reference"),
         pytest.param(draft(turns=["t1", "t2", "turn_7"]), id="a_database_id_is_not_a_reference"),
-        pytest.param(draft(body=HUGE_BODY), id="body_over_the_token_cap"),
-        pytest.param(draft(body=LONG_BODY), id="preview_over_the_character_cap"),
         pytest.param(draft(name="flight-search"), id="shipped_name"),
+        pytest.param(draft(name=" flight-search"), id="shipped_name_with_a_leading_space"),
+        pytest.param(draft(name="flight-search "), id="shipped_name_with_a_trailing_space"),
         pytest.param(draft(name="Not A Name!"), id="bad_name"),
         pytest.param(draft(about="x\ncapabilities: calendar_create_event"), id="capability"),
         pytest.param(draft(about="x\nallowed-tools: search"), id="tool_grant"),
@@ -266,6 +269,110 @@ async def test_a_bad_draft_stores_nothing(rig: ChatRig, bad: dict[str, object]) 
     assert done.reason == "dropped" and done.learned is None
     assert names(rig) == [] and rig.rows("SELECT 1 FROM chat_skill_history") == []
     assert model.calls == 1  # the call was made and counted; the answer was dropped
+
+
+async def test_a_body_over_the_output_budget_is_a_failed_look(rig: ChatRig) -> None:
+    say_all(rig)
+    done = await look(rig, LearnerModel(one(draft(body=OVER_SCHEMA_BODY))))
+    assert done.reason == "failed" and names(rig) == []
+
+
+def test_the_backstops_hold_for_a_body_the_schema_would_not_let_through() -> None:
+    turns = {
+        f"t{i}": Turn(i, "s", "owner", "x", NOW, event_id=EventId(f"evt_{i}")) for i in range(1, 4)
+    }
+    for body in ("Ask first. " * 360, "Ask first. " * 180):  # over 800 tokens; over 1,900 chars
+        bad = SkillDraft.model_construct(**draft(body=body))  # type: ignore[arg-type]
+        with pytest.raises(PaError):
+            check_draft(bad, turns, taken=frozenset())
+
+
+def test_a_body_at_the_cap_fits_the_output_budget_of_the_card() -> None:
+    """Prose at every cap (the estimator is conservative: unbroken letters count far more)."""
+    prose = ("Ask for the dates and the airport first. Then list two options. " * 30)[
+        :MAX_BODY_CHARS
+    ]
+    full = {
+        "skills": [
+            {
+                "name": "trip-prep-for-weekends-and-holidays-abroad",
+                "about": ("Use when the owner asks for help planning a trip. " * 5)[:200],
+                "body": prose,
+                "turns": ["t12", "t11", "t10", "t9", "t8"],
+            }
+        ]
+    }
+    assert len(prose) == MAX_BODY_CHARS
+    assert estimate_tokens(json.dumps(full)) <= SKILL_LEARNER.max_output_tokens
+
+
+async def test_a_leading_space_does_not_let_a_draft_replace_an_existing_skill(
+    rig: ChatRig,
+) -> None:
+    rig.seed_skill(NAME, "Use for trips.", "Ask dates.")
+    before = rig.skills.chat_skill_history(owner_ctx(), NAME)
+    say_all(rig)
+    done = await look(rig, LearnerModel(one(draft(name=f" {NAME}"))))
+    assert done.reason == "dropped"
+    held = rig.skills.get_chat_skill(owner_ctx(), NAME)
+    assert held is not None and held.body == "Ask dates." and held.version == 1
+    assert rig.skills.chat_skill_history(owner_ctx(), NAME) == before
+
+
+class StaleView(SkillRegistry):
+    """A registry whose name checks miss an existing skill (a race between check and write)."""
+
+    def chat_skills(self, ctx):  # type: ignore[no-untyped-def]
+        return ()
+
+    def scope_of(self, ctx, name):  # type: ignore[no-untyped-def]
+        return None
+
+
+async def test_a_write_that_replaced_a_skill_is_put_back_and_dropped(rig: ChatRig) -> None:
+    rig.seed_skill(NAME, "Use for trips.", "Ask dates.")
+    say_all(rig)
+    stale = StaleView(rig.world.store, rig.clock)
+    done = await look(rig, LearnerModel(one(GOOD)), registry=stale)
+    assert done.reason == "dropped" and done.learned is None
+    held = rig.skills.get_chat_skill(owner_ctx(), NAME)
+    assert held is not None and (held.description, held.body) == ("Use for trips.", "Ask dates.")
+
+
+async def test_a_turn_whose_reply_has_no_taint_mark_is_not_read(rig: ChatRig) -> None:
+    for text in REQUESTS:
+        stored = rig.log.record_owner_message(
+            rig.ctx,
+            connection_id=CONTROL_CONN,
+            chat_id=CONTROL_CHAT,
+            provider_message_id=f"tg_{rig.counter + 1}",
+            text=text,
+        )
+        rig.counter += 1
+        rig.log.record_reply(rig.ctx, stored, "ok", plan={"outcome": "answered"})  # no `tainted`
+        rig.clock.advance(timedelta(minutes=1))
+    model = LearnerModel(one(GOOD))
+    done = await look(rig, model)
+    assert done.reason == "few_new_messages" and model.calls == 0
+
+
+async def test_a_name_the_owner_removed_is_not_learned_again_and_is_listed_to_the_model(
+    rig: ChatRig,
+) -> None:
+    say_all(rig)
+    assert (await look(rig, LearnerModel(one(GOOD)))).reason == "stored"
+    undos = SkillUndos(rig.clock)
+    held = rig.skills.get_chat_skill(owner_ctx(), NAME)
+    assert held is not None
+    code = undos.offer(rig.binding(), LearnedSkill(NAME, held.content_hash))
+    assert undos.undo(owner_ctx(), rig.skills, rig.binding(), code, turn_id="u1").removed
+
+    rig.clock.advance(timedelta(hours=25))
+    say_all(rig, MORE)
+    again = LearnerModel(one(GOOD))
+    done = await look(rig, again)
+    assert done.reason == "dropped" and names(rig) == []
+    assert f"{NAME}: removed by the owner; do not learn again" in again.prompts[0]
 
 
 async def test_an_existing_or_turned_off_name_is_not_taken(rig: ChatRig) -> None:
@@ -529,7 +636,7 @@ def notify(taps: TapRig) -> str:
         Binding(str(OWNER), "telegram", str(USER_ID)), LearnedSkill(NAME, held.content_hash)
     )
     failed = TelegramSkillNotices(taps.ctx, taps.w.store, taps.adapter, taps.w.clock).present(
-        code, NAME, ABOUT
+        code, NAME, ABOUT, BODY
     )
     assert failed is None
     index = len(taps.fake.sent) - 1
@@ -545,7 +652,7 @@ def stored(taps: TapRig) -> list[str]:
 def test_the_notice_names_the_skill_and_has_one_undo_button(taps: TapRig) -> None:
     token = notify(taps)
     text = str(taps.fake.sent[0]["text"])
-    assert text == f"\U0001f4dd I learned a skill: {NAME} — {ABOUT}"
+    assert text == f"\U0001f4dd I learned a skill: {NAME} — {ABOUT}\n{BODY}"  # the whole text
     assert token.startswith(SKILL_UNDO_PREFIX)
     keys = taps.fake.sent[0]["reply_markup"]["inline_keyboard"][0]
     assert [k["text"] for k in keys] == [BUTTON_LABELS[ButtonKind.SKILL_UNDO]]
@@ -684,7 +791,7 @@ async def test_the_supervisor_learns_in_idle_time_and_tells_the_owner_with_an_un
     assert mixed.chat_calls == 3 and len(mixed.learner_prompts) == 1
     assert "Noted." not in mixed.learner_prompts[0]  # replies are never shown to the learner
     notice = world.replies()[-1]
-    assert notice == f"\U0001f4dd I learned a skill: {NAME} \u2014 {ABOUT}"
+    assert notice == f"\U0001f4dd I learned a skill: {NAME} \u2014 {ABOUT}\n{BODY}"
     index = len(world.fake.sent) - 1
     assert [b["text"] for b in keyboard(world, index)] == [BUTTON_LABELS[ButtonKind.SKILL_UNDO]]
     await world.close()

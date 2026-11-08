@@ -77,13 +77,17 @@ MAX_TURNS_READ = 40  # the newest messages offered; fewer when the budget is spe
 MAX_TURN_CHARS = 200
 MAX_EXISTING_CHARS = 120
 LEARNED_TURN_PREFIX = "learn_"  # the `turn_id` of a write: the history says who wrote the skill
+REMOVED_MEMORY = timedelta(days=30)  # a name the owner removed is not learned again for this long
+# A body of this size, with the name, description and references, fits the card's output budget
+# (tests/integration/test_skill_learner.py measures it); a longer body could not be emitted.
+MAX_BODY_CHARS = 1_200
 CALL_TIMEOUT_S = 30.0  # the model lock is held for the call; a hang must not stall the owner
 
 
 class SkillDraft(Record):
     name: Annotated[str, Field(min_length=1, max_length=64)]
     about: Annotated[str, Field(min_length=1, max_length=400)]
-    body: Annotated[str, Field(min_length=1, max_length=4_000)]
+    body: Annotated[str, Field(min_length=1, max_length=MAX_BODY_CHARS)]
     turns: Annotated[list[str], Field(max_length=12)]
 
 
@@ -112,6 +116,7 @@ def pack_request(
     *,
     template: AgentTemplate,
     input_limit: int,
+    removed: Sequence[str] = (),
 ) -> Packed | None:
     """The newest messages that fit the input budget with the instructions, the existing skills
     and the schema, counted whole. None when fewer than `MIN_CITED` fit: a skill could not cite
@@ -128,6 +133,7 @@ def pack_request(
                 f"{skill.name}: {untrusted(skill.description, MAX_EXISTING_CHARS)}"
                 for skill in existing[:MAX_CHAT_SKILLS]
             ),
+            *(f"{name}: removed by the owner; do not learn again" for name in removed[:24]),
         ],
     )
     chosen = list(turns[-MAX_TURNS_READ:])
@@ -211,12 +217,16 @@ def check_draft(
         raise PaError(ErrorCategory.INVALID_INPUT, "a learned skill cites at least 3 messages")
     if "\n" in draft.name or "\n" in draft.about:
         raise PaError(ErrorCategory.INVALID_INPUT, "a name and a description are one line")
-    if draft.name in shipped_names() or draft.name in taken:
+    # The name is judged as the registry will store it: the file reader strips spaces around a
+    # value, so " flight-search" would be stored as `flight-search` and must meet the same checks.
+    parsed = parse_chat_skill_md(skill_markdown(draft.name, draft.about, draft.body))
+    if parsed.name in shipped_names() or parsed.name in taken:
         raise PaError(ErrorCategory.INVALID_INPUT, "that skill name is already in use")
-    parse_chat_skill_md(skill_markdown(draft.name, draft.about, draft.body))
-    if len(skill_preview(draft.name, draft.about, draft.body)) > MAX_PREVIEW_CHARS:
+    if len(skill_preview(parsed.name, parsed.description, parsed.body)) > MAX_PREVIEW_CHARS:
         raise PaError(ErrorCategory.INVALID_INPUT, "the skill is too long to read in one message")
-    return CheckedDraft(draft.name, draft.about, draft.body.strip(), cited[:MAX_CHAT_SKILL_SOURCES])
+    return CheckedDraft(
+        parsed.name, parsed.description, parsed.body, cited[:MAX_CHAT_SKILL_SOURCES]
+    )
 
 
 @dataclass(slots=True)
@@ -274,8 +284,15 @@ async def run_skill_learner_pass(
         return LearnerPass(False, reason="few_new_messages")
     if await blocking(lambda: log.learn_calls_since(ctx, now - DAY)) >= daily_calls:
         return LearnerPass(False, reason="capped")
+    removed = tuple(
+        dict.fromkeys(
+            row.name for row in history if row.op == "remove" and row.at > now - REMOVED_MEMORY
+        )
+    )
     template = skill_learner_template()
-    packed = pack_request(turns, skills, template=template, input_limit=input_limit)
+    packed = pack_request(
+        turns, skills, template=template, input_limit=input_limit, removed=removed
+    )
     newest = turns[-1]
     if packed is None:
         # Counted before any call and no call is made: the look is over, and the spacing applies.
@@ -296,11 +313,12 @@ async def run_skill_learner_pass(
     if not read.drafts:
         await blocking(lambda: log.learn_mark(ctx, newest, state="done"))
         return LearnerPass(True, reason="none")
-    taken = frozenset(skill.name for skill in skills)
+    taken = frozenset(skill.name for skill in skills) | frozenset(removed)
     try:
         checked = check_draft(read.drafts[0], packed.aliases, taken=taken)
         if await blocking(lambda: registry.scope_of(ctx, checked.name)) is not None:
             raise PaError(ErrorCategory.INVALID_INPUT, "that skill name is already in use")
+        before = await blocking(lambda: registry.get_chat_skill(ctx, checked.name))
         written = await blocking(
             lambda: registry.write_chat_skill(
                 ctx,
@@ -311,6 +329,21 @@ async def run_skill_learner_pass(
             )
         )
     except PaError:
+        await blocking(lambda: log.learn_mark(ctx, newest, state="done"))
+        return LearnerPass(True, reason="dropped")
+    if not written.created:
+        # The learner only creates. A write that replaced a skill (a name that slipped past the
+        # checks) is put back and dropped, so an Undo can never delete a skill that was not new.
+        if before is not None and not written.unchanged:
+            with contextlib.suppress(PaError):
+                await blocking(
+                    lambda: registry.write_chat_skill(
+                        ctx,
+                        skill_markdown(before.name, before.description, before.body),
+                        turn_id=before.turn_id,
+                        tainted=before.written_in_tainted_turn,
+                    )
+                )
         await blocking(lambda: log.learn_mark(ctx, newest, state="done"))
         return LearnerPass(True, reason="dropped")
     await blocking(lambda: log.learn_mark(ctx, newest, state="done", learned=1))

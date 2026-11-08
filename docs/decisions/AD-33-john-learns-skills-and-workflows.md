@@ -44,17 +44,18 @@ place to decide that a skill should exist: a single "remember" is a fact, not a 
 3. **Code checks structure only.** The draft cites at least 3 distinct owner messages that were in
    the input (an unknown reference drops the draft); name, description and body parse as a chat
    skill (`parse_chat_skill_md`: no capability or tool key, plain text, about 800 tokens) and the
-   whole text fits the 1,900-character preview cap; the name is not a shipped, procedure, turned-off
-   or existing skill; at most one learned skill a day and 24 chat skills in all. A message whose
+   whole text fits the 1,900-character preview cap and the body is at most 1,200 characters (what
+   the card's 768 output tokens can emit); the name, as the registry will store it (spaces trimmed),
+   is not a shipped, procedure, turned-off, existing or recently removed skill; at most one learned skill a day and 24 chat skills in all. A message whose
    turn read third-party text (`tainted` in the reply's plan) is never in the input.
 4. **Write and tell.** A draft that passes is written with `SkillRegistry.write_chat_skill`
-   (`turn_id` prefixed `learn_`, `derived_from` the cited messages, at most 5). In Telegram the owner
-   gets one code-written notice, "📝 I learned a skill: <name> — <about>", with an Undo button. In
+   (`turn_id` prefixed `learn_`, `derived_from` the cited messages). The learner only creates: a write that replaced a skill is put back and dropped. The registry allows 5 sources, so a draft that cites more records only the first 5; erasing a sixth cited message does not remove the skill. In Telegram the owner
+   gets one code-written notice, "📝 I learned a skill: <name> — <about>" followed by the whole body (at most 1,900 characters with the name and description), with an Undo button, so the owner reads the text that is now live. In
    the terminal there is no notice; the skill is in `john skills` and `/skills`.
 5. **Undo** is a one-use owner tap on the `ConfirmationBook` the D4.17i buttons used (a code bound
    to owner, channel and chat, ten minutes). It calls `remove_chat_skill` and keeps the history row.
    An expired or replayed tap, another owner, chat or channel, or a skill whose text changed since
-   it was learned does nothing. The book is in memory, so a restart expires pending Undo buttons;
+   it was learned does nothing. An Undo or a delete is remembered: the name is listed to the model as "removed by the owner; do not learn again" and refused for 30 days. The book is in memory, so a restart expires pending Undo buttons;
    the skill is still in `/skills`.
 6. **Erasure.** The skill's `derived_from` rows are the existing `chat_skill_derivations`
    (migration 029), so erasing or retracting a cited owner message, or `/forget chat`, deletes the
@@ -75,6 +76,7 @@ place to decide that a skill should exist: a single "remember" is a fact, not a 
 
 ## Consequences and residual risk
 
+- Text the owner pasted into three turns could be paraphrased into a skill; this is bounded by text-only skills, no tools, the fence around skill text, Undo and `/skills`.
 - A skill can be learned from a coincidence of three similar requests. It is bounded by one a day,
   24 in all, 800 tokens, the owner's Undo and `/skills` (turn off, delete), and a history row.
 - A learned skill that the model later views taints no turn (it was written from clean turns), but

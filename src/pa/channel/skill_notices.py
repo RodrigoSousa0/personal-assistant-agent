@@ -53,7 +53,7 @@ class TelegramSkillNotices:
         self._actions = ActionService(store)
 
     def present(
-        self, code: str, name: str, about: str, language: str | None = None
+        self, code: str, name: str, about: str, body: str, language: str | None = None
     ) -> ErrorCategory | None:
         """Send the notice. None when it was sent (or was already shown); otherwise the category
         that stopped it, so the learner can say so in its log. The skill is stored either way."""
@@ -66,6 +66,11 @@ class TelegramSkillNotices:
         builder.add(f"{NOTE_GLYPH} ")
         builder.add(label("skill_learned", language), Mark.STRONG)
         builder.add(f": {clean_preview(name)} — {clean_preview(about)}")
+        # The owner reads the whole text before it is live, not only its name: the learner holds
+        # the preview to 1,900 characters, so the notice fits `ActionPayload`'s 2,000.
+        for line in body.strip().splitlines():
+            if line.strip():
+                builder.add(f"\n{clean_preview(line)}")
         notice = builder.build()
         payload = with_buttons(
             notify_owner_payload(

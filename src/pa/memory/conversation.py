@@ -609,7 +609,7 @@ class ConversationLog:
                 " AND o.created_at >= ?"
                 " AND COALESCE(json_extract(a.plan_json, '$.outcome'), '')"
                 " NOT IN ('erased', 'expired', 'unreliable')"
-                " AND COALESCE(json_extract(a.plan_json, '$.tainted'), 0) = 0"
+                " AND json_extract(a.plan_json, '$.tainted') = 0"  # the key must be there
                 " AND EXISTS (SELECT 1 FROM source_events e WHERE e.owner_id = o.owner_id"
                 " AND e.event_id = o.event_id AND e.retention = ? AND NOT EXISTS ("
                 " SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"

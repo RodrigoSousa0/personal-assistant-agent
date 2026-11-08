@@ -130,7 +130,9 @@ SKILL_LEARNER = RoleCard(
     # Pinned against the template's content hash by tests/unit/test_skill_learner_template.py.
     prompt_version="skill-learner-agent-89bc709ec4a2",
     thinking=False,  # a typed draft of one short skill; thinking only spends the budget
-    max_output_tokens=512,  # name, one line, a short body and up to five turn references
+    # Name, one line, a body of up to 1,200 characters and the turn references: 586 estimated
+    # tokens for prose at the cap (tests/integration/test_skill_learner.py).
+    max_output_tokens=768,
     request_limit=1,  # one call per look; a bad answer is dropped, never repaired
     tool_calls_limit=0,
 )
