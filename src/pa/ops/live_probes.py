@@ -29,7 +29,12 @@ import httpx
 
 from pa.connectors.calendar import CalendarAdapter, CalendarSyncTokenExpired
 from pa.connectors.calendar_http import HttpCalendarApi
-from pa.connectors.gmail import GmailAdapter, GmailHistoryExpired, GmailMessageList
+from pa.connectors.gmail import (
+    DEFAULT_GETS_PER_SECOND,
+    GmailAdapter,
+    GmailHistoryExpired,
+    GmailMessageList,
+)
 from pa.connectors.gmail_http import HttpGmailApi
 from pa.connectors.google_auth import GoogleTokenSource, build_google_client
 from pa.connectors.neonize_bridge import (
@@ -191,6 +196,7 @@ async def gmail_probe(
         owner_id=OwnerId("owner_probe"),
         connection_id=ConnectionId("conn_probe"),
         mailbox=profile.email_address,
+        get_rate=DEFAULT_GETS_PER_SECOND,
         clock=clock,
     )
     tally = await _first_pages(adapter, lambda staged: staged.event.source_created_at, timer)

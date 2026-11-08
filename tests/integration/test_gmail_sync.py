@@ -14,6 +14,7 @@ import pytest
 
 from pa.connectors.fake_gmail import FAKE_NOW_MS, FakeGmailApi
 from pa.connectors.gmail import (
+    DEFAULT_GETS_PER_SECOND,
     GMAIL_BODY_MAX_BYTES,
     GMAIL_TRUNCATION_MARKER,
     GmailAdapter,
@@ -42,6 +43,7 @@ from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
 from pa.memory.chunk_index import ChunkIndex, ChunkQuery
 from pa.memory.chunks import Corpus
+from tests.gmail_pacing_support import FailFirst, QuotaFake, Time
 
 OWNER = OwnerId("owner_gmail")
 CONN = ConnectionId("conn_gmail")
@@ -918,3 +920,74 @@ async def test_six_poison_mails_in_a_twenty_event_incremental_batch_publish_the_
     assert len(store.sync.list_quarantine(CTX, CONN)) == 6
     state = store.sync.get_sync_state(CTX, CONN, adapter.query_fingerprint())
     assert state is not None and state.consecutive_failures == 0
+
+
+# --- D3.3 fix: a first rebuild under a provider that limits bursts ------------------------------
+
+
+def _paced_adapter(api: FakeGmailApi, time: Time) -> GmailAdapter:
+    return GmailAdapter(
+        api,
+        owner_id=OWNER,
+        connection_id=CONN,
+        mailbox=MAILBOX,
+        get_rate=DEFAULT_GETS_PER_SECOND,
+        clock=time.clock,
+        sleep=time.sleep,
+    )
+
+
+@pytest.mark.anyio
+async def test_a_500_message_rebuild_under_a_burst_limit_publishes_with_pacing(
+    store: Store, runner: SyncRunner
+) -> None:
+    time = Time()
+    api = QuotaFake(time)
+    for i in range(500):
+        api.add_message(f"m{i:03}")
+    receipt = await runner.run_once(CTX, _paced_adapter(api, time), CONN, T1)
+    assert receipt is not None and receipt.events_new == 500
+    assert len(events(store)) == 500 and api.rejected == 0
+
+
+@pytest.mark.anyio
+async def test_repeated_rate_limits_on_page_two_keep_page_one_staged_and_the_next_run_resumes(
+    store: Store, runner: SyncRunner
+) -> None:
+    time = Time()
+    api = FailFirst({"m100"}, times=4)  # exactly one slice: the first read and three repeats
+    for i in range(150):
+        api.add_message(f"m{i:03}")
+    adapter = _paced_adapter(api, time)
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, adapter, CONN, T1)
+    assert err.value.category is ErrorCategory.RATE_LIMITED
+    assert batch_states(store) == ["staging"] and staged_count(store) == 100
+    assert adapter.backoffs == 3
+
+    listed = len(api.list_calls)
+    receipt = await runner.run_once(CTX, adapter, CONN, T2)  # the provider has calmed down
+    assert receipt is not None and receipt.events_new == 150
+    assert api.list_calls[listed][1] is not None  # page one was not listed again
+    assert all(api.get_calls.count(f"m{i:03}") == 1 for i in range(100))  # nor read again
+
+
+def test_status_reads_the_next_try_of_a_rate_limited_connection(
+    store: Store, runner: SyncRunner
+) -> None:
+    import random
+
+    from pa.channel.status import read_status
+
+    adapter = adapter_for(mailbox_of(1))
+    store.sync.record_sync_failure(
+        CTX,
+        CONN,
+        adapter.query_fingerprint(),
+        T1,
+        ErrorCategory.RATE_LIMITED,
+        random.Random(1),  # noqa: S311 - seeded jitter in a test
+    )
+    (connection,) = read_status(store, CTX, T1).connections
+    assert connection.last_failure is ErrorCategory.RATE_LIMITED and connection.sync_failures == 1
+    assert connection.next_due_at is not None and connection.next_due_at > T1

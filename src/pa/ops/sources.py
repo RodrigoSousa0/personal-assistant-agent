@@ -40,7 +40,12 @@ import httpx
 from pa.channel.owner_router import StoredSentMessages
 from pa.connectors.calendar import CALENDAR_PROVIDER, CalendarAdapter, CalendarApi
 from pa.connectors.calendar_http import HttpCalendarApi
-from pa.connectors.gmail import GMAIL_PROVIDER, GmailAdapter, GmailApi
+from pa.connectors.gmail import (
+    DEFAULT_GETS_PER_SECOND,
+    GMAIL_PROVIDER,
+    GmailAdapter,
+    GmailApi,
+)
 from pa.connectors.gmail_http import HttpGmailApi
 from pa.connectors.google_auth import (
     CLIENT_ID_KEY,
@@ -336,6 +341,7 @@ def _gmail_factory(apis: GoogleApis, clock: Clock) -> SourceFactory:
             owner_id=connection.owner_id,
             connection_id=connection.connection_id,
             mailbox=connection.provider_principal,
+            get_rate=DEFAULT_GETS_PER_SECOND,
             clock=clock,
         )
 

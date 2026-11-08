@@ -31,16 +31,18 @@ excluded category are ignored, and so are added messages in one.
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
-from typing import Protocol
+from typing import Protocol, TypeGuard
 
 import anyio
 
+from pa.connectors.base import RateLimited
 from pa.core.canonical import content_hash, payload_hash, stable_key
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EventId, OwnerId
@@ -100,7 +102,18 @@ _API_TOKEN_MAX_CHARS = 2048
 
 DEFAULT_WINDOW_DAYS = 90
 MAX_WINDOW_DAYS = 3650
-DEFAULT_CONCURRENCY = 6
+# Two reads at a time: six in parallel tripped Google's undocumented cap on concurrent requests on
+# every retry of a real first rebuild, which then never finished.
+DEFAULT_CONCURRENCY = 2
+# `messages.get` costs 5 quota units against 250 a second per user, so the rate is not the binding
+# limit; this one keeps a rebuild from bursting. Wired where adapters are built for real use
+# (`ops.sources`); an adapter built without it reads unpaced, as the fake-backed tests do.
+DEFAULT_GETS_PER_SECOND = 10.0
+# Reads are idempotent GETs, so a page may pause and repeat the reads a rate limit cut short. At
+# most this many times per page; a longer wait is the sync runner's own backoff between slices.
+BACKOFF_SECONDS = (2.0, 4.0, 8.0)
+RETRY_AFTER_CAP_S = 60.0
+_LOG = logging.getLogger(__name__)
 MIN_CONCURRENCY = 1
 MAX_CONCURRENCY = 8
 # Gmail inbox-category labels and the `category:` search operator values they correspond to.
@@ -350,6 +363,40 @@ class _Position:
         )
 
 
+Sleep = Callable[[float], Awaitable[None]]
+
+
+def _is_failure(result: object) -> TypeGuard[Exception]:
+    """An error that is not a message's own answer (gone or unusable stays in its slot)."""
+    return isinstance(result, Exception) and not isinstance(
+        result, (GmailMessageNotFound, GmailMessageUnusable)
+    )
+
+
+def _is_rate_limit(error: Exception) -> bool:
+    return isinstance(error, PaError) and error.category is ErrorCategory.RATE_LIMITED
+
+
+class _GetPace:
+    """A token bucket of one token that refills at `rate` a second: each read takes the next free
+    slot and waits for it, so reads are at least `1 / rate` apart however many are in flight. The
+    slot is reserved before the wait, so concurrent tasks line up instead of waking together.
+    Time comes from the injected clock and the wait from the injected `sleep`."""
+
+    def __init__(self, rate: float, clock: Clock, sleep: Sleep) -> None:
+        self._interval = 1.0 / rate
+        self._clock = clock
+        self._sleep = sleep
+        self._next = clock.monotonic()
+
+    async def wait(self) -> None:
+        now = self._clock.monotonic()
+        slot = max(now, self._next)
+        self._next = slot + self._interval
+        if slot > now:
+            await self._sleep(slot - now)
+
+
 class GmailAdapter:
     """Satisfies `SourceAdapter` for one owner, one connection and one label filter."""
 
@@ -366,6 +413,8 @@ class GmailAdapter:
         window_days: int = DEFAULT_WINDOW_DAYS,
         exclude_categories: Sequence[str] = DEFAULT_EXCLUDE_CATEGORIES,
         concurrency: int = DEFAULT_CONCURRENCY,
+        get_rate: float | None = None,
+        sleep: Sleep | None = None,
         clock: Clock | None = None,
         batch_max_items: int = SYNC_BATCH_MAX_ITEMS,
         batch_max_bytes: int = SYNC_BATCH_MAX_BYTES,
@@ -392,8 +441,15 @@ class GmailAdapter:
         self._labels = tuple(sorted(set(labels)))
         self._window_days = window_days
         self._excluded = tuple(sorted(set(exclude_categories)))
+        if get_rate is not None and not 0 < get_rate <= 50:
+            raise PaError(ErrorCategory.INVALID_INPUT, "gmail get_rate must be in (0, 50]")
         self._concurrency = concurrency
         self._clock = clock or SystemClock()
+        self._sleep: Sleep = sleep or anyio.sleep
+        self._pace = None if get_rate is None else _GetPace(get_rate, self._clock, self._sleep)
+        # Pauses taken because Google asked for fewer reads, over this adapter's life (a count,
+        # for the log and for tests; never an ID).
+        self.backoffs = 0
         if batch_max_items < 1 or batch_max_bytes < 1:
             raise PaError(ErrorCategory.INVALID_INPUT, "gmail batch caps must be positive")
         # The store's caps by default. A rebuild stops here instead of running into them.
@@ -641,32 +697,42 @@ class GmailAdapter:
     async def _fetch_all(
         self, refs: Sequence[GmailMessageRef]
     ) -> list[GmailMessage | GmailMessageNotFound | GmailMessageUnusable]:
-        """`messages.get` for every ref, at most `concurrency` in flight, results in the order of
-        `refs`. A message that is gone or unusable is that message's answer and is kept in its
-        slot without stopping the others. Any other failure is kept in its slot and stops tasks
-        that have not started; the first one in listing order is raised, as the sequential loop
-        did, and nothing is retried here. Only `Exception` is caught, so cancellation still
+        """`messages.get` for every ref, at most `concurrency` in flight and at most `get_rate` a
+        second, results in the order of `refs`. A message that is gone or unusable is that
+        message's answer and is kept in its slot without stopping the others. Any other failure
+        is kept in its slot and stops tasks that have not started; the first one in listing order
+        is raised and nothing is retried for it.
+
+        A rate limit is the exception (reads are idempotent): the reads that have not finished
+        wait (the provider's `Retry-After` up to a minute, else 2, 4, 8 s) and run again, at most
+        three times, while the answers already in hand are kept. Then it is raised as it is, and
+        the sync runner's own backoff takes over. Only `Exception` is caught, so cancellation still
         propagates."""
         results: list[GmailMessage | GmailMessageNotFound | GmailMessageUnusable | Exception | None]
         results = [None] * len(refs)
-        limiter = anyio.Semaphore(self._concurrency)
-        failed = anyio.Event()
-
-        async def fetch(index: int, ref: GmailMessageRef) -> None:
-            async with limiter:
-                if failed.is_set():
-                    return
-                try:
-                    results[index] = await self._api.get_message(ref.id)
-                except (GmailMessageNotFound, GmailMessageUnusable) as exc:
-                    results[index] = exc
-                except Exception as exc:
-                    results[index] = exc
-                    failed.set()
-
-        async with anyio.create_task_group() as group:
-            for index, ref in enumerate(refs):
-                group.start_soon(fetch, index, ref)
+        pending = list(range(len(refs)))
+        for attempt in range(len(BACKOFF_SECONDS) + 1):
+            await self._fetch_pass(refs, pending, results)
+            errors = [r for r in results if _is_failure(r)]
+            if not errors:
+                break
+            hard = next((e for e in errors if not _is_rate_limit(e)), None)
+            if hard is not None or attempt == len(BACKOFF_SECONDS):
+                # The first failure in listing order, as the sequential loop raised it.
+                raise hard or errors[0]
+            pause = self._backoff_seconds(errors, attempt)
+            self.backoffs += 1
+            _LOG.info(
+                "gmail messages.get rate limited: backoff %d of %d, waiting %.1f s, %d reads left",
+                attempt + 1,
+                len(BACKOFF_SECONDS),
+                pause,
+                sum(1 for r in results if r is None or _is_failure(r)),
+            )
+            await self._sleep(pause)
+            pending = [i for i, r in enumerate(results) if r is None or _is_failure(r)]
+            for index in pending:
+                results[index] = None
         fetched: list[GmailMessage | GmailMessageNotFound | GmailMessageUnusable] = []
         for result in results:
             if isinstance(result, (GmailMessageNotFound, GmailMessageUnusable)):
@@ -676,6 +742,46 @@ class GmailAdapter:
             elif result is not None:
                 fetched.append(result)
         return fetched
+
+    @staticmethod
+    def _backoff_seconds(errors: Sequence[Exception], attempt: int) -> float:
+        asked = [
+            e.retry_after_s
+            for e in errors
+            if isinstance(e, RateLimited) and e.retry_after_s is not None
+        ]
+        if asked:
+            return min(max(asked), RETRY_AFTER_CAP_S)
+        return BACKOFF_SECONDS[attempt]
+
+    async def _fetch_pass(
+        self,
+        refs: Sequence[GmailMessageRef],
+        pending: Sequence[int],
+        results: list[
+            GmailMessage | GmailMessageNotFound | GmailMessageUnusable | Exception | None
+        ],
+    ) -> None:
+        limiter = anyio.Semaphore(self._concurrency)
+        failed = anyio.Event()
+
+        async def fetch(index: int) -> None:
+            async with limiter:
+                if failed.is_set():
+                    return
+                try:
+                    if self._pace is not None:
+                        await self._pace.wait()
+                    results[index] = await self._api.get_message(refs[index].id)
+                except (GmailMessageNotFound, GmailMessageUnusable) as exc:
+                    results[index] = exc
+                except Exception as exc:
+                    results[index] = exc
+                    failed.set()
+
+        async with anyio.create_task_group() as group:
+            for index in pending:
+                group.start_soon(fetch, index)
 
     async def _staged_added(
         self,

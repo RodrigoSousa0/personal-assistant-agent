@@ -41,7 +41,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import anyio
 import httpx
 
-from pa.connectors.base import AccessDenied
+from pa.connectors.base import AccessDenied, RateLimited
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
 from pa.core.models import (
@@ -218,6 +218,15 @@ _RATE_LIMIT_REASONS = frozenset(
 )
 
 
+def _retry_after(response: httpx.Response) -> float | None:
+    """`Retry-After` as seconds when it is a plain non-negative number. An HTTP date or anything
+    else is ignored, so the caller falls back to its own backoff."""
+    value = response.headers.get("retry-after", "").strip()
+    if not re.fullmatch(r"[0-9]{1,6}(\.[0-9]{1,3})?", value):
+        return None
+    return float(value)
+
+
 def map_http_error(service: str, response: httpx.Response) -> PaError:
     """The typed error for a non-success API response. The body is read for a reason code only
     and never echoed. A 401 or a 403 is an `AccessDenied`: refused, grant not known to be gone."""
@@ -229,10 +238,12 @@ def map_http_error(service: str, response: httpx.Response) -> PaError:
         )
     if status == 403:
         if _error_reason(response) in _RATE_LIMIT_REASONS:
-            return PaError(ErrorCategory.RATE_LIMITED, f"{service} rate limit (HTTP 403)")
+            return RateLimited(
+                f"{service} rate limit (HTTP 403)", retry_after_s=_retry_after(response)
+            )
         return AccessDenied(ErrorCategory.PERMISSION_DENIED, f"{service} refused access (HTTP 403)")
     if status == 429:
-        return PaError(ErrorCategory.RATE_LIMITED, f"{service} rate limit (HTTP 429)")
+        return RateLimited(f"{service} rate limit (HTTP 429)", retry_after_s=_retry_after(response))
     if status == 400:
         return PaError(ErrorCategory.INVALID_INPUT, f"{service} rejected the request (HTTP 400)")
     return PaError(ErrorCategory.SOURCE_UNAVAILABLE, f"{service} answered HTTP {status}")

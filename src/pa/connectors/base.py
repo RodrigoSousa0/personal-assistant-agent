@@ -15,7 +15,7 @@ from pydantic import model_validator
 from pa.core.clock import UtcDatetime, ZoneKey
 from pa.core.ids import ConnectionId
 from pa.core.models import Record, Text
-from pa.core.results import PaError
+from pa.core.results import ErrorCategory, PaError
 
 
 class AccessDenied(PaError):
@@ -26,6 +26,18 @@ class AccessDenied(PaError):
     the owner notice see it, but the sync runner keeps the staged batch for the next run instead
     of abandoning it. Only a dead grant (`invalid_grant`), a missing consent and a credential that
     is another account's end a batch as revoked (D3.20b S4); those are plain `PaError`s."""
+
+
+class RateLimited(PaError):
+    """A provider asked for fewer requests (`rate_limited`), with its `Retry-After` when it sent
+    one as a number of seconds (`None` otherwise: a date, a missing or an unreadable header).
+
+    A subclass, so every handler of `PaError` and its category still sees what it did; only a
+    reader that may repeat an idempotent GET after a pause looks at `retry_after_s`."""
+
+    def __init__(self, message: str, *, retry_after_s: float | None = None) -> None:
+        super().__init__(ErrorCategory.RATE_LIMITED, message)
+        self.retry_after_s = retry_after_s
 
 
 class InboundMessage(Record):
