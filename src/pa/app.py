@@ -1240,14 +1240,14 @@ def main(
             return 1
         return 0
     if args.command == "google":
-        from pa.connectors.google_auth import run_google_command
+        from pa.connectors.google_auth import run_google_command, terminal_confirm
 
         if args.google_command == "consent" and _run_is_active(args):
             # Consent replaces the credential `pa run` is syncing with; stop it first, as
             # `pa connect` requires.
             print(f"{RUN_ACTIVE_MESSAGE}; stop it first, then consent")
             return 1
-        return run_google_command(args, print)
+        return run_google_command(args, print, confirm=terminal_confirm())
     if args.command == "onboard":
         # Reads its own settings (the `.env` it may be about to create), so it comes first.
         return run_onboard_command(args, prog=prog, seams=seams)

@@ -99,6 +99,9 @@ from pa.channel.telegram import (
 from pa.connectors.google_auth import (
     CLIENT_ID_KEY,
     REFRESH_TOKEN_KEY,
+    SignInExpired,
+    check_stored_sign_in,
+    clear_expired_sign_in,
     import_client,
     run_google_command,
 )
@@ -1346,6 +1349,27 @@ def _google_check(ctx: OnboardContext) -> SectionStatus:
     return SectionStatus("google", False, GOOGLE_NOT_CONNECTED, f"{ONBOARD} google", required=False)
 
 
+def _google_check_stored_sign_in(ctx: OnboardContext, secrets: SecretStore) -> None:
+    """A stored refresh token is not proof of a sign-in: Google's Testing mode expires it after
+    seven days. One refresh attempt decides. Accepted: carry on. `invalid_grant`: show why, offer
+    to clear only that sign-in (default No) so the consent below replaces it. Anything else
+    (network, 5xx, unknown) proves nothing about the token, so stop with the reason."""
+    fix = owner_command("google", "consent")
+    try:
+        asyncio.run(check_stored_sign_in(secrets, ctx.seams.google_transport))
+    except SignInExpired as dead:
+        reason = dead.failure.message
+        ctx.console.say(reason, kind="hint")
+        if not ctx.console.confirm(
+            "Clear the expired Google sign-in and sign in again?", default=False
+        ):
+            raise OnboardStop(reason, fix) from None
+        clear_expired_sign_in(secrets)
+        ctx.console.say("Cleared the expired sign-in; your Google client is kept.", kind="hint")
+    except PaError as exc:
+        raise OnboardStop(exc.failure.message, f"{ONBOARD} google") from None
+
+
 def _google_run(ctx: OnboardContext) -> str:
     """Import the owner's desktop OAuth client, consent in the browser, connect both sources.
     Every step is the existing command (`pa google import-client`, `pa google consent`,
@@ -1377,6 +1401,8 @@ def _google_run(ctx: OnboardContext) -> str:
             raise OnboardStop(exc.failure.message, f"{ONBOARD} google") from None
         console.step("google: client", StepState.DONE, f"Imported the client ending ...{tail}")
         console.say("Delete the downloaded client file now; it is no longer needed.", kind="hint")
+    if secrets.get(REFRESH_TOKEN_KEY) is not None:
+        _google_check_stored_sign_in(ctx, secrets)
     if secrets.get(REFRESH_TOKEN_KEY) is None:
         console.step("google: consent", StepState.START, "Waiting for Google in your browser")
         consent = argparse.Namespace(
@@ -1415,8 +1441,9 @@ def _google_run(ctx: OnboardContext) -> str:
         lines: list[str] = []
         code = run_onboarding_command(connect, ctx.settings, lines.append, onboarding)
         if code != 0:
+            said = lines[-1][:240] if lines else "see the log"  # a typed reason, never a secret
             raise OnboardStop(
-                f"{provider.replace('_', ' ')} could not be connected", f"{ONBOARD} google"
+                f"{provider.replace('_', ' ')} could not be connected: {said}", f"{ONBOARD} google"
             )
         console.step(f"google: {provider}", StepState.DONE, "Connected")
     return "Gmail and Google Calendar connected"
