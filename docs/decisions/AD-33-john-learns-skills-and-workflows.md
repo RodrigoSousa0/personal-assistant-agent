@@ -15,9 +15,10 @@
   by John AI" in `/skills`, where it can be turned off or deleted. In a single chat turn John no
   longer writes skills, so "remember X" cannot create junk.
 - **Workflows, "Draft and test alone, one tap to switch on".** John may draft and test a workflow
-  by himself and the owner switches it on with one tap. Part 2 (the one tap) is built, see
-  "Built: the switch-on tap" below; drafting and testing alone is not (nothing records a passed
-  report for a drafted candidate yet).
+  by himself and the owner switches it on with one tap. Part 2 is built: "Built: the switch-on
+  tap" and "Built: drafting and the development validator" below. Nothing activates a learned
+  workflow except the owner's tap (this overrides the backlog's D7.4 "may auto-activate eligible
+  non-effect versions under standing policy").
 
 ## Evidence
 
@@ -104,7 +105,29 @@ place to decide that a skill should exist: a single "remember" is a fact, not a 
   module that holds the tap (`tests/policy/test_skill_boundaries.py`).
 - **Not now** writes nothing. A replayed, expired, foreign (owner, channel or chat) or altered tap
   does nothing; a version validated after the notice makes the tap refuse.
-- **Not built.** No code records a passed report for a drafted candidate (the development validator
-  was deleted at D7.3), and the learning review is not scheduled, so nothing reaches this notice
-  until a validator exists. Pending codes are in memory: after a restart the owner uses
+- **Not built here.** Pending codes are in memory: after a restart the owner uses
   `/skills enable <name>`.
+
+## Built: drafting and the development validator (D7.3, 8 Nov 2026)
+
+- **Idle pass** (`pa.skills.background`, supervisor step `skill_work`, every 5 minutes, personal
+  chat runtime only, owner's question first). It records the owner's authenticated corrections as
+  lessons (`LearningService.reconcile_feedback`; the only lesson source wired live, a verified
+  outcome is not recorded anywhere yet), runs at most one `process_next_review` under the model
+  lock inside its persisted two-call budget, then validates at most one learned candidate.
+- **Limits.** One review per 30 minutes and 8 a day, read from `skill_reviews` so a restart does not
+  reset them; one validation per 5 minutes; a candidate is validated once, a failure is stored as a
+  failed report (REJECTED) and never retried. Only the `development` policy runs; `frozen` and
+  `paused` run nothing (the queued review is cancelled without a model call).
+- **Validator** (`pa.skills.validation`, development only, no model). Checks: plain body and no
+  capability, owner isolation (the manifest's facts, trace events and feedback exist for this owner),
+  no date, time, amount, identifier or 20-character quotation copied from a source, and one
+  code-owned schedule case that needs a legal slot inside the owner's own preferred window. A passed
+  report makes the version VALIDATED, which is what the Switch-on notice looks for. The reports are
+  `development_only` and are not D8 promotion evidence.
+- **Never activates.** Neither module nor the supervisor step calls `activate` or makes a consent
+  (`tests/policy/test_skill_boundaries.py`).
+- **Known limits.** The notice step offers a version only while its skill has no active version, so
+  an improved version of an active skill is validated but not offered until the owner turns the
+  older one off. A review needs a validated parent in the family; without one it fails with no model
+  call. Not verified on the real model.

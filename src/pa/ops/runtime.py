@@ -150,6 +150,7 @@ from pa.ops.run_status import STATUS_FILE_SUFFIX, read_run_status
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
+from pa.skills.background import BackgroundState, run_background_pass
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SitesService
 from pa.web.confirm import Binding
@@ -245,6 +246,7 @@ IDLE_CAP_S = 60.0  # a model-work step that finds nothing backs off to this, nev
 ASK_IDLE_S = 30.0  # the ask step's fallback look for a stored question (the poller wakes it)
 ASK_STALE_AFTER = STALE_QUESTION_AFTER  # an older question gets no late answer
 LEARNER_CHECK_S = 600.0  # the skill learner asks whether a look is due this often (AD-33)
+SKILL_WORK_CHECK_S = 300.0  # drafting and testing a workflow alone asks this often (AD-33 part 2)
 WORKFLOW_OFFER_CHECK_S = 300.0  # how often tested workflows are looked for (AD-33 part 2)
 ASK_YIELD_S = 0.5  # background model work re-checks for a waiting question this often...
 ASK_YIELD_MAX_S = 20.0  # ...for at most this long, so a stuck ask step cannot starve triage
@@ -824,6 +826,10 @@ class Supervisor:
         self._facts_wake = anyio.Event()
         self._facts_state = PassState()
         self._learner_state = LearnerState()
+        self._background_state = BackgroundState()
+        # The worker acts on nobody's approval: it drafts and tests, and the registry refuses it
+        # an activation. Only the owner's Switch-on tap (`pa.channel.workflow_switch`) activates.
+        self._worker_ctx = issue_trusted_context(owner, TrustedChannel.WORKER, settings.mode)
         self._undelivered: dict[str, tuple[str, int, datetime, str | None, str | None]] = {}
         self._settled_effects: set[str] = set()
         # One local model, one GPU job at a time: triage, preparation and the owner's questions
@@ -1085,6 +1091,7 @@ class Supervisor:
                 tg.start_soon(self._forever, "owner_facts", self._facts_step)
             if self._ask.skill_undos is not None:
                 tg.start_soon(self._forever, "skill_learner", self._skill_learner_step)
+                tg.start_soon(self._forever, "skill_work", self._skill_work_step)
                 tg.start_soon(self._forever, "workflow_offers", self._workflow_offer_step)
         tg.start_soon(self._forever, "owner_channel", self._poller_step)
 
@@ -1889,6 +1896,32 @@ class Supervisor:
         if outcome.unavailable:
             return TRIAGE_UNAVAILABLE_WAIT_S
         return LEARNER_CHECK_S
+
+    async def _skill_work_step(self) -> float:
+        """Draft a workflow and test it alone, in idle time (AD-33 part 2, D7.3): at most one
+        review (two model calls, under the model lock, 30 minutes apart, `REVIEWS_PER_DAY` a day)
+        and at most one model-free development validation (5 minutes apart) per look. It never
+        activates anything; a passed report only lets `_workflow_offer_step` ask the owner."""
+        deps = self._ask
+        if deps is None or deps.skill_undos is None:
+            return SKILL_WORK_CHECK_S
+        await self._owner_first()
+        if await self._parts.blocking(lambda: self._fresh_questions(deps, 1)):
+            return ASK_YIELD_S  # a question still waits: the owner's turn comes first
+        with self._work():
+            outcome = await run_background_pass(
+                self._worker_ctx,
+                model=deps.model,
+                store=self.store,
+                clock=self._clock,
+                blocking=self._parts.blocking,
+                state=self._background_state,
+                lock=self.model_lock,
+            )
+        self.health.ok("skill_work")
+        if outcome.review is not None and outcome.model_calls:
+            return ASK_YIELD_S  # the model ran: let a waiting question take the lock first
+        return SKILL_WORK_CHECK_S
 
     async def _workflow_offer_step(self) -> float:
         """Tell the owner about a workflow whose checks passed, with a Switch on button (AD-33

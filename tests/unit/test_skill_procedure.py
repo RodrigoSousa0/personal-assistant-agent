@@ -34,6 +34,7 @@ from pa.obligations.planning import repair_schedule
 from pa.skills.context import PinnedSkill, SkillContext
 from pa.skills.registry import render_catalog_line
 from pa.skills.selection import apply_procedure, load_for_prompt, repair_with_procedure
+from pa.skills.validation import DevelopmentCase, development_cases, leakage_problems, run_case
 
 OWNER = OwnerId("owner_procedure")
 NOW = datetime(2026, 10, 25, 9, tzinfo=UTC)
@@ -337,3 +338,24 @@ def test_a_genuinely_blocked_request_stays_blocked_even_without_the_preference()
     )
     outcome = repair_with_procedure(ctx, version("07:00-12:00"), full)
     assert outcome.result.state is RepairState.BLOCKED and outcome.preference_not_met is True
+
+
+def test_development_validation_fails_a_case_whose_preference_cannot_be_met() -> None:
+    ctx = issue_trusted_context(OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    result = run_case(ctx, version("07:00-12:00"), DevelopmentCase("booked", booked_mornings()))
+    assert result.passed is False and result.reason == "preference cannot be met"
+
+
+def test_the_code_owned_case_passes_for_a_morning_and_an_evening_window() -> None:
+    ctx = issue_trusted_context(OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    (case,) = development_cases(OWNER)
+    for window in ("07:00-12:00", "18:00-22:00"):
+        assert run_case(ctx, version(window), case).passed is True
+
+
+def test_leakage_names_dates_times_amounts_identifiers_and_quotations() -> None:
+    assert leakage_problems("Plain steps in words only", ()) == ()
+    found = leakage_problems("Pay 25 EUR on 2026-10-30 at 09:30 for owner_persona_b", ())
+    assert set(found) == {"a date", "a time", "an amount", "an identifier"}
+    quote = "a sentence copied from a private message"
+    assert leakage_problems(f"Remember: {quote}", (quote,)) == ("a quotation copied from a source",)

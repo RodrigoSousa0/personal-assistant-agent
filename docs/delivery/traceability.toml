@@ -419,20 +419,21 @@ gap = "S0b (AD-30): a separate chat scope (chat_skills, chat_skill_history), tex
 
 [tasks."D7.2"]
 status = "fixture_done"
-code = ["src/pa/skills/learning.py", "src/pa/agents/roles.py"]
-tests = ["tests/integration/test_skill_learning.py", "tests/unit/test_role_cards.py"]
+code = ["src/pa/skills/learning.py", "src/pa/skills/background.py", "src/pa/ops/runtime.py", "src/pa/agents/roles.py"]
+tests = ["tests/integration/test_skill_learning.py", "tests/integration/test_skill_background.py", "tests/unit/test_role_cards.py"]
+gap = "D7.3 (AD-33 part 2): the supervisor's skill_work step now schedules the review in idle time (personal chat runtime, development policy only, owner's question first, model lock, the persisted two-call budget, 30 minutes apart and 8 a day read from skill_reviews). The only lesson source wired live is the owner's authenticated correction, recorded by LearningService.reconcile_feedback from the feedback receipts; a verified outcome is recorded nowhere yet. Proven offline against a scripted model and the supervisor; not verified on the real model. A review needs a validated parent in the family (otherwise it fails with no model call)."
 
 [tasks."D7.3"]
-status = "partial"
-code = ["src/pa/skills/registry.py"]
-tests = ["tests/policy/test_skill_boundaries.py"]
-gap = "the development validator and the SKILL.md importer were deleted as dead code (Review A, A25): nothing in src called them; the registry still records validation reports and activates versions. Independent paired promotion cases come from D8"
+status = "fixture_done"
+code = ["src/pa/skills/validation.py", "src/pa/skills/background.py", "src/pa/skills/registry.py", "src/pa/ops/runtime.py"]
+tests = ["tests/integration/test_skill_background.py", "tests/unit/test_skill_procedure.py", "tests/policy/test_skill_boundaries.py"]
+gap = "the development validator is back (restored from df3c21a^, auto-activation removed, owner decision 8 Nov): no model, plain/owner-isolated/no-copied-text checks plus one code-owned schedule case against the owner's own preferred window, reports marked development_only; the supervisor validates one learned candidate per 5 minutes, records a failed report and never retries it. These reports are NOT D8 promotion evidence: independent paired promotion cases still come from D8, and the SKILL.md importer stays deleted. Not verified on the real model."
 
 [tasks."D7.4"]
 status = "fixture_done"
-code = ["src/pa/skills/registry.py", "src/pa/skills/listing.py", "src/pa/channel/workflow_switch.py", "src/pa/channel/tap_handler.py", "src/pa/channel/skill_confirm.py", "src/pa/ops/runtime.py"]
+code = ["src/pa/skills/registry.py", "src/pa/skills/listing.py", "src/pa/skills/background.py", "src/pa/channel/workflow_switch.py", "src/pa/channel/tap_handler.py", "src/pa/channel/skill_confirm.py", "src/pa/ops/runtime.py"]
 tests = ["tests/integration/test_skill_registry.py", "tests/integration/test_workflow_switch_on.py", "tests/policy/test_skill_boundaries.py"]
-gap = "D7 (AD-33 part 2, owner decision 8 Nov, Draft and test alone, one tap to switch on): a supervisor step with no model call finds each skill's newest validated version whose own report passed (not active, not suspended, not imported, learning on) and sends one code-written notice with Switch on and Not now buttons and the stored steps (cut at 1,800 characters); a tap goes through SkillListing.switch_on_offered, so the one-use code (ten minutes, owner, channel, chat, name, version, hash) leads to SkillRegistry.activate with the owner's consent, refused unless the version is still the one shown and the newest that passed; Not now writes nothing and the intent key keeps the version from being offered again, even after a restart. Proven offline against the real tap handler and supervisor. NOT DONE: nothing records a passed validation report for a drafted candidate in src (the development validator was deleted, D7.3; LearningService.process_next_review is not scheduled by the supervisor), so the notice fires only for a version a future validator (D8 promotion cases) has validated; the offer book is in memory, so a restart or ten minutes ends the buttons (a version is not re-offered; /skills enable still switches it on); the notice is Telegram only (the terminal has john skills and /skills enable); the notice language is English"
+gap = "D7 (AD-33 part 2, owner decision 8 Nov, Draft and test alone, one tap to switch on): a supervisor step with no model call finds each skill's newest validated version whose own report passed (not active, not suspended, not imported, learning on) and sends one code-written notice with Switch on and Not now buttons and the stored steps (cut at 1,800 characters); a tap goes through SkillListing.switch_on_offered, so the one-use code (ten minutes, owner, channel, chat, name, version, hash) leads to SkillRegistry.activate with the owner's consent, refused unless the version is still the one shown and the newest that passed; Not now writes nothing and the intent key keeps the version from being offered again, even after a restart. Proven offline against the real tap handler and supervisor. D7.3 now drafts and validates a candidate alone (development_only report), so the notice fires for it; the owner's tap stays the only activation (the backlog's standing-policy auto-activation is not built, by owner decision). NOT DONE: a draft of a skill that is already active is validated but not offered (the sweep offers only a skill with no active version); the offer book is in memory, so a restart or ten minutes ends the buttons (a version is not re-offered; /skills enable still switches it on); the notice is Telegram only (the terminal has john skills and /skills enable); the notice language is English"
 
 [tasks."D7.5"]
 status = "partial"

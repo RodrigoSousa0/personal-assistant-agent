@@ -303,3 +303,54 @@ def test_the_sweep_that_offers_a_workflow_never_calls_activate() -> None:
                 "switch_on_offered",
                 "rollback",
             }, node.name
+
+
+def _called_names(tree: ast.AST) -> set[str]:
+    called: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            called.add(
+                n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+            )
+        elif isinstance(n, ast.ImportFrom):
+            called.update(alias.name for alias in n.names)
+    return called
+
+
+FORBIDDEN_SWITCHES = {
+    "activate",
+    "issue_owner_consent",
+    "OwnerConsent",
+    "switch_on",
+    "switch_on_offered",
+    "rollback",
+    "set_learning_policy",
+}
+
+
+@pytest.mark.parametrize("name", ["validation.py", "background.py"])
+def test_the_development_validator_and_the_idle_pass_never_activate(name: str) -> None:
+    """AD-33 part 2 (owner decision 8 Nov): John drafts and tests alone, the owner's Switch-on tap
+    is the only activation. Neither module calls or imports `activate`, a consent or a switch."""
+    path = SKILLS / name
+    assert not _called_names(tree_of(path)) & FORBIDDEN_SWITCHES, name
+    assert "issue_owner_consent" not in path.read_text(encoding="utf-8")
+
+
+def test_the_supervisor_step_that_drafts_and_tests_never_activates() -> None:
+    tree = tree_of(SKILLS.parent / "ops" / "runtime.py")
+    steps = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_skill_work_step"
+    ]
+    assert len(steps) == 1
+    assert not _called_names(steps[0]) & FORBIDDEN_SWITCHES
+
+
+def test_validation_involves_no_model() -> None:
+    for name in ("validation.py",):
+        assert not any(
+            n.startswith(("pydantic_ai", "openai", "pa.agents"))
+            for n in imported_names(tree_of(SKILLS / name))
+        ), name
