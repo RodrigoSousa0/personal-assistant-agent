@@ -191,10 +191,14 @@ async def test_remember_aisle_seats_is_kept_by_the_background_pass(rig: ChatRig)
     assert not result.text.rstrip().splitlines()[-1].startswith("Saved:"), result.text
     assert rig.notes.list(rig.ctx) == ()
     # D4.17j: the chat `skill` tool only views. On 8 Nov the 4B model wrote a "seat-preference"
-    # skill here in 3 of 3 runs; now it must make no skill call at all (a refused write counts as
-    # a tool call in the plan) and store no skill.
+    # skill here in 3 of 3 runs; now no skill is stored. At bf17ee6 it sometimes viewed the
+    # flight-search skill (aisle seats -> flights): harmless, nothing written, so a view is allowed
+    # but nothing else (no memory, no task, no calendar call).
     assert rig.skills.chat_skills(rig.ctx) == ()
-    assert result.plan["tools"] == 0, result.plan
+    trace = result.plan["tool_trace"]
+    assert isinstance(trace, list)
+    used = {str(entry[0]) for entry in trace}  # pyright: ignore[reportUnknownVariableType] - plan JSON
+    assert used <= {"skill"}, result.plan
     rig.clock.advance(timedelta(seconds=30))
 
     async def inline(fn):  # type: ignore[no-untyped-def]

@@ -128,7 +128,7 @@ SKILL_LEARNER = RoleCard(
     "for repeatedly, drafting one text-only chat skill in the background (D4.17j, AD-33). Its "
     "guidance is `skill-learner.agent.md`.",
     # Pinned against the template's content hash by tests/unit/test_skill_learner_template.py.
-    prompt_version="skill-learner-agent-89bc709ec4a2",
+    prompt_version="skill-learner-agent-a0fd06115ac6",
     thinking=False,  # a typed draft of one short skill; thinking only spends the budget
     # Name, one line, a body of up to 1,200 characters and the turn references: 586 estimated
     # tokens for prose at the cap (tests/integration/test_skill_learner.py).
