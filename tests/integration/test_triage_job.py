@@ -19,7 +19,7 @@ from pydantic_ai.usage import RequestUsage
 
 from pa.core.canonical import content_hash
 from pa.core.clock import VirtualClock
-from pa.core.ids import ConnectionId, EventId, OwnerId
+from pa.core.ids import ConnectionId, EventId, OwnerId, RunId, new_id
 from pa.core.models import (
     AnchorProvenance,
     Connection,
@@ -31,6 +31,8 @@ from pa.core.models import (
     LinkResult,
     ObligationLinkCommand,
     RevisionAuthority,
+    RunOutcome,
+    RunStatus,
     RuntimeMode,
     SourceEvent,
     TemporalAnchor,
@@ -39,21 +41,30 @@ from pa.core.models import (
     TrustedContext,
     issue_trusted_context,
 )
-from pa.core.results import PaError
+from pa.core.results import ErrorCategory, Failure, PaError
 from pa.db.retention import erase_event_body
 from pa.db.runs import EpisodeRepository, RunRepository, episode_id_for_job
 from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
 from pa.ingest import triage_job
 from pa.ingest.triage import build_triage_context, fit_context
+from pa.ingest.triage_fit import (
+    FIT_FAILURE_MESSAGE,
+    FIT_FAILURE_STAGE,
+    OLD_FIT_FAILURE_STAGE,
+    SCHEMA,
+    estimate_tokens,
+    parse_fit_stage,
+)
 from pa.ingest.triage_job import (
     MAX_JOB_ATTEMPTS,
     TRANSIENT_MAX_ATTEMPTS,
     UNAVAILABLE_MAX_ATTEMPTS,
     never_reached_model,
     process_triage_jobs,
+    requeue_unfitted_windows,
 )
-from pa.ingest.triage_prompt import render_user_prompt
+from pa.ingest.triage_prompt import SYSTEM_PROMPT, render_user_prompt
 from pa.obligations.service import ObligationService
 from tests.integration.d6_support import ProcessDied
 
@@ -677,13 +688,15 @@ async def test_an_unexpected_error_before_the_model_ends_the_job_and_leaves_no_l
 
 
 @pytest.mark.anyio
-async def test_oversize_new_window_never_calls_model(store: Store) -> None:
+async def test_oversize_new_window_is_sent_as_an_excerpt_never_over_the_limit(
+    store: Store,
+) -> None:
     add(store, "明" * 1600, handle="owner_handle")
-    jobs, linker, calls = await run(store, [answer()])
-    assert not calls and not linker.commands and jobs[0].state is JobState.FAILED
-    assert records(store)[0].outcome.failure_stage == "context"
+    jobs, _, calls = await run(store, [answer()])
+    assert len(calls) == 1 and jobs[0].state is JobState.SUCCEEDED
+    assert all(counted(p) <= 6144 for p in prompts_of(calls))
     estimate = records(store)[0].outcome.estimated_input_tokens
-    assert estimate is not None and estimate > 6144
+    assert estimate is not None and estimate <= 6144
 
 
 @pytest.mark.anyio
@@ -722,7 +735,11 @@ async def test_leases_only_owner_triage_windows(store: Store) -> None:
 
 
 @pytest.mark.anyio
-async def test_repair_crossing_limit_is_rejected_before_second_request(store: Store) -> None:
+async def test_repair_crossing_limit_is_rebuilt_to_fit_before_second_request(
+    store: Store,
+) -> None:
+    """The first prompt fits whole; the repair line pushes the same window over the limit. The
+    second request is rebuilt with a cut marker instead of being sent over (or dropped)."""
     window = add(store, "x", handle="owner_handle")
     context = build_triage_context(ctx(), store, window, frozenset({"owner_handle"}))
     _, _, cost = fit_context(context)
@@ -734,10 +751,11 @@ async def test_repair_crossing_limit_is_rejected_before_second_request(store: St
         other.connections.register_connection(ctx(), connection, T0)
         add(other, body, handle="owner_handle")
         jobs, _, calls = await run(other, ["{}", answer()])
-        assert len(calls) == 1 and jobs[0].state is JobState.FAILED
-        assert records(other)[0].outcome.failure_stage == "context"
-        estimate = records(other)[0].outcome.estimated_input_tokens
-        assert estimate is not None and estimate > 6144
+        assert len(calls) == 2 and jobs[0].state is JobState.SUCCEEDED
+        prompts = prompts_of(calls)
+        assert "not shown]" not in prompts[0] and "not shown]" in prompts[1]
+        assert all(counted(p) <= 6144 for p in prompts)
+        assert records(other)[0].outcome.failure is None
 
 
 @pytest.mark.anyio
@@ -1286,7 +1304,7 @@ def test_the_split_is_deterministic(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_message_too_large_alone_is_isolated_and_refused_with_a_typed_budget_failure(
+async def test_a_message_too_large_alone_is_isolated_and_triaged_from_an_excerpt(
     store: Store,
 ) -> None:
     _burst(store, ["Vamos ao cinema?", "明" * 1600, "Sim, às oito."], handle="owner_handle")
@@ -1294,13 +1312,11 @@ async def test_a_message_too_large_alone_is_isolated_and_refused_with_a_typed_bu
     assert [len(w.event_ids) for w in closed] == [1, 1, 1]  # the huge one never poisons a neighbour
 
     jobs, _, calls = await run(store, [answer("none")])
-    assert len(calls) == 2  # the two ordinary windows; the oversize one never reaches the model
-    assert [j.state for j in jobs] == [JobState.SUCCEEDED, JobState.FAILED, JobState.SUCCEEDED]
-    refused = [r for r in records(store) if r.outcome.failure is not None]
-    assert len(refused) == 1
-    assert refused[0].outcome.status == "budget_exhausted"
-    assert refused[0].outcome.failure.category == "budget_exhausted"
-    assert refused[0].outcome.failure_stage == "context"
+    assert len(calls) == 3 and all(j.state is JobState.SUCCEEDED for j in jobs)
+    assert all(counted(p) <= 6144 for p in prompts_of(calls))
+    stages = [parse_fit_stage(r.outcome.failure_stage) for r in records(store)]
+    assert stages == [None, (1, 0), None]  # only the oversize window says it was cut
+    assert all(r.outcome.failure is None for r in records(store))
 
 
 @pytest.mark.anyio
@@ -1396,3 +1412,205 @@ async def test_triage_on_the_real_model_class_never_uses_a_reply_the_tripwire_re
         assert record.outcome.failure is not None
         assert record.outcome.failure.category == "verifier_failed"
         assert record.output is None  # nothing stored that recovery could reuse
+
+
+# --- D3.x: an oversized window is rebuilt to fit, never dropped ----------------------------
+
+
+def counted(prompt: str) -> int:
+    """The meter the job admits by, applied to what the model received."""
+    return estimate_tokens(SYSTEM_PROMPT + prompt + SCHEMA)
+
+
+def prompts_of(calls: Sequence[Any]) -> list[str]:
+    return [
+        str(p.content)
+        for messages, _ in calls
+        for m in messages
+        for p in m.parts
+        if isinstance(p, UserPromptPart)
+    ]
+
+
+def long_mail(size: int) -> str:
+    return ("Assunto: viagem. " + "texto de um email muito longo. " * (size // 30))[:size]
+
+
+@pytest.mark.anyio
+async def test_a_60k_email_is_triaged_from_an_excerpt_not_failed(store: Store) -> None:
+    body = long_mail(60_000)
+    add(store, body, handle="owner_handle")
+    jobs, linker, calls = await run(store, [answer()])
+    assert len(calls) == 1 and jobs[0].state is JobState.SUCCEEDED
+    (prompt,) = prompts_of(calls)
+    assert counted(prompt) <= 6144 and "more characters not shown]" in prompt
+    (record,) = records(store)
+    assert record.outcome.status == "completed" and record.outcome.failure is None
+    assert parse_fit_stage(record.outcome.failure_stage) == (1, 0)
+    # The evidence stays on what was shown.
+    shown = len(body) - int(prompt.split("[… ")[1].split(" more")[0].replace(",", ""))
+    assert linker.commands and all(ref.span_end <= shown for ref in linker.commands[0].evidence)
+
+
+@pytest.mark.anyio
+async def test_a_window_with_too_many_messages_is_read_in_part_and_says_so(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Admission now splits bursts, so a window like this comes from before that rule existed:
+    simulate it by letting admission keep all twenty messages in one window."""
+    monkeypatch.setattr("pa.db.windows.window_fits_triage", lambda bodies: True)
+    _burst(store, [long_mail(700) for _ in range(20)], handle="owner_handle")
+    (window,) = WindowRepository(store.db).list_windows(ctx())
+    assert len(window.event_ids) == 20
+    jobs, _, calls = await run(store, [answer()])
+    assert len(calls) == 1 and jobs[0].state is JobState.SUCCEEDED
+    (prompt,) = prompts_of(calls)
+    assert counted(prompt) <= 6144
+    (record,) = records(store)
+    assert record.outcome.status == "completed" and record.outcome.failure is None
+    fit = parse_fit_stage(record.outcome.failure_stage)
+    assert fit is not None and fit[1] > 0
+    assert f"{fit[1]} older NEW messages are not shown" in prompt
+    assert prompt.count("\n  owner ") == 20 - fit[1]
+
+
+def fail_like_before_the_fix(
+    store: Store,
+    *,
+    stage: str = OLD_FIT_FAILURE_STAGE,
+    message: str = FIT_FAILURE_MESSAGE,
+    category: ErrorCategory = ErrorCategory.BUDGET_EXHAUSTED,
+    status: RunStatus = RunStatus.BUDGET_EXHAUSTED,
+    calls: int = 0,
+) -> Any:
+    """What the worker left behind for a window the old fit refused: the job failed and its last
+    run is a budget failure at stage `context`."""
+    now = T0 + timedelta(hours=1)
+    job = store.jobs.lease_next(
+        ctx(), "old_worker", now, timedelta(minutes=5), kinds=(JobKind.TRIAGE_WINDOW,)
+    )
+    assert job is not None
+    budget = EpisodeRepository(store.db).get_or_create(ctx(), job.job_id, T0)
+    RunRepository(store.db).record(
+        ctx(),
+        RunOutcome(
+            run_id=RunId(new_id("run")),
+            episode_id=budget.episode_id,
+            owner_id=OWNER,
+            job_id=job.job_id,
+            status=status,
+            model_id="synthetic-triage",
+            prompt_version="triage-v1.3",
+            model_calls=calls,
+            started_at=now,
+            ended_at=now,
+            failure=Failure(category=category, message=message),
+            failure_stage=stage,
+        ),
+        budget,
+        None,
+        None,
+        worker_id="old_worker",
+    )
+    return store.jobs.complete(ctx(), job.job_id, "old_worker", JobState.FAILED, now)
+
+
+def requeue(store: Store) -> int:
+    return requeue_unfitted_windows(ctx(), store, T0 + timedelta(hours=1))
+
+
+@pytest.mark.anyio
+async def test_a_window_the_old_fit_refused_is_requeued_once_and_succeeds(store: Store) -> None:
+    add(store, long_mail(60_000), handle="owner_handle")
+    failed = fail_like_before_the_fix(store)
+    assert failed.state is JobState.FAILED
+    assert requeue(store) == 1
+    (pending,) = store.jobs.list_jobs(ctx(), JobState.PENDING)
+    assert pending.job_id == failed.job_id
+    jobs, linker, calls = await run(store, [answer()])
+    assert len(calls) == 1 and jobs[0].state is JobState.SUCCEEDED and linker.commands
+    assert requeue(store) == 0  # the success is the job's last run now, and it is not failed
+
+
+@pytest.mark.anyio
+async def test_a_second_failure_under_the_new_fit_is_not_requeued_again(store: Store) -> None:
+    add(store, long_mail(60_000), handle="owner_handle")
+    fail_like_before_the_fix(store)
+    assert requeue(store) == 1
+    # Fails again, for a reason that is not the old pair: the model was reached and said 503.
+    jobs, _, _ = await run(store, [ModelHTTPError(503, "synthetic-triage", "detail")])
+    assert jobs[0].state is JobState.FAILED
+    assert requeue(store) == 0 and requeue(store) == 0
+    assert not store.jobs.list_jobs(ctx(), JobState.PENDING)
+
+
+def test_a_failure_under_the_new_fit_carries_the_new_stage_and_is_not_requeued(
+    store: Store,
+) -> None:
+    add(store, "Sim", handle="owner_handle")
+    failed = fail_like_before_the_fix(store, stage=FIT_FAILURE_STAGE)
+    assert failed.state is JobState.FAILED
+    assert requeue(store) == 0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(
+            category=ErrorCategory.VERIFIER_FAILED,
+            status=RunStatus.FAILED,
+            message="triage output failed schema validation",
+            stage="model",
+        ),
+        dict(
+            category=ErrorCategory.SOURCE_UNAVAILABLE,
+            status=RunStatus.FAILED,
+            message="triage model is unavailable",
+            stage="model",
+        ),
+        dict(category=ErrorCategory.INVALID_INPUT, status=RunStatus.FAILED, message="x"),
+        # Budget failures that are not the size rule stay failed: the call budget and the
+        # attempt cap are not helped by a better fit.
+        dict(
+            message="prior triage attempt has no reusable completed result; recovery stopped",
+            stage="recovery",
+            calls=1,
+        ),
+        dict(message="triage job gave up after repeated attempts"),
+    ],
+    ids=["verifier", "unavailable", "invalid", "recovery_budget", "attempt_cap"],
+)
+def test_a_job_that_failed_for_any_other_reason_is_never_requeued(
+    store: Store, kwargs: dict[str, Any]
+) -> None:
+    add(store, "Sim", handle="owner_handle")
+    fail_like_before_the_fix(store, **kwargs)
+    assert requeue(store) == 0
+    assert not store.jobs.list_jobs(ctx(), JobState.PENDING)
+
+
+def test_requeue_leaves_other_owners_alone(store: Store) -> None:
+    add(store, "other", owner=OTHER)
+    assert requeue(store) == 0
+
+
+@pytest.mark.anyio
+async def test_a_job_whose_process_died_is_recovered_by_lease_expiry(store: Store) -> None:
+    """A leased triage job whose worker vanished is taken again once its lease has expired, with
+    no requeue involved."""
+    add(store, "Sim Natal", handle="owner_handle")
+    leased = store.jobs.lease_next(
+        ctx(),
+        "dead_worker",
+        T0 + timedelta(hours=1),
+        timedelta(minutes=3),
+        kinds=(JobKind.TRIAGE_WINDOW,),
+    )
+    assert leased is not None
+    clock = VirtualClock(T0 + timedelta(hours=1, minutes=2))
+    jobs, _, calls = await run(store, [answer()], clock=clock)
+    assert not jobs and not calls  # lease still running: nothing is taken
+    clock = VirtualClock(T0 + timedelta(hours=1, minutes=10))
+    jobs, _, calls = await run(store, [answer()], clock=clock)
+    assert len(calls) == 1 and jobs[0].job_id == leased.job_id
+    assert jobs[0].state is JobState.SUCCEEDED

@@ -34,6 +34,13 @@ account renders `contact 19:02 [system: forwarded]: ...`. The tag comes from eve
 from transport fields and is added only when a flag is set, so every unflagged line renders
 exactly as measured. Text inside a message can never produce the tag: `flatten` defuses it. The
 tag is new rendering only for flagged messages; the instructions are unchanged.
+
+Cut messages (D3.x, `fit-v2`, 8 November): a window too large for one prompt is rebuilt to fit
+instead of failing. A message may be shortened to its first characters, which code marks with
+`[… N more characters not shown]`, and older messages may be left out; `render_user_prompt` then
+adds a system-written NOTE line. Both appear only when code cut something, so every window that
+fit before renders byte for byte as before and `PROMPT_VERSION` is unchanged: no cached
+`triage-v1.3` answer is invalidated. The instructions are unchanged.
 """
 
 from __future__ import annotations
@@ -74,6 +81,10 @@ _RENDERED_LINE = re.compile(
 )
 # A system tag typed inside a message loses its bracket, like an author label loses its colon.
 _SYSTEM_TAG_IN_TEXT = re.compile(r"(?i)\[(\s*system\s*:)")
+# The code-written cut marker (D3.x fit-v2) closes a line whose text was shortened. Text cannot
+# carry one: a typed marker loses its bracket, like a system tag does.
+_OMITTED_IN_TEXT = re.compile(r"(?i)\[(\s*…\s*[0-9][0-9,]*\s+more\s+characters\s+not\s+shown)")
+_OMITTED_SUFFIX = re.compile(r" \[… ([0-9]{1,3}(?:,[0-9]{3})*) more characters not shown\]$")
 
 
 def flatten(text: str) -> str:
@@ -82,10 +93,22 @@ def flatten(text: str) -> str:
     defused, so no part of a message can pose as another author's message."""
     one_line = _LINE_BREAKS.sub(" / ", text)
     visible = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in one_line)
-    return _SYSTEM_TAG_IN_TEXT.sub(r"(\1", _LABEL_IN_TEXT.sub(r"\1\2 -", visible))
+    defused = _SYSTEM_TAG_IN_TEXT.sub(r"(\1", _LABEL_IN_TEXT.sub(r"\1\2 -", visible))
+    return _OMITTED_IN_TEXT.sub(r"(\1", defused)
 
 
-def message_line(author: str, local_time: str, text: str, flags: Collection[str] = ()) -> str:
+def omitted_marker(count: int) -> str:
+    """The marker code appends to a message whose text was shortened to its first characters."""
+    return f" [… {count:,} more characters not shown]"
+
+
+def message_line(
+    author: str,
+    local_time: str,
+    text: str,
+    flags: Collection[str] = (),
+    omitted: int = 0,
+) -> str:
     """One message as the model sees it: `owner 19:05: ...` or `contact 19:02: ...`.
 
     `author` is "owner" or "contact", decided by code from the trusted owner handle, never by
@@ -94,6 +117,10 @@ def message_line(author: str, local_time: str, text: str, flags: Collection[str]
 
     `flags` are system data from event columns (`from_me`, `forwarded`, `quoted`); they render as
     one `[system: ...]` tag in a fixed order, and nothing is added when there are none.
+
+    `omitted` is how many characters of the message were left out after the text shown (the text
+    is then a prefix of the stored one). Code appends the marker outside the flattened text, so
+    nothing a sender writes can produce or hide it.
     """
     if author not in {"owner", "contact"}:
         raise ValueError("author must be 'owner' or 'contact'")
@@ -103,8 +130,10 @@ def message_line(author: str, local_time: str, text: str, flags: Collection[str]
     if unknown:
         raise ValueError("unknown system flag")
     tag = ", ".join(flag for flag in _FLAG_ORDER if flag in set(flags))
+    if omitted < 0:
+        raise ValueError("omitted cannot be negative")
     label = f"{author} {local_time}" + (f" [system: {tag}]" if tag else "")
-    return f"{label}: {flatten(text)}"
+    return f"{label}: {flatten(text)}" + (omitted_marker(omitted) if omitted else "")
 
 
 def _is_rendered(line: str) -> bool:
@@ -113,14 +142,24 @@ def _is_rendered(line: str) -> bool:
     if match is None:
         return False
     flags = match[3].split(", ") if match[3] else []
-    return line == message_line(match[1], match[2], match[4], flags)
+    text, omitted = match[4], 0
+    cut = _OMITTED_SUFFIX.search(text)
+    if cut is not None:
+        text, omitted = text[: cut.start()], int(cut[1].replace(",", ""))
+        if omitted == 0:
+            return False
+    return line == message_line(match[1], match[2], text, flags, omitted)
 
 
-def render_user_prompt(earlier: Sequence[str], new: Sequence[str]) -> str:
+def render_user_prompt(earlier: Sequence[str], new: Sequence[str], *, left_out: int = 0) -> str:
     """The user turn: the lead-in (previous window, context only) then the trigger window.
 
     Every line must be exactly one `message_line` result; anything else is refused here, at the
     sink, so a caller cannot pass raw text that bypasses flattening.
+
+    Coverage is stated in code-written lines after the messages, only when it applies (so a window
+    that fits renders exactly as measured): a message cut short is not to be read as ending
+    there, and `left_out` older NEW messages did not fit.
     """
     if not new:
         raise ValueError("a triage prompt needs at least one new message")
@@ -131,4 +170,12 @@ def render_user_prompt(earlier: Sequence[str], new: Sequence[str]) -> str:
     lines += [f"  {line}" for line in earlier] or ["  (none)"]
     lines.append("NEW messages:")
     lines += [f"  {line}" for line in new]
+    if any(_OMITTED_SUFFIX.search(line) for line in new):
+        lines.append(
+            "NOTE (written by the system): a message ending in [… N more characters not shown]"
+            " was cut after its first characters; it continues beyond what is shown, so do not"
+            " assume that message ends there."
+        )
+    if left_out > 0:
+        lines.append(f"NOTE (written by the system): {left_out} older NEW messages are not shown.")
     return "\n".join(lines)

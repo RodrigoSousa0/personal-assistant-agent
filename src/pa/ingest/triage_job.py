@@ -6,7 +6,7 @@ import logging
 import math
 import sqlite3
 from collections.abc import Collection
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from anyio import fail_after
 from pydantic_ai import Agent, NativeOutput
@@ -45,6 +45,12 @@ from pa.ingest.triage import (
     derive_command,
     fit_context,
     render_and_estimate,
+)
+from pa.ingest.triage_fit import (
+    FIT_FAILURE_MESSAGE,
+    FIT_FAILURE_STAGE,
+    OLD_FIT_FAILURE_STAGE,
+    fit_stage,
 )
 from pa.ingest.triage_prompt import PROMPT_VERSION, SYSTEM_PROMPT
 
@@ -103,6 +109,23 @@ def _unavailable_wait(attempt: int) -> timedelta:
     return min(UNAVAILABLE_BACKOFF_BASE * 2 ** max(0, attempt - 1), UNAVAILABLE_BACKOFF_CAP)
 
 
+def requeue_unfitted_windows(ctx: TrustedContext, store: Store, now: datetime) -> int:
+    """Give each window that failed only because the old fit refused it one more try.
+
+    Before `fit-v2` a window too large for one prompt ended as a budget failure with no model
+    call, and the job was never retried. The jobs are selected by that exact failure (see
+    `JobRepository.requeue_failed_by_last_run`), so a job that failed for any other reason, or
+    that already failed under `fit-v2`, is left alone. Returns how many went back to pending.
+    """
+    return store.jobs.requeue_failed_by_last_run(
+        ctx,
+        now,
+        JobKind.TRIAGE_WINDOW,
+        stage=OLD_FIT_FAILURE_STAGE,
+        message=FIT_FAILURE_MESSAGE,
+    )
+
+
 def _sources(context: TriageContext) -> tuple[SourceEvent, ...]:
     return tuple(m.event for m in (*context.new, *context.earlier))
 
@@ -154,6 +177,7 @@ async def _process(
             dependencies = (*window.event_ids, *(previous.event_ids if previous else ()))
             if any(store.events.get_body(ctx, event_id) is None for event_id in dependencies):
                 raise PaError(ErrorCategory.STALE_REVISION, "cached triage evidence was erased")
+            stage = FIT_FAILURE_STAGE
             context, _, _ = fit_context(context, repair=budget.repairs_used > 0)
             with store.writer.transaction() as conn:
                 runs.validate_in(conn, ctx, job.job_id, worker_id, clock.now(), _sources(context))
@@ -174,7 +198,7 @@ async def _process(
                 retries=0,
             )
             for attempt in range(3):
-                stage = "context"
+                stage = FIT_FAILURE_STAGE
                 _, estimate = render_and_estimate(context, repair=attempt > 0)
                 context, prompt, estimate = fit_context(context, repair=attempt > 0)
                 stage = "budget"
@@ -296,7 +320,15 @@ async def _process(
             estimated_input_tokens=estimate,
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
-            failure_stage="quotes_dropped:" + ",".join(notes) if notes else None,
+            failure_stage=";".join(
+                part
+                for part in (
+                    None if context is None else fit_stage(context.cut, context.left_out),
+                    "quotes_dropped:" + ",".join(notes) if notes else None,
+                )
+                if part
+            )
+            or None,
         )
         # A model that outlives the lease still has its validated answer stored: recovery will
         # not re-prompt for unchanged input, so a dropped answer would lose the window. The

@@ -114,12 +114,14 @@ from pa.core.ports import ObligationLinker, SourceAdapter
 from pa.core.results import ErrorCategory, PaError
 from pa.db.connection import Database
 from pa.db.retention import BodyRule, drop_processed_bodies
+from pa.db.runs import RunRepository
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
 from pa.ingest.chat_gate import ChatGate
 from pa.ingest.digest import DigestOutcome, digest_next_window
 from pa.ingest.retraction import reapply_retractions
-from pa.ingest.triage_job import process_triage_jobs
+from pa.ingest.triage_fit import parse_fit_stage
+from pa.ingest.triage_job import process_triage_jobs, requeue_unfitted_windows
 from pa.memory.chunk_index import ChunkIndex
 from pa.memory.chunks import Corpus
 from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Turn
@@ -809,6 +811,8 @@ class Supervisor:
         # (or left open by an earlier run) closes on its own clock and the pass that closes it
         # must not be late. Set in `_start` and after each admission.
         self._window_hold_until: datetime | None = None
+        # Windows the old size rule refused get their one retry when the worker first runs.
+        self._fit_requeued = False
         self._ask: AskDeps | None = None
         self._briefing: BriefingDeps | None = None
         self._honing: HoningDeps | None = None
@@ -1572,6 +1576,11 @@ class Supervisor:
         wake = self._triage_wake = anyio.Event()
         with self._work():
             now = self._clock.now()
+            if not self._fit_requeued:
+                self._fit_requeued = True
+                requeued = requeue_unfitted_windows(ctx, store, now)
+                if requeued:
+                    log_activity("job", "requeued_fit", count=requeued)
             # Idempotent: also covers a crash between a publication and its job creation.
             created = store.jobs.materialize_jobs(ctx, now)
             windows = WindowRepository(store.db)
@@ -1617,10 +1626,20 @@ class Supervisor:
             self.health.fail("triage", "model unavailable")
         else:
             self.health.ok("triage")
+        runs = RunRepository(store.db)
         for job in done:
             log_activity(
                 "job", "finished" if job.state is JobState.SUCCEEDED else "failed", ref=job.job_id
             )
+            # A window that was shortened or read in part is a completed run that says so: the
+            # counts are the only thing logged, never a message.
+            fit = parse_fit_stage(runs.last_stage(ctx, job.job_id))
+            if fit is not None and job.state is JobState.SUCCEEDED:
+                cut, left_out = fit
+                if left_out:
+                    log_activity("triage", "read_in_part", ref=job.job_id, count=left_out)
+                if cut:
+                    log_activity("triage", "cut_messages", ref=job.job_id, count=cut)
         remark = None if deps.note is None else deps.note()
         if remark is None:
             self.health.clear("owner_alias")

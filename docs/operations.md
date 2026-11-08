@@ -1561,11 +1561,11 @@ scripted console) prove it; it has not been run against Telegram.
   has its own job and run, so each is triaged once and a re-run asks nothing. The earlier window is
   the next one's lead-in and is dropped first when room is short. Twenty messages of 140 bytes
   now become two windows instead of one window that was refused and never read.
-- **One message too large alone** is isolated in its own window and fails with category
-  `budget_exhausted` (run status `budget_exhausted`, stage `context`), without a model call.
-  This was `invalid_input` before.
-- **Windows closed before this change** that are over budget are not re-split; they stay refused.
-  Look with `SELECT status, failure_stage FROM runs WHERE failure_category = 'budget_exhausted'`.
+- **One message too large alone** is isolated in its own window. It used to fail with category
+  `budget_exhausted` (stage `context`) without a model call; since `fit-v2` it is read as an
+  excerpt (see "Oversized windows are rebuilt to fit" below).
+- **Windows closed before this change** that are over budget are not re-split; `fit-v2` reads them
+  in part instead of refusing them.
 - **Truncation tripwire.** After every call on the local model, whatever the role, the reported
   usage is checked as defence in depth behind the byte guard (a token covers at least one byte): at
   most 6,144 prompt tokens, at most 8,192 with the output, and not at the silent-cut count (about
@@ -1582,6 +1582,56 @@ scripted console) prove it; it has not been run against Telegram.
   table. A drifted index is a `fail` row naming `john doctor --fix`. `john doctor --fix` rebuilds that
   index from its content table under the instance lock, so it is refused while `john run` is running
   and changes nothing in the canonical tables. A database that does not exist yet is skipped.
+
+## Oversized windows are rebuilt to fit (D3.x, `fit-v2`)
+
+A first read of long real mail showed that a window over the 6,144-token input limit used to fail
+on its first attempt with no model call and was never retried, so long messages were never
+triaged. `fit_context` (in `ingest/triage.py`) now rebuilds the request before it refuses it. Each
+step runs only if the one before did not fit, and the request is counted with the same byte meter
+as before; nothing is ever sent over the limit.
+
+1. Drop the lead-in (the previous window), oldest message first (unchanged).
+2. Show each long new message as its first 4,000, 2,000, 1,000, then 500 characters (the first cap
+   at which the whole request fits). The excerpt is a prefix of the stored text, cut on a
+   character boundary (never inside a surrogate pair, between an emoji and its joiner or modifier,
+   or between a letter and its combining mark).
+3. Still too long: keep the newest messages that fit at 500 characters and leave the older ones
+   out. As a last resort the one newest message goes down to 250 or 100 characters.
+4. Only if nothing fits is the job a `budget_exhausted` failure, with stage `context:fit-v2`.
+
+What the model is told. Code appends ` [… N more characters not shown]` to a cut message (outside
+the message text; a sender typing that marker has its bracket defused) and, only when something
+was cut, adds a `NOTE (written by the system)` line after the messages: a cut message does not end
+there, and N older new messages are not shown. A window that fits renders exactly as before, so
+`triage-v1.3` and the cached answers are unchanged.
+
+Evidence. Quotes are looked up in the shown text only, and whole-message evidence ends at the
+excerpt, so an obligation or fact never cites words the model did not read.
+
+Coverage on the run. A cut window is a completed run, not a failure. Its `failure_stage` reads
+`fit-v2:cut=<messages shortened>,left_out=<messages not shown>` (joined with `;` to
+`quotes_dropped:...` when both apply). The activity log gets `triage read_in_part n=<left out>` and
+`triage cut_messages n=<shortened>`, counts only. The stage deliberately does not start with the
+digest's `partial:` prefix: the digest skips any window with a `partial:` completed run, and a cut
+triage must not stop that window being digested.
+
+One more try for the old failures. When the triage worker first runs after the upgrade it puts
+back to pending every failed `triage_window` job whose newest run is exactly the old refusal
+(budget failure, no model call, stage `context`, message `triage context exceeds input budget`).
+The retry records a newer run, so the job can never be selected again; a failure under `fit-v2`
+carries stage `context:fit-v2`. Jobs that failed for any other reason are not touched. The
+activity log line is `job requeued_fit n=<jobs>`.
+
+A triage job whose process stopped while it held the lease needs nothing from this: after the
+lease (3 minutes) expires, `lease_next` hands it out again. If the process died after the model
+call was charged but before the answer was stored, recovery refuses a second prompt and the job
+ends as a `budget_exhausted` failure at stage `recovery`; that is by design and is not requeued.
+
+Not done on purpose: Gmail stores the plain-text part (or the HTML reduced to text) with the
+quoted history kept, up to 64 KiB, and triage does not strip it. A structural clean-up (quoted
+`>` lines, whitespace runs) would break the "excerpt is a prefix of the stored text" rule that
+keeps evidence offsets valid, so it is left for a later decision.
 
 ## The dense lane in preparation, and retrieval quality (D4.13)
 
