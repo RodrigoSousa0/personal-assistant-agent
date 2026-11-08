@@ -592,6 +592,95 @@ class ConversationLog:
             ).fetchone()
         return int(row[0])
 
+    # --- the skill learner (D4.17j) ---------------------------------------------------------
+
+    def learn_turns(self, ctx: TrustedContext, *, since: datetime, limit: int) -> tuple[Turn, ...]:
+        """The owner's own answered chat messages newer than `since`, oldest first, that the
+        skill learner may read: the newest `limit` of them. A turn is left out when its reply
+        says third-party text entered it (`tainted`), when it was erased, expired or never really
+        answered, and when its source event was erased or retracted. The words are the owner's;
+        nothing from a source event or another chat is ever here."""
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT o.* FROM conversation_turns o JOIN conversation_turns a"
+                " ON a.owner_id = o.owner_id AND a.reply_to_seq = o.seq AND a.role = 'assistant'"
+                " WHERE o.owner_id = ? AND o.role = 'owner' AND o.event_id IS NOT NULL"
+                " AND o.created_at >= ?"
+                " AND COALESCE(json_extract(a.plan_json, '$.outcome'), '')"
+                " NOT IN ('erased', 'expired', 'unreliable')"
+                " AND json_extract(a.plan_json, '$.tainted') = 0"  # the key must be there
+                " AND EXISTS (SELECT 1 FROM source_events e WHERE e.owner_id = o.owner_id"
+                " AND e.event_id = o.event_id AND e.retention = ? AND NOT EXISTS ("
+                " SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
+                " AND r.event_id = e.event_id))"
+                " ORDER BY o.seq DESC LIMIT ?",
+                (
+                    ctx.owner_id,
+                    to_text(ensure_utc(since)),
+                    RetentionState.RETAINED.value,
+                    max(1, limit),
+                ),
+            ).fetchall()
+        return tuple(_turn(row) for row in reversed(rows))
+
+    def learn_mark(
+        self, ctx: TrustedContext, owner_turn: Turn, *, state: str, learned: int = 0
+    ) -> bool:
+        """Mark the reply to `owner_turn` as the point where the learner last looked (`attempting`,
+        `done`, `failed` or `skipped`), with a time and a count, never any text. False when the
+        turn has no reply any more."""
+        require_owner_channel(ctx)
+        mark = json.dumps(
+            {"state": state, "learned": learned, "at": to_text(ensure_utc(self._clock.now()))},
+            sort_keys=True,
+        )
+        with self._store.writer.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE conversation_turns SET plan_json = json_set(COALESCE(plan_json, '{}'),"
+                " '$.skill_learner', json(?)) WHERE owner_id = ? AND role = 'assistant'"
+                " AND reply_to_seq = ?",
+                (mark, ctx.owner_id, owner_turn.seq),
+            )
+        return cursor.rowcount == 1
+
+    def learn_unmark(self, ctx: TrustedContext, owner_turn: Turn) -> bool:
+        """Take back an `attempting` mark (the model was down): the look did not happen."""
+        require_owner_channel(ctx)
+        with self._store.writer.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE conversation_turns SET plan_json = json_remove(plan_json,"
+                " '$.skill_learner') WHERE owner_id = ? AND role = 'assistant'"
+                " AND reply_to_seq = ? AND json_extract(plan_json, '$.skill_learner.state')"
+                " = 'attempting'",
+                (ctx.owner_id, owner_turn.seq),
+            )
+        return cursor.rowcount == 1
+
+    def learn_last_look(self, ctx: TrustedContext) -> datetime | None:
+        """When the learner last looked at the conversation (any mark), or None."""
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT MAX(json_extract(plan_json, '$.skill_learner.at')) FROM conversation_turns"
+                " WHERE owner_id = ? AND role = 'assistant'",
+                (ctx.owner_id,),
+            ).fetchone()
+        return None if row[0] is None else from_text(row[0])
+
+    def learn_calls_since(self, ctx: TrustedContext, since: datetime) -> int:
+        """How many model calls the learner made since `since`: its share of the day's work. A
+        look that was skipped before any call is not one."""
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM conversation_turns WHERE owner_id = ? AND role = 'assistant'"
+                " AND json_extract(plan_json, '$.skill_learner.state') <> 'skipped'"
+                " AND json_extract(plan_json, '$.skill_learner.at') >= ?",
+                (ctx.owner_id, to_text(ensure_utc(since))),
+            ).fetchone()
+        return int(row[0])
+
     def unanswered(
         self,
         ctx: TrustedContext,

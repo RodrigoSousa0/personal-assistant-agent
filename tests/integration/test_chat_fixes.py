@@ -142,14 +142,16 @@ async def test_a_pending_proposal_of_a_tainted_turn_is_counted_not_listed(rig: C
 # --- S1: memory ---------------------------------------------------------------------------------
 
 
-async def test_at_most_three_memory_writes_in_a_turn(rig: ChatRig) -> None:
-    source = rig.message("owner_msg", "remember a few things")
+async def test_at_most_three_memory_changes_in_a_turn(rig: ChatRig) -> None:
+    source = rig.message("owner_msg", "change a few things")
+    rig.seed_note("Owner fact number 0", source)
     steps: list[Call | str] = [
-        Call("memory", {"action": "save", "text": f"Owner fact number {n}"}) for n in range(4)
+        Call("memory", {"action": "update", "note": "N1", "text": f"Owner fact number {n}"})
+        for n in range(1, 5)
     ]
     script = Script([*steps, "ok"])
-    result = await rig.turn(script, "remember a few things", message_event=source)
-    assert len(rig.notes.list(owner_ctx())) == 3
+    result = await rig.turn(script, "change a few things", message_event=source)
+    assert [n.text for n in rig.notes.list(owner_ctx())] == ["Owner fact number 3"]
     assert "error: rate_limited" in script.shown[4]
     assert result.text.splitlines()[-1] == "\u274c Not done: too many changes in one message"
 
@@ -212,9 +214,9 @@ async def test_a_skill_write_is_refused_in_a_tainted_turn_and_a_view_is_not(rig:
     )
     script = Script([tainting_search(), write, "ok"])
     result = await rig.turn(script, "what did Ana say about lunch?", message_event=source)
-    assert "error: permission_denied" in script.shown[2]
+    assert "error: invalid_input - skill only views" in script.shown[2]
     assert rig.skills.chat_skills(owner_ctx()) == ()
-    assert result.text.endswith("\u274c Not done: I am not allowed to do that")
+    assert result.state is not None and result.state.effects == []
 
 
 # --- S3: an unknown outcome stops the calendar for the turn -------------------------------------

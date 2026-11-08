@@ -25,6 +25,7 @@ from pa.channel.owner_router import (
     OwnerRouter,
     StoredSentMessages,
 )
+from pa.channel.skill_confirm import SkillUndos
 from pa.channel.tap_handler import ButtonTapHandler
 from pa.channel.telegram import (
     BUTTON_LABELS,
@@ -97,6 +98,7 @@ class TapRig:
     ctx: TrustedContext
     next_update: int = 1
     tools: ToolsService | None = None
+    skills: SkillUndos | None = None
 
     @property
     def date(self) -> int:
@@ -181,6 +183,7 @@ def build_tap_rig(
         | Callable[[FakeCalendar], Mapping[CapabilityId, EffectAdapter]]
     ) = True,
     minimal: bool = False,
+    skills: bool = False,
 ) -> TapRig:
     """`effects` True wires the fake calendar as the writer, False wires none (None), and a
     mapping is passed as given (an empty one is what fixture mode builds)."""
@@ -232,6 +235,7 @@ def build_tap_rig(
         mode="fixture",
         actions=SourceActions(w.store, w.clock, secrets=memory_secrets()),
     )
+    held_skills = SkillUndos(w.clock) if skills else None
     taps = ButtonTapHandler(
         ctx=ctx,
         store=w.store,
@@ -243,6 +247,7 @@ def build_tap_rig(
         if effects is True
         else (None if effects is False else effects(calendar) if callable(effects) else effects),
         tools=tools,
+        skills=held_skills,
     )
     log, profile = conversation_services(w.store, ctx, w.clock, CONN)
     loop = OwnerChannelLoop(
@@ -274,7 +279,9 @@ def build_tap_rig(
         files=files,
         clock=w.clock,
     )
-    return TapRig(w, fake, poller, adapter, client, handler, log, loop, ctx, tools=tools)
+    return TapRig(
+        w, fake, poller, adapter, client, handler, log, loop, ctx, tools=tools, skills=held_skills
+    )
 
 
 def notice_buttons_of(rig: TapRig, index: int = 0) -> list[NoticeButton]:

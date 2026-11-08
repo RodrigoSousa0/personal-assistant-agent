@@ -26,6 +26,7 @@ class RoleName(StrEnum):
     LABELLER = "labeller"
     CHAT = "chat"
     OWNER_FACTS = "owner_facts"
+    SKILL_LEARNER = "skill_learner"
     DIGEST = "digest"
     BRIEFER = "briefer"
 
@@ -104,7 +105,7 @@ CHAT = RoleCard(
     "guidance is the shipped template `john.agent.md`.",
     # The template's content hash is its version; tests/unit/test_chat_template.py pins this
     # string against the file, so editing the template forces an edit here.
-    prompt_version="john-agent-4c4f5489a877",
+    prompt_version="john-agent-3e536b249316",
     thinking=False,  # thinking on spent the output budget before any answer (docs/probes)
     max_output_tokens=512,  # a reply plus one tool call; the budget keeps 1,024 in reserve
     request_limit=8,  # the episode's eight calls: tool rounds, re-asks and the final text
@@ -115,10 +116,24 @@ OWNER_FACTS = RoleCard(
     purpose="Tool-free, typed reading of one owner chat message for durable facts, run in the "
     "background after the reply (D4.17f). Its guidance is `owner-facts.agent.md`.",
     # Pinned against the template's content hash by tests/unit/test_owner_facts_template.py.
-    prompt_version="owner-facts-agent-4bc974e69ef8",
+    prompt_version="owner-facts-agent-fa5f0eb85451",
     thinking=False,  # a typed list of at most six short items; thinking only spends the budget
     max_output_tokens=384,
     request_limit=1,  # one call; a bad answer is never repaired or asked again
+    tool_calls_limit=0,
+)
+SKILL_LEARNER = RoleCard(
+    role=RoleName.SKILL_LEARNER,
+    purpose="Tool-free, typed reading of the owner's own recent chat messages for something asked "
+    "for repeatedly, drafting one text-only chat skill in the background (D4.17j, AD-33). Its "
+    "guidance is `skill-learner.agent.md`.",
+    # Pinned against the template's content hash by tests/unit/test_skill_learner_template.py.
+    prompt_version="skill-learner-agent-a0fd06115ac6",
+    thinking=False,  # a typed draft of one short skill; thinking only spends the budget
+    # Name, one line, a body of up to 1,200 characters and the turn references: 586 estimated
+    # tokens for prose at the cap (tests/integration/test_skill_learner.py).
+    max_output_tokens=768,
+    request_limit=1,  # one call per look; a bad answer is dropped, never repaired
     tool_calls_limit=0,
 )
 
@@ -157,6 +172,7 @@ ROLE_CARDS: dict[RoleName, RoleCard] = {
         LABELLER,
         CHAT,
         OWNER_FACTS,
+        SKILL_LEARNER,
         DIGEST,
         BRIEFER,
     )

@@ -147,6 +147,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.agents.chat_web import skills_view
     from pa.agents.llm import build_agent_model
     from pa.agents.shipped_skills import shipped_skills
+    from pa.channel.skill_confirm import SkillUndos
     from pa.connectors.calendar_write import LiveCalendarAdapter
     from pa.ingest.digest import digest_prompt_version
     from pa.ingest.triage_job import process_triage_jobs
@@ -186,6 +187,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "McpService": ("pa.mcp_client.service", "McpService"),
     "OwnerNotes": ("pa.memory.notes", "OwnerNotes"),
     "SkillRegistry": ("pa.skills.registry", "SkillRegistry"),
+    "SkillUndos": ("pa.channel.skill_confirm", "SkillUndos"),
     "ChatParts": ("pa.ops.ask_compose", "ChatParts"),
     "john_md_reader": ("pa.ops.ask_compose", "john_md_reader"),
     "build_agent_model": ("pa.agents.llm", "build_agent_model"),
@@ -829,6 +831,10 @@ def _runtime_parts(
     shared_web: list[WebServices] = []
     fetchers: list[HttpxFetcher] = []
 
+    # The skill learner offers an Undo and the Telegram tap handler redeems it: both hold this one
+    # book (AD-33).
+    skill_undos = SkillUndos(clock)
+
     def sites(store: Store) -> SitesService:
         if not shared_sites:
             shared_sites.append(build_sites_service(store, clock, settings))
@@ -943,6 +949,9 @@ def _runtime_parts(
             # What the owner says about themselves is kept without the chat model's tool call
             # (D4.17f). Personal mode only: a fixture or evaluation run writes no notes.
             owner_facts=personal,
+            # Skills John AI learns from what the owner asks repeatedly (AD-33, D4.17j). Personal
+            # mode only, like the facts pass: a fixture or evaluation run learns nothing.
+            skill_undos=skill_undos if personal else None,
         )
 
     async def close() -> None:
@@ -1020,6 +1029,7 @@ def _runtime_parts(
             effects=effect_adapters,
             web_search=lambda: web_search_state(settings.web_search, secrets).value,
             registry=lambda: registry,
+            skill_undos=skill_undos,
         ),
         # Presence only: tells "no bot token" from "no pairing" in the line `john run` prints.
         telegram_configured=lambda: env.secret_store().get(TOKEN_KEY) is not None,

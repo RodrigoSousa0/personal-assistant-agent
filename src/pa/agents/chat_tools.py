@@ -34,9 +34,10 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 from zoneinfo import ZoneInfo
 
+from pydantic import Field
 from pydantic_ai import RunContext, Tool
 from pydantic_ai.tools import ToolDefinition
 
@@ -68,8 +69,7 @@ from pa.agents.chat_context import (
 )
 from pa.agents.chat_state import TurnState
 from pa.agents.evidence import EvidenceItem, EvidenceKind, Retriever
-from pa.agents.fact_keys import MANY_VALUED, FactKey
-from pa.agents.shipped_skills import ShippedSkill, shipped_names, shipped_skill
+from pa.agents.shipped_skills import ShippedSkill, shipped_skill
 from pa.agents.tokens import estimate_tokens
 from pa.channel.commands import (
     TASK_LISTINGS,
@@ -113,7 +113,7 @@ from pa.mcp_client.service import McpService
 from pa.memory.agenda import AgendaReader, split_text
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.feedback import FeedbackService
-from pa.memory.notes import NoteChange, NoteKind, NoteSource, OwnerNotes
+from pa.memory.notes import NoteSource, OwnerNotes
 from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, resolve_time
 from pa.obligations.reminders import snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
@@ -1176,61 +1176,6 @@ def _derived(deps: ToolDeps) -> tuple[str, ...]:
     return () if deps.message_event is None else (f"event:{deps.message_event}",)
 
 
-def _profile_key(key: str) -> str | None:
-    """A profile line's key from the closed set of the owner-facts pass, only for a key that has
-    one value (name, age...): a bad key is refused, and a many-valued key keeps no key, as there."""
-    if not key:
-        return None
-    try:
-        chosen = FactKey(key.strip().lower())
-    except ValueError:
-        allowed = ", ".join(k.value for k in FactKey)
-        raise PaError(ErrorCategory.INVALID_INPUT, f"key is one of: {allowed}") from None
-    return None if chosen in MANY_VALUED else chosen.value
-
-
-def _save_or_update(deps: ToolDeps, kind: NoteKind, text: str, key: str | None) -> NoteChange:
-    """Blocking. A keyed profile line replaces the line already under that key, so the chat path
-    and the owner-facts pass never leave two lines for one fact."""
-    env, state = deps.env, deps.state
-    current = None if key is None else env.notes.get_by_key(deps.ctx, kind, key)
-    if current is not None:
-        return env.notes.update(
-            deps.ctx,
-            current.note_id,
-            text=text,
-            turn_id=state.turn_id,
-            source=NoteSource.MODEL_FROM_MESSAGE,
-            derived_from=_derived(deps),
-        )
-    return env.notes.save(
-        deps.ctx,
-        kind=kind,
-        text=text,
-        source=NoteSource.MODEL_FROM_MESSAGE,
-        turn_id=state.turn_id,
-        key=key,
-        derived_from=_derived(deps),
-    )
-
-
-async def _write_note(deps: ToolDeps, kind: NoteKind, text: str, key: str | None, verb: str) -> str:
-    edits_required(deps)
-    env, state = deps.env, deps.state
-    change = await env.blocking(lambda: _save_or_update(deps, kind, text, key))
-    for gone in change.evicted:
-        state.add_effect(object_line("forgot", gone.text, state.language))
-        state.unsupply(f"note:{gone.note_id}")
-    ref = f"note:{change.note.note_id}"
-    alias = state.alias_for(ref, untrusted(change.note.text, 80))
-    state.supply(ref)
-    # A call that changed nothing is not "Saved" (E6): the owner is told it was already there.
-    state.add_effect(
-        object_line("already_saved" if change.unchanged else verb, change.note.text, state.language)
-    )
-    return f"ok: {alias} {'already saved' if change.unchanged else 'saved'}"
-
-
 async def _update_note(deps: ToolDeps, note: str, text: str) -> str:
     env, state = deps.env, deps.state
     ref = state.resolve(note, "note")
@@ -1269,65 +1214,43 @@ async def _forget_note(deps: ToolDeps, note: str) -> str:
     return "ok: forgotten"
 
 
+MEMORY_REFUSAL = (
+    "error: invalid_input - memory only corrects or forgets a note N#; what the owner states is"
+    " kept after your reply"
+)
+
+
 async def memory(
     ctx: RunContext[ToolDeps],
-    action: Literal["save", "profile", "update", "forget"],
+    action: Annotated[str, Field(json_schema_extra={"enum": ["update", "forget"]})],
     text: str = "",
     note: str = "",
-    key: str = "",
 ) -> str:
-    """Remember, correct or forget what the owner stated. A profile line may have a key (name,
-    age...) so a new value replaces the old."""
+    """Correct or forget a note. Saving is not a chat tool: what the owner states is kept by the
+    background owner-facts pass (D4.17h), which reads only the owner's own message. The schema
+    offers two actions but accepts any string, so a stray `save` is a quiet refusal, not a
+    validation failure that would end the turn as unreliable."""
     deps = ctx.deps
+    if action not in ("update", "forget"):
+        # Nothing was attempted: no effect line, no state change, nothing to record.
+        return MEMORY_REFUSAL
 
     async def body() -> str:
         edits_required(deps)
-        # Only a clean turn writes memory, so a note is always the owner's own words and an
-        # injected message cannot plant one; and at most three writes a turn (AD-30 5.1).
-        refuse_if_tainted(deps, "save to memory")
+        # Only a clean turn changes memory, so an injected message cannot rewrite a note; and at
+        # most three changes a turn (AD-30 5.1).
+        refuse_if_tainted(deps, "change memory")
         if deps.state.next_seq("memory") > MAX_MEMORY_WRITES:
             raise PaError(
                 ErrorCategory.RATE_LIMITED, f"at most {MAX_MEMORY_WRITES} memory changes in a turn"
             )
-        if action in ("save", "profile"):
-            kind = NoteKind.PROFILE if action == "profile" else NoteKind.NOTE
-            keyed = _profile_key(key) if action == "profile" else None
-            return await _write_note(deps, kind, text, keyed, "saved")
         if action == "update":
             return await _update_note(deps, note, text)
         if action == "forget":
             return await _forget_note(deps, note)
-        raise PaError(ErrorCategory.INVALID_INPUT, "action is save, profile, update or forget")
+        raise PaError(ErrorCategory.INVALID_INPUT, "action is update or forget")
 
-    return await guarded(
-        ctx, "memory", {"a": action, "t": text, "n": note, "k": key}, body, effect=True
-    )
-
-
-def _skill_md(name: str, description: str, body: str) -> str:
-    return f"---\nname: {name}\ndescription: {description}\n---\n{body.strip()}\n"
-
-
-async def _write_skill(deps: ToolDeps, name: str, description: str, body: str) -> str:
-    edits_required(deps)
-    if name in shipped_names():
-        raise PaError(
-            ErrorCategory.PERMISSION_DENIED, "that name belongs to a skill that ships with John AI"
-        )
-    env, state = deps.env, deps.state
-    written = await env.blocking(
-        lambda: env.skills.write_chat_skill(
-            deps.ctx,
-            _skill_md(name, description, body),
-            turn_id=state.turn_id,
-            tainted=state.tainted,
-            derived_from=_derived(deps),
-        )
-    )
-    state.add_effect(object_line("skill_updated", written.skill.name, state.language))
-    return "ok: skill saved; it is listed in the next turn" + (
-        " (unchanged)" if written.unchanged else ""
-    )
+    return await guarded(ctx, "memory", {"a": action, "t": text, "n": note}, body, effect=True)
 
 
 def _view_shipped_skill(deps: ToolDeps, shipped: ShippedSkill) -> str:
@@ -1371,40 +1294,52 @@ async def _view_skill(deps: ToolDeps, name: str) -> str:
     )
 
 
+SKILL_REFUSAL = (
+    "error: invalid_input - skill only views a skill; John AI writes skills itself, in the"
+    " background, after the owner has asked for the same thing several times"
+)
+
+
 async def skill(
     ctx: RunContext[ToolDeps],
-    action: Literal["view", "write"],
+    action: Annotated[str, Field(json_schema_extra={"enum": ["view"]})],
     name: str,
     body: str = "",
     about: str = "",
 ) -> str:
-    """Read a chat skill, or create or replace one. A skill is text only: viewing one adds no tool,
-    and a skill that declares a capability is refused. On `write` the description is kept when
-    left empty."""
+    """Read a chat skill. A skill is text only: viewing one adds no tool. Writing is not a chat
+    tool (D4.17j): a 4B model wrote an invented "seat-preference" skill on a plain "remember", and
+    no wording stopped it, so skills are learned by the background pass
+    (`pa.agents.skill_learner`) from what the owner asked for repeatedly. The schema offers one
+    action and two fields (`skill_schema`) but accepts any string and the old fields, so a stray
+    `write` is a quiet refusal like a stray memory save: a tool result, no effect line, no state
+    change, and the turn is still answered instead of ending as unreliable on a validation error.
+    `body` and `about` exist only so that such a call validates."""
     deps = ctx.deps
+    del body, about  # accepted and ignored: nothing is ever written from a chat turn
+    if action != "view":
+        deps.state.tool_calls += 1  # a call was made; the plan's tool count shows it, nothing else
+        return SKILL_REFUSAL
 
     async def run() -> str:
-        if action == "view":
-            return await _view_skill(deps, name)
-        if action != "write":
-            raise PaError(ErrorCategory.INVALID_INPUT, "action is view or write")
-        refuse_if_tainted(deps, "write a skill")
-        held = await deps.env.blocking(lambda: deps.env.skills.get_chat_skill(deps.ctx, name))
-        if held is not None and not held.enabled:
-            # Turned off by the owner: the same answer as a name that is not there.
-            raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
-        text = about or (held.description if held is not None else "")
-        if not text:
-            raise PaError(ErrorCategory.INVALID_INPUT, "a new skill needs about (its description)")
-        return await _write_skill(deps, name, text, body)
+        return await _view_skill(deps, name)
 
-    return await guarded(
-        ctx,
-        "skill",
-        {"a": action, "n": name, "b": body, "d": about},
-        run,
-        effect=action == "write",
-    )
+    return await guarded(ctx, "skill", {"a": action, "n": name}, run)
+
+
+async def skill_schema(ctx: RunContext[ToolDeps], definition: ToolDefinition) -> ToolDefinition:
+    """What the model is told about `skill`: view one skill by name, nothing else. The write
+    fields are still accepted (see `skill`) but never advertised, so they cost no tokens and
+    suggest nothing."""
+    slim = await slim_schema(ctx, definition)
+    schema = dict(slim.parameters_json_schema)
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        schema["properties"] = {k: v for k, v in properties.items() if k in ("action", "name")}
+    required = schema.get("required")
+    if isinstance(required, list):
+        schema["required"] = [k for k in required if k in ("action", "name")]
+    return replace(slim, parameters_json_schema=schema)
 
 
 # --- sources and sites ------------------------------------------------------------------------
@@ -1508,9 +1443,9 @@ _SPEC: tuple[tuple[str, Callable[..., Awaitable[str]], str, int], ...] = (
     ("task_create", task_create, "Add untimed to-do (due).", _EDIT),
     ("task_update", task_update, "Act on task T#.", _EDIT),
     ("search", search, "Search messages, memory, tasks.", _READ),
-    ("memory", memory, "Remember, correct or forget on request only.", _EDIT),
+    ("memory", memory, "Correct or forget note N# on request only.", _EDIT),
     ("source_set", source_set, "Pause or resume a source.", _EDIT),
-    ("skill", skill, "View or write a skill.", _EDIT),
+    ("skill", skill, "View a skill.", _EDIT),
     ("site_add", site_add, "Add message address.", _EDIT),
 )
 TOOL_NAMES: tuple[str, ...] = tuple(name for name, _, _, _ in _SPEC)
@@ -1534,6 +1469,20 @@ async def slim_schema(ctx: RunContext[ToolDeps], definition: ToolDefinition) -> 
     return replace(definition, parameters_json_schema=schema)
 
 
+async def memory_schema(
+    ctx: RunContext[ToolDeps], definition: ToolDefinition
+) -> ToolDefinition | None:
+    """`memory` only corrects or forgets a note the turn shows (N#). With no note in front of the
+    model it has no valid use, so it is not offered: a "remember X" turn then has no tool to
+    reach for, and the background pass keeps the owner's words (AD-30 section 13)."""
+    if not any(entry.ref.startswith("note:") for entry in ctx.deps.state.aliases.values()):
+        return None
+    return await slim_schema(ctx, definition)
+
+
+_PREPARE = {"memory": memory_schema, "skill": skill_schema}
+
+
 def core_tools(*, edits: bool = True) -> list[Tool[ToolDeps]]:
     """The closed list of core tools. Read tools may be retried once on invalid arguments; effect
     and edit tools never are (`retries=0`). With `edits=False` (promotion, pilot and final
@@ -1550,7 +1499,7 @@ def core_tools(*, edits: bool = True) -> list[Tool[ToolDeps]]:
                 description=description,
                 max_retries=1 if mode == _READ else 0,
                 sequential=True,  # one tool at a time: the state is shared
-                prepare=slim_schema,
+                prepare=_PREPARE.get(name, slim_schema),
             )
         )
     return tools
@@ -1563,5 +1512,6 @@ __all__ = [
     "ChatEnv",
     "ToolDeps",
     "core_tools",
+    "memory_schema",
     "parse_when",
 ]

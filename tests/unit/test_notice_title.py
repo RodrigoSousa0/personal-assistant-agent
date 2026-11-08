@@ -78,11 +78,14 @@ def test_accept_and_dismiss_are_buttons_with_symbols_and_survive_the_argument_ro
         ButtonKind.PAGE_SETTINGS: "\u2699\ufe0f",
         ButtonKind.SOURCE_YES: "\u2705",
         ButtonKind.SOURCE_NO: "\u2716\ufe0f",
+        ButtonKind.SKILL_UNDO: "\u21a9\ufe0f",
+        ButtonKind.WF_ON: "\u25b6\ufe0f",
+        ButtonKind.WF_NO: "\u23f8\ufe0f",
     }
-    # Twelve symbols for fifteen kinds: done, confirm and the source Yes share one on purpose
-    # (all say yes); cancel and the source No share another; accept, dismiss, why, later and
-    # every hub page never share one.
-    assert len({BUTTON_LABELS[k] for k in ButtonKind}) == 12
+    # Fifteen symbols for eighteen kinds: done, confirm and the source Yes share one on purpose
+    # (all say yes); cancel and the source No share another; accept, dismiss, why, later, the skill
+    # Undo, the workflow Switch on and Not now, and every hub page never share one.
+    assert len({BUTTON_LABELS[k] for k in ButtonKind}) == 15
 
 
 def test_an_outcome_can_leave_the_keyboard_as_it_is() -> None:

@@ -130,6 +130,7 @@ class SkillsAction(StrEnum):
     DETAIL = "detail"  # /skills <skill>
     ENABLE = "enable"  # /skills enable <skill>
     DISABLE = "disable"  # /skills disable <skill>
+    LEARNING = "learning"  # /skills learning on|off: John AI drafting and testing workflows (AD-33)
 
 
 _SKILL_NAME = r"[A-Za-z0-9_.-]{1,64}"
@@ -142,9 +143,10 @@ _SKILLS_GRAMMAR: tuple[tuple[SkillsAction, re.Pattern[str]], ...] = (
         re.compile(rf"/skills enable (?P<argument>{_SKILL_NAME}(?: v?[A-Za-z0-9_.-]{{1,32}})?)"),
     ),
     (SkillsAction.DISABLE, re.compile(rf"/skills disable (?P<argument>{_SKILL_NAME})")),
+    (SkillsAction.LEARNING, re.compile(r"/skills learning (?P<argument>on|off)")),
     (
         SkillsAction.DETAIL,
-        re.compile(rf"/skills (?!(?:enable|disable|delete)$)(?P<argument>{_SKILL_NAME})"),
+        re.compile(rf"/skills (?!(?:enable|disable|delete|learning)$)(?P<argument>{_SKILL_NAME})"),
     ),
 )
 

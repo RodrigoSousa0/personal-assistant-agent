@@ -107,14 +107,20 @@ def _imports_listing(path: Path) -> bool:
 
 def test_only_the_owners_own_surfaces_import_the_skill_switches() -> None:
     """D11.7g (H-3 as amended by AD-30): `SkillListing.switch` is the one caller of
-    `issue_owner_consent`, and the only modules that import it are the Telegram loop and the
-    terminal channel and program, each of which hands it a context it built from the owner's own
-    channel. The worker, the agents, the connectors and the learning code never import it, so
-    nothing but an owner command can turn a learned skill on. The check reads the syntax tree, so
+    `issue_owner_consent`, and the only modules that import it are the Telegram loop, the terminal
+    channel and program, and the one-tap workflow switch-on (AD-33 part 2, whose tap handler hands
+    it the context the transport built from the owner's own channel). The worker, the agents, the
+    connectors and the learning code never import it, so nothing but an owner command can turn a
+    learned skill on. The check reads the syntax tree, so
     `from pa.skills import listing` and `import pa.skills.listing as x` count too."""
     root = SKILLS.parent
     importers = {p.relative_to(root).as_posix() for p in root.rglob("*.py") if _imports_listing(p)}
-    assert importers == {"channel/inbound.py", "cli/local_channel.py", "cli/program.py"}
+    assert importers == {
+        "channel/inbound.py",
+        "channel/workflow_switch.py",
+        "cli/local_channel.py",
+        "cli/program.py",
+    }
 
 
 def test_the_import_check_catches_every_spelling(tmp_path: Path) -> None:
@@ -247,3 +253,112 @@ def test_a_chat_skill_never_reaches_the_procedure_catalog_tables() -> None:
 def test_the_owner_notes_tables_are_written_by_the_notes_service_only() -> None:
     for table in ("owner_notes", "owner_note_history", "owner_note_derivations"):
         assert sources_writing(table) == {"memory/notes.py"}, table
+
+
+def test_nothing_that_runs_without_the_owner_imports_the_workflow_switch_on() -> None:
+    """AD-33 part 2: the owner's tap is the consent. The worker, the agents, the connectors, the
+    ingest and learning code never import `pa.channel.workflow_switch`; only the owner's channel
+    (the tap handler, the skill book it holds) and the supervisor's notice step (which only sends
+    the notice) do."""
+    root = SKILLS.parent
+    importers = set()
+    for path in root.rglob("*.py"):
+        for node in ast.walk(tree_of(path)):
+            names = (
+                [a.name for a in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+                if isinstance(node, ast.ImportFrom)
+                else []
+            )
+            if any(n.endswith("workflow_switch") for n in names):
+                importers.add(path.relative_to(root).as_posix())
+    assert importers == {
+        "channel/skill_confirm.py",
+        "channel/tap_handler.py",
+        "ops/runtime.py",
+    }
+
+
+def test_the_sweep_that_offers_a_workflow_never_calls_activate() -> None:
+    """The supervisor's step reads the registry and sends a notice: `offer_pending` and
+    `pending_versions` contain no call to `activate`, `issue_owner_consent` or a switch."""
+    tree = tree_of(SKILLS.parent / "channel" / "workflow_switch.py")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name in {
+            "offer_pending",
+            "pending_versions",
+            "_present",
+            "render_notice",
+        }:
+            called = {
+                n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+                for n in ast.walk(node)
+                if isinstance(n, ast.Call)
+            }
+            assert not called & {
+                "activate",
+                "issue_owner_consent",
+                "switch_on",
+                "switch_on_offered",
+                "rollback",
+            }, node.name
+
+
+def _called_names(tree: ast.AST) -> set[str]:
+    called: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            called.add(
+                n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+            )
+        elif isinstance(n, ast.ImportFrom):
+            called.update(alias.name for alias in n.names)
+    return called
+
+
+FORBIDDEN_SWITCHES = {
+    "activate",
+    "issue_owner_consent",
+    "OwnerConsent",
+    "switch_on",
+    "switch_on_offered",
+    "rollback",
+}
+
+
+@pytest.mark.parametrize("name", ["validation.py", "background.py"])
+def test_the_development_validator_and_the_idle_pass_never_activate(name: str) -> None:
+    """AD-33 part 2 (owner decision 8 Nov): John drafts and tests alone, the owner's Switch-on tap
+    is the only activation. Neither module calls or imports `activate`, a consent or a switch."""
+    path = SKILLS / name
+    assert not _called_names(tree_of(path)) & FORBIDDEN_SWITCHES, name
+    if name == "validation.py":
+        assert "set_learning_policy" not in _called_names(tree_of(path))
+    assert "issue_owner_consent" not in path.read_text(encoding="utf-8")
+
+
+def test_the_supervisor_step_that_drafts_and_tests_never_activates() -> None:
+    tree = tree_of(SKILLS.parent / "ops" / "runtime.py")
+    steps = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_skill_work_step"
+    ]
+    assert len(steps) == 1
+    assert not _called_names(steps[0]) & FORBIDDEN_SWITCHES
+
+
+def test_validation_involves_no_model() -> None:
+    for name in ("validation.py",):
+        assert not any(
+            n.startswith(("pydantic_ai", "openai", "pa.agents"))
+            for n in imported_names(tree_of(SKILLS / name))
+        ), name
+
+
+def test_the_whole_supervisor_never_activates_or_switches_on() -> None:
+    """Nothing in `ops/runtime.py` calls `activate`, a switch or a consent: the owner's tap path
+    lives in the channel modules, never in the supervisor."""
+    tree = tree_of(SKILLS.parent / "ops" / "runtime.py")
+    assert not _called_names(tree) & (FORBIDDEN_SWITCHES | {"set_learning_policy"})

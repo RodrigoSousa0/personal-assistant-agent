@@ -185,9 +185,10 @@ def test_a_connected_source_names_no_setup_command(rig: ChatRig) -> None:
 
 async def test_a_memory_call_that_changed_nothing_says_already_saved(rig: ChatRig) -> None:
     event = stored_message(rig, "I like tea")
-    save = Call("memory", {"action": "save", "text": "Likes tea"})
-    first = await rig.turn(Script([save, "ok"]), "I like tea", message_event=event)
-    second = await rig.turn(Script([save, "ok"]), "I like tea", message_event=event)
+    rig.seed_note("Likes coffee", event)
+    update = Call("memory", {"action": "update", "note": "N1", "text": "Likes tea"})
+    first = await rig.turn(Script([update, "ok"]), "I like tea", message_event=event)
+    second = await rig.turn(Script([update, "ok"]), "I like tea", message_event=event)
     assert first.text.endswith("Saved: Likes tea")
     assert second.text.endswith("Already saved: Likes tea")
     assert "Saved: Likes tea" not in second.text.replace("Already saved: Likes tea", "")
@@ -196,11 +197,7 @@ async def test_a_memory_call_that_changed_nothing_says_already_saved(rig: ChatRi
 
 async def test_an_update_that_changed_nothing_says_already_saved(rig: ChatRig) -> None:
     event = stored_message(rig, "I like tea")
-    await rig.turn(
-        Script([Call("memory", {"action": "save", "text": "Likes tea"}), "ok"]),
-        "I like tea",
-        message_event=event,
-    )
+    rig.seed_note("Likes tea", event)
     # The pack shows the note as N1; rewriting it with the same text is a no-op.
     result = await rig.turn(
         Script([Call("memory", {"action": "update", "note": "N1", "text": "Likes tea"}), "ok"]),
@@ -221,9 +218,10 @@ async def test_a_turn_with_no_effect_has_no_effect_line(rig: ChatRig) -> None:
 
 async def test_the_plan_names_the_tools_in_order_with_how_each_ended(rig: ChatRig) -> None:
     event = stored_message(rig, "I like tea")
+    rig.seed_note("Likes coffee", event)
     script = Script(
         [
-            Call("memory", {"action": "save", "text": "Likes tea"}),
+            Call("memory", {"action": "update", "note": "N1", "text": "Likes tea"}),
             Call("memory", {"action": "forget", "note": "N77"}),
             "ok",
         ]
@@ -242,7 +240,13 @@ async def test_the_plan_names_the_tools_in_order_with_how_each_ended(rig: ChatRi
 async def test_the_plan_stores_no_argument_value_and_no_text(rig: ChatRig) -> None:
     private_text = "Likes pistachio ice cream"
     event = stored_message(rig, private_text)
-    script = Script([Call("memory", {"action": "save", "text": private_text}), "Nice taste."])
+    rig.seed_note("Likes coffee", event)
+    script = Script(
+        [
+            Call("memory", {"action": "update", "note": "N1", "text": private_text}),
+            "Nice taste.",
+        ]
+    )
     result = await rig.turn(script, private_text, message_event=event, language="en")
     # The older `aliases` entry keeps the short label of a note the reply cites; the new
     # diagnostics are the keys below, and none of them can hold a value or a text.

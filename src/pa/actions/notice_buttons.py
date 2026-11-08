@@ -57,6 +57,12 @@ class ButtonKind(StrEnum):
     # A source disconnect (D11.7b): the token is the one-use code of the pending request.
     SOURCE_YES = "source_yes"
     SOURCE_NO = "source_no"
+    # The Undo of a skill John AI learned by itself (AD-33): the token is the one-use code.
+    SKILL_UNDO = "skill_undo"
+    # Switching on a tested workflow John AI drafted (AD-33 part 2): both buttons carry the
+    # one-use code of the offer, with a different prefix each.
+    WF_ON = "wf_on"
+    WF_NO = "wf_no"
 
 
 @dataclass(frozen=True, slots=True)

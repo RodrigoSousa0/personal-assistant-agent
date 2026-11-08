@@ -69,12 +69,14 @@ from pa.channel.owner_router import (
 )
 from pa.channel.owner_text import Styled, compose_blocks
 from pa.channel.result_lines import task_changed_line
+from pa.channel.skill_confirm import SKILL_TOKEN_LENGTH, SkillUndos
 from pa.channel.tools_commands import (
     SOURCE_TOKEN_LENGTH,
     TELEGRAM_CHANNEL,
     ToolsService,
 )
 from pa.channel.workflow_notices import matches, parse_workflow_ref
+from pa.channel.workflow_switch import WF_NO_PREFIX, WF_ON_PREFIX
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.models import (
     ActionState,
@@ -90,6 +92,7 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.obligations.reminders import next_digest_time, snooze_reminder
 from pa.obligations.service import ObligationService
+from pa.skills.registry import SkillRegistry
 from pa.web.confirm import Binding
 from pa.workflows.approval import WorkflowApprovals
 from pa.workflows.memory import WorkflowMemory
@@ -146,6 +149,7 @@ class ButtonTapHandler:
         clock: Clock,
         effects: Mapping[CapabilityId, EffectAdapter] | None = None,
         tools: ToolsService | None = None,
+        skills: SkillUndos | None = None,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")
@@ -157,6 +161,7 @@ class ButtonTapHandler:
         self._clock = clock
         self._effects = effects
         self._tools = tools
+        self._skills = skills
         self._actions = ActionService(store)
         self._approvals = ApprovalService(store)
 
@@ -197,7 +202,13 @@ class ButtonTapHandler:
             outcome = self._refused(exc, button, shown)
         if button.kind in {ButtonKind.CONFIRM, ButtonKind.CANCEL}:
             self._end_confirmation(notice)
-        elif button.kind in {ButtonKind.SOURCE_YES, ButtonKind.SOURCE_NO}:
+        elif button.kind in {
+            ButtonKind.SOURCE_YES,
+            ButtonKind.SOURCE_NO,
+            ButtonKind.SKILL_UNDO,
+            ButtonKind.WF_ON,
+            ButtonKind.WF_NO,
+        }:
             self._end_source_request(notice)
         return outcome
 
@@ -277,6 +288,10 @@ class ButtonTapHandler:
                 return self._page(tap, button)
             case ButtonKind.SOURCE_YES | ButtonKind.SOURCE_NO:
                 return self._source_choice(tap, button)
+            case ButtonKind.SKILL_UNDO:
+                return self._skill_undo(tap, button)
+            case ButtonKind.WF_ON | ButtonKind.WF_NO:
+                return self._workflow_choice(tap, button)
 
     # --- the buttons -------------------------------------------------------------------------
 
@@ -504,6 +519,46 @@ class ButtonTapHandler:
             reply = tools.decline(binding, code, tap.language)
         self._tell(tap, reply.text, kind=f"source_{tap.callback_id}")
         return TapOutcome(TapAnswer.NO if reply.shape.value == "refused" else TapAnswer.OK)
+
+    def _skill_undo(self, tap: ButtonTap, button: NoticeButton) -> TapOutcome:
+        """Undo removes the skill John AI learned. Same rules as a source request: the token is
+        the one-use code of an undo held for this owner and this chat, so an old, used, foreign or
+        replayed button removes nothing; the keyboard goes either way."""
+        skills = self._skills
+        if skills is None:
+            return TapOutcome(TapAnswer.NO)
+        code = button.token_id[SKILL_TOKEN_LENGTH:]
+        binding = Binding(self._ctx.owner_id, TELEGRAM_CHANNEL, tap.chat_id)
+        answer = skills.undo(
+            self._ctx,
+            SkillRegistry(self._store, self._clock),
+            binding,
+            code,
+            turn_id=f"undo_{tap.callback_id}"[:128],
+            language=tap.language,
+        )
+        self._tell(tap, answer.line, kind=f"skill_{tap.callback_id}")
+        return TapOutcome(TapAnswer.OK if answer.removed else TapAnswer.NO)
+
+    def _workflow_choice(self, tap: ButtonTap, button: NoticeButton) -> TapOutcome:
+        """Switch on or Not now for a tested workflow John AI drafted (AD-33 part 2). The token is
+        the one-use code of an offer held for this owner and this chat; the owner's identity is
+        the handler's own context, which the transport built, never the button. An old, used,
+        foreign or replayed code changes nothing, and the keyboard goes either way."""
+        skills = self._skills
+        if skills is None:
+            return TapOutcome(TapAnswer.NO)
+        binding = Binding(self._ctx.owner_id, TELEGRAM_CHANNEL, tap.chat_id)
+        if button.kind is ButtonKind.WF_ON:
+            code = button.token_id[len(WF_ON_PREFIX) :]
+            answer = skills.workflows.switch_on(
+                self._ctx, self._store, binding, code, language=tap.language
+            )
+        else:
+            code = button.token_id[len(WF_NO_PREFIX) :]
+            answer = skills.workflows.not_now(binding, code, language=tap.language)
+        self._tell(tap, answer.line, kind=f"workflow_{tap.callback_id}")
+        return TapOutcome(TapAnswer.OK if answer.switched else TapAnswer.NO)
 
     # --- a confirm tap that is delivered twice ------------------------------------------------
 

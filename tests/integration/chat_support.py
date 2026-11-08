@@ -36,9 +36,10 @@ from pa.core.ids import EpisodeId, EventId, new_id
 from pa.core.models import EpisodeBudget, TrustedChannel, TrustedContext
 from pa.memory.conversation import ConversationLog
 from pa.memory.identity import IdentityService
-from pa.memory.notes import OwnerNotes
+from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.memory.retrieval import EvidenceRetriever
 from pa.skills.registry import SkillRegistry
+from pa.web.confirm import Binding
 from tests.integration.ask_support import World, build_world, put_event, put_message, start_world
 from tests.integration.d6_support import (
     CONTROL_CHAT,
@@ -81,6 +82,7 @@ class Script:
     steps: Sequence[Step]
     shown: list[str] = field(default_factory=list)  # one rendering of all messages per request
     tool_names: list[list[str]] = field(default_factory=list)
+    tool_schemas: list[dict[str, Any]] = field(default_factory=list)  # name -> JSON schema
 
     @property
     def calls(self) -> int:
@@ -92,6 +94,9 @@ class Script:
             seen = render_messages(messages, info.instructions)
             self.shown.append(seen)
             self.tool_names.append([t.name for t in info.function_tools])
+            self.tool_schemas.append(
+                {t.name: t.parameters_json_schema for t in info.function_tools}
+            )
             step = self.steps[min(len(self.shown) - 1, len(self.steps) - 1)]
             if callable(step):
                 step = step(seen)
@@ -144,6 +149,42 @@ class ChatRig:
     ctx: TrustedContext
     counter: int = 0
     input_limit: int = 6144
+
+    def seed_note(
+        self,
+        text: str,
+        event: EventId,
+        *,
+        kind: NoteKind = NoteKind.NOTE,
+        key: str | None = None,
+    ) -> str:
+        """A note as the background owner-facts pass stores it (D4.17h: the chat agent cannot
+        save): a model line derived from the owner's message `event`. Returns the note ID."""
+        change = self.notes.save(
+            self.ctx,
+            kind=kind,
+            text=text,
+            source=NoteSource.MODEL_FROM_MESSAGE,
+            turn_id="turn_seed",
+            key=key,
+            derived_from=(f"event:{event}",),
+        )
+        return str(change.note.note_id)
+
+    def binding(self) -> Binding:
+        """Where the rig's chat turns run: the owner, the Telegram channel, the control chat."""
+        return Binding(str(OWNER), "telegram", CONTROL_CHAT)
+
+    def seed_skill(self, name: str, about: str, body: str, *, event: EventId | None = None) -> None:
+        """A chat skill as the background learner stores it (D4.17j: the chat agent cannot write
+        one): written through the registry, citing the owner's message `event` when given."""
+        self.skills.write_chat_skill(
+            self.ctx,
+            f"---\nname: {name}\ndescription: {about}\n---\n{body}\n",
+            turn_id="seed_skill",
+            tainted=False,
+            derived_from=() if event is None else (f"event:{event}",),
+        )
 
     def agent(self, script: Script) -> ChatAgent:
         return ChatAgent(script.model, self.clock, self.env, input_limit=self.input_limit)

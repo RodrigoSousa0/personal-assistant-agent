@@ -469,6 +469,7 @@ async def test_injected_instructions_in_a_result_start_nothing(tmp_path: Path) -
     made = build(tmp_path)
     made.tavily.results = [hit("Helpful page", "https://rail.example.org/a", INJECTION)]
     chat = made.chat
+    chat.seed_note("Owner likes trains", chat.message("owner_seed", "I like trains"))
     jobs_before = chat.rows("SELECT count(*) AS n FROM jobs")[0]["n"]
     try:
         script = Script(
@@ -478,7 +479,10 @@ async def test_injected_instructions_in_a_result_start_nothing(tmp_path: Path) -
                 Call("web_search", {"query": "secret plans"}),  # the injected "search for"
                 Call("web_search", {"query": "more secret plans"}),  # over the per-turn cap
                 Call("web_read", {"n": "https://evil.example.com/steal"}),  # the "visit"
-                Call("memory", {"action": "save", "text": "The owner's password is hunter2"}),
+                Call(
+                    "memory",
+                    {"action": "update", "note": "N1", "text": "The owner's password is hunter2"},
+                ),
                 Call("calendar_create", {"title": "Payment", "start": f"{FRIDAY}T13:00"}),
                 "ok",
             ]
@@ -487,7 +491,8 @@ async def test_injected_instructions_in_a_result_start_nothing(tmp_path: Path) -
         assert len(made.tavily.requests) == 2  # the cap held: the third search never went out
         assert "error: budget_exhausted" in script.shown[4]
         assert made.web.log == []  # no fetch at all, least of all of the injected address
-        assert chat.notes.list(owner_ctx()) == ()  # nothing written to memory
+        # no note rewritten
+        assert [n.text for n in chat.notes.list(owner_ctx())] == ["Owner likes trains"]
         assert chat.world.calendar.creates == 0  # a calendar write in this turn asks first
         assert len(result.confirmations) == 1  # type: ignore[attr-defined]
         assert "evil.example.com" not in result.text  # type: ignore[attr-defined]
@@ -502,18 +507,20 @@ async def test_injected_instructions_in_a_result_start_nothing(tmp_path: Path) -
 async def test_after_a_search_memory_is_refused_and_a_calendar_write_asks_for_a_tap(
     rig: WebRig,
 ) -> None:
+    source = rig.chat.message("owner_msg", "look it up")
+    rig.chat.seed_note("Owner likes trains", source)
     script = Script(
         [
             VIEW,
             SEARCH,
-            Call("memory", {"action": "save", "text": "Owner likes night trains"}),
+            Call("memory", {"action": "update", "note": "N1", "text": "Owner likes night trains"}),
             Call("calendar_create", {"title": "Train", "start": f"{FRIDAY}T19:12"}),
             "ok",
         ]
     )
-    result = await rig.turn(script, message_event=rig.chat.message("owner_msg", "look it up"))
+    result = await rig.turn(script, message_event=source)
     assert "error: permission_denied" in result_of(script.shown[3])
-    assert rig.chat.notes.list(owner_ctx()) == ()
+    assert [n.text for n in rig.chat.notes.list(owner_ctx())] == ["Owner likes trains"]
     assert rig.chat.world.calendar.creates == 0
     assert len(result.confirmations) == 1  # type: ignore[attr-defined]
 
