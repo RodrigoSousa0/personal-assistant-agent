@@ -69,7 +69,7 @@ from pa.agents.chat_context import (
 )
 from pa.agents.chat_state import TurnState
 from pa.agents.evidence import EvidenceItem, EvidenceKind, Retriever
-from pa.agents.shipped_skills import ShippedSkill, shipped_names, shipped_skill
+from pa.agents.shipped_skills import ShippedSkill, shipped_skill
 from pa.agents.tokens import estimate_tokens
 from pa.channel.commands import (
     TASK_LISTINGS,
@@ -88,8 +88,6 @@ from pa.channel.result_lines import (
     window_line,
 )
 from pa.channel.result_lines import unknown_line as unknown_line_for
-from pa.channel.skill_confirm import SkillConfirmations, SkillWrite
-from pa.channel.tools_commands import TELEGRAM_CHANNEL
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
@@ -122,7 +120,6 @@ from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_own
 from pa.ops.setup_steps import command_for_source, fix_copy
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesCaller, SitesService
-from pa.web.confirm import Binding
 from pa.web.search import SKILL_NAME as WEB_SKILL_NAME
 from pa.web.search import WebSearch
 from pa.web.urls import addresses_in
@@ -183,11 +180,6 @@ class ChatEnv:
     # Calendar and task edits are offered only in a mode that may make them (AD-30 section 8: the
     # edit tools are not registered in promotion, pilot or final evaluation modes).
     edits_enabled: bool = True
-    # Where a proposed chat skill waits for the owner's tap (AD-30, 8 Nov). None: this process
-    # cannot ask, so `skill write` refuses. `confirm_channel` is the channel half of the code's
-    # binding ("telegram", or the terminal's); the chat half is `control_chat_id`.
-    skill_confirm: SkillConfirmations | None = None
-    confirm_channel: str = TELEGRAM_CHANNEL
     actions: ActionService = field(init=False)
     approvals: ApprovalService = field(init=False)
     outbox: Outbox = field(init=False)
@@ -1261,28 +1253,6 @@ async def memory(
     return await guarded(ctx, "memory", {"a": action, "t": text, "n": note}, body, effect=True)
 
 
-async def _write_skill(deps: ToolDeps, name: str, description: str, body: str) -> str:
-    edits_required(deps)
-    if name in shipped_names():
-        raise PaError(
-            ErrorCategory.PERMISSION_DENIED, "that name belongs to a skill that ships with John AI"
-        )
-    env, state = deps.env, deps.state
-    if env.skill_confirm is None:
-        raise PaError(
-            ErrorCategory.SOURCE_UNAVAILABLE,
-            "saving a skill needs the owner's tap, which this process cannot ask for",
-        )
-    book = env.skill_confirm
-    binding = Binding(str(env.owner_id), env.confirm_channel, env.control_chat_id)
-    write = SkillWrite(name, description, body, state.turn_id, _derived(deps))
-    request = await env.blocking(lambda: book.request(binding, write))
-    # The code goes to the transport and never to the model; nothing is stored until the tap.
-    state.skill_requests.append(request)
-    state.add_effect(needs_confirmation_line(name, state.language))
-    return f"ok: the owner is asked to tap Yes to save skill {name}; nothing is saved yet"
-
-
 def _view_shipped_skill(deps: ToolDeps, shipped: ShippedSkill) -> str:
     """The text of a skill that ships with John AI, and the tools it offers for the rest of this
     turn (progressive disclosure: they are not in the prompt until now). The text is package data,
@@ -1324,40 +1294,52 @@ async def _view_skill(deps: ToolDeps, name: str) -> str:
     )
 
 
+SKILL_REFUSAL = (
+    "error: invalid_input - skill only views a skill; John AI writes skills itself, in the"
+    " background, after the owner has asked for the same thing several times"
+)
+
+
 async def skill(
     ctx: RunContext[ToolDeps],
-    action: Literal["view", "write"],
+    action: Annotated[str, Field(json_schema_extra={"enum": ["view"]})],
     name: str,
     body: str = "",
     about: str = "",
 ) -> str:
-    """Read a chat skill, or create or replace one. A skill is text only: viewing one adds no tool,
-    and a skill that declares a capability is refused. On `write` the description is kept when
-    left empty."""
+    """Read a chat skill. A skill is text only: viewing one adds no tool. Writing is not a chat
+    tool (D4.17j): a 4B model wrote an invented "seat-preference" skill on a plain "remember", and
+    no wording stopped it, so skills are learned by the background pass
+    (`pa.agents.skill_learner`) from what the owner asked for repeatedly. The schema offers one
+    action and two fields (`skill_schema`) but accepts any string and the old fields, so a stray
+    `write` is a quiet refusal like a stray memory save: a tool result, no effect line, no state
+    change, and the turn is still answered instead of ending as unreliable on a validation error.
+    `body` and `about` exist only so that such a call validates."""
     deps = ctx.deps
+    del body, about  # accepted and ignored: nothing is ever written from a chat turn
+    if action != "view":
+        deps.state.tool_calls += 1  # a call was made; the plan's tool count shows it, nothing else
+        return SKILL_REFUSAL
 
     async def run() -> str:
-        if action == "view":
-            return await _view_skill(deps, name)
-        if action != "write":
-            raise PaError(ErrorCategory.INVALID_INPUT, "action is view or write")
-        refuse_if_tainted(deps, "write a skill")
-        held = await deps.env.blocking(lambda: deps.env.skills.get_chat_skill(deps.ctx, name))
-        if held is not None and not held.enabled:
-            # Turned off by the owner: the same answer as a name that is not there.
-            raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
-        text = about or (held.description if held is not None else "")
-        if not text:
-            raise PaError(ErrorCategory.INVALID_INPUT, "a new skill needs about (its description)")
-        return await _write_skill(deps, name, text, body)
+        return await _view_skill(deps, name)
 
-    return await guarded(
-        ctx,
-        "skill",
-        {"a": action, "n": name, "b": body, "d": about},
-        run,
-        effect=action == "write",
-    )
+    return await guarded(ctx, "skill", {"a": action, "n": name}, run)
+
+
+async def skill_schema(ctx: RunContext[ToolDeps], definition: ToolDefinition) -> ToolDefinition:
+    """What the model is told about `skill`: view one skill by name, nothing else. The write
+    fields are still accepted (see `skill`) but never advertised, so they cost no tokens and
+    suggest nothing."""
+    slim = await slim_schema(ctx, definition)
+    schema = dict(slim.parameters_json_schema)
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        schema["properties"] = {k: v for k, v in properties.items() if k in ("action", "name")}
+    required = schema.get("required")
+    if isinstance(required, list):
+        schema["required"] = [k for k in required if k in ("action", "name")]
+    return replace(slim, parameters_json_schema=schema)
 
 
 # --- sources and sites ------------------------------------------------------------------------
@@ -1463,7 +1445,7 @@ _SPEC: tuple[tuple[str, Callable[..., Awaitable[str]], str, int], ...] = (
     ("search", search, "Search messages, memory, tasks.", _READ),
     ("memory", memory, "Correct or forget note N# on request only.", _EDIT),
     ("source_set", source_set, "Pause or resume a source.", _EDIT),
-    ("skill", skill, "View or write a skill.", _EDIT),
+    ("skill", skill, "View a skill.", _EDIT),
     ("site_add", site_add, "Add message address.", _EDIT),
 )
 TOOL_NAMES: tuple[str, ...] = tuple(name for name, _, _, _ in _SPEC)
@@ -1498,6 +1480,9 @@ async def memory_schema(
     return await slim_schema(ctx, definition)
 
 
+_PREPARE = {"memory": memory_schema, "skill": skill_schema}
+
+
 def core_tools(*, edits: bool = True) -> list[Tool[ToolDeps]]:
     """The closed list of core tools. Read tools may be retried once on invalid arguments; effect
     and edit tools never are (`retries=0`). With `edits=False` (promotion, pilot and final
@@ -1514,7 +1499,7 @@ def core_tools(*, edits: bool = True) -> list[Tool[ToolDeps]]:
                 description=description,
                 max_retries=1 if mode == _READ else 0,
                 sequential=True,  # one tool at a time: the state is shared
-                prepare=memory_schema if name == "memory" else slim_schema,
+                prepare=_PREPARE.get(name, slim_schema),
             )
         )
     return tools

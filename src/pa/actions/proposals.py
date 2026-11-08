@@ -635,7 +635,7 @@ class ActionService:
                     CapabilityId.NOTIFY_OWNER.value,
                     to_text(now - ttl),
                     f'%"kind":"{ButtonKind.SOURCE_YES.value}"%',
-                    f'%"kind":"{ButtonKind.SKILL_YES.value}"%',
+                    f'%"kind":"{ButtonKind.SKILL_UNDO.value}"%',
                 ),
             ).fetchall()
         if not found:
@@ -656,8 +656,7 @@ class ActionService:
                 in {
                     ButtonKind.SOURCE_YES,
                     ButtonKind.SOURCE_NO,
-                    ButtonKind.SKILL_YES,
-                    ButtonKind.SKILL_NO,
+                    ButtonKind.SKILL_UNDO,
                 }
                 for b in buttons_of(notice.payload)
             )

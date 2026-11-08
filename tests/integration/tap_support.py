@@ -25,7 +25,7 @@ from pa.channel.owner_router import (
     OwnerRouter,
     StoredSentMessages,
 )
-from pa.channel.skill_confirm import SkillConfirmations
+from pa.channel.skill_confirm import SkillUndos
 from pa.channel.tap_handler import ButtonTapHandler
 from pa.channel.telegram import (
     BUTTON_LABELS,
@@ -98,7 +98,7 @@ class TapRig:
     ctx: TrustedContext
     next_update: int = 1
     tools: ToolsService | None = None
-    skills: SkillConfirmations | None = None
+    skills: SkillUndos | None = None
 
     @property
     def date(self) -> int:
@@ -235,7 +235,7 @@ def build_tap_rig(
         mode="fixture",
         actions=SourceActions(w.store, w.clock, secrets=memory_secrets()),
     )
-    held_skills = SkillConfirmations(w.clock) if skills else None
+    held_skills = SkillUndos(w.clock) if skills else None
     taps = ButtonTapHandler(
         ctx=ctx,
         store=w.store,

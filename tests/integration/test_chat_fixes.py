@@ -214,9 +214,9 @@ async def test_a_skill_write_is_refused_in_a_tainted_turn_and_a_view_is_not(rig:
     )
     script = Script([tainting_search(), write, "ok"])
     result = await rig.turn(script, "what did Ana say about lunch?", message_event=source)
-    assert "error: permission_denied" in script.shown[2]
+    assert "error: invalid_input - skill only views" in script.shown[2]
     assert rig.skills.chat_skills(owner_ctx()) == ()
-    assert result.text.endswith("\u274c Not done: I am not allowed to do that")
+    assert result.state is not None and result.state.effects == []
 
 
 # --- S3: an unknown outcome stops the calendar for the turn -------------------------------------

@@ -702,9 +702,7 @@ def _ask_builder(
             return None
         # Imported here: both pull in the model libraries, which only a question needs.
         from pa.channel.confirmations import CliConfirmations, calendar_writers
-        from pa.channel.skill_notices import CliSkillRequests
-        from pa.cli.ask import CLI_CHANNEL, CLI_CHAT_ID, CliAsk
-        from pa.web.confirm import Binding
+        from pa.cli.ask import CliAsk
 
         deps, closer = factory(settings, owner, store, secrets)
         if deps is None:
@@ -733,20 +731,6 @@ def _ask_builder(
             owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
             sites=sites,
             confirmations=confirmations,
-            skill_requests=(
-                None
-                if parts is None or parts.skill_confirm is None
-                else CliSkillRequests(
-                    ctx,
-                    store,
-                    clock,
-                    parts.skill_confirm,
-                    Binding(str(owner), CLI_CHANNEL, CLI_CHAT_ID),
-                    prompt=seams.read or input,
-                    interactive=_stdin_tty(seams),
-                    language=cli_language(),
-                )
-            ),
         )
 
     return build

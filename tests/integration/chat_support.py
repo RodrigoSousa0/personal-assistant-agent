@@ -31,7 +31,6 @@ from pa.agents.chat_context import ChatContextReader
 from pa.agents.chat_tools import ChatEnv
 from pa.agents.role_tools import ChatBudget
 from pa.agents.shipped_skills import shipped_skills
-from pa.channel.skill_confirm import SkillAnswer, SkillConfirmations
 from pa.core.clock import VirtualClock
 from pa.core.ids import EpisodeId, EventId, new_id
 from pa.core.models import EpisodeBudget, TrustedChannel, TrustedContext
@@ -83,6 +82,7 @@ class Script:
     steps: Sequence[Step]
     shown: list[str] = field(default_factory=list)  # one rendering of all messages per request
     tool_names: list[list[str]] = field(default_factory=list)
+    tool_schemas: list[dict[str, Any]] = field(default_factory=list)  # name -> JSON schema
 
     @property
     def calls(self) -> int:
@@ -94,6 +94,9 @@ class Script:
             seen = render_messages(messages, info.instructions)
             self.shown.append(seen)
             self.tool_names.append([t.name for t in info.function_tools])
+            self.tool_schemas.append(
+                {t.name: t.parameters_json_schema for t in info.function_tools}
+            )
             step = self.steps[min(len(self.shown) - 1, len(self.steps) - 1)]
             if callable(step):
                 step = step(seen)
@@ -172,16 +175,16 @@ class ChatRig:
         """Where the rig's chat turns run: the owner, the Telegram channel, the control chat."""
         return Binding(str(OWNER), "telegram", CONTROL_CHAT)
 
-    def tap_skills(self, result: Any, *, binding: Binding | None = None) -> list[SkillAnswer]:
-        """The owner taps Yes on every chat skill the turn proposed (what a Yes button does)."""
-        confirm = self.env.skill_confirm
-        assert confirm is not None
-        return [
-            confirm.confirm(
-                self.ctx, self.skills, binding or self.binding(), request.code, tapped=True
-            )
-            for request in result.skill_requests
-        ]
+    def seed_skill(self, name: str, about: str, body: str, *, event: EventId | None = None) -> None:
+        """A chat skill as the background learner stores it (D4.17j: the chat agent cannot write
+        one): written through the registry, citing the owner's message `event` when given."""
+        self.skills.write_chat_skill(
+            self.ctx,
+            f"---\nname: {name}\ndescription: {about}\n---\n{body}\n",
+            turn_id="seed_skill",
+            tainted=False,
+            derived_from=() if event is None else (f"event:{event}",),
+        )
 
     def agent(self, script: Script) -> ChatAgent:
         return ChatAgent(script.model, self.clock, self.env, input_limit=self.input_limit)
@@ -296,7 +299,6 @@ def rig_over(world: World, *, edits: bool = True) -> ChatRig:
         calendar_id="cal_primary",
         edits_enabled=edits,
         retriever=retriever,
-        skill_confirm=SkillConfirmations(clock),
     )
     return ChatRig(world, env, log, notes, skills, context, clock, owner_ctx())
 

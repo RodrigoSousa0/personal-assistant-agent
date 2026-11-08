@@ -71,6 +71,7 @@ from pa.agents.chat import ChatAgent, fallback
 from pa.agents.owner_facts import PassState, run_owner_facts_pass
 from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
+from pa.agents.skill_learner import LearnerState, run_skill_learner_pass
 from pa.channel.briefing import BriefingOutcome, deliver_briefing, seconds_until_window
 from pa.channel.confirmations import (
     ConfirmationPort,
@@ -83,9 +84,10 @@ from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_ow
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.quiet_hours import QuietHours, QuietHoursAdapter
-from pa.channel.skill_confirm import SkillRequest
-from pa.channel.skill_notices import TelegramSkillRequests
+from pa.channel.skill_confirm import LearnedSkill, SkillUndos
+from pa.channel.skill_notices import TelegramSkillNotices
 from pa.channel.telegram import TelegramApiError
+from pa.channel.tools_commands import TELEGRAM_CHANNEL
 from pa.channel.transport_language import DEFAULT_LANGUAGE, TransportLanguages
 from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.sync import SyncRunner
@@ -147,7 +149,9 @@ from pa.ops.run_status import STATUS_FILE_SUFFIX, read_run_status
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
+from pa.skills.registry import SkillRegistry
 from pa.web.commands import SitesService
+from pa.web.confirm import Binding
 from pa.web.registry import RefreshStatus, SiteRegistry
 from pa.web.wiring import WebServices
 from pa.workflows.memory import ObservationCache, ObservationTtls, WorkflowMemory
@@ -239,6 +243,7 @@ HEARTBEAT_S = 120.0  # how often the status file is rewritten, so "last tick" is
 IDLE_CAP_S = 60.0  # a model-work step that finds nothing backs off to this, never beyond
 ASK_IDLE_S = 30.0  # the ask step's fallback look for a stored question (the poller wakes it)
 ASK_STALE_AFTER = STALE_QUESTION_AFTER  # an older question gets no late answer
+LEARNER_CHECK_S = 600.0  # the skill learner asks whether a look is due this often (AD-33)
 ASK_YIELD_S = 0.5  # background model work re-checks for a waiting question this often...
 ASK_YIELD_MAX_S = 20.0  # ...for at most this long, so a stuck ask step cannot starve triage
 ASK_MAX_ATTEMPTS = 2  # unexpected failures of one question before it gets the fixed reply
@@ -346,6 +351,9 @@ class AskDeps:
     # Read the owner's answered chat messages for durable facts in idle time (D4.17f). On in the
     # personal wiring; a test with a scripted model leaves it off unless it is about this pass.
     owner_facts: bool = False
+    # Where the Undo of a skill John AI learned waits for the owner's tap (AD-33). The same book
+    # the Telegram tap handler holds. None: the learner is off (a fixture or evaluation run).
+    skill_undos: SkillUndos | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -745,8 +753,6 @@ class _Composed:
     private_template: str | None = None
     # The compact span list of `text` when it is sent as it is (`owner_text.encode_format`).
     format: str | None = None
-    # Chat skills the agent proposed this turn, each waiting for the owner's Yes (AD-30, 8 Nov).
-    skill_requests: tuple[SkillRequest, ...] = ()
 
 
 class Supervisor:
@@ -815,6 +821,7 @@ class Supervisor:
         self._ask_wake = anyio.Event()
         self._facts_wake = anyio.Event()
         self._facts_state = PassState()
+        self._learner_state = LearnerState()
         self._undelivered: dict[str, tuple[str, int, datetime, str | None, str | None]] = {}
         self._settled_effects: set[str] = set()
         # One local model, one GPU job at a time: triage, preparation and the owner's questions
@@ -1074,6 +1081,8 @@ class Supervisor:
             tg.start_soon(self._forever, "ask", self._ask_step)
             if self._ask.owner_facts:
                 tg.start_soon(self._forever, "owner_facts", self._facts_step)
+            if self._ask.skill_undos is not None:
+                tg.start_soon(self._forever, "skill_learner", self._skill_learner_step)
         tg.start_soon(self._forever, "owner_channel", self._poller_step)
 
     async def _reopen_channel(self) -> bool:
@@ -1832,6 +1841,52 @@ class Supervisor:
         await self._wait_for(wake, float(self._settings.run_triage_idle_s))
         return 0.0
 
+    async def _skill_learner_step(self) -> float:
+        """Look at the owner's recent messages for something asked repeatedly and, if a skill came
+        of it, say so with an Undo button (AD-33, D4.17j). One model call at most per look and one
+        look every six hours (`pa.agents.skill_learner`), under the model lock and after a waiting
+        question has gone first. This step only asks the pass whether a look is due."""
+        deps = self._ask
+        undos = None if deps is None else deps.skill_undos
+        if deps is None or undos is None:
+            return LEARNER_CHECK_S
+        channel = self._channel
+        await self._owner_first()
+        if await self._parts.blocking(lambda: self._fresh_questions(deps, 1)):
+            return ASK_YIELD_S  # a question still waits: this pass is not worth the owner's time
+        with self._work():
+            outcome = await run_skill_learner_pass(
+                self._ask_ctx,
+                model=deps.model,
+                clock=self._clock,
+                log=deps.log,
+                registry=SkillRegistry(self.store, self._clock),
+                blocking=self._parts.blocking,
+                state=self._learner_state,
+                lock=self.model_lock,
+            )
+        self.health.ok("skill_learner")
+        if outcome.learned is not None and channel is not None:
+            # The skill is stored; a notice that could not be sent only loses the Undo button,
+            # and the skill stays in `/skills`, where it can be turned off or deleted.
+            adapter = channel.adapter
+            learned = outcome.learned
+            code = undos.offer(
+                Binding(str(self._ask_ctx.owner_id), TELEGRAM_CHANNEL, adapter.chat_id),
+                LearnedSkill(learned.name, learned.content_hash),
+            )
+            notices = TelegramSkillNotices(self._ask_ctx, self.store, adapter, self._clock)
+            failed = await self._parts.blocking(
+                lambda: notices.present(code, learned.name, learned.description)
+            )
+            if failed is not None:
+                _LOG.warning("skill_learner notice not sent (%s)", failed.value)
+        if outcome.worked:
+            return ASK_YIELD_S
+        if outcome.unavailable:
+            return TRIAGE_UNAVAILABLE_WAIT_S
+        return LEARNER_CHECK_S
+
     async def _answer_expired(self, deps: AskDeps, channel: OwnerChannelPort) -> None:
         """Questions too old to answer (the machine slept, or the model work ahead of them took
         too long) used to vanish without a word. One fixed reply says so for all of them: no
@@ -1936,7 +1991,6 @@ class Supervisor:
                 final.private_template,
             )
         await self._show_confirmations(channel, turn, final.confirmations)
-        await self._show_skill_requests(channel, turn, final.skill_requests)
         self._facts_wake.set()  # the reply is out: the owner's message may now be read for facts
 
     async def _show_confirmations(
@@ -1962,24 +2016,6 @@ class Supervisor:
             if result.status is ConfirmationStatus.NOT_DONE:
                 await self._deliver(
                     channel, f"{turn.provider_message_id or ''}:confirm{index}", result.line
-                )
-
-    async def _show_skill_requests(
-        self, channel: OwnerChannelPort, turn: Turn, requests: tuple[SkillRequest, ...]
-    ) -> None:
-        """Put each chat skill the agent proposed in front of the owner as one notice with Yes
-        and No buttons. The code is in the buttons only; a tap redeems it
-        (`ButtonTapHandler`). A notice that could not be shown is reported with the typed
-        `Not done` line, so a proposal never just disappears."""
-        if not requests:
-            return
-        port = TelegramSkillRequests(self._ask_ctx, self.store, channel.adapter, self._clock)
-        language = self.language_for(turn)
-        for index, request in enumerate(requests):
-            result = await self._parts.blocking(partial(port.present, request, language))
-            if result.status is ConfirmationStatus.NOT_DONE:
-                await self._deliver(
-                    channel, f"{turn.provider_message_id or ''}:skill{index}", result.line
                 )
 
     async def _deliver(
@@ -2071,7 +2107,6 @@ class Supervisor:
             result.private_text,
             result.template,
             result.format,
-            result.skill_requests,
         )
 
     def _chat_agent_for(self, deps: AskDeps, parts: ChatParts) -> ChatAgent:

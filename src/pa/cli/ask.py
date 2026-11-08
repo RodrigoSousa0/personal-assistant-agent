@@ -41,8 +41,6 @@ from pa.agents.chat import ChatAgent, compose_text, fallback
 from pa.agents.role_tools import ChatBudget
 from pa.channel.confirmations import ConfirmationPort, ConfirmationRequest
 from pa.channel.inbound import ASK_WINDOW
-from pa.channel.skill_confirm import SkillRequest
-from pa.channel.skill_notices import CliSkillRequests
 from pa.channel.transport_language import cli_language
 from pa.cli.lazy_ask import MODEL_LOCK_NAME, RUNNING_LINE, SESSION_BUSY_LINE, LazyCliAsk
 from pa.core.clock import Clock
@@ -56,10 +54,6 @@ from pa.ops.backup import instance_lock
 from pa.ops.run_status import lock_is_held
 from pa.ops.runtime import AskDeps
 from pa.web.commands import SitesService
-
-# The channel half of a skill confirmation code's binding for the terminal; the chat half is
-# `CLI_CHAT_ID`. A code issued here cannot be redeemed from Telegram, and the reverse.
-CLI_CHANNEL = "cli"
 
 __all__ = ["CLI_CHAT_ID", "RUNNING_LINE", "SESSION_BUSY_LINE", "CliAsk", "LazyCliAsk"]
 
@@ -90,7 +84,6 @@ class CliAsk:
         sites: SitesService | None = None,
         language: str | None = None,
         confirmations: ConfirmationPort | None = None,
-        skill_requests: CliSkillRequests | None = None,
     ) -> None:
         self._deps = deps
         self._ctx = ctx
@@ -105,13 +98,10 @@ class CliAsk:
         self._sites = sites
         self._language = language if language is not None else cli_language()
         self._confirmations = confirmations
-        self._skill_requests = skill_requests
         self._agent: ChatAgent | None = None
         # Confirmations the last reply asked for. The session puts them to the owner as a y/N
         # prompt after it has shown the reply (`confirm_pending`); the model never sees them.
         self.pending: tuple[ConfirmationRequest, ...] = ()
-        # Chat skills the last reply proposed, put to the owner the same way (AD-30, 8 Nov).
-        self.pending_skills: tuple[SkillRequest, ...] = ()
 
     def close(self) -> None:
         try:
@@ -153,13 +143,10 @@ class CliAsk:
         after it has printed the reply, so the owner reads what is asked before the prompt. Each
         request is put once: `pending` is cleared first."""
         requests, self.pending = self.pending, ()
-        proposed, self.pending_skills = self.pending_skills, ()
         port = self._confirmations
-        lines = [] if port is None else [port.present(request).line for request in requests]
-        skill_port = self._skill_requests
-        if skill_port is not None:
-            lines += [skill_port.present(request).line for request in proposed]
-        return lines
+        if port is None:
+            return []
+        return [port.present(request).line for request in requests]
 
     # --- the chat agent ---------------------------------------------------------------------
 
@@ -178,14 +165,12 @@ class CliAsk:
                 owner_entity=self._owner_entity or EntityId("no_owner_entity_yet"),
                 blocking=_inline,
                 sites=self._sites,
-                confirm_channel=CLI_CHANNEL,
             )
         return self._agent
 
     def _chat_locked(self, text: str, now: datetime) -> str:
         deps = self._deps
         self.pending = ()
-        self.pending_skills = ()
         turn = deps.log.record_owner_message(
             self._ctx,
             connection_id=self._connection,
@@ -224,7 +209,6 @@ class CliAsk:
                 deps.log.erase_reply(self._ctx, turn)
         except Exception:  # a store fault after the effects: show what was done
             self.pending = result.confirmations
-            self.pending_skills = result.skill_requests
             lines = "\n".join(result.state.effects) if result.state is not None else ""
             return compose_text(
                 fallback("unreliable", self._language), [lines] if lines else [], ""
@@ -234,7 +218,6 @@ class CliAsk:
         if not live:
             return fallback("empty", self._language)
         self.pending = result.confirmations
-        self.pending_skills = result.skill_requests
         return shown
 
     def _admit(self, now: datetime) -> bool:

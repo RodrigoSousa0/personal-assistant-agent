@@ -26,6 +26,7 @@ class RoleName(StrEnum):
     LABELLER = "labeller"
     CHAT = "chat"
     OWNER_FACTS = "owner_facts"
+    SKILL_LEARNER = "skill_learner"
     DIGEST = "digest"
     BRIEFER = "briefer"
 
@@ -121,6 +122,18 @@ OWNER_FACTS = RoleCard(
     request_limit=1,  # one call; a bad answer is never repaired or asked again
     tool_calls_limit=0,
 )
+SKILL_LEARNER = RoleCard(
+    role=RoleName.SKILL_LEARNER,
+    purpose="Tool-free, typed reading of the owner's own recent chat messages for something asked "
+    "for repeatedly, drafting one text-only chat skill in the background (D4.17j, AD-33). Its "
+    "guidance is `skill-learner.agent.md`.",
+    # Pinned against the template's content hash by tests/unit/test_skill_learner_template.py.
+    prompt_version="skill-learner-agent-89bc709ec4a2",
+    thinking=False,  # a typed draft of one short skill; thinking only spends the budget
+    max_output_tokens=512,  # name, one line, a short body and up to five turn references
+    request_limit=1,  # one call per look; a bad answer is dropped, never repaired
+    tool_calls_limit=0,
+)
 
 DIGEST = RoleCard(
     role=RoleName.DIGEST,
@@ -157,6 +170,7 @@ ROLE_CARDS: dict[RoleName, RoleCard] = {
         LABELLER,
         CHAT,
         OWNER_FACTS,
+        SKILL_LEARNER,
         DIGEST,
         BRIEFER,
     )

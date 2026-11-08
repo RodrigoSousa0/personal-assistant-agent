@@ -249,6 +249,7 @@ def test_the_keyboard_is_one_row_of_fixed_symbols_over_the_tokens() -> None:
         "\U0001f50e",
         "\U0001f50c",
         "\u2699\ufe0f",
+        "\u21a9\ufe0f",  # the Undo of a learned skill (AD-33)
     }
     # The hub's page symbols are new (D11.7): symbols only, never words.
 

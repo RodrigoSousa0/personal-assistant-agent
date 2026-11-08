@@ -140,7 +140,7 @@ from pa.channel.pairing_requests import (
     request_reply,
 )
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE, PREPARED_TEMPLATE
-from pa.channel.skill_confirm import SkillConfirmations
+from pa.channel.skill_confirm import SkillUndos
 from pa.channel.tap_handler import ButtonTapHandler
 from pa.channel.tools_commands import ToolsService
 from pa.channel.transport_language import TransportLanguages, primary_language
@@ -204,8 +204,7 @@ BUTTON_LABELS: dict[ButtonKind, str] = {
     ButtonKind.PAGE_SETTINGS: "\u2699\ufe0f",  # gear
     ButtonKind.SOURCE_YES: "\u2705",
     ButtonKind.SOURCE_NO: "\u2716\ufe0f",
-    ButtonKind.SKILL_YES: "\u2705",
-    ButtonKind.SKILL_NO: "\u2716\ufe0f",
+    ButtonKind.SKILL_UNDO: "\u21a9\ufe0f",  # leftwards arrow with hook
 }
 MAX_CALLBACK_DATA_BYTES = 64  # Bot API limit for `callback_data`
 MAX_CALLBACK_ID_CHARS = 64
@@ -2135,7 +2134,7 @@ def build_telegram_channel(
     effects: Mapping[CapabilityId, EffectAdapter] | None = None,
     web_search: Callable[[], str | None] | None = None,
     registry: Callable[[], SourceRegistry | None] | None = None,
-    skill_confirm: SkillConfirmations | None = None,
+    skill_undos: SkillUndos | None = None,
 ) -> TelegramChannel:
     """Wire the router, handler, adapter, loop and poller for an existing store. The paired
     Telegram connection must be active.
@@ -2208,7 +2207,7 @@ def build_telegram_channel(
         clock=env.clock,
         effects=effects,
         tools=tools,
-        skills=skill_confirm,
+        skills=skill_undos,
     )
     loop = OwnerChannelLoop(
         ctx=ctx,
@@ -2377,7 +2376,7 @@ def open_telegram_channel(
     effects: Mapping[CapabilityId, EffectAdapter] | None = None,
     web_search: Callable[[], str | None] | None = None,
     registry: Callable[[], SourceRegistry | None] | None = None,
-    skill_confirm: SkillConfirmations | None = None,
+    skill_undos: SkillUndos | None = None,
 ) -> TelegramChannel | None:
     """The owner channel for `pa run`: None when the keyring holds no pairing (the CLI stays the
     channel), otherwise the poller and adapter for the paired bot. Nothing is sent or polled
@@ -2405,7 +2404,7 @@ def open_telegram_channel(
             effects=effects,
             web_search=web_search,
             registry=registry,
-            skill_confirm=skill_confirm,
+            skill_undos=skill_undos,
         )
     except BaseException:
         client.close()

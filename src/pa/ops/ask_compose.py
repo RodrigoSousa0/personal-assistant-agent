@@ -26,8 +26,6 @@ from pa.agents.chat_context import ChatContextReader
 from pa.agents.chat_tools import CalendarPort, ChatEnv
 from pa.agents.evidence import Retriever
 from pa.agents.role_tools import ChatBudget
-from pa.channel.skill_confirm import SkillConfirmations
-from pa.channel.tools_commands import TELEGRAM_CHANNEL
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, OwnerId
 from pa.core.models import TrustedContext
@@ -86,8 +84,6 @@ class ChatParts:
     edits_enabled: bool = True
     web: WebSearch | None = None
     mcp: McpService | None = None
-    # Where a proposed chat skill waits for the owner's tap; the transport redeems it.
-    skill_confirm: SkillConfirmations | None = None
 
     def agent(
         self,
@@ -101,7 +97,6 @@ class ChatParts:
         owner_entity: EntityId,
         blocking: Blocking,
         sites: SitesService | None = None,
-        confirm_channel: str = TELEGRAM_CHANNEL,
     ) -> ChatAgent:
         env = ChatEnv(
             store=store,
@@ -125,8 +120,6 @@ class ChatParts:
             edits_enabled=self.edits_enabled,
             web=self.web,
             mcp=self.mcp,
-            skill_confirm=self.skill_confirm,
-            confirm_channel=confirm_channel,
         )
         return ChatAgent(model, clock, env)
 

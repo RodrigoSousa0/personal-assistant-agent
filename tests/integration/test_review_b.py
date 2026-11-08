@@ -86,7 +86,8 @@ async def test_the_same_turn_cannot_write_memory_a_skill_or_a_source_setting(
         ]
     )
     await rig.turn(script, "what is on Friday?", message_event=source)
-    assert all(refused(s) for s in script.shown[1:4])
+    assert refused(script.shown[1]) and refused(script.shown[3])
+    assert "error: invalid_input - skill only views" in script.shown[2]  # D4.17j
     assert [n.text for n in rig.notes.list(owner_ctx())] == ["Owner likes tea"]
 
 

@@ -29,7 +29,6 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from pa.channel.confirmations import ConfirmationRequest
-from pa.channel.skill_confirm import SkillRequest
 from pa.core.results import ErrorCategory, PaError
 
 if TYPE_CHECKING:
@@ -73,9 +72,6 @@ class TurnState:
     private: list[str] = field(default_factory=list)
     private_template: str | None = None
     confirmations: list[ConfirmationRequest] = field(default_factory=list)
-    # Chat skills proposed this turn, each held for the owner's tap; the code in a request goes to
-    # the transport only (never to the model, the log or the plan).
-    skill_requests: list[SkillRequest] = field(default_factory=list)
     errors: dict[tuple[str, str, str], int] = field(default_factory=dict)
     blocked: set[str] = field(default_factory=set)
     text_call_reasks: int = 0

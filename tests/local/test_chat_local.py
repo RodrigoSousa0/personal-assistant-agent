@@ -190,9 +190,11 @@ async def test_remember_aisle_seats_is_kept_by_the_background_pass(rig: ChatRig)
     rig.log.record_reply(rig.ctx, stored, result.text, cited=result.cited, plan=result.plan)
     assert not result.text.rstrip().splitlines()[-1].startswith("Saved:"), result.text
     assert rig.notes.list(rig.ctx) == ()
-    # D4.17i: a skill the model proposes instead (measured 8 Nov, 3 of 3) waits for the owner's
-    # tap, so no chat skill is stored by the turn itself.
+    # D4.17j: the chat `skill` tool only views. On 8 Nov the 4B model wrote a "seat-preference"
+    # skill here in 3 of 3 runs; now it must make no skill call at all (a refused write counts as
+    # a tool call in the plan) and store no skill.
     assert rig.skills.chat_skills(rig.ctx) == ()
+    assert result.plan["tools"] == 0, result.plan
     rig.clock.advance(timedelta(seconds=30))
 
     async def inline(fn):  # type: ignore[no-untyped-def]

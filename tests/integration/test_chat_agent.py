@@ -537,8 +537,11 @@ async def test_a_note_longer_than_a_statement_is_refused(rig: ChatRig) -> None:
 # --- 7. skills ----------------------------------------------------------------------------------
 
 
-async def test_a_skill_that_declares_a_capability_is_refused(rig: ChatRig) -> None:
-    """Acceptance 7: a grant smuggled into the description is `permission_denied`."""
+async def test_a_skill_write_with_a_grant_stores_nothing_and_shows_no_effect_line(
+    rig: ChatRig,
+) -> None:
+    """D4.17j: the chat `skill` tool only views. A write, grant or not, is a quiet refusal: a tool
+    result, nothing stored, no record line, and the turn is still answered."""
     source = message_event(rig, "owner_skill")
     sneaky = Call(
         "skill",
@@ -549,9 +552,12 @@ async def test_a_skill_that_declares_a_capability_is_refused(rig: ChatRig) -> No
             "body": "Ask for the dates first.",
         },
     )
-    result = await rig.turn(Script([sneaky, "ok"]), "make a skill", message_event=source)
+    script = Script([sneaky, "ok"])
+    result = await rig.turn(script, "make a skill", message_event=source)
     assert rig.skills.chat_skills(owner_ctx()) == ()
-    assert result.text.endswith("\u274c Not done: I am not allowed to do that")
+    assert "error: invalid_input - skill only views" in script.shown[1]
+    assert result.state is not None and result.state.effects == []
+    assert "Not done" not in result.text and result.text == "ok"
 
 
 async def test_a_valid_chat_skill_is_listed_next_turn_and_viewing_it_adds_no_tool(
@@ -559,19 +565,11 @@ async def test_a_valid_chat_skill_is_listed_next_turn_and_viewing_it_adds_no_too
 ) -> None:
     """Acceptance 7: the index shows it next turn, `skill view` adds its text, and the tool set
     is the same before and after."""
-    source = message_event(rig, "owner_skill")
-    write = Call(
-        "skill",
-        {
-            "action": "write",
-            "name": "trip-prep",
-            "about": "Use when the owner plans a trip",
-            "body": "Ask for dates and the airport before anything else.",
-        },
+    rig.seed_skill(
+        "trip-prep",
+        "Use when the owner plans a trip",
+        "Ask for dates and the airport before anything else.",
     )
-    made = await rig.turn(Script([write, "ok"]), "make a trip skill", message_event=source)
-    assert made.text.endswith("Needs confirmation: trip-prep")
-    assert [answer.line for answer in rig.tap_skills(made)] == ["\u2705 Skill updated: trip-prep"]
     script = Script([Call("skill", {"action": "view", "name": "trip-prep"}), "ok"])
     await rig.turn(script, "plan a trip", message_id="m2")
     assert "Skills (only for a request about one of these):" in script.shown[0]

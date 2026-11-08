@@ -103,14 +103,24 @@ def owner_facts_template() -> AgentTemplate:
     return load_template(OWNER_FACTS_TEMPLATE_FILE)
 
 
+SKILL_LEARNER_TEMPLATE_FILE = "skill-learner.agent.md"
+
+
+def skill_learner_template() -> AgentTemplate:
+    """The tool-free sibling that reads the owner's recent messages for a repeated ask (D4.17j)."""
+    return load_template(SKILL_LEARNER_TEMPLATE_FILE)
+
+
 __all__ = [
     "JOHN_TEMPLATE_FILE",
     "NO_TOOLS",
     "OWNER_FACTS_TEMPLATE_FILE",
+    "SKILL_LEARNER_TEMPLATE_FILE",
     "AgentTemplate",
     "john_template",
     "load_template",
     "owner_facts_template",
     "parse",
     "parse_template",
+    "skill_learner_template",
 ]

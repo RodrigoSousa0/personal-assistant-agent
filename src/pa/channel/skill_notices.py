@@ -1,24 +1,16 @@
-"""Asking the owner to save a chat skill, on whichever surface they are using (AD-30, 8 Nov).
+"""Telling the owner that John AI learned a skill, with an Undo button (AD-33, 8 Nov).
 
-The chat agent's `skill write` holds the proposed text in `SkillConfirmations` and hands the
-transport a `SkillRequest`. This module shows it:
-
-- **Telegram** (`TelegramSkillRequests`): one notice with the skill's name, description and text
-  and a Yes and a No button. The button tokens are the book's one-use code, so a tap is redeemed by
-  `pa.channel.tap_handler`, and the notice is redacted when the request ends (its tokens hold the
-  code).
-- **Terminal** (`CliSkillRequests`): the same y/N prompt the calendar confirmation uses. Without a
-  terminal nothing is asked and nothing is stored; the proposal expires.
-
-The text shown is the held text, never anything the caller passes next to it. The line a request
-ends with is written by code (`pa.channel.result_lines`), so the owner reads the result whatever
-the model says.
+One code-written notice, sent through the ordinary effects path after the background learner has
+stored a skill: `📝 I learned a skill: <name> — <about>` and an Undo button whose token is the
+one-use code held by `SkillUndos`. A tap is redeemed by `pa.channel.tap_handler`, and the notice is
+redacted when the request ends (its token holds the code). The text is the skill's name and
+description as stored, never anything the model says next to them. In the terminal there is no
+notice: the skill shows in `john skills` and `/skills`.
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
 
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import (
@@ -29,43 +21,23 @@ from pa.actions.notice_buttons import (
 )
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
-from pa.channel.confirmations import (
-    ConfirmationResult,
-    ConfirmationStatus,
-    stdin_is_interactive,
-    yes_answers,
-)
+from pa.channel.confirmations import clean_preview
 from pa.channel.notifications import notify_owner_payload
-from pa.channel.owner_text import GLYPHS, Mark, Marker, StyledBuilder, label
-from pa.channel.result_lines import (
-    DECLINED_REASON,
-    NEEDS_CONFIRMATION_REASON,
-    needs_confirmation_line,
-    not_done,
-    refusal_line,
-)
-from pa.channel.skill_confirm import (
-    SKILL_NO_PREFIX,
-    SKILL_YES_PREFIX,
-    SkillConfirmations,
-    SkillRequest,
-    skill_preview,
-)
-from pa.channel.transport_language import DEFAULT_LANGUAGE
+from pa.channel.owner_text import Mark, StyledBuilder, label
+from pa.channel.skill_confirm import SKILL_UNDO_PREFIX
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId
 from pa.core.models import ActionState, DispatchOutcome, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
-from pa.ops.install import owner_command
-from pa.skills.registry import SkillRegistry
-from pa.web.confirm import Binding
 
-__all__ = ["CliSkillRequests", "TelegramSkillRequests"]
+__all__ = ["TelegramSkillNotices"]
+
+NOTE_GLYPH = "\U0001f4dd"  # memo
 
 
-class TelegramSkillRequests:
-    """Shows a request as one notice with Yes and No buttons, through the ordinary effects path."""
+class TelegramSkillNotices:
+    """Shows a learned skill as one notice with an Undo button, through the effects path."""
 
     def __init__(
         self,
@@ -80,19 +52,20 @@ class TelegramSkillRequests:
         self._clock = clock
         self._actions = ActionService(store)
 
-    def present(self, request: SkillRequest, language: str | None = None) -> ConfirmationResult:
-        asked = ConfirmationResult(
-            ConfirmationStatus.ASKED, needs_confirmation_line(request.name, language)
-        )
+    def present(
+        self, code: str, name: str, about: str, language: str | None = None
+    ) -> ErrorCategory | None:
+        """Send the notice. None when it was sent (or was already shown); otherwise the category
+        that stopped it, so the learner can say so in its log. The skill is stored either way."""
         if send_hold(self._adapter) is not None:
-            return self._not_done(ErrorCategory.KNOWN_NOT_SENT, language)
+            return ErrorCategory.KNOWN_NOT_SENT
         # The intent names a digest of the code, so asking twice shows one notice and the stored
         # intent never holds the code itself.
-        intent_key = "skill_request:" + hashlib.sha256(request.code.encode()).hexdigest()[:24]
+        intent_key = "skill_learned:" + hashlib.sha256(code.encode()).hexdigest()[:24]
         builder = StyledBuilder()
-        builder.add(f"{GLYPHS[Marker.WAITING][0]} ")
-        builder.add(label("needs_your_ok", language), Mark.STRONG)
-        builder.add(f"\n{skill_preview(request.name, request.about, request.body)}")
+        builder.add(f"{NOTE_GLYPH} ")
+        builder.add(label("skill_learned", language), Mark.STRONG)
+        builder.add(f": {clean_preview(name)} — {clean_preview(about)}")
         notice = builder.build()
         payload = with_buttons(
             notify_owner_payload(
@@ -102,10 +75,7 @@ class TelegramSkillRequests:
                 template=CONFIRMATION_TEMPLATE,
                 format=notice.format(),
             ),
-            (
-                NoticeButton(ButtonKind.SKILL_YES, SKILL_YES_PREFIX + request.code),
-                NoticeButton(ButtonKind.SKILL_NO, SKILL_NO_PREFIX + request.code),
-            ),
+            (NoticeButton(ButtonKind.SKILL_UNDO, SKILL_UNDO_PREFIX + code),),
         )
         now = self._clock.now()
         try:
@@ -117,66 +87,12 @@ class TelegramSkillRequests:
                 target_connection_id=ConnectionId(self._adapter.connection_id),
             )
             if proposed.state is not ActionState.READY:
-                return asked  # the same request was shown before
+                return None
             sent = Outbox(self._store).dispatch(
                 self._ctx, proposed.proposal.action_id, self._adapter, now
             )
         except PaError as exc:
-            return self._not_done(exc.category, language)
+            return exc.category
         if sent.outcome is DispatchOutcome.KNOWN_NOT_SENT:
-            return self._not_done(ErrorCategory.KNOWN_NOT_SENT, language)
-        return asked
-
-    @staticmethod
-    def _not_done(category: ErrorCategory, language: str | None) -> ConfirmationResult:
-        return ConfirmationResult(ConfirmationStatus.NOT_DONE, refusal_line(category, language))
-
-
-class CliSkillRequests:
-    """A y/N prompt in the terminal, with the code never shown: the prompt redeems the held
-    proposal itself, as the typed fallback of the Yes button. Only the language's yes answers
-    store the skill; every other answer, an empty line and an interrupted prompt decline."""
-
-    def __init__(
-        self,
-        ctx: TrustedContext,
-        store: Store,
-        clock: Clock,
-        skills: SkillConfirmations,
-        binding: Binding,
-        *,
-        prompt: Callable[[str], str],
-        interactive: bool | None = None,
-        language: str = DEFAULT_LANGUAGE,
-    ) -> None:
-        self._ctx = ctx
-        self._registry = SkillRegistry(store, clock)
-        self._skills = skills
-        self._binding = binding
-        self._prompt = prompt
-        self._interactive = stdin_is_interactive() if interactive is None else interactive
-        self._yes = yes_answers(language)
-
-    def present(self, request: SkillRequest) -> ConfirmationResult:
-        if not self._interactive:
-            # The proposal lives in this process only: a later `john` could not redeem it, so the
-            # hint is to ask again where a person can answer, and the code is spent now.
-            self._skills.decline(self._binding, request.code)
-            return ConfirmationResult(
-                ConfirmationStatus.NOT_DONE,
-                f"{not_done(NEEDS_CONFIRMATION_REASON)}"
-                f" (ask again in `{owner_command()}` or in Telegram)",
-            )
-        try:
-            shown = skill_preview(request.name, request.about, request.body)
-            answer = self._prompt(f"{shown}\nSave this skill? [{self._yes[0]}/N] ")
-        except (EOFError, KeyboardInterrupt):
-            answer = ""
-        if answer.strip().casefold() not in self._yes:
-            self._skills.decline(self._binding, request.code)
-            return ConfirmationResult(ConfirmationStatus.DECLINED, not_done(DECLINED_REASON))
-        done = self._skills.confirm(
-            self._ctx, self._registry, self._binding, request.code, tapped=True
-        )
-        status = ConfirmationStatus.CONFIRMED if done.stored else ConfirmationStatus.NOT_DONE
-        return ConfirmationResult(status, done.line)
+            return ErrorCategory.KNOWN_NOT_SENT
+        return None
