@@ -2120,6 +2120,7 @@ def _tools_service(
         actions=SourceActions(store, env.clock, secrets=env.secret_store()),
         registry=registry or (lambda: None),
         web_search=web_search or (lambda: None),
+        data_dir=env.data_dir,
     )
 
 

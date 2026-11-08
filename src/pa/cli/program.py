@@ -199,13 +199,28 @@ def _sites_line(a: argparse.Namespace) -> str:
 
 # `john sources show|test|connect|disconnect ...` (D11.7a/b): the D3.21 `exclude` and `include` and
 # the developer site verbs of the same parser keep their own handlers.
-SOURCES_TOOL_VERBS = frozenset({"show", "test", "connect", "disconnect"})
+SOURCES_TOOL_VERBS = frozenset(
+    {
+        "show",
+        "test",
+        "connect",
+        "disconnect",
+        "senders",
+        "exclude-sender",
+        "include-sender",
+        "recheck-mail",
+    }
+)
 
 
 def _sources_line(a: argparse.Namespace) -> str:
     verb = a.sources_command
     if verb == "show":
         return "/sources" + (f" {a.source}" if a.source else "")
+    if verb == "senders":
+        return "/sources senders"
+    if verb in {"exclude-sender", "include-sender"}:
+        return f"/sources {verb} {a.sender}"
     return f"/sources {verb} {a.source}"
 
 
@@ -656,6 +671,7 @@ def _tools_service(
         if secrets is None or settings.mode is not RuntimeMode.PERSONAL:
             return None
         if not built:
+            from pa.connectors.gmail_filter import gmail_dir
             from pa.connectors.neonize_bridge import whatsapp_dir
             from pa.ops.sources import HttpGoogleApis, StoreHolder, register_real_sources
 
@@ -667,6 +683,7 @@ def _tools_service(
                 google=HttpGoogleApis(secrets, clock=clock),
                 holder=StoreHolder(),
                 whatsapp_folder=whatsapp_dir(settings.data_dir),
+                gmail_folder=gmail_dir(settings.data_dir),
                 clock=clock,
             )
             built.append(made)
@@ -840,6 +857,8 @@ def _dispatch(
                 interactive=_stdin_tty(seams),
                 readline_module=readline_or_none() if seams.history else None,
             )
+        if name == "sources" and args.sources_command == "recheck-mail":
+            return _recheck_mail(world, ui, seams)
         line = _sources_line(args) if name == "sources" else _LINE_VERBS[name](args)
         return run_line(
             services,
@@ -852,6 +871,53 @@ def _dispatch(
         )
     finally:
         world.close()
+
+
+def _recheck_mail(world: World, ui: Ui, seams: ProgramSeams) -> int:
+    """`john sources recheck-mail`: read the headers (no body) of the pending, untriaged stored
+    Gmail messages once and retract the bulk ones. Shell only: it makes Gmail calls, so a chat
+    message never starts it. Paced, safe to repeat, and it stops when Google asks for fewer
+    reads (run it again later)."""
+    import anyio
+
+    from pa.ops.mail_filter import RecheckResult, recheck_stored_bulk
+    from pa.ops.sources import HttpGoogleApis, google_account_matches
+
+    secrets = world.secrets
+    if secrets is None or world.settings.mode is not RuntimeMode.PERSONAL:
+        ui.error("There is no Gmail sign-in to read with here.", None, None)
+        return 1
+    ctx = world.channel.ctx
+    gmail = [
+        c
+        for c in world.store.connections.list_connections(ctx, provider="gmail")
+        if google_account_matches(secrets, c)
+    ]
+    if not gmail:
+        ui.error("Gmail is not connected with the saved Google sign-in.", None, None)
+        return 1
+    apis = HttpGoogleApis(secrets, clock=world.clock)
+
+    async def run() -> RecheckResult:
+        try:
+            return await recheck_stored_bulk(world.store, ctx, apis.gmail(), now=world.clock.now)
+        finally:
+            await apis.aclose()
+
+    try:
+        result = anyio.run(run)
+    except PaError as exc:
+        # A typed failure (a rejected sign-in, an unreachable Gmail): its message is code-written.
+        ui.error(exc.failure.message, None, None)
+        return 1
+    ui.note(
+        Marker.DONE,
+        f"{result.checked} messages checked, {result.retracted} bulk messages removed "
+        f"({result.api_calls} Gmail reads, no bodies fetched).",
+    )
+    if result.stopped_rate_limited:
+        ui.line("Google asked for fewer reads; run the command again later.", indent=2)
+    return 0
 
 
 def _help(args: argparse.Namespace, ui: Ui) -> int:

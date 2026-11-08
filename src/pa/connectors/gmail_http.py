@@ -26,6 +26,7 @@ from urllib.parse import quote
 import httpx
 
 from pa.connectors.gmail import (
+    GmailHeaders,
     GmailHistoryExpired,
     GmailHistoryPage,
     GmailHistoryRecord,
@@ -36,6 +37,7 @@ from pa.connectors.gmail import (
     GmailMessageRef,
     GmailMessageUnusable,
 )
+from pa.connectors.gmail_filter import BULK_HEADER_NAMES, bulk_headers_from
 from pa.connectors.google_auth import AccessTokenSource, google_get
 from pa.core.results import ErrorCategory, PaError
 
@@ -156,6 +158,16 @@ def _headers(part: JsonObject) -> dict[str, str]:
     return found
 
 
+def _all_headers(part: JsonObject) -> dict[str, list[str]]:
+    """Every occurrence of every header, in order, for the bulk gate (a repeated header must not
+    hide behind its first copy)."""
+    found: dict[str, list[str]] = {}
+    for entry in _items(part.get("headers")):
+        header = _obj(entry)
+        found.setdefault(_str(header.get("name")).lower(), []).append(_str(header.get("value")))
+    return found
+
+
 def _decode_part(part: JsonObject) -> str | None:
     body = _obj(part.get("body", {}))
     data = body.get("data")
@@ -225,6 +237,18 @@ def _message(body: JsonObject) -> GmailMessage:
         history_id=_history_id(body.get("historyId")),
         # The sender's zone is not a provider field; it is never guessed.
         zone=None,
+        bulk=bulk_headers_from(_all_headers(payload)),
+    )
+
+
+def _message_headers(body: JsonObject) -> GmailHeaders:
+    payload = _obj(body.get("payload"))
+    headers = _headers(payload)
+    return GmailHeaders(
+        id=_str(body.get("id")),
+        from_=headers.get("from", ""),
+        label_ids=tuple(_str(label) for label in _items(body.get("labelIds"))),
+        bulk=bulk_headers_from(_all_headers(payload)),
     )
 
 
@@ -364,4 +388,20 @@ class HttpGmailApi:
             # The resource decoded but is not a message this client can read (shape, part count,
             # nesting). That is this message's problem: the adapter quarantines it, where a
             # provider failure would pin the source to the page that lists it (D3.20b B4).
+            raise GmailMessageUnusable from None
+
+    async def get_message_headers(self, message_id: str) -> GmailHeaders:
+        """`messages.get` with `format=metadata` and only the headers the bulk gate reads: no
+        body part is returned, so the one-time re-check of stored mail never fetches text."""
+        response = await self._get(
+            f"/messages/{quote(message_id, safe='')}",
+            [("format", "metadata"), *(("metadataHeaders", name) for name in BULK_HEADER_NAMES)],
+            call="messages.get",
+            passthrough=frozenset({404}),
+        )
+        if response.status_code == 404:
+            raise GmailMessageNotFound
+        try:
+            return _message_headers(self._json(response))
+        except PaError:
             raise GmailMessageUnusable from None

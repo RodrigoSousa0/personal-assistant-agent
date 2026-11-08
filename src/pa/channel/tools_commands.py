@@ -21,13 +21,15 @@ from pathlib import Path
 
 from pa.channel import tools_text as words
 from pa.channel.owner_router import ToolsAction
+from pa.connectors.gmail_filter import SenderExclusions, gmail_dir, summary
 from pa.core.clock import Clock
-from pa.core.models import TrustedContext
+from pa.core.models import TrustedChannel, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.mcp_client.launch import pins_match
 from pa.mcp_client.registry import McpRegistry
 from pa.ops import source_probe
+from pa.ops.mail_filter import retract_sender
 from pa.ops.source_admin import DisconnectRequest, SourceActions, used_by
 from pa.ops.sources import SourceRegistry
 from pa.ops.tools_catalog import (
@@ -134,7 +136,16 @@ class ToolsService:
                 entry = self._entry(overview, argument)
                 if entry is None:
                     return self._unknown(language)
-                return ToolsReply(words.source_text(entry, language))
+                text = words.source_text(entry, language)
+                if entry.key == "gmail":
+                    text += self._filtered_line(language)
+                return ToolsReply(text)
+            case ToolsAction.SENDERS:
+                return self._senders(language)
+            case ToolsAction.EXCLUDE_SENDER:
+                return self._exclude_sender(ctx, argument, language)
+            case ToolsAction.INCLUDE_SENDER:
+                return self._include_sender(ctx, argument, language)
             case ToolsAction.MCP:
                 return ToolsReply(words.mcp_text(overview, language))
             case ToolsAction.MCP_SERVER:
@@ -156,6 +167,74 @@ class ToolsService:
                 return self._disconnect(ctx, overview, argument, binding, language)
             case ToolsAction.CONFIRM:
                 return self.confirm(ctx, argument, binding=binding, language=language)
+
+    # --- the mail filter (D3.x) ---------------------------------------------------------------
+
+    def _filtered_line(self, language: str | None) -> str:
+        """What the Gmail filter left out today and how many senders the owner excluded: counts
+        and reason names only, so nothing the filter does is silent."""
+        if self._data_dir is None:
+            return ""
+        counts, senders = summary(gmail_dir(self._data_dir), self._clock)
+        if not counts:
+            return "\n" + words.word("mail_filtered_none", language, senders=senders)
+        reasons = ", ".join(f"{reason} {n}" for reason, n in sorted(counts.items()))
+        return "\n" + words.word(
+            "mail_filtered", language, n=sum(counts.values()), reasons=reasons, senders=senders
+        )
+
+    def _exclusions(self, ctx: TrustedContext) -> SenderExclusions | None:
+        """The owner's list, only for the owner's own channels: a typed command in the control
+        chat or on this computer. A worker, a fixture run or anything else gets nothing."""
+        if ctx.channel not in (TrustedChannel.CLI, TrustedChannel.OWNER_CHAT):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "only the owner can change this list")
+        return None if self._data_dir is None else SenderExclusions(gmail_dir(self._data_dir))
+
+    def _senders(self, language: str | None) -> ToolsReply:
+        if self._data_dir is None:
+            return ToolsReply(words.word("senders_unavailable", language), ReplyShape.REFUSED)
+        try:
+            listed = SenderExclusions(gmail_dir(self._data_dir)).senders()
+        except PaError:
+            return ToolsReply(words.word("senders_unreadable", language), ReplyShape.REFUSED)
+        if not listed:
+            return ToolsReply(words.word("senders_none", language))
+        title = words.word("senders_title", language, n=len(listed))
+        return ToolsReply("\n".join([title, *listed]))
+
+    def _exclude_sender(self, ctx: TrustedContext, typed: str, language: str | None) -> ToolsReply:
+        """`/sources exclude-sender <address or @domain>`: stop reading that sender and retract
+        what is stored from it (the existing retraction path; bodies are erased). The text is
+        the owner's typing, never a model argument, and there is no model tool for it."""
+        store = self._exclusions(ctx)
+        if store is None:
+            return ToolsReply(words.word("senders_unavailable", language), ReplyShape.REFUSED)
+        try:
+            entry, new = store.add(typed)
+        except PaError as exc:
+            if exc.category is ErrorCategory.SOURCE_UNAVAILABLE:
+                return ToolsReply(words.word("senders_unreadable", language), ReplyShape.REFUSED)
+            return ToolsReply(words.word("sender_invalid", language), ReplyShape.REFUSED)
+        # Even when the entry was already listed: a retraction that was cut short is finished.
+        done = retract_sender(self._store, ctx, entry, self._clock.now())
+        key = "sender_excluded" if new or done.removed else "sender_already"
+        text = words.word(key, language, entry=entry, n=done.removed)
+        if done.untouched_connections:
+            text += " " + words.word("sender_untouched", language, n=done.untouched_connections)
+        return ToolsReply(text)
+
+    def _include_sender(self, ctx: TrustedContext, typed: str, language: str | None) -> ToolsReply:
+        store = self._exclusions(ctx)
+        if store is None:
+            return ToolsReply(words.word("senders_unavailable", language), ReplyShape.REFUSED)
+        try:
+            entry, was_listed = store.remove(typed)
+        except PaError as exc:
+            if exc.category is ErrorCategory.SOURCE_UNAVAILABLE:
+                return ToolsReply(words.word("senders_unreadable", language), ReplyShape.REFUSED)
+            return ToolsReply(words.word("sender_invalid", language), ReplyShape.REFUSED)
+        key = "sender_included" if was_listed else "sender_not_listed"
+        return ToolsReply(words.word(key, language, entry=entry))
 
     @staticmethod
     def _entry(overview: ToolsOverview, typed: str) -> SourceEntry | None:

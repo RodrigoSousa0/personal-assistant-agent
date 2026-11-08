@@ -61,6 +61,30 @@ TEXT: dict[str, dict[str, str]] = {
         "unseen": "Not connected: {names}.",
         "pause_hint": "/pause <source> stops one, /sources <source> shows one.",
         "unknown_source": "John AI has no source with that name. /sources lists them.",
+        "sender_excluded": (
+            "Mail from {entry} is not read from now on. {n} stored message(s) were removed."
+        ),
+        "sender_already": "{entry} was already excluded.",
+        "sender_untouched": (
+            "{n} Gmail connection(s) are paused or disconnected, so mail already stored from "
+            "them was left as it is."
+        ),
+        "sender_included": (
+            "Mail from {entry} is read again from now on. Messages removed earlier stay removed."
+        ),
+        "sender_not_listed": "{entry} is not on the list.",
+        "sender_invalid": "Give an address (name@example.org) or a domain (@example.org).",
+        "senders_none": (
+            "No sender is excluded. /sources exclude-sender <address or @domain> adds one."
+        ),
+        "senders_title": "Excluded senders ({n}):",
+        "senders_unavailable": "The sender list cannot be used from here.",
+        "senders_unreadable": (
+            "The excluded-senders file cannot be read, so Gmail is not read until it is fixed: "
+            "edit or delete gmail\\excluded-senders.json in the data folder."
+        ),
+        "mail_filtered": "Bulk mail filtered today: {n} ({reasons}). Excluded senders: {senders}.",
+        "mail_filtered_none": "Bulk mail filtered today: 0. Excluded senders: {senders}.",
         "test_ok": "{label}: {n} items can be read now. Nothing was stored.",
         "test_more": "{label}: at least {n} items can be read now. Nothing was stored.",
         "test_refused": "{label} is {why}, so there is nothing to test.",
@@ -185,6 +209,32 @@ TEXT: dict[str, dict[str, str]] = {
         "unseen": "Não ligado: {names}.",
         "pause_hint": "/pause <fonte> pára uma, /sources <fonte> mostra uma.",
         "unknown_source": "O John AI não tem nenhuma fonte com esse nome. /sources lista-as.",
+        "sender_excluded": (
+            "O correio de {entry} deixa de ser lido. {n} mensagem(ns) guardada(s) removida(s)."
+        ),
+        "sender_already": "{entry} já estava excluído.",
+        "sender_untouched": (
+            "{n} ligação(ões) Gmail em pausa ou desligada(s): o correio já guardado delas "
+            "ficou como estava."
+        ),
+        "sender_included": (
+            "O correio de {entry} volta a ser lido. As mensagens removidas antes ficam removidas."
+        ),
+        "sender_not_listed": "{entry} não está na lista.",
+        "sender_invalid": "Indica um endereço (nome@exemplo.org) ou um domínio (@exemplo.org).",
+        "senders_none": (
+            "Nenhum remetente excluído. /sources exclude-sender <endereço ou @domínio> adiciona um."
+        ),
+        "senders_title": "Remetentes excluídos ({n}):",
+        "senders_unavailable": "A lista de remetentes não pode ser usada daqui.",
+        "senders_unreadable": (
+            "O ficheiro de remetentes excluídos não pode ser lido, por isso o Gmail não é lido "
+            "até ser corrigido: edita ou apaga gmail\\excluded-senders.json na pasta de dados."
+        ),
+        "mail_filtered": (
+            "Correio em massa filtrado hoje: {n} ({reasons}). Remetentes excluídos: {senders}."
+        ),
+        "mail_filtered_none": "Correio em massa filtrado hoje: 0. Remetentes excluídos: {senders}.",
         "test_ok": "{label}: {n} itens podem ser lidos agora. Nada foi guardado.",
         "test_more": "{label}: pelo menos {n} itens podem ser lidos agora. Nada foi guardado.",
         "test_refused": "{label} está {why}, por isso não há nada a testar.",

@@ -382,6 +382,53 @@ created, the alias is confirmed on its own.
 `john connect` and `john setup` refuse to run while `john run` is running (they need the same lock).
 Stop it first.
 
+### 6.1 Bulk and marketing mail is not read (Gmail)
+
+Mail from social media apps, shops and newsletters is not useful to John AI, so it is filtered
+before anything reads it. Gmail's Promotions and Social tabs were already left out. On top of that,
+any message that carries one of these headers is dropped when it is fetched (the Updates tab is
+still read, only the bulk part of it is not):
+
+- `List-Id` (mailing lists and newsletters);
+- `Precedence: bulk`, `list` or `junk`;
+- `Auto-Submitted` with any value but `no` (machine-written mail).
+
+`List-Unsubscribe` on its own does **not** filter a message, and neither does
+`X-Auto-Response-Suppress`: airline bookings, bank notices and calendar invites often carry them,
+and losing one of those costs more than reading a shop notice. Shop and app notifications that get
+through are blocked one sender at a time with `exclude-sender` (below).
+
+These are header checks only: no subject, no wording. Mail you sent yourself is never filtered. A
+filtered message is not stored (no event, no text); John AI keeps only a count per reason and per
+day. `john status` and `john sources show gmail` show it, for example `bulk mail filtered (12
+today)`. Nothing is silent.
+
+Add your own exclusions with exact addresses or whole domains:
+
+```powershell
+john sources exclude-sender <name@example.org>   # one address
+john sources exclude-sender <@example.org>       # every address at that domain (not subdomains)
+john sources senders                             # the list
+john sources include-sender <name@example.org>   # read it again
+```
+
+The same commands work in the control chat as `/sources exclude-sender ...`,
+`/sources include-sender ...` and `/sources senders`. Only you can type them there: a forwarded or
+quoted message is not a command, and no model can change the list. Excluding a sender also removes
+what is already stored from it (it leaves the pending reading and its text is erased); including it
+again does not bring the removed mail back.
+
+If a message you wanted was filtered (a booking sent through a mailing system, say), forward it to
+yourself: your own sent mail is never filtered.
+
+To clean up mail that was stored before the filter existed, run this once (it reads only the
+headers of the pending, not yet read messages, at most 10 a second, and removes the bulk ones; it
+is safe to run again and stops by itself if Google asks for fewer requests):
+
+```powershell
+john sources recheck-mail
+```
+
 ## 7. Run it, and what to try first
 
 ```powershell
