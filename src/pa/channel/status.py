@@ -55,6 +55,8 @@ class ConnectionStatus:
     # Longest current run of failed syncs across the connection's queries, and its category.
     sync_failures: int = 0
     last_failure: ErrorCategory | None = None
+    # When the supervisor reads the failing query again (its backoff), if one is pending.
+    next_due_at: datetime | None = None
 
 
 def sync_detail(connection: ConnectionStatus, now: datetime) -> str:
@@ -123,7 +125,10 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
             "  ORDER BY t.consecutive_failures DESC, t.query_fingerprint LIMIT 1) AS failures,"
             " (SELECT t.last_failure_category FROM source_sync_state t"
             "  WHERE t.owner_id = c.owner_id AND t.connection_id = c.connection_id"
-            "  ORDER BY t.consecutive_failures DESC, t.query_fingerprint LIMIT 1) AS failure_kind"
+            "  ORDER BY t.consecutive_failures DESC, t.query_fingerprint LIMIT 1) AS failure_kind,"
+            " (SELECT t.next_due_at FROM source_sync_state t"
+            "  WHERE t.owner_id = c.owner_id AND t.connection_id = c.connection_id"
+            "  ORDER BY t.consecutive_failures DESC, t.query_fingerprint LIMIT 1) AS next_due"
             " FROM connections c WHERE c.owner_id = ? ORDER BY c.connection_id",
             (
                 f"{COVERAGE_GAP_PREFIX}%",
@@ -178,6 +183,7 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
                 last_failure=None
                 if row["failure_kind"] is None
                 else ErrorCategory(row["failure_kind"]),
+                next_due_at=None if row["next_due"] is None else from_text(row["next_due"]),
             )
             for row in connections
         ),

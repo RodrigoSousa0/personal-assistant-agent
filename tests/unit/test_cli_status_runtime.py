@@ -12,7 +12,7 @@ import pytest
 from tests.cli_support import NOW, USER, healthy_inputs, problem_inputs
 
 from pa.channel.telegram import TelegramFiles
-from pa.cli.render import Marker
+from pa.cli.render import Marker, fmt_when
 from pa.cli.views import (
     SourceInfo,
     StatusInputs,
@@ -23,6 +23,7 @@ from pa.cli.views import (
     status_to_json,
 )
 from pa.ops.run_status import RuntimeView
+from pa.ops.setup_steps import RETRIES_ON_ITS_OWN
 
 RUNNING = RuntimeView(True, "running", NOW - timedelta(seconds=12), ())
 
@@ -52,7 +53,7 @@ def problems_of(inputs: StatusInputs) -> list[VRow]:
         ("backup: failing (OSError x1, never ok)", "Backups", None),
         ("prune: failing (OperationalError x1, never ok)", "Clean-up", None),
         ("sync: failing (OperationalError x1, never ok)", "Finding sources", None),
-        ("sync:gmail:1: failing (source_unavailable x2, never ok)", "Gmail", None),
+        ("sync:gmail:1: failing (permission_denied x2, never ok)", "Gmail", None),
     ],
 )
 def test_a_failing_component_is_an_attention_row_with_a_command(
@@ -316,3 +317,49 @@ def test_gathered_sources_carry_the_interval_the_supervisor_reads_them_at(tmp_pa
         )
     by_provider = {s.provider: s.interval_s for s in inputs.sources}
     assert by_provider == {"gmail": 120, "google_calendar": settings.run_calendar_interval_s}
+
+
+# --- D3.3: a rate limit is not a sign-in problem --------------------------------------------------
+
+
+@pytest.mark.parametrize("category", ["rate_limited", "source_unavailable"])
+def test_a_rate_limited_runtime_line_says_it_retries_and_names_no_command(category: str) -> None:
+    line = f"sync:gmail:1: failing ({category} x6, never ok)"
+    inputs = with_lines(line)
+    (row,) = [r for r in rows_of(inputs) if r.label == "Gmail" and r.area == "runtime"]
+    assert row.fix == (RETRIES_ON_ITS_OWN,)
+    assert "onboard" not in " ".join(row.fix)
+    assert not row.is_problem  # nothing for the owner to do, so it is not a problem to fix
+
+
+def test_a_permission_denied_runtime_line_still_shows_the_consent_command() -> None:
+    inputs = with_lines("sync:gmail:1: failing (permission_denied x3, never ok)")
+    (row,) = [r for r in problems_of(inputs) if r.label == "Gmail"]
+    assert row.fix == ("`john onboard google`",)
+
+
+def test_the_sources_row_for_a_rate_limit_shows_the_next_try_and_no_command() -> None:
+    due = NOW + timedelta(minutes=12)
+    limited = replace(
+        healthy_inputs(),
+        sources=(source(5, sync_failures=6, last_failure="rate_limited", next_due_at=due),),
+    )
+    row = gmail_row(limited)
+    assert row.code == "rate_limited"
+    assert row.fix[0].startswith(RETRIES_ON_ITS_OWN.removesuffix("."))
+    assert fmt_when(due, NOW) in row.fix[0]
+    assert "onboard" not in " ".join(row.fix)
+    # No time is invented when none is stored or it has passed.
+    for nothing in (None, NOW - timedelta(minutes=1)):
+        plain = replace(
+            healthy_inputs(),
+            sources=(source(5, sync_failures=6, last_failure="rate_limited", next_due_at=nothing),),
+        )
+        assert gmail_row(plain).fix == (RETRIES_ON_ITS_OWN,)
+
+
+def test_the_sources_row_for_permission_denied_still_shows_the_command() -> None:
+    denied = replace(
+        healthy_inputs(), sources=(source(5, sync_failures=2, last_failure="permission_denied"),)
+    )
+    assert gmail_row(denied).fix == ("`john onboard google`",)

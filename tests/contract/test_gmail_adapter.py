@@ -1073,12 +1073,12 @@ async def test_the_anchor_is_read_once_per_rebuild_whatever_the_page_count() -> 
 
 
 @pytest.mark.anyio
-async def test_at_most_six_message_fetches_are_in_flight_and_the_bound_is_reached() -> None:
+async def test_at_most_two_message_fetches_are_in_flight_and_the_bound_is_reached() -> None:
     api = FakeGmailApi(latency=0.005)
     for i in range(60):
         api.add_message(f"m{i:03}")
     await fetch(make_adapter(api), None)
-    assert api.max_in_flight == 6  # reached, so a leak above it would show
+    assert api.max_in_flight == 2  # reached, so a leak above it would show (D3.3 fix: was six)
 
 
 @pytest.mark.anyio
@@ -1115,7 +1115,7 @@ async def test_a_100_message_page_with_50_ms_latency_takes_under_30_percent_of_s
         api.add_message(f"m{i:03}")
     sequential = 100 * 0.05
     started = time.perf_counter()
-    page = await fetch(make_adapter(api), None)
+    page = await fetch(make_scale_adapter(api, concurrency=6), None)
     elapsed = time.perf_counter() - started
     assert len(page.items) == 100
     assert elapsed < 0.3 * sequential, f"{elapsed:.2f}s against {sequential:.2f}s sequential"

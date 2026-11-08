@@ -40,6 +40,12 @@ STEP_OF_SOURCE: dict[str, str] = {
 }
 
 
+# What a status row says where the cause is the provider's limit or an outage: there is no command
+# to run, so none is shown (a rate limit once sent the owner to `john onboard google`).
+RETRIES_ON_ITS_OWN = "Nothing to do: John AI retries on its own."
+RETRIES_COMPACT = "Nothing to do: John AI retries."
+
+
 def command_for_source(kind: str) -> str:
     """The command that connects a source kind (`calendar`, `email`, `whatsapp`, `telegram`)."""
     return SETUP_STEPS[STEP_OF_SOURCE[kind]].command
@@ -51,6 +57,8 @@ def fix_copy(name: str) -> str:
 
 
 __all__ = [
+    "RETRIES_COMPACT",
+    "RETRIES_ON_ITS_OWN",
     "SETUP_STEPS",
     "STEP_OF_SOURCE",
     "SetupStep",

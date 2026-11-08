@@ -54,7 +54,7 @@ from pa.ops.doctor import BASE_MODEL, Check, Status, check_ollama_host, checks_t
 from pa.ops.logging import ActivityRecord, log_path, read_activity
 from pa.ops.run_status import RuntimeView
 from pa.ops.secrets import SecretStore
-from pa.ops.setup_steps import fix_copy
+from pa.ops.setup_steps import RETRIES_COMPACT, RETRIES_ON_ITS_OWN, fix_copy
 from pa.ops.sources import SourceRegistry
 from pa.web.search import WebSearchState
 
@@ -372,6 +372,8 @@ class SourceInfo:
     # event, a revoked message) that could not be applied.
     coverage_gaps: int = 0
     unapplied_deletes: int = 0
+    # When the supervisor reads this source again after a failure; None when nothing is pending.
+    next_due_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -626,11 +628,9 @@ def _source_row(
     if source.sync_failures and source.last_failure in {"rate_limited", "source_unavailable"}:
         limited = source.last_failure == "rate_limited"
         detail = f"{service} is limiting requests" if limited else f"John AI cannot reach {service}"
-        retry = (
-            "Nothing to do: John AI retries."
-            if compact
-            else "Nothing to do: John AI retries on its own."
-        )
+        retry = RETRIES_COMPACT if compact else RETRIES_ON_ITS_OWN
+        if not compact and source.next_due_at is not None and source.next_due_at > now:
+            retry = retry.removesuffix(".") + f" (next try {fmt_when(source.next_due_at, now)})."
         return VRow(
             Marker.ATTENTION,
             name,
@@ -834,12 +834,20 @@ def _health_item(line: str) -> tuple[str, bool, str] | None:
     return None if note is None else (note["name"], False, note["note"])
 
 
-def _source_fix(provider: str) -> str:
+def _source_fix(provider: str, failure: str | None = None) -> str:
+    if failure in {"rate_limited", "source_unavailable"}:
+        return RETRIES_ON_ITS_OWN  # the provider's limit or an outage: no command helps
     if provider in {"gmail", "google_calendar"}:
         return fix_copy("google")
     if provider == "whatsapp":
         return fix_copy("whatsapp")
     return "`john logs`"
+
+
+def _failure_category(detail: str) -> str | None:
+    """The error category a failing sync line starts with (`rate_limited x6, never ok`)."""
+    word = detail.split(" ", 1)[0]
+    return word if word in {"rate_limited", "source_unavailable"} else None
 
 
 def _not_ready_text(reason: str) -> str:
@@ -873,7 +881,7 @@ def _runtime_line_rows(
                     f"failing: {detail}"
                     if failing
                     else _not_ready_text(detail.removeprefix(_NOT_READY)),
-                    (_source_fix(provider),),
+                    (_source_fix(provider, _failure_category(detail) if failing else None),),
                     area="runtime",
                     code="component_failing" if failing else "not_ready",
                 )
@@ -1254,6 +1262,7 @@ def gather_status_inputs(
                 unapplied_deletes=c.unapplied_deletes,
                 sync_failures=c.sync_failures,
                 last_failure=None if c.last_failure is None else c.last_failure.value,
+                next_due_at=c.next_due_at,
                 generation=c.generation,
                 interval_s=_interval_s(registry, providers.get(c.connection_id, "source")),
             )
