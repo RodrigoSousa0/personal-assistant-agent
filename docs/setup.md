@@ -406,10 +406,10 @@ today)`. Nothing is silent.
 Add your own exclusions with exact addresses or whole domains:
 
 ```powershell
-john sources exclude-sender <name@example.org>   # one address
+john sources exclude-sender <address>   # one address
 john sources exclude-sender <@example.org>       # every address at that domain (not subdomains)
 john sources senders                             # the list
-john sources include-sender <name@example.org>   # read it again
+john sources include-sender <address>   # read it again
 ```
 
 The same commands work in the control chat as `/sources exclude-sender ...`,
