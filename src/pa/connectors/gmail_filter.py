@@ -39,8 +39,12 @@ Gmail read (nothing is staged) instead of reading mail the owner excluded.
 from __future__ import annotations
 
 import json
+import os
+import time
 import unicodedata
-from collections.abc import Iterable, Mapping
+import uuid
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -107,12 +111,21 @@ BULK_HEADER_NAMES = (
 _BULK_PRECEDENCE = frozenset({"bulk", "list", "junk"})
 
 
-def bulk_headers_from(found: Mapping[str, str]) -> BulkHeaders:
-    """Pick the gate's headers out of a lower-cased header map."""
+def _most_bulk(values: Sequence[str] | None, is_bulk: Callable[[str], bool]) -> str | None:
+    """Of every occurrence of a header, the one that marks the message bulk (the first such), else
+    the first. A sender can repeat a header; only the first being read would let a harmless first
+    copy hide a bulk second one."""
+    if not values:
+        return None
+    return next((v for v in values if is_bulk(v)), values[0])
+
+
+def bulk_headers_from(found: Mapping[str, Sequence[str]]) -> BulkHeaders:
+    """Pick the gate's headers out of a lower-cased map of every occurrence of each header."""
     return BulkHeaders(
-        list_id=found.get("list-id"),
-        precedence=found.get("precedence"),
-        auto_submitted=found.get("auto-submitted"),
+        list_id=_most_bulk(found.get("list-id"), lambda _v: True),
+        precedence=_most_bulk(found.get("precedence"), lambda v: _token(v) in _BULK_PRECEDENCE),
+        auto_submitted=_most_bulk(found.get("auto-submitted"), lambda v: _token(v) != "no"),
     )
 
 
@@ -200,10 +213,55 @@ def excluded_by(address: str | None, excluded: Iterable[str]) -> bool:
 
 
 def _atomic_write(path: Path, payload: object) -> None:
+    """Write beside `path` under a name no other writer uses, flush it to disk, then replace: a
+    reader sees the old file or the new one, never half of either, and a crash leaves at worst a
+    stray temp file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8", newline="\n")
-    temp.replace(path)
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temp.open("wb") as stream:
+            stream.write(json.dumps(payload, sort_keys=True).encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+LOCK_WAIT_S = 5.0
+LOCK_STALE_S = 30.0
+
+
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    """A lock file created exclusively, so the CLI and the running Telegram loop cannot both
+    read, change and write the list at once and lose one update. A lock older than
+    `LOCK_STALE_S` is a crashed holder's and is broken. Waiting is bounded."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_name(path.name + ".lock")
+    deadline = time.monotonic() + LOCK_WAIT_S
+    while True:
+        try:
+            handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(handle)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > LOCK_STALE_S:
+                    lock.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                continue
+            if time.monotonic() >= deadline:
+                raise PaError(
+                    ErrorCategory.SOURCE_UNAVAILABLE,
+                    "the excluded-senders list is being changed; try again in a moment",
+                ) from None
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
 
 
 class SenderExclusions:
@@ -254,8 +312,8 @@ class SenderExclusions:
     def _unreadable() -> PaError:
         return PaError(
             ErrorCategory.SOURCE_UNAVAILABLE,
-            "the excluded-senders file cannot be read; Gmail is not read until it is fixed "
-            "(john sources senders)",
+            "the excluded-senders file cannot be read; Gmail is not read until it is fixed: edit "
+            f"or delete {GMAIL_DIR_NAME}/{EXCLUDED_SENDERS_FILE} in the data folder",
         )
 
     def senders(self) -> tuple[str, ...]:
@@ -264,20 +322,24 @@ class SenderExclusions:
     def add(self, text: str) -> tuple[str, bool]:
         """Returns the normalised entry and whether it was new."""
         entry = normalise_sender(text)
-        current = self.read()
-        if entry in current:
-            return entry, False
-        if len(current) >= MAX_EXCLUDED_SENDERS:
-            raise PaError(ErrorCategory.INVALID_INPUT, "the excluded-senders list is full")
-        self._write(current | {entry})
+        with _file_lock(self.path):
+            self._stamp = None  # read what is on disk now, not what was cached
+            current = self.read()
+            if entry in current:
+                return entry, False
+            if len(current) >= MAX_EXCLUDED_SENDERS:
+                raise PaError(ErrorCategory.INVALID_INPUT, "the excluded-senders list is full")
+            self._write(current | {entry})
         return entry, True
 
     def remove(self, text: str) -> tuple[str, bool]:
         entry = normalise_sender(text)
-        current = self.read()
-        if entry not in current:
-            return entry, False
-        self._write(current - {entry})
+        with _file_lock(self.path):
+            self._stamp = None
+            current = self.read()
+            if entry not in current:
+                return entry, False
+            self._write(current - {entry})
         return entry, True
 
     def _write(self, entries: frozenset[str]) -> None:

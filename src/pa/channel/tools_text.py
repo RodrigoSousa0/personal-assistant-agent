@@ -65,6 +65,10 @@ TEXT: dict[str, dict[str, str]] = {
             "Mail from {entry} is not read from now on. {n} stored message(s) were removed."
         ),
         "sender_already": "{entry} was already excluded.",
+        "sender_untouched": (
+            "{n} Gmail connection(s) are paused or disconnected, so mail already stored from "
+            "them was left as it is."
+        ),
         "sender_included": (
             "Mail from {entry} is read again from now on. Messages removed earlier stay removed."
         ),
@@ -76,7 +80,8 @@ TEXT: dict[str, dict[str, str]] = {
         "senders_title": "Excluded senders ({n}):",
         "senders_unavailable": "The sender list cannot be used from here.",
         "senders_unreadable": (
-            "The excluded-senders file cannot be read, so Gmail is not read until it is fixed."
+            "The excluded-senders file cannot be read, so Gmail is not read until it is fixed: "
+            "edit or delete gmail\\excluded-senders.json in the data folder."
         ),
         "mail_filtered": "Bulk mail filtered today: {n} ({reasons}). Excluded senders: {senders}.",
         "mail_filtered_none": "Bulk mail filtered today: 0. Excluded senders: {senders}.",
@@ -208,6 +213,10 @@ TEXT: dict[str, dict[str, str]] = {
             "O correio de {entry} deixa de ser lido. {n} mensagem(ns) guardada(s) removida(s)."
         ),
         "sender_already": "{entry} já estava excluído.",
+        "sender_untouched": (
+            "{n} ligação(ões) Gmail em pausa ou desligada(s): o correio já guardado delas "
+            "ficou como estava."
+        ),
         "sender_included": (
             "O correio de {entry} volta a ser lido. As mensagens removidas antes ficam removidas."
         ),
@@ -220,7 +229,7 @@ TEXT: dict[str, dict[str, str]] = {
         "senders_unavailable": "A lista de remetentes não pode ser usada daqui.",
         "senders_unreadable": (
             "O ficheiro de remetentes excluídos não pode ser lido, por isso o Gmail não é lido "
-            "até ser corrigido."
+            "até ser corrigido: edita ou apaga gmail\\excluded-senders.json na pasta de dados."
         ),
         "mail_filtered": (
             "Correio em massa filtrado hoje: {n} ({reasons}). Remetentes excluídos: {senders}."

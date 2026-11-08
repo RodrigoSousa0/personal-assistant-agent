@@ -904,7 +904,12 @@ def _recheck_mail(world: World, ui: Ui, seams: ProgramSeams) -> int:
         finally:
             await apis.aclose()
 
-    result = anyio.run(run)
+    try:
+        result = anyio.run(run)
+    except PaError as exc:
+        # A typed failure (a rejected sign-in, an unreachable Gmail): its message is code-written.
+        ui.error(exc.failure.message, None, None)
+        return 1
     ui.note(
         Marker.DONE,
         f"{result.checked} messages checked, {result.retracted} bulk messages removed "

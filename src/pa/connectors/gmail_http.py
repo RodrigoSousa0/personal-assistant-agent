@@ -158,6 +158,16 @@ def _headers(part: JsonObject) -> dict[str, str]:
     return found
 
 
+def _all_headers(part: JsonObject) -> dict[str, list[str]]:
+    """Every occurrence of every header, in order, for the bulk gate (a repeated header must not
+    hide behind its first copy)."""
+    found: dict[str, list[str]] = {}
+    for entry in _items(part.get("headers")):
+        header = _obj(entry)
+        found.setdefault(_str(header.get("name")).lower(), []).append(_str(header.get("value")))
+    return found
+
+
 def _decode_part(part: JsonObject) -> str | None:
     body = _obj(part.get("body", {}))
     data = body.get("data")
@@ -227,17 +237,18 @@ def _message(body: JsonObject) -> GmailMessage:
         history_id=_history_id(body.get("historyId")),
         # The sender's zone is not a provider field; it is never guessed.
         zone=None,
-        bulk=bulk_headers_from(headers),
+        bulk=bulk_headers_from(_all_headers(payload)),
     )
 
 
 def _message_headers(body: JsonObject) -> GmailHeaders:
-    headers = _headers(_obj(body.get("payload")))
+    payload = _obj(body.get("payload"))
+    headers = _headers(payload)
     return GmailHeaders(
         id=_str(body.get("id")),
         from_=headers.get("from", ""),
         label_ids=tuple(_str(label) for label in _items(body.get("labelIds"))),
-        bulk=bulk_headers_from(headers),
+        bulk=bulk_headers_from(_all_headers(payload)),
     )
 
 

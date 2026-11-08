@@ -216,9 +216,12 @@ class ToolsService:
                 return ToolsReply(words.word("senders_unreadable", language), ReplyShape.REFUSED)
             return ToolsReply(words.word("sender_invalid", language), ReplyShape.REFUSED)
         # Even when the entry was already listed: a retraction that was cut short is finished.
-        removed = retract_sender(self._store, ctx, entry, self._clock.now())
-        key = "sender_excluded" if new or removed else "sender_already"
-        return ToolsReply(words.word(key, language, entry=entry, n=removed))
+        done = retract_sender(self._store, ctx, entry, self._clock.now())
+        key = "sender_excluded" if new or done.removed else "sender_already"
+        text = words.word(key, language, entry=entry, n=done.removed)
+        if done.untouched_connections:
+            text += " " + words.word("sender_untouched", language, n=done.untouched_connections)
+        return ToolsReply(text)
 
     def _include_sender(self, ctx: TrustedContext, typed: str, language: str | None) -> ToolsReply:
         store = self._exclusions(ctx)

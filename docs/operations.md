@@ -2979,3 +2979,18 @@ filtered. Offline, against the fake Gmail API (`tests/unit/test_gmail_filter.py`
 - **Not verified:** whether real Calendar invitations, booking confirmations or bank notices carry
   `List-Id`, `Precedence: bulk` or `Auto-Submitted` and are therefore filtered; the live `format=metadata`
   call. Run a first `john run` on the owner's mailbox and read the counters before relying on it.
+- **Review fixes.**
+  - A retraction is two transactions (the `filtered:` DELETE, then the body erasure). Both
+    `retract_sender` and `recheck-mail` first run `finish_erasures`, which erases the body of any
+    Gmail message already retracted by a `filtered:` DELETE whose text is still stored, so a crash
+    between the two steps is repaired by the next run.
+  - The re-check skips a headers answer whose ID is not the stored message's.
+  - Every occurrence of `List-Id`, `Precedence` and `Auto-Submitted` counts, so a repeated header
+    cannot hide behind a harmless first copy.
+  - The sender list is written to a uniquely named temp file, flushed, and replaced atomically,
+    under an exclusive lock file (`excluded-senders.json.lock`; waits at most 5 s, a lock older than
+    30 s is a crashed holder's). A file that cannot be read is named in the message: edit or delete
+    `gmail\excluded-senders.json` in the data folder.
+  - `exclude-sender` says when Gmail connections are paused or disconnected: the store refuses
+    writes for them, so mail already stored from them is left as it is.
+  - `john sources recheck-mail` turns a typed failure into its one-line message and exit code 1.

@@ -55,7 +55,9 @@ from pa.db.store import Store
 __all__ = [
     "FILTERED_REVISION_PREFIX",
     "RecheckResult",
+    "SenderRetraction",
     "StoredMail",
+    "finish_erasures",
     "recheck_stored_bulk",
     "retract_filtered",
     "retract_sender",
@@ -154,6 +156,35 @@ def _filtered_delete(
     )
 
 
+def finish_erasures(store: Store, ctx: TrustedContext) -> int:
+    """Erase the body of every Gmail message that a `filtered:` DELETE already retracted but whose
+    text is still stored. `retract_filtered` writes the DELETE and the erasure in two
+    transactions, so a crash between them leaves a retracted message with its text; nothing else
+    selects a retracted message again. Idempotent, returns how many were finished."""
+    with store.db.reader() as conn:
+        rows = conn.execute(
+            "SELECT e.event_id FROM source_events e"
+            " JOIN connections c ON c.owner_id = e.owner_id AND c.connection_id = e.connection_id"
+            " JOIN source_retractions r ON r.owner_id = e.owner_id AND r.event_id = e.event_id"
+            " JOIN source_events d ON d.owner_id = r.owner_id"
+            " AND d.event_id = r.retracted_by_event_id"
+            " WHERE e.owner_id = ? AND c.provider = ? AND e.retention = ?"
+            " AND d.revision LIKE ? AND e.event_kind = ? ORDER BY e.seq",
+            (
+                ctx.owner_id,
+                GMAIL_PROVIDER,
+                RetentionState.RETAINED.value,
+                FILTERED_REVISION_PREFIX + "%",
+                EventKind.EMAIL.value,
+            ),
+        ).fetchall()
+    finished = 0
+    for row in rows:
+        erase_event_body(store, ctx, EventId(row["event_id"]))
+        finished += 1
+    return finished
+
+
 def retract_filtered(
     store: Store,
     ctx: TrustedContext,
@@ -171,14 +202,26 @@ def retract_filtered(
     return True
 
 
+@dataclass(frozen=True, slots=True)
+class SenderRetraction:
+    removed: int
+    # Gmail connections that are paused or disconnected: the store refuses writes for them, so
+    # mail already stored from them was left as it is.
+    untouched_connections: int = 0
+
+
 def retract_sender(
     store: Store, ctx: TrustedContext, entry: str, now: datetime, mailboxes: Iterable[str] = ()
-) -> int:
+) -> SenderRetraction:
     """Retract every stored Gmail message from the excluded address or domain `entry`. The
-    owner's own address is never touched, whatever the entry says. Returns how many."""
+    owner's own address is never touched, whatever the entry says. A retraction a crash cut
+    short is finished first."""
+    finish_erasures(store, ctx)
     own = {m.lower() for m in mailboxes}
     done = 0
-    for connection in _gmail_connections(store, ctx):
+    live = _gmail_connections(store, ctx)
+    untouched = len(store.connections.list_connections(ctx, provider=GMAIL_PROVIDER)) - len(live)
+    for connection in live:
         own_here = own | {connection.provider_principal.lower()}
         for mail in stored_mail(store, ctx, connection, untriaged_only=False):
             if mail.author is None or mail.author in own_here:
@@ -187,7 +230,7 @@ def retract_sender(
                 store, ctx, connection, mail, BulkReason.EXCLUDED_SENDER, now
             ):
                 done += 1
-    return done
+    return SenderRetraction(done, untouched)
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +260,7 @@ async def recheck_stored_bulk(
     re-reads only the messages that are still stored and untriaged, never a retracted one."""
     if not 0 < get_rate <= 50:
         raise PaError(ErrorCategory.INVALID_INPUT, "get_rate must be in (0, 50]")
+    finish_erasures(store, ctx)
     pause = 1.0 / get_rate
     checked = retracted = gone = calls = 0
     for connection in _gmail_connections(store, ctx):
@@ -235,6 +279,8 @@ async def recheck_stored_bulk(
                 continue
             except GmailMessageUnusable:
                 continue
+            if headers.id != mail.provider_id:
+                continue  # the provider answered for another message: never act on it
             checked += 1
             own = connection.provider_principal.lower()
             address = sender_address(headers.from_)
