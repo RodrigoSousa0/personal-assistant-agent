@@ -2911,3 +2911,67 @@ One set of entries (`src/pa/ops/tools_catalog.py`) feeds every channel; the word
   cancelled and the generation moves on; what was read stays on the computer, unused. The Google
   sign-in is removed only after both Google sources are disconnected and you said yes.
 - The Telegram menu is `/tasks /status /tools /new /help`; every other command still works typed.
+
+## Bulk and marketing mail filter (D3.x, Gmail)
+
+Owner requirement (8 Nov 2026): mail from social media apps, shops and the like is useless and is
+filtered. Offline, against the fake Gmail API (`tests/unit/test_gmail_filter.py`,
+`tests/contract/test_gmail_bulk_filter.py`, `tests/contract/test_gmail_bulk_http.py`,
+`tests/integration/test_gmail_bulk_filter.py`); not run against a live mailbox.
+
+- **The gate** (`pa.connectors.gmail_filter`, applied in `GmailAdapter._staged_added`, so a rebuild,
+  an incremental read and a label re-add agree). A message is left out when a header says it is
+  bulk, by presence or by a value from a closed set; code never reads a subject or a body for this.
+
+  | Signal | Why it is safe |
+  |---|---|
+  | `List-Unsubscribe` present | RFC 2369; bulk senders must set it; a person writing to the owner does not |
+  | `List-Id` present | RFC 2919; list software only |
+  | `Precedence: bulk`, `list`, `junk` | RFC 2076 list and mass-mailer marker; any other value passes |
+  | `Auto-Submitted` other than `no` | RFC 3834; a human message is `no` or has no header |
+  | `X-Auto-Response-Suppress` with `all`, `oof`, `autoreply` | Exchange's marker on automated mail |
+
+  The owner's own mail is exempt only when From is the mailbox **and** Gmail labels it `SENT` (the
+  test that makes a message owner-authored); an inbound message that writes the owner's address in
+  From is a spoof and is filtered like any other. One reason per message, in the order of the
+  table, so the counters add up.
+- **What is kept.** Nothing of the message: no event, no body, no quarantine row. A counter per
+  reason and per Brussels day in `<data dir>\gmail\filtered-mail.json` (14 days kept). A page read
+  again after a failure counts its filtered messages again (the counter is "decisions made").
+- **The owner's list.** `<data dir>\gmail\excluded-senders.json`: exact addresses and `@domain`
+  entries, NFKC and lower case, the domain as punycode (so `@bücher.example` and
+  `@xn--bcher-kva.example` are one entry); a domain entry does not cover subdomains. Written only
+  by the owner's typed commands: `john sources exclude-sender|include-sender <entry>` and
+  `john sources senders`, and the same three in the control chat as `/sources exclude-sender ...`
+  (one router grammar, one `ToolsService`, so the replies are identical). The service refuses any
+  channel but the CLI and the owner chat; a forwarded, quoted or edited message never reaches it;
+  there is no model tool. The adapter re-reads the file when its stamp changes. **Fail closed:** a
+  file that exists but cannot be read stops the Gmail read (`source_unavailable`, nothing staged)
+  until it is fixed.
+- **Stored mail from a newly excluded sender** is retracted through the existing path
+  (`pa.ingest.retraction`): a DELETE revision `filtered:excluded_sender` is stored for the message,
+  which hides it from windows, retrieval and context, cancels its pending triage job and moves an
+  obligation that cites it to `waiting_user` (`source_retracted`); then `erase_event_body` removes
+  the text. The owner's own sent mail is never touched. Including the sender again does not restore
+  anything.
+- **Mail stored before the filter: `john sources recheck-mail`** (choice (a), no migration). Headers
+  were not stored, so the command asks Gmail for them again (`messages.get`, `format=metadata`,
+  only `From` and the five gate headers; no body) for each stored, current, not retracted message
+  whose triage has not reached a final state, one call at a time at 10 a second, and retracts the
+  bulk ones as above (`filtered:<reason>`). Cost: one call (5 quota units) per such message, at most
+  one per stored message, so about 609 calls (about a minute) for the mailbox that motivated it,
+  fewer after triage ran. Safe to repeat: a retracted message is no longer selected. On a rate
+  limit it stops and says so; run it again later. It is a shell command only (it calls Gmail), so a
+  chat message never starts it.
+- **Coverage is stated.** `john status` shows `bulk mail filtered (N today)` and `N senders
+  excluded` on the Gmail row (the per-reason counts in the verbose row), and `/sources gmail` and
+  `john sources show gmail` end with `Bulk mail filtered today: N (reason n, ...). Excluded senders:
+  N.`
+- **To undo.** `john sources include-sender <entry>` reads the sender again from now on. A message
+  filtered by header has no undo: it was never stored, and a message that was retracted stays
+  retracted. There is no switch that turns the header gate off; mail that matters and carries list
+  headers (a booking sent through a mailing system) is the known risk, and the remedy is to forward
+  it to yourself (the forwarded copy has no list headers, and it is from your own address).
+- **Not verified:** whether real Calendar invitations, booking confirmations or bank notices carry
+  `Auto-Submitted` or `List-Unsubscribe` and are therefore filtered; the live `format=metadata`
+  call. Run a first `john run` on the owner's mailbox and read the counters before relying on it.

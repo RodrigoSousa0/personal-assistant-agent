@@ -46,6 +46,7 @@ from pa.connectors.gmail import (
     GmailAdapter,
     GmailApi,
 )
+from pa.connectors.gmail_filter import FilterCounters, SenderExclusions
 from pa.connectors.gmail_http import HttpGmailApi
 from pa.connectors.google_auth import (
     CLIENT_ID_KEY,
@@ -334,8 +335,10 @@ def verified_account(secrets: SecretStore, factory: SourceFactory) -> SourceFact
     return gated
 
 
-def _gmail_factory(apis: GoogleApis, clock: Clock) -> SourceFactory:
+def _gmail_factory(apis: GoogleApis, clock: Clock, folder: Path | None) -> SourceFactory:
     def build(connection: Connection) -> SourceAdapter | None:
+        # The owner's exclude list and the counters live beside the other Gmail state; without a
+        # folder (a test) the structural gate still runs, with no list and no counters.
         return GmailAdapter(
             apis.gmail(),
             owner_id=connection.owner_id,
@@ -343,6 +346,8 @@ def _gmail_factory(apis: GoogleApis, clock: Clock) -> SourceFactory:
             mailbox=connection.provider_principal,
             get_rate=DEFAULT_GETS_PER_SECOND,
             clock=clock,
+            exclusions=None if folder is None else SenderExclusions(folder),
+            counters=None if folder is None else FilterCounters(folder, clock),
         )
 
     return build
@@ -486,6 +491,7 @@ def register_real_sources(
     holder: StoreHolder,
     whatsapp_folder: Path,
     whatsapp_bridge: Callable[[], ChatBridge | None] | None = None,
+    gmail_folder: Path | None = None,
     clock: Clock | None = None,
 ) -> None:
     """Fill the Gmail, Calendar and WhatsApp slots. Gmail and Calendar wait for the keyring
@@ -499,7 +505,7 @@ def register_real_sources(
     now = clock or SystemClock()
     if google is not None:
         for provider, factory in (
-            (GMAIL_PROVIDER, _gmail_factory(google, now)),
+            (GMAIL_PROVIDER, _gmail_factory(google, now, gmail_folder)),
             (CALENDAR_PROVIDER, _calendar_factory(google, now)),
         ):
             registry.register(

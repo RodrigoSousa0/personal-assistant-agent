@@ -43,6 +43,15 @@ from typing import Protocol, TypeGuard
 import anyio
 
 from pa.connectors.base import RateLimited
+from pa.connectors.gmail_filter import (
+    NO_BULK_HEADERS,
+    BulkHeaders,
+    BulkReason,
+    FilterCounters,
+    SenderExclusions,
+    classify_bulk,
+    excluded_by,
+)
 from pa.core.canonical import content_hash, payload_hash, stable_key
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EventId, OwnerId
@@ -206,6 +215,28 @@ class GmailMessage:
     history_id: str
     # The sender's zone when the provider reveals one; never defaulted.
     zone: str | None = None
+    # The list and automation headers the bulk gate reads (`pa.connectors.gmail_filter`).
+    bulk: BulkHeaders = NO_BULK_HEADERS
+
+
+@dataclass(frozen=True, slots=True)
+class GmailHeaders:
+    """`users.messages.get` with `format=metadata`: the From header and the bulk-gate headers
+    only, no body. What the one-time re-check of stored mail reads."""
+
+    id: str
+    from_: str
+    label_ids: tuple[str, ...]
+    bulk: BulkHeaders
+
+
+class GmailHeaderApi(Protocol):
+    """The metadata read of the stored-mail re-check. Separate from `GmailApi` so the adapter's
+    contract is unchanged."""
+
+    async def get_message_headers(self, message_id: str) -> GmailHeaders:
+        """Raises `GmailMessageNotFound` when the message is gone."""
+        ...
 
 
 class GmailApi(Protocol):
@@ -412,6 +443,8 @@ class GmailAdapter:
         labels: Sequence[str] = ("INBOX",),
         window_days: int = DEFAULT_WINDOW_DAYS,
         exclude_categories: Sequence[str] = DEFAULT_EXCLUDE_CATEGORIES,
+        exclusions: SenderExclusions | None = None,
+        counters: FilterCounters | None = None,
         concurrency: int = DEFAULT_CONCURRENCY,
         get_rate: float | None = None,
         sleep: Sleep | None = None,
@@ -441,6 +474,8 @@ class GmailAdapter:
         self._labels = tuple(sorted(set(labels)))
         self._window_days = window_days
         self._excluded = tuple(sorted(set(exclude_categories)))
+        self._exclusions = exclusions
+        self._counters = counters
         if get_rate is not None and not 0 < get_rate <= 50:
             raise PaError(ErrorCategory.INVALID_INPUT, "gmail get_rate must be in (0, 50]")
         self._concurrency = concurrency
@@ -799,6 +834,10 @@ class GmailAdapter:
         raise: they say nothing about one message."""
         staged: list[StagedEvent] = []
         rejected: list[RejectedItem] = []
+        left_out: dict[BulkReason, int] = {}
+        # Read once per page, and before any message is judged: a list that cannot be read stops
+        # the page (fail closed) rather than staging mail the owner may have excluded.
+        excluded_senders = frozenset() if self._exclusions is None else self._exclusions.read()
         for ref, message in zip(refs, await self._fetch_all(refs), strict=True):
             if isinstance(message, GmailMessageNotFound):
                 # Deleted since it was listed: history reports the deletion, so skipping the
@@ -817,6 +856,11 @@ class GmailAdapter:
                 # never the one it made up.
                 rejected.append(_rejected(ref.id, revision))
                 continue
+            reason = self._left_out(message, excluded_senders)
+            if reason is not None:
+                # Not staged, body dropped here: only the reason is counted.
+                left_out[reason] = left_out.get(reason, 0) + 1
+                continue
             try:
                 if ref.id in readded:
                     revision = REVISION_READDED_PREFIX + _check_history_id(message.history_id)
@@ -829,7 +873,23 @@ class GmailAdapter:
                 # One malformed message (date out of range, bad zone, ...): its text is not
                 # surfaced and no cause is chained.
                 rejected.append(_rejected(ref.id, revision))
+        if self._counters is not None:
+            self._counters.record(left_out)
         return tuple(staged), tuple(rejected)
+
+    def _left_out(
+        self, message: GmailMessage, excluded_senders: frozenset[str]
+    ) -> BulkReason | None:
+        """Why this message is not read, or None. The owner's own sent mail is never left out; the
+        test is the one that makes a message owner-authored (From is the mailbox and Gmail labels
+        it SENT), so an inbound message cannot claim the exemption by writing the owner's
+        address."""
+        address = sender_address(message.from_)
+        if address is not None and address == self._mailbox.lower() and "SENT" in message.label_ids:
+            return None
+        if excluded_by(address, excluded_senders):
+            return BulkReason.EXCLUDED_SENDER
+        return classify_bulk(message.bulk)
 
     def _added_event(
         self, batch: SyncBatch, message: GmailMessage, revision: str = REVISION_ADDED

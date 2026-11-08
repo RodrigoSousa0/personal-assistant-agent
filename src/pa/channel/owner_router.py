@@ -159,6 +159,9 @@ class ToolsAction(StrEnum):
     DISCONNECT = "disconnect"  # /sources disconnect <source>
     CONNECT = "connect"  # /sources connect <source>
     CONFIRM = "confirm"  # /sources confirm <code>
+    SENDERS = "senders"  # /sources senders
+    EXCLUDE_SENDER = "exclude_sender"  # /sources exclude-sender <address or @domain>
+    INCLUDE_SENDER = "include_sender"  # /sources include-sender <address or @domain>
     MCP = "mcp"  # /mcp
     MCP_SERVER = "mcp_server"  # /mcp <server>
     MCP_DISABLE = "mcp_disable"  # /mcp disable <server> <tool>; the argument is "server tool"
@@ -181,6 +184,11 @@ _TOOLS_GRAMMAR: tuple[tuple[ToolsAction, re.Pattern[str]], ...] = (
         ToolsAction.CONFIRM,
         re.compile(r"/sources confirm (?P<argument>[A-Za-z0-9]{4}[- ]?[A-Za-z0-9]{4})"),
     ),
+    (ToolsAction.SENDERS, re.compile(r"/sources senders")),
+    # One space-free token, whole line. What it means (an address or a domain) is the service's
+    # to judge; the length is capped so a line cannot carry a payload.
+    (ToolsAction.EXCLUDE_SENDER, re.compile(r"/sources exclude-sender (?P<argument>\S{1,300})")),
+    (ToolsAction.INCLUDE_SENDER, re.compile(r"/sources include-sender (?P<argument>\S{1,300})")),
     (ToolsAction.MCP, re.compile(r"/mcp")),
     (ToolsAction.MCP_DISABLE, re.compile(rf"/mcp disable (?P<argument>{_NAME} {_NAME})")),
     (ToolsAction.MCP_OFF, re.compile(rf"/mcp off (?P<argument>{_NAME})")),

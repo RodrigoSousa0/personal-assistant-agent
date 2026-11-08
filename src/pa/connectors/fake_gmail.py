@@ -25,6 +25,7 @@ from dataclasses import replace
 import anyio
 
 from pa.connectors.gmail import (
+    GmailHeaders,
     GmailHistoryExpired,
     GmailHistoryPage,
     GmailHistoryRecord,
@@ -35,6 +36,7 @@ from pa.connectors.gmail import (
     GmailMessageRef,
     GmailMessageUnusable,
 )
+from pa.connectors.gmail_filter import NO_BULK_HEADERS, BulkHeaders
 
 FAKE_BASE_MS = 1_792_000_000_000  # 2026-10-14, synthetic
 FAKE_STEP_MS = 60_000
@@ -86,6 +88,7 @@ class FakeGmailApi:
         self.list_queries: list[str | None] = []
         self.history_floor = 0
         self.get_calls: list[str] = []
+        self.header_calls: list[str] = []
         self.list_calls: list[tuple[tuple[str, ...], str | None]] = []
         self.history_calls: list[tuple[str, str | None]] = []
         self._messages: dict[str, GmailMessage] = {}
@@ -106,6 +109,7 @@ class FakeGmailApi:
         to: Sequence[str] = ("owner@example.test",),
         internal_date_ms: int | None = None,
         zone: str | None = None,
+        bulk: BulkHeaders = NO_BULK_HEADERS,
     ) -> GmailMessage:
         self._count += 1
         self.history_id += 1
@@ -122,6 +126,7 @@ class FakeGmailApi:
             label_ids=tuple(labels),
             history_id=str(self.history_id),
             zone=zone,
+            bulk=bulk,
         )
         self._messages[message_id] = message
         if message_id not in self._order:
@@ -130,6 +135,11 @@ class FakeGmailApi:
             (self.history_id, GmailHistoryRecord(messages_added=(self._ref(message),)))
         )
         return message
+
+    def set_bulk(self, message_id: str, bulk: BulkHeaders) -> None:
+        """Give a message list headers after it was first read: mail stored before the gate
+        existed, which only a headers read can reveal as bulk. Writes no history record."""
+        self._messages[message_id] = replace(self._messages[message_id], bulk=bulk)
 
     def delete_message(self, message_id: str) -> None:
         message = self._messages.pop(message_id)
@@ -231,6 +241,17 @@ class FakeGmailApi:
                 raise GmailMessageNotFound(message_id) from None
         finally:
             self.in_flight -= 1
+
+    async def get_message_headers(self, message_id: str) -> GmailHeaders:
+        """The metadata read (`GmailHeaderApi`); `header_calls` records it so a test can prove no
+        body fetch happened."""
+        self.header_calls.append(message_id)
+        self._enter("get_message_headers")
+        try:
+            message = self._messages[message_id]
+        except KeyError:
+            raise GmailMessageNotFound(message_id) from None
+        return GmailHeaders(message.id, message.from_, message.label_ids, message.bulk)
 
     # --- internals -------------------------------------------------------------------------
 

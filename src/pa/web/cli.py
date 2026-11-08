@@ -102,6 +102,25 @@ def add_sources_subcommands(commands: argparse._SubParsersAction[argparse.Argume
                 help="also remove the Google sign-in once Gmail and Calendar are both disconnected "
                 "(--yes never does)",
             )
+    # The Gmail filter (D3.x): the owner's exclude list, the same lines as `/sources ...`.
+    for verb, text in (
+        ("senders", "the senders and domains John AI never reads"),
+        ("exclude-sender", "never read mail from an address or @domain; stored mail is removed"),
+        ("include-sender", "read mail from an address or @domain again"),
+    ):
+        mail = sub.add_parser(verb, help=text)
+        if verb != "senders":
+            mail.add_argument("sender", help="name@example.org or @example.org")
+        mail.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR)")
+        mail.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
+    recheck = sub.add_parser(
+        "recheck-mail",
+        help="read the headers of pending Gmail mail once more and remove the bulk ones",
+        description="One metadata read per pending, untriaged stored message (no body is "
+        "fetched, paced). Bulk mail is removed through the retraction path. Safe to repeat.",
+    )
+    recheck.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR)")
+    recheck.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
     add = sub.add_parser("add-site", help="register a trusted web site (asks first)")
     add.add_argument("url", help="the site's address, for example https://docs.example.org/guide")
     add.add_argument(

@@ -36,6 +36,9 @@ from pa.cli.render import (
     safe_text,
 )
 from pa.cli.theme import UNICODE
+from pa.connectors.gmail_filter import gmail_dir
+from pa.connectors.gmail_filter import summary as mail_filter_summary
+from pa.core.clock import SystemClock
 from pa.core.ids import EventId
 from pa.core.models import (
     ActionState,
@@ -374,6 +377,9 @@ class SourceInfo:
     unapplied_deletes: int = 0
     # When the supervisor reads this source again after a failure; None when nothing is pending.
     next_due_at: datetime | None = None
+    # Gmail only (D3.x): bulk mail left out today per reason, and the owner's excluded senders.
+    filtered_today: tuple[tuple[str, int], ...] = ()
+    excluded_senders: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -704,11 +710,16 @@ def _source_row(
             code="waiting",
         )
     capped = "; older mail not ingested (rebuild cap reached)" if source.coverage_gaps else ""
+    filtered = sum(n for _, n in source.filtered_today)
+    if filtered or source.excluded_senders:
+        capped += f"; bulk mail filtered ({filtered} today)"
+        if source.excluded_senders:
+            capped += f", {plural(source.excluded_senders, 'sender')} excluded"
     return VRow(
         Marker.DONE,
         name,
         f"last read {fmt_ago(source.last_published_at, now)}{capped}",
-        verbose=verbose,
+        verbose=verbose + "".join(f"\n{reason}: {n} today" for reason, n in source.filtered_today),
         area=area,
         code="ok",
     )
@@ -1246,6 +1257,9 @@ def gather_status_inputs(
         ).fetchall()
     health = runtime.lines
     registry = SourceRegistry(settings)
+    mail_counts, mail_senders = mail_filter_summary(
+        gmail_dir(settings.data_dir), SystemClock(), now
+    )
     return StatusInputs(
         mode=settings.mode.value,
         owner=ctx.owner_id,
@@ -1267,6 +1281,12 @@ def gather_status_inputs(
                 next_due_at=c.next_due_at,
                 generation=c.generation,
                 interval_s=_interval_s(registry, providers.get(c.connection_id, "source")),
+                filtered_today=(
+                    tuple(sorted(mail_counts.items()))
+                    if providers.get(c.connection_id) == "gmail"
+                    else ()
+                ),
+                excluded_senders=mail_senders if providers.get(c.connection_id) == "gmail" else 0,
             )
             for c in snapshot.connections
         ),

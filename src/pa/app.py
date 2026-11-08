@@ -57,6 +57,7 @@ from pa.cli.program import (
 )
 from pa.connectors.fixture_chat import load_fixture, normalise
 from pa.connectors.gmail import GMAIL_PROVIDER
+from pa.connectors.gmail_filter import gmail_dir
 from pa.connectors.neonize_bridge import WhatsAppBridgeSupplier, whatsapp_dir
 from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatBridge, ChatExclusions
 from pa.core.clock import Clock, ModelReplayClock, SystemClock, VirtualClock
@@ -769,6 +770,7 @@ def _runtime_parts(
         holder=holder,
         whatsapp_folder=whatsapp_dir(settings.data_dir),
         whatsapp_bridge=bridge,
+        gmail_folder=gmail_dir(settings.data_dir),
         clock=clock,
     )
 
