@@ -56,11 +56,12 @@ from pa.agents.ask_memory import AskRetrieval
 from pa.agents.ask_reference import question_terms
 from pa.agents.ask_sources import SourceKind, SourceState, SourceStatusReader
 from pa.agents.ask_text import clean_text
-from pa.agents.chat_state import AliasEntry, TurnState, aliases_from_plan
+from pa.agents.chat_state import AliasEntry, TurnState, aliases_from_plan, same_words
 from pa.agents.evidence import EvidenceItem, EvidenceKind, Retriever, message_stamp
 from pa.agents.prepared_offers import prepared_task_ids
 from pa.agents.shipped_skills import ShippedSkill
 from pa.agents.tokens import estimate_tokens
+from pa.channel.owner_text import markdown_to_styled
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EventId
 from pa.core.models import (
@@ -102,7 +103,7 @@ JOHN_MD_CHARS = 600
 # Token shares per section. The sum is above the budget on purpose: the allocator drops whole
 # sections from the bottom of the priority list until the total fits.
 SHARES: dict[str, int] = {
-    "chat": 90,
+    "chat": 150,
     "dates": 360,
     "notes": 480,
     "sources": 200,
@@ -195,15 +196,20 @@ def new_fence_marker() -> str:
     return secrets.token_hex(4)
 
 
-def _reply_lines(text: str, plan: dict[str, object] | None) -> list[str]:
-    """A past reply for the model: its own words clipped, and the code's record lines (Added,
-    Not done...) whole, because what the code did is what the next turn must not lose."""
+def _split_reply(text: str, plan: dict[str, object] | None) -> tuple[str, list[str]]:
+    """A stored reply as John's own words and the code's record lines at its end."""
     count = (plan or {}).get("record_lines")
     rows = text.split("\n")
     if not isinstance(count, int) or isinstance(count, bool) or not 0 < count < len(rows):
-        return [f"John: {untrusted(text, RECENT_TEXT_CHARS)}"]
-    said = "\n".join(rows[:-count]).strip()
-    kept = [f"Record: {untrusted(row, RECORD_LINE_CHARS)}" for row in rows[-count:]]
+        return text, []
+    return "\n".join(rows[:-count]).strip(), rows[-count:]
+
+
+def _reply_lines(text: str, plan: dict[str, object] | None) -> list[str]:
+    """A past reply for the model: its own words clipped, and the code's record lines (Added,
+    Not done...) whole, because what the code did is what the next turn must not lose."""
+    said, record = _split_reply(text, plan)
+    kept = [f"Record: {untrusted(row, RECORD_LINE_CHARS)}" for row in record]
     return [f"John: {untrusted(said, RECENT_TEXT_CHARS)}", *kept]
 
 
@@ -346,6 +352,7 @@ class ChatContextReader:
         skills: SkillRegistry | None = None,
         shipped_skills: Sequence[ShippedSkill] | Callable[[], Sequence[ShippedSkill]] = (),
         program_skills: Callable[[TrustedContext], Sequence[str]] | None = None,
+        capability_gaps: Callable[[], Sequence[str]] | None = None,
         count_tokens: Callable[[str], int] = estimate_tokens,
         budget: int = PACK_BUDGET,
     ) -> None:
@@ -363,6 +370,10 @@ class ChatContextReader:
         self._shipped = shipped_skills if callable(shipped_skills) else tuple(shipped_skills)
         # The index lines of the programs the owner added (D11.7f): their own words, code-built.
         self._program_skills = program_skills
+        # The optional capabilities that are not available now, each as `name (reason and fix)`,
+        # from the same setup table `john status` reads (D4.17k). A function, so a key stored
+        # while `john run` is up counts at once.
+        self._gaps = capability_gaps
         self._count = count_tokens
         self._budget = budget
         self._agenda = AgendaReader(store.db)
@@ -390,6 +401,7 @@ class ChatContextReader:
         # taken first so new aliases continue after them, and given back if the section is
         # dropped for room (an alias of a reply the model cannot see is not usable).
         recent_draft, replayed = self._recent_section(recent)
+        state.previous_reply = self._previous_reply(recent)
         taken = state.adopt(replayed)
         drafts = [
             self._chat_section(ctx, message_event, language),
@@ -455,7 +467,43 @@ class ChatContextReader:
         if saved:
             draft.lines.append(f"Saved language preference: {untrusted(saved, 120)}.")
             draft.personal = True
+        missing = self._missing_capabilities(ctx)
+        if missing:
+            draft.lines.append(
+                "Not available (say so and give the fix; do not offer them): "
+                + "; ".join(missing)
+                + "."
+            )
         return draft
+
+    def _missing_capabilities(self, ctx: TrustedContext) -> list[str]:
+        """What John cannot do now, written by code. Sources that are not connected are the
+        coverage lines' business (`_sources_section`), so they are not repeated here."""
+        gaps: list[str] = []
+        if self._gaps is not None:
+            with contextlib.suppress(PaError, sqlite3.Error, OSError):
+                gaps.extend(self._gaps())
+        if self._program_skills is not None:
+            try:
+                none_added = not self._program_skills(ctx)
+            except (PaError, sqlite3.Error):
+                none_added = False  # unreadable is not the same as none
+            if none_added:
+                gaps.append("MCP servers (none added)")
+        return gaps
+
+    @staticmethod
+    def _previous_reply(recent: Sequence[Exchange]) -> str | None:
+        """John's newest answered reply in the session, in its own words and normalised, for the
+        exact-repeat check (D4.17k). A fixed failure line or an erased reply is not one."""
+        for exchange in reversed(recent):
+            reply = exchange.reply
+            if reply is None or (reply.plan or {}).get("outcome") != "answered":
+                continue
+            said, _ = _split_reply(reply.text, reply.plan)
+            plain = same_words(markdown_to_styled(said).plain())
+            return plain or None
+        return None
 
     def _channel_text(self, ctx: TrustedContext, message_event: EventId | None) -> str | None:
         if message_event is None:

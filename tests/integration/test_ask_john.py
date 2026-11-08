@@ -108,6 +108,20 @@ def honest(prompt: str) -> str:
     return "It is at 14:00."
 
 
+def distinct_answers() -> Callable[[str], str]:
+    """A chat model whose every answer differs from the one before. An exact repeat of the
+    previous reply is re-asked once (D4.17k), so a test that counts one model call per question
+    must not answer two questions with the same words."""
+    count = 0
+
+    def answer(prompt: str) -> str:
+        nonlocal count
+        count += 1
+        return f"It is at 14:00 (answer {count})."
+
+    return answer
+
+
 @dataclass
 class Models:
     """One scripted model for all three roles. `ask` and `profile` return the JSON object to
@@ -284,7 +298,10 @@ async def test_greetings_and_thanks_are_a_message_to_the_chat_agent_with_typing(
 ) -> None:
     """AD-30: no greeting table. "hello", "thanks" and "approve that" are stored as questions, the
     model answers them, and the typing action is sent while it works."""
-    models = Models(ask=lambda prompt: "Hello! How can I help?")
+    # Each answer differs from the one before: an exact repeat of the previous reply is re-asked
+    # once (D4.17k), and this test counts one model call per question.
+    answers = iter(["Hello! How can I help?", "You are welcome.", "That needs your own tap."])
+    models = Models(ask=lambda prompt: next(answers))
     world = ask_world(prepared, models)
     async with running(world.supervisor):
         (hello,) = await say_and_wait(world, "hello")
@@ -484,7 +501,7 @@ async def test_a_question_erased_while_the_model_works_is_not_answered(
 async def test_over_the_hourly_cap_the_owner_gets_a_fixed_line_and_the_model_is_not_called(
     prepared: Prepared,
 ) -> None:
-    models = Models()
+    models = Models(ask=distinct_answers())
     world = ask_world(prepared, models, ask_rate_per_hour=2)
     async with running(world.supervisor):
         await say_and_wait(world, QUESTION)
@@ -639,7 +656,7 @@ async def test_questions_are_served_before_queued_triage_work(
 ) -> None:
     monkeypatch.setattr(runtime_module, "ASK_YIELD_MAX_S", 3600.0)
     release = anyio.Event()
-    models = Models()
+    models = Models(ask=distinct_answers())
     state = {"first": True}
 
     async def hold_first_question() -> None:

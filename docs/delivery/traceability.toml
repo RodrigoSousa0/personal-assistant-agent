@@ -1104,6 +1104,21 @@ tests = [
 ]
 gap = "D4.17j (owner decisions 8 Nov, Learn then tell me): the chat skill tool only views (a write is a quiet invalid_input refusal that counts as a tool call and stores nothing), and a background learner (skill-learner.agent.md, tool-free, typed, one call per look, at most every 6 hours and only after 3 new owner messages, 4 calls a day, one learned skill a day, 24 skills in all) drafts one skill from at least 3 distinct untainted owner turns, writes it with derived_from and history, and Telegram shows one notice with an Undo button that removes it and keeps the history. Erasing a cited owner turn or /forget chat removes the skill through the existing chat_skill_derivations (no migration). Proven offline against a scripted model, the real tap handler and the supervisor. NOT DONE or not verified: no real-model run (the laptop must measure whether the 4B model drafts a sensible skill from three similar requests, drafts none from a single remember, and rerun tests/local/test_chat_local.py three times; the remember test now asserts no skill call); the Undo book is in memory, so a restart or ten minutes ends the button (the skill stays in /skills); the notice is Telegram only (the terminal shows the skill in john skills); the notice language is English until the learner is told the owner language; the workflow half of AD-33 (one tap to switch on a tested workflow) is D7.4 below; drafting and testing it alone is not built."
 
+[tasks."D4.17k"]
+status = "partial"
+decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
+code = [
+    "src/pa/agents/chat_context.py",
+    "src/pa/agents/chat_web.py",
+    "src/pa/agents/chat_tools.py",
+    "src/pa/agents/chat_state.py",
+    "src/pa/agents/chat.py",
+    "src/pa/ops/runtime.py",
+    "src/pa/app.py",
+]
+tests = ["tests/integration/test_chat_honest.py", "tests/local/test_chat_local.py"]
+gap = "D4.17k (owner feedback 8 Nov, say plainly what John cannot do): the pack's chat section carries one code-written line naming what is not available with its fix (web search: not set up gives john onboard web, turned off gives PA_WEB_SEARCH; no MCP servers added), every search result starts with a code-written local-scope line, an exact repeat of the previous answered reply (whitespace and case aside) gets one re-ask that is charged to the episode and skipped when no request is left, and an unreliable or model-unavailable turn stores a content-free reason code and class in plan_json and one activity line. Proven offline. NOT DONE or not verified: the john.agent.md template is unchanged; the two new local-model tests are added but not run (the laptop must run tests/local/test_chat_local.py three times, because the pack header changed); flight search is not setup-gated in chat so it has no line; a repeat that is not word for word is not caught."
+
 [tasks."D5.8"]
 decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
 status = "partial"
