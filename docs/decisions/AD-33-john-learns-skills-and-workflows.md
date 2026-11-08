@@ -15,8 +15,9 @@
   by John AI" in `/skills`, where it can be turned off or deleted. In a single chat turn John no
   longer writes skills, so "remember X" cannot create junk.
 - **Workflows, "Draft and test alone, one tap to switch on".** John may draft and test a workflow
-  by himself and the owner switches it on with one tap. This is a later slice; nothing here builds
-  it, and nothing here blocks it (see Boundaries).
+  by himself and the owner switches it on with one tap. Part 2 (the one tap) is built, see
+  "Built: the switch-on tap" below; drafting and testing alone is not (nothing records a passed
+  report for a drafted candidate yet).
 
 ## Evidence
 
@@ -84,3 +85,26 @@ place to decide that a skill should exist: a single "remember" is a fact, not a 
 - The Undo is open for ten minutes. After that the owner uses `/skills`.
 - Not verified on the real model: whether the 4B model drafts sensible skills, and how often it
   drafts none when it should. The laptop measures it; offline tests prove the rules around it.
+
+## Built: the switch-on tap (D7, 8 Nov 2026)
+
+- **When.** A supervisor step (every 5 minutes, no model call) reads the registry. For each skill
+  it takes the newest validated version whose own stored report passed, when the skill has no
+  active version, the version is not an imported blueprint and learning is in `development` mode.
+  A candidate, a rejected or a suspended version is never offered.
+- **The notice.** One code-written message, `⚙️ I learned a workflow: <name> v<N> (reads|changes) —
+  <goal>`, then the stored steps (cut at 1,800 characters), with a Switch on and a Not now button.
+  Both carry the same one-use code (`ConfirmationBook`, ten minutes) bound to owner, channel, chat
+  and the exact `(name, version, content_hash)`; the notice intent names the version, so a version
+  is offered once, tapped or not, also after a restart.
+- **Switch on** reaches `SkillRegistry.activate` only through `SkillListing.switch_on_offered`,
+  which refuses (writing nothing) unless the stored version still has the shown hash, is
+  validated, is the newest that passed, and the skill has no active version; the consent is made
+  there from the tap handler's own context. The worker, the agents and the sweep never import the
+  module that holds the tap (`tests/policy/test_skill_boundaries.py`).
+- **Not now** writes nothing. A replayed, expired, foreign (owner, channel or chat) or altered tap
+  does nothing; a version validated after the notice makes the tap refuse.
+- **Not built.** No code records a passed report for a drafted candidate (the development validator
+  was deleted at D7.3), and the learning review is not scheduled, so nothing reaches this notice
+  until a validator exists. Pending codes are in memory: after a restart the owner uses
+  `/skills enable <name>`.

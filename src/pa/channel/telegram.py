@@ -205,6 +205,8 @@ BUTTON_LABELS: dict[ButtonKind, str] = {
     ButtonKind.SOURCE_YES: "\u2705",
     ButtonKind.SOURCE_NO: "\u2716\ufe0f",
     ButtonKind.SKILL_UNDO: "\u21a9\ufe0f",  # leftwards arrow with hook
+    ButtonKind.WF_ON: "\u25b6\ufe0f",  # play: switch the workflow on
+    ButtonKind.WF_NO: "\u23f8\ufe0f",  # pause: not now
 }
 MAX_CALLBACK_DATA_BYTES = 64  # Bot API limit for `callback_data`
 MAX_CALLBACK_ID_CHARS = 64

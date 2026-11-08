@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 from pa.channel.confirmations import clean_preview
 from pa.channel.result_lines import not_done, object_line
+from pa.channel.workflow_switch import WorkflowSwitchOns
 from pa.core.canonical import payload_hash
 from pa.core.clock import Clock
 from pa.core.models import TrustedContext
@@ -84,6 +85,9 @@ class SkillUndos:
         self._book: ConfirmationBook[LearnedSkill] = (
             book if book is not None else ConfirmationBook(clock)
         )
+        # The offers to switch on a tested workflow (AD-33 part 2) wait in a book of their own, so
+        # the one tap handler and the one supervisor step that hold this object share them.
+        self.workflows = WorkflowSwitchOns(clock)
 
     def offer(self, binding: Binding, learned: LearnedSkill) -> str:
         """Hold an undo for `learned` under a fresh code for this chat and return the code, for

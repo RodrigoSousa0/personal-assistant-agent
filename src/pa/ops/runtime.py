@@ -89,6 +89,7 @@ from pa.channel.skill_notices import TelegramSkillNotices
 from pa.channel.telegram import TelegramApiError
 from pa.channel.tools_commands import TELEGRAM_CHANNEL
 from pa.channel.transport_language import DEFAULT_LANGUAGE, TransportLanguages
+from pa.channel.workflow_switch import offer_pending
 from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
@@ -244,6 +245,7 @@ IDLE_CAP_S = 60.0  # a model-work step that finds nothing backs off to this, nev
 ASK_IDLE_S = 30.0  # the ask step's fallback look for a stored question (the poller wakes it)
 ASK_STALE_AFTER = STALE_QUESTION_AFTER  # an older question gets no late answer
 LEARNER_CHECK_S = 600.0  # the skill learner asks whether a look is due this often (AD-33)
+WORKFLOW_OFFER_CHECK_S = 300.0  # how often tested workflows are looked for (AD-33 part 2)
 ASK_YIELD_S = 0.5  # background model work re-checks for a waiting question this often...
 ASK_YIELD_MAX_S = 20.0  # ...for at most this long, so a stuck ask step cannot starve triage
 ASK_MAX_ATTEMPTS = 2  # unexpected failures of one question before it gets the fixed reply
@@ -1083,6 +1085,7 @@ class Supervisor:
                 tg.start_soon(self._forever, "owner_facts", self._facts_step)
             if self._ask.skill_undos is not None:
                 tg.start_soon(self._forever, "skill_learner", self._skill_learner_step)
+                tg.start_soon(self._forever, "workflow_offers", self._workflow_offer_step)
         tg.start_soon(self._forever, "owner_channel", self._poller_step)
 
     async def _reopen_channel(self) -> bool:
@@ -1886,6 +1889,22 @@ class Supervisor:
         if outcome.unavailable:
             return TRIAGE_UNAVAILABLE_WAIT_S
         return LEARNER_CHECK_S
+
+    async def _workflow_offer_step(self) -> float:
+        """Tell the owner about a workflow whose checks passed, with a Switch on button (AD-33
+        part 2). No model call and no write: it reads the registry and sends at most one notice
+        per version. Switching on is the owner's tap (`pa.channel.workflow_switch`)."""
+        deps = self._ask
+        undos = None if deps is None else deps.skill_undos
+        channel = self._channel
+        if undos is None or channel is None:
+            return WORKFLOW_OFFER_CHECK_S
+        adapter = channel.adapter
+        await self._parts.blocking(
+            lambda: offer_pending(self._ask_ctx, self.store, adapter, self._clock, undos.workflows)
+        )
+        self.health.ok("workflow_offers")
+        return WORKFLOW_OFFER_CHECK_S
 
     async def _answer_expired(self, deps: AskDeps, channel: OwnerChannelPort) -> None:
         """Questions too old to answer (the machine slept, or the model work ahead of them took

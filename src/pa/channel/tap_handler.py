@@ -76,6 +76,7 @@ from pa.channel.tools_commands import (
     ToolsService,
 )
 from pa.channel.workflow_notices import matches, parse_workflow_ref
+from pa.channel.workflow_switch import WF_NO_PREFIX, WF_ON_PREFIX
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.models import (
     ActionState,
@@ -205,6 +206,8 @@ class ButtonTapHandler:
             ButtonKind.SOURCE_YES,
             ButtonKind.SOURCE_NO,
             ButtonKind.SKILL_UNDO,
+            ButtonKind.WF_ON,
+            ButtonKind.WF_NO,
         }:
             self._end_source_request(notice)
         return outcome
@@ -287,6 +290,8 @@ class ButtonTapHandler:
                 return self._source_choice(tap, button)
             case ButtonKind.SKILL_UNDO:
                 return self._skill_undo(tap, button)
+            case ButtonKind.WF_ON | ButtonKind.WF_NO:
+                return self._workflow_choice(tap, button)
 
     # --- the buttons -------------------------------------------------------------------------
 
@@ -534,6 +539,26 @@ class ButtonTapHandler:
         )
         self._tell(tap, answer.line, kind=f"skill_{tap.callback_id}")
         return TapOutcome(TapAnswer.OK if answer.removed else TapAnswer.NO)
+
+    def _workflow_choice(self, tap: ButtonTap, button: NoticeButton) -> TapOutcome:
+        """Switch on or Not now for a tested workflow John AI drafted (AD-33 part 2). The token is
+        the one-use code of an offer held for this owner and this chat; the owner's identity is
+        the handler's own context, which the transport built, never the button. An old, used,
+        foreign or replayed code changes nothing, and the keyboard goes either way."""
+        skills = self._skills
+        if skills is None:
+            return TapOutcome(TapAnswer.NO)
+        binding = Binding(self._ctx.owner_id, TELEGRAM_CHANNEL, tap.chat_id)
+        if button.kind is ButtonKind.WF_ON:
+            code = button.token_id[len(WF_ON_PREFIX) :]
+            answer = skills.workflows.switch_on(
+                self._ctx, self._store, binding, code, language=tap.language
+            )
+        else:
+            code = button.token_id[len(WF_NO_PREFIX) :]
+            answer = skills.workflows.not_now(binding, code, language=tap.language)
+        self._tell(tap, answer.line, kind=f"workflow_{tap.callback_id}")
+        return TapOutcome(TapAnswer.OK if answer.switched else TapAnswer.NO)
 
     # --- a confirm tap that is delivered twice ------------------------------------------------
 

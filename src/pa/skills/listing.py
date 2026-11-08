@@ -228,6 +228,27 @@ class SkillListing:
             return self._switch_procedure(ctx, name, on, version)
         return _unknown(name)
 
+    def switch_on_offered(
+        self, ctx: TrustedContext, name: str, version: str, content_hash: str
+    ) -> SkillsReply:
+        """The one tap on a workflow notice (AD-33 part 2): switch on exactly the version the
+        owner was shown. Refused, and nothing written, unless that version is still stored with
+        the hash shown, is validated, and is the newest one whose own report passed, and the
+        skill has no active version. The context is built by the transport from the owner's own
+        channel; `/skills enable` reaches the same registry call."""
+        require_owner_channel(ctx)
+        stored = self._registry.get_version(ctx, name, version)
+        if (
+            stored is None
+            or stored.content_hash != content_hash
+            or stored.state is not SkillVersionState.VALIDATED
+            or any(s.name == name for s in self._shipped)
+            or self._registry.scope_of(ctx, name) is not SkillScope.PROCEDURE
+            or self._registry.active_version(ctx, name) is not None
+        ):
+            return SkillsReply(f"\u2717 {name} cannot be turned on as shown.", refused=True)
+        return self._switch_procedure(ctx, name, True, version)
+
     def _switch_procedure(
         self, ctx: TrustedContext, name: str, on: bool, asked: str | None = None
     ) -> SkillsReply:
