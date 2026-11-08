@@ -1310,11 +1310,31 @@ skin, a restart verb for `john update`.
 
 ## 10. Decisions for Rodrigo
 
-| # | Question | Proposal |
-|---|---|---|
-| 1 | Default skin | `harbor` (teal and coral). `ember` is the warmer, Hermes-like alternative |
-| 2 | Add prompt_toolkit | Yes (8.1); without it Windows gets no completion, history or menus |
-| 3 | Emoji in the terminal | Only as the first symbol of result lines, on terminals that draw them (1.3) |
-| 4 | Menus on by default | Yes, with `JOHN_MENUS=off` for typing only |
-| 5 | Activity lines while John AI answers (seam b) | Yes, content-free; the session works without them |
-| 6 | Restart after `john update` | A `john service restart` verb would give the `!` row its fix line; out of D11.9 |
+Decided by Rodrigo on 8 November 2026 (the proposal column is what this design first suggested).
+
+| # | Question | Proposal | Decision |
+|---|---|---|---|
+| 1 | Default skin | `harbor` (teal and coral). `ember` is the warmer, Hermes-like alternative | **`ember`.** `harbor` and `ansi` stay available, and `mono` comes from `NO_COLOR` (or by choice). The rule of 1.2 that picks `ansi` on a 16-colour terminal or an unknown background is unchanged |
+| 2 | Add prompt_toolkit | Yes (8.1); without it Windows gets no completion, history or menus | **Yes.** It lands in D11.9c; D11.9a and D11.9b need no new dependency |
+| 3 | Emoji in the terminal | Only as the first symbol of result lines, on terminals that draw them (1.3) | **Whatever looks and works best:** the emoji markers where the terminal draws emoji, and the v1 one-cell and ASCII glyphs otherwise. Detection is the one of 1.3 (`Profile.emoji`) |
+| 4 | Menus on by default | Yes, with `JOHN_MENUS=off` for typing only | **Yes** (D11.9d) |
+| 5 | Activity lines while John AI answers (seam b) | Yes, content-free; the session works without them | **Yes** (D11.9c) |
+| 6 | Restart after `john update` | A `john service restart` verb would give the `!` row its fix line; out of D11.9 | Still open: out of D11.9 |
+
+### Built so far
+
+- **D11.9a** (identity): `theme.py` (skins, role tables, 256 values, glyphs, result-marker tiers,
+  profile detection of colour system, polarity, emoji and screen reader), `art.py`, `prefs.py`
+  (`cli.json`), `john skin [name]`, `john theme [dark|light|auto]`, the "This terminal" group of
+  `john doctor`, and the small banner on `john --help` at a terminal. `/skin` and `/theme` inside
+  the session are not built: changing the skin mid-session needs the prompt to be rebuilt, which is
+  D11.9c.
+- **D11.9b** (screens and replies): the title strip on every screen that had a title line and on
+  `help` and `update`, the error card (an unexpected error, a refused update, an error category,
+  a failed required setup step), the welcome banner, progress bar and step rules of `onboard`, the
+  first-run card with the small banner, and the reply label, gutter and record bars of the
+  session, fed by the structured reply of seam a (`pa.cli.reply.Reply`).
+- Not yet: the plan rail list and the pinned `Start?` choice bar of the welcome (they belong to
+  the D11.7 flow, which is not built on this branch), the input rule, toolbar, completion and menus
+  (D11.9c and D11.9d), and the `Keys` block of `/help` (it names keys that exist only with
+  prompt_toolkit).

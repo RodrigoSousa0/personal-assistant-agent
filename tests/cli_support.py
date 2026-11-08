@@ -22,11 +22,45 @@ NOW = datetime(2026, 10, 28, 13, 32, tzinfo=UTC)  # 14:32 in Brussels (CET)
 SNAPSHOTS = Path(__file__).parent / "snapshots" / "cli"
 
 PROFILES: dict[str, dict[str, object]] = {
+    # v1: what a pipe gets (no art, no strip); the pinned plain-pipe snapshots live here.
     "plain80": {"unicode": True, "width": 80, "color": False},
     "ascii80": {"unicode": False, "width": 80, "color": False},
     "plain60": {"unicode": True, "width": 60, "color": False},
     "ascii60": {"unicode": False, "width": 60, "color": False},
     "color80": {"unicode": True, "width": 80, "color": True},
+    # v2 (D11.9): a terminal, so art, title strips, rules, gutter and record bars are drawn.
+    "strip80": {"unicode": True, "width": 80, "color": False, "decor": True},
+    "strip60": {"unicode": True, "width": 60, "color": False, "decor": True},
+    "mono80": {"unicode": True, "width": 80, "color": False, "decor": True, "styles": True},
+    "ember80": {"unicode": True, "width": 80, "color": True, "decor": True, "skin": "ember"},
+    "ember_light80": {
+        "unicode": True,
+        "width": 80,
+        "color": True,
+        "decor": True,
+        "skin": "ember",
+        "polarity": "light",
+    },
+    "harbor80": {"unicode": True, "width": 80, "color": True, "decor": True, "skin": "harbor"},
+    "narrow60": {"unicode": True, "width": 60, "color": True, "decor": True, "skin": "ember"},
+    "ansi80": {"unicode": True, "width": 80, "color": True, "decor": True, "skin": "ansi"},
+    "emoji80": {
+        "unicode": True,
+        "width": 80,
+        "color": True,
+        "decor": True,
+        "skin": "ember",
+        "emoji": True,
+    },
+    "ascii79": {
+        "unicode": False,
+        "width": 79,
+        "color": True,
+        "decor": True,
+        "skin": "ansi",
+        "legacy": True,
+    },
+    "sr80": {"unicode": True, "width": 80, "color": False, "screen_reader": True},
 }
 
 
@@ -35,15 +69,23 @@ def make_profile(name: str = "plain80", width: int | None = None) -> Profile:
     w = width or int(str(spec["width"]))
     unicode_ok = bool(spec["unicode"])
     color = bool(spec["color"])
+    skin = str(spec.get("skin", "ansi" if color else "mono"))
+    named = skin in {"ember", "harbor"}
     return Profile(
         color=color,
-        styles=color,
+        styles=bool(spec.get("styles", color)),
         unicode=unicode_ok,
         live=False,
-        legacy=False,
+        legacy=bool(spec.get("legacy", False)),
         width=w,
         compact=w < 72,
         glyphs=UNICODE if unicode_ok else ASCII,
+        color_system="truecolor" if named else "standard",
+        polarity=str(spec.get("polarity", "dark")) if named else None,
+        skin=skin,
+        emoji=bool(spec.get("emoji", False)),
+        screen_reader=bool(spec.get("screen_reader", False)),
+        decor=bool(spec.get("decor", False)),
     )
 
 
@@ -68,6 +110,7 @@ def make_ui(
 def assert_snapshot(name: str, text: str, profile: str = "plain80") -> None:
     """Compare `text` with the stored rendering, or write it when `UPDATE_SNAPSHOTS=1`."""
     path = SNAPSHOTS / f"{name}.{profile}.txt"
+    text = text.replace("\x1b", "<ESC>")  # a coloured snapshot stays readable and diffable
     if os.environ.get("UPDATE_SNAPSHOTS") == "1" or not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")

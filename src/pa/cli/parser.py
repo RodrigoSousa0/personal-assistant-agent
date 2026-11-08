@@ -11,8 +11,13 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import os
 import re
-from typing import NoReturn
+import sys
+from typing import TYPE_CHECKING, NoReturn, TextIO, cast
+
+if TYPE_CHECKING:  # annotation only
+    from _typeshed import SupportsWrite
 
 __all__ = [
     "DEVELOPER",
@@ -52,6 +57,8 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
     ("onboard", "[section]", "Set up John AI step by step"),
     ("run", "", "Start John AI and keep it running"),
     ("doctor", "", "Check this computer"),
+    ("skin", "[name]", "Choose the colours: ember, harbor, ansi or mono"),
+    ("theme", "[dark|light|auto]", "Say whether your terminal background is dark or light"),
     ("logs", "", "Recent activity: what ran and what changed"),
     ("pairing", "list | approve", "Approve the Telegram account that asked"),
     ("sources", "[<action>]", "Which WhatsApp chats are read; show, test, disconnect"),
@@ -79,6 +86,7 @@ _OPTIONS = (
     ("--json", "One JSON document, for scripts"),
     ("--no-color", "No colour (NO_COLOR=1 does the same)"),
     ("--ascii", "Plain ASCII symbols"),
+    ("--screen-reader", "No art or animation, numbered menus"),
     ("-v, --verbose", "Add internal names"),
     ("--version", "Show the version"),
     ("-h, --help", "Show this help; `john <command> --help` shows one command"),
@@ -156,6 +164,14 @@ _INVALID_CHOICE = re.compile(r"invalid choice: '([^']*)'")
 _REQUIRED = re.compile(r"the following arguments are required: (.+)")
 
 
+def _is_terminal(stream: object) -> bool:
+    isatty = getattr(stream, "isatty", None)
+    try:
+        return bool(isatty()) if callable(isatty) else False
+    except (ValueError, OSError):
+        return False
+
+
 class ProgramParser(argparse.ArgumentParser):
     """`argparse.ArgumentParser` with the program's words for a usage error and, for `john`, a
     curated root help. Parsing is argparse's own."""
@@ -164,6 +180,21 @@ class ProgramParser(argparse.ArgumentParser):
         if " " not in self.prog and self.prog == "john":
             return john_help()
         return super().format_help()
+
+    def print_help(self, file: SupportsWrite[str] | None = None) -> None:
+        """On a terminal the root help of `john` is drawn with the small banner and colour; the
+        words are `john_help()`'s, byte for byte once the decoration is removed (P12). Anywhere
+        else, and for every other command, it is the plain text."""
+        stream = file if file is not None else sys.stdout
+        if self.prog == "john" and _is_terminal(stream):
+            from pa.cli import screens
+            from pa.cli.main import build_ui
+
+            ui = build_ui(cast(TextIO, stream), os.environ)
+            if ui.profile.decor:
+                screens.draw_john_help(ui, john_help(), [name for name, _ in help_rows()])
+                return
+        super().print_help(file)
 
     def error(self, message: str) -> NoReturn:
         friendly = self._friendly(message)
