@@ -2925,16 +2925,20 @@ filtered. Offline, against the fake Gmail API (`tests/unit/test_gmail_filter.py`
 
   | Signal | Why it is safe |
   |---|---|
-  | `List-Unsubscribe` present | RFC 2369; bulk senders must set it; a person writing to the owner does not |
   | `List-Id` present | RFC 2919; list software only |
   | `Precedence: bulk`, `list`, `junk` | RFC 2076 list and mass-mailer marker; any other value passes |
   | `Auto-Submitted` other than `no` | RFC 3834; a human message is `no` or has no header |
-  | `X-Auto-Response-Suppress` with `all`, `oof`, `autoreply` | Exchange's marker on automated mail |
+
+  **Not signals (owner decision, "careful"):** `List-Unsubscribe` alone and
+  `X-Auto-Response-Suppress`. Airline bookings, bank notices and calendar invites often carry them,
+  so a message with only those is read. Shop and app notifications that get through are blocked with
+  `exclude-sender`.
 
   The owner's own mail is exempt only when From is the mailbox **and** Gmail labels it `SENT` (the
   test that makes a message owner-authored); an inbound message that writes the owner's address in
   From is a spoof and is filtered like any other. One reason per message, in the order of the
-  table, so the counters add up.
+  table, so the counters add up. `recheck-mail` calls the same `classify_bulk`, so the stored-mail
+  re-check and the adapter cannot disagree (`test_the_recheck_and_the_adapter_apply_the_same_rule`).
 - **What is kept.** Nothing of the message: no event, no body, no quarantine row. A counter per
   reason and per Brussels day in `<data dir>\gmail\filtered-mail.json` (14 days kept). A page read
   again after a failure counts its filtered messages again (the counter is "decisions made").
@@ -2956,7 +2960,7 @@ filtered. Offline, against the fake Gmail API (`tests/unit/test_gmail_filter.py`
   anything.
 - **Mail stored before the filter: `john sources recheck-mail`** (choice (a), no migration). Headers
   were not stored, so the command asks Gmail for them again (`messages.get`, `format=metadata`,
-  only `From` and the five gate headers; no body) for each stored, current, not retracted message
+  only `From` and the three gate headers; no body) for each stored, current, not retracted message
   whose triage has not reached a final state, one call at a time at 10 a second, and retracts the
   bulk ones as above (`filtered:<reason>`). Cost: one call (5 quota units) per such message, at most
   one per stored message, so about 609 calls (about a minute) for the mailbox that motivated it,
@@ -2973,5 +2977,5 @@ filtered. Offline, against the fake Gmail API (`tests/unit/test_gmail_filter.py`
   headers (a booking sent through a mailing system) is the known risk, and the remedy is to forward
   it to yourself (the forwarded copy has no list headers, and it is from your own address).
 - **Not verified:** whether real Calendar invitations, booking confirmations or bank notices carry
-  `Auto-Submitted` or `List-Unsubscribe` and are therefore filtered; the live `format=metadata`
+  `List-Id`, `Precedence: bulk` or `Auto-Submitted` and are therefore filtered; the live `format=metadata`
   call. Run a first `john run` on the owner's mailbox and read the counters before relying on it.

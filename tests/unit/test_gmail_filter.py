@@ -34,17 +34,12 @@ NOON = datetime(2026, 11, 8, 12, tzinfo=UTC)
 @pytest.mark.parametrize(
     ("headers", "reason"),
     [
-        (BulkHeaders(list_unsubscribe="<mailto:u@example.test>"), BulkReason.LIST_UNSUBSCRIBE),
-        (BulkHeaders(list_unsubscribe=""), BulkReason.LIST_UNSUBSCRIBE),  # presence, not content
         (BulkHeaders(list_id="<news.example.test>"), BulkReason.LIST_ID),
         (BulkHeaders(precedence="bulk"), BulkReason.PRECEDENCE),
         (BulkHeaders(precedence=" List "), BulkReason.PRECEDENCE),
         (BulkHeaders(precedence="JUNK"), BulkReason.PRECEDENCE),
         (BulkHeaders(auto_submitted="auto-generated"), BulkReason.AUTO_SUBMITTED),
         (BulkHeaders(auto_submitted="auto-replied; owner=x"), BulkReason.AUTO_SUBMITTED),
-        (BulkHeaders(auto_response_suppress="All"), BulkReason.AUTO_RESPONSE_SUPPRESS),
-        (BulkHeaders(auto_response_suppress="DR, OOF"), BulkReason.AUTO_RESPONSE_SUPPRESS),
-        (BulkHeaders(auto_response_suppress="AutoReply"), BulkReason.AUTO_RESPONSE_SUPPRESS),
     ],
 )
 def test_each_header_signal_marks_a_message_bulk(headers: BulkHeaders, reason: BulkReason) -> None:
@@ -59,11 +54,18 @@ def test_each_header_signal_marks_a_message_bulk(headers: BulkHeaders, reason: B
         BulkHeaders(precedence=""),
         BulkHeaders(auto_submitted="no"),
         BulkHeaders(auto_submitted=" No ; x=y"),
-        BulkHeaders(auto_response_suppress="DR, RN"),  # delivery-report flags are not bulk
     ],
 )
 def test_a_normal_message_or_a_non_bulk_value_passes(headers: BulkHeaders) -> None:
     assert classify_bulk(headers) is None
+
+
+def test_the_headers_the_owner_decided_against_are_not_part_of_the_record() -> None:
+    """List-Unsubscribe alone and X-Auto-Response-Suppress are not signals: the gate has no field
+    for them, so no value of either can filter a message (the HTTP test proves a message that
+    carries only those parses to an empty record)."""
+    assert {f for f in BulkHeaders.__slots__} == {"list_id", "precedence", "auto_submitted"}
+    assert classify_bulk(BulkHeaders()) is None
 
 
 def test_one_reason_per_message_in_a_fixed_order() -> None:
@@ -159,13 +161,13 @@ def test_an_oversized_list_file_fails_closed(tmp_path: Path) -> None:
 def test_counters_add_per_reason_and_day_and_keep_no_content(tmp_path: Path) -> None:
     clock = VirtualClock(NOON)
     counters = FilterCounters(tmp_path, clock)
-    counters.record({BulkReason.LIST_UNSUBSCRIBE: 2, BulkReason.PRECEDENCE: 1})
-    counters.record({BulkReason.LIST_UNSUBSCRIBE: 35})
+    counters.record({BulkReason.LIST_ID: 2, BulkReason.PRECEDENCE: 1})
+    counters.record({BulkReason.LIST_ID: 35})
     counters.record({})
-    assert counters.today() == {"list_unsubscribe": 37, "precedence": 1}
+    assert counters.today() == {"list_id": 37, "precedence": 1}
     assert counters.total_today() == 38
     stored = json.loads((tmp_path / "filtered-mail.json").read_text(encoding="utf-8"))
-    assert stored == {"days": {"2026-11-08": {"list_unsubscribe": 37, "precedence": 1}}}
+    assert stored == {"days": {"2026-11-08": {"list_id": 37, "precedence": 1}}}
 
 
 def test_counters_roll_over_at_the_owners_local_midnight(tmp_path: Path) -> None:

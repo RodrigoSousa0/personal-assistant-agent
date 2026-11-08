@@ -37,11 +37,9 @@ MAILBOX = "owner@example.test"
 NOW = datetime(2026, 10, 26, 8, tzinfo=UTC)
 
 SIGNALS = {
-    "list_unsubscribe": BulkHeaders(list_unsubscribe="<https://shop.example.test/u>"),
     "list_id": BulkHeaders(list_id="<deals.shop.example.test>"),
     "precedence": BulkHeaders(precedence="bulk"),
     "auto_submitted": BulkHeaders(auto_submitted="auto-generated"),
-    "auto_response_suppress": BulkHeaders(auto_response_suppress="All"),
 }
 MARKER_BODY = "synthetic body text that must never be stored"
 
@@ -138,12 +136,12 @@ async def test_an_inbound_message_that_only_writes_the_owners_address_is_filtere
 ) -> None:
     """From is a header anyone can write: only a SENT label makes it the owner's."""
     api = FakeGmailApi()
-    api.add_message("m_spoof", from_=f"Owner <{MAILBOX}>", bulk=SIGNALS["list_unsubscribe"])
+    api.add_message("m_spoof", from_=f"Owner <{MAILBOX}>", bulk=SIGNALS["list_id"])
 
     result = await page(adapter(api, tmp_path))
 
     assert result.items == ()
-    assert counts(tmp_path) == {"list_unsubscribe": 1}
+    assert counts(tmp_path) == {"list_id": 1}
 
 
 @pytest.mark.anyio
@@ -241,7 +239,7 @@ async def test_rebuild_and_incremental_filter_the_same_messages(tmp_path: Path) 
 @pytest.mark.anyio
 async def test_a_label_readd_of_a_bulk_message_is_filtered_too(tmp_path: Path) -> None:
     api = FakeGmailApi()
-    api.add_message("m1", labels=("INBOX", "STARRED"), bulk=SIGNALS["list_unsubscribe"])
+    api.add_message("m1", labels=("INBOX", "STARRED"), bulk=SIGNALS["list_id"])
     start = str(api.history_id)
     api.remove_label("m1", "INBOX")
     api.add_label("m1", "INBOX")
@@ -249,4 +247,4 @@ async def test_a_label_readd_of_a_bulk_message_is_filtered_too(tmp_path: Path) -
     result = await page(adapter(api, tmp_path), start)
 
     assert all(i.event.event_kind.value != "email" for i in result.items)  # no text comes back
-    assert counts(tmp_path) == {"list_unsubscribe": 1}
+    assert counts(tmp_path) == {"list_id": 1}

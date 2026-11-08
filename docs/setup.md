@@ -389,14 +389,18 @@ before anything reads it. Gmail's Promotions and Social tabs were already left o
 any message that carries one of these headers is dropped when it is fetched (the Updates tab is
 still read, only the bulk part of it is not):
 
-- `List-Unsubscribe` or `List-Id` (mailing lists, newsletters, shop and app notifications);
+- `List-Id` (mailing lists and newsletters);
 - `Precedence: bulk`, `list` or `junk`;
-- `Auto-Submitted` with any value but `no` (machine-written mail);
-- `X-Auto-Response-Suppress` with `All`, `OOF` or `AutoReply`.
+- `Auto-Submitted` with any value but `no` (machine-written mail).
+
+`List-Unsubscribe` on its own does **not** filter a message, and neither does
+`X-Auto-Response-Suppress`: airline bookings, bank notices and calendar invites often carry them,
+and losing one of those costs more than reading a shop notice. Shop and app notifications that get
+through are blocked one sender at a time with `exclude-sender` (below).
 
 These are header checks only: no subject, no wording. Mail you sent yourself is never filtered. A
 filtered message is not stored (no event, no text); John AI keeps only a count per reason and per
-day. `john status` and `john sources show gmail` show it, for example `bulk mail filtered (37
+day. `john status` and `john sources show gmail` show it, for example `bulk mail filtered (12
 today)`. Nothing is silent.
 
 Add your own exclusions with exact addresses or whole domains:

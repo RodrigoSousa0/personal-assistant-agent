@@ -40,6 +40,7 @@ from pa.core.models import (
     ConnectionState,
     JobKind,
     JobState,
+    ProviderPage,
     RuntimeMode,
     TrustedChannel,
     WindowState,
@@ -52,12 +53,13 @@ from pa.ingest.triage import build_triage_context
 from pa.ops.mail_filter import recheck_stored_bulk
 from pa.ops.source_admin import SourceActions
 from pa.web.confirm import Binding
+from tests.contract.test_gmail_bulk_filter import batch
 from tests.integration.test_gmail_sync import CONN, CTX, MAILBOX, OWNER, T0, T1, T2
 from tests.unit.test_owner_router import msg, router
 
 MARKER = "synthetic body that must never be stored for filtered mail"
 PROMO = "Promo <promo@shop.example.test>"
-LIST = BulkHeaders(list_unsubscribe="<https://shop.example.test/u>")
+LIST = BulkHeaders(list_id="<deals.shop.example.test>")
 
 
 @pytest.fixture
@@ -164,7 +166,7 @@ async def test_a_filtered_message_is_no_event_and_no_body_only_a_counter(
     assert all(MARKER not in body for body in bodies)
     assert quarantined == 0  # not an "unreadable item": it was a decision, not a failure
     assert FilterCounters(folder, VirtualClock(T0)).today() == {
-        "list_unsubscribe": 3,
+        "list_id": 3,
         "auto_submitted": 1,
     }
 
@@ -406,8 +408,7 @@ async def test_the_gmail_detail_and_status_show_the_counts_and_the_excluded_send
     ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
     detail = tools.handle(ctx, ToolsAction.SOURCE, "gmail", binding=Binding(OWNER, "c", "c")).text
     assert (
-        "Bulk mail filtered today: 4 (excluded_sender 1, list_unsubscribe 3). Excluded senders: 1."
-        in detail
+        "Bulk mail filtered today: 4 (excluded_sender 1, list_id 3). Excluded senders: 1." in detail
     )
 
     counts, senders = summary(folder, VirtualClock(T0))
@@ -426,7 +427,7 @@ async def test_the_gmail_detail_and_status_show_the_counts_and_the_excluded_send
     (gmail,) = [r for r in rows if r.label == "Gmail" and r.area != "runtime"]
     assert "bulk mail filtered (4 today)" in gmail.detail
     assert "1 sender excluded" in gmail.detail
-    assert "list_unsubscribe: 3 today" in gmail.verbose
+    assert "list_id: 3 today" in gmail.verbose
 
 
 # --- the one-time header re-check of stored mail ------------------------------------------------
@@ -533,3 +534,34 @@ async def test_the_recheck_stops_on_a_rate_limit_and_a_second_run_finishes(
     assert not rest.stopped_rate_limited
     assert cut.retracted + rest.retracted == 2
     assert len(window_texts(store)) == 3
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("headers", "bulk"),
+    [
+        (BulkHeaders(), False),
+        (BulkHeaders(precedence="first-class"), False),
+        (BulkHeaders(auto_submitted="no"), False),
+        (BulkHeaders(list_id="<l.example.test>"), True),
+        (BulkHeaders(precedence="list"), True),
+        (BulkHeaders(auto_submitted="auto-generated"), True),
+    ],
+)
+async def test_the_recheck_and_the_adapter_apply_the_same_rule(
+    store: Store, folder: Path, headers: BulkHeaders, bulk: bool
+) -> None:
+    # The adapter, reading the message with these headers:
+    live = FakeGmailApi()
+    live.add_message("m_x", bulk=headers)
+    read = await adapter_for(live, folder).fetch_page(batch(), None, None)
+    # The recheck, on the same message stored earlier without headers:
+    stored = FakeGmailApi()
+    stored.add_message("m_x")
+    await SyncRunner(store.sync, store.jobs).run_once(CTX, adapter_for(stored, folder), CONN, T1)
+    stored.set_bulk("m_x", headers)
+    result = await recheck_stored_bulk(store, CTX, stored, now=lambda: T2, sleep=_no_sleep)
+
+    assert isinstance(read, ProviderPage)
+    assert (len(read.items) == 0) is bulk
+    assert (result.retracted == 1) is bulk

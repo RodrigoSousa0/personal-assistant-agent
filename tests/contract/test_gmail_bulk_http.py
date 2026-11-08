@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from pa.connectors.gmail import GmailMessageNotFound
-from pa.connectors.gmail_filter import BULK_HEADER_NAMES, BulkHeaders
+from pa.connectors.gmail_filter import BULK_HEADER_NAMES, BulkHeaders, classify_bulk
 from pa.connectors.gmail_http import HttpGmailApi
 from pa.connectors.google_auth import build_google_client
 
@@ -60,15 +60,33 @@ async def test_the_full_and_the_metadata_reads_map_the_same_bulk_headers() -> No
     meta = await api.get_message_headers("m1")
 
     expected = BulkHeaders(
-        list_unsubscribe="<https://shop.example.test/u>",
         list_id="<deals.shop.example.test>",
         precedence="bulk",
         auto_submitted="auto-generated",
-        auto_response_suppress="All",
     )
     assert full.bulk == meta.bulk == expected
     assert meta.from_ == "Shop <deals@shop.example.test>"
     assert meta.label_ids == ("INBOX",)
+
+
+@pytest.mark.anyio
+async def test_a_message_with_only_an_unsubscribe_header_is_not_bulk() -> None:
+    """Booking confirmations, bank notices and invites often carry List-Unsubscribe (and
+    X-Auto-Response-Suppress); on their own they do not filter (owner decision)."""
+    only = [
+        {"name": "From", "value": "Airline <booking@air.example.test>"},
+        {"name": "List-Unsubscribe", "value": "<https://air.example.test/u>"},
+        {"name": "X-Auto-Response-Suppress", "value": "All"},
+    ]
+
+    def route(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=message_json(only))
+
+    api = HttpGmailApi(Tokens(), build_google_client(httpx.MockTransport(route)))
+
+    assert (await api.get_message("m1")).bulk == BulkHeaders()
+    assert (await api.get_message_headers("m1")).bulk == BulkHeaders()
+    assert classify_bulk((await api.get_message("m1")).bulk) is None
 
 
 @pytest.mark.anyio

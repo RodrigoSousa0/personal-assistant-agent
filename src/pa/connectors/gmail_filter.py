@@ -9,16 +9,18 @@ exclude list of senders.
 from a closed set. Nothing here reads a subject, a body or a phrase, so it cannot be argued with
 by the text of a message and it has no language. Each signal and why it is safe:
 
-* `List-Unsubscribe` or `List-Id` present: RFC 2369 and RFC 2919 list headers. They exist because
-  the sender sends the same mail to many people, and mail clients and Gmail itself require
-  `List-Unsubscribe` from bulk senders. A person writing to the owner does not set them. (A mailing
-  list the owner chose to follow is filtered too: the owner's rule is "bulk is useless".)
+* `List-Id` present: RFC 2919. It exists because list software sends one mail to many people; a
+  person writing to the owner does not set it. (A mailing list the owner chose to follow is
+  filtered too.)
 * `Precedence: bulk | list | junk`: the de-facto marker of list software and mass mailers
   (RFC 2076). A closed set of three values; any other value, including no header, passes.
 * `Auto-Submitted` with a value other than `no`: RFC 3834 says a human-written message is `no`
   or has no such header; `auto-generated` and `auto-replied` mean a machine wrote it.
-* `X-Auto-Response-Suppress` with `all`, `oof` or `autoreply`: Exchange's marker on automated
-  mail that no auto-reply should answer. Gmail returns every header, so it is visible.
+
+**Deliberately not signals (owner decision, "careful").** `List-Unsubscribe` alone does not filter:
+airline booking confirmations, bank notices and calendar invites often carry it, and losing one
+of those costs more than reading a shop notice. `X-Auto-Response-Suppress` is not a signal either.
+Shop and app notifications that get through are blocked by the owner with `exclude-sender`.
 
 The owner's own mail is never filtered: a message from the mailbox's own address that Gmail
 labels SENT (the same test that makes it owner-authored). An inbound message that only writes the
@@ -77,24 +79,20 @@ def gmail_dir(data_dir: Path) -> Path:
 class BulkReason(StrEnum):
     """Why a message was not read. The values are the counter names and the words of the log."""
 
-    LIST_UNSUBSCRIBE = "list_unsubscribe"
     LIST_ID = "list_id"
     PRECEDENCE = "precedence"
     AUTO_SUBMITTED = "auto_submitted"
-    AUTO_RESPONSE_SUPPRESS = "auto_response_suppress"
     EXCLUDED_SENDER = "excluded_sender"
 
 
 @dataclass(frozen=True, slots=True)
 class BulkHeaders:
-    """The five headers the gate reads, as the provider sent them (None: header absent). The
+    """The three headers the gate reads, as the provider sent them (None: header absent). The
     values are sender-written and are only compared against the closed sets below."""
 
-    list_unsubscribe: str | None = None
     list_id: str | None = None
     precedence: str | None = None
     auto_submitted: str | None = None
-    auto_response_suppress: str | None = None
 
 
 NO_BULK_HEADERS = BulkHeaders()
@@ -102,24 +100,19 @@ NO_BULK_HEADERS = BulkHeaders()
 # The header names a metadata-only read asks for (the full format returns every header).
 BULK_HEADER_NAMES = (
     "From",
-    "List-Unsubscribe",
     "List-Id",
     "Precedence",
     "Auto-Submitted",
-    "X-Auto-Response-Suppress",
 )
 _BULK_PRECEDENCE = frozenset({"bulk", "list", "junk"})
-_SUPPRESS_BULK = frozenset({"all", "oof", "autoreply"})
 
 
 def bulk_headers_from(found: Mapping[str, str]) -> BulkHeaders:
     """Pick the gate's headers out of a lower-cased header map."""
     return BulkHeaders(
-        list_unsubscribe=found.get("list-unsubscribe"),
         list_id=found.get("list-id"),
         precedence=found.get("precedence"),
         auto_submitted=found.get("auto-submitted"),
-        auto_response_suppress=found.get("x-auto-response-suppress"),
     )
 
 
@@ -130,20 +123,14 @@ def _token(value: str) -> str:
 
 def classify_bulk(headers: BulkHeaders) -> BulkReason | None:
     """The first reason this message is bulk, or None. One reason per message, in a fixed order,
-    so the counters add up to the number of messages. Presence is "the header exists", so an
-    empty `List-Unsubscribe:` counts: a sender that writes the header is a list."""
-    if headers.list_unsubscribe is not None:
-        return BulkReason.LIST_UNSUBSCRIBE
+    so the counters add up to the number of messages. `List-Id` counts by presence: a sender that
+    writes the header is a list. `List-Unsubscribe` and `X-Auto-Response-Suppress` are not read."""
     if headers.list_id is not None:
         return BulkReason.LIST_ID
     if headers.precedence is not None and _token(headers.precedence) in _BULK_PRECEDENCE:
         return BulkReason.PRECEDENCE
     if headers.auto_submitted is not None and _token(headers.auto_submitted) != "no":
         return BulkReason.AUTO_SUBMITTED
-    if headers.auto_response_suppress is not None:
-        wanted = {part.strip().lower() for part in headers.auto_response_suppress.split(",")}
-        if not wanted.isdisjoint(_SUPPRESS_BULK):
-            return BulkReason.AUTO_RESPONSE_SUPPRESS
     return None
 
 
