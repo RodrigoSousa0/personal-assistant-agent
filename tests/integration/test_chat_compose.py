@@ -47,7 +47,6 @@ from tests.integration.test_run_supervisor import inline
 
 pytestmark = pytest.mark.anyio
 CONTROL = telegram_connection_id(BOT_ID)
-REMEMBER = Call("memory", {"action": "save", "text": "Owner prefers aisle seats"})
 TASK = Call("task_create", {"title": "Pay the invoice", "due": "2026-10-30"})
 
 
@@ -178,7 +177,20 @@ def prepared_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Prepared:
     return Prepared(cfg, vt, secrets)
 
 
-@pytest.mark.parametrize("step", [REMEMBER, TASK], ids=["note", "task"])
+def correct_it(shown: str) -> Call:
+    """D4.17h: the chat agent cannot save, so the note case corrects a seeded note."""
+    alias = next(
+        line.split(" ", 1)[0]
+        for line in shown.splitlines()
+        if "likes tea" in line and line[:1] == "N" and line[1:2].isdigit()
+    )
+    return Call("memory", {"action": "update", "note": alias, "text": "Owner prefers aisle seats"})
+
+
+CORRECT: Any = correct_it  # a step that needs the pack, as `forget_it` does
+
+
+@pytest.mark.parametrize("step", [CORRECT, TASK], ids=["note", "task"])
 async def test_the_same_scripted_turn_gives_the_same_reply_and_effects_in_both_channels(
     prepared: Prepared,  # noqa: F811
     prepared_two: Prepared,
@@ -187,13 +199,18 @@ async def test_the_same_scripted_turn_gives_the_same_reply_and_effects_in_both_c
     """Acceptance 11: the same scripted model through Telegram and the terminal gives an equal
     reply, equal note and task rows, and equal provenance. Rendering (a button or a prompt) is
     not compared."""
-    text = "remember that" if step is REMEMBER else "remind me to pay the invoice Friday"
+    note = step is CORRECT
+    text = "actually aisle seats" if note else "remind me to pay the invoice Friday"
     script_a = Script([step, "Done."])
     telegram = chat_world(prepared, script_a)
+    if note:
+        seed_note(telegram)
     async with running(telegram.supervisor):
         (reply,) = await say_and_wait(telegram, text)
     script_b = Script([step, "Done."])
     other = chat_world(prepared_two, script_b)
+    if note:
+        seed_note(other)
     cli = Terminal(other)
     try:
         shown = await anyio.to_thread.run_sync(cli.say, text)
@@ -202,7 +219,9 @@ async def test_the_same_scripted_turn_gives_the_same_reply_and_effects_in_both_c
     assert shown == reply
     ours, theirs = snapshot(other), snapshot(telegram)
     assert ours == theirs
-    assert ours["notes" if step is REMEMBER else "tasks"]  # something was written
+    assert ours["notes" if note else "tasks"]  # something was written
+    if note:
+        assert [n[1] for n in ours["notes"]] == ["Owner prefers aisle seats"]
     await telegram.close()
     await other.close()
 

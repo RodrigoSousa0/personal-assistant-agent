@@ -168,8 +168,19 @@ def test_the_template_keeps_memory_and_skills_for_a_request_that_needs_them() ->
     body = john_template().body
     assert "- Jokes, sums, general questions: just answer; never call skill.\n" in body
     memory_rule = next(line for line in body.splitlines() if line.startswith("- memory:"))
-    assert "asks to remember, correct or forget" in memory_rule
-    assert "never a log of what was asked or done" in memory_rule and "Why:" in memory_rule
+    assert memory_rule == (
+        "- memory: only to correct or forget a note when asked. What the owner states is kept"
+        " after your reply; never say you saved it."
+    )
     assert "noted without you" not in body
     described = {d.name: d.description for d in tool_definitions()}
-    assert "on request only" in (described["memory"] or "")
+    assert described["memory"] == "Correct or forget note N# on request only."
+
+
+def test_the_memory_tool_cannot_save() -> None:
+    """D4.17h: saving is the background pass's job, so the schema offers only update and forget
+    and a model cannot even name a save."""
+    memory = next(d for d in tool_definitions() if d.name == "memory")
+    props = memory.parameters_json_schema["properties"]
+    assert props["action"]["enum"] == ["update", "forget"]
+    assert "key" not in props

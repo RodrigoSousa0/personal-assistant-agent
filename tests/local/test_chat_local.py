@@ -153,27 +153,59 @@ async def test_delete_it_after_a_read_removes_the_event_it_was_shown(rig: ChatRi
     assert "Deleted: Dentist" in result.text or result.confirmations
 
 
-async def test_remember_aisle_seats_is_saved_as_a_statement(rig: ChatRig) -> None:
-    source = rig.message("owner_pref", "remember I prefer aisle seats")
+async def test_remember_aisle_seats_is_kept_by_the_background_pass(rig: ChatRig) -> None:
+    """D4.17h: the chat agent cannot save. After "remember I prefer aisle seats" the reply has no
+    "Saved:" line and no note yet; the owner-facts pass, run afterwards on the real model, keeps
+    the statement as a note."""
+    from datetime import timedelta
+
+    from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN
+
+    from pa.agents.owner_facts import PassState, run_owner_facts_pass
     from pa.core.ids import EpisodeId, new_id
     from pa.core.models import EpisodeBudget
 
+    text = "remember I prefer aisle seats"
+    stored = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="m1",
+        text=text,
+    )
     settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
-    agent = ChatAgent(build_agent_model(settings), ModelReplayClock(NOW), rig.env)
+    model = build_agent_model(settings)
+    agent = ChatAgent(model, ModelReplayClock(NOW), rig.env)
     result = await agent.run(
         rig.ctx,
-        "remember I prefer aisle seats",
+        text,
         sent_at=NOW,
         message_id="m1",
         turn_id="turn_m1",
-        session_id=None,
-        before_seq=None,
-        message_event=source,
+        session_id=stored.session_id,
+        before_seq=stored.seq,
+        message_event=stored.event_id,
         episode=EpisodeBudget(episode_id=EpisodeId(new_id("episode"))),
     )
+    rig.log.record_reply(rig.ctx, stored, result.text, cited=result.cited, plan=result.plan)
+    assert not result.text.rstrip().splitlines()[-1].startswith("Saved:"), result.text
+    assert rig.notes.list(rig.ctx) == ()
+    rig.clock.advance(timedelta(seconds=30))
+
+    async def inline(fn):  # type: ignore[no-untyped-def]
+        return fn()
+
+    done = await run_owner_facts_pass(
+        rig.ctx,
+        model=model,
+        clock=rig.clock,
+        log=rig.log,
+        notes=rig.notes,
+        blocking=inline,
+        state=PassState(),
+    )
     saved = [n.text for n in rig.notes.list(rig.ctx)]
-    assert saved and "aisle" in saved[0].casefold(), result.text
-    assert result.text.endswith(f"Saved: {saved[0]}")
+    assert done.worked and saved and "aisle" in saved[0].casefold(), (result.text, saved)
 
 
 # --- reply language -----------------------------------------------------------------------------

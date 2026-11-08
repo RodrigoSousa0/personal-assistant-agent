@@ -35,3 +35,9 @@ def test_the_typed_output_has_the_kinds_and_keys_the_brief_names() -> None:
     keys = set(schema["$defs"]["FactKey"]["enum"])
     assert {"name", "age", "language", "study", "home_city", "nationality", "preference"} <= keys
     assert {k.value for k in MANY_VALUED} <= keys
+
+
+def test_the_template_keeps_an_explicit_request_to_remember_as_a_note() -> None:
+    """D4.17h: the chat tool no longer saves, so this rule is the only path for "remember X"."""
+    body = owner_facts_template().body
+    assert "asks you to remember is a fact: kind note, key other" in body

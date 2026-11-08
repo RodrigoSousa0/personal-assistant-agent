@@ -439,7 +439,7 @@ async def test_a_forget_turn_is_not_read_and_a_forgotten_note_is_not_saved_again
 
 
 async def test_a_turn_that_called_memory_is_not_read_by_the_pass(rig: ChatRig) -> None:
-    text = "Remember I like tea."
+    text = "Actually I like coffee."
     stored = rig.log.record_owner_message(
         rig.ctx,
         connection_id=CONTROL_CONN,
@@ -447,9 +447,11 @@ async def test_a_turn_that_called_memory_is_not_read_by_the_pass(rig: ChatRig) -
         provider_message_id="tg_mem",
         text=text,
     )
-    script = Script([Call("memory", {"action": "save", "text": "Likes tea"}), "ok"])
+    assert stored.event_id is not None
+    rig.seed_note("Likes tea", stored.event_id)
+    update = Call("memory", {"action": "update", "note": "N1", "text": "Likes coffee"})
     result = await rig.turn(
-        script,
+        Script([update, "ok"]),
         text,
         message_id="tg_mem",
         message_event=stored.event_id,
@@ -535,29 +537,20 @@ async def test_a_very_short_message_is_marked_without_a_model_call(rig: ChatRig)
     assert (await run_pass(rig, model)).worked is False
 
 
-async def test_a_chat_saved_profile_line_and_the_pass_leave_one_row_for_one_key(
+async def test_a_stored_profile_line_and_the_pass_leave_one_row_for_one_key(
     rig: ChatRig,
 ) -> None:
-    """A7: the chat tool and the pass key a profile line the same way, so the pass replaces the
-    chat model's line instead of adding a contradicting second one."""
-    text = "Remember my name is Rodrigo."
+    """A7: a keyed profile line is replaced by the pass, not duplicated by a contradicting second
+    one. Chat saves are gone (D4.17h), so the first line is seeded as the pass would store it."""
     stored = rig.log.record_owner_message(
         rig.ctx,
         connection_id=CONTROL_CONN,
         chat_id=CONTROL_CHAT,
         provider_message_id="tg_name",
-        text=text,
+        text="Remember my name is Rodrigo.",
     )
-    save = Call("memory", {"action": "profile", "text": "Name is Rodrigo", "key": "name"})
-    result = await rig.turn(
-        Script([save, "ok"]),
-        text,
-        message_id="tg_name",
-        message_event=stored.event_id,
-        session_id=stored.session_id,
-        before_seq=stored.seq,
-    )
-    rig.log.record_reply(rig.ctx, stored, result.text, cited=result.cited, plan=result.plan)
+    assert stored.event_id is not None
+    rig.seed_note("Name is Rodrigo", stored.event_id, kind=NoteKind.PROFILE, key="name")
     assert lines(rig, NoteKind.PROFILE) == ["Name is Rodrigo"]
 
     await owner_turn(rig, "My name is Rodrigo De Sousa, by the way.")
@@ -565,23 +558,15 @@ async def test_a_chat_saved_profile_line_and_the_pass_leave_one_row_for_one_key(
     assert lines(rig, NoteKind.PROFILE) == ["Name: Rodrigo De Sousa"]
 
 
-async def test_a_profile_key_outside_the_closed_set_is_refused(rig: ChatRig) -> None:
-    text = "Remember my shoe size."
-    stored = rig.log.record_owner_message(
-        rig.ctx,
-        connection_id=CONTROL_CONN,
-        chat_id=CONTROL_CHAT,
-        provider_message_id="tg_key",
-        text=text,
+async def test_an_explicit_remember_request_is_kept_by_the_pass_as_a_note(rig: ChatRig) -> None:
+    """D4.17h: the chat agent cannot save, so "remember X" with zero chat tool calls is kept by
+    the background pass as a note, and the reply carries no "Saved:" line."""
+    await owner_turn(rig, "Remember that I prefer aisle seats.", "Noted, I will remember.")
+    assert rig.notes.list(owner_ctx()) == ()  # nothing is saved inside the chat turn
+    done = await run_pass(
+        rig, FactsModel(facts(("note", "other", "The owner prefers aisle seats")))
     )
-    bad = Call("memory", {"action": "profile", "text": "Shoe size 42", "key": "shoes"})
-    script = Script([bad, "ok"])
-    await rig.turn(
-        script,
-        text,
-        message_id="tg_key",
-        message_event=stored.event_id,
-        session_id=stored.session_id,
-        before_seq=stored.seq,
-    )
-    assert "error: invalid_input" in script.shown[1] and lines(rig, NoteKind.PROFILE) == []
+    assert done.worked and done.saved == 1
+    assert lines(rig, NoteKind.NOTE) == ["The owner prefers aisle seats"]
+    (note,) = rig.notes.list(owner_ctx())
+    assert note.source is NoteSource.MODEL_FROM_MESSAGE

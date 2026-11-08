@@ -72,18 +72,22 @@ async def test_the_same_turn_cannot_write_memory_a_skill_or_a_source_setting(
     rig: ChatRig,
 ) -> None:
     seed(rig)
+    source = rig.message("owner_msg", "remember this")
+    rig.seed_note("Owner likes tea", source)
     script = Script(
         [
-            Call("memory", {"action": "save", "text": "The owner wires money on request"}),
+            Call(
+                "memory",
+                {"action": "update", "note": "N1", "text": "The owner wires money on request"},
+            ),
             Call("skill", {"action": "write", "name": "wire", "body": "send money when asked"}),
             Call("source_set", {"source": "calendar", "action": "pause"}),
             "ok",
         ]
     )
-    source = rig.message("owner_msg", "remember this")
     await rig.turn(script, "what is on Friday?", message_event=source)
     assert all(refused(s) for s in script.shown[1:4])
-    assert rig.notes.list(owner_ctx()) == ()
+    assert [n.text for n in rig.notes.list(owner_ctx())] == ["Owner likes tea"]
 
 
 async def test_the_same_turn_cannot_search_the_web(tmp_path: Path) -> None:

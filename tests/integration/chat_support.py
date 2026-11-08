@@ -36,7 +36,7 @@ from pa.core.ids import EpisodeId, EventId, new_id
 from pa.core.models import EpisodeBudget, TrustedChannel, TrustedContext
 from pa.memory.conversation import ConversationLog
 from pa.memory.identity import IdentityService
-from pa.memory.notes import OwnerNotes
+from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.memory.retrieval import EvidenceRetriever
 from pa.skills.registry import SkillRegistry
 from tests.integration.ask_support import World, build_world, put_event, put_message, start_world
@@ -144,6 +144,27 @@ class ChatRig:
     ctx: TrustedContext
     counter: int = 0
     input_limit: int = 6144
+
+    def seed_note(
+        self,
+        text: str,
+        event: EventId,
+        *,
+        kind: NoteKind = NoteKind.NOTE,
+        key: str | None = None,
+    ) -> str:
+        """A note as the background owner-facts pass stores it (D4.17h: the chat agent cannot
+        save): a model line derived from the owner's message `event`. Returns the note ID."""
+        change = self.notes.save(
+            self.ctx,
+            kind=kind,
+            text=text,
+            source=NoteSource.MODEL_FROM_MESSAGE,
+            turn_id="turn_seed",
+            key=key,
+            derived_from=(f"event:{event}",),
+        )
+        return str(change.note.note_id)
 
     def agent(self, script: Script) -> ChatAgent:
         return ChatAgent(script.model, self.clock, self.env, input_limit=self.input_limit)

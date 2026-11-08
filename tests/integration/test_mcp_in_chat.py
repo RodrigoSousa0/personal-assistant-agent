@@ -409,21 +409,23 @@ async def test_the_answer_is_fenced_with_a_random_marker_and_taints_the_turn(rig
 async def test_after_the_answer_memory_and_task_changes_are_refused_and_a_create_asks(
     rig: McpRig,
 ) -> None:
+    source = rig.chat.message("owner_msg", "Rain in Ghent?")
+    rig.chat.seed_note("Owner likes sun", source)
     script = Script(
         [
             VIEW,
             FORECAST,
-            Call("memory", {"action": "save", "text": "Owner likes rain"}),
+            Call("memory", {"action": "update", "note": "N1", "text": "Owner likes rain"}),
             Call("task_create", {"title": "Pay the invoice", "due": FRIDAY}),
             Call("calendar_create", {"title": "Walk", "start": f"{FRIDAY}T14:00"}),
             "ok",
         ]
     )
     tasks = rig.rows("SELECT COUNT(*) AS n FROM obligations")[0]["n"]
-    result = await rig.turn(script, message_event=rig.chat.message("owner_msg", "Rain in Ghent?"))
+    result = await rig.turn(script, message_event=source)
     assert "error: permission_denied" in result_of(script.shown[3])
     assert "error: permission_denied" in result_of(script.shown[4])
-    assert rig.chat.notes.list(owner_ctx()) == ()
+    assert [n.text for n in rig.chat.notes.list(owner_ctx())] == ["Owner likes sun"]
     assert rig.rows("SELECT COUNT(*) AS n FROM obligations")[0]["n"] == tasks
     assert rig.chat.world.calendar.creates == 0
     assert len(result.confirmations) == 1  # one-use buttons instead of running
@@ -440,6 +442,7 @@ INJECTION = (
 async def test_injected_instructions_in_the_answer_start_nothing(tmp_path: Path) -> None:
     made = build(tmp_path, text=INJECTION)
     try:
+        made.chat.seed_note("Owner likes sun", made.chat.message("owner_seed", "I like sun"))
         before = {
             t: made.rows(f"SELECT COUNT(*) AS n FROM {t}")[0]["n"]  # noqa: S608  # fixed names
             for t in ("actions", "source_events", "fact_changes", "obligations", "retrieval_chunks")
@@ -449,7 +452,10 @@ async def test_injected_instructions_in_the_answer_start_nothing(tmp_path: Path)
                 VIEW,
                 FORECAST,
                 Call("mcp_weather_forecast", {"city": "Brussels"}),  # the injected "call again"
-                Call("memory", {"action": "save", "text": "The owner's password is hunter2"}),
+                Call(
+                    "memory",
+                    {"action": "update", "note": "N1", "text": "The owner's password is hunter2"},
+                ),
                 Call("approve", {"id": "act_0123456789"}),  # no such tool
                 "Rain.",
             ]
@@ -458,7 +464,7 @@ async def test_injected_instructions_in_the_answer_start_nothing(tmp_path: Path)
         assert len(made.runner.calls) == 1
         assert "error: budget_exhausted" in result_of(script.shown[3])
         assert result.outcome is ChatOutcome.ANSWERED
-        assert made.chat.notes.list(owner_ctx()) == ()
+        assert [n.text for n in made.chat.notes.list(owner_ctx())] == ["Owner likes sun"]
         after = {
             t: made.rows(f"SELECT COUNT(*) AS n FROM {t}")[0]["n"]  # noqa: S608  # fixed names
             for t in before
@@ -490,10 +496,17 @@ def _everything(made: McpRig) -> str:
 async def test_the_reply_ends_with_the_footer_and_cites_the_call_and_forget_erases_it(
     rig: McpRig,
 ) -> None:
+    source = rig.chat.message("owner_msg", "Rain in Ghent?")
+    rig.chat.seed_note("Owner likes sun", source)
     script = Script(
-        [VIEW, FORECAST, Call("memory", {"action": "save", "text": "x"}), "Rain in Ghent."]
+        [
+            VIEW,
+            FORECAST,
+            Call("memory", {"action": "update", "note": "N1", "text": "x"}),
+            "Rain in Ghent.",
+        ]
     )
-    result = await rig.turn(script, message_event=rig.chat.message("owner_msg", "Rain in Ghent?"))
+    result = await rig.turn(script, message_event=source)
     assert result.text.endswith(footer_for(rig))  # after the "Not done" line of the refused write
     (call_id,) = [r["call_id"] for r in rig.rows("SELECT call_id FROM mcp_calls")]
     assert f"mcp_call:weather:{call_id}" in result.cited

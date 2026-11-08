@@ -1010,6 +1010,26 @@ tests = [
 ]
 gap = "D4.17f (chat quality fixes from the first real conversation, offline against the real store and a scripted model; nothing ran on the real model): owner facts are read from the owner's own answered chat message by a tool-free typed pass (owner-facts.agent.md) in idle time under the model lock and saved as model_from_message notes citing the message, once per message, with a per-day cap; a memory call that changed nothing says Already saved; the pack names the chat (Telegram or terminal), the transport language and the saved language; setup commands come from one table (ops/setup_steps.py) shared by john status, john doctor and the pack and checked against the CLI parser; plan_json carries content-free diagnostics; the template budget is 600 tokens (AD-30 11.11). Not covered: the four local-model cases in tests/local/test_chat_local.py have not run (laptop only); the pass runs only while john run is up, so a terminal-only session is read at the next run (messages up to a day old); the extraction is not checked against the message text, only typed. Security review: the pass never rewrites an owner_stated line (counted skipped), the mark carries an eviction count, and an unknown provider name is quoted in the pack."
 
+[tasks."D4.17h"]
+status = "partial"
+decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
+code = [
+    "src/pa/agents/chat_tools.py",
+    "src/pa/agents/roles.py",
+    "src/pa/agents/templates/john.agent.md",
+    "src/pa/agents/templates/owner-facts.agent.md",
+]
+tests = [
+    "tests/integration/test_chat_agent.py",
+    "tests/integration/test_owner_facts.py",
+    "tests/integration/test_chat_quality.py",
+    "tests/unit/test_chat_budgets.py",
+    "tests/unit/test_chat_template.py",
+    "tests/unit/test_owner_facts_template.py",
+    "tests/local/test_chat_local.py",
+]
+gap = "D4.17h (owner decision 8 Nov, background only): the memory chat tool accepts only update and forget, so a note can only come from the background owner-facts pass; proven offline against a scripted model. Not verified on the real model: the laptop must rerun tests/local/test_chat_local.py three times (lessons, 8 Nov) and confirm the pass keeps an explicit remember request as a note. A scripted save ends the turn as unreliable (edit tools are never retried), not as an invalid_input tool line. The pass runs in the john run idle loop; a john ask or session turn is read only once john run is up (within 24 hours)."
+
 [tasks."D5.8"]
 decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
 status = "partial"
