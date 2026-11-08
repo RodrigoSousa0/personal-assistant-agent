@@ -23,9 +23,11 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import socketserver
+import sys
 import threading
 import webbrowser
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -96,6 +98,8 @@ _CREDENTIAL_MAX_CHARS = 512
 _CONSENT_HINT = f"run {owner_command('google', 'consent')}"
 
 JSON = Mapping[str, object]
+
+_log = logging.getLogger(__name__)
 
 
 # --- the one HTTP client shape -----------------------------------------------------------------
@@ -379,6 +383,17 @@ def parse_token_reply(response: httpx.Response) -> _TokenReply:
         ) from None
 
 
+class SignInExpired(PaError):
+    """A refresh was answered `invalid_grant`: the stored sign-in is proven useless (Google's
+    Testing mode expires it after seven days, or the owner revoked it). Still a `permission_denied`
+    `PaError`, so every existing handler treats it as before.
+
+    `refresh_token` is set by `check_stored_sign_in` to the exact token that was proven dead; it
+    is never part of the message or the repr."""
+
+    refresh_token: str | None = None
+
+
 def token_failure(response: httpx.Response, *, refreshing: bool) -> PaError:
     status = response.status_code
     if status == 429:
@@ -390,8 +405,8 @@ def token_failure(response: httpx.Response, *, refreshing: bool) -> PaError:
     if body is not None:
         code = body.get("error")
     if code == "invalid_grant":
-        if refreshing:
-            return PaError(
+        if refreshing and status == 400:  # Google's documented status; others are not proof
+            return SignInExpired(
                 ErrorCategory.PERMISSION_DENIED,
                 f"consent expired or revoked; {_CONSENT_HINT}",
             )
@@ -516,6 +531,41 @@ class GoogleTokenSource:
         self._token = reply.access_token
         self._expires_at = now + timedelta(seconds=reply.expires_in)
         return self._token
+
+
+async def check_stored_sign_in(
+    store: SecretStore, transport: httpx.AsyncBaseTransport | None = None
+) -> str:
+    """One fresh refresh attempt with the stored sign-in, at the moment of asking (never a cached
+    flag). Returns the refresh token it tested when Google accepts it. Raises `SignInExpired`
+    (carrying the tested token) when Google answers `invalid_grant`, and a plain `PaError` for
+    anything else (network error, 5xx, rate limit, an unknown client): those prove nothing about
+    the token, so no caller may clear it."""
+    tested = store.get(REFRESH_TOKEN_KEY)
+    async with build_google_client(transport) as client:
+        try:
+            await GoogleTokenSource(store, client).access_token()
+        except SignInExpired as dead:
+            dead.refresh_token = tested
+            raise
+    return tested or ""
+
+
+def clear_expired_sign_in(store: SecretStore, expected: str | None) -> None:
+    """Delete only the dead sign-in (refresh token and granted scopes). The OAuth client and the
+    recorded account stay, so the next consent still compares the account. Call it only after
+    `check_stored_sign_in` raised `SignInExpired` and the owner said yes. It deletes only while
+    the stored token is still the one that was proven dead (the owner may have consented in
+    another window while the question was open); otherwise it refuses and clears nothing."""
+    if not expected or store.get(REFRESH_TOKEN_KEY) != expected:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "the stored Google sign-in changed while you were asked; nothing was cleared, "
+            f"run {owner_command('google', 'consent')} again",
+        )
+    for key in (REFRESH_TOKEN_KEY, GRANTED_SCOPES_KEY):
+        store.delete(key)
+    _log.warning("google: cleared the expired stored sign-in on the owner's confirmation")
 
 
 # --- consent -----------------------------------------------------------------------------------
@@ -825,6 +875,10 @@ def _same_account_text(a: str, b: str) -> bool:
     return a.strip().casefold() == b.strip().casefold()
 
 
+class _UnrecordedCredential(PaError):
+    """A stored credential with no account on record anywhere (see `_expected_accounts`)."""
+
+
 def _expected_accounts(
     secrets_: SecretStore,
     live: list[Connection],
@@ -854,7 +908,7 @@ def _expected_accounts(
         and recorded is None
         and not (have_database and forgotten)
     ):
-        raise PaError(
+        raise _UnrecordedCredential(
             ErrorCategory.PERMISSION_DENIED,
             "a Google credential is already stored but its account is not on record; run "
             "`john google consent --db <pa.db> --owner <owner>` so it can be checked against "
@@ -869,6 +923,51 @@ def _expected_accounts(
     return list(accounts.values()), replaceable, recorded
 
 
+def terminal_confirm() -> Callable[[str], bool] | None:
+    """A y/N prompt (No by default) when a person is at the keyboard, else None: a piped or
+    closed stdin never answers for the owner."""
+    try:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return None
+    except (AttributeError, ValueError, OSError):
+        return None
+
+    def ask(question: str) -> bool:
+        try:
+            answer = input(f"{question} [y/N] ")
+        except (EOFError, OSError):
+            return False
+        return answer.strip().lower() in {"y", "yes"}
+
+    return ask
+
+
+def _resolve_unrecorded(
+    refusal: PaError,
+    store: SecretStore,
+    transport: httpx.AsyncBaseTransport | None,
+    confirm: Callable[[str], bool] | None,
+    emit: Callable[[str], None],
+) -> None:
+    """The stored credential has no account on record. If one fresh refresh proves it dead, offer
+    to clear it (only the sign-in, y/N, default No); on any doubt the original refusal stands."""
+    try:
+        asyncio.run(check_stored_sign_in(store, transport))
+    except SignInExpired as dead:
+        if confirm is None:
+            raise refusal from None
+        emit(dead.failure.message)
+        if not confirm("Clear the expired Google sign-in and sign in again?"):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, dead.failure.message) from None
+        clear_expired_sign_in(store, dead.refresh_token)
+        emit("cleared the expired sign-in; the OAuth client is kept")
+        return
+    except PaError as other:
+        emit(other.failure.message)
+        raise refusal from None
+    raise refusal  # the token works: the refusal is about the missing account, not the token
+
+
 def run_google_command(
     args: argparse.Namespace,
     emit: Callable[[str], None],
@@ -876,13 +975,17 @@ def run_google_command(
     secret_store: SecretStore | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     opener: Callable[[str], object] | None = None,
+    confirm: Callable[[str], bool] | None = None,
 ) -> int:
     """`pa google import-client|consent`. Emits a client ID tail, scopes and an expiry; never a
     token, a secret, a response body or an account. The keywords are for tests.
 
     `consent --db <pa.db> --owner <id>` compares the account the browser consents as with the
     owner's stored Google connections before anything is stored, and on success resumes them
-    with the verified account (the repository refuses a different one again)."""
+    with the verified account (the repository refuses a different one again).
+
+    `confirm` answers the y/N question that offers to clear a sign-in Google has just proven
+    dead; without it (no terminal) such a credential is refused as before and nothing is cleared."""
     offer_replace = False
     try:
         store = secret_store if secret_store is not None else _open_store()
@@ -905,7 +1008,15 @@ def run_google_command(
         forgotten: list[Connection] = []
         if db is not None and owner is not None:
             live, forgotten = _stored_google_connections(db, owner)
-        expected, replaceable, recorded = _expected_accounts(store, live, forgotten, db is not None)
+        try:
+            expected, replaceable, recorded = _expected_accounts(
+                store, live, forgotten, db is not None
+            )
+        except _UnrecordedCredential as refusal:
+            _resolve_unrecorded(refusal, store, transport, confirm, emit)
+            expected, replaceable, recorded = _expected_accounts(
+                store, live, forgotten, db is not None
+            )
         explicit = bool(getattr(args, "replace_recorded_account", False))
         replacing = replaceable and explicit
         if replacing and recorded is not None:

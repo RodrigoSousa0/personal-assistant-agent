@@ -268,6 +268,12 @@ never pass through the terminal at all.
    In Testing status Google expires the refresh token after about seven days. When Gmail starts
    failing with "consent expired or revoked", stop `john run` (consent is refused while it runs) and run `john google consent` again.
 
+   In Google's Testing mode a sign-in expires after 7 days. `john google consent` (or
+   `john onboard google`) replaces an expired one: it tries the stored sign-in once, and only if
+   Google answers that it is expired or revoked does it offer (y/N, default No) to clear that
+   sign-in and sign in again. Your OAuth client stays. After a network error or any other answer
+   it clears nothing, and without a terminal it never asks.
+
    If you consented before calendar changes existed, run the consent again (the same account; any
    other account is refused) and accept the extra scope. Nothing else changes: reading keeps
    working in between.

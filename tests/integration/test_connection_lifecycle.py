@@ -536,7 +536,9 @@ def test_a_stored_credential_with_no_account_on_record_and_no_database_fails_clo
 
     assert code == 1
     assert "not on record" in output
-    assert google.requests == []  # refused before the browser or the token endpoint were used
+    # Refused before any browser consent or account read. The only call is the one fresh refresh
+    # that checks whether the stored sign-in is dead (D1.4 fix); it works here, so nothing clears.
+    assert [r.url.host for r in google.requests] == ["oauth2.googleapis.com"]
     assert secrets.get(REFRESH_TOKEN_KEY) == OLD_TOKEN
     assert secrets.get(PRINCIPAL_KEY) is None
 
