@@ -34,9 +34,10 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 from zoneinfo import ZoneInfo
 
+from pydantic import Field
 from pydantic_ai import RunContext, Tool
 from pydantic_ai.tools import ToolDefinition
 
@@ -1213,15 +1214,26 @@ async def _forget_note(deps: ToolDeps, note: str) -> str:
     return "ok: forgotten"
 
 
+MEMORY_REFUSAL = (
+    "error: invalid_input - memory only corrects or forgets a note N#; what the owner states is"
+    " kept after your reply"
+)
+
+
 async def memory(
     ctx: RunContext[ToolDeps],
-    action: Literal["update", "forget"],
+    action: Annotated[str, Field(json_schema_extra={"enum": ["update", "forget"]})],
     text: str = "",
     note: str = "",
 ) -> str:
     """Correct or forget a note. Saving is not a chat tool: what the owner states is kept by the
-    background owner-facts pass (D4.17h), which reads only the owner's own message."""
+    background owner-facts pass (D4.17h), which reads only the owner's own message. The schema
+    offers two actions but accepts any string, so a stray `save` is a quiet refusal, not a
+    validation failure that would end the turn as unreliable."""
     deps = ctx.deps
+    if action not in ("update", "forget"):
+        # Nothing was attempted: no effect line, no state change, nothing to record.
+        return MEMORY_REFUSAL
 
     async def body() -> str:
         edits_required(deps)

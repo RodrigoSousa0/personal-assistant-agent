@@ -1028,7 +1028,7 @@ tests = [
     "tests/unit/test_owner_facts_template.py",
     "tests/local/test_chat_local.py",
 ]
-gap = "D4.17h (owner decision 8 Nov, background only): the memory chat tool accepts only update and forget, so a note can only come from the background owner-facts pass; proven offline against a scripted model. Not verified on the real model: the laptop must rerun tests/local/test_chat_local.py three times (lessons, 8 Nov) and confirm the pass keeps an explicit remember request as a note. A scripted save ends the turn as unreliable (edit tools are never retried), not as an invalid_input tool line. The pass runs in the john run idle loop; a john ask or session turn is read only once john run is up (within 24 hours)."
+gap = "D4.17h (owner decision 8 Nov, background only): the memory chat tool accepts only update and forget, so a note can only come from the background owner-facts pass; proven offline against a scripted model. Not verified on the real model: the laptop must rerun tests/local/test_chat_local.py three times (lessons, 8 Nov) and confirm the pass keeps an explicit remember request as a note. A stray save, profile or unknown action is a quiet invalid_input refusal returned to the model (no effect line, turn answered). The pass runs in the john run idle loop; a john ask or session turn is read only once john run is up (within 24 hours)."
 
 [tasks."D5.8"]
 decision = "docs/decisions/AD-30-john-ai-chat-agent.md"

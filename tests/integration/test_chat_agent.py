@@ -412,21 +412,21 @@ async def test_a_seeded_note_reaches_the_next_turns_pack(rig: ChatRig) -> None:
     assert "Coverage: profile 0/0, notes 1/1" in nxt.shown[0]
 
 
-@pytest.mark.parametrize("action", ["save", "profile"])
-async def test_a_scripted_chat_save_is_refused_by_the_schema_and_stores_nothing(
+@pytest.mark.parametrize("action", ["save", "profile", "remember"])
+async def test_a_stray_chat_save_is_a_quiet_refusal_and_stores_nothing(
     rig: ChatRig, action: str
 ) -> None:
-    """D4.17h (8 Nov, owner: "Background only"): `save` and `profile` are not in the tool's
-    schema, so a model that names one is refused as invalid arguments before any code runs, and no
-    note exists. The background pass is the only writer."""
-    source = message_event(rig, "owner_pref", "remember I prefer aisle seats")
-    script = Script([Call("memory", {"action": action, "text": "Owner likes tea"}), "ok"])
-    result = await rig.turn(script, "I like tea", message_event=source)
-    # Edit tools are never retried (`retries=0`), so the framework refuses the call as invalid
-    # arguments and the turn ends as not reliable: no tool body ran and no note exists.
-    assert result.outcome is ChatOutcome.UNRELIABLE and len(script.shown) == 1
+    """D4.17h (8 Nov, owner: "Background only"): the schema offers only update and forget, but a
+    stray `save` (the 4B model sent one on a joke) must not end the turn as unreliable. The tool
+    returns a refusal to the model; no effect line, no note, the turn is answered."""
+    source = message_event(rig, "owner_pref", "tell me a joke")
+    script = Script([Call("memory", {"action": action, "text": "Owner likes tea"}), "Ha."])
+    result = await rig.turn(script, "tell me a joke", message_event=source)
+    assert result.outcome is ChatOutcome.ANSWERED
+    assert "error: invalid_input - memory only corrects or forgets" in script.shown[1]
+    assert result.text == "Ha."  # no result line
+    assert result.state is not None and result.state.effects == []
     assert rig.notes.list(owner_ctx()) == ()
-    assert "Saved:" not in result.text
 
 
 async def test_a_note_does_not_make_every_later_turn_ask_for_a_tap(rig: ChatRig) -> None:
