@@ -86,5 +86,8 @@ def test_the_digest_reads_multilingual_windows_within_budget_and_keeps_short_typ
     items = digest_items(world.store, world.ctx, limit=100)
     assert all(len(i.text) <= 160 and i.derived_from for i in items)
     people = {i.text.casefold() for i in items if i.kind is DigestKind.PERSON}
-    assert people & {"ana", "mark", "camille"}, people  # at least one named person was found
+    # At least one named person was found. On failure, show every kept item (synthetic data) so
+    # a rerun says whether people were missing or only worded differently.
+    shown = sorted((i.kind.value, i.text) for i in items)
+    assert people & {"ana", "mark", "camille"}, shown
     world.store.close()
