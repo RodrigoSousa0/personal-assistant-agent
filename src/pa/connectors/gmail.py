@@ -719,7 +719,10 @@ class GmailAdapter:
             hard = next((e for e in errors if not _is_rate_limit(e)), None)
             if hard is not None or attempt == len(BACKOFF_SECONDS):
                 # The first failure in listing order, as the sequential loop raised it.
-                raise hard or errors[0]
+                raised = hard or errors[0]
+                if isinstance(raised, RateLimited):
+                    raised.backoffs = attempt  # what the activity log reports
+                raise raised
             pause = self._backoff_seconds(errors, attempt)
             self.backoffs += 1
             _LOG.info(

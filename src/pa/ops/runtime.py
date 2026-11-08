@@ -85,6 +85,7 @@ from pa.channel.notifications import deliver_due_reminders
 from pa.channel.quiet_hours import QuietHours, QuietHoursAdapter
 from pa.channel.telegram import TelegramApiError
 from pa.channel.transport_language import DEFAULT_LANGUAGE, TransportLanguages
+from pa.connectors.base import RateLimited
 from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
@@ -1421,6 +1422,7 @@ class Supervisor:
                     exc.category,
                     name,
                     detail=_detail(exc, message=provider in _FIXED_TEXT_PROVIDERS),
+                    limited=exc if isinstance(exc, RateLimited) else None,
                 )
                 return 0.0
             except Exception as exc:  # the runner types adapter failures; this is a store fault
@@ -1479,6 +1481,7 @@ class Supervisor:
         *,
         record: bool = False,
         detail: str | None = None,
+        limited: RateLimited | None = None,
     ) -> None:
         # Whatever the category, wait at least the retry delay: if recording the failure fails
         # too, the stored backoff is missing and this floor is all that prevents a hot loop.
@@ -1512,6 +1515,19 @@ class Supervisor:
             else:
                 log_activity("run", code, source=provider)
             task.logged = "failed"
+        if limited is not None:
+            # Every attempt, not only the first of a streak: which call, which Google reason,
+            # whether Retry-After came and how many pauses it took. All fixed-shape tokens.
+            provider = name.removeprefix("sync:").partition(":")[0]
+            why = limited.reason or "none"
+            header = "retry_after" if limited.retry_after_present else "no_retry_after"
+            log_activity(
+                "run",
+                "rate_limit_why",
+                ref=f"why_{why}.{header}" + (f".{limited.call}" if limited.call else ""),
+                count=limited.backoffs,
+                source=provider,
+            )
         self.health.fail(name, detail if detail is not None else category.value)
 
     def _batch_open(self, connection_id: ConnectionId, fingerprint: str) -> bool:

@@ -200,6 +200,7 @@ async def test_three_backoffs_in_a_row_on_one_page_end_the_slice_as_rate_limited
     assert err.value.category is ErrorCategory.RATE_LIMITED
     assert time.sleeps == [2.0, 4.0, 8.0]
     assert adapter.backoffs == 3
+    assert isinstance(err.value, RateLimited) and err.value.backoffs == 3  # for the activity log
     assert api.get_calls.count("m003") == 4  # the first try and three repeats
     assert api.get_calls.count("m000") == 1  # read before the limit, never read again
 

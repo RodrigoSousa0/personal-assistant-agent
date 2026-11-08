@@ -252,6 +252,7 @@ class HttpGmailApi:
         path: str,
         params: list[tuple[str, str]],
         *,
+        call: str,
         passthrough: frozenset[int] = frozenset(),
     ) -> httpx.Response:
         return await google_get(
@@ -261,6 +262,7 @@ class HttpGmailApi:
             f"{GMAIL_BASE}{path}",
             params=params,
             passthrough=passthrough,
+            call=call,
         )
 
     @staticmethod
@@ -271,7 +273,7 @@ class HttpGmailApi:
             raise _malformed() from None
 
     async def get_profile(self) -> GmailProfile:
-        body = self._json(await self._get("/profile", []))
+        body = self._json(await self._get("/profile", [], call="getProfile"))
         return GmailProfile(
             email_address=_str(body.get("emailAddress")),
             history_id=_history_id(body.get("historyId")),
@@ -295,7 +297,7 @@ class HttpGmailApi:
         params.append(("maxResults", str(self._page_size)))
         if page_token is not None:
             params.append(("pageToken", page_token))
-        body = self._json(await self._get("/messages", params))
+        body = self._json(await self._get("/messages", params, call="messages.list"))
         return GmailMessageList(
             messages=tuple(_ref(item) for item in _items(body.get("messages"))),
             next_page_token=_optional_str(body.get("nextPageToken")),
@@ -313,7 +315,9 @@ class HttpGmailApi:
         ]
         if page_token is not None:
             params.append(("pageToken", page_token))
-        response = await self._get("/history", params, passthrough=frozenset({404}))
+        response = await self._get(
+            "/history", params, call="history.list", passthrough=frozenset({404})
+        )
         if response.status_code == 404:
             raise GmailHistoryExpired
         body = self._json(response)
@@ -348,6 +352,7 @@ class HttpGmailApi:
         response = await self._get(
             f"/messages/{quote(message_id, safe='')}",
             [("format", "full")],
+            call="messages.get",
             passthrough=frozenset({404}),
         )
         if response.status_code == 404:

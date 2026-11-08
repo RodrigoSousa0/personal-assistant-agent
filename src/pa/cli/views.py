@@ -846,7 +846,9 @@ def _source_fix(provider: str, failure: str | None = None) -> str:
 
 def _failure_category(detail: str) -> str | None:
     """The error category a failing sync line starts with (`rate_limited x6, never ok`)."""
-    word = detail.split(" ", 1)[0]
+    # The supervisor writes `rate_limited: <fixed sentence> x6, ...` or `rate_limited x6, ...`.
+    match = re.match(r"[a-z_]+", detail)
+    word = match.group(0) if match else ""
     return word if word in {"rate_limited", "source_unavailable"} else None
 
 

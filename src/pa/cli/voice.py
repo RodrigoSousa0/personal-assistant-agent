@@ -738,6 +738,10 @@ ACTIVITY_PHRASES: dict[tuple[str, str], tuple[Marker, str]] = {
     ("run", "model_unavailable"): (Marker.ATTENTION, "the model is not answering, retrying"),
     ("run", "channel_rebound"): (Marker.ATTENTION, "Telegram reopened for a different paired chat"),
     ("run", "rate_limited"): (Marker.ATTENTION, "{src} is rate limited, retrying"),
+    ("run", "rate_limit_why"): (
+        Marker.ATTENTION,
+        "{src} rate limit detail, {n} pauses in the page",
+    ),
     ("run", "source_unavailable"): (Marker.ATTENTION, "{src} cannot be reached, retrying"),
     ("sync", "synced"): (Marker.DONE, "{src}: {n} new items"),
     ("sync", "no_changes"): (Marker.DONE, "{src}: no changes"),

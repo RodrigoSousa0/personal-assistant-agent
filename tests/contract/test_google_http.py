@@ -12,6 +12,7 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs
 
 import httpx
@@ -19,7 +20,7 @@ import pytest
 
 from pa import app
 from pa.connectors import gmail_http, google_auth
-from pa.connectors.base import AccessDenied
+from pa.connectors.base import AccessDenied, RateLimited
 from pa.connectors.calendar import (
     CalendarAdapter,
     CalendarBadRequest,
@@ -1255,3 +1256,48 @@ async def test_the_adapter_reads_the_profile_once_over_a_two_page_rebuild() -> N
     listing_params = [recorder.params(i) for i, p in enumerate(paths) if p == "messages"]
     assert [p["q"] for p in listing_params] == [[SCALE_QUERY], [SCALE_QUERY]]
     assert all(r.method == "GET" for r in recorder.requests)
+
+
+# --- D3.3 diagnostics: which call, which reason, whether Retry-After came -----------------------
+
+
+@pytest.mark.parametrize(
+    ("call", "invoke"),
+    [
+        ("getProfile", lambda api: api.get_profile()),
+        ("messages.list", lambda api: api.list_messages(("INBOX",), None, need_anchor=False)),
+        ("history.list", lambda api: api.list_history("4000", None)),
+        ("messages.get", lambda api: api.get_message("m1")),
+    ],
+)
+@pytest.mark.parametrize(
+    ("headers", "tail"), [({}, "no Retry-After"), ({"Retry-After": "7"}, "Retry-After present")]
+)
+async def test_a_rate_limit_names_the_call_the_reason_and_the_header_and_nothing_else(
+    call: str, invoke: Any, headers: dict[str, str], tail: str
+) -> None:
+    body = {
+        "error": {
+            "code": 403,
+            "message": "SECRET-TEXT mail subject",
+            "errors": [{"reason": "userRateLimitExceeded", "message": "SECRET-TEXT"}],
+        }
+    }
+    api, _, _ = gmail_api(lambda r: httpx.Response(403, json=body, headers=headers))
+    with pytest.raises(RateLimited) as caught:
+        await invoke(api)
+    assert caught.value.failure.message == (
+        f"gmail api rate limited on {call} (HTTP 403, reason userRateLimitExceeded, {tail})"
+    )
+    assert (caught.value.call, caught.value.reason) == (call, "userRateLimitExceeded")
+    assert caught.value.retry_after_present is bool(headers)
+    assert "SECRET" not in str(caught.value)
+
+
+async def test_a_429_without_a_reason_body_says_so() -> None:
+    api, _, _ = gmail_api(lambda r: httpx.Response(429, text="not json"))
+    with pytest.raises(RateLimited) as caught:
+        await api.get_message("m1")
+    assert caught.value.failure.message == (
+        "gmail api rate limited on messages.get (HTTP 429, reason no reason code, no Retry-After)"
+    )

@@ -154,6 +154,7 @@ async def google_get(
     *,
     params: Sequence[tuple[str, str]] | None = None,
     passthrough: frozenset[int] = frozenset(),
+    call: str | None = None,
 ) -> httpx.Response:
     """A read: GET with the bearer token, returning a 200 or a status in `passthrough`.
 
@@ -183,7 +184,7 @@ async def google_get(
             refused += 1
             if refused == 1:
                 continue
-        raise map_http_error(service, response)
+        raise map_http_error(service, response, call=call)
 
 
 def _error_reason(response: httpx.Response) -> str | None:
@@ -227,7 +228,27 @@ def _retry_after(response: httpx.Response) -> float | None:
     return float(value)
 
 
-def map_http_error(service: str, response: httpx.Response) -> PaError:
+def _rate_limited(
+    service: str, response: httpx.Response, reason: str | None, call: str | None
+) -> RateLimited:
+    """The rate-limit error with what a diagnosis needs and nothing else: which call, Google's
+    reason token, the HTTP status and whether `Retry-After` came. The sentence is built here, so
+    it can be shown as written (it passes the run status plain-sentence check: no digits besides
+    the status, no long tokens)."""
+    present = "retry-after" in response.headers
+    where = f" on {call}" if call else ""
+    why = reason or "no reason code"
+    when = "Retry-After present" if present else "no Retry-After"
+    return RateLimited(
+        f"{service} rate limited{where} (HTTP {response.status_code}, reason {why}, {when})",
+        retry_after_s=_retry_after(response),
+        reason=reason,
+        call=call,
+        retry_after_present=present,
+    )
+
+
+def map_http_error(service: str, response: httpx.Response, *, call: str | None = None) -> PaError:
     """The typed error for a non-success API response. The body is read for a reason code only
     and never echoed. A 401 or a 403 is an `AccessDenied`: refused, grant not known to be gone."""
     status = response.status_code
@@ -237,13 +258,12 @@ def map_http_error(service: str, response: httpx.Response) -> PaError:
             f"{service} rejected the access token; {_CONSENT_HINT} if this repeats",
         )
     if status == 403:
-        if _error_reason(response) in _RATE_LIMIT_REASONS:
-            return RateLimited(
-                f"{service} rate limit (HTTP 403)", retry_after_s=_retry_after(response)
-            )
+        reason = _error_reason(response)
+        if reason in _RATE_LIMIT_REASONS:
+            return _rate_limited(service, response, reason, call)
         return AccessDenied(ErrorCategory.PERMISSION_DENIED, f"{service} refused access (HTTP 403)")
     if status == 429:
-        return RateLimited(f"{service} rate limit (HTTP 429)", retry_after_s=_retry_after(response))
+        return _rate_limited(service, response, _error_reason(response), call)
     if status == 400:
         return PaError(ErrorCategory.INVALID_INPUT, f"{service} rejected the request (HTTP 400)")
     return PaError(ErrorCategory.SOURCE_UNAVAILABLE, f"{service} answered HTTP {status}")
