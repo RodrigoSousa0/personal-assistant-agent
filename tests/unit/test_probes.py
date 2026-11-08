@@ -784,3 +784,30 @@ def test_sample_image_rendering_is_headless_and_deterministic_in_size() -> None:
     assert len({data for data in first.values()}) == len(first)  # six different pictures
     with pytest.raises(ValueError):
         png_size(b"not an image at all, but long enough to slice")
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("3200, 8192, 56, 12", {"vram_used_mib": 3200, "vram_total_mib": 8192, "temp_c": 56}),
+        # Measured 7 Nov on the laptop's driver: the temperature has decimals.
+        ("3200, 8192, 56.88, 12", {"temp_c": 57}),
+        ("[N/A], 8192, 56, [N/A]", {"vram_used_mib": None, "util_pct": None}),
+    ],
+)
+def test_a_gpu_reading_with_decimals_or_gaps_never_crashes_the_probe(
+    monkeypatch: pytest.MonkeyPatch, line: str, expected: dict[str, Any]
+) -> None:
+    import subprocess
+
+    from pa.ops import probes
+
+    monkeypatch.setattr(probes, "_nvidia_smi", lambda: Path("nvidia-smi"))
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=line + "\n", stderr=""),
+    )
+    sample = probes.gpu_sample()
+    assert sample is not None
+    assert expected.items() <= sample.items()

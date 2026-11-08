@@ -402,13 +402,22 @@ def gpu_sample() -> dict[str, Any] | None:
         return None
     if done.returncode != 0 or not done.stdout.strip():
         return None
-    used, total, temp, util = (part.strip() for part in done.stdout.splitlines()[0].split(","))
-    return {
-        "vram_used_mib": int(used),
-        "vram_total_mib": int(total),
-        "temp_c": int(temp),
-        "util_pct": int(util),
-    }
+    fields = [part.strip() for part in done.stdout.splitlines()[0].split(",")]
+    if len(fields) != 4:
+        return None
+    used, total, temp, util = (_reading(field) for field in fields)
+    return {"vram_used_mib": used, "vram_total_mib": total, "temp_c": temp, "util_pct": util}
+
+
+def _reading(field: str) -> int | None:
+    """One `nvidia-smi` value as a whole number. Drivers differ: some print `56.88` for a
+    temperature and `[N/A]` for a value they cannot read, so a decimal is rounded and anything
+    else is None, never a crash of the probe that asked for it."""
+    try:
+        value = float(field)
+    except ValueError:
+        return None
+    return round(value) if math.isfinite(value) else None
 
 
 def _same_model(listed: object, wanted: str) -> bool:

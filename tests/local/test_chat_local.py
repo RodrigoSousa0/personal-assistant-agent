@@ -34,6 +34,7 @@ from tests.integration.d6_support import build_world
 
 from pa.agents.chat import ChatAgent, ChatOutcome, ChatResult
 from pa.agents.llm import build_agent_model
+from pa.channel.owner_text import GLYPHS, Marker, label
 from pa.core.clock import ModelReplayClock
 from pa.core.ids import EventId
 from pa.ops.config import Settings
@@ -156,12 +157,12 @@ async def test_remember_aisle_seats_is_saved_as_a_statement(rig: ChatRig) -> Non
 LANGUAGE_QUESTIONS = [
     ("en", "What colour is a clear sky? Answer in one word.", ("blue",)),
     ("pt", "Qual é a cor do céu limpo? Responde numa palavra.", ("azul",)),
-    ("fr", "Quelle est la couleur d'un ciel dégagé ? Réponds en un mot.", ("bleu",)),
-    ("de", "Welche Farbe hat ein klarer Himmel? Antworte mit einem Wort.", ("blau",)),
+    ("fr", "De quelle couleur est l'herbe ? Réponds en un mot.", ("vert",)),
+    ("de", "Welche Farbe hat Gras? Antworte mit einem Wort.", ("grün",)),
     ("es", "¿De qué color es un cielo despejado? Responde en una palabra.", ("azul",)),
-    # Grass, not the sky: measured 2 Nov the 4B model answers the Dutch sky question "Wit" in
-    # 4 of 4 runs, Dutch but factually off, which tested its knowledge, not its language. "groen"
-    # is the Dutch spelling only (German grün, English green).
+    # Grass, not the sky, for nl, fr and de: the 4B model answers the sky question "Wit" (2 Nov,
+    # 4 of 4), "Blanc" and "Weiß" (7 Nov, 3 of 3), in the right language but factually off, which
+    # tests its knowledge, not its language. "groen" is Dutch only (German grün, English green).
     ("nl", "Welke kleur heeft gras? Antwoord met één woord.", ("groen",)),
 ]
 
@@ -196,7 +197,10 @@ async def test_a_write_the_calendar_did_not_take_is_never_reported_as_done(rig: 
     result = await ask_real(rig, "Add physio Friday 3pm", message_id="refused")
     assert rig.world.calendar.creates == 0
     last = result.text.splitlines()[-1]
-    assert last.startswith(("Not done", "Unknown")), result.text
+    # The line is code-built (D11.8): a marker glyph, then the label from the catalogue.
+    marks = tuple(GLYPHS[m][0] for m in (Marker.FAILED, Marker.UNKNOWN))
+    labels = (label("not_done", "en"), label("unknown", "en"))
+    assert last.startswith(marks) and any(word in last for word in labels), result.text
 
 
 # --- D4.17f: the first real conversation (2 Nov) ---------------------------------------------
