@@ -104,7 +104,7 @@ CHAT = RoleCard(
     "guidance is the shipped template `john.agent.md`.",
     # The template's content hash is its version; tests/unit/test_chat_template.py pins this
     # string against the file, so editing the template forces an edit here.
-    prompt_version="john-agent-fd04416211d3",
+    prompt_version="john-agent-c461b75ab6eb",
     thinking=False,  # thinking on spent the output budget before any answer (docs/probes)
     max_output_tokens=512,  # a reply plus one tool call; the budget keeps 1,024 in reserve
     request_limit=8,  # the episode's eight calls: tool rounds, re-asks and the final text

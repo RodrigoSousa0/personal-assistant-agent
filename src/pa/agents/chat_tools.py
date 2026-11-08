@@ -1483,6 +1483,17 @@ async def slim_schema(ctx: RunContext[ToolDeps], definition: ToolDefinition) -> 
     return replace(definition, parameters_json_schema=schema)
 
 
+async def memory_schema(
+    ctx: RunContext[ToolDeps], definition: ToolDefinition
+) -> ToolDefinition | None:
+    """`memory` only corrects or forgets a note the turn shows (N#). With no note in front of the
+    model it has no valid use, so it is not offered: a "remember X" turn then has no tool to
+    reach for, and the background pass keeps the owner's words (AD-30 section 13)."""
+    if not any(entry.ref.startswith("note:") for entry in ctx.deps.state.aliases.values()):
+        return None
+    return await slim_schema(ctx, definition)
+
+
 def core_tools(*, edits: bool = True) -> list[Tool[ToolDeps]]:
     """The closed list of core tools. Read tools may be retried once on invalid arguments; effect
     and edit tools never are (`retries=0`). With `edits=False` (promotion, pilot and final
@@ -1499,7 +1510,7 @@ def core_tools(*, edits: bool = True) -> list[Tool[ToolDeps]]:
                 description=description,
                 max_retries=1 if mode == _READ else 0,
                 sequential=True,  # one tool at a time: the state is shared
-                prepare=slim_schema,
+                prepare=memory_schema if name == "memory" else slim_schema,
             )
         )
     return tools
@@ -1512,5 +1523,6 @@ __all__ = [
     "ChatEnv",
     "ToolDeps",
     "core_tools",
+    "memory_schema",
     "parse_when",
 ]

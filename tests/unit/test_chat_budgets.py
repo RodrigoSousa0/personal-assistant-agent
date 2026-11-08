@@ -6,6 +6,7 @@ definitions, so a longer description or a new tool fails here instead of in fron
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -17,6 +18,7 @@ from pydantic_ai.tools import Tool, ToolDefinition
 from pa.agents.agent_template import john_template
 from pa.agents.chat_context import MIN_TOOL_RESULT_ROOM, PACK_BUDGET, SHARES
 from pa.agents.chat_flights import SKILL_TOOL_NAMES, skill_tools
+from pa.agents.chat_state import AliasEntry
 from pa.agents.chat_tools import TOOL_NAMES, ToolDeps, core_tools, slim_schema
 from pa.agents.chat_web import web_tools
 from pa.agents.context_budget import CHAT_BUDGET
@@ -42,7 +44,10 @@ def tool_definitions(*, edits: bool = True) -> list[ToolDefinition]:
         deps_type=ToolDeps,
         tools=core_tools(edits=edits),
     )
-    asyncio.run(agent.run("x", deps=cast("ToolDeps", None)))  # the tools are listed, not called
+    # The tools are listed, not called. One note is in front of the model, so `memory` is
+    # offered too: the budget is counted for the largest tool list a turn can show.
+    deps = SimpleNamespace(state=SimpleNamespace(aliases={"N1": AliasEntry("note:n1", "")}))
+    asyncio.run(agent.run("x", deps=cast("ToolDeps", deps)))
     return list(seen[0].function_tools)
 
 
@@ -167,10 +172,10 @@ def test_the_template_keeps_memory_and_skills_for_a_request_that_needs_them() ->
     guidance is in the template, the tool description and the pack header, not in code."""
     body = john_template().body
     assert "- Jokes, sums, general questions: just answer; never call skill.\n" in body
-    memory_rule = next(line for line in body.splitlines() if line.startswith("- memory:"))
+    memory_rule = next(line for line in body.splitlines() if "never call memory" in line)
     assert memory_rule == (
-        "- memory: only to correct or forget a note when asked. What the owner states is kept"
-        " after your reply; never say you saved it."
+        "- Asked to remember something: just say you will keep it; never call memory. memory only"
+        " corrects or forgets a note N# shown here."
     )
     assert "noted without you" not in body
     described = {d.name: d.description for d in tool_definitions()}

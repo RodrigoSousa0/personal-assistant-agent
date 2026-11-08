@@ -419,6 +419,7 @@ async def test_a_stray_chat_save_is_a_quiet_refusal_and_stores_nothing(
     """D4.17h (8 Nov, owner: "Background only"): the schema offers only update and forget, but a
     stray `save` (the 4B model sent one on a joke) must not end the turn as unreliable. The tool
     returns a refusal to the model; no effect line, no note, the turn is answered."""
+    rig.seed_note("Owner likes coffee", message_event(rig, "older"))  # memory is offered
     source = message_event(rig, "owner_pref", "tell me a joke")
     script = Script([Call("memory", {"action": action, "text": "Owner likes tea"}), "Ha."])
     result = await rig.turn(script, "tell me a joke", message_event=source)
@@ -426,7 +427,23 @@ async def test_a_stray_chat_save_is_a_quiet_refusal_and_stores_nothing(
     assert "error: invalid_input - memory only corrects or forgets" in script.shown[1]
     assert result.text == "Ha."  # no result line
     assert result.state is not None and result.state.effects == []
+    assert [n.text for n in rig.notes.list(owner_ctx())] == ["Owner likes coffee"]
+
+
+async def test_memory_is_offered_only_when_a_note_is_shown(rig: ChatRig) -> None:
+    """D4.17h, 8 Nov GPU run: with no note in front of it, the model invented N# references for
+    "remember X". `memory` only corrects or forgets a shown note, so with none it is not offered
+    and a stray call stores nothing; the background pass keeps the owner's words."""
+    source = message_event(rig, "owner_pref", "remember I prefer aisle seats")
+    script = Script([Call("memory", {"action": "update", "note": "N1", "text": "x"}), "Kept."])
+    result = await rig.turn(script, "remember I prefer aisle seats", message_event=source)
+    assert "memory" not in script.tool_names[0]
+    assert result.outcome is ChatOutcome.ANSWERED and result.text == "Kept."
     assert rig.notes.list(owner_ctx()) == ()
+    rig.seed_note("Owner prefers aisle seats", source)
+    later = Script(["ok"])
+    await rig.turn(later, "where do I sit?", message_id="m2")
+    assert "memory" in later.tool_names[0]
 
 
 async def test_a_note_does_not_make_every_later_turn_ask_for_a_tap(rig: ChatRig) -> None:
