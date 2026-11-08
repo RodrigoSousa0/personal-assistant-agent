@@ -62,6 +62,7 @@ from pa.agents.roles import CHAT
 from pa.channel.confirmations import ConfirmationRequest
 from pa.channel.fallback_text import FALLBACK, fallback
 from pa.channel.owner_text import Styled, compose_blocks, markdown_to_styled
+from pa.channel.skill_confirm import SkillRequest
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import EventId
 from pa.core.models import EpisodeBudget, TrustedContext
@@ -164,6 +165,7 @@ class ChatResult:
     model_calls: int
     episode: EpisodeBudget
     confirmations: tuple[ConfirmationRequest, ...] = ()
+    skill_requests: tuple[SkillRequest, ...] = ()
     send_text: str | None = None
     private_text: str | None = None
     template: str | None = None
@@ -191,7 +193,7 @@ def diagnostics(
         "forgot": state.forgot,
         "language": tag if tag.isalpha() and 2 <= len(tag) <= MAX_LANGUAGE_CHARS else None,
         "tainted": state.tainted,
-        "confirmation_offered": bool(state.confirmations),
+        "confirmation_offered": bool(state.confirmations or state.skill_requests),
         "text_call_reasks": state.text_call_reasks,
         "text_call_fallbacks": state.text_call_fallbacks,
         "repairs": sum(
@@ -465,6 +467,7 @@ class ChatAgent:
             model_calls=calls,
             episode=final,
             confirmations=tuple(state.confirmations),
+            skill_requests=tuple(state.skill_requests),
             send_text=send_text,
             private_text=private_text,
             template=state.private_template if private_text else None,

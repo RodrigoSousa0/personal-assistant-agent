@@ -1030,6 +1030,34 @@ tests = [
 ]
 gap = "D4.17h (owner decision 8 Nov, background only): the memory chat tool accepts only update and forget, so a note can only come from the background owner-facts pass; proven offline against a scripted model. Not verified on the real model: the laptop must rerun tests/local/test_chat_local.py three times (lessons, 8 Nov) and confirm the pass keeps an explicit remember request as a note. A stray save, profile or unknown action is a quiet invalid_input refusal returned to the model (no effect line, turn answered). The pass runs in the john run idle loop; a john ask or session turn is read only once john run is up (within 24 hours)."
 
+[tasks."D4.17i"]
+status = "partial"
+decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
+code = [
+    "src/pa/channel/skill_confirm.py",
+    "src/pa/channel/skill_notices.py",
+    "src/pa/channel/tap_handler.py",
+    "src/pa/agents/chat_tools.py",
+    "src/pa/agents/chat_state.py",
+    "src/pa/agents/chat.py",
+    "src/pa/ops/ask_compose.py",
+    "src/pa/ops/runtime.py",
+    "src/pa/cli/ask.py",
+    "src/pa/cli/program.py",
+    "src/pa/app.py",
+    "src/pa/actions/notice_buttons.py",
+    "src/pa/actions/proposals.py",
+    "src/pa/channel/telegram.py",
+]
+tests = [
+    "tests/integration/test_chat_skill_confirm.py",
+    "tests/integration/test_chat_agent.py",
+    "tests/integration/test_chat_skills_owner.py",
+    "tests/unit/test_notice_title.py",
+    "tests/local/test_chat_local.py",
+]
+gap = "D4.17i (owner decision 8 Nov, Ask before writing): skill write in a chat turn validates as before and stores nothing; it holds the text in an in-memory ConfirmationBook (the D11.7b source-disconnect mechanism, no actions row, no migration, no policy change) and the owner's Yes tap or the terminal y/N writes exactly the held text with history. No, expiry, replay, another owner, chat or channel, and a changed digest write nothing; a tainted turn still refuses. Proven offline against a scripted model, the real tap handler and the supervisor. Not verified on the real model: the laptop must rerun tests/local/test_chat_local.py (the remember test now also asserts chat_skills is empty). Pending proposals are lost on a restart (ten-minute codes); the 24-skill cap and a procedure-name clash are only seen at the tap."
+
 [tasks."D5.8"]
 decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
 status = "partial"

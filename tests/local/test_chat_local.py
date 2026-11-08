@@ -190,6 +190,9 @@ async def test_remember_aisle_seats_is_kept_by_the_background_pass(rig: ChatRig)
     rig.log.record_reply(rig.ctx, stored, result.text, cited=result.cited, plan=result.plan)
     assert not result.text.rstrip().splitlines()[-1].startswith("Saved:"), result.text
     assert rig.notes.list(rig.ctx) == ()
+    # D4.17i: a skill the model proposes instead (measured 8 Nov, 3 of 3) waits for the owner's
+    # tap, so no chat skill is stored by the turn itself.
+    assert rig.skills.chat_skills(rig.ctx) == ()
     rig.clock.advance(timedelta(seconds=30))
 
     async def inline(fn):  # type: ignore[no-untyped-def]

@@ -31,6 +31,7 @@ from pa.agents.chat_context import ChatContextReader
 from pa.agents.chat_tools import ChatEnv
 from pa.agents.role_tools import ChatBudget
 from pa.agents.shipped_skills import shipped_skills
+from pa.channel.skill_confirm import SkillAnswer, SkillConfirmations
 from pa.core.clock import VirtualClock
 from pa.core.ids import EpisodeId, EventId, new_id
 from pa.core.models import EpisodeBudget, TrustedChannel, TrustedContext
@@ -39,6 +40,7 @@ from pa.memory.identity import IdentityService
 from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.memory.retrieval import EvidenceRetriever
 from pa.skills.registry import SkillRegistry
+from pa.web.confirm import Binding
 from tests.integration.ask_support import World, build_world, put_event, put_message, start_world
 from tests.integration.d6_support import (
     CONTROL_CHAT,
@@ -166,6 +168,21 @@ class ChatRig:
         )
         return str(change.note.note_id)
 
+    def binding(self) -> Binding:
+        """Where the rig's chat turns run: the owner, the Telegram channel, the control chat."""
+        return Binding(str(OWNER), "telegram", CONTROL_CHAT)
+
+    def tap_skills(self, result: Any, *, binding: Binding | None = None) -> list[SkillAnswer]:
+        """The owner taps Yes on every chat skill the turn proposed (what a Yes button does)."""
+        confirm = self.env.skill_confirm
+        assert confirm is not None
+        return [
+            confirm.confirm(
+                self.ctx, self.skills, binding or self.binding(), request.code, tapped=True
+            )
+            for request in result.skill_requests
+        ]
+
     def agent(self, script: Script) -> ChatAgent:
         return ChatAgent(script.model, self.clock, self.env, input_limit=self.input_limit)
 
@@ -279,6 +296,7 @@ def rig_over(world: World, *, edits: bool = True) -> ChatRig:
         calendar_id="cal_primary",
         edits_enabled=edits,
         retriever=retriever,
+        skill_confirm=SkillConfirmations(clock),
     )
     return ChatRig(world, env, log, notes, skills, context, clock, owner_ctx())
 

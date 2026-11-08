@@ -69,6 +69,7 @@ from pa.channel.owner_router import (
 )
 from pa.channel.owner_text import Styled, compose_blocks
 from pa.channel.result_lines import task_changed_line
+from pa.channel.skill_confirm import SKILL_TOKEN_LENGTH, SkillConfirmations
 from pa.channel.tools_commands import (
     SOURCE_TOKEN_LENGTH,
     TELEGRAM_CHANNEL,
@@ -90,6 +91,7 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.obligations.reminders import next_digest_time, snooze_reminder
 from pa.obligations.service import ObligationService
+from pa.skills.registry import SkillRegistry
 from pa.web.confirm import Binding
 from pa.workflows.approval import WorkflowApprovals
 from pa.workflows.memory import WorkflowMemory
@@ -146,6 +148,7 @@ class ButtonTapHandler:
         clock: Clock,
         effects: Mapping[CapabilityId, EffectAdapter] | None = None,
         tools: ToolsService | None = None,
+        skills: SkillConfirmations | None = None,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")
@@ -157,6 +160,7 @@ class ButtonTapHandler:
         self._clock = clock
         self._effects = effects
         self._tools = tools
+        self._skills = skills
         self._actions = ActionService(store)
         self._approvals = ApprovalService(store)
 
@@ -197,7 +201,12 @@ class ButtonTapHandler:
             outcome = self._refused(exc, button, shown)
         if button.kind in {ButtonKind.CONFIRM, ButtonKind.CANCEL}:
             self._end_confirmation(notice)
-        elif button.kind in {ButtonKind.SOURCE_YES, ButtonKind.SOURCE_NO}:
+        elif button.kind in {
+            ButtonKind.SOURCE_YES,
+            ButtonKind.SOURCE_NO,
+            ButtonKind.SKILL_YES,
+            ButtonKind.SKILL_NO,
+        }:
             self._end_source_request(notice)
         return outcome
 
@@ -277,6 +286,8 @@ class ButtonTapHandler:
                 return self._page(tap, button)
             case ButtonKind.SOURCE_YES | ButtonKind.SOURCE_NO:
                 return self._source_choice(tap, button)
+            case ButtonKind.SKILL_YES | ButtonKind.SKILL_NO:
+                return self._skill_choice(tap, button)
 
     # --- the buttons -------------------------------------------------------------------------
 
@@ -504,6 +515,29 @@ class ButtonTapHandler:
             reply = tools.decline(binding, code, tap.language)
         self._tell(tap, reply.text, kind=f"source_{tap.callback_id}")
         return TapOutcome(TapAnswer.NO if reply.shape.value == "refused" else TapAnswer.OK)
+
+    def _skill_choice(self, tap: ButtonTap, button: NoticeButton) -> TapOutcome:
+        """Yes stores the chat skill the agent proposed, No drops it. Same rules as a source
+        request: the token is the one-use code of a proposal held for this owner and this chat, so
+        an old, used, foreign or replayed button writes nothing; the keyboard goes either way."""
+        skills = self._skills
+        if skills is None:
+            return TapOutcome(TapAnswer.NO)
+        code = button.token_id[SKILL_TOKEN_LENGTH:]
+        binding = Binding(self._ctx.owner_id, TELEGRAM_CHANNEL, tap.chat_id)
+        if button.kind is ButtonKind.SKILL_YES:
+            answer = skills.confirm(
+                self._ctx,
+                SkillRegistry(self._store, self._clock),
+                binding,
+                code,
+                tapped=True,
+                language=tap.language,
+            )
+        else:
+            answer = skills.decline(binding, code, tap.language)
+        self._tell(tap, answer.line, kind=f"skill_{tap.callback_id}")
+        return TapOutcome(TapAnswer.OK if answer.stored else TapAnswer.NO)
 
     # --- a confirm tap that is delivered twice ------------------------------------------------
 

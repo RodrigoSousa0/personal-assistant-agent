@@ -328,7 +328,8 @@ async def test_the_skill_tool_cannot_write_over_a_disabled_skill(rig: ChatRig) -
             "body": "Ask dates.",
         },
     )
-    await rig.turn(Script([first, "ok"]), "make a skill", message_event=source)
+    proposed = await rig.turn(Script([first, "ok"]), "make a skill", message_event=source)
+    rig.tap_skills(proposed)
     SkillListing(rig.world.store, rig.clock).switch(ctx, "trip-prep", on=False)
 
     again = Call("skill", {"action": "write", "name": "trip-prep", "body": "Replaced text."})
@@ -466,7 +467,8 @@ async def test_a_disabled_skill_is_not_in_the_chat_pack_and_cannot_be_read(rig: 
         {"action": "write", "name": "trip-prep", "about": "Use when the owner plans a trip",
          "body": "Ask for dates and the airport before anything else."},
     )  # fmt: skip
-    await rig.turn(Script([write, "ok"]), "make a trip skill", message_event=source)
+    proposed = await rig.turn(Script([write, "ok"]), "make a trip skill", message_event=source)
+    rig.tap_skills(proposed)
     skills = SkillListing(rig.world.store, rig.clock)
 
     on = Script([Call("skill", {"action": "view", "name": "trip-prep"}), "ok"])

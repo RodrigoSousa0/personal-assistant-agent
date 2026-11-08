@@ -57,6 +57,9 @@ class ButtonKind(StrEnum):
     # A source disconnect (D11.7b): the token is the one-use code of the pending request.
     SOURCE_YES = "source_yes"
     SOURCE_NO = "source_no"
+    # A chat skill the agent proposed (AD-30, 8 Nov): the token is the one-use code of the text.
+    SKILL_YES = "skill_yes"
+    SKILL_NO = "skill_no"
 
 
 @dataclass(frozen=True, slots=True)

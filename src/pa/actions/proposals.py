@@ -627,13 +627,15 @@ class ActionService:
             found = conn.execute(
                 "SELECT action_id FROM actions WHERE owner_id = ? AND capability = ?"
                 " AND redacted = 0 AND created_at <= ?"
-                " AND json_extract(payload_json, '$.arguments.buttons') LIKE ?"
+                " AND (json_extract(payload_json, '$.arguments.buttons') LIKE ?"
+                " OR json_extract(payload_json, '$.arguments.buttons') LIKE ?)"
                 " ORDER BY rowid LIMIT 500",
                 (
                     ctx.owner_id,
                     CapabilityId.NOTIFY_OWNER.value,
                     to_text(now - ttl),
                     f'%"kind":"{ButtonKind.SOURCE_YES.value}"%',
+                    f'%"kind":"{ButtonKind.SKILL_YES.value}"%',
                 ),
             ).fetchall()
         if not found:
@@ -650,7 +652,13 @@ class ActionService:
             or notice.capability is not CapabilityId.NOTIFY_OWNER
             or notice.payload is None
             or not any(
-                b.kind in {ButtonKind.SOURCE_YES, ButtonKind.SOURCE_NO}
+                b.kind
+                in {
+                    ButtonKind.SOURCE_YES,
+                    ButtonKind.SOURCE_NO,
+                    ButtonKind.SKILL_YES,
+                    ButtonKind.SKILL_NO,
+                }
                 for b in buttons_of(notice.payload)
             )
         ):

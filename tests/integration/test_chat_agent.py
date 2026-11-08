@@ -570,7 +570,8 @@ async def test_a_valid_chat_skill_is_listed_next_turn_and_viewing_it_adds_no_too
         },
     )
     made = await rig.turn(Script([write, "ok"]), "make a trip skill", message_event=source)
-    assert made.text.endswith("Skill updated: trip-prep")
+    assert made.text.endswith("Needs confirmation: trip-prep")
+    assert [answer.line for answer in rig.tap_skills(made)] == ["\u2705 Skill updated: trip-prep"]
     script = Script([Call("skill", {"action": "view", "name": "trip-prep"}), "ok"])
     await rig.turn(script, "plan a trip", message_id="m2")
     assert "Skills (only for a request about one of these):" in script.shown[0]

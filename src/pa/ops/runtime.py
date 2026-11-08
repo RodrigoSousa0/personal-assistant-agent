@@ -83,6 +83,8 @@ from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_ow
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.quiet_hours import QuietHours, QuietHoursAdapter
+from pa.channel.skill_confirm import SkillRequest
+from pa.channel.skill_notices import TelegramSkillRequests
 from pa.channel.telegram import TelegramApiError
 from pa.channel.transport_language import DEFAULT_LANGUAGE, TransportLanguages
 from pa.connectors.calendar import CALENDAR_PROVIDER
@@ -743,6 +745,8 @@ class _Composed:
     private_template: str | None = None
     # The compact span list of `text` when it is sent as it is (`owner_text.encode_format`).
     format: str | None = None
+    # Chat skills the agent proposed this turn, each waiting for the owner's Yes (AD-30, 8 Nov).
+    skill_requests: tuple[SkillRequest, ...] = ()
 
 
 class Supervisor:
@@ -1932,6 +1936,7 @@ class Supervisor:
                 final.private_template,
             )
         await self._show_confirmations(channel, turn, final.confirmations)
+        await self._show_skill_requests(channel, turn, final.skill_requests)
         self._facts_wake.set()  # the reply is out: the owner's message may now be read for facts
 
     async def _show_confirmations(
@@ -1957,6 +1962,24 @@ class Supervisor:
             if result.status is ConfirmationStatus.NOT_DONE:
                 await self._deliver(
                     channel, f"{turn.provider_message_id or ''}:confirm{index}", result.line
+                )
+
+    async def _show_skill_requests(
+        self, channel: OwnerChannelPort, turn: Turn, requests: tuple[SkillRequest, ...]
+    ) -> None:
+        """Put each chat skill the agent proposed in front of the owner as one notice with Yes
+        and No buttons. The code is in the buttons only; a tap redeems it
+        (`ButtonTapHandler`). A notice that could not be shown is reported with the typed
+        `Not done` line, so a proposal never just disappears."""
+        if not requests:
+            return
+        port = TelegramSkillRequests(self._ask_ctx, self.store, channel.adapter, self._clock)
+        language = self.language_for(turn)
+        for index, request in enumerate(requests):
+            result = await self._parts.blocking(partial(port.present, request, language))
+            if result.status is ConfirmationStatus.NOT_DONE:
+                await self._deliver(
+                    channel, f"{turn.provider_message_id or ''}:skill{index}", result.line
                 )
 
     async def _deliver(
@@ -2048,6 +2071,7 @@ class Supervisor:
             result.private_text,
             result.template,
             result.format,
+            result.skill_requests,
         )
 
     def _chat_agent_for(self, deps: AskDeps, parts: ChatParts) -> ChatAgent:
