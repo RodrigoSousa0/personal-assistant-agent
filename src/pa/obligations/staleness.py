@@ -33,12 +33,9 @@ from pa.db.store import Store
 
 logger = logging.getLogger(__name__)
 
-# How old a message already was when John first saw it before its date is judged. A laptop that
-# was off over a weekend, or a model that was down for days, must not turn live mail into
-# "history": the age counts to the moment of observation, never to processing time.
-STALE_GRACE = timedelta(days=7)
 # How long after its date has ended an undecided suggestion stays before it tidies itself away.
-PROPOSAL_EXPIRY = timedelta(days=7)
+# The owner asked for no outdated tasks (9 Nov): a day is enough to answer one about "today".
+PROPOSAL_EXPIRY = timedelta(days=1)
 # An undated suggestion nobody answered in this long is dropped.
 UNDATED_PROPOSAL_MAX_AGE = timedelta(days=30)
 EXPIRY_BATCH = 50
@@ -116,15 +113,17 @@ def newest_source_age(events: Iterable[SourceEvent]) -> timedelta | None:
 def gate_reason(
     due: TimeWindow, age: timedelta | None, now: datetime, undated_max_age: timedelta
 ) -> str | None:
-    """Why a suggestion whose newest source was `age` old when first seen is stale at `now`, or
-    None when it stands. `now` only decides whether the due has ended. Only an upsert is judged;
-    a cancellation always counts."""
-    if age is None:
-        return None
+    """Why a suggestion is stale at `now`, or None when it stands. Only an upsert is judged; a
+    cancellation always counts.
+
+    A due that has fully ended by `now` is never a task, however fresh the message: the owner
+    asked for no outdated tasks (9 Nov), and a date already over is one (a meeting a backlog held
+    until after it happened included). An undated suggestion is judged by how old its newest
+    source already was when John first saw it (`age`); an unknown age proves nothing."""
     if is_dated(due):
         ended = ended_at(due)
-        if ended is not None and ended < now and age > STALE_GRACE:
-            return STALE_PAST_DUE
+        return STALE_PAST_DUE if ended is not None and ended < now else None
+    if age is None:
         return None
     if age > undated_max_age:
         return STALE_OLD_UNDATED
@@ -259,7 +258,6 @@ __all__ = [
     "PROPOSAL_EXPIRY",
     "REASON_EXPIRED",
     "REASON_STALE_ON_ARRIVAL",
-    "STALE_GRACE",
     "STALE_OLD_UNDATED",
     "STALE_PAST_DUE",
     "TIDY_BATCH",

@@ -249,7 +249,9 @@ _WINDOW_HOLD = timedelta(milliseconds=WindowLimits().max_age_ms)  # a window is 
 REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
 TRIAGE_WORKER = "pa_run_triage"
-TIDY_MARKER_SUFFIX = ".tidy_stale_on_arrival_v1"  # beside the database; see `_tidy_old_tasks`
+# Beside the database; see `_tidy_old_tasks`. v2 is the stricter past-due rule of 9 Nov, so the
+# tidy runs once more for it even where v1 already ran.
+TIDY_MARKER_SUFFIX = ".tidy_stale_on_arrival_v2"
 HEARTBEAT_S = 120.0  # how often the status file is rewritten, so "last tick" is true (the quiet
 # warning comes after 3 minutes; D4.12's idle-wake budget leaves room for only a slow extra step)
 IDLE_CAP_S = 60.0  # a model-work step that finds nothing backs off to this, never beyond

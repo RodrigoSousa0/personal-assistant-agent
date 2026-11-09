@@ -23,7 +23,6 @@ from pa.channel.owner_text import (
     StyledBuilder,
     kind_glyph,
     label,
-    task_handle,
     task_handles,
 )
 from pa.channel.result_lines import one_line
@@ -178,13 +177,11 @@ def render_new_task_notice(obligation: Obligation, language: str | None = None) 
         ✈️ Suggested task · due 2026-12-20
         Christmas in Lisbon
 
-        #859af5
-
     The first line is code only (the kind glyph, the headline, the due day when it is resolved);
-    the second is the cleaned title; the short handle comes once, last, as code (D11.10). The
-    buttons carry accept, dismiss and why, so there is no hint line. The title comes from
-    third-party text, so the notice is shown only in the owner's own private chat, and the
-    Telegram minimal-reply mode sends the first and the last line only
+    the second is the cleaned title. There is no ID or handle line: the owner asked for none
+    (9 Nov), and the buttons carry accept, dismiss and why (`/tasks` shows the handle for a typed
+    command). The title comes from third-party text, so the notice is shown only in the owner's
+    own private chat, and the Telegram minimal-reply mode sends the first line only
     (`TelegramOwnerChannel`)."""
     day = _due_date(obligation.due)
     headline = label(
@@ -199,7 +196,6 @@ def render_new_task_notice(obligation: Obligation, language: str | None = None) 
     title = one_line(obligation.title)
     if title:
         builder.add("\n").add(title, Mark.STRONG)
-    builder.add("\n\n").add(task_handle(obligation.obligation_id), Mark.CODE)
     return builder.build()
 
 
