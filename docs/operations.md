@@ -3044,3 +3044,16 @@ filtered. Offline, against the fake Gmail API (`tests/unit/test_gmail_filter.py`
   - `exclude-sender` says when Gmail connections are paused or disconnected: the store refuses
     writes for them, so mail already stored from them is left as it is.
   - `john sources recheck-mail` turns a typed failure into its one-line message and exit code 1.
+
+## Troubleshooting v1
+
+The few problems an owner meets first, each with its one next step. Longer tables are in
+`docs/setup.md` section 9.
+
+| You see | Do this |
+|---|---|
+| Google sign-in expired or revoked (a Testing-mode sign-in lasts about 7 days) | Stop `john run`, run `john google consent`, then `john run` again. |
+| Gmail rate limited | Wait. John AI paces and backs off by itself; `john status` shows the reason and when it tries again. |
+| `model_unavailable` | Restart Ollama (quit it from the tray and start it again), then ask again. Ollama 0.40.15 does this now and then. |
+| A long email is cut | Expected: the model reads at most what fits its context, and the rest is not read. |
+| John AI drafts workflows you do not want, or none you do | `/skills learning off` stops the drafting (skills already on stay on); `/skills learning on` starts it again. You still switch each workflow on yourself. |

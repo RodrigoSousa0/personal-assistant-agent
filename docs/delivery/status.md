@@ -12,7 +12,7 @@ This table tracks whole packages. The completed milestones below show delivered 
 
 | ID | Package | Owner / reviewer | Status | Mode | Evidence (commit, tests, docs) | Next dependency |
 |---|---|---|---|---|---|---|
-| D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | Runtime, MCP and local structured output pass (24 Oct). **D1.3 30-minute workload passed 26 Oct:** 1,070/1,070 valid, 0 errors, 100% GPU, p95 2.6 s (`docs/probes/results.md`). [D1–D3 audit](D1-D3-audit.md) | Vision samples, 4k/8k comparison, selected live-source/OAuth probes, personal storage (encryption, ACL) |
+| D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | Runtime, MCP and local structured output pass (24 Oct). **D1.3 30-minute workload passed 26 Oct:** 1,070/1,070 valid, 0 errors, 100% GPU, p95 2.6 s (`docs/probes/results.md`). [D1–D3 audit](D1-D3-audit.md). 8 Nov laptop probes and Google read probes: see *Laptop acceptance evidence* below | Vision samples, 4k/8k comparison, selected live-source/OAuth probes, personal storage (encryption, ACL) |
 | D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | Fixture package/store/queue/modes/clocks complete; **432 foundation checks passed / 1 skipped** on 24 Oct, including 1,001/10,000-event drain/rollback tests. [Subtask audit](D1-D3-audit.md) | Joint current contract/schema review and actual personal admission; later effect/capability contracts remain explicit. **Hosted CI green on Windows and Ubuntu since 25 Oct** (see review below) |
 | D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic selected-chat adapter, strict owner router, bounded windows verified. **25 Oct cloud (for Andrei's review):** durable owner-command replay store and assistant-sent echo suppression by stored provider IDs, `/approve` `/deny` execution through the gateway (`bc21ea8`, CI run 40231264080). [Audit](D1-D3-audit.md), [D6 slice](../slices/D6-effects-gateway.md) | Provider staging/cursors, live WhatsApp/Gmail/Calendar adapters, `/status` `/tasks` `/why` `/correct` `/pause` execution, live receive/write/readback (D3.6) |
 | D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Reviewed D4/D5 work integrated at `c5adf29`; ancestry of D4 completion `10839a2` verified 25 Oct. D4.4c improves bounded evidence selection; [slice evidence](../slices/D4.4c-context-quality.md). Current integrated-check results are recorded below. | Joint contract/schema review, protected personal storage, selected live-source acceptance and remaining full-package gates |
@@ -22,7 +22,31 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D8 | Data, harness, gold custody | Andrei | in_progress | fixture_only | **Implemented for Andrei's review (code only):** manifest/gold schemas, split validator, freeze, gold custody, reveal clock, harness, verifiers; four synthetic development cases. Independent review: changes required → fixed (`e3acb04`) → approve with 9 minor follow-ups; merged `a5518b0`, CI 40235468886. No hidden gold. [Slice](../slices/D8-D9-evaluation-harness.md) | Andrei: review, gold custody root, promotion/pilot/final authoring outside the repo, label review, 9 minor review follow-ups (slice report) |
 | D9 | Experiment and analysis | Andrei (method review: Rodrigo) | in_progress | fixture_only | **Implemented for Andrei's review (code only):** plan 15.2 metrics with explicit denominators, paired contrasts, descriptive report; merged `a5518b0`, CI 40235468886. No pilot or final run. [Slice](../slices/D8-D9-evaluation-harness.md) | G3 readiness, pilot (G4), frozen protocol, final runs |
 | D10 | Training route probe | Rodrigo | in_progress | fixture_only | Separate `finetune/` project (not in the runtime lock): deterministic 20/8 synthetic dataset, leakage and label-permutation tests, train/export/evaluate scripts, stage-report template (all `not_run`). `f483046`, `8097b66`; CI 40232829217. [Slice](../slices/D10-finetune-route.md) | Rodrigo's GPU: lock, train, export, Ollama import, post-restart checks; Andrei: label review |
-| D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
+| D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below. v1.0.0 notes: [release-v1.md](../release-v1.md) | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
+
+## v1.0.0 standing — 9 November 2026
+
+Owner instruction (Rodrigo, 9 Nov): a complete version 1, docs updated, ready for Andrei to
+deploy. Release notes: [../release-v1.md](../release-v1.md). Handoff:
+[../agents/HANDOFF-2026-11-09.md](../agents/HANDOFF-2026-11-09.md).
+
+- **Commit.** Integration `c048922` plus the documentation commit that sets `version = "1.0.0"`
+  and adds the release notes, the handoff and the setup, README, operations and `.env.example`
+  updates. The tag is created by another session.
+- **Gate on record (D11.9c+d, `9804b53`):** ruff, format and pyright clean; integration suite
+  4,943 passed, 52 skipped. These numbers are for `9804b53`, not for `c048922`. Hosted CI is not
+  available (November minutes used up), so the local gate is the evidence.
+- **New since 3 November** (each with its slice and tests in the log below and in `docs/slices/`):
+  Gmail rate-limit diagnostics and pacing, triage fit for long emails, bulk-mail filter and sender
+  exclude list, background-only memory, the skill learner with Undo, the workflow switch-on tap and
+  development validator, honest capability answers (D4.17k), the v2 terminal (D11.9), the Google
+  dead sign-in fix.
+- **Owner-run steps not done:** WhatsApp pairing, the Tavily key, a real calendar write and reply
+  test, the public site check, and the D4.17h GPU rerun listed under the 8 November laptop
+  evidence. None is claimed as passed.
+- **Package table.** No Status or Mode changed: D1 to D5 still wait for the owner-run steps above
+  and the joint reviews, so nothing is `verified`. Only the Evidence cells of D1 and D11 point to
+  the laptop evidence and the v1 notes.
 
 ## Foundation push — 26 October 2026 (afternoon, Claude Code orchestrator)
 
