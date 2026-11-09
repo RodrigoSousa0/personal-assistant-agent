@@ -45,9 +45,8 @@ def test_the_chat_context_shows_a_friday_task_on_friday() -> None:
 
 
 def test_the_task_added_line_shows_the_tasks_own_day() -> None:
-    line = task_added_line("Dentist", ONE_DAY)
-    text = line.text if hasattr(line, "text") else str(line)
-    assert "2026-11-06" in text and "2026-11-07" not in text
+    line = task_added_line("Dentist", ONE_DAY)  # a `RecordLine` is a `str`
+    assert "2026-11-06" in line and "2026-11-07" not in line
 
 
 def test_a_friday_window_ends_at_midnight_after_friday_in_brussels() -> None:

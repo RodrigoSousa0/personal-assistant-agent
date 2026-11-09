@@ -199,10 +199,12 @@ def tidy_stale_on_arrival(
 ) -> TidyReport:
     """Cancel tasks that earlier versions made from old messages: triage-made, still at
     revision 1 (nobody decided, edited or linked anything), proposed or active, and stale by the
-    creation gate at the time they were made, from the same evidence events the gate saw. When a
-    source time cannot be found the task is left alone, and so is one the owner engaged with
-    (`cancel_unattended` refuses). At most `limit` are cancelled per call; the pass is then
-    incomplete and the next one continues, since a cancelled task is not a candidate again."""
+    creation gate at the time they were made, from the same evidence events the gate saw. A dated
+    task whose due had already ended when it was made needs no source time (the gate judges it
+    by the due alone); an undated one whose source time cannot be found is left alone, and so is
+    any task the owner engaged with (`cancel_unattended` refuses). At most `limit` are cancelled
+    per call; the pass is then incomplete and the next one continues, since a cancelled task is
+    not a candidate again."""
     from pa.obligations.service import ObligationService, is_owner_authored
 
     service = ObligationService(store)

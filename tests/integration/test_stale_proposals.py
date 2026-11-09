@@ -162,8 +162,9 @@ def test_a_proposal_whose_date_ended_under_a_day_ago_stays_and_two_days_ago_expi
     assert state_of(w, recent) is ObligationState.PROPOSED
     assert sweep(w, ended + timedelta(days=1, hours=1)) == 1
     assert state_of(w, recent) is ObligationState.CANCELLED
-    two_days = make(w, "two_days", past(4), created=LATER - timedelta(days=5))
-    two_ended = ended_at(past(4))
+    # The end day is exclusive: a due day three days back ended at midnight two to three days ago.
+    two_days = make(w, "two_days", past(3), created=LATER - timedelta(days=5))
+    two_ended = ended_at(past(3))
     assert two_ended is not None and timedelta(days=2) <= LATER - two_ended < timedelta(days=3)
     assert sweep(w) == 1
     assert state_of(w, two_days) is ObligationState.CANCELLED
