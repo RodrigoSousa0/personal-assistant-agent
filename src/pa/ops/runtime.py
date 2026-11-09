@@ -86,6 +86,7 @@ from pa.channel.notifications import deliver_due_reminders
 from pa.channel.quiet_hours import QuietHours, QuietHoursAdapter
 from pa.channel.skill_confirm import LearnedSkill, SkillUndos
 from pa.channel.skill_notices import TelegramSkillNotices
+from pa.channel.status import CLOSED_NOTE, TIDIED_NOTE, closed_text, tidied_text
 from pa.channel.telegram import TelegramApiError
 from pa.channel.tools_commands import TELEGRAM_CHANNEL
 from pa.channel.transport_language import DEFAULT_LANGUAGE, TransportLanguages
@@ -133,6 +134,7 @@ from pa.memory.dense import EmbedReport
 from pa.memory.memory_index import MemoryIndex
 from pa.memory.notes import OwnerNotes
 from pa.memory.owner_profile import OwnerProfile
+from pa.obligations.staleness import expire_unanswered, tidy_stale_on_arrival
 from pa.ops.ask_compose import ChatParts, answer_chat
 from pa.ops.backup import create_backup, instance_lock, list_backups
 from pa.ops.config import Settings
@@ -247,6 +249,7 @@ _WINDOW_HOLD = timedelta(milliseconds=WindowLimits().max_age_ms)  # a window is 
 REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
 TRIAGE_WORKER = "pa_run_triage"
+TIDY_MARKER_SUFFIX = ".tidy_stale_on_arrival_v1"  # beside the database; see `_tidy_old_tasks`
 HEARTBEAT_S = 120.0  # how often the status file is rewritten, so "last tick" is true (the quiet
 # warning comes after 3 minutes; D4.12's idle-wake budget leaves room for only a slow extra step)
 IDLE_CAP_S = 60.0  # a model-work step that finds nothing backs off to this, never beyond
@@ -969,6 +972,7 @@ class Supervisor:
         )
         self._runner = SyncRunner(store.sync, store.jobs, rng=self._parts.rng)
         self._window_hold_until = now + _WINDOW_HOLD
+        self._tidy_old_tasks(now)
         if self._parts.triage is not None:
             self._triage = self._parts.triage(store)
         if self._parts.index is not None:
@@ -1649,6 +1653,7 @@ class Supervisor:
                         TRIAGE_LEASE,
                         limit=1,
                         chat_gate=deps.chat_gate,
+                        undated_max_age=timedelta(days=self._settings.triage_undated_max_age_days),
                     )
             if not taken:
                 break
@@ -1686,6 +1691,40 @@ class Supervisor:
         hold = self._window_hold_until is not None and self._clock.now() < self._window_hold_until
         await self._wait_for(wake, self._triage_idle.idle(idle, hold=hold))
         return 0.0
+
+    def _tidy_marker(self) -> Path:
+        return self._db_path.with_name(self._db_path.name + TIDY_MARKER_SUFFIX)
+
+    def _tidy_old_tasks(self, now: datetime) -> None:
+        """The one-time tidy of tasks earlier versions made from old messages (D3.x). A marker
+        file beside the database (the tidy has no table and no migration) is written only after
+        a pass that finished without a fault and without hitting its batch limit; with the marker
+        present a start does nothing, whatever the settings say now. A fault is logged by class
+        and never stops the worker; the next start tries again."""
+        marker = self._tidy_marker()
+        if marker.exists():
+            return
+        try:
+            report = tidy_stale_on_arrival(
+                self.store,
+                self._ctx,
+                now,
+                timedelta(days=self._settings.triage_undated_max_age_days),
+            )
+        except Exception as exc:
+            _LOG.warning("old tasks not tidied (%s)", type(exc).__name__)
+            return
+        if report.cancelled:
+            log_activity("tasks", "tidied_old", count=report.cancelled)
+            self.health.note(TIDIED_NOTE, tidied_text(report.cancelled))
+        if not report.complete:
+            return
+        temporary = marker.with_name(marker.name + ".partial")
+        try:
+            temporary.write_text("done\n", encoding="utf-8")
+            temporary.replace(marker)
+        except OSError:
+            _LOG.warning("the old-task tidy marker could not be written")
 
     def _log_triage_end(self, runs: RunRepository, job: Job) -> None:
         """The content-free lines for one ended triage job: it finished or failed, and, for a
@@ -2696,8 +2735,21 @@ class Supervisor:
         with self._work():
             await self._parts.blocking(self._purge_observations)
             await self._parts.blocking(self._prune_sync_batches)
+            await self._parts.blocking(self._expire_proposals)
         self.health.ok("prune")
         return self._settings.run_prune_interval_h * 3600.0
+
+    def _expire_proposals(self) -> None:
+        """Cancel suggestions nobody answered whose date is long past (D3.x). Bounded per pass
+        and state-based; a fault is logged by class and tried again next period."""
+        try:
+            expired = expire_unanswered(self.store, self._ctx, self._clock.now())
+        except Exception as exc:
+            _LOG.warning("stale suggestions not expired (%s)", type(exc).__name__)
+            return
+        if expired:
+            log_activity("tasks", "expired", count=expired)
+            self.health.note(CLOSED_NOTE, closed_text(expired))
 
     def _prune_sync_batches(self) -> None:
         """Finished sync batches (a row per run, empty runs included) older than

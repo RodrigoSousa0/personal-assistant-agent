@@ -1762,6 +1762,39 @@ keeps evidence offsets valid, so it is left for a later decision.
   (invisible characters such as an emoji's variation selector, mixed script,
   bidi marks, long lines) are shown and decide nothing.
 
+## Old messages and tasks (D3.x)
+
+The first mailbox read brings up to 90 days of history, so triage compares dates before it makes
+a task. Only dates and types decide; no wording is ever checked. A message's age is how old it
+already was when John first saw it (its own time against the time it was observed), never the time
+the worker gets to it, so a day with the model down or a laptop that was off turns nothing into
+history. The newest of the messages the task would cite sets the age.
+
+- **Old mail about a past date makes no task.** If the due the quote resolves to has fully ended
+  (the end of its day in Brussels, DST included; a start with no end counts from the end of its
+  day) and the source was more than 7 days old when first seen, nothing is linked and the run stage
+  says `skipped:stale_past_due`.
+- **Old mail with no date makes no task.** A window with no date whose source was older than
+  `PA_TRIAGE_UNDATED_MAX_AGE_DAYS` (14; 1 to 3650) when first seen is skipped as
+  `skipped:stale_old_undated`.
+- A cancellation is never skipped, and a future date from old mail still creates a task. The
+  window completes normally and is not asked again.
+- **Suggestions tidy themselves.** The prune pass (every `PA_RUN_PRUNE_INTERVAL_H`) cancels
+  proposals nobody answered: a dated one more than 7 days after the latest of its date's end, its
+  creation and its last change; an undated one 30 days after its last change. At most 50 per pass,
+  reason `expired_unanswered`, reminders cancelled (`area=tasks code=expired n=<count>`, and
+  `Closed N unanswered suggestions` in the status). A task the owner wrote, accepted, edited,
+  snoozed or approved is never touched by the worker.
+- **One-time tidy at start.** `john run` cancels tasks that earlier versions made from old
+  messages and would now be skipped (reason `stale_on_arrival`; triage-made, still at revision 1,
+  proposed or active, never one the owner engaged with), at most 300 per start. A marker file
+  `<database>.tidy_stale_on_arrival_v1` is written after a pass that finished without a fault or
+  the limit; with it present later starts do nothing. `john status` and `/status` show
+  `Tidied N outdated tasks from old messages` for that run (`area=tasks code=tidied_old n=<count>`).
+- A later live message with the same key brings back a task the sweep or the tidy closed (it
+  reopens); one the owner dismissed stays dismissed.
+- A task cancelled before its new-task notice went out gets no notice.
+
 ## Typed memory as a retrieval source, and the message's own time (D4.14b, phase 2)
 
 - **Migration 026.** `retrieval_chunks` is rebuilt (SQLite cannot widen a CHECK): the `memory` corpus
