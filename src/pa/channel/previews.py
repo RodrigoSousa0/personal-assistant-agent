@@ -23,6 +23,7 @@ from pa.channel.owner_text import (
     StyledBuilder,
     kind_glyph,
     label,
+    task_handle,
 )
 from pa.channel.result_lines import one_line
 from pa.core.clock import ensure_utc, to_owner_local
@@ -173,21 +174,22 @@ def _due_date(window: TimeWindow) -> date | None:
 def render_new_task_notice(obligation: Obligation, language: str | None = None) -> Styled:
     """The one message the owner gets when triage turns a message into an obligation.
 
-        🆕 ✈️ Invitation · due 2026-12-20
+        ✈️ Suggested task · due 2026-12-20
         Christmas in Lisbon
 
-        obl_859af54122b84437ae1ba0872ae7dbbd
+        #859af5
 
-    The first line is code only (marker, kind, the headline, the due day when it is resolved);
-    the second is the cleaned title; the ID comes once, last, as code. The buttons carry
-    accept, dismiss and why, so there is no hint line. The title comes from third-party text, so
-    the notice is shown only in the owner's own private chat, and the Telegram minimal-reply mode
-    sends the first and the last line only (`TelegramOwnerChannel`)."""
+    The first line is code only (the kind glyph, the headline, the due day when it is resolved);
+    the second is the cleaned title; the short handle comes once, last, as code (D11.10). The
+    buttons carry accept, dismiss and why, so there is no hint line. The title comes from
+    third-party text, so the notice is shown only in the owner's own private chat, and the
+    Telegram minimal-reply mode sends the first and the last line only
+    (`TelegramOwnerChannel`)."""
     day = _due_date(obligation.due)
     headline = label(
-        "invitation" if obligation.state is ObligationState.PROPOSED else "new_task", language
+        "suggested_task" if obligation.state is ObligationState.PROPOSED else "new_task", language
     )
-    builder = StyledBuilder().add(f"{GLYPHS[Marker.NEW][0]} {kind_glyph(obligation.kind.value)} ")
+    builder = StyledBuilder().add(f"{kind_glyph(obligation.kind.value)} ")
     builder.add(headline, Mark.STRONG).add(" \u00b7 ")
     if day is None:
         builder.add(label("date_unclear", language).lower())
@@ -196,7 +198,7 @@ def render_new_task_notice(obligation: Obligation, language: str | None = None) 
     title = one_line(obligation.title)
     if title:
         builder.add("\n").add(title, Mark.STRONG)
-    builder.add("\n\n").add(obligation.obligation_id, Mark.CODE)
+    builder.add("\n\n").add(task_handle(obligation.obligation_id), Mark.CODE)
     return builder.build()
 
 
@@ -272,14 +274,14 @@ def render_reminder_digest(items: Sequence[DigestItem], language: str | None = N
 
         ⏰ 3 reminders came due together
 
-        ✈️ Due 2026-10-27 · obl_seed_1
-        📌 Date unclear · obl_seed_2
+        ✈️ Due 2026-10-27 · #seed_1
+        📌 Date unclear · #seed_2
 
         /tasks
 
     Built from `DigestItem`s only, so nothing a source or the owner wrote can reach it (the same
     rule as `render_new_task_notice`). The caller keeps the list short enough for one message.
-    Each ID comes once, last on its line, as code."""
+    Each handle comes once, last on its line, as code."""
     builder = StyledBuilder().add(f"{GLYPHS[Marker.REMINDER][0]} ")
     builder.add(f"{len(items)} {label('reminders_together', language)}", Mark.STRONG)
     builder.add("\n")
@@ -289,6 +291,6 @@ def render_reminder_digest(items: Sequence[DigestItem], language: str | None = N
             builder.add(label("date_unclear", language))
         else:
             builder.add(f"{label('due_cap', language)} ").date(date.fromisoformat(item.due_day))
-        builder.add(" \u00b7 ").add(item.obligation_id, Mark.CODE)
+        builder.add(" \u00b7 ").add(task_handle(item.obligation_id), Mark.CODE)
     builder.add("\n\n").add("/tasks", Mark.CODE)
     return builder.build()

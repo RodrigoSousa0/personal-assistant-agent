@@ -21,6 +21,7 @@ from pa.channel.briefing import (
     build_digest,
     deliver_briefing,
 )
+from pa.channel.owner_text import task_handle
 from pa.channel.quiet_hours import QuietHours
 from pa.core.models import RuntimeMode, TimeWindow, TrustedChannel, issue_trusted_context
 from pa.db.codec import to_text
@@ -142,7 +143,7 @@ async def test_a_useless_model_answer_is_replaced_by_the_code_list(w: World, rep
     report = await deliver(w, Scripted(reply))
     assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, False)
     (text,) = notices(w)
-    assert text.startswith("\U0001f4c5 Daily briefing") and w.obligation_id in text
+    assert text.startswith("\U0001f4c5 Daily briefing") and task_handle(w.obligation_id) in text
 
 
 @pytest.mark.anyio
@@ -159,7 +160,7 @@ async def test_a_message_that_leaves_the_digest_is_replaced_by_the_code_list(
     model.faithful = False
     report = await deliver(w, model)
     assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, False)
-    assert w.obligation_id in notices(w)[0] and "14:30" not in notices(w)[0]
+    assert task_handle(w.obligation_id) in notices(w)[0] and "14:30" not in notices(w)[0]
 
 
 @pytest.mark.anyio
@@ -261,7 +262,7 @@ async def test_a_proposal_waits_with_its_own_notice_and_buttons(w: World) -> Non
 
     assert (report.outcome, report.follow_ups) == (BriefingOutcome.SENT, 1)
     assert len(notices(w)) == 2 and notices(w)[0] == model.reply
-    assert w.obligation_id in notices(w)[1]
+    assert task_handle(w.obligation_id) in notices(w)[1]
     payloads = [r["payload_json"] for r in rows(w.store, "SELECT payload_json FROM actions")]
     buttons = [p for p in payloads if p is not None and "buttons" in p]
     assert len(buttons) == 1

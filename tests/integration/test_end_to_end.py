@@ -32,6 +32,7 @@ from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService
 from pa.agents.handoff import EffectPlanner, PlannedEffect
 from pa.app import RuntimeSeams, _runtime_parts, build_parser
+from pa.channel.owner_text import task_handle
 from pa.channel.telegram import (
     BINDING_KEY,
     TOKEN_KEY,
@@ -349,7 +350,9 @@ async def test_an_email_becomes_a_task_with_a_dated_fact_a_reminder_and_a_why(
         world.say("/tasks")
         await vt.run_for(timedelta(minutes=2))
         assert any(
-            text.startswith("Open tasks \u00b7 1") and obligation_id in text and TITLE in text
+            text.startswith("Open tasks \u00b7 1")
+            and task_handle(obligation_id) in text
+            and TITLE in text
             for text in world.replies()
         ), world.replies()
 
@@ -359,7 +362,7 @@ async def test_an_email_becomes_a_task_with_a_dated_fact_a_reminder_and_a_why(
         why = next(
             t
             for t in world.replies()
-            if t.startswith("\u2139\ufe0f Why this task") and obligation_id in t
+            if t.startswith("\u2139\ufe0f Why this task") and task_handle(obligation_id) in t
         )
         event_ids = [
             str(row[0])
@@ -797,12 +800,12 @@ async def test_an_invitation_becomes_one_minimal_notice_and_the_owner_accepts_it
         # commands that follow. With full replies a second line shows the cleaned task title
         # (D4.17a); the minimal-replies setting sends the first line alone, and in neither mode
         # does any other word of the source appear.
-        notices = [t for t in world.replies() if t.startswith("\U0001f195")]
-        first = "\U0001f195 \u23f3 Invitation \u00b7 date unclear"
+        notices = [t for t in world.replies() if "Suggested task" in t.split("\n")[0]]
+        first = "\u23f3 Suggested task \u00b7 date unclear"
         assert notices == [first if minimal else f"{first}\n{title}"] or (
             len(notices) == 1
             and notices[0].startswith(first)
-            and notices[0].endswith(obligation_id)
+            and notices[0].endswith(task_handle(obligation_id))
         )
         if minimal:
             assert title not in notices[0] and "dinner" not in notices[0].lower()
@@ -811,7 +814,7 @@ async def test_an_invitation_becomes_one_minimal_notice_and_the_owner_accepts_it
 
         # An hour of further ticks: still the one notice.
         await vt.run_for(timedelta(hours=1))
-        assert len([t for t in world.replies() if t.startswith("\U0001f195")]) == 1
+        assert len([t for t in world.replies() if "Suggested task" in t.split("\n")[0]]) == 1
 
         # /tasks lists it apart, not among the open tasks.
         world.say("/tasks")
@@ -820,7 +823,7 @@ async def test_an_invitation_becomes_one_minimal_notice_and_the_owner_accepts_it
             t for t in world.replies() if t.startswith(("Open tasks", "Proposed", "No open tasks"))
         )
         assert listing.startswith("Proposed \u00b7 1") and "Open tasks" not in listing
-        assert obligation_id in listing and "/accept <id>" in listing
+        assert task_handle(obligation_id) in listing and "/accept #" in listing
 
         # Another Telegram account typing the exact command decides nothing and gets no reply.
         sent_before = len(world.fake.sent)
@@ -833,7 +836,8 @@ async def test_an_invitation_becomes_one_minimal_notice_and_the_owner_accepts_it
         world.say(f"/accept {obligation_id}")
         await vt.run_for(timedelta(minutes=2))
         assert any(
-            obligation_id in t and t.startswith("\U0001f44d Accepted") for t in world.replies()
+            task_handle(obligation_id) in t and t.startswith("\U0001f44d Accepted")
+            for t in world.replies()
         )
         assert world.query("SELECT state, revision FROM obligations") == [
             (ObligationState.ACTIVE.value, 2)
@@ -865,7 +869,7 @@ async def test_a_dismissed_invitation_is_cancelled_and_never_reminded(
         await vt.fast_forward(timedelta(days=1))
 
         assert any(
-            obligation_id in t and t.startswith("\U0001f5d1\ufe0f Dismissed")
+            task_handle(obligation_id) in t and t.startswith("\U0001f5d1\ufe0f Dismissed")
             for t in world.replies()
         )
         assert world.query("SELECT state FROM obligations") == [("cancelled",)]
@@ -1175,7 +1179,7 @@ async def test_a_prepared_meeting_proposes_a_move_that_only_the_owners_exact_app
         # One preparation, one content-free notice, and the move waiting for the owner.
         assert len(specialist.calls) == 4
         notices = [t for t in world.replies() if "Task prepared" in t.split("\n")[0]]
-        assert len(notices) == 1 and obligation_id in notices[0]
+        assert len(notices) == 1 and task_handle(obligation_id) in notices[0]
         assert TITLE not in notices[0] and "standup" not in notices[0].lower()
         (action,) = world.query(
             "SELECT action_id, state, payload_hash FROM actions"

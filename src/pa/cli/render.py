@@ -233,7 +233,8 @@ def mask_id(value: str | int, glyphs: Glyphs) -> str:
 
 def short_id(full: str, taken: Collection[str] = ()) -> str:
     """`obl_3f2a9c`: the prefix and the first six characters of the rest. Grows by one character
-    at a time while another shown ID would look the same."""
+    at a time while another shown ID would look the same. A task shows as its handle (`#`
+    and the same characters; D11.10), as in Telegram."""
     prefix, separator, rest = full.partition("_")
     if not separator:
         prefix, rest = "", full
@@ -246,7 +247,7 @@ def short_id(full: str, taken: Collection[str] = ()) -> str:
         if not any(_shown(*_split(other), length) == shown for other in others):
             return shown
         length += 1
-    return full
+    return _shown(prefix, rest, len(rest)) if prefix == "obl" else full
 
 
 def _split(identifier: str) -> tuple[str, str]:
@@ -255,6 +256,8 @@ def _split(identifier: str) -> tuple[str, str]:
 
 
 def _shown(prefix: str, rest: str, length: int) -> str:
+    if prefix == "obl":
+        return f"#{rest[:length]}"
     return f"{prefix}_{rest[:length]}" if prefix else rest[:length]
 
 

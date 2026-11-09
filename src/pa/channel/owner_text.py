@@ -133,6 +133,18 @@ def kind_glyph(kind: str) -> str:
     return KIND_GLYPHS.get(kind, KIND_GLYPHS["other"])
 
 
+HANDLE_CHARS = 6
+
+
+def task_handle(obligation_id: str) -> str:
+    """`#859af5`: `#` and the first six characters after `obl_`, what every owner-facing text
+    shows instead of the 36-character ID. A shorter ID (a test seed) shows what there is. The
+    full ID stays in the database, the button tokens, `--json` and the logs; the owner may type
+    the handle back (`pa.channel.task_refs`)."""
+    rest = obligation_id[4:] if obligation_id.startswith("obl_") else obligation_id
+    return f"#{rest[:HANDLE_CHARS]}"
+
+
 _GLYPH_ASCII = {telegram: ascii_ for telegram, ascii_ in GLYPHS.values()}
 
 
@@ -731,6 +743,9 @@ LABELS: dict[str, dict[str, str]] = {
         "due_cap": "Due",
         "more_new_tasks": "more new tasks",
         "more_new_task": "more new task",
+        # D11.10: the plainer new-task notice and the short task handle.
+        "suggested_task": "Suggested task",
+        "ambiguous_task": "Two tasks start with that, type a few more characters.",
         "reminders_together": "reminders came due together",
         "waiting_approval": "Waiting for your approval",
         "approval_rule": (
@@ -898,6 +913,9 @@ LABELS: dict[str, dict[str, str]] = {
         "due_cap": "Para",
         "more_new_tasks": "tarefas novas",
         "more_new_task": "tarefa nova",
+        # D11.10: the plainer new-task notice and the short task handle.
+        "suggested_task": "Tarefa sugerida",
+        "ambiguous_task": "Duas tarefas come\u00e7am assim, escreve mais alguns caracteres.",
         "reminders_together": "lembretes chegaram ao mesmo tempo",
         "waiting_approval": "À espera da tua aprovação",
         "approval_rule": (
@@ -1078,6 +1096,7 @@ __all__ = [
     "DATE_FORMAT",
     "EN_DASH",
     "GLYPHS",
+    "HANDLE_CHARS",
     "KIND_GLYPHS",
     "LABELS",
     "MAX_SPANS",
@@ -1101,6 +1120,7 @@ __all__ = [
     "markdown_to_styled",
     "noon_unix",
     "reason",
+    "task_handle",
     "utf16_units",
     "validate_entities",
     "when_plain",

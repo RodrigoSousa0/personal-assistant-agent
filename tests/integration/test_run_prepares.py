@@ -25,6 +25,7 @@ from pa import app
 from pa.actions.adapters import FakeOwnerChannel
 from pa.agents.handoff import HandoffBuilder, PlannedEffect, request_key
 from pa.agents.runtime import NextStepService
+from pa.channel.owner_text import task_handle
 from pa.core.clock import ModelReplayClock, VirtualClock
 from pa.core.ids import EventId, OwnerId
 from pa.core.models import (
@@ -486,7 +487,7 @@ async def test_the_notice_carries_no_source_text_or_title_and_goes_to_the_contro
         await rig.vt.run_for(timedelta(minutes=10))
         (notice,) = prepared_notices(channel)
 
-    assert oid in notice and f"/why {oid}" in notice
+    assert task_handle(oid) in notice and f"/why {task_handle(oid)}" in notice
     assert title not in notice and NEXT_STEP not in notice and "SENTINEL" not in notice
     for body in bodies:
         assert body[:30] not in notice
@@ -565,7 +566,9 @@ async def test_the_christmas_travel_obligation_is_prepared_in_the_research_domai
         await rig.vt.run_for(timedelta(minutes=10))
 
     (notice,) = prepared_notices(channel)
-    assert str(obligation[0]) in notice and notice.startswith("\u2708\ufe0f Task prepared")
+    assert task_handle(str(obligation[0])) in notice and notice.startswith(
+        "\u2708\ufe0f Task prepared"
+    )
     assert "Natal" not in notice and "Christmas" not in notice  # no source text, no title
     (stored,) = query(rig.db, "SELECT output_json FROM specialist_runs WHERE state = 'completed'")
     result = json.loads(stored[0])["result"]

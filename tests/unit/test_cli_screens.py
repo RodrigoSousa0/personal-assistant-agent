@@ -298,29 +298,29 @@ def task(
 
 TASKS_80 = """\
 Your tasks (2)
-  ID          State      Due              Task
-  obl_3f2a9c  needs you  Thu 24 Dec       Book flights for Christmas
-  obl_81c0de  open       Fri 6 Nov 09:00  Renew library card
+  ID       State      Due              Task
+  #3f2a9c  needs you  Thu 24 Dec       Book flights for Christmas
+  #81c0de  open       Fri 6 Nov 09:00  Renew library card
 
 Proposed by John AI (1)
-  ID          Due        Task
-  obl_a41b77  Sat 7 Nov  Return the borrowed drill
+  ID       Due        Task
+  #a41b77  Sat 7 Nov  Return the borrowed drill
 
-  Keep it with /accept obl_a41b77 or drop it with /dismiss obl_a41b77.
+  Keep it with /accept #a41b77 or drop it with /dismiss #a41b77.
 """
 
 TASKS_60 = """\
 Your tasks (2)
-  obl_3f2a9c  needs you  Thu 24 Dec
+  #3f2a9c  needs you  Thu 24 Dec
     Book flights for Christmas
-  obl_81c0de  open       Fri 6 Nov 09:00
+  #81c0de  open       Fri 6 Nov 09:00
     Renew library card
 
 Proposed by John AI (1)
-  obl_a41b77  Sat 7 Nov
+  #a41b77  Sat 7 Nov
     Return the borrowed drill
 
-  /accept obl_a41b77 keeps it, /dismiss obl_a41b77 drops it.
+  /accept #a41b77 keeps it, /dismiss #a41b77 drops it.
 """
 
 
@@ -356,7 +356,7 @@ def test_tasks_screen_is_the_spec_mockup_at_80_and_60() -> None:
 
 def test_the_tasks_screen_names_shell_commands_when_it_is_not_in_the_session() -> None:
     out = draw_tasks(tasks_view(), in_session=False)
-    assert "Keep it with john accept obl_a41b77 or drop it with john dismiss obl_a41b77." in out
+    assert "Keep it with john accept #a41b77 or drop it with john dismiss #a41b77." in out
     assert "/accept" not in out and "/dismiss" not in out
 
 
@@ -392,7 +392,7 @@ def test_task_titles_with_markup_do_not_change_the_layout() -> None:
 
 
 WHY_80 = """\
-Task obl_3f2a9c  needs you
+Task #3f2a9c  needs you
   Title       Book flights for Christmas
   Due         Thu 24 Dec
   Evidence    2 messages, first seen Fri 23 Oct 18:04
@@ -605,7 +605,7 @@ def test_reply_screen_shortens_ids_and_adds_the_fix() -> None:
     )
     screens.draw_reply(ui, voice.reword_reply("why", NOT_FOUND_TEXT))
     assert buffer.getvalue() == (
-        "✓ Accepted obl_3f2a9c. It is now one of your tasks.\n"
+        "✓ Accepted #3f2a9c. It is now one of your tasks.\n"
         "✗ No task with that ID.\n"
         "  → /tasks lists yours.\n"
     )

@@ -25,6 +25,7 @@ from pa.channel.new_task_notices import (
     deliver_new_task_notices,
 )
 from pa.channel.notifications import MAX_ATTEMPTS
+from pa.channel.owner_text import task_handle
 from pa.channel.previews import render_new_task_notice
 from pa.core.ids import EventId
 from pa.core.models import (
@@ -123,7 +124,7 @@ def test_a_new_obligation_is_announced_once_with_its_kind_id_and_title_and_none_
     assert report.delivered == 1
     (text,) = sent(w)
     assert text == (
-        f"\U0001f195 \u2708\ufe0f New task \u00b7 date unclear\n{TITLE}\n\n{w.obligation_id}"
+        f"\u2708\ufe0f New task \u00b7 date unclear\n{TITLE}\n\n{task_handle(w.obligation_id)}"
     )
     assert "Natal" not in text  # the title is shown, the source's due wording is not
     (action,) = rows(w.store, "SELECT state, capability, obligation_id FROM actions")
@@ -177,7 +178,8 @@ def test_an_invited_obligation_names_both_commands(w: World) -> None:
 
     text = sent(w)[-1]
     assert text == (
-        f"\U0001f195 \U0001f465 Invitation \u00b7 due 2026-10-30\n{INVITED_TITLE}\n\n{invited_id}"
+        f"\U0001f465 Suggested task \u00b7 due 2026-10-30\n{INVITED_TITLE}\n\n"
+        f"{task_handle(invited_id)}"
     )
     assert not text.startswith("/")  # a notice can never be mistaken for a command
 
@@ -313,11 +315,11 @@ async def test_the_supervisor_announces_a_new_obligation_once_across_ticks_and_r
     notices = [r.text for r in channel.adapter.log if is_notice(r.text)]
     reminders = [r.text for r in channel.adapter.log if r.text.startswith("\u23f0 Possible task")]
     assert len(notices) == 1 and notices[0].startswith(
-        "\U0001f195 \u2708\ufe0f New task \u00b7 date unclear\n"
+        "\u2708\ufe0f New task \u00b7 date unclear\n"
     )
     assert len(reminders) == 1  # the 08:00 digest reminder is a different message
     assert TITLE in notices[0].split("\n")[1]
-    assert world.obligation_id in notices[0]
+    assert task_handle(world.obligation_id) in notices[0]
 
 
 @pytest.mark.anyio
@@ -347,8 +349,10 @@ OVERFLOW_LINE = re.compile("\U0001f195 \\+(\\d+) more new tasks?\n\n/tasks")
 
 
 def is_notice(text: str) -> bool:
-    """A new-task notice, not the overflow line: both start with the new marker."""
-    return text.startswith("\U0001f195") and not text.startswith("\U0001f195 +")
+    """A new-task notice, not the overflow line (which keeps the new marker) or a reminder: the
+    headline of a notice is `Suggested task` or `New task`."""
+    first = text.split("\n")[0]
+    return "Suggested task" in first or "New task" in first
 
 
 def flood(w: World, count: int, *, first: int = 0) -> list[str]:
@@ -454,7 +458,9 @@ def test_a_new_obligation_after_the_line_is_announced_once_the_hour_has_passed(w
     w.clock.advance(timedelta(minutes=61))
     run_passes(w, 5, per_hour=3)
     announced = [text for text in sent(w)[4:] if is_notice(text)]
-    assert len(announced) == 2 and all(any(i in text for i in late) for text in announced)
+    assert len(announced) == 2 and all(
+        any(task_handle(i) in text for i in late) for text in announced
+    )
     assert len(overflow_lines(w)) == 1
 
 

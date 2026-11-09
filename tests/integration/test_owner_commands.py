@@ -27,6 +27,7 @@ from pa.channel.owner_router import (
     OwnerChannelConfig,
     OwnerRouter,
 )
+from pa.channel.owner_text import task_handle
 from pa.connectors.base import InboundMessage
 from pa.core.ids import ActionId, ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
@@ -158,10 +159,12 @@ def seed_obligation(
     owner: OwnerId = OWNER,
     connection: ConnectionId = SOURCE_CONN,
     next_action: str | None = None,
+    obligation_id: str | None = None,
 ) -> str:
     """Insert an obligation row directly: the service paths are tested elsewhere, and this
-    gives full control over title, due window and state."""
-    obligation_id = f"obl_seed_{n}"
+    gives full control over title, due window and state. A task handle shows only the first six
+    characters of the ID, so a test that must tell many tasks apart in a message names them."""
+    obligation_id = obligation_id or f"obl_seed_{n}"
     ref = EvidenceRef(
         source_event_id=EventId("evt_1"),
         revision="1",
@@ -410,9 +413,9 @@ def test_tasks_orders_by_due_cleans_titles_and_truncates(w: World, s: Session) -
     assert title_line.startswith("1. ") and len(title_line) <= 3 + 60
     assert "\u2026" in title_line  # the title was cut at 60 characters
     detail = reply.splitlines()[reply.splitlines().index(title_line) + 1]
-    assert detail.startswith("   2026-10-27 \u00b7 obl_seed_2")  # a date-only due stays date-only
+    assert detail.startswith("   2026-10-27 \u00b7 #seed_2")  # a date-only due stays date-only
     instant_line = next(line for line in reply.splitlines() if "2026-12-01" in line)
-    assert "2026-12-01 10:00 \u00b7 obl_seed_1" in instant_line  # 09:00Z in Brussels winter time
+    assert "2026-12-01 10:00 \u00b7 #seed_1" in instant_line  # 09:00Z in Brussels winter time
     assert "[active]" not in reply  # no internal state names
 
 
@@ -450,7 +453,7 @@ def test_why_lists_event_ids_state_next_action_and_pending_actions_without_text(
     reply = s.run(f"/why {w.obligation_id}").reply
 
     lines = reply.splitlines()
-    assert lines[-1] == w.obligation_id  # the ID once, last
+    assert lines[-1] == task_handle(w.obligation_id)  # the handle once, last
     assert "State \u00b7 open" in reply and "revision" not in reply
     assert "evt_" not in reply and "\u2022 2026-10-24 19:05" in reply
     assert any(

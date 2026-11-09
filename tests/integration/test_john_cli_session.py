@@ -220,7 +220,7 @@ def test_ambiguous_and_short_prefixes_are_refused_and_a_full_id_works(
     seed_obligation(db, 2, "Two", day(date(2026, 12, 25)))  # obl_seed_2
     _, out, _ = converse(db, tmp_path, "/why obl_seed", "/why obl_seed_1", "/why obl", "/quit")
     assert "More than one task starts with obl_seed." in out
-    assert f"Task {a}" in out
+    assert "Task #seed_1" in out and a == "obl_seed_1"
     assert "Type at least 4 characters" in out
 
 
@@ -361,10 +361,10 @@ def test_owner_verbs_default_the_database_and_owner_from_the_environment(
     monkeypatch.setenv("NO_COLOR", "1")
     assert app.main(["tasks"], prog="john") == 0
     screen = capsys.readouterr().out
-    assert "Proposed by John AI (1)" in screen and "obl_seed_1" in screen
+    assert "Proposed by John AI (1)" in screen and "#seed_1" in screen
     assert app.main(["tasks", "--db", str(tmp_path / "pa.db"), "--owner", OWNER]) == 0
     plain = capsys.readouterr().out
-    assert "obl_seed_1" in plain and "Proposed by John AI" not in plain
+    assert "#seed_1" in plain and "Proposed by John AI" not in plain
     monkeypatch.delenv("PA_RUN_OWNER")
     assert app.main(["tasks"], prog="john") == 1  # not set up: the card, with the right command
     card = capsys.readouterr().out

@@ -56,8 +56,8 @@ def test_the_prompt_and_the_code_list_hold_every_section_in_order() -> None:
     assert order == sorted(order)
     assert text.index("Sources") > order[-1]
     assert "09:00\u201310:00 Synthetic standup" in text
-    assert "\U0001f9fe Pay the synthetic invoice \u00b7 2026-10-26 \u00b7 obl_1" in text
-    assert "\U0001f449 Maybe a trip \u00b7 obl_3" in text
+    assert "\U0001f9fe Pay the synthetic invoice \u00b7 2026-10-26 \u00b7 #1" in text
+    assert "\U0001f449 Maybe a trip \u00b7 #3" in text
     assert "gmail: sync failing (rate_limited x3)" in text
     # The model still reads the plain sections; only the owner's fallback is styled.
     assert "Due today:" in digest_prompt(_digest())

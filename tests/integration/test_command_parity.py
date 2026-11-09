@@ -315,7 +315,9 @@ def same_words(text: str) -> str:
     only in the IDs that are drawn at random."""
     # Whitespace is collapsed: a terminal wraps a long line at its own width (Windows differs from
     # Linux), and a wrap changes line breaks, never words.
-    return " ".join(re.sub(r"\b(obl|fact|act|evt|entity)_[0-9a-f]{32}\b", r"\1_ID", text).split())
+    masked = re.sub(r"\b(obl|fact|act|evt|entity)_[0-9a-f]{32}\b", r"\1_ID", text)
+    masked = re.sub(r"(?<!\w)#[0-9a-f]{6}\b", "#ID", masked)  # a task handle (D11.10)
+    return " ".join(masked.split())
 
 
 @pytest.mark.parametrize("word", sorted(SAMPLES.keys() - TOOLS_WORDS))
@@ -430,7 +432,7 @@ def test_the_screen_verbs_show_the_facts_the_session_shows(
     if word in {"approve", "deny"}:  # the sample names an approval that does not exist
         assert code == 1 and "\nx " in "\n" + out
     else:
-        assert code == 0 and "obl_seed_3"[:10] in out
+        assert code == 0 and "#seed_3" in out
         assert "revision" not in out  # the chat's plain "active, revision 1" text
 
 
@@ -450,10 +452,10 @@ def test_the_session_says_the_same_as_telegram(
     elif word in {"status", "tasks", "why", "help", "forget"}:
         # Reads are drawn as screens (richer than the chat text, the same facts).
         if word == "tasks":
-            for task in ("obl_seed_3", "obl_seed_1", "obl_seed_2"):
-                assert task[:10] in out
+            for task in ("#seed_3", "#seed_1", "#seed_2"):
+                assert task in out
         if word == "why":
-            assert "obl_seed_3" in out
+            assert "#seed_3" in out
         if word == "forget":
             assert "Nothing was erased." in out  # the question was answered "n"
         if word == "help":

@@ -62,7 +62,16 @@ from pa.channel.confirmations import (
     TelegramConfirmations,
 )
 from pa.channel.notifications import MAX_ATTEMPTS, notice_buttons, notify_owner_payload
-from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, kind_glyph, label
+from pa.channel.owner_text import (
+    GLYPHS,
+    Mark,
+    Marker,
+    Styled,
+    StyledBuilder,
+    kind_glyph,
+    label,
+    task_handle,
+)
 from pa.channel.previews import notice_title, render_new_task_notice, render_preview
 from pa.channel.quiet_hours import QuietHours
 from pa.channel.status import read_status, sync_detail
@@ -418,9 +427,9 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
         09:00\u201310:00 Planning sync
 
         Due today
-        \u2708\ufe0f Call the plumber \u00b7 obl_seed_1
+        \u2708\ufe0f Call the plumber \u00b7 #seed_1
 
-    One item per line, a blank line between groups, each ID once and last as code. Titles were
+    One item per line, a blank line between groups, each handle once and last as code. Titles were
     cleaned when the digest was built (`notice_title`)."""
     heading = label(
         "briefing_daily" if digest.kind is BriefingKind.DAILY else "briefing_weekly", language
@@ -439,7 +448,7 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
         builder.add(f"\n{kind_glyph(line.kind)} {line.title}")
         if line.due is not None:
             builder.add(" \u00b7 ").date(date.fromisoformat(line.due))
-        builder.add(" \u00b7 ").add(line.obligation_id, Mark.CODE)
+        builder.add(" \u00b7 ").add(task_handle(line.obligation_id), Mark.CODE)
 
     if digest.events:
         section(label("briefing_calendar", language))
@@ -459,7 +468,10 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
         section(label("briefing_waiting", language))
         for item in digest.pending:
             builder.add(f"\n{GLYPHS[Marker.WAITING][0]} {item.summary} \u00b7 ")
-            builder.add(item.ref, Mark.CODE)
+            # A proposal's ref is an obligation ID (shown as its handle); an approval's is an
+            # action ID, which the owner types in full.
+            shown = task_handle(item.ref) if item.kind == "proposal" else item.ref
+            builder.add(shown, Mark.CODE)
     if digest.problems:
         section(label("briefing_sources", language))
         for problem in digest.problems:

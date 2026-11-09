@@ -163,7 +163,7 @@ def test_bare_john_runs_scripted_commands_like_telegram_does(
     """Acceptance 1: `john` alone, `/status`, `/tasks`, `/accept <id>`, `/quit`."""
     code, out = call(rig, monkeypatch, lines=("/status", "/tasks", "/accept obl_seed_1", "/quit"))
     assert code == 0
-    assert "Accepted obl_seed_1. It is now one of your tasks." in out
+    assert "Accepted #seed_1. It is now one of your tasks." in out
     state = rows(rig.w.store, "SELECT state FROM obligations WHERE obligation_id = 'obl_seed_1'")
     assert state[0]["state"] == ObligationState.ACTIVE.value
     assert TITLE in out  # the session's own /tasks shows titles, as the spec decided
@@ -322,7 +322,7 @@ def test_the_new_verbs_say_the_same_under_both_names(
             real = [a.replace("{n}", str(n)) for a in argv]
             code, out = call(rig, monkeypatch, *real, prog=prog)
             assert code == 0, (real, out)
-            results.append(prog_neutral(re.sub(r"obl_seed_\d", "obl_seed_N", out)))
+            results.append(prog_neutral(re.sub(r"(?:obl_|#)seed_\d", "obl_seed_N", out)))
         assert results[0] == results[1], argv
 
 
@@ -330,7 +330,7 @@ def test_owner_verbs_resolve_a_short_id_and_refuse_a_missing_one(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     code, out = call(rig, monkeypatch, "accept", "obl_seed_1")
-    assert code == 0 and "Accepted obl_seed_1" in out
+    assert code == 0 and "Accepted #seed_1" in out
     code, out = call(rig, monkeypatch, "accept", "obl_nothing")
     assert code == 1 and "No task with that ID." in out
     code, out = call(rig, monkeypatch, "dismiss", "obl")
@@ -408,7 +408,7 @@ def test_tasks_all_and_the_json_forms_have_no_extra_text(
     assert mine["title"] == TITLE and mine["due"] == "2026-12-24" and mine["state"] == "active"
     assert {t["state"] for t in document["proposed"]} == {"proposed"}
     code, out = call(rig, monkeypatch, "tasks", "--all")
-    assert code == 0 and "obl_seed_9" in out
+    assert code == 0 and "#seed_9" in out
     code, out = call(rig, monkeypatch, "why", "obl_seed_9", "--json")
     why = json.loads(out)
     assert code == 0 and why["id"] == "obl_seed_9" and why["state"] == "active"

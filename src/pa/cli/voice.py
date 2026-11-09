@@ -450,7 +450,7 @@ class Reply:
     category: str | None = None
 
 
-_ID = r"[A-Za-z0-9_.-]+"
+_ID = r"#?[A-Za-z0-9_.-]+"  # an ID or a task handle (D11.10)
 
 
 def reword_reply(

@@ -1,5 +1,5 @@
 Your tasks (1)
-  ID          State  Due         Task
-  obl_3f2a9c  open   Thu 24 Dec  hidden
+  ID       State  Due         Task
+  #3f2a9c  open   Thu 24 Dec  hidden
 
   Titles are hidden because minimal replies are on.

@@ -30,6 +30,7 @@ from pa.channel.confirmations import (
     confirmation_request,
 )
 from pa.channel.new_task_notices import deliver_new_task_notices
+from pa.channel.owner_text import task_handle
 from pa.channel.result_lines import (
     EN_DASH,
     IN_PROGRESS_LINE,
@@ -660,7 +661,7 @@ class Invitation:
     def __init__(self, rig: TapRig) -> None:
         self.id = invite(rig)
         assert deliver_new_task_notices(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock).delivered
-        (index,) = [i for i, m in enumerate(rig.fake.sent) if self.id in m["text"]]
+        (index,) = [i for i, m in enumerate(rig.fake.sent) if task_handle(self.id) in m["text"]]
         self.message_id = 9001 + index
         self.tokens = {b.kind: b.token_id for b in notice_buttons_of(rig, index)}
 
@@ -723,9 +724,9 @@ def test_a_new_task_notice_shows_the_title_on_a_second_line(rig: TapRig) -> None
     deliver_new_task_notices(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock)
 
     first, second, blank, last = rig.fake.sent[0]["text"].split("\n")
-    assert first == "\U0001f195 \u2708\ufe0f New task \u00b7 date unclear"
+    assert first == "\u2708\ufe0f New task \u00b7 date unclear"
     assert second == "Travel home for Christmas" and blank == ""
-    assert last == rig.w.obligation_id
+    assert last == task_handle(rig.w.obligation_id)
 
 
 def test_minimal_reply_mode_sends_the_first_and_the_last_line_only(tmp_path: Path) -> None:
@@ -734,7 +735,7 @@ def test_minimal_reply_mode_sends_the_first_and_the_last_line_only(tmp_path: Pat
         deliver_new_task_notices(built.w.ctx, built.w.store, built.adapter, built.w.clock)
         (text,) = [m["text"] for m in built.fake.sent]
         assert text.count("\n") == 2 and "Travel home" not in text
-        assert text.endswith(built.w.obligation_id)  # the ID stays
+        assert text.endswith(task_handle(built.w.obligation_id))  # the handle stays
         assert "reply_markup" in built.fake.sent[0]  # the buttons stay
     finally:
         built.close()

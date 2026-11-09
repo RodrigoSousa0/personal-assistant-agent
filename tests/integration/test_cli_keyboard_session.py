@@ -211,7 +211,7 @@ def test_a_snooze_choice_prefills_the_next_prompt_instead_of_sending(
     menus = FakeMenus([0, 2])  # first task, then Snooze
     prompt = FakePrompt(["/tasks", "/quit"])
     run_session(db, tmp_path, prompt=prompt, menus=menus)
-    assert prompt.prefills[0] == "" and prompt.prefills[1].startswith("/snooze obl_seed")
+    assert prompt.prefills[0] == "" and prompt.prefills[1].startswith("/snooze #seed")
     assert prompt.prefills[1].endswith(" ")
 
 
@@ -495,7 +495,7 @@ def test_task_menu_rows_carry_the_short_id_state_due_and_title(db: World, tmp_pa
     menus = FakeMenus([None])
     run_session(db, tmp_path, prompt=FakePrompt(["/tasks", "/quit"]), menus=menus)
     rows_ = menus.shown[0][2]
-    assert rows_[0].startswith("obl_seed_2") and "Renew library card" in rows_[0]  # soonest first
+    assert rows_[0].startswith("#seed_2") and "Renew library card" in rows_[0]  # soonest first
     assert "open" in rows_[0] and "6 Nov" in rows_[0]
     assert any("proposed" in r and "Return the borrowed drill" in r for r in rows_)
 
@@ -534,7 +534,9 @@ def test_menu_actions_send_exactly_the_typed_line_through_the_channel(
             prompt=FakePrompt(["/tasks", "/quit"]),
             menus=FakeMenus([index, bar_index]),
         )
-        assert len(sent) == 1 and sent[0].startswith(expected + " obl_seed_")
+        assert len(sent) == 1 and sent[0].startswith(
+            expected + " obl_seed_"
+        )  # the channel gets the full ID
     assert rows(db.store, "SELECT state FROM obligations WHERE obligation_id = ?", c)[0][0] == (
         ObligationState.ACTIVE.value
     )
@@ -811,7 +813,7 @@ def test_menu_rows_and_bars_snapshot(db: World, tmp_path: Path, profile: str) ->
         lines.append(f"{kind}: {title!r}")
         lines.extend(f"  | {row}" for row in shown)
     # the world's own task has a random ID: the snapshot pins the layout, not the hash
-    text = re.sub(r"obl_[0-9a-f]{6}\b", "obl_xxxxxx", "\n".join(lines))
+    text = re.sub(r"#[0-9a-f]{6}\b", "#xxxxxx", "\n".join(lines))
     assert_snapshot("menu_tasks", text + "\n", profile)
 
 

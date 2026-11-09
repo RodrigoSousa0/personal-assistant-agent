@@ -22,6 +22,7 @@ from pa.channel.owner_router import (
     ObligationDecisionKind,
     OwnerQuestion,
 )
+from pa.channel.owner_text import task_handle
 from pa.core.ids import EventId, OwnerId
 from pa.core.models import (
     JobKind,
@@ -110,7 +111,10 @@ def test_accept_makes_an_invited_obligation_active_with_a_history_row_and_a_remi
     result = s.run(f"/accept {obligation_id}")
 
     assert result.executed is True
-    assert result.reply == f"\U0001f44d Accepted \u2014 it is now an open task\n{obligation_id}"
+    assert (
+        result.reply
+        == f"\U0001f44d Accepted \u2014 it is now an open task\n{task_handle(obligation_id)}"
+    )
     assert PROPOSED_TITLE not in result.reply  # the reply names the ID, never the source's text
     assert state_of(w, obligation_id) == (ObligationState.ACTIVE.value, 2)
     history = rows(
@@ -135,7 +139,8 @@ def test_dismiss_cancels_an_invited_obligation_and_leaves_no_reminder(w: World, 
 
     assert result.executed is True
     assert (
-        result.reply == f"\U0001f5d1\ufe0f Dismissed \u2014 it will not be tracked\n{obligation_id}"
+        result.reply
+        == f"\U0001f5d1\ufe0f Dismissed \u2014 it will not be tracked\n{task_handle(obligation_id)}"
     )
     assert state_of(w, obligation_id) == (ObligationState.CANCELLED.value, 2)
     assert (
@@ -145,7 +150,7 @@ def test_dismiss_cancels_an_invited_obligation_and_leaves_no_reminder(w: World, 
         == 0
     )
     tasks = s.run("/tasks").reply
-    assert obligation_id not in tasks  # a dismissed task is not listed again
+    assert task_handle(obligation_id) not in tasks  # a dismissed task is not listed again
 
 
 # --- /tasks ---------------------------------------------------------------------------------
@@ -163,10 +168,12 @@ def test_tasks_lists_invited_obligations_apart_and_names_both_commands(
     open_header = next(i for i, line in enumerate(lines) if line.startswith("Open tasks"))
     proposed_header = next(i for i, line in enumerate(lines) if line.startswith("Proposed"))
     assert "Open tasks \u00b7 2" in reply  # the world's own travel obligation and the seeded one
-    assert open_id in "\n".join(lines[open_header:proposed_header])
-    assert obligation_id not in "\n".join(lines[open_header:proposed_header])
-    assert obligation_id in "\n".join(lines[proposed_header:])
-    assert lines[-1] == "/accept <id>  /dismiss <id>  /done <id>"
+    assert task_handle(open_id) in "\n".join(lines[open_header:proposed_header])
+    handle = task_handle(obligation_id)
+    assert handle not in "\n".join(lines[open_header:proposed_header])
+    assert handle in "\n".join(lines[proposed_header:])
+    # The footer shows each command with a real handle from the list (D11.10).
+    assert lines[-1] == f"/done {task_handle(open_id)}  /accept {handle}  /dismiss {handle}"
     assert lines[proposed_header] == "Proposed \u00b7 1"
 
 
@@ -180,8 +187,10 @@ def test_the_minimal_reply_keeps_ids_and_dates_of_invited_tasks_and_drops_their_
     reply = minimal_reply(s.run("/tasks").reply)
 
     assert PROPOSED_TITLE not in reply
-    assert f"2026-10-30 \u00b7 {obligation_id}" in reply and "Proposed \u00b7 1" in reply
-    assert "/accept <id>" in reply
+    assert (
+        f"2026-10-30 \u00b7 {task_handle(obligation_id)}" in reply and "Proposed \u00b7 1" in reply
+    )
+    assert f"/accept {task_handle(obligation_id)}" in reply
 
 
 def test_tasks_with_only_an_invited_obligation_does_not_call_it_an_open_task(
@@ -240,15 +249,15 @@ def test_a_change_between_reading_and_writing_is_stale_revision_and_nothing_is_d
     w: World, s: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     obligation_id = invited(w)
-    original = ObligationService.get_obligation
+    original = ObligationService.list_obligations
 
-    def racing(self: ObligationService, ctx: object, wanted: str) -> object:
-        found = original(self, ctx, wanted)  # type: ignore[arg-type] # test double over the real read
+    def racing(self: ObligationService, ctx: object, *args: object) -> object:
+        found = original(self, ctx, *args)  # type: ignore[arg-type] # test double over the real read
         with w.store.writer.transaction() as conn:  # a link lands after the owner's view was read
             conn.execute("UPDATE obligations SET revision = revision + 1")
         return found
 
-    monkeypatch.setattr(ObligationService, "get_obligation", racing)
+    monkeypatch.setattr(ObligationService, "list_obligations", racing)
 
     with pytest.raises(PaError) as caught:
         s.run(f"/accept {obligation_id}")

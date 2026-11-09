@@ -22,6 +22,7 @@ from pa.channel.owner_router import (
     OwnerRouter,
     StoredSentMessages,
 )
+from pa.channel.owner_text import task_handle
 from pa.channel.telegram import (
     ALLOWED_METHODS,
     BINDING_KEY,
@@ -409,9 +410,9 @@ def test_minimal_mode_sends_tasks_without_titles_through_the_real_path(tmp_path:
         built.poller.poll_once(0)
 
         tasks, why = (body["text"] for body in built.fake.sent)
-        assert built.w.obligation_id in tasks and "Travel home" not in tasks
+        assert task_handle(built.w.obligation_id) in tasks and "Travel home" not in tasks
         assert tasks.startswith("Open tasks \u00b7 1") and "1. " in tasks
-        assert "Next step" not in why and built.w.obligation_id in why
+        assert "Next step" not in why and task_handle(built.w.obligation_id) in why
     finally:
         built.client.close()
         built.w.store.close()
@@ -548,7 +549,10 @@ def test_the_run_command_honours_the_minimal_reply_setting(tmp_path: Path) -> No
 
     run_telegram_command(run_args(db), lambda _line: None, env)
 
-    assert obligation_id in fake.sent[0]["text"] and "Travel home" not in fake.sent[0]["text"]
+    assert (
+        task_handle(obligation_id) in fake.sent[0]["text"]
+        and "Travel home" not in fake.sent[0]["text"]
+    )
 
 
 def test_the_run_command_refuses_without_a_pairing_a_connection_or_the_right_bot(
