@@ -269,7 +269,7 @@ def test_cli_restart_stops_an_attempt_without_persisted_output(
     assert app.main(args) == 0
     assert len(calls) == 3
     (after,) = rows(path, "SELECT SUM(calls_used), SUM(active_ms_used) FROM episodes")
-    assert after[0] > before[0][0] and after[1] >= before[0][1] + 60_000
+    assert int(after[0]) > int(before[0][0]) and int(after[1]) >= int(before[0][1]) + 60_000
     assert rows(path, "SELECT COUNT(*) FROM runs WHERE failure_stage LIKE '%recovered_after%'") == [
         (1,)
     ]
