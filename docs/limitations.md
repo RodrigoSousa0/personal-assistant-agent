@@ -40,4 +40,5 @@ state in `docs/delivery/status.md` and the v1 limitations in [release-v1.md](rel
   cases visible to both partners by design.
 - A mail from history about something still coming but with no date John AI can read is skipped
   when John first saw it, if it was already older than `PA_TRIAGE_UNDATED_MAX_AGE_DAYS` (14 days).
-  Mail about a date that has passed is skipped when it was already more than 7 days old. The owner can still ask for the task in the chat.
+  A message about a date that is already over when John reads it never becomes a task, even a
+  fresh one (an overdue bill included); the owner can still ask for the task in the chat.

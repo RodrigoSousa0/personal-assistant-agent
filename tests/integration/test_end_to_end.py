@@ -796,17 +796,14 @@ async def test_an_invitation_becomes_one_minimal_notice_and_the_owner_accepts_it
         obligation_id, state, title = str(row[0]), row[1], str(row[2])
         assert state == ObligationState.PROPOSED.value  # an invitation is not assumed
 
-        # One notice. Its first line is code only: the kind, the due state, the ID and the
-        # commands that follow. With full replies a second line shows the cleaned task title
+        # One notice. Its first line is code only: the kind and the due state (no ID or
+        # handle line, 9 Nov). With full replies a second line shows the cleaned task title
         # (D4.17a); the minimal-replies setting sends the first line alone, and in neither mode
         # does any other word of the source appear.
         notices = [t for t in world.replies() if "Suggested task" in t.split("\n")[0]]
         first = "\u23f3 Suggested task \u00b7 date unclear"
-        assert notices == [first if minimal else f"{first}\n{title}"] or (
-            len(notices) == 1
-            and notices[0].startswith(first)
-            and notices[0].endswith(task_handle(obligation_id))
-        )
+        assert notices == [first if minimal else f"{first}\n{title}"]
+        assert obligation_id not in notices[0] and task_handle(obligation_id) not in notices[0]
         if minimal:
             assert title not in notices[0] and "dinner" not in notices[0].lower()
         else:

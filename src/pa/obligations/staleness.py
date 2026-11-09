@@ -30,15 +30,13 @@ from pa.core.models import (
 from pa.db.codec import event_from_row
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
+from pa.memory.temporal import last_day
 
 logger = logging.getLogger(__name__)
 
-# How old a message already was when John first saw it before its date is judged. A laptop that
-# was off over a weekend, or a model that was down for days, must not turn live mail into
-# "history": the age counts to the moment of observation, never to processing time.
-STALE_GRACE = timedelta(days=7)
 # How long after its date has ended an undecided suggestion stays before it tidies itself away.
-PROPOSAL_EXPIRY = timedelta(days=7)
+# The owner asked for no outdated tasks (9 Nov): a day is enough to answer one about "today".
+PROPOSAL_EXPIRY = timedelta(days=1)
 # An undated suggestion nobody answered in this long is dropped.
 UNDATED_PROPOSAL_MAX_AGE = timedelta(days=30)
 EXPIRY_BATCH = 50
@@ -70,7 +68,7 @@ def ended_at(due: TimeWindow) -> datetime | None:
         if due.start is not None:
             day = due.start.astimezone(_ZONE).date()
             return datetime.combine(day + timedelta(days=1), time(0), tzinfo=_ZONE).astimezone(UTC)
-        day = due.end_day or due.start_day
+        day = last_day(due)  # `end_day` is exclusive; its last covered day ends at midnight
         if day is None:
             return None
         following: date = day + timedelta(days=1)
@@ -116,15 +114,17 @@ def newest_source_age(events: Iterable[SourceEvent]) -> timedelta | None:
 def gate_reason(
     due: TimeWindow, age: timedelta | None, now: datetime, undated_max_age: timedelta
 ) -> str | None:
-    """Why a suggestion whose newest source was `age` old when first seen is stale at `now`, or
-    None when it stands. `now` only decides whether the due has ended. Only an upsert is judged;
-    a cancellation always counts."""
-    if age is None:
-        return None
+    """Why a suggestion is stale at `now`, or None when it stands. Only an upsert is judged; a
+    cancellation always counts.
+
+    A due that has fully ended by `now` is never a task, however fresh the message: the owner
+    asked for no outdated tasks (9 Nov), and a date already over is one (a meeting a backlog held
+    until after it happened included). An undated suggestion is judged by how old its newest
+    source already was when John first saw it (`age`); an unknown age proves nothing."""
     if is_dated(due):
         ended = ended_at(due)
-        if ended is not None and ended < now and age > STALE_GRACE:
-            return STALE_PAST_DUE
+        return STALE_PAST_DUE if ended is not None and ended < now else None
+    if age is None:
         return None
     if age > undated_max_age:
         return STALE_OLD_UNDATED
@@ -199,10 +199,12 @@ def tidy_stale_on_arrival(
 ) -> TidyReport:
     """Cancel tasks that earlier versions made from old messages: triage-made, still at
     revision 1 (nobody decided, edited or linked anything), proposed or active, and stale by the
-    creation gate at the time they were made, from the same evidence events the gate saw. When a
-    source time cannot be found the task is left alone, and so is one the owner engaged with
-    (`cancel_unattended` refuses). At most `limit` are cancelled per call; the pass is then
-    incomplete and the next one continues, since a cancelled task is not a candidate again."""
+    creation gate at the time they were made, from the same evidence events the gate saw. A dated
+    task whose due had already ended when it was made needs no source time (the gate judges it
+    by the due alone); an undated one whose source time cannot be found is left alone, and so is
+    any task the owner engaged with (`cancel_unattended` refuses). At most `limit` are cancelled
+    per call; the pass is then incomplete and the next one continues, since a cancelled task is
+    not a candidate again."""
     from pa.obligations.service import ObligationService, is_owner_authored
 
     service = ObligationService(store)
@@ -259,7 +261,6 @@ __all__ = [
     "PROPOSAL_EXPIRY",
     "REASON_EXPIRED",
     "REASON_STALE_ON_ARRIVAL",
-    "STALE_GRACE",
     "STALE_OLD_UNDATED",
     "STALE_PAST_DUE",
     "TIDY_BATCH",

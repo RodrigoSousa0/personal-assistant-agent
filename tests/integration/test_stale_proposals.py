@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
-from pa.channel.owner_text import task_handle
 from pa.channel.status import TIDIED_NOTE, tidied_text
 from pa.core.models import (
     LinkIntent,
@@ -36,6 +35,7 @@ from pa.obligations.service import ObligationService
 from pa.obligations.staleness import (
     EXPIRY_BATCH,
     TidyReport,
+    ended_at,
     expire_unanswered,
     tidy_stale_on_arrival,
 )
@@ -150,10 +150,25 @@ def test_a_proposal_whose_date_ended_eight_days_ago_expires_with_its_reason(w: W
     assert reasons(w, stale)[-1] == "expired_unanswered"
 
 
-def test_a_proposal_six_days_past_is_left_alone(w: World) -> None:
-    fresh = make(w, "fresh", past(6))
-    assert sweep(w) == 0
-    assert state_of(w, fresh) is ObligationState.PROPOSED
+def test_a_proposal_whose_date_ended_under_a_day_ago_stays_and_two_days_ago_expires(
+    w: World,
+) -> None:
+    # The owner asked for no outdated tasks (9 Nov): an unanswered suggestion goes a day after
+    # its date ended (and after it was made or last changed).
+    recent = make(w, "recent", past(1), created=LATER - timedelta(days=3))
+    ended = ended_at(past(1))
+    assert ended is not None
+    assert sweep(w, ended + timedelta(hours=23)) == 0  # under a day after the due ended
+    assert state_of(w, recent) is ObligationState.PROPOSED
+    assert sweep(w, ended + timedelta(days=1, hours=1)) == 1
+    assert state_of(w, recent) is ObligationState.CANCELLED
+    # The end day is exclusive: a due day three days back ended at midnight two to three days ago.
+    two_days = make(w, "two_days", past(3), created=LATER - timedelta(days=5))
+    two_ended = ended_at(past(3))
+    assert two_ended is not None and timedelta(days=2) <= LATER - two_ended < timedelta(days=3)
+    assert sweep(w) == 1
+    assert state_of(w, two_days) is ObligationState.CANCELLED
+    assert reasons(w, two_days)[-1] == "expired_unanswered"
 
 
 def test_an_undecided_undated_proposal_expires_only_after_thirty_days(w: World) -> None:
@@ -284,8 +299,7 @@ def test_the_tidy_never_touches_a_decided_or_owner_written_task(w: World) -> Non
     assert state_of(w, owned.obligation_id) is ObligationState.ACTIVE
 
 
-def test_a_task_whose_source_time_cannot_be_found_is_left_alone(w: World) -> None:
-    orphan = old(w, "orphan", past(20), state=ObligationState.ACTIVE)
+def forget_source_time(w: World) -> None:
     with w.store.writer.transaction() as conn:
         conn.execute("PRAGMA foreign_keys=OFF")
         conn.execute(
@@ -293,6 +307,33 @@ def test_a_task_whose_source_time_cannot_be_found_is_left_alone(w: World) -> Non
             ('{"precision":"unknown","provenance":"unknown","at":null,"day":null,"zone":null}',),
         )
         conn.execute("UPDATE source_events SET source_created_at = NULL WHERE event_id = 'evt_2'")
+
+
+def test_an_undated_task_whose_source_time_cannot_be_found_is_left_alone(w: World) -> None:
+    orphan = old(
+        w, "orphan", TimeWindow(label="Natal", uncertain=True), state=ObligationState.ACTIVE
+    )
+    forget_source_time(w)
+    assert tidy(w).cancelled == 0  # an unknown age proves nothing about an undated task
+    assert state_of(w, orphan) is ObligationState.ACTIVE
+
+
+def test_a_dated_task_whose_due_ended_before_it_was_made_is_tidied_without_a_source_time(
+    w: World,
+) -> None:
+    # A dated past due needs no age: the due had ended when the task was created (9 Nov rule).
+    orphan = old(w, "orphan", past(20), state=ObligationState.ACTIVE)
+    forget_source_time(w)
+    assert tidy(w).cancelled == 1
+    assert state_of(w, orphan) is ObligationState.CANCELLED
+    assert reasons(w, orphan)[-1] == "stale_on_arrival"
+
+
+def test_a_task_whose_source_event_is_gone_is_left_alone_even_when_dated_past(w: World) -> None:
+    orphan = old(w, "gone_source", past(20), state=ObligationState.ACTIVE)
+    with w.store.writer.transaction() as conn:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("DELETE FROM source_events WHERE event_id = 'evt_2'")
     assert tidy(w).cancelled == 0
     assert state_of(w, orphan) is ObligationState.ACTIVE
 
@@ -311,12 +352,12 @@ def test_an_obligation_cancelled_before_its_notice_pass_gets_no_notice(w: World)
     w.clock.advance(timedelta(minutes=1))
     assert expire_unanswered(w.store, WORKER, w.clock.now() + timedelta(days=100)) == 1
     deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock)
-    # Owner text shows the short handle, never the full ID (D11.10).
-    assert task_handle(stale) != task_handle(w.obligation_id)
-    assert all(task_handle(stale) not in record.text for record in w.channel.log)
-    # The world's own, still-live obligation is announced as before.
-    assert any(task_handle(w.obligation_id) in record.text for record in w.channel.log)
+    # The notice has no handle, so identify each by its action row (and title).
+    assert all("Synthetic stale" not in record.text for record in w.channel.log)
     assert count(w.store, "actions", "obligation_id = ?", stale) == 0
+    # The world's own, still-live obligation is announced as before.
+    assert count(w.store, "actions", "obligation_id = ?", w.obligation_id) == 1
+    assert len(w.channel.log) == 1 and "Travel home for Christmas" in w.channel.log[0].text
     assert deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock) == NewTaskReport()
 
 
@@ -387,7 +428,7 @@ def test_live_mail_today_about_a_date_ten_days_ago_is_not_expired_by_the_next_pr
     fresh = make(w, "fresh", past(10), created=LATER)
     assert sweep(w, LATER + timedelta(hours=6)) == 0
     assert state_of(w, fresh) is ObligationState.PROPOSED
-    assert sweep(w, LATER + timedelta(days=8)) == 1  # a week after it arrived, it goes
+    assert sweep(w, LATER + timedelta(days=2)) == 1  # a day after it arrived, it goes
 
 
 def test_an_undated_proposal_linked_yesterday_is_not_expired_though_created_long_ago(

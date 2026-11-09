@@ -42,6 +42,7 @@ from pa.channel.owner_text import (
 from pa.core.clock import OWNER_TIMEZONE, ensure_utc
 from pa.core.models import ActionPayload, CapabilityId, DispatchOutcome, TimeWindow
 from pa.core.results import ErrorCategory, PaError
+from pa.memory.temporal import last_day
 
 # Fixed reasons of code, keys of `owner_text.REASON`.
 NEEDS_CONFIRMATION_REASON = "needs_confirmation"
@@ -173,7 +174,7 @@ def task_added_line(title: str, due: TimeWindow, language: str | None = None) ->
     builder = titled(Marker.DONE, "task_added", title, language)
     builder.add(f" · {label('due', language)} ")
     moment = due.end or due.start
-    day = due.end_day or due.start_day
+    day = last_day(due)  # `end_day` is exclusive: printing it showed the day after
     if moment is not None:
         builder.moment(moment)
     elif day is not None:

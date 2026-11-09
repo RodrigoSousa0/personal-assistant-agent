@@ -262,7 +262,10 @@ async def test_a_proposal_waits_with_its_own_notice_and_buttons(w: World) -> Non
 
     assert (report.outcome, report.follow_ups) == (BriefingOutcome.SENT, 1)
     assert len(notices(w)) == 2 and notices(w)[0] == model.reply
-    assert task_handle(w.obligation_id) in notices(w)[1]
+    # The follow-up has no handle line (9 Nov): it is the title, tied to the task by its action.
+    assert notices(w)[1].split("\n")[1] == "Travel home for Christmas"
+    assert "#" not in notices(w)[1] and "obl_" not in notices(w)[1]
+    assert count(w.store, "actions", "obligation_id = ?", w.obligation_id) >= 1
     payloads = [r["payload_json"] for r in rows(w.store, "SELECT payload_json FROM actions")]
     buttons = [p for p in payloads if p is not None and "buttons" in p]
     assert len(buttons) == 1

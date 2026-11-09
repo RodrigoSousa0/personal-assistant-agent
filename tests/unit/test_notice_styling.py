@@ -97,17 +97,20 @@ DAY = TimeWindow(start_day=date(2026, 12, 20), end_day=date(2026, 12, 21), uncer
 # --- new task ---------------------------------------------------------------------------------
 
 
-def test_an_invitation_has_a_code_only_first_line_the_title_and_the_id_once_last() -> None:
+def test_an_invitation_has_a_code_only_first_line_and_the_title_and_no_id() -> None:
     notice = render_new_task_notice(task(DAY))
 
-    assert notice.text == ("✈️ Suggested task · due 2026-12-20\nChristmas in Lisbon\n\n#859af5")
+    assert notice.text == "✈️ Suggested task · due 2026-12-20\nChristmas in Lisbon"
     assert spans(notice) == [
         ("strong", "Suggested task"),
         ("date", "2026-12-20"),
         ("strong", "Christmas in Lisbon"),
-        ("code", "#859af5"),
     ]
-    assert "obl_" not in notice.text and "\U0001f195" not in notice.text
+    assert (
+        "obl_" not in notice.text
+        and "#859af5" not in notice.text
+        and "\U0001f195" not in notice.text
+    )
     assert "/accept" not in notice.text and "/dismiss" not in notice.text  # the buttons do that
 
 
@@ -139,10 +142,9 @@ def test_a_title_from_a_source_is_text_and_never_an_entity(title: str) -> None:
     notice = render_new_task_notice(task(DAY, title=title))
     marks = spans(notice)
 
-    # Exactly the spans code drew: the headline, the date, the title as a whole, the ID.
-    assert [mark for mark, _ in marks] == ["strong", "date", "strong", "code"]
+    # Exactly the spans code drew: the headline, the date, the title as a whole.
+    assert [mark for mark, _ in marks] == ["strong", "date", "strong"]
     assert marks[2][1] == title
-    assert marks[3][1] == "#859af5"
 
 
 def test_a_title_with_line_breaks_stays_one_line() -> None:
@@ -151,13 +153,12 @@ def test_a_title_with_line_breaks_stays_one_line() -> None:
     assert notice.text.split("\n")[1] == "Line one Line two"
 
 
-def test_minimal_mode_keeps_the_first_and_the_last_line_only() -> None:
+def test_a_new_task_notice_has_two_lines_and_no_handle() -> None:
     notice = render_new_task_notice(task(DAY, title="A secret title"))
 
-    sent = _first_and_last(notice.text)
-    assert "secret" not in sent
-    assert sent.split("\n")[0] == notice.text.split("\n")[0]
-    assert sent.endswith("\n\n#859af5")
+    lines = notice.text.split("\n")
+    assert len(lines) == 2 and lines[1] == "A secret title"
+    assert "#859af5" not in notice.text
 
 
 def test_the_overflow_is_a_count_and_one_command() -> None:

@@ -44,6 +44,8 @@ from pa.core.models import TemporalAnchor, TemporalPrecision, TimeWindow
 
 MAX_QUOTE_CHARS = 120
 YEAR_BOUND = 2
+# How far back a day and month with no year still means that recent day (see `_calendar_day`).
+RECENT_PAST_DAYS = 90
 MAX_RELATIVE_DAYS = 366
 # A sent time outside these bounds is a corrupt or hostile timestamp; date arithmetic near
 # datetime.min/max would overflow, so the resolver refuses it before doing any.
@@ -778,6 +780,17 @@ def _calendar_day(day: int, month: int, year: int | None, today: date) -> date:
             return date(year, month, day)
         except ValueError as exc:
             raise _Refused(Reason.INVALID_DATE) from exc
+    # A day and month with no year that fell within the last `RECENT_PAST_DAYS` is that recent day
+    # (an overdue "5 November" read on the 9th, or "20 December" read on 5 January), not next
+    # year's: `_day_span` flags it `past_date`. Rolling it a year forward made an outdated date a
+    # confident future one (owner, 9 Nov). Older days are the next occurrence, as before.
+    for candidate_year in (today.year, today.year - 1):
+        try:
+            recent = date(candidate_year, month, day)
+        except ValueError:
+            continue
+        if recent < today and (today - recent).days <= RECENT_PAST_DAYS:
+            return recent
     for candidate_year in range(today.year, today.year + YEAR_BOUND + 1):
         try:
             candidate = date(candidate_year, month, day)
