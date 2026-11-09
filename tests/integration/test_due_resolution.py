@@ -281,15 +281,54 @@ async def test_a_message_processed_three_days_late_resolves_to_the_same_due(
                 ),
                 SAT_EVENING,
             )
-            add_message(late, "Entrego o relatório amanhã às 9h.")
-            service = await triage(
-                late, answer(kind="meeting", when="amanhã às 9h"), processed_at=SAT_EVENING + delay
-            )
+            add_message(late, "Entrego o relatório até sexta, sem falta.")
+            service = await triage(late, answer(when="até sexta"), processed_at=SAT_EVENING + delay)
             dues.append(only_obligation(service).due)
     assert dues[0] == dues[1]
-    # "Amanhã" from Saturday 24 Oct is Sunday 25 Oct, 09:00 in winter time (08:00Z).
-    assert dues[0].start == datetime(2026, 10, 25, 8, 0, tzinfo=UTC)
-    assert dues[0].end == dues[0].start and not dues[0].uncertain
+    # Friday after Saturday 24 Oct is 30 Oct, still ahead three days later (27 Oct 00:02Z).
+    assert dues[0].end == datetime(2026, 10, 30, 22, 59, 59, tzinfo=UTC)
+    assert not dues[0].uncertain
+
+
+@pytest.mark.anyio
+async def test_a_message_whose_due_is_over_by_processing_is_skipped_after_one_model_call(
+    store: Store,
+) -> None:
+    """9 Nov: "amanhã às 9h" from Saturday is Sunday 25 Oct 09:00, over three days later. The
+    window is skipped with its reason, completes, and the model is asked exactly once."""
+    from pa.db.runs import RunRepository
+
+    calls = 0
+
+    async def respond(messages: Any, info: Any) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        return ModelResponse(
+            parts=[TextPart(answer(kind="meeting", when="amanhã às 9h"))],
+            usage=RequestUsage(input_tokens=300, output_tokens=60),
+        )
+
+    add_message(store, "Entrego o relatório amanhã às 9h.")
+    service = ObligationService(store)
+    jobs = await process_triage_jobs(
+        ctx(),
+        store,
+        FunctionModel(
+            respond,
+            model_name="synthetic-triage",
+            profile={"supports_thinking": True, "supports_json_schema_output": True},
+        ),
+        service,
+        frozenset({"owner_handle"}),
+        VirtualClock(SAT_EVENING + timedelta(days=3, hours=7)),
+        "triage_worker",
+        timedelta(minutes=5),
+    )
+    assert calls == 1 and service.list_obligations(ctx()) == ()
+    assert jobs[0].state is JobState.SUCCEEDED
+    (record,) = RunRepository(store.db).list_runs(ctx())
+    assert record.outcome.status == "completed"
+    assert record.outcome.failure_stage == "skipped:stale_past_due"
 
 
 @pytest.mark.anyio

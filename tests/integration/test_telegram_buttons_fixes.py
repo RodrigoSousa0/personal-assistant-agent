@@ -30,7 +30,6 @@ from pa.channel.confirmations import (
     confirmation_request,
 )
 from pa.channel.new_task_notices import deliver_new_task_notices
-from pa.channel.owner_text import task_handle
 from pa.channel.result_lines import (
     EN_DASH,
     IN_PROGRESS_LINE,
@@ -661,7 +660,7 @@ class Invitation:
     def __init__(self, rig: TapRig) -> None:
         self.id = invite(rig)
         assert deliver_new_task_notices(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock).delivered
-        (index,) = [i for i, m in enumerate(rig.fake.sent) if task_handle(self.id) in m["text"]]
+        (index,) = [i for i, m in enumerate(rig.fake.sent) if "Dana invites you" in m["text"]]
         self.message_id = 9001 + index
         self.tokens = {b.kind: b.token_id for b in notice_buttons_of(rig, index)}
 
@@ -723,19 +722,18 @@ def test_a_stranger_cannot_accept_an_invitation(rig: TapRig) -> None:
 def test_a_new_task_notice_shows_the_title_on_a_second_line(rig: TapRig) -> None:
     deliver_new_task_notices(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock)
 
-    first, second, blank, last = rig.fake.sent[0]["text"].split("\n")
+    first, second = rig.fake.sent[0]["text"].split("\n")
     assert first == "\u2708\ufe0f New task \u00b7 date unclear"
-    assert second == "Travel home for Christmas" and blank == ""
-    assert last == task_handle(rig.w.obligation_id)
+    assert second == "Travel home for Christmas"  # no handle or ID line (9 Nov)
 
 
-def test_minimal_reply_mode_sends_the_first_and_the_last_line_only(tmp_path: Path) -> None:
+def test_minimal_reply_mode_sends_the_first_line_only(tmp_path: Path) -> None:
     built = build_tap_rig(tmp_path, minimal=True)
     try:
         deliver_new_task_notices(built.w.ctx, built.w.store, built.adapter, built.w.clock)
         (text,) = [m["text"] for m in built.fake.sent]
-        assert text.count("\n") == 2 and "Travel home" not in text
-        assert text.endswith(task_handle(built.w.obligation_id))  # the handle stays
+        assert text == "\u2708\ufe0f New task \u00b7 date unclear"  # no title, no handle
+        assert "Travel home" not in text and "obl_" not in text
         assert "reply_markup" in built.fake.sent[0]  # the buttons stay
     finally:
         built.close()
@@ -826,3 +824,38 @@ def test_a_refusal_phrase_on_the_tap_path_keeps_its_category_in_the_activity_log
     done = dispatch_confirmed(ctx, store, ActionId("act_missing"), {}, START)
     assert "Not done" in done.line
     assert "area=refused code=source_unavailable" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_briefing_follow_up_in_minimal_mode_sends_the_first_line_only(
+    tmp_path: Path,
+) -> None:
+    """The briefing reuses the new-task renderer; its follow-up notice (a different template
+    from the new-task one) must lose the source title in minimal mode too (9 Nov)."""
+    from datetime import UTC, datetime, time
+
+    from pa.channel.briefing import BriefingOutcome, deliver_briefing
+    from pa.channel.quiet_hours import QuietHours
+    from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
+
+    built = build_tap_rig(tmp_path, minimal=True)
+    try:
+        invite(built)
+        built.w.clock.set_wall(datetime(2026, 10, 26, 7, 30, tzinfo=UTC))  # 08:30 CET
+        ctx = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+        report = await deliver_briefing(
+            ctx,
+            built.w.store,
+            built.adapter,
+            built.w.clock,
+            quiet=QuietHours(time(22, 0), time(8, 0)),
+            model=None,
+        )
+        assert (report.outcome, report.follow_ups) == (BriefingOutcome.SENT, 1)
+        follow_up = built.fake.sent[-1]
+        # The briefing text itself is the code list; the follow-up is the one with buttons.
+        assert follow_up["text"] == "\U0001f465 Suggested task · due 2026-10-30"
+        assert "Dana" not in follow_up["text"] and "obl_" not in follow_up["text"]
+        assert "reply_markup" in follow_up  # the buttons stay
+    finally:
+        built.close()
