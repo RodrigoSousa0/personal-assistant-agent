@@ -301,13 +301,20 @@ def prompt_style(
             "completion-menu.meta.completion.current": "reverse",
             "prompt": "bold" if skin == "mono" else "bold ansicyan",
             "auto-suggestion": "" if skin == "mono" else "ansibrightblack",
+            "placeholder": "" if skin == "mono" else "ansibrightblack",
             "rule": "",
+            "picker": "",
+            "picker.sel": "reverse",
+            "picker.header": "bold",
+            "picker.hint": "",
+            "picker.number": "",
         }
     table = _PALETTES[(skin, polarity)]
 
     def colour(name: str) -> str:
-        hex_value, index = table[name]
-        return hex_value if color_system == "truecolor" else f"ansicolor{index}"
+        # prompt_toolkit has no name for a 256-colour index: it takes the hex value and itself
+        # picks the nearest colour when the terminal has 256 or 16 (its colour depth).
+        return table[name][0]
 
     def fg(name: str) -> str:
         return f"fg:{colour(name)}"
@@ -322,9 +329,20 @@ def prompt_style(
         "completion-menu.completion.current": f"{bg('menu_sel_bg')} {fg('menu_sel_fg')}",
         "completion-menu.meta.completion": f"{bg('menu_bg')} {fg('menu_meta')}",
         "completion-menu.meta.completion.current": f"{bg('menu_sel_bg')} {fg('menu_sel_fg')}",
+        "bottom-toolbar.ok": f"{bg('toolbar_bg')} {fg('ok')}",
+        "bottom-toolbar.warn": f"{bg('toolbar_bg')} {fg('warn')}",
+        "bottom-toolbar.error": f"{bg('toolbar_bg')} {fg('error')}",
+        "bottom-toolbar.muted": f"{bg('toolbar_bg')} {fg('muted')}",
+        "bottom-toolbar.accent": f"{bg('toolbar_bg')} {fg('accent')} bold",
         "prompt": f"{fg('accent')} bold",
         "auto-suggestion": fg("muted"),
+        "placeholder": fg("muted"),
         "rule": fg("border"),
+        "picker": f"{bg('menu_bg')} {fg('menu_fg')}",
+        "picker.sel": f"{bg('menu_sel_bg')} {fg('menu_sel_fg')}",
+        "picker.header": f"{fg('accent')} bold",
+        "picker.hint": fg("muted"),
+        "picker.number": fg("muted"),
     }
 
 
@@ -354,6 +372,13 @@ class Glyphs:
     bar_rest: str
     gutter: str  # left of every line of the model's text
     record_bar: str  # left of every code-written result line
+    pointer: str  # the focused row of a menu
+    activity: str  # left of an activity line ("looked at your calendar")
+    bar_sep: str  # between the segments of the toolbar
+    dot: str  # the toolbar's "running" marker
+    updown: str  # key hints
+    leftright: str
+    more_down: str  # "N more" under a list that scrolls
 
 
 UNICODE = Glyphs(
@@ -376,6 +401,13 @@ UNICODE = Glyphs(
     bar_rest="╌",
     gutter="│",
     record_bar="▌",
+    pointer="❯",  # noqa: RUF001 - the exact glyph of the design spec
+    activity="┊",
+    bar_sep="│",
+    dot="●",
+    updown="↑↓",
+    leftright="← →",
+    more_down="↓",
 )
 ASCII = Glyphs(
     done="+",
@@ -397,6 +429,13 @@ ASCII = Glyphs(
     bar_rest=".",
     gutter="|",
     record_bar="#",
+    pointer=">",
+    activity=":",
+    bar_sep="|",
+    dot="*",
+    updown="up/down",
+    leftright="left/right",
+    more_down="v",
 )
 
 
@@ -522,6 +561,11 @@ def _encodes(stream: TextIO, glyphs: Glyphs) -> bool:
             glyphs.step_rule,
             glyphs.bar_rest,
             glyphs.record_bar,
+            glyphs.pointer,
+            glyphs.activity,
+            glyphs.dot,
+            glyphs.updown,
+            glyphs.leftright,
         )
     )
     try:

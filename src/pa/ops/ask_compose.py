@@ -132,6 +132,7 @@ async def answer_chat(
     budget: ChatBudget,
     language: str | None,
     minimal: bool,
+    on_activity: Callable[[str, str | None], None] | None = None,
 ) -> ChatResult:
     """Run the chat agent on one stored owner turn (Telegram and the terminal both store the
     question first, so the turn has its `turn_id`, its session and its event before the first
@@ -149,4 +150,5 @@ async def answer_chat(
         language=language,
         minimal=minimal,
         budget=budget,
+        on_activity=on_activity,
     )

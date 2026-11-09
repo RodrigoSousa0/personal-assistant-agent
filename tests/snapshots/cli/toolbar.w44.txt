@@ -1,0 +1,6 @@
+healthy  | ● running · 2 sources ✓ · /help |
+ascii    | * running | 2 sources + | /help |
+whatsapp | ● running · ○ 1 not connected · /help |
+ascii    | * running | o 1 not connected | /help |
+problems | ○ not running · ! 2 to check · /help |
+ascii    | o not running | ! 2 to check | /help |

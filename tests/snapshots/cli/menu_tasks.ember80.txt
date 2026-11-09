@@ -1,0 +1,10 @@
+list: 'Your tasks (3) · proposed (1)'
+  | obl_seed_2  open      Fri 6 Nov   Renew library card
+  | obl_seed_1  open      Thu 24 Dec  Book flights for Christmas
+  | obl_xxxxxx  open      no date     Travel home for Christmas
+  | obl_seed_3  proposed  Sat 7 Nov   Return the borrowed drill
+bar: ''
+  | Why
+  | Done
+  | Snooze
+  | Back

@@ -89,6 +89,8 @@ MAX_LABEL_WIDTH = 18
 PANEL_MAX = 64
 SPINNER_DELAY_S = 0.3
 SPINNER_ELAPSED_AFTER_S = 10.0
+SPINNER_HINT_AFTER_S = 15.0  # the slow-first-answer hint, once per session
+ACTIVITY_LABEL = 9  # the width of the activity lines' family column
 LIVE_REFRESH_PER_S = 4
 _BRUSSELS = ZoneInfo(OWNER_TIMEZONE)
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -536,6 +538,7 @@ class Ui:
     _blank_pending: bool = field(default=False, init=False)
     _printed: bool = field(default=False, init=False)
     _after_rule: bool = field(default=False, init=False)  # the title strip's rule was just drawn
+    _hinted: bool = field(default=False, init=False)  # the slow-first-answer hint was shown
 
     # --- low level ----------------------------------------------------------------------------
 
@@ -589,6 +592,21 @@ class Ui:
         """The `\\x01...\\x02` markers are for GNU readline's column counting; without readline
         they would be printed as two stray characters."""
         return "readline" in sys.modules if self.markers is None else self.markers
+
+    def rule(self) -> None:
+        """The input rule drawn once above each prompt (v2 section 2.1): decoration, so only on a
+        terminal that draws it."""
+        if self.profile.decor:
+            self._emit(t((self.glyphs.rule * self.width, Role.BORDER)))
+
+    def activity(self, family: str, phrase: str) -> None:
+        """One muted line for a tool call (v2 section 2.7): the family in a fixed label column and
+        the catalogued phrase. Both come from `pa.cli.activity`; nothing the model or a source
+        wrote is ever passed here."""
+        label = family[:ACTIVITY_LABEL].ljust(ACTIVITY_LABEL)
+        room = self.width - INDENT - 2
+        text = shorten(f"{label} {phrase}", room, self.glyphs)
+        self._emit(t(" " * INDENT, (self.glyphs.activity, Role.MUTED), " ", (text, Role.MUTED)))
 
     def reset_spacing(self) -> None:
         """Forget what was printed, so the next screen neither starts with a blank line nor adds
@@ -1072,11 +1090,13 @@ class Ui:
     # --- feedback -----------------------------------------------------------------------------
 
     @contextmanager
-    def spinner(self, label: str) -> Iterator[None]:
+    def spinner(self, label: str, hint: str | None = None) -> Iterator[None]:
         """A spinner that appears only if the operation takes longer than 300 ms and is gone
         when it ends; the caller prints the result line. Without a live terminal nothing
         animates (a pipe, `TERM=dumb` and the legacy console get the result line only). After
-        10 seconds the line adds how long it has been running (a model load takes 17 s)."""
+        10 seconds the line adds how long it has been running (a model load takes 17 s), and at 15
+        seconds `hint` (code-written) is printed once per session above it, since a first answer
+        can take about 20 s while the model loads."""
         if not self.profile.live:
             yield
             return
@@ -1094,6 +1114,9 @@ class Ui:
                 seconds = int(self.clock() - started)
                 if seconds >= SPINNER_ELAPSED_AFTER_S:
                     shown[0].update(f"{label} {self.glyphs.sep} {seconds} s")
+                if hint and seconds >= SPINNER_HINT_AFTER_S and not self._hinted:
+                    self._hinted = True
+                    self._emit(t(" " * INDENT, (hint, Role.MUTED)))
                 pending.append(self.scheduler(1.0, tick))
 
         def show() -> None:

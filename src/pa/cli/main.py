@@ -76,6 +76,12 @@ def add_global_flags(parser: argparse.ArgumentParser, *, suppress: bool = False)
         default=default,
         help="no art or animation, numbered menus",
     )
+    parser.add_argument(
+        "--no-menus",
+        action="store_true",
+        default=default,
+        help="type commands instead of using arrow-key menus",
+    )
 
 
 def flags_from_args(args: argparse.Namespace) -> Flags:

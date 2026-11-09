@@ -67,7 +67,7 @@ from pydantic_ai.models import Model
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
-from pa.agents.chat import ChatAgent, fallback
+from pa.agents.chat import ChatAgent, ChatOutcome, fallback
 from pa.agents.owner_facts import PassState, run_owner_facts_pass
 from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
@@ -142,7 +142,7 @@ from pa.ops.prepare import (
     dispatch_approved,
     prepare_next,
 )
-from pa.ops.run_status import STATUS_FILE_SUFFIX, read_run_status
+from pa.ops.run_status import MODEL_STATES, STATUS_FILE_SUFFIX, read_run_status
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
@@ -480,6 +480,9 @@ class _Component:
     last_ok_at: datetime | None = None
 
 
+MODEL_FLUSH_S = 30.0
+
+
 class RuntimeHealth:
     """Content-free state of each supervisor component: categories and class names only.
 
@@ -492,6 +495,12 @@ class RuntimeHealth:
         self._items: dict[str, _Component] = {}
         self._written: tuple[str, ...] | None = None
         self._state = "starting"
+        # The local model as this supervisor last found it (D11.9c seam c): the session's toolbar
+        # reads it from the status file instead of asking Ollama. From the supervisor's own model
+        # steps; no extra call is made for it.
+        self._model: str | None = None
+        self._model_at: datetime | None = None
+        self._model_flushed_at: datetime | None = None
 
     def ok(self, name: str) -> None:
         item = self._items.setdefault(name, _Component())
@@ -523,6 +532,24 @@ class RuntimeHealth:
         self._state = state
         self._flush(force=True)
 
+    def set_model(self, state: str) -> None:
+        """Record what the last model step found: `resident`, `loading` or `unavailable`. The
+        file is rewritten when the state changes and otherwise at most every `MODEL_FLUSH_S`, so
+        a busy queue does not rewrite it on every call."""
+        if state not in MODEL_STATES:
+            return
+        now = self._clock.now()
+        changed = state != self._model
+        self._model, self._model_at = state, now
+        flushed = self._model_flushed_at
+        if changed or flushed is None or (now - flushed).total_seconds() >= MODEL_FLUSH_S:
+            self._flush(force=True)
+
+    def model_starting(self) -> None:
+        """A model step is about to run: `loading` unless the model is known to be resident."""
+        if self._model != "resident":
+            self.set_model("loading")
+
     def touch(self) -> None:
         """A heartbeat: rewrite the status file although no line changed, so `updated_at` says
         when the supervisor last proved it was alive (`john status` shows it as "last tick")."""
@@ -545,12 +572,15 @@ class RuntimeHealth:
         if self._path is None or (lines == self._written and not force):
             return
         self._written = lines
-        body = {
+        body: dict[str, object] = {
             "state": self._state,
             "updated_at": self._clock.now().isoformat(),
             "heartbeat_s": int(HEARTBEAT_S),
             "lines": list(lines),
         }
+        if self._model is not None and self._model_at is not None:
+            body["model"] = {"state": self._model, "checked_at": self._model_at.isoformat()}
+            self._model_flushed_at = self._clock.now()
         temporary = self._path.with_name(self._path.name + ".partial")
         try:
             temporary.write_text(json.dumps(body, sort_keys=True), encoding="utf-8")
@@ -1592,8 +1622,11 @@ class Supervisor:
             if not self.health.failing("triage"):
                 log_activity("run", "model_unavailable")
             self.health.fail("triage", "model unavailable")
+            self.health.set_model("unavailable")
         else:
             self.health.ok("triage")
+            if done:  # a job that ran proves the model answered
+                self.health.set_model("resident")
         for job in done:
             log_activity(
                 "job", "finished" if job.state is JobState.SUCCEEDED else "failed", ref=job.job_id
@@ -1636,8 +1669,11 @@ class Supervisor:
             if not self.health.failing("digest"):
                 log_activity("run", "model_unavailable")
             self.health.fail("digest", "model unavailable")
+            self.health.set_model("unavailable")
             return TRIAGE_UNAVAILABLE_WAIT_S
         self.health.ok("digest")
+        if outcome is not DigestOutcome.NONE:
+            self.health.set_model("resident")
         if outcome is DigestOutcome.NONE:
             return DIGEST_IDLE_S
         return 0.0
@@ -2046,6 +2082,7 @@ class Supervisor:
         parts = deps.chat_agent
         agent = self._chat_agent_for(deps, parts)
         async with self.model_lock:
+            self.health.model_starting()  # a real question is about to reach the model
             result = await answer_chat(
                 agent,
                 self._ask_ctx,
@@ -2054,6 +2091,9 @@ class Supervisor:
                 language=self.language_for(turn),
                 minimal=deps.minimal_replies,
             )
+        self.health.set_model(
+            "unavailable" if result.outcome is ChatOutcome.MODEL_UNAVAILABLE else "resident"
+        )
         return _Composed(
             result.text,
             result.cited,

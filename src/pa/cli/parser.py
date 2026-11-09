@@ -68,7 +68,9 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
     ("uninstall", "", "Remove John AI from this computer (your data stays)"),
 )
 # Session-only lines: they have no shell verb.
-SESSION_ONLY = frozenset({"clear", "quit"})
+# `skin` and `theme` have shell verbs of their own (SHELL_ONLY); the slash forms are the
+# session's.
+SESSION_ONLY = frozenset({"clear", "quit", "skin", "theme"})
 SET_UP_GROUP = "Set up, run and help"
 DEVELOPER_GROUP = "Developer"
 # Measuring the local model and running the evaluation harness: for whoever builds John AI. A
@@ -87,6 +89,7 @@ _OPTIONS = (
     ("--no-color", "No colour (NO_COLOR=1 does the same)"),
     ("--ascii", "Plain ASCII symbols"),
     ("--screen-reader", "No art or animation, numbered menus"),
+    ("--no-menus", "Type commands instead of using arrow-key menus"),
     ("-v, --verbose", "Add internal names"),
     ("--version", "Show the version"),
     ("-h, --help", "Show this help; `john <command> --help` shows one command"),

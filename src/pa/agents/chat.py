@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -349,13 +349,18 @@ class ChatAgent:
         language: str | None = None,
         minimal: bool = False,
         budget: ChatBudget | None = None,
+        on_activity: Callable[[str, str | None], None] | None = None,
     ) -> ChatResult:
         """Answer one owner message. Raises only for a failure before any model call (the pack
         could not be built); after a model call every failure is a result, so a turn that already
         spent the model or changed something is never asked a second time."""
         env = self._env
         state = TurnState(
-            turn_id=turn_id, message_id=message_id, sent_at=sent_at, language=language
+            turn_id=turn_id,
+            message_id=message_id,
+            sent_at=sent_at,
+            language=language,
+            on_activity=on_activity,
         )
         chat_budget = budget if budget is not None else ChatBudget(episode)
         pack = await env.blocking(

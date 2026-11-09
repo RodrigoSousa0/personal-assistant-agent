@@ -23,7 +23,7 @@ Nothing here reads a message or judges wording; it holds structure only.
 from __future__ import annotations
 
 import secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -79,6 +79,10 @@ class TurnState:
     # (tool, error category or None) in call order, for the stored plan (D4.17f, E7): names and
     # categories only, never an argument or a result.
     tool_trace: list[tuple[str, str | None]] = field(default_factory=list)
+    # The session's activity lines (D11.9c seam b): called once per tool call with the tool's name
+    # and the result category (None for success), never an argument or a result. A transport that
+    # does not show activity leaves it None and nothing changes.
+    on_activity: Callable[[str, str | None], None] | None = None
     counters: dict[str, int] = field(default_factory=dict)
     forgot: bool = False  # a memory `forget` succeeded this turn (the owner-facts pass keys on it)
     tool_calls: int = 0
@@ -243,6 +247,11 @@ class TurnState:
     def trace(self, tool: str, category: str | None) -> None:
         if len(self.tool_trace) < MAX_TRACE:
             self.tool_trace.append((tool, category))
+        if self.on_activity is not None:
+            try:
+                self.on_activity(tool, category)
+            except Exception:  # a display fault must never change what the turn does
+                self.on_activity = None
 
     def cited(self) -> tuple[str, ...]:
         """The references stored with the reply: everything the pack rendered and the tools

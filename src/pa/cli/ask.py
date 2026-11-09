@@ -118,9 +118,12 @@ class CliAsk:
 
     # --- the question -----------------------------------------------------------------------
 
-    def answer(self, text: str) -> str:
+    def answer(
+        self, text: str, *, on_activity: Callable[[str, str | None], None] | None = None
+    ) -> str:
         """The reply to one question: the chat agent's text and the lines code wrote under it, or
-        a fixed line. In this process, under the model lock."""
+        a fixed line. In this process, under the model lock. `on_activity` is told the name and
+        result category of each tool call (the session's activity lines), nothing else."""
         now = self._clock.now()
         language = self._language
         if len(text.strip()) > MAX_TURN_CHARS:
@@ -131,7 +134,7 @@ class CliAsk:
             return fallback("rate", language)
         try:
             with instance_lock(model_lock_base(self._db)):
-                return self._chat_locked(text, now)
+                return self._chat_locked(text, now, on_activity)
         except PaError as exc:
             if "instance lock" in str(exc):
                 return SESSION_BUSY_LINE
@@ -169,7 +172,12 @@ class CliAsk:
             )
         return self._agent
 
-    def _chat_locked(self, text: str, now: datetime) -> str:
+    def _chat_locked(
+        self,
+        text: str,
+        now: datetime,
+        on_activity: Callable[[str, str | None], None] | None = None,
+    ) -> str:
         deps = self._deps
         self.pending = ()
         turn = deps.log.record_owner_message(
@@ -190,6 +198,7 @@ class CliAsk:
                     budget=budget,
                     language=self._language,
                     minimal=False,  # the terminal shows the reply; minimal is for Telegram
+                    on_activity=on_activity,
                 )
             )
         except BaseException as exc:

@@ -1334,7 +1334,28 @@ Decided by Rodrigo on 8 November 2026 (the proposal column is what this design f
   a failed required setup step), the welcome banner, progress bar and step rules of `onboard`, the
   first-run card with the small banner, and the reply label, gutter and record bars of the
   session, fed by the structured reply of seam a (`pa.cli.reply.Reply`).
-- Not yet: the plan rail list and the pinned `Start?` choice bar of the welcome (they belong to
-  the D11.7 flow, which is not built on this branch), the input rule, toolbar, completion and menus
-  (D11.9c and D11.9d), and the `Keys` block of `/help` (it names keys that exist only with
-  prompt_toolkit).
+- **D11.9c** (the session): `prompt.py` (`PtPrompt`: the `john` prompt, the `/` completion menu
+  from `voice.COMMANDS` with a one-line meta, ghost text, `OwnerHistory` filtered by
+  `history_allowed` and capped at 200 lines, the bracketed-paste rule, the toolbar with a 5 s cache
+  and a background refresh, `KeyWatcher` for Esc and Ctrl-C while the model answers), `toolbar.py`
+  (the segments and the three width tiers, pure data), `activity.py` (the catalogued activity
+  lines), `keyboard.py` (when the layer may run: `interactive_ui`, `menus_enabled`,
+  `default_keyboard`), `uiports.py` (the protocols the session talks to, so `session.py` never
+  imports prompt_toolkit), `/skin` and `/theme` inside the session (`SessionServices.appearance`),
+  the input rule, the first-answer hint at 15 s once per session, and the seams: the activity
+  callback (`TurnState.on_activity`, `ChatAgent.run`, `answer_chat`, `LocalOwnerChannel.run`,
+  `CliAsk.answer`) and the model state in the run-status file (`RuntimeHealth.set_model`,
+  `RuntimeView.model`, read by the toolbar and never probed).
+- **D11.9d** (menus): `picker.py` (`PtMenus`: list, choice bar, confirmation with No focused,
+  checklist), the menus of `/tasks`, `/inbox`, `/sources`, `/skills`, `/tools` and of a command
+  typed without its argument (each choice echoed as `→ /command` and run by `Session._dispatch`),
+  the confirmation cards (the session's own questions and, through `PromptRelay`, the calendar
+  confirmation of the chat agent), the onboarding answers and the WhatsApp checklist
+  (`RichConsole(menus=...)`), `--no-menus`, `JOHN_MENUS=off` and `cli.json` `menus`.
+- Not built: Delete of a skill John AI wrote from the skills menu (`/skills delete` is not a
+  session command, only `john skills delete`), `Connect` of a source runs `/sources connect <key>`
+  (the chat's reply naming `john onboard`, not an in-session sign-in), the stop key does not cancel
+  the model call itself (it stops waiting; effects are recorded as usual), the `Keys` block of
+  `/help`, the plan rail list and the pinned `Start?` choice bar of the welcome (they belong to the
+  D11.7 flow, which is not built on this branch), and notices while the prompt waits
+  (`patch_stdout`).

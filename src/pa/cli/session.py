@@ -18,8 +18,9 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -27,11 +28,23 @@ from typing import Any
 from rich.text import Text
 
 from pa.channel.owner_text import ascii_line
-from pa.cli import screens, voice
+from pa.channel.quiet_hours import QuietHours
+from pa.cli import activity, screens, voice, words
+from pa.cli.appearance import run_skin, run_theme
 from pa.cli.local_channel import LocalOwnerChannel, LocalResult, ReplyKind
-from pa.cli.render import Marker, Ui, mask_id, short_id, strip_controls, t
+from pa.cli.prefs import PrefsLoad
+from pa.cli.render import Marker, Ui, mask_id, short_id, shorten, strip_controls, t
 from pa.cli.reply import Reply
-from pa.cli.theme import ASCII, Role
+from pa.cli.theme import ASCII, Role, ascii_safe
+from pa.cli.toolbar import ToolbarFacts, toolbar_facts
+from pa.cli.uiports import (
+    CompletionItem,
+    Keyboard,
+    MenuPort,
+    PromptPort,
+    PromptRelay,
+    StopPort,
+)
 from pa.cli.views import (
     InboxEntry,
     Resolved,
@@ -50,9 +63,10 @@ from pa.core.models import ObligationState
 from pa.core.results import PaError
 from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
-from pa.ops.tools_catalog import ToolsOverview
+from pa.ops.tools_catalog import Mark, SkillEntry, SourceEntry, ToolsOverview
 
 __all__ = [
+    "AppearanceHook",
     "LineEditing",
     "Session",
     "SessionServices",
@@ -64,6 +78,9 @@ __all__ = [
 PICK_MAX = 9
 WORKING_LINE = "Working on it..."  # the screen reader's one line while the model answers
 CACHE_S = 2.0
+CLIP = 22  # the clipped title in a completion row
+CONFIRM_PREFIX = "Confirm? ["  # the code-written last line of `CliConfirmations`' question
+_DECIDING = frozenset({"accept", "dismiss", "done", "snooze"})
 _READ_ONLY = frozenset(spec.name for spec in voice.COMMANDS if not spec.mutating)
 _NO_HISTORY = frozenset({"approve", "correct", "reissue"})
 ALIASES = {"start": "help"}  # Telegram's first message to a bot is `/start`: it means help
@@ -81,6 +98,29 @@ class SessionServices:
     status_inputs: Callable[[bool], StatusInputs]
     minimal: bool = False  # PA_TELEGRAM_MINIMAL_REPLIES: hide titles and previews
     history_path: Path | None = None
+    # The transport language (`cli_language()`): the words code writes beside model text.
+    language: str = "en"
+    quiet: QuietHours | None = None  # the toolbar's quiet-hours segment; None: quiet hours off
+    appearance: AppearanceHook | None = None  # `/skin` and `/theme` inside the session
+    # The relay the ask path's y/N goes through (`pa.cli.uiports.PromptRelay`): the session puts a
+    # card with No focused in it while its keyboard is live.
+    relay: PromptRelay | None = None
+
+
+@dataclass(slots=True)
+class AppearanceHook:
+    """What `/skin` and `/theme` need: the data folder that holds `cli.json`, how to read it again,
+    the environment (for the notes about `JOHN_SKIN`) and how to build the `Ui` that the new
+    choice gives (a new profile and console), so the prompt and the screens change together."""
+
+    data_dir: Path
+    load: Callable[[], PrefsLoad]
+    env: Mapping[str, str]
+    rebuild: Callable[[], Ui]
+
+
+class _Stopped(Exception):
+    """The owner pressed Esc or Ctrl-C while the model answered: stop waiting."""
 
 
 def history_allowed(line: str) -> bool:
@@ -170,6 +210,14 @@ class _Cache:
     values: dict[str, list[str]] = field(default_factory=dict)
 
 
+@dataclass(slots=True)
+class _ItemCache:
+    """The completion menu's rows, one read of the database kept for `CACHE_S`."""
+
+    at: float = -1.0
+    values: dict[tuple[str, str], list[CompletionItem]] = field(default_factory=dict)
+
+
 # --- the session ---------------------------------------------------------------------------------
 
 
@@ -186,9 +234,19 @@ class Session:
         in_session: bool = True,
         assume_yes: bool = False,
         remove_google_signin: bool = False,
+        prompt: PromptPort | None = None,
+        menus: MenuPort | None = None,
+        stop: StopPort | None = None,
     ) -> None:
         self._s = services
         self._ui = ui
+        # The keyboard layer (D11.9c, D11.9d): any of these may be None, and with none of them the
+        # session is the `input()` session of before, word for word.
+        self._prompt = prompt
+        self._menus = menus
+        self._stop = stop
+        self._prefill = ""  # a command line a menu started for the owner to finish
+        self._menu_pick = False  # the next command line came from a menu: echo it (P14)
         # Hints name slash commands (`/tasks`) inside the session and shell verbs (`john tasks`)
         # when one verb runs through here (`run_line`).
         ui.in_session = in_session
@@ -204,19 +262,30 @@ class Session:
         ] = {}  # action ID -> a reissued approve line, kept in memory only
         self._edit = LineEditing(readline_module, services.history_path, self._candidates)
         self._warned = False
+        self._items = _ItemCache()
 
     # --- loop ---------------------------------------------------------------------------------
 
     def run(self) -> int:
         ui = self._ui
         self._edit.start()
+        if self._prompt is not None:
+            self._prompt.attach(self)
+        relay = self._s.relay
+        if relay is not None and self._menus_live():
+            relay.card = self._relay_card  # a calendar confirmation becomes a card, No focused
         try:
             self._banner()
             while True:
                 ui.flush_blank()
                 prompt = t((f"john {ui.glyphs.prompt}", Role.ACCENT), " ")
                 try:
-                    line = ui.read_line(self._input, prompt, tty=self._interactive)
+                    if self._prompt is not None:
+                        ui.rule()
+                        prefill, self._prefill = self._prefill, ""
+                        line = self._prompt.read(prefill)
+                    else:
+                        line = ui.read_line(self._input, prompt, tty=self._interactive)
                 except EOFError:
                     ui.line("")
                     return 0
@@ -238,6 +307,8 @@ class Session:
                     return 0
                 ui.blank()
         finally:
+            if relay is not None:
+                relay.card = None
             self._edit.stop()
 
     def run_line(self, line: str) -> int:
@@ -250,7 +321,12 @@ class Session:
 
     def _banner(self) -> None:
         inputs = self._s.status_inputs(False)
-        screens.draw_banner(self._ui, build_banner_view(inputs), tab_hint=self._edit_available())
+        screens.draw_banner(
+            self._ui,
+            build_banner_view(inputs),
+            tab_hint=self._edit_available(),
+            keys_hint=self._prompt is not None,
+        )
         self._ui.blank()
 
     def _edit_available(self) -> bool:
@@ -261,6 +337,7 @@ class Session:
     def _dispatch(self, line: str) -> bool:
         """Run one line; True means leave."""
         ui = self._ui
+        self._menu_pick = False
         name, argument = "ask", ""
         if line.startswith("/"):
             word, _, argument = line[1:].partition(" ")
@@ -336,11 +413,13 @@ class Session:
             case "pause" | "resume":
                 self._pause_resume(name, argument)
             case "skills":
-                self._simple("skills", f"/skills {argument}".strip(), argument)
+                self._skills(argument)
             case "sites":
                 self._sites(argument)
             case "tools":
-                screens.draw_tools(self._ui, self._overview())
+                self._tools()
+            case "skin" | "theme":
+                self._appearance(name, argument)
             case "mcp":
                 self._mcp(argument)
             case "sources":
@@ -359,8 +438,14 @@ class Session:
         ui = self._ui
         if ui.profile.screen_reader:
             ui.line(WORKING_LINE)  # no animation: one line, then the result (v2 section 5.4)
-        with ui.spinner(f"Thinking{ui.glyphs.ellipsis}"):
-            result: LocalResult = self._s.channel.run(text)
+        try:
+            with ui.spinner(
+                f"Thinking{ui.glyphs.ellipsis}", hint=words.slow_first_answer(self._s.language)
+            ):
+                result: LocalResult = self._answer(text)
+        except _Stopped:
+            ui.note(Marker.SKIPPED, ("Stopped.", Role.BOLD), " John AI did not finish this answer.")
+            return
         if result.refused:
             screens.draw_reply(ui, voice.reword_reply("ask", result.text, category=result.category))
             self.failed = True
@@ -386,6 +471,46 @@ class Session:
                 if clean:
                     ui.line(ascii_line(clean) if plain else clean)
         self._cache.at = -1.0  # a recorded session may have changed what completes
+
+    def _answer(self, text: str) -> LocalResult:
+        """Ask the chat agent. On a live terminal each tool call prints one catalogued activity
+        line (`pa.cli.activity`); the callback is given only the tool's name and result category.
+        With a key watcher the answer runs on a helper thread so Esc or Ctrl-C can stop the
+        waiting (the model call itself cannot be cancelled; its effects are recorded as usual)."""
+        ui = self._ui
+        callback = self._on_activity if ui.profile.live and not ui.profile.screen_reader else None
+        channel = self._s.channel
+
+        def run() -> LocalResult:
+            if callback is None:
+                return channel.run(text)
+            return channel.run(text, on_activity=callback)
+
+        if self._stop is None:
+            return run()
+        box: list[LocalResult] = []
+        failure: list[BaseException] = []
+
+        def work() -> None:
+            try:
+                box.append(run())
+            except BaseException as exc:  # handed to the waiting thread, which re-raises it
+                failure.append(exc)
+
+        worker = threading.Thread(target=work, name="john-answer", daemon=True)
+        with self._stop.watch() as stop:
+            worker.start()
+            while worker.is_alive() and not stop.is_set():
+                worker.join(0.05)
+        if failure:
+            raise failure[0]
+        if box:
+            return box[0]
+        raise _Stopped
+
+    def _on_activity(self, tool: str, category: str | None) -> None:
+        line = activity.activity_line(tool, category, self._s.language)
+        self._ui.activity(line.family, line.phrase)
 
     def _draw_turn(self, reply: Reply) -> None:
         """A turn on a terminal or for a screen reader (v2 section 2.7): the model's words in the
@@ -512,7 +637,7 @@ class Session:
         ui = self._ui
         words = argument.split()
         if not words:
-            screens.draw_sources(ui, self._overview())
+            self._sources_screen()
             return
         result = self._s.channel.run(f"/sources {argument}")
         self._tools_reply(result)
@@ -578,7 +703,69 @@ class Session:
             minimal=self._s.minimal,
             show_all=show_all,
         )
+        menus = self._menus if self._menus_live() else None
+        items = [*view.open, *view.proposed]
+        if menus is None or not items:
+            screens.draw_tasks(self._ui, view)
+            return
+        # The list opens first; when it closes the v1 table is what the transcript keeps (3.1).
+        ids = [i.obligation_id for i in items]
+        rows = self._task_menu_rows(items, view.now)
+        head = f"Your tasks ({len(view.open)})"
+        if view.proposed:
+            head += f" {self._ui.glyphs.sep} proposed ({len(view.proposed)})"
+        choice = menus.pick_one(head, rows)
         screens.draw_tasks(self._ui, view)
+        if choice is not None:
+            self._task_actions(items[choice], ids)
+
+    def _task_menu_rows(self, items: Sequence[TaskItem], now: Any) -> list[str]:
+        """`obl_3f2a9c  needs you  Thu 24 Dec  Book flights`: short ID, state in words, due date and
+        (unless minimal replies are on) the title, in aligned columns."""
+        ids = [i.obligation_id for i in items]
+        cells = [
+            (
+                short_id(i.obligation_id, ids),
+                voice.TASK_STATE_WORDS.get(i.state, i.state),
+                task_due_text(i, now),
+                "" if self._s.minimal else i.title,
+            )
+            for i in items
+        ]
+        widths = [max(len(row[col]) for row in cells) for col in range(3)]
+        return [
+            "  ".join(row[col].ljust(widths[col]) for col in range(3)) + f"  {row[3]}".rstrip()
+            for row in cells
+        ]
+
+    def _task_actions(self, item: TaskItem, ids: Sequence[str]) -> None:
+        """The action bar of one task. Every word is a typed command: it is echoed and run by the
+        one dispatcher, so a menu can do nothing that typing cannot (P14)."""
+        menus = self._menus
+        if menus is None:
+            return
+        ui = self._ui
+        short = short_id(item.obligation_id, ids)
+        proposed = item.state == ObligationState.PROPOSED.value
+        state = voice.TASK_STATE_WORDS.get(item.state, item.state)
+        ui.line(t((short, Role.ID), "  ", state, "  ", "" if self._s.minimal else item.title))
+        bar = (
+            ("Accept", "Dismiss", "Why", "Back") if proposed else ("Why", "Done", "Snooze", "Back")
+        )
+        picked = menus.choose("", bar)
+        if picked is None:
+            return
+        word = bar[picked]
+        lines = {
+            "Accept": f"/accept {short}",
+            "Dismiss": f"/dismiss {short}",
+            "Why": f"/why {short}",
+            "Done": f"/done {short}",
+        }
+        if word == "Snooze":
+            self._prefill = f"/snooze {short} "  # the owner says when, in their own words
+        elif word in lines:
+            self._run_from_menu(lines[word])
 
     def _why(self, argument: str) -> None:
         ui = self._ui
@@ -598,7 +785,24 @@ class Session:
         view, _ = build_inbox_view(
             self._s.store, self._s.channel.ctx, self._s.clock.now(), minimal=self._s.minimal
         )
+        menus = self._menus if self._menus_live() else None
+        if menus is None or not view.items:
+            screens.draw_inbox(self._ui, view)
+            return
+        ids = [i.action_id for i in view.items]
+        rows = [self._approval_row(i).plain for i in view.items]
+        choice = menus.pick_one(f"Waiting for you ({len(view.items)})", rows)
         screens.draw_inbox(self._ui, view)
+        if choice is None:
+            return
+        short = short_id(view.items[choice].action_id, ids)
+        self._ui.line(t((short, Role.ID), "  ", view.items[choice].preview))
+        bar = ("Look at it", "Deny", "Back")
+        picked = menus.choose("", bar)
+        if picked == 0:
+            self._run_from_menu(f"/approve {short}")
+        elif picked == 1:
+            self._run_from_menu(f"/deny {short}")
 
     # --- decisions ----------------------------------------------------------------------------
 
@@ -784,6 +988,9 @@ class Session:
         self._send(name, text, subject, source_label=source_label)
 
     def _send(self, name: str, text: str, subject: str, *, source_label: str | None = None) -> None:
+        if self._menu_pick:
+            self._echo(text)
+            self._menu_pick = False
         result: LocalResult = self._s.channel.run(text)
         reply = voice.reword_reply(
             name, result.text, category=result.category, source_label=source_label, subject=subject
@@ -868,6 +1075,13 @@ class Session:
 
     def _pick(self, rows: Sequence[Text]) -> int | None:
         ui = self._ui
+        if self._menus_live() and self._menus is not None:
+            choice = self._menus.pick_one("Which one?", [row.plain for row in rows])
+            if choice is None:
+                ui.note(Marker.SKIPPED, "Nothing was changed.")
+                return None
+            self._menu_pick = True  # the command this leads to is echoed when it is sent
+            return choice
         shown = rows[:PICK_MAX]
         for number, row in enumerate(shown, start=1):
             ui.line(t((str(number), Role.CMD), "  ", row), indent=2)
@@ -944,9 +1158,11 @@ class Session:
         finally:
             self._assume_yes = assume
 
-    def _confirm(self, prompt: str, *, default: bool) -> bool:
+    def _confirm(self, prompt: str, *, default: bool, body: Sequence[str] = ()) -> bool:
         if self._assume_yes:
             return True
+        if self._menus_live():
+            return self._confirm_card(prompt, body, default=default)
         hint = "[Y/n]" if default else "[y/N]"
         for _ in range(4):
             answer = (
@@ -966,6 +1182,302 @@ class Session:
                 return False
             self._ui.line("Please answer y or n.", indent=2)
         return default
+
+    # --- menus (D11.9d) -----------------------------------------------------------------------
+
+    def _menus_live(self) -> bool:
+        """Menus open only in the session and only when the keyboard layer is there; shell verbs
+        (`john tasks`) never open one."""
+        return self._menus is not None and self._ui.in_session
+
+    def _echo(self, line: str) -> None:
+        """The typed command a menu choice stands for, in `muted` (P14)."""
+        ui = self._ui
+        ui.line(t((ui.glyphs.fix, Role.MUTED), " ", (line, Role.MUTED)))
+
+    def _run_from_menu(self, line: str) -> None:
+        """A menu choice becomes its command line, echoed and run by the one dispatcher, so the
+        result is the typed command's result."""
+        self._echo(line)
+        self._dispatch(line)
+
+    def _confirm_card(self, prompt: str, body: Sequence[str], *, default: bool) -> bool:
+        """The confirmation of v2 section 3.6: the question (a card when there is a body), then a
+        bar with **No** focused. Only the language's yes letter, or moving to Yes and Enter,
+        confirms; Enter, Esc and Ctrl-C decline."""
+        from pa.channel.confirmations import yes_answers
+
+        menus = self._menus
+        if menus is None:  # defensive: callers check `_menus_live`
+            return False
+        ui = self._ui
+        yes, no = words.button_words(self._s.language)
+        letters = [a for a in yes_answers(self._s.language) if len(a) == 1]
+        if body:
+            ui.panel([self._card_line(line) for line in body], title=prompt)
+        else:
+            ui.line(t((prompt, Role.BOLD)), indent=2)
+        if default:
+            return menus.choose("", (yes, no), focus=0) == 0
+        return menus.confirm(yes, no, yes_keys=letters)
+
+    def _card_line(self, line: str) -> str:
+        """A line of a card's body: controls removed, and the dashes and arrows of a stored preview
+        in their ASCII forms on a console that cannot draw them."""
+        clean = strip_controls(line)
+        return clean if self._ui.profile.unicode else ascii_safe(clean)
+
+    def _relay_card(self, text: str) -> str:
+        """A change the chat agent asked the owner to confirm (`CliConfirmations`): the stored
+        preview as a card titled by the catalogue, then the bar with No focused. The answer given
+        back is the language's yes letter or an empty line, which is what the prompt expects. A
+        text that is not shaped `<preview>\nConfirm? [y/N] ` is asked the old way."""
+        from pa.channel.confirmations import yes_answers
+
+        head, _, tail = text.rpartition("\n")
+        menus = self._menus
+        if menus is None or not tail.startswith(CONFIRM_PREFIX):
+            return self._input(text)
+        yes, no = words.button_words(self._s.language)
+        letters = [a for a in yes_answers(self._s.language) if len(a) == 1]
+        lines = [self._card_line(line) for line in head.splitlines() if line.strip()]
+        self._ui.panel(lines or [""], title=words.card_title(self._s.language))
+        confirmed = menus.confirm(yes, no, yes_keys=letters)
+        return (letters[0] if letters else "y") if confirmed else ""
+
+    def _pick_entry(self, head: str, rows: Sequence[str], draw: Callable[[], None]) -> int | None:
+        """A list, then the static screen the typed command prints (the collapse of 3.1)."""
+        menus = self._menus
+        choice = None if menus is None else menus.pick_one(head, rows)
+        draw()
+        return choice
+
+    def _tools(self) -> None:
+        screens.draw_tools(self._ui, self._overview())
+        menus = self._menus if self._menus_live() else None
+        if menus is None:
+            return
+        pages = (
+            ("Sources", "/sources"),
+            ("Skills", "/skills"),
+            ("MCP servers", "/mcp"),
+            ("Web sites", "/sites"),
+        )
+        picked = menus.choose("Open a page:", [name for name, _ in pages])
+        if picked is not None:
+            self._run_from_menu(pages[picked][1])
+
+    def _sources_screen(self) -> None:
+        ov = self._overview()
+        menus = self._menus if self._menus_live() else None
+        entries = [e for e in ov.sources]
+        if menus is None or not entries:
+            screens.draw_sources(self._ui, ov)
+            return
+        glyphs = self._ui.glyphs
+        mark = {
+            Mark.OK: glyphs.done,
+            Mark.WARN: glyphs.attention,
+            Mark.FAIL: glyphs.failed,
+            Mark.OFF: glyphs.skipped,
+            Mark.NONE: glyphs.todo,
+        }
+        from pa.channel import tools_text
+
+        label = max(len(tools_text.label_of(e)) for e in entries)
+        rows = [
+            f"{mark[e.mark]} {tools_text.label_of(e):<{label}}  {tools_text.describe(e)}"
+            for e in entries
+        ]
+        choice = self._pick_entry(
+            "Sources " + glyphs.sep + " what John AI can read",
+            rows,
+            lambda: screens.draw_sources(self._ui, ov),
+        )
+        if choice is not None:
+            self._source_actions(entries[choice])
+
+    def _source_actions(self, entry: SourceEntry) -> None:
+        menus = self._menus
+        if menus is None:
+            return
+        key = entry.key
+        connected = entry.mark is not Mark.NONE and entry.code not in {
+            "not_connected",
+            "disconnected",
+        }
+        if entry.group != "accounts":
+            bar = {"Details": f"/sources {key}"}
+        elif not connected:
+            bar = {"Connect": f"/sources connect {key}"}
+        else:
+            bar = {
+                "Details": f"/sources {key}",
+                "Test": f"/sources test {key}",
+                ("Resume" if entry.code == "paused" else "Pause"): (
+                    f"/{'resume' if entry.code == 'paused' else 'pause'} {key}"
+                ),
+                "Disconnect": f"/sources disconnect {key}",
+            }
+        words_ = [*bar, "Back"]
+        picked = menus.choose("", words_)
+        if picked is not None and words_[picked] != "Back":
+            self._run_from_menu(bar[words_[picked]])
+
+    def _skills(self, argument: str) -> None:
+        menus = self._menus if self._menus_live() else None
+        if argument or menus is None:
+            self._simple("skills", f"/skills {argument}".strip(), argument)
+            return
+        ov = self._overview()
+        skills = list(ov.skills)
+        if not skills:
+            self._simple("skills", "/skills", "")
+            return
+        glyphs = self._ui.glyphs
+        origin = {"built_in": "built in", "by_john": "by John AI", "installed": "installed"}
+        name_width = max(len(s.name) for s in skills)
+        rows = [
+            f"{glyphs.dot if s.on else glyphs.todo} {s.name:<{name_width}}  "
+            f"{origin.get(s.origin, s.origin)}" + ("  needs a key" if s.note == "no_key" else "")
+            for s in skills
+        ]
+        choice = self._pick_entry(
+            f"Skills {glyphs.sep} {sum(1 for s in skills if s.on)} on",
+            rows,
+            lambda: self._simple("skills", "/skills", ""),
+        )
+        if choice is not None:
+            self._skill_actions(skills[choice])
+
+    def _skill_actions(self, skill: SkillEntry) -> None:
+        menus = self._menus
+        if menus is None:
+            return
+        bar: dict[str, str] = {"Details": f"/skills {skill.name}"}
+        if skill.on:
+            bar["Turn off"] = f"/skills disable {skill.name}"
+        elif skill.note == "no_key":
+            # A key is what permits web search: no button turns it on (v2 section 3.5).
+            self._ui.line(self._ui.copy_line("Turn it on with `john web-search enable`."), indent=2)
+        else:
+            bar["Turn on"] = f"/skills enable {skill.name}"
+        words_ = [*bar, "Back"]
+        picked = menus.choose("", words_)
+        if picked is not None and words_[picked] != "Back":
+            self._run_from_menu(bar[words_[picked]])
+
+    # --- /skin and /theme ---------------------------------------------------------------------
+
+    def _appearance(self, name: str, argument: str) -> None:
+        """`/skin [name]` and `/theme [mode]`: the same code as `john skin` and `john theme`, then
+        the prompt, the menus and the screens are rebuilt with the new look."""
+        ui = self._ui
+        hook = self._s.appearance
+        if hook is None:
+            self.failed = True
+            ui.note(Marker.FAILED, f"/{name} is not available here.")
+            return
+        loaded = hook.load()
+        run = run_skin if name == "skin" else run_theme
+        code = run(ui, hook.data_dir, argument or None, loaded=loaded, env=hook.env)
+        if code != 0:
+            self.failed = True
+            return
+        if not argument:
+            return
+        fresh = hook.rebuild()
+        ui.console = fresh.console
+        ui.profile = fresh.profile
+        if self._prompt is not None:
+            self._prompt.restyle(ui.profile)
+        if self._menus is not None:
+            self._menus.restyle(ui.profile)
+
+    # --- the prompt's source (PromptSource) ------------------------------------------------------
+
+    def completion_items(self, buffer: str) -> list[CompletionItem]:
+        """The rows of the completion menu for what is typed: the commands of the one registry
+        (`voice.COMMANDS`, in `/help` order, each with its one-line summary), or after a command
+        that takes an argument the IDs it can use, with their state and due date in words code
+        wrote. One read of the database kept 2 s; no network and no Ollama."""
+        stripped = buffer.lstrip()
+        if not stripped.startswith("/"):
+            return []
+        if " " not in stripped:
+            return [CompletionItem(f"/{s.name}", s.short or s.summary) for s in voice.COMMANDS]
+        command = stripped[1:].split(" ", 1)[0].lower()
+        spec = voice.spec_for(ALIASES.get(command, command))
+        if spec is None or not spec.arg_kind:
+            return []
+        now = self._monotonic()
+        if now - self._items.at > CACHE_S:
+            self._items = _ItemCache(now)
+        key = (spec.name, spec.arg_kind)
+        cached = self._items.values.get(key)
+        if cached is None:
+            cached = self._items.values[key] = self._load_items(spec.name, spec.arg_kind)
+        return cached
+
+    def _load_items(self, command: str, kind: str) -> list[CompletionItem]:
+        try:
+            if kind == "source":
+                return [CompletionItem(alias) for alias in sorted(voice.SOURCE_ALIASES)]
+            if kind == "approval":
+                view, _ = build_inbox_view(
+                    self._s.store,
+                    self._s.channel.ctx,
+                    self._s.clock.now(),
+                    minimal=self._s.minimal,
+                )
+                ids = [i.action_id for i in view.items]
+                return [
+                    CompletionItem(short_id(i.action_id, ids), self._clip(i.preview))
+                    for i in view.items
+                ]
+            if kind != "task":
+                return []
+            view = build_tasks_view(
+                self._s.store,
+                self._s.channel.ctx,
+                self._s.clock.now(),
+                minimal=self._s.minimal,
+                show_all=True,
+            )
+            by_id = {i.obligation_id: i for i in (*view.open, *view.proposed)}
+            usable = self._decidable_ids(command) if command in _DECIDING else list(by_id)
+            ids = [i for i in usable if i in by_id]
+            return [
+                CompletionItem(
+                    short_id(i, ids),
+                    self._task_meta(by_id[i], view.now),
+                )
+                for i in ids
+            ]
+        except PaError:
+            return []
+
+    def _task_meta(self, item: TaskItem, now: Any) -> str:
+        """State, due date and (unless minimal replies are on) the clipped title: the owner's own
+        terminal shows their own task titles (v1 decision 6)."""
+        state = voice.TASK_STATE_WORDS.get(item.state, item.state)
+        parts = [state, task_due_text(item, now)]
+        if not self._s.minimal and item.title:
+            parts.append(self._clip(item.title))
+        return "  ".join(parts)
+
+    def _clip(self, text: str) -> str:
+        return shorten(text, CLIP, self._ui.glyphs)
+
+    def toolbar_facts(self) -> ToolbarFacts:
+        """The toolbar's values: the owner of the trusted channel (never typed text), the run
+        status and the source rows, from the same inputs as the banner (no Ollama call)."""
+        return toolbar_facts(
+            self._s.status_inputs(False),
+            owner=self._s.channel.owner,
+            quiet=self._s.quiet,
+            now=self._s.clock.now(),
+        )
 
     # --- completion -------------------------------------------------------------------------------
 
@@ -1035,10 +1547,21 @@ def run_session(
     *,
     interactive: bool = True,
     readline_module: Any = None,
+    keyboard: Keyboard | None = None,
 ) -> int:
-    """Open the John AI session. Returns the exit code: 0 on `/quit`, Ctrl-D or a second Ctrl-C."""
+    """Open the John AI session. Returns the exit code: 0 on `/quit`, Ctrl-D or a second Ctrl-C.
+    `keyboard` is the prompt, menus and key watcher of an interactive terminal; without it the
+    session is the `input()` session."""
+    parts = keyboard or Keyboard()
     return Session(
-        services, ui, input_fn, interactive=interactive, readline_module=readline_module
+        services,
+        ui,
+        input_fn,
+        interactive=interactive,
+        readline_module=readline_module,
+        prompt=parts.prompt,
+        menus=parts.menus,
+        stop=parts.stop,
     ).run()
 
 
