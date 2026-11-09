@@ -48,6 +48,7 @@ from pa.channel.owner_router import (
 )
 from pa.channel.owner_text import (
     GLYPHS,
+    LONG_HANDLE_CHARS,
     WHY_MARK,
     Mark,
     Marker,
@@ -56,6 +57,7 @@ from pa.channel.owner_text import (
     due_plain,
     label,
     task_handle,
+    task_handles,
     when_plain,
 )
 from pa.channel.result_lines import one_line
@@ -68,7 +70,7 @@ from pa.channel.status import (
     recorded_feedback,
     stored_event_identity,
 )
-from pa.channel.task_refs import resolve_task_ref
+from pa.channel.task_refs import task_ref_start
 from pa.cli.voice import source_name
 from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE
@@ -106,6 +108,7 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.jobs import JobRepository
+from pa.db.obligations import find_ids_by_prefix
 from pa.db.retention import dropped_text_notes
 from pa.db.store import Store
 from pa.memory.conversation import ConversationLog
@@ -161,9 +164,6 @@ STALE_TASK_TEXT = (
     "⚠️ That task changed in the meantime, so nothing was changed. Send /tasks to see it as it is "
     "now, then try again."
 )
-# A literal (the owner-visible rule); `tests/integration/test_task_handles.py` keeps it equal to
-# the catalogue line `ambiguous_task` (en).
-AMBIGUOUS_TASK_TEXT = "\u26a0\ufe0f Two tasks start with that, type a few more characters."
 STALE_CONNECTION_TEXT = (
     "⚠️ That connection changed in the meantime, so nothing was changed. Send /status to see it as "
     "it is now, then try again."
@@ -190,7 +190,6 @@ STALE_APPROVAL_TEXT = (
 OWNER_SENTENCES = frozenset(
     {
         STALE_TASK_TEXT,
-        AMBIGUOUS_TASK_TEXT,
         STALE_CONNECTION_TEXT,
         STALE_CORRECTION_TEXT,
         EXPIRED_APPROVE_TEXT,
@@ -558,6 +557,7 @@ class OwnerCommandHandler:
         )
         builder = StyledBuilder()
         number = 0
+        handles = task_handles(o.obligation_id for o in (*shown_open, *shown_proposed))
         groups = (
             (label("open_tasks"), open_ones, shown_open),
             (label("proposed"), proposed, shown_proposed),
@@ -570,7 +570,7 @@ class OwnerCommandHandler:
             builder.add(heading, Mark.STRONG).add(f" \u00b7 {len(everyone)}")
             for obligation in shown:
                 number += 1
-                _task_entry(builder, number, obligation)
+                _task_entry(builder, number, obligation, handles[obligation.obligation_id])
             if len(everyone) > len(shown):
                 builder.add(f"\n+{len(everyone) - len(shown)} {label('more')}")
         # The footer shows each command with a real handle from the list, so the owner can see
@@ -578,9 +578,9 @@ class OwnerCommandHandler:
         # the first invited one. Commands are code, so the line is the same in every language.
         footer: list[str] = []
         if shown_open:
-            footer.append(f"/done {task_handle(shown_open[0].obligation_id)}")
+            footer.append(f"/done {handles[shown_open[0].obligation_id]}")
         if shown_proposed:
-            handle = task_handle(shown_proposed[0].obligation_id)
+            handle = handles[shown_proposed[0].obligation_id]
             footer.extend((f"/accept {handle}", f"/dismiss {handle}"))
         builder.add("\n\n")
         for index, command in enumerate(footer):
@@ -602,7 +602,9 @@ class OwnerCommandHandler:
         if services is None:
             return CommandResult(executed=False, reply="Command recognised; not available yet.")
         service = ObligationService(services.store)
-        obligation = _find_task(service, ctx, decision.obligation_id)
+        obligation = _find_task(services.store, service, ctx, decision.obligation_id)
+        if isinstance(obligation, CommandResult):
+            return obligation  # two tasks start the same: the reply lists their longer handles
         if obligation is None:
             # The same reply for an unknown ID and another owner's: it does not echo the ID.
             return CommandResult(executed=False, reply=NOT_FOUND_TEXT)
@@ -770,8 +772,12 @@ class OwnerCommandHandler:
     ) -> CommandResult:
         argument = command.argument
         obligation = (
-            None if not argument else _find_task(ObligationService(services.store), ctx, argument)
+            None
+            if not argument
+            else _find_task(services.store, ObligationService(services.store), ctx, argument)
         )
+        if isinstance(obligation, CommandResult):
+            return obligation
         if obligation is None:
             # The same reply for an unknown ID and another owner's: it does not echo the ID.
             return CommandResult(True, NOT_FOUND_TEXT)
@@ -1014,15 +1020,45 @@ def _styled_result(styled: Styled) -> CommandResult:
     return CommandResult(True, styled.text, styled=styled)
 
 
-def _find_task(service: ObligationService, ctx: TrustedContext, typed: str) -> Obligation | None:
+_DECIDABLE = (
+    ObligationState.PROPOSED,
+    ObligationState.ACTIVE,
+    ObligationState.WAITING_USER,
+    ObligationState.WAITING_EXTERNAL,
+    ObligationState.BLOCKED,
+)
+MAX_AMBIGUOUS_SHOWN = 3
+
+
+def _find_task(
+    store: Store, service: ObligationService, ctx: TrustedContext, typed: str
+) -> Obligation | CommandResult | None:
     """The owner's obligation that `typed` names: the full ID, `#859af5` or a longer start of it
-    (D11.10). Only this owner's obligations are searched, so another owner's never matches.
-    Nothing found is None (the reply does not echo what was typed); two found is `ambiguous`."""
-    mine: dict[str, Obligation] = {o.obligation_id: o for o in service.list_obligations(ctx)}
-    match = resolve_task_ref(typed, mine)
-    if match.ambiguous:
-        raise PaError(ErrorCategory.AMBIGUOUS, AMBIGUOUS_TASK_TEXT, owner_visible=True)
-    return None if match.full is None else mine[match.full]
+    (D11.10). Only this owner's obligations are read, so another owner's never matches.
+
+    A full ID is read directly. A start is looked up by prefix, among the tasks that can still be
+    decided first: closed ones count only when no open one matches, so a finished task does not
+    shadow a live one. Nothing found is None (the reply does not echo what was typed); two or
+    more is a reply that lists their longer handles, so the owner has something to type."""
+    exact = service.get_obligation(ctx, typed)
+    if exact is not None:
+        return exact
+    start = task_ref_start(typed)
+    if start is None:
+        return None
+    with store.db.reader() as conn:
+        found = find_ids_by_prefix(
+            conn, ctx.owner_id, start, _DECIDABLE, limit=MAX_AMBIGUOUS_SHOWN
+        ) or find_ids_by_prefix(conn, ctx.owner_id, start, None, limit=MAX_AMBIGUOUS_SHOWN)
+    if not found:
+        return None
+    if len(found) == 1:
+        return service.get_obligation(ctx, found[0])
+    builder = StyledBuilder().add(f"{GLYPHS[Marker.UNKNOWN][0]} {label('ambiguous_task')}\n")
+    for index, oid in enumerate(found):
+        builder.add("  " if index else "").add(f"#{oid[4:][:LONG_HANDLE_CHARS]}", Mark.CODE)
+    styled = builder.build()
+    return CommandResult(executed=False, reply=styled.text, styled=styled)
 
 
 def _short_reply(marker: Marker | str, text: str, ident: str) -> Styled:
@@ -1105,7 +1141,7 @@ def _source_line(
     return f"{name} \u00b7 {label('last_read')} {when_plain(connection.last_published_at)}"
 
 
-def _task_entry(builder: StyledBuilder, number: int, obligation: Obligation) -> None:
+def _task_entry(builder: StyledBuilder, number: int, obligation: Obligation, handle: str) -> None:
     """`1. <title>` and, indented, `<due> \u00b7 <id>`. The title is one cleaned line of at most
     `MAX_TITLE_LIST_CHARS`; a marker stands for a task that needs the owner."""
     title = one_line(obligation.title) or label("untitled")
@@ -1114,9 +1150,7 @@ def _task_entry(builder: StyledBuilder, number: int, obligation: Obligation) -> 
     marker = _STATE_MARKERS.get(obligation.state)
     glyph = "" if marker is None else f"{GLYPHS[marker][0]} "
     builder.add(f"\n{number}. {glyph}{title}\n   ")
-    builder.due(obligation.due).add(" \u00b7 ").add(
-        task_handle(obligation.obligation_id), Mark.CODE
-    )
+    builder.due(obligation.due).add(" \u00b7 ").add(handle, Mark.CODE)
 
 
 def _correction_reply(fact: FactReceipt, *, repeat: bool) -> str:

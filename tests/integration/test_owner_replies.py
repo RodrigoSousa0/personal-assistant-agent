@@ -61,7 +61,6 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.jobs import JobRepository
-from pa.obligations.service import ObligationService
 from tests.integration.d6_support import (
     DUE,
     FAMILY,
@@ -116,15 +115,17 @@ def telegram_says(rig: Rig, update_id: int, text: str) -> str:
 
 def race_a_revision(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """A link lands after the owner's view was read: the write then finds a newer revision."""
-    original = ObligationService.list_obligations
+    from pa.channel import commands
 
-    def racing(self: ObligationService, ctx: Any, *args: Any) -> Any:
-        found = original(self, ctx, *args)
+    original = commands._find_task  # pyright: ignore[reportPrivateUsage] - the read the race follows
+
+    def racing(*args: Any) -> Any:
+        found = original(*args)
         with w.store.writer.transaction() as conn:
             conn.execute("UPDATE obligations SET revision = revision + 1")
         return found
 
-    monkeypatch.setattr(ObligationService, "list_obligations", racing)
+    monkeypatch.setattr(commands, "_find_task", racing)
 
 
 def test_a_stale_accept_in_telegram_says_what_changed_and_what_to_send(
@@ -256,7 +257,7 @@ def test_the_flag_alone_shows_nothing_a_sentence_must_be_registered(w: World) ->
 
     assert last_reply(w) == REFUSAL_TEXT[ErrorCategory.RATE_LIMITED]
     assert MARKER not in last_reply(w)
-    assert STALE_TASK_TEXT in OWNER_SENTENCES and len(OWNER_SENTENCES) == 7
+    assert STALE_TASK_TEXT in OWNER_SENTENCES and len(OWNER_SENTENCES) == 6
 
 
 def test_an_exception_from_a_library_is_never_shown_to_the_owner(rig: Rig) -> None:

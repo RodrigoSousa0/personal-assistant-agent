@@ -37,7 +37,7 @@ def pending(w: World) -> list[datetime]:
 
 
 def test_the_session_snoozes_a_task_named_by_the_start_of_its_id(w: World, tmp_path: Path) -> None:
-    prefix = str(w.obligation_id)[:8]
+    prefix = str(w.obligation_id)[:10]
 
     code, out, _ = converse(w, tmp_path, f"/snooze {prefix} 2026-11-03 09:00", "/quit")
 
@@ -48,7 +48,7 @@ def test_the_session_snoozes_a_task_named_by_the_start_of_its_id(w: World, tmp_p
 
 def test_the_session_says_what_is_missing_and_changes_nothing(w: World, tmp_path: Path) -> None:
     before = pending(w)
-    prefix = str(w.obligation_id)[:8]
+    prefix = str(w.obligation_id)[:10]
 
     code, out, _ = converse(
         w, tmp_path, "/snooze", f"/snooze {prefix}", "/snooze nosuchtask tomorrow", "/quit"
@@ -65,7 +65,7 @@ def test_the_session_asks_about_the_double_hour_instead_of_guessing(
     w: World, tmp_path: Path
 ) -> None:
     before = pending(w)
-    prefix = str(w.obligation_id)[:8]
+    prefix = str(w.obligation_id)[:10]
 
     _, out, _ = converse(w, tmp_path, f"/snooze {prefix} 25 Oct 02:30", "/quit")
 
@@ -82,7 +82,7 @@ def test_the_help_lists_snooze_and_explains_it(w: World, tmp_path: Path) -> None
 
 
 def test_snooze_is_a_mutating_command_that_needs_its_full_name(w: World, tmp_path: Path) -> None:
-    prefix = str(w.obligation_id)[:8]
+    prefix = str(w.obligation_id)[:10]
 
     _, out, _ = converse(w, tmp_path, f"/snoo {prefix} 2026-11-03 09:00", "/quit")
 

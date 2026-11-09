@@ -70,7 +70,7 @@ from pa.channel.owner_text import (
     StyledBuilder,
     kind_glyph,
     label,
-    task_handle,
+    task_handles,
 )
 from pa.channel.previews import notice_title, render_new_task_notice, render_preview
 from pa.channel.quiet_hours import QuietHours
@@ -383,12 +383,16 @@ def digest_prompt(
     (review B, M5). The owner's saved language preference, when there is one, is a quoted line
     of its own, outside the fence."""
     due_heading = "Due today" if digest.kind is BriefingKind.DAILY else "Due this week"
+    handles = _handles(digest)
     sections: list[tuple[str, list[str]]] = [
         ("Calendar", [f"{e.when} {e.title}" for e in digest.events]),
-        (due_heading, [_task_text(t) for t in digest.due]),
-        ("Overdue", [_task_text(t) for t in digest.overdue]),
-        ("Stale", [_task_text(t) for t in digest.stale]),
-        ("Waiting for you", [f"{p.kind} {p.ref}: {p.summary}" for p in digest.pending]),
+        (due_heading, [_task_text(t, handles) for t in digest.due]),
+        ("Overdue", [_task_text(t, handles) for t in digest.overdue]),
+        ("Stale", [_task_text(t, handles) for t in digest.stale]),
+        (
+            "Waiting for you",
+            [f"{p.kind} {_shown_ref(p, handles)}: {p.summary}" for p in digest.pending],
+        ),
         ("Sources", [f"{p.source}: {p.detail}" for p in digest.problems]),
     ]
     body: list[str] = []
@@ -403,9 +407,23 @@ def digest_prompt(
     return f"{head}\n{fence}"
 
 
-def _task_text(task: TaskLine) -> str:
+def _handles(digest: BriefingDigest) -> dict[str, str]:
+    """The handle of every task the digest shows (D11.10): what the owner reads and types, so
+    it is what the model is given and what the message must repeat. An approval's ref is an
+    action ID and stays whole, because an approval binds to the full ID."""
+    return task_handles(
+        [t.obligation_id for t in (*digest.due, *digest.overdue, *digest.stale)]
+        + [p.ref for p in digest.pending if p.kind == "proposal"]
+    )
+
+
+def _shown_ref(item: PendingLine, handles: dict[str, str]) -> str:
+    return handles[item.ref] if item.kind == "proposal" else item.ref
+
+
+def _task_text(task: TaskLine, handles: dict[str, str]) -> str:
     due = "" if task.due is None else f" (due {task.due})"
-    return f"{task.obligation_id} [{task.kind}] {task.title}{due}"
+    return f"{handles[task.obligation_id]} [{task.kind}] {task.title}{due}"
 
 
 def _truncate(styled: Styled, limit: int) -> Styled:
@@ -444,11 +462,13 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
     def section(name: str) -> None:
         builder.add("\n\n").add(name, Mark.STRONG)
 
+    handles = _handles(digest)
+
     def task(line: TaskLine) -> None:
         builder.add(f"\n{kind_glyph(line.kind)} {line.title}")
         if line.due is not None:
             builder.add(" \u00b7 ").date(date.fromisoformat(line.due))
-        builder.add(" \u00b7 ").add(task_handle(line.obligation_id), Mark.CODE)
+        builder.add(" \u00b7 ").add(handles[line.obligation_id], Mark.CODE)
 
     if digest.events:
         section(label("briefing_calendar", language))
@@ -468,10 +488,7 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
         section(label("briefing_waiting", language))
         for item in digest.pending:
             builder.add(f"\n{GLYPHS[Marker.WAITING][0]} {item.summary} \u00b7 ")
-            # A proposal's ref is an obligation ID (shown as its handle); an approval's is an
-            # action ID, which the owner types in full.
-            shown = task_handle(item.ref) if item.kind == "proposal" else item.ref
-            builder.add(shown, Mark.CODE)
+            builder.add(_shown_ref(item, handles), Mark.CODE)
     if digest.problems:
         section(label("briefing_sources", language))
         for problem in digest.problems:
@@ -484,7 +501,7 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
 # trusted voice, so a stranger's title must not be able to put a way out of the app in it.
 _LINK = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|\bwww\.|\bmailto:|[\w.+-]+@[\w-]+\.\w")
 _COMMAND = re.compile(r"(?:^|\s)/[A-Za-z]|`")
-_ID = re.compile(r"\b(?:obl|act)_\w+")
+_ID = re.compile(r"\b(?:obl|act)_\w+|#\w+")  # an ID or a task handle
 _CLOCK = re.compile(r"(?<![\d:])\d{1,2}:\d{2}(?![\d:])")
 
 
@@ -505,8 +522,9 @@ def _digest_facts(digest: BriefingDigest) -> tuple[set[str], set[str]]:
     times: set[str] = set()
     for event in digest.events:
         times.update(_CLOCK_TIME.findall(event.when))
-    ids = {t.obligation_id for t in (*digest.due, *digest.overdue, *digest.stale)}
-    ids.update(p.ref for p in digest.pending)
+    handles = _handles(digest)
+    ids = set(handles.values())
+    ids.update(p.ref for p in digest.pending if p.kind != "proposal")
     return times, ids
 
 

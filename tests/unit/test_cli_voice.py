@@ -230,8 +230,11 @@ IDS = [OBL, OBL2, "obl_aaaaaa" + "1" * 26]  # pragma: allowlist secret
     [
         (OBL, OBL, "ok"),
         ("obl_3f2a9c", OBL, "ok"),  # the short ID
-        ("obl_3f2a", OBL, "ok"),  # a unique prefix of four
+        ("#3f2a9c", OBL, "ok"),  # the task handle (D11.10)
+        ("#3f2a9c01", OBL, "ok"),
         ("3f2a9c", OBL, "ok"),  # without the type prefix
+        ("obl_3f2a", None, "too_short"),  # six characters, as in Telegram
+        ("#3f2a9", None, "too_short"),
         ("obl_3f2", None, "too_short"),
         ("obl_3f", None, "too_short"),
         ("obl_zzzzzz", None, "none"),

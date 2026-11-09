@@ -1,53 +1,24 @@
-"""Resolve what the owner typed (`/done #859af5`) to one of their obligation IDs (D11.10).
+"""Read what the owner typed for a task (`/done #859af5`) as the start of one obligation ID
+(D11.10).
 
 The text is an identifier, not language: it is read by shape (an optional `#`, an optional
-`obl_`, then hex characters of a minimum length), never by words. The caller passes the IDs of
-the current owner only, so another owner's obligation with the same start can never match.
+`obl_`, then hex characters of a minimum length), never by words. Finding the task, among the
+current owner's own, is `pa.channel.commands._find_task`.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
-from dataclasses import dataclass
 
-__all__ = ["MIN_REF_CHARS", "TaskRefMatch", "resolve_task_ref"]
+__all__ = ["MIN_REF_CHARS", "task_ref_start"]
 
 MIN_REF_CHARS = 6
-_PREFIX = "obl_"
 # `#` and `obl_` are each optional; what remains must be hex of at least MIN_REF_CHARS.
-_REF = re.compile(rf"#?(?:{_PREFIX})?(?P<hex>[0-9A-Fa-f]{{{MIN_REF_CHARS},32}})")
+_REF = re.compile(rf"#?(?:obl_)?(?P<hex>[0-9A-Fa-f]{{{MIN_REF_CHARS},32}})")
 
 
-@dataclass(frozen=True, slots=True)
-class TaskRefMatch:
-    """One ID, no match, or more than one (never guessed)."""
-
-    full: str | None = None
-    ambiguous: bool = False
-
-    @classmethod
-    def found(cls, full: str) -> TaskRefMatch:
-        return cls(full=full)
-
-    @classmethod
-    def none(cls) -> TaskRefMatch:
-        return cls()
-
-
-def resolve_task_ref(typed: str, ids: Iterable[str]) -> TaskRefMatch:
-    owned = list(ids)
-    if typed in owned:
-        return TaskRefMatch.found(typed)
+def task_ref_start(typed: str) -> str | None:
+    """The lower-case hex start of an ID that `typed` names, or None when it is not that shape
+    (too short, not hex, whitespace)."""
     found = _REF.fullmatch(typed)
-    if found is None:
-        return TaskRefMatch.none()
-    start = found["hex"].lower()
-    matches = [
-        full
-        for full in owned
-        if full.startswith(_PREFIX) and full[len(_PREFIX) :].startswith(start)
-    ]
-    if len(matches) == 1:
-        return TaskRefMatch.found(matches[0])
-    return TaskRefMatch(ambiguous=bool(matches))
+    return None if found is None else found["hex"].lower()

@@ -24,6 +24,7 @@ from pa.channel.owner_text import (
     kind_glyph,
     label,
     task_handle,
+    task_handles,
 )
 from pa.channel.result_lines import one_line
 from pa.core.clock import ensure_utc, to_owner_local
@@ -285,12 +286,13 @@ def render_reminder_digest(items: Sequence[DigestItem], language: str | None = N
     builder = StyledBuilder().add(f"{GLYPHS[Marker.REMINDER][0]} ")
     builder.add(f"{len(items)} {label('reminders_together', language)}", Mark.STRONG)
     builder.add("\n")
+    handles = task_handles(item.obligation_id for item in items)
     for item in items:
         builder.add(f"\n{kind_glyph(item.kind)} ")
         if item.due_day is None:
             builder.add(label("date_unclear", language))
         else:
             builder.add(f"{label('due_cap', language)} ").date(date.fromisoformat(item.due_day))
-        builder.add(" \u00b7 ").add(task_handle(item.obligation_id), Mark.CODE)
+        builder.add(" \u00b7 ").add(handles[item.obligation_id], Mark.CODE)
     builder.add("\n\n").add("/tasks", Mark.CODE)
     return builder.build()

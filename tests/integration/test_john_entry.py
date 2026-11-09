@@ -334,7 +334,7 @@ def test_owner_verbs_resolve_a_short_id_and_refuse_a_missing_one(
     code, out = call(rig, monkeypatch, "accept", "obl_nothing")
     assert code == 1 and "No task with that ID." in out
     code, out = call(rig, monkeypatch, "dismiss", "obl")
-    assert code == 1 and "Type at least 4 characters" in out
+    assert code == 1 and "Type at least 6 characters" in out
     code, out = call(rig, monkeypatch, "pause", "nowhere")
     assert code == 1 and "does not know that source" in out
 
@@ -351,13 +351,13 @@ def test_why_resolves_a_short_id_and_names_what_went_wrong(
     category, when it cannot find the task."""
     code, out = call(rig, monkeypatch, "why", "obl_seed_9")
     assert code == 0 and TITLE in out and "Obligation" not in out
-    code, out = call(rig, monkeypatch, "why", "obl_seed")
-    assert code == 1 and "More than one task starts with obl_seed." in out
+    code, out = call(rig, monkeypatch, "why", "obl_seed")  # four characters: too few
+    assert code == 1 and "Type at least 6 characters" in out
     code, out = call(rig, monkeypatch, "why", "obl_nothing")
     assert code == 1 and "No task with that ID." in out and "john tasks lists yours." in out
     assert "not_found" not in out and "ambiguous" not in out
     code, out = call(rig, monkeypatch, "why", "obl")
-    assert code == 1 and "Type at least 4 characters of the task ID." in out
+    assert code == 1 and "Type at least 6 characters of the task ID." in out
 
 
 def test_deny_reissue_and_approve_speak_like_the_session(

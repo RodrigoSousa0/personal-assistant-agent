@@ -22,6 +22,8 @@ phrase. The marker, the date and the layout carry the meaning in every language.
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
@@ -143,6 +145,24 @@ def task_handle(obligation_id: str) -> str:
     the handle back (`pa.channel.task_refs`)."""
     rest = obligation_id[4:] if obligation_id.startswith("obl_") else obligation_id
     return f"#{rest[:HANDLE_CHARS]}"
+
+
+LONG_HANDLE_CHARS = 8
+
+
+def task_handles(obligation_ids: Iterable[str]) -> dict[str, str]:
+    """The handle of each ID for one list: six characters, and eight for the tasks whose six
+    would look the same as another one's in this list (so the owner never types a handle that
+    two shown tasks share). The same ID always maps to the same handle within the list."""
+    unique = list(dict.fromkeys(obligation_ids))
+    short = {oid: task_handle(oid) for oid in unique}
+    counts = Counter(short.values())
+    return {
+        oid: handle
+        if counts[handle] == 1
+        else f"#{(oid[4:] if oid.startswith('obl_') else oid)[:LONG_HANDLE_CHARS]}"
+        for oid, handle in short.items()
+    }
 
 
 _GLYPH_ASCII = {telegram: ascii_ for telegram, ascii_ in GLYPHS.values()}
@@ -745,7 +765,7 @@ LABELS: dict[str, dict[str, str]] = {
         "more_new_task": "more new task",
         # D11.10: the plainer new-task notice and the short task handle.
         "suggested_task": "Suggested task",
-        "ambiguous_task": "Two tasks start with that, type a few more characters.",
+        "ambiguous_task": "Two tasks start with that, type a few more characters, for example:",
         "reminders_together": "reminders came due together",
         "waiting_approval": "Waiting for your approval",
         "approval_rule": (
@@ -915,7 +935,9 @@ LABELS: dict[str, dict[str, str]] = {
         "more_new_task": "tarefa nova",
         # D11.10: the plainer new-task notice and the short task handle.
         "suggested_task": "Tarefa sugerida",
-        "ambiguous_task": "Duas tarefas come\u00e7am assim, escreve mais alguns caracteres.",
+        "ambiguous_task": (
+            "Duas tarefas come\u00e7am assim, escreve mais alguns caracteres, por exemplo:"
+        ),
         "reminders_together": "lembretes chegaram ao mesmo tempo",
         "waiting_approval": "À espera da tua aprovação",
         "approval_rule": (
@@ -1099,6 +1121,7 @@ __all__ = [
     "HANDLE_CHARS",
     "KIND_GLYPHS",
     "LABELS",
+    "LONG_HANDLE_CHARS",
     "MAX_SPANS",
     "REASON",
     "WHY_MARK",
@@ -1121,6 +1144,7 @@ __all__ = [
     "noon_unix",
     "reason",
     "task_handle",
+    "task_handles",
     "utf16_units",
     "validate_entities",
     "when_plain",

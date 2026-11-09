@@ -26,6 +26,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -589,18 +590,19 @@ def test_a_code_authored_refusal_says_the_same_in_both(
     """D11.3b: a stale `/accept` is the same sentence in the chat and in the terminal (the chat
     shows the message the code wrote; the terminal's refusal carries it too) and, as always, the
     same typed category."""
+    from pa.channel import commands
     from pa.channel.commands import STALE_TASK_TEXT
-    from pa.obligations.service import ObligationService
 
-    original = ObligationService.get_obligation
+    original = commands._find_task  # pyright: ignore[reportPrivateUsage] - the read the race follows
 
-    def racing(self: ObligationService, ctx: object, wanted: str) -> object:
-        found = original(self, ctx, wanted)  # type: ignore[arg-type]  # test double over the read
-        with self._store.writer.transaction() as conn:  # a link lands before the write
+    def racing(*args: Any) -> Any:
+        found = original(*args)
+        # a link lands after the read and before the write
+        with args[0].writer.transaction() as conn:
             conn.execute("UPDATE obligations SET revision = revision + 1")
         return found
 
-    monkeypatch.setattr(ObligationService, "get_obligation", racing)
+    monkeypatch.setattr(commands, "_find_task", racing)
     telegram, service, _ = worlds
 
     text, refused = telegram_says(telegram, "/accept obl_seed_1")

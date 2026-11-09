@@ -249,15 +249,17 @@ def test_a_change_between_reading_and_writing_is_stale_revision_and_nothing_is_d
     w: World, s: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     obligation_id = invited(w)
-    original = ObligationService.list_obligations
+    from pa.channel import commands
 
-    def racing(self: ObligationService, ctx: object, *args: object) -> object:
-        found = original(self, ctx, *args)  # type: ignore[arg-type] # test double over the real read
+    original = commands._find_task  # pyright: ignore[reportPrivateUsage] - the read the race follows
+
+    def racing(*args: object) -> object:
+        found = original(*args)  # type: ignore[arg-type] # test double over the real read
         with w.store.writer.transaction() as conn:  # a link lands after the owner's view was read
             conn.execute("UPDATE obligations SET revision = revision + 1")
         return found
 
-    monkeypatch.setattr(ObligationService, "list_obligations", racing)
+    monkeypatch.setattr(commands, "_find_task", racing)
 
     with pytest.raises(PaError) as caught:
         s.run(f"/accept {obligation_id}")

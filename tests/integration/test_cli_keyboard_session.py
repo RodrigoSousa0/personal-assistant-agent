@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from pa.channel.owner_text import task_handle
 from pa.cli import voice
 from pa.cli.local_channel import AskPort, LocalOwnerChannel, LocalResult
 from pa.cli.prefs import CliPrefs, load_prefs
@@ -581,7 +582,7 @@ def test_a_bare_command_opens_a_list_and_the_choice_is_echoed(
     sent = channel_lines(db, monkeypatch)
     menus = FakeMenus([0])  # `/accept` with no ID: the only proposed task
     _, out, _ = run_session(db, tmp_path, prompt=FakePrompt(["/accept", "/quit"]), menus=menus)
-    assert sent == [f"/accept {c}"] and f"→ /accept {c}" in out
+    assert sent == [f"/accept {c}"] and f"→ /accept {task_handle(c)}" in out
     assert rows(db.store, "SELECT state FROM obligations WHERE obligation_id = ?", c)[0][0] == (
         ObligationState.ACTIVE.value
     )
@@ -840,3 +841,20 @@ def test_confirmation_card_snapshot(db: World, tmp_path: Path, profile: str) -> 
 
 def test_make_profile_is_unchanged_by_the_new_fields() -> None:
     assert make_profile("ember80").decor
+
+
+def test_a_menu_choice_echoes_the_handle_and_sends_the_full_id(
+    db: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D11.10: the echoed line of a picked task shows `#` and six characters, never the 36
+    characters of a real ID; the dispatcher still gets the whole ID."""
+    long_id = "obl_0f3a9c1d2e4b4c5d8e6f7a8b9c0d1e2f"
+    seed_obligation(db, 1, "Echo task", day(date(2020, 1, 1)), obligation_id=long_id)
+    sent = channel_lines(db, monkeypatch)
+
+    _, out, _ = run_session(
+        db, tmp_path, prompt=FakePrompt(["/tasks", "/quit"]), menus=FakeMenus([0, 1])
+    )
+
+    assert sent == [f"/done {long_id}"]
+    assert "/done #0f3a9c" in out and long_id not in out and "obl_0f3a9c" not in out

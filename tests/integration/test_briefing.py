@@ -52,7 +52,7 @@ class Scripted:
         self.prompts.append(repr(messages))
         if self.faithful and self.reply.strip():
             # A faithful model repeats the IDs and times of the digest it was given.
-            facts = re.findall(r"obl_\w+|act_\w+|\b\d\d:\d\d\b", self.prompts[-1])
+            facts = re.findall(r"#[0-9a-f]{6,8}\b|act_\w+|\b\d\d:\d\d\b", self.prompts[-1])
             self.reply = " ".join([self.reply, *dict.fromkeys(facts)])
             self.faithful = False
         return ModelResponse(parts=[TextPart(self.reply)])
@@ -98,7 +98,7 @@ async def test_the_briefing_is_one_message_in_the_models_words_and_goes_out_once
 
     assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, True)
     assert notices(w) == [model.reply]
-    assert "Due today:" in model.prompts[0] and w.obligation_id in model.prompts[0]
+    assert "Due today:" in model.prompts[0] and task_handle(w.obligation_id) in model.prompts[0]
     (action,) = rows(w.store, "SELECT state, logical_effect_key FROM actions")
     assert action["state"] == "confirmed"
     # Later passes the same day, and a restart (a new call with nothing remembered), do nothing.

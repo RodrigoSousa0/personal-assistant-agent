@@ -15,8 +15,9 @@ from pathlib import Path
 
 import pytest
 
+from pa.channel import commands
 from pa.channel.briefing import BriefingDigest, BriefingKind, TaskLine, render_digest
-from pa.channel.commands import AMBIGUOUS_TASK_TEXT, NOT_FOUND_TEXT, OWNER_SENTENCES
+from pa.channel.commands import NOT_FOUND_TEXT
 from pa.channel.owner_text import (
     Styled,
     label,
@@ -39,6 +40,7 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
+from pa.db.obligations import find_ids_by_prefix
 from pa.obligations.service import ObligationService
 from tests.integration.d6_support import OTHER, OTHER_CONN, OWNER, T0, World, build_world, rows
 from tests.integration.test_obligation_decisions import DecisionSession
@@ -230,9 +232,6 @@ def test_the_notice_headline_and_the_ambiguity_line_are_catalogued_in_en_and_pt(
     assert "New task" in render_new_task_notice(active).text
     assert label("suggested_task") == "Suggested task"
     assert label("ambiguous_task", "pt") != label("ambiguous_task")
-    # The owner-visible constant is a literal; it stays equal to the catalogue line.
-    assert f"⚠️ {label('ambiguous_task')}" == AMBIGUOUS_TASK_TEXT
-    assert AMBIGUOUS_TASK_TEXT in OWNER_SENTENCES
 
 
 # --- typing a handle back ----------------------------------------------------------------------
@@ -307,16 +306,92 @@ def test_two_matches_are_ambiguous_and_nothing_is_decided(w: World, s: DecisionS
     seed(w, LONG_A)
     seed(w, SHARES_SIX_WITH_A)
 
-    with pytest.raises(PaError) as raised:
-        s.run("/accept #859af5")
+    result = s.run("/accept #859af5")
 
-    assert raised.value.category is ErrorCategory.AMBIGUOUS
-    assert raised.value.owner_visible is True
-    assert raised.value.failure.message == AMBIGUOUS_TASK_TEXT
+    # The reply says so and lists the longer handles to type; no title, nothing decided.
+    assert result.executed is False
+    assert result.reply == f"⚠️ {label('ambiguous_task')}\n#859af541  #859af5ff"
+    assert result.styled is not None
+    assert [result.styled.text[x.start : x.end] for x in result.styled.spans] == [
+        "#859af541",
+        "#859af5ff",
+    ]
+    assert TITLE not in result.reply
+    assert label("ambiguous_task", "pt") != label("ambiguous_task")
     assert state_of(w, LONG_A) == (ObligationState.PROPOSED.value, 1)
     assert state_of(w, SHARES_SIX_WITH_A) == (ObligationState.PROPOSED.value, 1)
-    # Typing a few more characters tells them apart.
-    assert s.run("/accept #859af54").executed is True
+    # One of the listed handles works.
+    assert s.run("/accept #859af541").executed is True
+    assert state_of(w, LONG_A)[0] == ObligationState.ACTIVE.value
+
+
+def test_an_open_task_wins_over_a_closed_one_that_shares_the_start(
+    w: World, s: DecisionSession
+) -> None:
+    seed(w, SHARES_SIX_WITH_A, state=ObligationState.CANCELLED)
+    seed(w, LONG_A, state=ObligationState.ACTIVE)
+
+    result = s.run("/done #859af5")
+
+    assert result.executed is True and result.reply.endswith("#859af5")
+    assert state_of(w, LONG_A)[0] != ObligationState.ACTIVE.value
+    assert state_of(w, SHARES_SIX_WITH_A)[0] == ObligationState.CANCELLED.value
+
+
+def test_a_closed_task_matches_when_no_open_one_does(w: World, s: DecisionSession) -> None:
+    seed(w, SHARES_SIX_WITH_A, state=ObligationState.CANCELLED)
+
+    result = s.run("/done #859af5")
+
+    assert (
+        result.executed is False and "Nothing changed" in result.reply
+    )  # found: state rules apply
+
+
+def test_a_handle_with_like_wildcards_matches_nothing(w: World, s: DecisionSession) -> None:
+    seed(w, LONG_A)
+    for typed in ("#8_9af5", "______"):
+        assert s.run(f"/accept {typed}").reply == NOT_FOUND_TEXT
+    # The query escapes `%` and `_` itself, whatever the caller passes.
+    with w.store.db.reader() as conn:
+        for prefix in ("%", "_", "85%", "8_9", "\\"):
+            assert find_ids_by_prefix(conn, OWNER, prefix) == []
+        assert find_ids_by_prefix(conn, OWNER, "859af5") == [LONG_A]
+        assert find_ids_by_prefix(conn, OTHER, "859af5") == []  # the owner is in the query
+
+
+@pytest.mark.parametrize("command", ["/done", "/accept"])
+def test_a_task_that_changes_between_the_read_and_the_write_is_stale_for_a_handle(
+    w: World, s: DecisionSession, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    state = ObligationState.ACTIVE if command == "/done" else ObligationState.PROPOSED
+    seed(w, LONG_A, state=state)
+    original = commands._find_task  # pyright: ignore[reportPrivateUsage]
+
+    def racing(*args: object) -> object:
+        found = original(*args)  # type: ignore[arg-type]  # test double over the read
+        with w.store.writer.transaction() as conn:  # a link lands after the read
+            conn.execute("UPDATE obligations SET revision = revision + 1")
+        return found
+
+    monkeypatch.setattr(commands, "_find_task", racing)
+
+    with pytest.raises(PaError) as caught:
+        s.run(f"{command} #859af5")
+
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+    assert state_of(w, LONG_A)[0] == state.value
+
+
+def test_a_list_grows_the_handles_that_would_look_the_same(w: World, s: DecisionSession) -> None:
+    seed(w, LONG_A, state=ObligationState.ACTIVE, due=EARLY)
+    seed(w, SHARES_SIX_WITH_A, state=ObligationState.ACTIVE, due=EARLY)
+
+    reply = s.run("/tasks").reply
+
+    assert "#859af541" in reply and "#859af5ff" in reply
+    assert "#859af5\n" not in reply and not reply.count("#859af5 ")
+    assert s.run("/done #859af5ff").executed is True
 
 
 def test_another_owners_task_with_the_same_start_is_never_matched(

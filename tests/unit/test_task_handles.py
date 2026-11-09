@@ -6,13 +6,10 @@ from __future__ import annotations
 
 import pytest
 
-from pa.channel.owner_text import task_handle
-from pa.channel.task_refs import TaskRefMatch, resolve_task_ref
+from pa.channel.owner_text import task_handle, task_handles
+from pa.channel.task_refs import task_ref_start
 
 LONG_A = "obl_859af54122b84437ae1ba0872ae7dbbd"
-LONG_B = "obl_859af99999999999999999999999999f"
-LONG_C = "obl_0123456789abcdef0123456789abcdef"
-IDS = [LONG_A, LONG_B, LONG_C]
 
 
 def test_a_real_id_shows_six_characters_after_the_prefix() -> None:
@@ -29,40 +26,25 @@ def test_a_short_seed_shows_what_there_is(full: str, shown: str) -> None:
 
 @pytest.mark.parametrize(
     "typed",
-    [
-        LONG_A,
-        "#859af5",
-        "859af5",
-        "#859af54",
-        "859af54122b8",  # pragma: allowlist secret
-        "obl_859af5",
-        "#859AF5",
-    ],
+    [LONG_A, "#859af5", "859af5", "#859af54", "obl_859af5", "#859AF5"],
 )
-def test_the_full_id_a_handle_and_a_longer_prefix_resolve(typed: str) -> None:
-    assert resolve_task_ref(typed, IDS) == TaskRefMatch.found(LONG_A)
+def test_a_full_id_a_handle_or_a_longer_start_reads_as_the_start_of_an_id(typed: str) -> None:
+    start = task_ref_start(typed)
+    assert start is not None and LONG_A[4:].startswith(start)
 
 
-def test_five_characters_are_not_enough() -> None:
-    assert resolve_task_ref("#859af", IDS) == TaskRefMatch.none()
-    assert resolve_task_ref("859af", IDS) == TaskRefMatch.none()
+@pytest.mark.parametrize(
+    "typed", ["#", "", "#859af", "859af", "#zzzzzz", "#85 9af5", "obl_", "#859af5\n", "#859af5%"]
+)
+def test_what_is_not_an_identifier_start_reads_as_nothing(typed: str) -> None:
+    assert task_ref_start(typed) is None
 
 
-def test_two_matches_are_ambiguous_and_never_guessed() -> None:
-    both = resolve_task_ref("#859af5", [LONG_A, "obl_859af5ffffffffffffffffffffffffff"])
-    assert both.ambiguous is True and both.full is None
-    # A longer prefix tells them apart again.
-    assert resolve_task_ref("#859af54", [LONG_A, "obl_859af5ffffffffffffffffffffffffff"]).full == (
-        LONG_A
-    )
+def test_a_list_grows_only_the_handles_that_collide_within_it() -> None:
+    clash = "obl_859af5ffffffffffffffffffffffffff"
+    other = "obl_0123456789abcdef0123456789abcdef"
 
+    shown = task_handles([LONG_A, clash, other, LONG_A])
 
-@pytest.mark.parametrize("typed", ["#", "", "#zzzzzz", "#85 9af5", "obl_", "#859af5\n"])
-def test_what_is_not_an_identifier_matches_nothing(typed: str) -> None:
-    assert resolve_task_ref(typed, IDS) == TaskRefMatch.none()
-
-
-def test_an_exact_full_id_wins_even_when_it_is_not_hex() -> None:
-    assert resolve_task_ref("obl_seed_1", ["obl_seed_1", "obl_seed_2"]) == TaskRefMatch.found(
-        "obl_seed_1"
-    )
+    assert shown == {LONG_A: "#859af541", clash: "#859af5ff", other: "#012345"}
+    assert task_handles([LONG_A]) == {LONG_A: "#859af5"}  # alone, it stays short

@@ -27,7 +27,7 @@ from typing import Any
 
 from rich.text import Text
 
-from pa.channel.owner_text import ascii_line
+from pa.channel.owner_text import ascii_line, task_handle
 from pa.channel.quiet_hours import QuietHours
 from pa.cli import activity, screens, voice, words
 from pa.cli.appearance import run_skin, run_theme
@@ -46,6 +46,7 @@ from pa.cli.uiports import (
     StopPort,
 )
 from pa.cli.views import (
+    MIN_PREFIX,
     InboxEntry,
     Resolved,
     StatusInputs,
@@ -75,6 +76,7 @@ __all__ = [
     "run_session",
 ]
 
+_TASK_ID = re.compile(r"\bobl_[0-9A-Za-z_]+")  # a task ID in a line the menu echoes
 PICK_MAX = 9
 WORKING_LINE = "Working on it..."  # the screen reader's one line while the model answers
 CACHE_S = 2.0
@@ -1050,7 +1052,7 @@ class Session:
             ui.note(Marker.FAILED, f"More than one {noun} starts with ", (shown, Role.ID), ".")
             ui.fix(ui.fix_copy(f"`{listing}` shows them; type more characters."), indent=2)
         elif result.reason == "too_short":
-            ui.note(Marker.FAILED, f"Type at least 4 characters of the {noun} ID.")
+            ui.note(Marker.FAILED, f"Type at least {MIN_PREFIX} characters of the {noun} ID.")
             ui.fix(ui.fix_copy(f"`{listing}` shows the IDs."), indent=2)
         else:
             self._not_found(noun, listing)
@@ -1191,8 +1193,10 @@ class Session:
         return self._menus is not None and self._ui.in_session
 
     def _echo(self, line: str) -> None:
-        """The typed command a menu choice stands for, in `muted` (P14)."""
+        """The typed command a menu choice stands for, in `muted` (P14). A task shows as its
+        handle (D11.10); the dispatcher still gets the full ID."""
         ui = self._ui
+        line = _TASK_ID.sub(lambda found: task_handle(found.group()), line)
         ui.line(t((ui.glyphs.fix, Role.MUTED), " ", (line, Role.MUTED)))
 
     def _run_from_menu(self, line: str) -> None:

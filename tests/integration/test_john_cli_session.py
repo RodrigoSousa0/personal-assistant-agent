@@ -216,12 +216,16 @@ def test_minimal_replies_hide_titles_in_tasks_and_why(db: World, tmp_path: Path)
 def test_ambiguous_and_short_prefixes_are_refused_and_a_full_id_works(
     db: World, tmp_path: Path
 ) -> None:
-    a = seed_obligation(db, 1, "One", day(date(2026, 12, 24)))  # obl_seed_1
-    seed_obligation(db, 2, "Two", day(date(2026, 12, 25)))  # obl_seed_2
-    _, out, _ = converse(db, tmp_path, "/why obl_seed", "/why obl_seed_1", "/why obl", "/quit")
-    assert "More than one task starts with obl_seed." in out
-    assert "Task #seed_1" in out and a == "obl_seed_1"
-    assert "Type at least 4 characters" in out
+    a = seed_obligation(
+        db, 1, "One", day(date(2026, 12, 24)), obligation_id="obl_abc12301aaaaaaaaaaaaaaaaaaaaaaaa"
+    )
+    seed_obligation(
+        db, 2, "Two", day(date(2026, 12, 25)), obligation_id="obl_abc12302bbbbbbbbbbbbbbbbbbbbbbbb"
+    )
+    _, out, _ = converse(db, tmp_path, "/why obl_abc123", f"/why {a}", "/why obl", "/quit")
+    assert "More than one task starts with obl_abc123." in out
+    assert "Task #abc123" in out
+    assert "Type at least 6 characters" in out
 
 
 def test_command_typos_prefixes_and_free_text(db: World, tmp_path: Path) -> None:
