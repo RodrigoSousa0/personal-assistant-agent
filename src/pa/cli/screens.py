@@ -30,6 +30,7 @@ from pa.cli.render import (
     fmt_day_time,
     fmt_in,
     fmt_when,
+    overdue_days,
     plural,
     short_id,
     shorten_path,
@@ -44,6 +45,7 @@ from pa.cli.views import (
     LogsView,
     SectionsView,
     StatusView,
+    TaskItem,
     TasksView,
     VRow,
     WhyView,
@@ -243,6 +245,22 @@ def draw_help(ui: Ui, topic: str | None = None) -> None:
             pad = " " * (column - len(f"/{spec.name}" + (f" {spec.arg}" if spec.arg else "")))
             summary = spec.short if ui.profile.compact and spec.short else spec.summary
             ui.line(name, pad, summary, indent=2, hang=2 + column)
+    if ui.profile.decor:
+        _help_examples(ui)
+
+
+def _help_examples(ui: Ui) -> None:
+    """Three things to type, so the list ends in a first step (decoration: the list above says
+    everything; nothing here is the only place a command is named)."""
+    ui.blank()
+    ui.heading("Try")
+    for example, what, is_command in (
+        ("/tasks", "see what you have to do", True),
+        ("/why <task>", "see where a task came from", True),
+        ("what is on this week?", "or just ask, in your own words", False),
+    ):
+        shown = t((example, Role.CMD)) if is_command else t(example)
+        ui.line(t(shown, "  ", (what, Role.MUTED)), indent=2)
 
 
 def draw_unknown_command(ui: Ui, word: str, suggestion: str | None = None) -> None:
@@ -339,6 +357,15 @@ def draw_tasks(ui: Ui, view: TasksView) -> None:
         ui.para("Titles are hidden because minimal replies are on.", indent=2, muted=True)
 
 
+def _due_cell(ui: Ui, item: TaskItem, now: datetime) -> Text:
+    """The due date; on a terminal a date already past reads `overdue 2d` in the warning colour.
+    The words carry the meaning, the colour only repeats it (P3); a pipe keeps the v1 date."""
+    late = overdue_days(item.due, now) if ui.profile.decor else None
+    if late is None:
+        return t(task_due_text(item, now))
+    return t((f"overdue {late}d" + (" (uncertain)" if item.uncertain else ""), Role.WARN))
+
+
 def _task_list(
     ui: Ui,
     tasks: Sequence[object],
@@ -360,7 +387,7 @@ def _task_list(
             if with_state:
                 word = voice.TASK_STATE_WORDS.get(item.state, item.state)
                 head = t(head, "  ", _state_cell(item.state), " " * (word_width - len(word)))
-            head = t(head, "  ", task_due_text(item, now))
+            head = t(head, "  ", _due_cell(ui, item, now))
             body = t((hidden, Role.MUTED)) if hidden else t(item.title)
             ui.stacked(head, body)
         return
@@ -373,7 +400,7 @@ def _task_list(
         row: list[Text | str] = [t((shown[item.obligation_id], Role.ID))]
         if with_state:
             row.append(_state_cell(item.state))
-        row.append(task_due_text(item, now))
+        row.append(_due_cell(ui, item, now))
         row.append(t((hidden, Role.MUTED)) if hidden else t(item.title))
         rows.append(row)
     ui.table(columns, rows)
@@ -794,7 +821,7 @@ def _source_block(ui: Ui, ov: ToolsOverview, groups: Sequence[tuple[str, str]]) 
         entries = [e for e in ov.sources if e.group == group]
         if not entries:
             continue
-        ui.heading(heading)
+        ui.heading(heading, len(entries) if ui.profile.decor else None)
         width = max(cell_len(tools_text.label_of(e)) for e in entries) + 2
         for entry in entries:
             fix = [ui.fix_copy(f"`{entry.fix}`")] if entry.fix and entry.mark is not Mark.OK else []
@@ -856,7 +883,7 @@ def draw_tools(ui: Ui, ov: ToolsOverview) -> None:
 
 
 def _skills_block(ui: Ui, ov: ToolsOverview) -> None:
-    ui.heading("Skills")
+    ui.heading("Skills", len(ov.skills) if ui.profile.decor else None)
     on = [s.name for s in ov.skills if s.on and s.origin == "built_in"]
     john = [s for s in ov.skills if s.origin == "by_john"]
     off = [s for s in ov.skills if not s.on]
@@ -873,7 +900,7 @@ def _skills_block(ui: Ui, ov: ToolsOverview) -> None:
 
 
 def _mcp_block(ui: Ui, ov: ToolsOverview) -> None:
-    ui.heading("MCP servers")
+    ui.heading("MCP servers", len(ov.mcp) if ui.profile.decor else None)
     for server in ov.mcp:
         if server.builtin:
             ui.row(

@@ -80,7 +80,9 @@ def test_the_session_draws_the_label_the_gutter_and_the_record_bar_on_a_terminal
         ),
     )
     body = out.split("can dinner with Mark move to Saturday?")[-1].splitlines()
-    assert "John AI" in body and any(line.startswith("  │ Saturday evening") for line in body)
+    assert any(line.startswith("John AI") for line in body) and any(
+        line.startswith("  │ Saturday evening") for line in body
+    )
     assert "  ▌ ✓ Moved: Dinner with Mark · 2026-10-31 19:00–21:00" in body
     assert out.count("▌") == 1
 
@@ -95,7 +97,7 @@ def test_a_hostile_reply_in_the_session_draws_no_record_bar_and_no_panel(
     assert "[bold]x[/bold]" in text
     after = text.split("can dinner with Mark move to Saturday?")[-1].splitlines()
     assert all(
-        line.startswith("  │") or line in {"John AI", ""}
+        line.startswith("  │") or line == "" or line.startswith("John AI")
         for line in after
         if line.strip() and not line.startswith("john")
     )

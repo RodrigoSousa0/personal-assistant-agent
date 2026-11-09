@@ -380,10 +380,12 @@ async def test_a_web_request_without_a_tavily_key_names_the_fix_and_never_search
     assert all(tool != "web_search" for tool, _ in result.state.tool_trace), result.plan
 
 
-async def test_two_identical_owner_questions_do_not_get_two_identical_replies(
+async def test_a_different_question_does_not_get_the_previous_reply_again(
     rig: ChatRig,
 ) -> None:
-    """D4.17k: three turns of 12 repeated the previous reply word for word."""
+    """D4.17k: three turns of 12 repeated the previous reply word for word to a new message. The
+    same question twice may get the same right answer (laptop, 9 Nov), so the second question
+    here is a different one."""
     from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN
 
     from pa.core.ids import EpisodeId, new_id
@@ -393,13 +395,14 @@ async def test_two_identical_owner_questions_do_not_get_two_identical_replies(
     settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
     agent = ChatAgent(build_agent_model(settings), ModelReplayClock(NOW), rig.env)
     replies: list[str] = []
-    for n in (1, 2):
+    questions = ("what is the weather in Ghent tomorrow?", "tell me a short joke")
+    for n, question in enumerate(questions, start=1):
         turn = rig.log.record_owner_message(
             rig.ctx,
             connection_id=CONTROL_CONN,
             chat_id=CONTROL_CHAT,
             provider_message_id=f"same_{n}",
-            text="what is the weather in Ghent tomorrow?",
+            text=question,
         )
         result = await agent.run(
             rig.ctx,

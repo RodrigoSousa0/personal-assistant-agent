@@ -639,7 +639,11 @@ def test_a_marker_only_counts_as_the_first_symbol() -> None:
 
 STRIP_WORDS: dict[str, set[str]] = {  # what a title strip says that the v1 title line does not
     "status": {"status"},
-    "help": {"help", "type", "a", "command,", "or", "ask"},
+    # D11.9e adds the "Try" block (three examples) to the decorated help: the commands in it are in
+    # the list above, so it repeats and does not replace anything (P12).
+    "help": {"help", "type", "a", "command,", "or", "ask"}
+    | {"Try", "see", "what", "you", "have", "to", "do", "where", "task", "came", "from"}
+    | {"just", "ask,", "in", "your", "own", "words", "is", "on", "this", "week?"},
 }
 
 
