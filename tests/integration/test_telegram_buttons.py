@@ -20,6 +20,7 @@ from pa.channel.confirmations import ConfirmationStatus, confirmation_request
 from pa.channel.inbound import LoopOutcome
 from pa.channel.new_task_notices import NEW_TASK_TEMPLATE, deliver_new_task_notices
 from pa.channel.notifications import ReminderReport, notify_owner_payload
+from pa.channel.owner_text import task_handle
 from pa.channel.previews import render_new_task_notice
 from pa.channel.reply_context import QuotedReplies, task_ref_for_question
 from pa.channel.telegram import DropReason, map_update
@@ -130,7 +131,7 @@ def test_a_new_task_notice_carries_done_later_why_and_an_invitation_accept_dismi
     sent = deliver_new_task_notices(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock)
     assert sent.delivered == 1
     assert [b.kind for b in notice_buttons_of(rig, 1)] == [KIND.ACCEPT, KIND.DISMISS, KIND.WHY]
-    assert invited in rig.fake.sent[1]["text"]
+    assert task_handle(invited) in rig.fake.sent[1]["text"]
 
 
 def invite(rig: TapRig) -> str:

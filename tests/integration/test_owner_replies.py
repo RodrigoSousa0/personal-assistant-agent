@@ -40,6 +40,7 @@ from pa.channel.inbound import (
     deliver_owner_answer,
 )
 from pa.channel.notifications import ReminderReport, deliver_due_reminders
+from pa.channel.owner_text import task_handle
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.channel.previews import render_approval_request
 from pa.core.ids import ActionId, JobId, ObligationId
@@ -60,7 +61,6 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.jobs import JobRepository
-from pa.obligations.service import ObligationService
 from tests.integration.d6_support import (
     DUE,
     FAMILY,
@@ -115,15 +115,17 @@ def telegram_says(rig: Rig, update_id: int, text: str) -> str:
 
 def race_a_revision(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """A link lands after the owner's view was read: the write then finds a newer revision."""
-    original = ObligationService.get_obligation
+    from pa.channel import commands
 
-    def racing(self: ObligationService, ctx: Any, wanted: str) -> Any:
-        found = original(self, ctx, wanted)
+    original = commands._find_task  # pyright: ignore[reportPrivateUsage] - the read the race follows
+
+    def racing(*args: Any) -> Any:
+        found = original(*args)
         with w.store.writer.transaction() as conn:
             conn.execute("UPDATE obligations SET revision = revision + 1")
         return found
 
-    monkeypatch.setattr(ObligationService, "get_obligation", racing)
+    monkeypatch.setattr(commands, "_find_task", racing)
 
 
 def test_a_stale_accept_in_telegram_says_what_changed_and_what_to_send(
@@ -417,7 +419,11 @@ def add_due(w: World, n: int, *, run_at: datetime, base: int = 100) -> list[str]
     ids: list[str] = []
     for i in range(n):
         oid = seed_obligation(
-            w, base + i, f"Secret title {MARKER} {base + i}", day(date(2026, 11, 20 + i % 5))
+            w,
+            base + i,
+            f"Secret title {MARKER} {base + i}",
+            day(date(2026, 11, 20 + i % 5)),
+            obligation_id=f"obl_{base + i:04d}seed",  # distinct in the first six characters
         )
         ids.append(oid)
         with w.store.writer.transaction() as conn:
@@ -456,7 +462,7 @@ def test_a_reminder_delivered_late_after_an_outage_says_when_it_was_due(w: World
     first, second = last_reply(w).split("\n")  # the task, then its facts; no hint line
     assert first.startswith("\u23f0 Possible task")
     assert second.endswith("\u00b7 was due 2026-10-26 08:00") or " was due " in second
-    assert str(w.obligation_id) not in last_reply(w)  # the buttons carry it
+    assert task_handle(w.obligation_id) not in last_reply(w)  # the buttons carry it
 
 
 def test_a_reminder_a_day_late_names_the_day(w: World) -> None:
@@ -500,7 +506,7 @@ def test_five_reminders_after_a_three_day_outage_are_one_digest_and_none_is_drop
     text = last_reply(w)
     assert text.startswith("\u23f0 5 reminders came due together")
     for oid in (*ids, str(w.obligation_id)):
-        assert oid in text
+        assert task_handle(oid) in text
     assert reminder_states(w) == [JobState.SUCCEEDED] * 5
     assert count(w.store, "sent_messages") == 1 and count(w.store, "actions") == 1
 
@@ -580,7 +586,7 @@ def test_more_than_one_digest_of_reminders_is_paced_across_passes_and_none_is_lo
     assert reminder_states(w) == [JobState.SUCCEEDED] * 21
     shown = "\n".join(r.text for r in w.channel.log)
     for oid in (*ids, str(w.obligation_id)):
-        assert shown.count(oid) == 1  # listed once across the two digests
+        assert shown.count(task_handle(oid)) == 1  # listed once across the two digests
     assert all(len(r.text) < 2000 for r in w.channel.log)
 
 
@@ -673,7 +679,7 @@ def test_snooze_moves_the_reminder_across_the_autumn_change(w: World) -> None:
     result, reply = snooze(w, "tomorrow 9am")
 
     assert result.refused is False
-    assert reply.endswith(f"\n{w.obligation_id}")
+    assert reply.endswith(f"\n{task_handle(w.obligation_id)}")
     assert "2026-10-25 09:00" in reply and reply.startswith("\u23f0 Snoozed until")
     (job,) = [r for r in jobs_of(w) if r["state"] == "pending"]
     assert datetime.fromisoformat(job["run_at"]) == datetime(2026, 10, 25, 8, 0, tzinfo=UTC)
@@ -945,8 +951,8 @@ def test_a_later_digest_lists_only_the_reminders_that_were_not_sent(
     assert report == ReminderReport(delivered=4, already_handled=3, digests=1)
     digest = last_reply(w)
     assert digest.startswith("\u23f0 4 reminders came due together")
-    assert all(oid in digest for oid in new)
-    assert not any(oid in digest for oid in (*old, str(w.obligation_id)))
+    assert all(task_handle(oid) in digest for oid in new)
+    assert not any(task_handle(oid) in digest for oid in (*old, str(w.obligation_id)))
     assert len(w.channel.log) == 4  # three singles, one digest
 
 
@@ -964,8 +970,8 @@ def test_an_unknown_single_is_never_listed_in_a_digest_or_sent_again(
 
     assert report == ReminderReport(unknown=1, delivered=4, digests=1)
     assert len(w.channel.log) == 1  # the digest of the four; the unknown one was not resent
-    assert all(oid in last_reply(w) for oid in new)
-    assert str(w.obligation_id) not in last_reply(w)
+    assert all(task_handle(oid) in last_reply(w) for oid in new)
+    assert task_handle(w.obligation_id) not in last_reply(w)
     assert rows(w.store, "SELECT state FROM actions ORDER BY rowid")[0][0] == "unknown"
     assert reminder_states(w) == [JobState.SUCCEEDED] * 5
 
@@ -1001,7 +1007,7 @@ def test_a_digest_that_was_refused_is_rebuilt_with_the_new_member_and_sent_once(
     report = deliver(w)
 
     assert report == ReminderReport(delivered=5, digests=1)
-    assert len(w.channel.log) == 1 and extra in last_reply(w)
+    assert len(w.channel.log) == 1 and task_handle(extra) in last_reply(w)
     assert deliver(w) == ReminderReport()
     assert len(w.channel.log) == 1
 
@@ -1118,8 +1124,8 @@ def test_erasing_a_source_strips_a_refused_digest_and_the_next_one_leaves_that_t
     report = deliver(w)
 
     assert report == ReminderReport(suppressed_stale=2, delivered=4, digests=1)
-    assert all(oid in last_reply(w) for oid in ids[2:])
-    assert not any(oid in last_reply(w) for oid in ids[:2])
+    assert all(task_handle(oid) in last_reply(w) for oid in ids[2:])
+    assert not any(task_handle(oid) in last_reply(w) for oid in ids[:2])
     assert reminder_states(w) == [JobState.SUCCEEDED] * 6
 
 

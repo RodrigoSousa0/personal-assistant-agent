@@ -26,6 +26,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -315,7 +316,9 @@ def same_words(text: str) -> str:
     only in the IDs that are drawn at random."""
     # Whitespace is collapsed: a terminal wraps a long line at its own width (Windows differs from
     # Linux), and a wrap changes line breaks, never words.
-    return " ".join(re.sub(r"\b(obl|fact|act|evt|entity)_[0-9a-f]{32}\b", r"\1_ID", text).split())
+    masked = re.sub(r"\b(obl|fact|act|evt|entity)_[0-9a-f]{32}\b", r"\1_ID", text)
+    masked = re.sub(r"(?<!\w)#[0-9a-f]{6}\b", "#ID", masked)  # a task handle (D11.10)
+    return " ".join(masked.split())
 
 
 @pytest.mark.parametrize("word", sorted(SAMPLES.keys() - TOOLS_WORDS))
@@ -430,7 +433,7 @@ def test_the_screen_verbs_show_the_facts_the_session_shows(
     if word in {"approve", "deny"}:  # the sample names an approval that does not exist
         assert code == 1 and "\nx " in "\n" + out
     else:
-        assert code == 0 and "obl_seed_3"[:10] in out
+        assert code == 0 and "#seed_3" in out
         assert "revision" not in out  # the chat's plain "active, revision 1" text
 
 
@@ -450,10 +453,10 @@ def test_the_session_says_the_same_as_telegram(
     elif word in {"status", "tasks", "why", "help", "forget"}:
         # Reads are drawn as screens (richer than the chat text, the same facts).
         if word == "tasks":
-            for task in ("obl_seed_3", "obl_seed_1", "obl_seed_2"):
-                assert task[:10] in out
+            for task in ("#seed_3", "#seed_1", "#seed_2"):
+                assert task in out
         if word == "why":
-            assert "obl_seed_3" in out
+            assert "#seed_3" in out
         if word == "forget":
             assert "Nothing was erased." in out  # the question was answered "n"
         if word == "help":
@@ -587,18 +590,19 @@ def test_a_code_authored_refusal_says_the_same_in_both(
     """D11.3b: a stale `/accept` is the same sentence in the chat and in the terminal (the chat
     shows the message the code wrote; the terminal's refusal carries it too) and, as always, the
     same typed category."""
+    from pa.channel import commands
     from pa.channel.commands import STALE_TASK_TEXT
-    from pa.obligations.service import ObligationService
 
-    original = ObligationService.get_obligation
+    original = commands._find_task  # pyright: ignore[reportPrivateUsage] - the read the race follows
 
-    def racing(self: ObligationService, ctx: object, wanted: str) -> object:
-        found = original(self, ctx, wanted)  # type: ignore[arg-type]  # test double over the read
-        with self._store.writer.transaction() as conn:  # a link lands before the write
+    def racing(*args: Any) -> Any:
+        found = original(*args)
+        # a link lands after the read and before the write
+        with args[0].writer.transaction() as conn:
             conn.execute("UPDATE obligations SET revision = revision + 1")
         return found
 
-    monkeypatch.setattr(ObligationService, "get_obligation", racing)
+    monkeypatch.setattr(commands, "_find_task", racing)
     telegram, service, _ = worlds
 
     text, refused = telegram_says(telegram, "/accept obl_seed_1")

@@ -1239,12 +1239,12 @@ TASKS = "\n".join(
         "Open tasks \u00b7 2",
         "",
         "1. Book flights to Faro for the family",
-        "   2026-12-20 00:00 \u00b7 obl_aaa",
+        "   2026-12-20 00:00 \u00b7 #aaa",
         "2. Pay the - due - dentist",
-        "   2027-01-05 09:00 \u00b7 obl_bbb",
+        "   2027-01-05 09:00 \u00b7 #bbb",
         "+3 more",
         "",
-        "/accept <id>  /dismiss <id>  /done <id>",
+        "/done #aaa  /accept #bbb  /dismiss #bbb",
     ]
 )
 WHY = "\n".join(
@@ -1255,7 +1255,7 @@ WHY = "\n".join(
         "\u2022 2026-10-24 19:05",
         "\u25b8 Next step \u00b7 Ask the airline about the Faro fare",
         "",
-        "obl_aaa",
+        "#aaa",
     ]
 )
 
@@ -1266,11 +1266,11 @@ def test_minimal_mode_strips_titles_from_tasks_and_keeps_numbers_ids_and_dates()
     assert reduced.split("\n") == [
         "Open tasks \u00b7 2",
         "",
-        "1. 2026-12-20 00:00 \u00b7 obl_aaa",
-        "2. 2027-01-05 09:00 \u00b7 obl_bbb",
+        "1. 2026-12-20 00:00 \u00b7 #aaa",
+        "2. 2027-01-05 09:00 \u00b7 #bbb",
         "+3 more",
         "",
-        "/accept <id>  /dismiss <id>  /done <id>",
+        "/done #aaa  /accept #bbb  /dismiss #bbb",
     ]
     for title_word in ("Book", "flights", "Faro", "dentist", "family"):
         assert title_word not in reduced
@@ -1280,7 +1280,7 @@ def test_minimal_mode_withholds_the_next_step_of_a_why_reply() -> None:
     reduced = minimal_reply(WHY)
 
     assert "Ask the airline" not in reduced and "Faro" not in reduced and "Next step" not in reduced
-    assert "State \u00b7 open" in reduced and "obl_aaa" in reduced
+    assert "State \u00b7 open" in reduced and "#aaa" in reduced
     assert "\u2022 2026-10-24 19:05" in reduced
 
 

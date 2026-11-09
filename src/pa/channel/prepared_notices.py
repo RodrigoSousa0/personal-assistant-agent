@@ -12,7 +12,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from pa.channel.owner_text import Mark, Styled, StyledBuilder, kind_glyph, label
+from pa.channel.owner_text import (
+    Mark,
+    Styled,
+    StyledBuilder,
+    kind_glyph,
+    label,
+    task_handle,
+)
 from pa.core.models import Obligation, SpecialistPublication
 from pa.memory.flags import FLAGGED_SOURCES_CONSTRAINT
 
@@ -118,5 +125,5 @@ def render_prepared_notice(
     if tail:
         builder.add("\n" if block else "\n\n")
         builder.add("\n".join(tail))
-    builder.add("\n\n").add(f"/why {obligation.obligation_id}", Mark.CODE)
+    builder.add("\n\n").add(f"/why {task_handle(obligation.obligation_id)}", Mark.CODE)
     return builder.build()

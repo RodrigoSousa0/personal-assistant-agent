@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from pa.channel.owner_text import task_handle
 from pa.channel.telegram import telegram_connection_id
 from pa.connectors.fake_gmail import FakeGmailApi
 from pa.connectors.fake_whatsapp import FakeChatBridge
@@ -215,7 +216,7 @@ async def test_a_christmas_chat_becomes_a_travel_task_that_is_researched_and_ann
     # 3. The owner got one notice with the typed options, in language-neutral dates, and was told
     #    where to book. It says what is still open; it contains no source or model text.
     (notice,) = notices(world)
-    assert notice.endswith(f"/why {oid}") and "Task prepared" in notice
+    assert notice.endswith(f"/why {task_handle(oid)}") and "Task prepared" in notice
     assert "3 flights \u00b7 BRU \u2192 LIS \u00b7 2026-12-20 \u00b7 one-way" in notice
     assert "Seen 2026-10-26 07:31 \u00b7 availability not confirmed" in notice
     assert "1. 07:00\u201310:00 \u00b7 direct \u00b7 120.00 EUR \u00b7 Synthetic Air" in notice
@@ -305,7 +306,7 @@ async def test_an_invitation_the_owner_accepts_is_prepared_with_options(
         await world.vt.run_for(timedelta(minutes=25))
         oid, kind, state = one_obligation(world)
         assert (kind, state) == ("travel", ObligationState.PROPOSED.value)  # not assumed
-        assert [t for t in world.replies() if t.startswith("\U0001f195")]
+        assert [t for t in world.replies() if "Suggested task" in t.split("\n")[0]]
         # Proposed is not prepared: nothing was read and no model was asked.
         assert replay.runs == 0 and model.calls == [] and notices(world) == []
 

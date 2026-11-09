@@ -408,7 +408,13 @@ def _task_list(
 
 def draw_why(ui: Ui, view: WhyView, now: datetime) -> None:
     ui.line(
-        t(("Task", Role.ACCENT), " ", (view.obligation_id, Role.ID), "  ", _state_cell(view.state)),
+        t(
+            ("Task", Role.ACCENT),
+            " ",
+            (short_id(view.obligation_id), Role.ID),
+            "  ",
+            _state_cell(view.state),
+        ),
         hang=2,
     )
     hidden = t(("hidden", Role.MUTED))

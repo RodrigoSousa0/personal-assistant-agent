@@ -67,7 +67,7 @@ MAX_EVIDENCE_DAYS = 14
 QUIET_AFTER = timedelta(minutes=3)
 OLLAMA_PROBE_TIMEOUT_S = 2.0
 EXPIRY_NOTE = "expired without an answer"
-MIN_PREFIX = 4  # characters of an ID the owner must type before a prefix resolves
+MIN_PREFIX = 6  # characters of an ID the owner must type before a prefix resolves
 STALE_INTERVALS = 3  # a source older than this many of its own intervals is stale
 POLL_STALE_AFTER = timedelta(minutes=3)  # the poller writes its stamp after every long poll
 
@@ -1786,13 +1786,16 @@ class Resolved:
 
 
 def resolve_prefix(typed: str, ids: Sequence[str]) -> Resolved:
-    """A full ID, a short ID (`obl_3f2a9c`) or any unique prefix of at least four characters
-    after the type prefix resolves to one full ID. Ambiguity is reported, never guessed."""
+    """A full ID, a short ID (`obl_3f2a9c`), a task handle (`#` and the start of the ID) or any
+    unique prefix of at least six characters after the type prefix resolves to one full ID.
+    Ambiguity is reported, never guessed."""
     typed = typed.strip()
     if typed in ids:
         return Resolved(typed)
     prefix, separator, rest = typed.partition("_")
-    if not separator:
+    if typed.startswith("#"):  # the handle of D11.10: `#` and the start of the ID, no type prefix
+        prefix, rest = "", typed[1:]
+    elif not separator:
         prefix, rest = "", typed
     if len(rest) < MIN_PREFIX:
         return Resolved(None, reason="too_short")

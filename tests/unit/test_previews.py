@@ -305,8 +305,8 @@ def test_a_reminders_summary_lists_typed_records_only() -> None:
     assert text.split("\n") == [
         "\u23f0 2 reminders came due together",
         "",
-        "\u2708\ufe0f Due 2026-11-20 \u00b7 obl_1",
-        "\u2708\ufe0f Date unclear \u00b7 obl_2",
+        "\u2708\ufe0f Due 2026-11-20 \u00b7 #1",
+        "\u2708\ufe0f Date unclear \u00b7 #2",
         "",
         "/tasks",
     ]

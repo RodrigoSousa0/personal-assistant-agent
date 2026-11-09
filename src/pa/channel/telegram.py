@@ -1543,8 +1543,11 @@ class ReachableSeenMessages:
 
 _TASK_HEADER = re.compile(r"(?:Open tasks|Proposed) \u00b7 \d+|No open tasks\.")
 _TASK_TITLE = re.compile(r"(?P<number>\d+)\. .*")
-_TASK_DETAIL = re.compile(r"   (?P<due>.+) \u00b7 (?P<id>[A-Za-z0-9_.-]+)")
-_TASK_FOOTER = re.compile(r"/accept <id>  /dismiss <id>  /done <id>")
+_TASK_DETAIL = re.compile(r"   (?P<due>.+) \u00b7 (?P<id>#?[A-Za-z0-9_.-]+)")
+# The footer names each decision command with a real handle from the list (D11.10).
+_TASK_FOOTER = re.compile(
+    r"/(?:done|accept|dismiss) #[A-Za-z0-9_.-]*(?:  /(?:done|accept|dismiss) #[A-Za-z0-9_.-]*)*"
+)
 
 
 # The "+N more" marker `/tasks` writes, and the clip marker of `inbound.clip_reply` (D11.3b): both

@@ -1,11 +1,11 @@
 Your tasks (2)
-  obl_3f2a9c  needs you  Thu 24 Dec
+  #3f2a9c  needs you  Thu 24 Dec
     Book flights for Christmas
-  obl_81c0de  open       Fri 6 Nov 09:00
+  #81c0de  open       Fri 6 Nov 09:00
     Renew library card
 
 Proposed by John AI (1)
-  obl_a41b77  Sat 7 Nov
+  #a41b77  Sat 7 Nov
     Return the borrowed drill
 
-  /accept obl_a41b77 keeps it, /dismiss obl_a41b77 drops it.
+  /accept #a41b77 keeps it, /dismiss #a41b77 drops it.

@@ -777,8 +777,11 @@ code = [
     "src/pa/workflows/research.py",
     "src/pa/ops/prepare.py",
     "src/pa/skills/listing.py",
+    "src/pa/channel/task_refs.py",
 ]
 tests = [
+    "tests/unit/test_task_handles.py",
+    "tests/integration/test_task_handles.py",
     "tests/unit/test_notice_styling.py",
     "tests/unit/test_skill_listing_order.py",
     "tests/unit/test_previews.py",
@@ -787,7 +790,7 @@ tests = [
     "tests/contract/test_telegram_channel.py",
     "tests/integration/test_chat_compose.py",
 ]
-gap = "readable Telegram messages (docs/slices/D11.8-telegram-formatting.md), parts 1 and 2 = design slices S1-S6: the format argument of notify_owner, the English and Portuguese catalogue, owner_text.py, the model Markdown converter, the record blockquote, dates without the zone, distinct button symbols, and now the notices (reminder, late reminder, digest, new task, overflow, prepared with typed flight options, consent, confirmation, approval with its exact Approve and Deny lines, tap results worded in the tapping user language, the briefing fallback list) and the commands (/tasks numbered, /status in owner words, /why, help, bare-command guidance, short replies and refusals) with minimal_reply and the CLI voice.reword_reply regexes moved in the same commit. Not done: the john.agent.md formatting rules (the template is at its token limit), notices in the owner last language_code (proactive notices are English until D4.17d), command replies and the approval notice are English only, bare-command guidance and help carry commands as code but not dates as date entities, snooze problem sentences are unrestyled. Not verified on a real device: how the date_time, code and blockquote entities, tap-to-copy of a code span and the new button symbols render on Rodrigo phone and desktop clients"
+gap = "readable Telegram messages (docs/slices/D11.8-telegram-formatting.md), parts 1 and 2 = design slices S1-S6: the format argument of notify_owner, the English and Portuguese catalogue, owner_text.py, the model Markdown converter, the record blockquote, dates without the zone, distinct button symbols, and now the notices (reminder, late reminder, digest, new task, overflow, prepared with typed flight options, consent, confirmation, approval with its exact Approve and Deny lines, tap results worded in the tapping user language, the briefing fallback list) and the commands (/tasks numbered, /status in owner words, /why, help, bare-command guidance, short replies and refusals) with minimal_reply and the CLI voice.reword_reply regexes moved in the same commit. Not done: the john.agent.md formatting rules (the template is at its token limit), notices in the owner last language_code (proactive notices are English until D4.17d), command replies and the approval notice are English only, bare-command guidance and help carry commands as code but not dates as date entities, snooze problem sentences are unrestyled. Not verified on a real device: how the date_time, code and blockquote entities, tap-to-copy of a code span and the new button symbols render on Rodrigo phone and desktop clients D11.10 (owner feedback 9 Nov, Telegram hard to read): every owner-facing text shows a short task handle (# and 6 characters after obl_, task_handle in owner_text.py) instead of the 36-character ID, in the new-task notice (one kind glyph; Suggested task or New task), /tasks (footer shows real handles), /why, /accept /dismiss /done /snooze replies, the digests and the prepared notice; the same commands take the full ID, the handle, the bare characters or a unique prefix of 6 or more among the owner tasks (task_refs.py; fewer is not found, two matches is ambiguous with a catalogued line); the CLI short_id shows the handle. The full ID stays in --json, the database, button tokens, logs and chat-agent aliases. Not verified on a real phone."
 
 [tasks."S0a"]
 status = "fixture_done"
