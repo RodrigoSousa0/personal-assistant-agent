@@ -76,6 +76,17 @@ class TurnState:
     blocked: set[str] = field(default_factory=set)
     text_call_reasks: int = 0
     text_call_fallbacks: int = 0  # a read tool run from a call written as text
+    # John's previous reply in this session, as the pack read it (its own words, without the
+    # record lines), normalised by `same_words`; None when the session has none (D4.17k). The
+    # answer check compares the new reply with it, structurally: equal text, nothing else.
+    previous_reply: str | None = None
+    repeat_reasks: int = 0  # a reply equal to the previous one gets one re-ask, never two
+    # How many model requests this run may make (the episode's room, set by the chat agent); a
+    # re-ask that would exceed it is not made, so a repeat is sent instead of failing the turn.
+    request_cap: int | None = None
+    # Which structural check last sent an answer back (`tool_call_as_text`), for the stored reason
+    # of an unreliable turn. A code, never text.
+    last_reject: str | None = None
     # (tool, error category or None) in call order, for the stored plan (D4.17f, E7): names and
     # categories only, never an argument or a result.
     tool_trace: list[tuple[str, str | None]] = field(default_factory=list)
@@ -300,6 +311,12 @@ def aliases_from_plan(
     return out
 
 
+def same_words(text: str) -> str:
+    """`text` with whitespace collapsed and case folded: two replies that are equal after this are
+    the same words. Structure only; nothing reads what the words mean (D4.17k)."""
+    return " ".join(text.split()).casefold()
+
+
 __all__ = [
     "ALIAS_KINDS",
     "IDENTICAL_ERRORS_BLOCK",
@@ -308,4 +325,5 @@ __all__ = [
     "AliasEntry",
     "TurnState",
     "aliases_from_plan",
+    "same_words",
 ]

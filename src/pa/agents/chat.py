@@ -44,7 +44,7 @@ from anyio import fail_after
 from pydantic_ai import Agent, ModelRetry, RunContext, Tool, capture_run_messages
 from pydantic_ai.agent import AgentRetries
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior, UsageLimitExceeded
-from pydantic_ai.messages import ModelMessage, RetryPromptPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart
 from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 
@@ -52,7 +52,7 @@ from pa.agents.agent_template import AgentTemplate, john_template
 from pa.agents.chat_context import fenced, local_text, strip_special
 from pa.agents.chat_flights import SKILL_OF, SKILL_READ_TOOLS, SKILL_TOOL_NAMES, skill_tools
 from pa.agents.chat_mcp import mcp_tools
-from pa.agents.chat_state import TurnState
+from pa.agents.chat_state import TurnState, same_words
 from pa.agents.chat_tools import READ_TOOLS, TOOL_NAMES, ChatEnv, ToolDeps, core_tools
 from pa.agents.chat_web import WEB_READ_TOOLS, WEB_SKILL_OF, WEB_TOOL_NAMES, web_tools
 from pa.agents.context_budget import CHAT_BUDGET
@@ -66,6 +66,7 @@ from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import EventId
 from pa.core.models import EpisodeBudget, TrustedContext
 from pa.core.results import ErrorCategory, PaError
+from pa.ops.logging import log_activity
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +177,42 @@ class ChatResult:
 MAX_LANGUAGE_CHARS = 8
 
 
+@dataclass(frozen=True, slots=True)
+class FailureReason:
+    """Which code path ended a turn as `unreliable` or `model_unavailable` (D4.17k). Nothing in
+    it is text: `code` is one of a fixed set, `detail` an exception class name or an error
+    category, so the stored plan and the activity line can say why without a word of content. The
+    laptop once had a first turn end `unreliable` after one call and no tool, and nothing said
+    which path it was."""
+
+    code: str
+    detail: str | None = None
+
+    def plan(self) -> dict[str, object]:
+        return {"reason": self.code, "reason_detail": self.detail}
+
+    def log(self) -> None:
+        log_activity("chat", self.code)
+
+
+def classify_unexpected(
+    exc: UnexpectedModelBehavior, state: TurnState, messages: list[ModelMessage]
+) -> FailureReason:
+    """The path of an `UnexpectedModelBehavior`, from structure: an answer check that sent the
+    answer back, a model reply with nothing in it, or the output retries used up."""
+    if state.last_reject is not None:
+        return FailureReason(state.last_reject, type(exc).__name__)
+    responses = [m for m in messages if isinstance(m, ModelResponse)]
+    if responses and not responses[-1].parts:
+        return FailureReason("empty_output", type(exc).__name__)
+    if any(isinstance(p, RetryPromptPart) for m in messages for p in m.parts):
+        return FailureReason("output_validation", type(exc).__name__)
+    return FailureReason("unexpected_model", type(exc).__name__)
+
+
+MAX_REPEAT_REASKS = 1  # an exact repeat of the previous reply gets one re-ask
+
+
 def diagnostics(
     state: TurnState, messages: list[ModelMessage], language: str | None
 ) -> dict[str, object]:
@@ -194,6 +231,7 @@ def diagnostics(
         "confirmation_offered": bool(state.confirmations),
         "text_call_reasks": state.text_call_reasks,
         "text_call_fallbacks": state.text_call_fallbacks,
+        "repeat_reask": state.repeat_reasks,
         "repairs": sum(
             1
             for message in messages
@@ -280,9 +318,10 @@ async def check_answer(
     and its result is handed back for the answer. An effect or edit call as text is never run."""
     state = ctx.deps.state
     if not has_tool_markup(output):
-        return strip_tool_markup(output)
+        return repeat_check(ctx, strip_tool_markup(output))
     if state.text_call_reasks < 1:
         state.text_call_reasks += 1
+        state.last_reject = "tool_call_as_text"
         raise ModelRetry(
             "That was a tool call written as text, so it was not run. Call the tool through the"
             " tool interface, or answer the owner in plain text."
@@ -301,9 +340,33 @@ async def check_answer(
         result = await tool.function_schema.call(validated, ctx)
         state.text_call_reasks += 1
         state.text_call_fallbacks += 1
+        state.last_reject = "tool_call_as_text"
         block = fenced(state.fence, f"result of {call.name}", [str(result)])
         raise ModelRetry(f"{block}\nNow answer the owner in plain text.")
+    state.last_reject = "tool_call_as_text"
     return strip_tool_markup(output)
+
+
+REPEAT_NOTE = (
+    "Your reply repeats your previous one word for word; answer this message."  # code-written
+)
+
+
+def repeat_check(ctx: RunContext[ToolDeps], answer: str) -> str:
+    """An answer that equals John's previous reply (whitespace and case aside) is sent back once
+    with a code-written note. Structure only: the two texts are compared, never read. The re-ask
+    is one more model call of the episode, so it is made only while the run has a request left;
+    a second repeat, or no room, sends the answer as it is (D4.17k)."""
+    state = ctx.deps.state
+    previous = state.previous_reply
+    if previous is None or state.repeat_reasks >= MAX_REPEAT_REASKS:
+        return answer
+    if same_words(markdown_to_styled(answer).plain()) != previous:
+        return answer
+    if state.request_cap is not None and ctx.usage.requests >= state.request_cap:
+        return answer
+    state.repeat_reasks += 1
+    raise ModelRetry(REPEAT_NOTE)
 
 
 class ChatAgent:
@@ -396,6 +459,7 @@ class ChatAgent:
         )
         deps = ToolDeps(env, ctx, state, message, message_event)
         outcome = ChatOutcome.ANSWERED
+        reason: FailureReason | None = None
         model_text = ""
         captured: list[ModelMessage] = []
         tick = self._clock.monotonic()
@@ -411,6 +475,7 @@ class ChatAgent:
                 ),
                 tool_calls_limit=CHAT.tool_calls_limit,
             )
+            state.request_cap = limits.request_limit
             with capture_run_messages() as captured, fail_after(remaining):
                 result = await agent.run(
                     prompt,
@@ -422,20 +487,26 @@ class ChatAgent:
         except UsageLimitExceeded:
             outcome = ChatOutcome.BUDGET_EXHAUSTED
         except PaError as exc:
-            outcome = (
-                ChatOutcome.BUDGET_EXHAUSTED
-                if exc.category is ErrorCategory.BUDGET_EXHAUSTED
-                else ChatOutcome.UNRELIABLE
-            )
-        except (ModelAPIError, TimeoutError):
+            if exc.category is ErrorCategory.BUDGET_EXHAUSTED:
+                outcome = ChatOutcome.BUDGET_EXHAUSTED
+            else:
+                outcome = ChatOutcome.UNRELIABLE
+                reason = FailureReason("pa_error", exc.category.value)
+        except TimeoutError:
             outcome = ChatOutcome.MODEL_UNAVAILABLE
-        except UnexpectedModelBehavior:
+            reason = FailureReason("timeout")
+        except ModelAPIError as exc:
+            outcome = ChatOutcome.MODEL_UNAVAILABLE
+            reason = FailureReason("model_error", type(exc).__name__)
+        except UnexpectedModelBehavior as exc:
             outcome = ChatOutcome.UNRELIABLE  # "I could not finish that" says it; no second line
+            reason = classify_unexpected(exc, state, captured)
         except Exception as exc:  # a bug or a store fault
             if chat_budget.sent == 0:
                 raise  # nothing was asked of the model: the caller may retry
             logger.warning("chat turn failed after a model call: %s", type(exc).__name__)
             outcome = ChatOutcome.UNRELIABLE
+            reason = FailureReason("turn_failed", type(exc).__name__)
         spent = max(0, round((self._clock.monotonic() - tick) * 1000))
         calls = chat_budget.episode.calls_used
         styled = self._styled(outcome, model_text, state, language)
@@ -454,6 +525,9 @@ class ChatAgent:
             "record_lines": len(render_lines(state.effects).split("\n")) if state.effects else 0,
         }
         plan.update(diagnostics(state, captured, language))
+        if reason is not None:
+            plan.update(reason.plan())
+            reason.log()
         send_text: str | None = None
         private_text = "\n".join(state.private) or None
         if minimal and (state.personal or state.effects or state.cited()):

@@ -145,7 +145,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.agents.chat_context import ChatContextReader
     from pa.agents.chat_mcp import skill_lines
     from pa.agents.chat_tools import CalendarPort
-    from pa.agents.chat_web import skills_view
+    from pa.agents.chat_web import capability_gaps, skills_view
     from pa.agents.llm import build_agent_model
     from pa.agents.shipped_skills import shipped_skills
     from pa.channel.skill_confirm import SkillUndos
@@ -184,6 +184,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "SourceStatusReader": ("pa.agents.ask_sources", "SourceStatusReader"),
     "ChatContextReader": ("pa.agents.chat_context", "ChatContextReader"),
     "skills_view": ("pa.agents.chat_web", "skills_view"),
+    "capability_gaps": ("pa.agents.chat_web", "capability_gaps"),
     "skill_lines": ("pa.agents.chat_mcp", "skill_lines"),
     "McpService": ("pa.mcp_client.service", "McpService"),
     "OwnerNotes": ("pa.memory.notes", "OwnerNotes"),
@@ -930,6 +931,7 @@ def _runtime_parts(
                 skills=skills,
                 shipped_skills=lambda: skills_view(shipped_skills(), web),
                 program_skills=lambda ctx: skill_lines(mcp.registry, ctx),
+                capability_gaps=lambda: capability_gaps(web),
             ),
             notes=notes,
             skills=skills,

@@ -2080,8 +2080,13 @@ class Supervisor:
                 raise failure  # the loop's backoff retries the same question once
             # After a model call the question is never asked again: the model has run (and a tool
             # may have changed something), so the owner gets the fixed line instead.
+            # The class of the fault is recorded, never its text (D4.17k).
+            reason = {"reason": "compose_failed", "reason_detail": type(failure).__name__}
+            log_activity("chat", "compose_failed")
             composed = _Composed(
-                fallback("unreliable", self.language_for(turn)), (), {"outcome": "unreliable"}
+                fallback("unreliable", self.language_for(turn)),
+                (),
+                {"outcome": "unreliable", **reason},
             )
         final = composed
         # Record first, then send: a crash between the two loses one answer (the owner asks

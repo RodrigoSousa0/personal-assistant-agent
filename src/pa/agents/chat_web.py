@@ -190,6 +190,20 @@ def web_tools() -> list[Tool[ToolDeps]]:
     ]
 
 
+def _web_reason(state: WebSearchState) -> str:
+    """Why web search is not available, with its fix (the one wording, used by the skill index
+    line and by the pack's not-available line)."""
+    if state is WebSearchState.OFF:
+        return "turned off by PA_WEB_SEARCH=off"
+    return f"not set up; the owner runs {fix_copy('web')} in a terminal"
+
+
+def capability_gaps(web: WebSearch | None) -> list[str]:
+    """The web part of the pack's not-available line: empty while web search is on with a key."""
+    state = WebSearchState.NO_KEY if web is None else web.state
+    return [] if state is WebSearchState.ON else [f"web search ({_web_reason(state)})"]
+
+
 def skills_view(shipped: Sequence[ShippedSkill], web: WebSearch | None) -> tuple[ShippedSkill, ...]:
     """The shipped skills as the context pack lists them now: while web search is off or has no
     key, the `web-search` line says `not set up` and names the fix, so the model can tell the
@@ -197,11 +211,7 @@ def skills_view(shipped: Sequence[ShippedSkill], web: WebSearch | None) -> tuple
     state = WebSearchState.NO_KEY if web is None else web.state
     if state is WebSearchState.ON:
         return tuple(shipped)
-    reason = (
-        "turned off by PA_WEB_SEARCH=off"
-        if state is WebSearchState.OFF
-        else f"not set up; the owner runs {fix_copy('web')} in a terminal"
-    )
+    reason = _web_reason(state)
     return tuple(
         dataclasses.replace(s, description=reason) if s.name == SKILL else s for s in shipped
     )
@@ -212,6 +222,7 @@ __all__ = [
     "WEB_READ_TOOLS",
     "WEB_SKILL_OF",
     "WEB_TOOL_NAMES",
+    "capability_gaps",
     "skills_view",
     "web_tools",
 ]

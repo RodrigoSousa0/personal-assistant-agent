@@ -1072,6 +1072,13 @@ async def task_update(
 
 # --- search -----------------------------------------------------------------------------------
 
+# The first line of every `search` result, written by code. The tool searches what John AI stores,
+# never the web; the 4B model used it for web requests three times in a row and never said so
+# (D4.17k). The fact is in the result itself, so the tool's description (and the schema budget) is
+# unchanged.
+LOCAL_SCOPE_LINE = "searched: your messages, notes and tasks (not the web)"
+SITES_SCOPE_LINE = "searched: the owner's saved reference sites (not the open web)"
+
 
 async def search(
     ctx: RunContext[ToolDeps],
@@ -1164,7 +1171,8 @@ async def search(
 
         return data_block(deps, f"search {scope}", clip_lines(await env.blocking(read)))
 
-    return await guarded(ctx, "search", {"q": q, "s": scope}, body)
+    marker = SITES_SCOPE_LINE if scope == "sites" else LOCAL_SCOPE_LINE
+    return f"{marker}\n{await guarded(ctx, 'search', {'q': q, 's': scope}, body)}"
 
 
 # --- memory, profile, skills ------------------------------------------------------------------

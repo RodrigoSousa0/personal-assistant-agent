@@ -344,3 +344,76 @@ async def test_how_to_connect_google_from_here_gives_the_tables_command(
         world.store.close()
     assert "john onboard google" in result.text, result.text
     assert "--flow advanced" not in result.text
+
+
+def wired_like_the_app(rig: ChatRig) -> None:
+    """The pack as `pa.app` wires it for a computer with no Tavily key: the not-available line is
+    on (the shared rig builds a reader without it)."""
+    from pa.agents.chat_context import ChatContextReader
+    from pa.agents.chat_web import capability_gaps, skills_view
+    from pa.agents.shipped_skills import shipped_skills
+
+    rig.env.context = rig.context = ChatContextReader(
+        rig.world.store,
+        rig.clock,
+        sources=rig.env.sources,
+        notes=rig.notes,
+        log=rig.log,
+        skills=rig.skills,
+        retriever=rig.env.retriever,
+        shipped_skills=lambda: skills_view(shipped_skills(), None),
+        program_skills=lambda ctx: [],
+        capability_gaps=lambda: capability_gaps(None),
+    )
+
+
+async def test_a_web_request_without_a_tavily_key_names_the_fix_and_never_searches(
+    rig: ChatRig,
+) -> None:
+    """D4.17k (8 Nov): the replies never said web search was not set up and kept offering it."""
+    wired_like_the_app(rig)
+    text = "search the web for the weather in Ghent"
+    event = telegram_message(rig, text)
+    result = await ask_real(rig, text, message_event=event, language="en", message_id="web_1")
+    assert "john onboard web" in result.text, result.text
+    assert result.state is not None
+    assert all(tool != "web_search" for tool, _ in result.state.tool_trace), result.plan
+
+
+async def test_two_identical_owner_questions_do_not_get_two_identical_replies(
+    rig: ChatRig,
+) -> None:
+    """D4.17k: three turns of 12 repeated the previous reply word for word."""
+    from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN
+
+    from pa.core.ids import EpisodeId, new_id
+    from pa.core.models import EpisodeBudget
+
+    wired_like_the_app(rig)
+    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
+    agent = ChatAgent(build_agent_model(settings), ModelReplayClock(NOW), rig.env)
+    replies: list[str] = []
+    for n in (1, 2):
+        turn = rig.log.record_owner_message(
+            rig.ctx,
+            connection_id=CONTROL_CONN,
+            chat_id=CONTROL_CHAT,
+            provider_message_id=f"same_{n}",
+            text="what is the weather in Ghent tomorrow?",
+        )
+        result = await agent.run(
+            rig.ctx,
+            turn.text,
+            sent_at=NOW,
+            message_id=f"same_{n}",
+            turn_id=f"turn_same_{n}",
+            session_id=turn.session_id,
+            before_seq=turn.seq,
+            message_event=turn.event_id,
+            episode=EpisodeBudget(episode_id=EpisodeId(new_id("episode"))),
+            language="en",
+        )
+        assert result.model_calls <= 8, result.plan
+        rig.log.record_reply(rig.ctx, turn, result.text, cited=result.cited, plan=result.plan)
+        replies.append(result.text)
+    assert " ".join(replies[0].split()).casefold() != " ".join(replies[1].split()).casefold()
