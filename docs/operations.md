@@ -1762,6 +1762,30 @@ keeps evidence offsets valid, so it is left for a later decision.
   (invisible characters such as an emoji's variation selector, mixed script,
   bidi marks, long lines) are shown and decide nothing.
 
+## Old messages and tasks (D3.x)
+
+The first mailbox read brings up to 90 days of history, so triage compares dates before it makes
+a task. Only dates and types decide; no wording is ever checked.
+
+- **Old mail about a past date makes no task.** If the due the quote resolves to has fully ended
+  (the end of its day in Brussels, DST included) and the newest message in the window is more than
+  48 hours old at processing time, nothing is linked and the run stage says `skipped:stale_past_due`.
+  Live mail ("your invoice was due yesterday", received today) still becomes an overdue task.
+- **Old mail with no date makes no task.** A window with no resolved date whose newest message is
+  older than `PA_TRIAGE_UNDATED_MAX_AGE_DAYS` (14; 1 to 3650) is skipped as `skipped:stale_old_undated`.
+- A cancellation is never skipped, and a future date from old mail still creates a task. The
+  window completes normally and is not asked again.
+- **Suggestions tidy themselves.** The prune pass (every `PA_RUN_PRUNE_INTERVAL_H`) cancels
+  proposals nobody answered whose date ended more than 7 days ago, or that have no date and are
+  30 days old, at most 50 per pass, with the reason `expired_unanswered` and their reminders
+  cancelled (`area=tasks code=expired n=<count>`). A task the owner wrote, accepted or edited is
+  never touched.
+- **One-time tidy at start.** `john run` cancels tasks that earlier versions made from old
+  messages and would now be skipped (reason `stale_on_arrival`; triage-made, still at revision 1,
+  proposed or active). It finds nothing on a later start. `john status` and `/status` show
+  `Tidied N outdated tasks from old messages` for that run (`area=tasks code=tidied_old n=<count>`).
+- A task cancelled before its new-task notice went out gets no notice.
+
 ## Typed memory as a retrieval source, and the message's own time (D4.14b, phase 2)
 
 - **Migration 026.** `retrieval_chunks` is rebuilt (SQLite cannot widen a CHECK): the `memory` corpus

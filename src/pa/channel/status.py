@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from pa.channel.owner_text import label
 from pa.core.ids import ActionId, ConnectionId, FactId
 from pa.core.models import (
     ActionState,
@@ -35,6 +36,15 @@ PENDING_ACTION_STATES = (
     ActionState.DISPATCHING,
     ActionState.UNKNOWN,
 )
+
+
+# The supervisor's one-time tidy of tasks made from old messages leaves this standing note in its
+# health lines (counts only); `john status` and `/status` show it for that run and no later one.
+TIDIED_NOTE = "tidied"
+
+
+def tidied_text(count: int, language: str | None = None) -> str:
+    return label("tidied_old_tasks", language).format(n=count)
 
 
 @dataclass(frozen=True, slots=True)

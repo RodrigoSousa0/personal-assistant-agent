@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from pa.agents.context_budget import TRIAGE_BUDGET
@@ -46,6 +46,7 @@ from pa.memory.travel_slots import (
     SlotFact,
     TravelCommand,
 )
+from pa.obligations.staleness import gate_reason, newest_time
 
 logger = logging.getLogger(__name__)
 # A bill or a deadline falls due at the end of its day; a meeting or a trip on a date does not.
@@ -260,8 +261,15 @@ def _owner_committed(
     return False
 
 
+DEFAULT_UNDATED_MAX_AGE = timedelta(days=14)
+SKIPPED_PREFIX = "skipped:"
+
+
 def derive_command(
-    context: TriageContext, answer: TriageExtraction, requested_at: datetime
+    context: TriageContext,
+    answer: TriageExtraction,
+    requested_at: datetime,
+    undated_max_age: timedelta = DEFAULT_UNDATED_MAX_AGE,
 ) -> tuple[ObligationLinkCommand | None, tuple[str, ...]]:
     evidence: list[EvidenceRef] = []
     notes: list[str] = []
@@ -329,6 +337,15 @@ def derive_command(
                 when_key = normalise_when(f"{escaped}|{_resolved_key(resolved)}")
             else:
                 logger.info("due quote left unresolved: %s", resolved.reasons[0].value)
+    if intent is LinkIntent.UPSERT:
+        # Old mail about a date that has passed, or about nothing dated at all, is history and
+        # not a task. Dates and types only; a cancellation is never judged (an old "cancelled"
+        # still closes things), and a future date from old mail still counts.
+        stale = gate_reason(
+            due, newest_time(m.event for m in context.new), requested_at, undated_max_age
+        )
+        if stale is not None:
+            return None, (*notes, SKIPPED_PREFIX + stale.replace(":", "_"))
     window = context.window
     command = ObligationLinkCommand(
         owner_id=window.owner_id,

@@ -23,7 +23,7 @@ from typing import Literal, Protocol
 import httpx
 
 from pa.channel.cli import Inbox, read_inbox
-from pa.channel.status import StatusSnapshot, pending_actions, read_status
+from pa.channel.status import TIDIED_NOTE, StatusSnapshot, pending_actions, read_status
 from pa.channel.telegram import TOKEN_KEY, TelegramFiles, load_binding
 from pa.cli import voice
 from pa.cli.render import (
@@ -898,6 +898,11 @@ def _runtime_line_rows(
                     area="runtime",
                     code="component_failing" if failing else "not_ready",
                 )
+            )
+            continue
+        if name == TIDIED_NOTE and not failing:
+            rows.append(
+                VRow(Marker.DONE, "Tidied", detail, kind="info", area="tasks", code="tidied")
             )
             continue
         label = _COMPONENT_LABELS.get(name)

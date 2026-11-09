@@ -153,6 +153,13 @@ class Settings(BaseSettings):
         description="The same for Gmail message text. The calendar's event text is never dropped.",
     )
 
+    triage_undated_max_age_days: int = Field(
+        default=14,
+        ge=1,
+        le=3650,
+        description="A message older than this many days that names no date is read as history "
+        "and makes no task. Mail about a date that has passed is skipped after 48 hours.",
+    )
     new_task_notices_per_hour: PositiveInt = Field(
         default=10,
         description="At most this many new-task notices go to the control chat in any rolling "

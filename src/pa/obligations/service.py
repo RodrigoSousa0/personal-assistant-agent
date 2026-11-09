@@ -50,6 +50,7 @@ from pa.core.models import (
     TemporalPrecision,
     TimeWindow,
     TransitionCommand,
+    TrustedChannel,
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
@@ -814,6 +815,52 @@ class ObligationService:
             self._repo.insert_event(conn, cancelled, current.state, "owner_dismissed", None, ())
             self._repo.cancel_reminders(conn, ctx.owner_id, cancelled.obligation_id, None)
             return cancelled
+
+    def cancel_unattended(
+        self,
+        ctx: TrustedContext,
+        obligation_id: str,
+        *,
+        expected_revision: int,
+        reason: str,
+        now: datetime,
+    ) -> bool:
+        """Cancel a suggestion nobody decided (the stale-suggestion sweep and the one-time tidy).
+
+        Only the worker does this, and only to an extracted obligation that is still proposed or
+        active: never to one the owner wrote. Returns False, changing nothing, when the
+        obligation is gone, not eligible or changed since it was read (`stale_revision`): the
+        sweep skips it and never forces."""
+        if ctx.channel is not TrustedChannel.WORKER:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "only the worker expires suggestions")
+        if reason not in {"expired_unanswered", "stale_on_arrival"}:
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown expiry reason")
+        with self._store.writer.transaction() as conn:
+            current = self._repo.get(conn, ctx.owner_id, obligation_id)
+            if (
+                current is None
+                or current.state not in {ObligationState.PROPOSED, ObligationState.ACTIVE}
+                or is_owner_authored(current)
+            ):
+                return False
+            try:
+                cancelled = current.transitioned(
+                    TransitionCommand(
+                        obligation_id=current.obligation_id,
+                        expected_revision=expected_revision,
+                        to_state=ObligationState.CANCELLED,
+                        reason=reason,
+                        requested_at=max(now, current.updated_at),
+                    )
+                )
+            except PaError as exc:
+                if exc.category is ErrorCategory.STALE_REVISION:
+                    return False
+                raise
+            self._repo.update(conn, cancelled, current.revision)
+            self._repo.insert_event(conn, cancelled, current.state, reason, None, ())
+            self._repo.cancel_reminders(conn, ctx.owner_id, cancelled.obligation_id, None)
+            return True
 
     # --- receipt-driven closure (D6.4) ------------------------------------------------------
 

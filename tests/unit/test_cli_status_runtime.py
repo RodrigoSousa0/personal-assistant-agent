@@ -407,3 +407,24 @@ def test_the_telegram_status_lines_carry_no_command() -> None:
     lines = _runtime_lines(replace(RUNNING, lines=(LIMITED_LINE,)))
     assert any("rate limited on messages.get" in x for x in lines)
     assert not any("onboard" in x for x in lines)
+
+
+# --- D3.x: the one-time tidy of tasks made from old messages ---------------------------------
+
+
+def test_the_tidy_note_is_an_info_row_with_the_count_and_no_problem() -> None:
+    inputs = with_lines("tidied: Tidied 2 outdated tasks from old messages")
+    (row,) = [r for r in rows_of(inputs) if r.code == "tidied"]
+    assert row.kind == "info" and row.marker is Marker.DONE
+    assert row.detail == "Tidied 2 outdated tasks from old messages"
+    assert problems_of(inputs) == problems_of(with_lines())
+
+
+def test_the_telegram_status_shows_the_tidy_note_as_a_runtime_line() -> None:
+    from pa.channel.commands import _runtime_lines  # pyright: ignore[reportPrivateUsage]
+
+    lines = _runtime_lines(
+        replace(RUNNING, lines=("tidied: Tidied 2 outdated tasks from old messages",))
+    )
+    assert lines[0] == "Runtime: running"
+    assert "Tidied 2 outdated tasks from old messages" in lines[1]

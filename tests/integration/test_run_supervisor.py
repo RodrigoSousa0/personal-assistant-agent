@@ -17,7 +17,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -49,9 +49,11 @@ from pa.core.models import (
     LinkOutcome,
     LinkResult,
     ObligationLinkCommand,
+    ObligationState,
     ProviderPage,
     RuntimeMode,
     SyncBatch,
+    TimeWindow,
     TrustedChannel,
     TrustedContext,
     issue_trusted_context,
@@ -61,6 +63,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.runs import RunRepository
 from pa.db.store import Store, open_store
 from pa.db.sync import SyncRepository
+from pa.obligations.service import ObligationService
 from pa.ops.backup import create_backup, instance_lock, list_backups, restore_backup, verify_backup
 from pa.ops.config import Settings
 from pa.ops.deletion_manifest import MANIFEST_FILE_NAME, open_deletion_manifest
@@ -1962,3 +1965,72 @@ async def test_a_rate_limited_sync_logs_the_call_reason_header_and_backoffs_and_
     assert why and why[0].count == 3
     assert why[0].ref == "why_userRateLimitExceeded.no_retry_after.messages.get"
     assert any(r is not None and r.code == "rate_limited" for r in records)
+
+
+# --- D3.x: tasks made from history ------------------------------------------------------------
+
+
+def _edit_world(db: Path, sql: str, *args: object) -> None:
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(sql, args)
+        conn.commit()
+
+
+@pytest.mark.anyio
+async def test_the_one_time_tidy_runs_at_start_once_and_the_status_says_so(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="pa.activity")
+    rig, world, _ = world_rig(tmp_path)
+    # The world's task was made from a message at T0; saying it was created 60 days later makes
+    # it a task made from old, undated mail, as earlier versions did.
+    _edit_world(
+        rig.db,
+        "UPDATE obligations SET created_at = ?, updated_at = ? WHERE obligation_id = ?",
+        (world.clock.now() + timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z",
+        (world.clock.now() + timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z",
+        world.obligation_id,
+    )
+    async with running(rig.supervisor(WORLD_OWNER)) as sup:
+        obligation = ObligationService(sup.store).get_obligation(sup.ctx, world.obligation_id)
+        assert obligation is not None and obligation.state is ObligationState.CANCELLED
+        events = ObligationService(sup.store).history(sup.ctx, world.obligation_id)
+        assert events[-1].reason == "stale_on_arrival"
+        assert "tidied: Tidied 1 outdated tasks from old messages" in sup.health.status_lines()
+    lines = [r.getMessage() for r in caplog.records if r.name == "pa.activity"]
+    assert any("area=tasks code=tidied_old n=1" in line for line in lines)
+
+    # The next start finds nothing: no second line, no second log entry.
+    caplog.clear()
+    rig2 = make_rig(tmp_path, db=rig.db, start=world.clock.now())
+    async with running(rig2.supervisor(WORLD_OWNER)) as sup:
+        assert not any(line.startswith("tidied:") for line in sup.health.status_lines())
+    assert not any("code=tidied_old" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_the_prune_pass_expires_a_stale_proposal_and_logs_counts_only(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="pa.activity")
+    rig, world, _ = world_rig(tmp_path)
+    due = TimeWindow(
+        start_day=date(2026, 10, 1),
+        end_day=date(2026, 10, 2),
+        zone="Europe/Brussels",
+        uncertain=False,
+    )
+    _edit_world(
+        rig.db,
+        "UPDATE obligations SET state = 'proposed', due_json = ? WHERE obligation_id = ?",
+        due.model_dump_json(),
+        world.obligation_id,
+    )
+    async with running(rig.supervisor(WORLD_OWNER)) as sup:
+        await rig.vt.run_for(timedelta(minutes=1))
+        service = ObligationService(sup.store)
+        found = service.get_obligation(sup.ctx, world.obligation_id)
+        assert found is not None and found.state is ObligationState.CANCELLED
+        assert service.history(sup.ctx, world.obligation_id)[-1].reason == "expired_unanswered"
+    lines = [r.getMessage() for r in caplog.records if r.name == "pa.activity"]
+    assert any("area=tasks code=expired n=1" in line for line in lines)

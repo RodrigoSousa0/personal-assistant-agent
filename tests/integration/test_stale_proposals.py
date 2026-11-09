@@ -1,0 +1,323 @@
+"""D3.x: undecided suggestions tidy themselves, and tasks made from history are tidied once.
+
+The D6 synthetic world: its source events are all written at T0, so an obligation created
+later than that is "made from old mail". Synthetic data only.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
+from pa.channel.status import TIDIED_NOTE, tidied_text
+from pa.core.models import (
+    LinkIntent,
+    Obligation,
+    ObligationKind,
+    ObligationLinkCommand,
+    ObligationState,
+    TimeWindow,
+    TrustedChannel,
+    TrustedContext,
+    normalise_when,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
+from pa.db.obligations import ObligationRepository
+from pa.obligations.service import ObligationService
+from pa.obligations.staleness import (
+    EXPIRY_BATCH,
+    TidyReport,
+    expire_unanswered,
+    tidy_stale_on_arrival,
+)
+from tests.integration.d6_support import (
+    CONTROL_CONN,
+    FAMILY,
+    OWNER,
+    SOURCE_CONN,
+    T0,
+    World,
+    _evidence,  # pyright: ignore[reportPrivateUsage] - the world's own synthetic evidence
+    build_world,
+    count,
+    ctx,
+    rows,
+)
+
+LATER = T0 + timedelta(days=60)
+MAX_AGE = timedelta(days=14)
+WORKER = ctx(channel=TrustedChannel.WORKER)
+
+
+@pytest.fixture
+def w(tmp_path: Path) -> Iterator[World]:
+    world = build_world(tmp_path)
+    yield world
+    world.store.close()
+
+
+def past(days: int, *, now: datetime = LATER) -> TimeWindow:
+    """A due day `days` before `now`, the resolver's way (the end day is one after)."""
+    day = (now - timedelta(days=days)).date()
+    return TimeWindow(
+        start_day=day, end_day=day + timedelta(days=1), zone="Europe/Brussels", uncertain=False
+    )
+
+
+def make(
+    w: World,
+    name: str,
+    due: TimeWindow,
+    *,
+    state: ObligationState = ObligationState.PROPOSED,
+    created: datetime = LATER,
+    evidence: int = 2,
+) -> str:
+    """One extracted obligation created at `created` from the world's evidence event."""
+    window = f"win_{name}"
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO conversation_windows (window_id, owner_id, connection_id, resource_id,"
+            " state, opened_at, last_event_at, total_bytes, closed_at, close_reason)"
+            " VALUES (?, ?, ?, ?, 'closed', ?, ?, 10, ?, 'quiet')",
+            (window, OWNER, SOURCE_CONN, FAMILY, to_text(T0), to_text(T0), to_text(T0)),
+        )
+    result = w.obligations.create_or_link(
+        w.ctx,
+        ObligationLinkCommand(
+            owner_id=OWNER,
+            connection_id=SOURCE_CONN,
+            resource_id=FAMILY,
+            window_id=window,
+            intent=LinkIntent.UPSERT,
+            kind=ObligationKind.MEETING,
+            state=state,
+            tentative=True,
+            title=f"Synthetic {name}",
+            due=due,
+            when_key=normalise_when(name),
+            evidence=(_evidence(evidence),),
+            requested_at=created,
+        ),
+    )
+    assert result.obligation_id is not None
+    return result.obligation_id
+
+
+def state_of(w: World, obligation_id: str) -> ObligationState:
+    found = w.obligations.get_obligation(w.ctx, obligation_id)
+    assert found is not None
+    return found.state
+
+
+def reasons(w: World, obligation_id: str) -> list[str]:
+    return [e.reason for e in w.obligations.history(w.ctx, obligation_id)]
+
+
+def sweep(w: World, at: datetime = LATER, limit: int = EXPIRY_BATCH) -> int:
+    return expire_unanswered(w.store, WORKER, at, limit)
+
+
+# --- the expiry sweep -------------------------------------------------------------------------
+
+
+def test_a_proposal_whose_date_ended_eight_days_ago_expires_with_its_reason(w: World) -> None:
+    stale = make(w, "stale", past(9))  # the resolver's day window ended 8 days ago
+    assert sweep(w) == 1
+    assert state_of(w, stale) is ObligationState.CANCELLED
+    assert reasons(w, stale)[-1] == "expired_unanswered"
+
+
+def test_a_proposal_six_days_past_is_left_alone(w: World) -> None:
+    fresh = make(w, "fresh", past(6))
+    assert sweep(w) == 0
+    assert state_of(w, fresh) is ObligationState.PROPOSED
+
+
+def test_an_undecided_undated_proposal_expires_only_after_thirty_days(w: World) -> None:
+    undated = make(w, "undated", TimeWindow(label="Natal", uncertain=True), created=T0)
+    assert sweep(w, T0 + timedelta(days=29)) == 0
+    assert sweep(w, T0 + timedelta(days=31)) == 1
+    assert state_of(w, undated) is ObligationState.CANCELLED
+
+
+def test_a_future_proposal_never_expires(w: World) -> None:
+    future = make(w, "future", past(-20), created=T0)
+    assert sweep(w, LATER) == 0
+    assert state_of(w, future) is ObligationState.PROPOSED
+
+
+def test_an_owner_accepted_task_is_never_touched_however_old(w: World) -> None:
+    accepted = make(w, "accepted", past(30))
+    revision = w.obligations.get_obligation(w.ctx, accepted)
+    assert revision is not None
+    w.obligations.decide_proposed(
+        w.ctx, accepted, accept=True, expected_revision=revision.revision, now=LATER
+    )
+    assert sweep(w, LATER + timedelta(days=100)) == 0
+    assert state_of(w, accepted) is ObligationState.ACTIVE
+
+
+def test_an_active_task_is_not_a_suggestion_and_is_not_expired(w: World) -> None:
+    active = make(w, "active", past(30), state=ObligationState.ACTIVE)
+    assert sweep(w) == 0
+    assert state_of(w, active) is ObligationState.ACTIVE
+
+
+def test_a_proposal_changed_since_it_was_read_is_skipped_never_forced(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale = make(w, "racing", past(30))
+    real = ObligationRepository.list_obligations
+
+    def read_then_change(
+        self: ObligationRepository, ctx: TrustedContext, state: ObligationState | None = None
+    ) -> tuple[Obligation, ...]:
+        found = real(self, ctx, state)
+        with w.store.writer.transaction() as conn:
+            conn.execute("UPDATE obligations SET revision = revision + 1 WHERE state = 'proposed'")
+        return found
+
+    monkeypatch.setattr(ObligationRepository, "list_obligations", read_then_change)
+    assert sweep(w) == 0
+    monkeypatch.undo()
+    assert state_of(w, stale) is ObligationState.PROPOSED
+    assert sweep(w) == 1  # the next pass reads the new revision and cancels it
+
+
+def test_the_sweep_is_idempotent_and_bounded(w: World) -> None:
+    ids = [make(w, f"old{n}", past(30)) for n in range(5)]
+    assert sweep(w, limit=2) == 2
+    assert sweep(w, limit=2) == 2
+    assert sweep(w, limit=2) == 1
+    assert sweep(w) == 0
+    assert all(state_of(w, i) is ObligationState.CANCELLED for i in ids)
+
+
+def test_expiry_cancels_the_reminders_of_what_it_closes(w: World) -> None:
+    stale = make(w, "stale", past(30))
+    with w.store.writer.transaction() as conn:
+        w.obligations._derive_reminder(  # pyright: ignore[reportPrivateUsage] - a pending reminder to cancel
+            conn,
+            w.obligations.get_obligation(w.ctx, stale).model_copy(  # pyright: ignore[reportOptionalMemberAccess]
+                update={"state": ObligationState.ACTIVE}
+            ),
+            LATER,
+        )
+    assert count(w.store, "jobs", "obligation_id = ? AND state = 'pending'", stale) >= 1
+    assert sweep(w) == 1
+    assert count(w.store, "jobs", "obligation_id = ? AND state = 'pending'", stale) == 0
+
+
+def test_only_the_worker_may_expire(w: World) -> None:
+    stale = make(w, "stale", past(30))
+    with pytest.raises(PaError) as caught:
+        ObligationService(w.store).cancel_unattended(
+            w.ctx, stale, expected_revision=1, reason="expired_unanswered", now=LATER
+        )
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert state_of(w, stale) is ObligationState.PROPOSED
+
+
+# --- the one-time tidy ------------------------------------------------------------------------
+
+
+def tidy(w: World) -> TidyReport:
+    return tidy_stale_on_arrival(w.store, WORKER, LATER, MAX_AGE)
+
+
+def test_the_tidy_cancels_what_would_have_failed_the_gate_and_keeps_the_rest(w: World) -> None:
+    # The world's own obligation is undated and was created at T0, from a message at T0: fine.
+    gone = make(w, "gone", past(20), state=ObligationState.ACTIVE)  # past date, mail 60 days old
+    undated = make(w, "undated", TimeWindow(label="Natal", uncertain=True), created=LATER)
+    coming = make(w, "coming", past(-30), state=ObligationState.ACTIVE)  # old mail, future date
+    report = tidy(w)
+    assert (report.examined, report.cancelled) == (4, 2)
+    assert state_of(w, gone) is ObligationState.CANCELLED
+    assert reasons(w, gone)[-1] == "stale_on_arrival"
+    assert state_of(w, undated) is ObligationState.CANCELLED
+    assert state_of(w, coming) is ObligationState.ACTIVE
+    assert state_of(w, w.obligation_id) is ObligationState.ACTIVE
+
+
+def test_the_tidy_never_touches_a_decided_or_owner_written_task(w: World) -> None:
+    accepted = make(w, "accepted", past(20))
+    current = w.obligations.get_obligation(w.ctx, accepted)
+    assert current is not None
+    w.obligations.decide_proposed(
+        w.ctx, accepted, accept=True, expected_revision=current.revision, now=LATER
+    )
+    owned = w.obligations.create_owner_authored(
+        ctx(channel=TrustedChannel.OWNER_CHAT),
+        connection_id=CONTROL_CONN,
+        chat_id="control",
+        message_id="owner_msg_1",
+        title="Write the synthetic report",
+        due=past(20),
+        at=T0,
+        now=LATER,
+    ).obligation
+    assert tidy(w).cancelled == 0
+    assert state_of(w, accepted) is ObligationState.ACTIVE
+    assert state_of(w, owned.obligation_id) is ObligationState.ACTIVE
+
+
+def test_a_task_whose_source_time_cannot_be_found_is_left_alone(w: World) -> None:
+    orphan = make(w, "orphan", past(20), state=ObligationState.ACTIVE)
+    with w.store.writer.transaction() as conn:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute(
+            "UPDATE source_events SET anchor_json = ? WHERE event_id = 'evt_2'",
+            ('{"precision":"unknown","provenance":"unknown","at":null,"day":null,"zone":null}',),
+        )
+        conn.execute("UPDATE source_events SET source_created_at = NULL WHERE event_id = 'evt_2'")
+    assert tidy(w).cancelled == 0
+    assert state_of(w, orphan) is ObligationState.ACTIVE
+
+
+def test_the_tidy_is_state_based_so_a_second_run_finds_nothing(w: World) -> None:
+    make(w, "gone", past(20), state=ObligationState.ACTIVE)
+    assert tidy(w).cancelled == 1
+    assert tidy(w).cancelled == 0
+
+
+# --- notices ----------------------------------------------------------------------------------
+
+
+def test_an_obligation_cancelled_before_its_notice_pass_gets_no_notice(w: World) -> None:
+    stale = make(w, "stale", past(30), created=w.clock.now())
+    w.clock.advance(timedelta(minutes=1))
+    assert expire_unanswered(w.store, WORKER, w.clock.now() + timedelta(days=100)) == 1
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock)
+    assert all(stale not in record.text for record in w.channel.log)
+    # The world's own, still-live obligation is announced as before.
+    assert any(w.obligation_id in record.text for record in w.channel.log)
+    assert count(w.store, "actions", "obligation_id = ?", stale) == 0
+    assert deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock) == NewTaskReport()
+
+
+def test_the_status_line_is_catalogued_in_both_languages_and_content_free() -> None:
+    assert tidied_text(3) == "Tidied 3 outdated tasks from old messages"
+    assert tidied_text(3, "pt-PT") == "Limpei 3 tarefas desatualizadas de mensagens antigas"
+    assert TIDIED_NOTE == "tidied"
+
+
+def test_the_expiry_reason_is_free_text_in_the_event_log(w: World) -> None:
+    stale = make(w, "stale", past(30))
+    sweep(w)
+    (event,) = rows(
+        w.store,
+        "SELECT reason, from_state, to_state FROM obligation_events"
+        " WHERE obligation_id = ? AND revision = 2",
+        stale,
+    )
+    assert (event["reason"], event["from_state"], event["to_state"]) == (
+        "expired_unanswered",
+        "proposed",
+        "cancelled",
+    )
