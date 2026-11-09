@@ -50,6 +50,7 @@ from pa.channel.tools_commands import ToolsService
 from pa.channel.transport_language import cli_language
 from pa.cli import appearance, screens, voice
 from pa.cli.console import RichConsole
+from pa.cli.keyboard import KeyboardFactory, default_keyboard, interactive_ui, menus_enabled
 from pa.cli.lazy_ask import LazyCliAsk
 from pa.cli.lifecycle import LifecycleContext, run_uninstall, run_update
 from pa.cli.local_channel import NO_ENTITY, LocalOwnerChannel
@@ -71,6 +72,7 @@ from pa.cli.prefs import CliPrefs, PrefsLoad, load_prefs
 from pa.cli.render import Marker, Ui, t
 from pa.cli.service import ServiceContext, run_service
 from pa.cli.session import (
+    AppearanceHook,
     SessionServices,
     default_history_path,
     readline_or_none,
@@ -78,6 +80,7 @@ from pa.cli.session import (
     run_session,
 )
 from pa.cli.theme import Role
+from pa.cli.uiports import Keyboard, MenuPort, PromptRelay
 from pa.cli.views import (
     LogEntry,
     OllamaProbe,
@@ -299,6 +302,9 @@ class ProgramSeams:
     service: ServiceHost | None = None  # the Task Scheduler seam of `john service` (D11.3c)
     install: InstallHost | None = None  # the installed command: update, uninstall, doctor (D11.5)
     mcp_limits: Limits | None = None  # shorter time limits for the MCP runner in a test (D11.7e)
+    # Builds the prompt, menus and key watcher (D11.9c, D11.9d); None: prompt_toolkit through
+    # `pa.cli.keyboard.default_keyboard`. A test passes a scripted one.
+    keyboard: KeyboardFactory | None = None
 
 
 # --- the parser --------------------------------------------------------------------------------
@@ -558,6 +564,9 @@ class World:
     minimal: bool
     env_path: Path
     ollama_transport: httpx.BaseTransport | None
+    # The y/N of a change the chat agent asked the owner to confirm goes through this relay; the
+    # session puts a card with No focused in it while its keyboard is live (D11.9d).
+    relay: PromptRelay
 
     def status_inputs(self, probe: bool) -> StatusInputs:
         """The dashboard inputs. `probe` asks the loopback Ollama (2 s at most); the banner does
@@ -631,8 +640,11 @@ def open_world(
         # One service for the session's commands and for the ask path's `add_site` action: the
         # pending confirmation codes live in it.
         sites = build_sites_service(store, clock, settings)
+        relay = PromptRelay(seams.read or input)
         ask = LazyCliAsk(
-            _ask_builder(settings, owner, store, secrets, ctx, clock, control, seams, db, sites),
+            _ask_builder(
+                settings, owner, store, secrets, ctx, clock, control, seams, db, sites, relay
+            ),
             available=control is not None,
             db_path=db,
         )
@@ -665,6 +677,7 @@ def open_world(
             minimal,
             _env_path(seams),
             seams.ollama_transport,
+            relay,
         )
     except BaseException:
         store.close()
@@ -730,6 +743,7 @@ def _ask_builder(
     seams: ProgramSeams,
     db: Path,
     sites: SitesService | None = None,
+    relay: PromptRelay | None = None,
 ) -> Callable[[], CliAsk | None]:
     def build() -> CliAsk | None:
         factory = seams.ask_deps
@@ -750,7 +764,7 @@ def _ask_builder(
             store,
             clock,
             calendar_writers(None if parts is None else parts.calendar),
-            prompt=seams.read or input,
+            prompt=relay or seams.read or input,
             interactive=_stdin_tty(seams),
             language=cli_language(),
         )
@@ -803,7 +817,12 @@ def _ui(args: argparse.Namespace, seams: ProgramSeams, settings: Settings | None
     return build_ui(stream, seams.env, flags_from_args(args), prefs=_prefs(seams, settings).prefs)
 
 
-def _services(world: World, seams: ProgramSeams) -> SessionServices:
+def _services(
+    world: World,
+    seams: ProgramSeams,
+    args: argparse.Namespace | None = None,
+    ui: Ui | None = None,
+) -> SessionServices:
     return SessionServices(
         store=world.store,
         channel=world.channel,
@@ -811,7 +830,55 @@ def _services(world: World, seams: ProgramSeams) -> SessionServices:
         status_inputs=world.status_inputs,
         minimal=world.minimal,
         history_path=default_history_path(world.settings.data_dir) if seams.history else None,
+        language=cli_language(),
+        quiet=world.settings.quiet_hours,
+        appearance=None if args is None or ui is None else _appearance_hook(args, seams, world, ui),
+        relay=world.relay,
     )
+
+
+def _onboarding_menus(args: argparse.Namespace, seams: ProgramSeams, ui: Ui) -> MenuPort | None:
+    """The menus of `john onboard`: no database or settings may exist yet, so only the saved
+    preferences of the environment's data folder are read."""
+    keyboard = _keyboard(args, seams, None, ui)
+    return None if keyboard is None else keyboard.menus
+
+
+def _appearance_hook(
+    args: argparse.Namespace, seams: ProgramSeams, world: World, ui: Ui
+) -> AppearanceHook:
+    """`/skin` and `/theme` inside the session: where `cli.json` lives, how to read it again, and
+    how to build the profile and console its new content gives."""
+    stream = seams.stdout if seams.stdout is not None else sys.stdout
+    env = seams.env if seams.env is not None else os.environ
+
+    def load() -> PrefsLoad:
+        return _prefs(seams, world.settings)
+
+    def rebuild() -> Ui:
+        return build_ui(stream, seams.env, flags_from_args(args), prefs=load().prefs)
+
+    return AppearanceHook(world.settings.data_dir, load, env, rebuild)
+
+
+def _keyboard(
+    args: argparse.Namespace, seams: ProgramSeams, settings: Settings | None, ui: Ui
+) -> Keyboard | None:
+    """The prompt, menus and key watcher for this session, or None for the typed session: not on
+    a terminal, a screen reader, `TERM=dumb` or when prompt_toolkit cannot be used (v2 5.1)."""
+    env = seams.env if seams.env is not None else os.environ
+    if not interactive_ui(ui.profile, stdin_tty=_stdin_tty(seams), env=env):
+        return None
+    menus_on = menus_enabled(
+        pref=_prefs(seams, settings).prefs.menus,
+        flag=bool(getattr(args, "no_menus", False)),
+        env=env,
+    )
+    history = (
+        default_history_path(settings.data_dir) if seams.history and settings is not None else None
+    )
+    factory = seams.keyboard or default_keyboard
+    return factory(ui.profile, menus_on, history)
 
 
 def run_program_command(
@@ -881,14 +948,18 @@ def _dispatch(
             return _status(args, world, ui, _writer(seams))
         if name in _JSON_VERBS and getattr(args, "json", False):
             return _view_json(name, args, world, _writer(seams))
-        services = _services(world, seams)
+        services = _services(world, seams, args, ui)
         if name == "session":
+            keyboard = _keyboard(args, seams, world.settings, ui)
+            typing = keyboard is None or keyboard.prompt is None
             return run_session(
                 services,
                 ui,
                 read,
                 interactive=_stdin_tty(seams),
-                readline_module=readline_or_none() if seams.history else None,
+                # prompt_toolkit keeps its own history; readline is the typed session's.
+                readline_module=readline_or_none() if seams.history and typing else None,
+                keyboard=keyboard,
             )
         if name == "sources" and args.sources_command == "recheck-mail":
             return _recheck_mail(world, ui, seams)
@@ -1489,6 +1560,8 @@ def run_onboard_command(
             read=seams.read or input,
             read_secret=seams.read_secret or _hidden_input,
             stdin_tty=tty,
+            # Keyboard menus for the answers (D11.9d); None where the terminal cannot run them.
+            menus=_onboarding_menus(args, seams, ui),
         )
         return default_run(
             section,

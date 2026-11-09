@@ -166,7 +166,14 @@ def draw_john_help(ui: Ui, text: str, groups: Sequence[str], *, version: str = _
             ui.line(t(line)) if line else ui.blank()
 
 
-def draw_banner(ui: Ui, view: BannerView, *, tab_hint: bool, version: str = __version__) -> None:
+def draw_banner(
+    ui: Ui,
+    view: BannerView,
+    *,
+    tab_hint: bool,
+    version: str = __version__,
+    keys_hint: bool = False,
+) -> None:
     demo = view.mode == "fixture"
     facts = banner_facts(
         ui, "John AI", mode=view.mode, owner=view.owner, now=view.now, version=version
@@ -190,7 +197,13 @@ def draw_banner(ui: Ui, view: BannerView, *, tab_hint: bool, version: str = __ve
         ui.line(line, hang=2)
     ui.blank()
     hint = "Type `/help` for commands, `/quit` to leave."
-    if tab_hint:
+    if keys_hint:
+        # prompt_toolkit runs: the hint names its keys (v2 section 2.2). Without it the v1 hint.
+        hint = (
+            "Ask anything, or type `/` for commands. `Tab` completes, "
+            f"`{ui.glyphs.updown[0]}` recalls, `Esc` closes."
+        )
+    elif tab_hint:
         hint += " Tab completes commands and IDs."
     ui.line(ui.copy_line(hint))
 

@@ -1,0 +1,5 @@
+  : Calendar  looked at your calendar
+  : Calendar  worked on a new event, it did not work
+  : Web       searched the web, not repeated
+  : Notes     looked at your notes
+  : Tool      used a tool

@@ -39,6 +39,7 @@ from pa.cli.screens import (
     styled_detail,
 )
 from pa.cli.theme import Role, readline_safe, strip_paste_markers
+from pa.cli.uiports import MenuPort
 from pa.cli.views import DOCTOR_NAMES
 from pa.ops.onboard import (
     CHECKS_FINE,
@@ -93,7 +94,12 @@ class RichConsole:
         stdin_tty: bool = True,
         monotonic: Callable[[], float] = time.monotonic,
         qr_writer: Callable[[bytes, IO[str]], None] | None = None,
+        menus: MenuPort | None = None,
     ) -> None:
+        # Keyboard menus for the answers (v2 section 3.7): only another way to answer. The pinned
+        # question text stays the header, and without menus, or without a terminal, every question
+        # is the typed one it always was.
+        self._menus = menus
         self._qr_writer = qr_writer or _segno_writer
         self._ui = ui
         self._sections = tuple(s for s in sections if s != "next")
@@ -599,10 +605,37 @@ class RichConsole:
             self._ui.console.print(line, end="", soft_wrap=True)
         return strip_paste_markers(self._read_secret(readline_safe(captured.get())))
 
+    def check_many(self, title: str, rows: Sequence[str]) -> tuple[int, ...] | None:
+        """The checklist of the WhatsApp chats to leave out (v2 section 3.7): the indexes the
+        owner marked, `()` for none (Esc or Enter with nothing marked). None when there are no
+        menus, so the caller asks the typed question."""
+        if self._menus is None or not self._tty:
+            return None
+        self._clear_live()
+        self._stop_spinner()
+        self._open_heading()
+        return self._menus.check_many(title, rows)
+
+    def _menu_confirm(self, menus: MenuPort, prompt: str, *, default: bool) -> bool:
+        """A yes/no as a bar: Yes focused for a question that defaults to yes, a confirmation with
+        **No** focused otherwise. The question stays in the transcript with the answer after it.
+        Esc and Ctrl-C answer no."""
+        indent = " " * (2 if self._current is not None else 0)
+        if default:
+            picked = menus.choose(prompt, ("Yes", "No"), focus=0)
+            answer = picked == 0
+        else:
+            self._ui.line(t(indent, prompt))
+            answer = menus.confirm("Yes", "No", yes_keys=("y",))
+        self._ui.line(t(indent, prompt, " ", ("Yes" if answer else "No", Role.MUTED)))
+        return answer
+
     def confirm(self, prompt: str, *, default: bool = True) -> bool:
         self._clear_live()
         self._stop_spinner()
         self._open_heading()
+        if self._menus is not None and self._tty:
+            return self._menu_confirm(self._menus, prompt, default=default)
         hint = "[Y/n]" if default else "[y/N]"
         indent = " " * (2 if self._current is not None else 0)
         for _ in range(MAX_RETRIES * 4):

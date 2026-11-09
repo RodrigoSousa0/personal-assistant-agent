@@ -25,6 +25,7 @@ from pa.core.results import PaError
 from pa.ops.backup import LOCK_SUFFIX, instance_lock
 
 __all__ = [
+    "MODEL_STATES",
     "STATUS_FILE_SUFFIX",
     "RuntimeView",
     "lock_is_held",
@@ -40,6 +41,8 @@ MAX_STATUS_BYTES = 64 * 1024  # a real file is a few hundred bytes
 # The only states the supervisor writes. Anything else in the file is damage or tampering and is
 # shown as "unknown", never echoed.
 KNOWN_STATES = frozenset({"starting", "running", "stopped"})
+# What the supervisor may record of the local model (`RuntimeHealth.set_model` writes them).
+MODEL_STATES = frozenset({"resident", "loading", "unavailable"})
 
 
 def status_file_path(db_path: Path) -> Path:
@@ -85,6 +88,10 @@ class RuntimeView:
     state: str | None  # what the file says, even when stale
     updated_at: datetime | None
     lines: tuple[str, ...]
+    # What the supervisor last found of the local model (`resident`, `loading`, `unavailable`)
+    # and when: a record of its own model steps, never a live probe (D11.9c seam c).
+    model: str | None = None
+    model_checked_at: datetime | None = None
 
 
 def read_run_view(db_path: Path) -> RuntimeView:
@@ -109,4 +116,24 @@ def read_run_view(db_path: Path) -> RuntimeView:
             lines = tuple(
                 item[:_MAX_LINE_CHARS] for item in raw_lines[:_MAX_LINES] if isinstance(item, str)
             )
-    return RuntimeView(held, state, updated, lines if held else ())
+    model, model_at = _model_of(data)
+    return RuntimeView(held, state, updated, lines if held else (), model, model_at)
+
+
+def _model_of(data: dict[str, object] | None) -> tuple[str | None, datetime | None]:
+    """The model record of the status file; anything else in it is damage and reads as unknown."""
+    raw = None if data is None else data.get("model")
+    if not isinstance(raw, dict):
+        return None, None
+    state = raw.get("state")
+    if state not in MODEL_STATES:
+        return None, None
+    checked: datetime | None = None
+    stamp = raw.get("checked_at")
+    if isinstance(stamp, str):
+        try:
+            parsed = datetime.fromisoformat(stamp)
+        except ValueError:
+            parsed = None
+        checked = parsed if parsed is not None and parsed.tzinfo is not None else None
+    return str(state), checked

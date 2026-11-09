@@ -1,0 +1,6 @@
+healthy  | ● running │ model ✓ │ 2 sources ✓ │ quiet from 22:00 |
+ascii    | * running | model + | 2 sources + | quiet from 22:00 |
+whatsapp | ● running │ model ✓ │ ○ WhatsApp │ quiet from 22:00 |
+ascii    | * running | model + | o WhatsApp | quiet from 22:00 |
+problems | ○ not running │ model – │ ! Gmail +1 │ quiet from 22:00 |
+ascii    | o not running | model - | ! Gmail +1 | quiet from 22:00 |

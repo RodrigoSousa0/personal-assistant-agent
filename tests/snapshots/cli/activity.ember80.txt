@@ -1,0 +1,5 @@
+  <ESC>[38;2;163;158;147m┊<ESC>[0m <ESC>[38;2;163;158;147mCalendar  looked at your calendar<ESC>[0m
+  <ESC>[38;2;163;158;147m┊<ESC>[0m <ESC>[38;2;163;158;147mCalendar  worked on a new event, it did not work<ESC>[0m
+  <ESC>[38;2;163;158;147m┊<ESC>[0m <ESC>[38;2;163;158;147mWeb       searched the web, not repeated<ESC>[0m
+  <ESC>[38;2;163;158;147m┊<ESC>[0m <ESC>[38;2;163;158;147mNotes     looked at your notes<ESC>[0m
+  <ESC>[38;2;163;158;147m┊<ESC>[0m <ESC>[38;2;163;158;147mTool      used a tool<ESC>[0m

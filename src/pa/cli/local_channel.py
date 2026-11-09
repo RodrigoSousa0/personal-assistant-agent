@@ -21,10 +21,11 @@ then the handler refuses it with `source_unavailable`, which the session words a
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 
 from pa.actions.approvals import ApprovalService, ReissuedApproval
 from pa.channel.bare_commands import bare_command_reply
@@ -87,6 +88,16 @@ class AskPort(Protocol):
     def available(self) -> bool: ...
 
     def answer(self, text: str) -> str: ...
+
+
+class ReportingAskPort(Protocol):
+    """An ask path that reports its tool calls (`pa.cli.lazy_ask.LazyCliAsk`, which sets
+    `reports_activity`). The channel passes `on_activity` only to one of these, and only when
+    there is a callback, so a fake without it keeps working."""
+
+    def answer(
+        self, text: str, *, on_activity: Callable[[str, str | None], None] | None = None
+    ) -> str: ...
 
 
 @runtime_checkable
@@ -177,8 +188,12 @@ class LocalOwnerChannel:
         """Is there an ask path for free text (a paired Telegram control connection)?"""
         return self._ask is not None and self._ask.available
 
-    def run(self, text: str) -> LocalResult:
-        """Route `text` as the owner's line and run it. A refusal is its typed category."""
+    def run(
+        self, text: str, *, on_activity: Callable[[str, str | None], None] | None = None
+    ) -> LocalResult:
+        """Route `text` as the owner's line and run it. A refusal is its typed category.
+        `on_activity` (the session's activity lines) reaches only the ask path: it is told each
+        tool call's name and result category, never an argument or a result."""
         now = self._clock.now()
         message = InboundMessage(
             connection_id=self._config.control_connection_id,
@@ -204,7 +219,7 @@ class LocalOwnerChannel:
             if isinstance(routed, ToolsRequest):
                 return self._tools_request(routed)
             if isinstance(routed, OwnerQuestion):
-                answer = self._question(routed.message.text)
+                answer = self._question(routed.message.text, on_activity)
                 return LocalResult(
                     answer,
                     kind=ReplyKind.QUESTION,
@@ -260,10 +275,15 @@ class LocalOwnerChannel:
         ask = self._ask
         return ask.confirm_pending() if isinstance(ask, ConfirmingAskPort) else []
 
-    def _question(self, text: str) -> str:
+    def _question(
+        self, text: str, on_activity: Callable[[str, str | None], None] | None = None
+    ) -> str:
         if self._ask is None or not self._ask.available:
             return HELP_TEXT  # nothing to ask against: what Telegram answers without a model
-        return self._ask.answer(text)
+        ask = self._ask
+        if on_activity is not None and getattr(ask, "reports_activity", False):
+            return cast(ReportingAskPort, ask).answer(text, on_activity=on_activity)
+        return ask.answer(text)
 
     def reissue(self, action_id: str) -> ReissuedApproval:
         """A new one-use approval for one action still awaiting it (CLI only, by design)."""

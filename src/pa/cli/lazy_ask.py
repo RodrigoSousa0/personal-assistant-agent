@@ -31,6 +31,8 @@ class LazyCliAsk:
     connection); without it a question gets the help text, as in the Telegram loop without a
     conversation. While `pa run` is up it answers with `RUNNING_LINE` without building anything."""
 
+    reports_activity = True  # `answer` takes `on_activity` (the session's activity lines)
+
     def __init__(
         self,
         build: Callable[[], CliAsk | None],
@@ -47,14 +49,16 @@ class LazyCliAsk:
     def available(self) -> bool:
         return self._available
 
-    def answer(self, text: str) -> str:
+    def answer(
+        self, text: str, *, on_activity: Callable[[str, str | None], None] | None = None
+    ) -> str:
         if self._db is not None and lock_is_held(self._db):
             return RUNNING_LINE
         if self._real is None:
             self._real = self._build()
         if self._real is None:
             return HELP_TEXT
-        return self._real.answer(text)
+        return self._real.answer(text, on_activity=on_activity)
 
     def confirm_pending(self) -> list[str]:
         """The y/N prompts the last reply asked for, put to the owner now; nothing before the

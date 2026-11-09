@@ -262,7 +262,9 @@ def doctor_with_terminal(profile_name: str, *, prefs_problem: str | None = None)
 @pytest.mark.parametrize(
     "profile", ["strip80", "ember80", "narrow60", "ascii79", "sr80", "plain80"]
 )
-def test_doctor_terminal_group_snapshot(profile: str) -> None:
+def test_doctor_terminal_group_snapshot(profile: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The keyboard row reads the installed prompt_toolkit; the snapshot must not depend on the host.
+    monkeypatch.setattr(appearance, "prompt_toolkit_version", lambda: None)
     assert_snapshot("v2_doctor_terminal", drawn(profile, doctor_with_terminal(profile)), profile)
 
 

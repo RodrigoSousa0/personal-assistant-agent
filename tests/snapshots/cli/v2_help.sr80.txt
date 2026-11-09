@@ -25,5 +25,7 @@ Tools and sources
   /sites                 Web sites John AI may read: list, add, remove
 This session
   /help [command]        This list, or details for one command
+  /skin [name]           Choose the colours: ember, harbor, ansi or mono
+  /theme [mode]          Say whether your terminal background is dark or light
   /clear                 Clear the screen
   /quit                  Leave (Ctrl-D works too)

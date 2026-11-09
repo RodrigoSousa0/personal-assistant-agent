@@ -1647,12 +1647,29 @@ def _chat_line(number: int, row: ChatRow) -> str:
     return f"{number:>3}  {kind:<5} {row.short}  {_plural(row.events, 'message', 'messages')}"
 
 
+CHECKLIST_TITLE = "Is there a chat John AI should never read?"
+
+
+def _checklist_row(row: ChatRow) -> str:
+    kind = "group" if row.is_group else "chat"
+    return f"{kind:<5} {row.short}  {_plural(row.events, 'message', 'messages')}"
+
+
 def _pick_exclusions(ctx: OnboardContext, rows: Sequence[ChatRow]) -> tuple[ChatRow, ...]:
     """Show the chats, busiest first, and ask which to leave out. Enter or 0 leaves none out; `m`
     shows the rest. Every chat is read unless it is named here (AD-31): nothing is picked to opt
     in."""
     console = ctx.console
     ordered = sorted(rows, key=lambda row: (-row.events, row.short))
+    # A console with keyboard menus (D11.9d) offers a checklist of every chat instead of the typed
+    # numbers; it gives back the same rows the typed `1 3` would. None: ask the typed question.
+    checklist: Callable[[str, Sequence[str]], tuple[int, ...] | None] | None = getattr(
+        console, "check_many", None
+    )
+    if callable(checklist):
+        marked = checklist(CHECKLIST_TITLE, [_checklist_row(row) for row in ordered])
+        if marked is not None:
+            return tuple(ordered[index] for index in marked)
     shown = min(PICKER_SHOWN, len(ordered))
     console.say("Is there a chat John AI should never read? Busiest first:", kind="hint")
     for number, row in enumerate(ordered[:shown], start=1):

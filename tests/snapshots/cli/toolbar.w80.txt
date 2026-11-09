@@ -1,0 +1,6 @@
+healthy  | owner_demo │ ● running │ model ✓ │ 2 sources ✓ │ quiet from 22:00 |
+ascii    | owner_demo | * running | model + | 2 sources + | quiet from 22:00 |
+whatsapp | owner_demo │ ● running │ model ✓ │ ○ WhatsApp not connected │ quiet from 22:00 |
+ascii    | owner_demo | * running | model + | o WhatsApp not connected | quiet from 22:00 |
+problems | owner_demo │ ○ not running │ model – │ ! Gmail limited +1 │ quiet from 22:00 |
+ascii    | owner_demo | o not running | model - | ! Gmail limited +1 | quiet from 22:00 |

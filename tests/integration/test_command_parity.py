@@ -572,7 +572,13 @@ def test_the_cli_has_no_sender_to_claim_and_telegram_ignores_another_one(
     )
     assert len(telegram.adapter.log) == before  # no reply, no work
     assert state_of(telegram)[0] == ("obl_seed_1", ObligationState.PROPOSED.value)
-    assert list(inspect.signature(LocalOwnerChannel.run).parameters) == ["self", "text"]
+    # The one extra parameter is the session's activity callback (D11.9c: a tool name and a result
+    # category, nothing else); there is still no sender, owner or channel argument to claim.
+    assert list(inspect.signature(LocalOwnerChannel.run).parameters) == [
+        "self",
+        "text",
+        "on_activity",
+    ]
 
 
 def test_a_code_authored_refusal_says_the_same_in_both(

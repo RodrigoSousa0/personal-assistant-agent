@@ -27,5 +27,7 @@
   <ESC>[1m/sites<ESC>[0m                 Web sites John AI may read: list, add, remove
 <ESC>[1;38;2;249;199;79mThis session<ESC>[0m
   <ESC>[1m/help<ESC>[0m <ESC>[38;2;163;158;147m[command]<ESC>[0m        This list, or details for one command
+  <ESC>[1m/skin<ESC>[0m <ESC>[38;2;163;158;147m[name]<ESC>[0m           Choose the colours: ember, harbor, ansi or mono
+  <ESC>[1m/theme<ESC>[0m <ESC>[38;2;163;158;147m[mode]<ESC>[0m          Say whether your terminal background is dark or light
   <ESC>[1m/clear<ESC>[0m                 Clear the screen
   <ESC>[1m/quit<ESC>[0m                  Leave (Ctrl-D works too)

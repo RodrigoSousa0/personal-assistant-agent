@@ -47,6 +47,8 @@ the Odysseus source adaptation on 23 October 2026; its original license remains 
 | [playwright](https://pypi.org/project/playwright/) | Apache-2.0 | Read-only named synthetic browser workflows, dedicated profiles and request interception |
 | [numpy](https://pypi.org/project/numpy/) | BSD-3-Clause | Exact cosine similarity for the dense retrieval lane (AD-26); approved by Rodrigo 26 Oct 2026 |
 | [rich](https://pypi.org/project/rich/) 15.0 | MIT | Styled terminal output for the `john` command line (`src/pa/cli/`): text styles, the live spinner line and the colour system; layout is computed by this project; added by D11.2 |
+| [prompt_toolkit](https://pypi.org/project/prompt-toolkit/) 3.0.53 | BSD-3-Clause | Interactive `john` session on Windows and POSIX (`src/pa/cli/`): line editing, slash-command completion, history and the bottom toolbar; imported only by the interactive session and menus; added by D11.9c |
+| [wcwidth](https://pypi.org/project/wcwidth/) (prompt_toolkit dependency) | MIT | Terminal cell width of characters, used by prompt_toolkit; not imported by this project; added by D11.9c |
 
 ## Python packages (development only, not distributed)
 
