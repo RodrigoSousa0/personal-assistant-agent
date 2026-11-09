@@ -129,6 +129,7 @@ def add(
     handle: str = "contact",
     chat: str = "chat_a",
     zone: str | None = "Europe/Brussels",
+    seen_after: timedelta = timedelta(0),
 ) -> Any:
     count = len(store.events.list_events(ctx(owner)))
     at = T0 + timedelta(minutes=minute, seconds=count)
@@ -144,7 +145,7 @@ def add(
         provider_principal="synthetic",
         resource_id=chat,
         author_handle=handle,
-        observed_at=at,
+        observed_at=at + seen_after,  # when John first saw it: late for a first mailbox read
         content_hash=content_hash(text),
         anchor=TemporalAnchor(
             precision=TemporalPrecision.INSTANT,
@@ -156,7 +157,7 @@ def add(
     store.events.record_source_event(ctx(owner), event, text)
     windows = WindowRepository(store.db)
     window = windows.admit_event(ctx(owner), event.event_id).window
-    windows.close_due_windows(ctx(owner), at + timedelta(seconds=60))
+    windows.close_due_windows(ctx(owner), at + seen_after + timedelta(seconds=60))
     return windows.get_window(ctx(owner), window.window_id)
 
 
@@ -1721,8 +1722,8 @@ def future_answer(when: str) -> str:
 async def test_old_mail_about_a_past_date_links_nothing_records_the_reason_and_completes(
     store: Store,
 ) -> None:
-    add(store, "Entrego amanhã, prometo.", handle="owner_handle")
-    sixty_days_on = VirtualClock(T0 + timedelta(days=60))
+    add(store, "Entrego amanhã, prometo.", handle="owner_handle", seen_after=timedelta(days=60))
+    sixty_days_on = VirtualClock(T0 + timedelta(days=60, hours=1))
     jobs, linker, calls = await run(store, [future_answer("amanhã")], clock=sixty_days_on)
     assert len(calls) == 1  # one call: the model is asked once and never again
     assert not linker.commands
@@ -1737,8 +1738,8 @@ async def test_old_mail_about_a_past_date_links_nothing_records_the_reason_and_c
 
 @pytest.mark.anyio
 async def test_old_mail_about_a_future_date_is_linked(store: Store) -> None:
-    add(store, "Voo a 25 December 2026, sim.", handle="owner_handle")
-    sixty_days_on = VirtualClock(T0 + timedelta(days=60))
+    add(store, "Voo a 25 December 2026, sim.", handle="owner_handle", seen_after=timedelta(days=60))
+    sixty_days_on = VirtualClock(T0 + timedelta(days=60, hours=1))
     _, linker, calls = await run(store, [future_answer("25 December 2026")], clock=sixty_days_on)
     assert len(calls) == 1 and len(linker.commands) == 1
     assert records(store)[0].outcome.failure_stage is None
@@ -1749,8 +1750,10 @@ async def test_old_mail_about_a_future_date_is_linked(store: Store) -> None:
 async def test_old_undated_mail_is_skipped_after_fourteen_days(
     store: Store, days: int, linked: int
 ) -> None:
-    add(store, "Sim, no Natal.", handle="owner_handle")
-    _, linker, _ = await run(store, [answer()], clock=VirtualClock(T0 + timedelta(days=days)))
+    add(store, "Sim, no Natal.", handle="owner_handle", seen_after=timedelta(days=days))
+    _, linker, _ = await run(
+        store, [answer()], clock=VirtualClock(T0 + timedelta(days=days, hours=1))
+    )
     assert len(linker.commands) == linked
     assert records(store)[0].outcome.failure_stage == (
         None if linked else "skipped:stale_old_undated"
@@ -1766,8 +1769,18 @@ async def test_live_mail_about_a_date_just_gone_is_linked(store: Store) -> None:
 
 @pytest.mark.anyio
 async def test_a_cancellation_from_old_mail_is_still_linked(store: Store) -> None:
-    add(store, "Cancelado, o Natal.", handle="owner_handle")
+    add(store, "Cancelado, o Natal.", handle="owner_handle", seen_after=timedelta(days=60))
     _, linker, _ = await run(
-        store, [answer("cancelled")], clock=VirtualClock(T0 + timedelta(days=60))
+        store, [answer("cancelled")], clock=VirtualClock(T0 + timedelta(days=60, hours=1))
     )
     assert [c.intent for c in linker.commands] == ["cancel"]
+
+
+@pytest.mark.anyio
+async def test_mail_seen_live_but_processed_days_later_is_still_linked(store: Store) -> None:
+    """The model was down for three days: the age that counts is the one at first sight."""
+    add(store, "Entrego ontem, ups.", handle="owner_handle", seen_after=timedelta(hours=1))
+    _, linker, _ = await run(
+        store, [future_answer("ontem")], clock=VirtualClock(T0 + timedelta(days=10, hours=1))
+    )
+    assert len(linker.commands) == 1

@@ -86,7 +86,7 @@ from pa.channel.notifications import deliver_due_reminders
 from pa.channel.quiet_hours import QuietHours, QuietHoursAdapter
 from pa.channel.skill_confirm import LearnedSkill, SkillUndos
 from pa.channel.skill_notices import TelegramSkillNotices
-from pa.channel.status import TIDIED_NOTE, tidied_text
+from pa.channel.status import CLOSED_NOTE, TIDIED_NOTE, closed_text, tidied_text
 from pa.channel.telegram import TelegramApiError
 from pa.channel.tools_commands import TELEGRAM_CHANNEL
 from pa.channel.transport_language import DEFAULT_LANGUAGE, TransportLanguages
@@ -249,6 +249,7 @@ _WINDOW_HOLD = timedelta(milliseconds=WindowLimits().max_age_ms)  # a window is 
 REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
 TRIAGE_WORKER = "pa_run_triage"
+TIDY_MARKER_SUFFIX = ".tidy_stale_on_arrival_v1"  # beside the database; see `_tidy_old_tasks`
 HEARTBEAT_S = 120.0  # how often the status file is rewritten, so "last tick" is true (the quiet
 # warning comes after 3 minutes; D4.12's idle-wake budget leaves room for only a slow extra step)
 IDLE_CAP_S = 60.0  # a model-work step that finds nothing backs off to this, never beyond
@@ -1691,11 +1692,18 @@ class Supervisor:
         await self._wait_for(wake, self._triage_idle.idle(idle, hold=hold))
         return 0.0
 
+    def _tidy_marker(self) -> Path:
+        return self._db_path.with_name(self._db_path.name + TIDY_MARKER_SUFFIX)
+
     def _tidy_old_tasks(self, now: datetime) -> None:
-        """The one-time tidy of tasks earlier versions made from old messages (D3.x). It runs
-        when the worker starts, and is state-based: what it cancels is no longer proposed
-        or active, so a later start finds nothing and says nothing. A fault is logged by class
-        and never stops triage."""
+        """The one-time tidy of tasks earlier versions made from old messages (D3.x). A marker
+        file beside the database (the tidy has no table and no migration) is written only after
+        a pass that finished without a fault and without hitting its batch limit; with the marker
+        present a start does nothing, whatever the settings say now. A fault is logged by class
+        and never stops the worker; the next start tries again."""
+        marker = self._tidy_marker()
+        if marker.exists():
+            return
         try:
             report = tidy_stale_on_arrival(
                 self.store,
@@ -1709,6 +1717,14 @@ class Supervisor:
         if report.cancelled:
             log_activity("tasks", "tidied_old", count=report.cancelled)
             self.health.note(TIDIED_NOTE, tidied_text(report.cancelled))
+        if not report.complete:
+            return
+        temporary = marker.with_name(marker.name + ".partial")
+        try:
+            temporary.write_text("done\n", encoding="utf-8")
+            temporary.replace(marker)
+        except OSError:
+            _LOG.warning("the old-task tidy marker could not be written")
 
     def _log_triage_end(self, runs: RunRepository, job: Job) -> None:
         """The content-free lines for one ended triage job: it finished or failed, and, for a
@@ -2733,6 +2749,7 @@ class Supervisor:
             return
         if expired:
             log_activity("tasks", "expired", count=expired)
+            self.health.note(CLOSED_NOTE, closed_text(expired))
 
     def _prune_sync_batches(self) -> None:
         """Finished sync batches (a row per run, empty runs included) older than

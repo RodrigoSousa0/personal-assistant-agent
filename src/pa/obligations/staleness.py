@@ -33,9 +33,10 @@ from pa.db.store import Store
 
 logger = logging.getLogger(__name__)
 
-# Live mail ("your invoice was due yesterday", received today) is a real overdue task; only
-# mail older than this at processing time is judged against its date.
-STALE_GRACE = timedelta(hours=48)
+# How old a message already was when John first saw it before its date is judged. A laptop that
+# was off over a weekend, or a model that was down for days, must not turn live mail into
+# "history": the age counts to the moment of observation, never to processing time.
+STALE_GRACE = timedelta(days=7)
 # How long after its date has ended an undecided suggestion stays before it tidies itself away.
 PROPOSAL_EXPIRY = timedelta(days=7)
 # An undated suggestion nobody answered in this long is dropped.
@@ -59,13 +60,16 @@ def is_dated(due: TimeWindow) -> bool:
 def ended_at(due: TimeWindow) -> datetime | None:
     """The instant a due has fully ended, or None when it has no date.
 
-    The end instant, or the start when there is no end; for days, the end of the last day on the
-    owner's calendar (so "today" is not past until midnight in Brussels, DST included)."""
+    The end instant; for a start with no end, the end of the start's day in Brussels (a meeting
+    "at 18:00" is not over at 18:00 for a reader who sees it at 18:30 that day); for days, the end
+    of the last day on the owner's calendar (so "today" is not past until midnight in Brussels,
+    DST included)."""
     try:
         if due.end is not None:
             return due.end
         if due.start is not None:
-            return due.start
+            day = due.start.astimezone(_ZONE).date()
+            return datetime.combine(day + timedelta(days=1), time(0), tzinfo=_ZONE).astimezone(UTC)
         day = due.end_day or due.start_day
         if day is None:
             return None
@@ -93,26 +97,30 @@ def event_time(event: SourceEvent) -> datetime | None:
     return None
 
 
-def newest_time(events: Iterable[SourceEvent]) -> datetime | None:
-    """The newest source time, or None when there is no event or any event has no time (an
-    unknown time cannot prove the mail is old)."""
-    times: list[datetime] = []
+def newest_source_age(events: Iterable[SourceEvent]) -> timedelta | None:
+    """How old the newest of `events` already was when John first saw it (its `observed_at`
+    minus its own time), or None when there is none or any has no time (an unknown time cannot
+    prove the mail is old). The same events give the same answer at creation and in the tidy."""
+    found: list[tuple[datetime, SourceEvent]] = []
     for event in events:
-        found = event_time(event)
-        if found is None:
+        written = event_time(event)
+        if written is None:
             return None
-        times.append(found)
-    return max(times) if times else None
+        found.append((written, event))
+    if not found:
+        return None
+    written, newest = max(found, key=lambda pair: pair[0])
+    return newest.observed_at - written
 
 
 def gate_reason(
-    due: TimeWindow, source_at: datetime | None, now: datetime, undated_max_age: timedelta
+    due: TimeWindow, age: timedelta | None, now: datetime, undated_max_age: timedelta
 ) -> str | None:
-    """Why a suggestion made from a source written at `source_at` is already stale at `now`, or
-    None when it stands. Only an upsert is judged; a cancellation always counts."""
-    if source_at is None:
+    """Why a suggestion whose newest source was `age` old when first seen is stale at `now`, or
+    None when it stands. `now` only decides whether the due has ended. Only an upsert is judged;
+    a cancellation always counts."""
+    if age is None:
         return None
-    age = now - source_at
     if is_dated(due):
         ended = ended_at(due)
         if ended is not None and ended < now and age > STALE_GRACE:
@@ -123,17 +131,20 @@ def gate_reason(
     return None
 
 
-def sweep_reason(due: TimeWindow, created_at: datetime, now: datetime) -> str | None:
-    """Why an undecided proposal has gone stale at `now`: its date ended more than
-    `PROPOSAL_EXPIRY` ago, or it has no date and is older than `UNDATED_PROPOSAL_MAX_AGE`."""
+def sweep_reason(
+    due: TimeWindow, created_at: datetime, updated_at: datetime, now: datetime
+) -> str | None:
+    """Why an undecided proposal has gone stale at `now`: it is more than `PROPOSAL_EXPIRY` since
+    the latest of its date's end, its creation and its last change; or it has no date and was
+    last touched more than `UNDATED_PROPOSAL_MAX_AGE` ago. Mail that arrives today about an old
+    date is a fresh suggestion, not a stale one."""
     if is_dated(due):
         ended = ended_at(due)
-        if ended is not None and now - ended > PROPOSAL_EXPIRY:
-            return REASON_EXPIRED
-        return None
-    if now - created_at > UNDATED_PROPOSAL_MAX_AGE:
-        return REASON_EXPIRED
-    return None
+        if ended is None:
+            return None
+        newest = max(ended, created_at, updated_at)
+        return REASON_EXPIRED if now - newest > PROPOSAL_EXPIRY else None
+    return REASON_EXPIRED if now - updated_at > UNDATED_PROPOSAL_MAX_AGE else None
 
 
 def expire_unanswered(
@@ -154,7 +165,7 @@ def expire_unanswered(
             break
         if is_owner_authored(obligation):
             continue
-        if sweep_reason(obligation.due, obligation.created_at, now) is None:
+        if sweep_reason(obligation.due, obligation.created_at, obligation.updated_at, now) is None:
             continue
         if service.cancel_unattended(
             ctx,
@@ -167,19 +178,31 @@ def expire_unanswered(
     return cancelled
 
 
+TIDY_BATCH = 300
+
+
 @dataclass(frozen=True, slots=True)
 class TidyReport:
     examined: int
     cancelled: int
+    # False when the batch limit stopped the pass: more may be left, so the caller must not
+    # record the tidy as done.
+    complete: bool = True
 
 
 def tidy_stale_on_arrival(
-    store: Store, ctx: TrustedContext, now: datetime, undated_max_age: timedelta
+    store: Store,
+    ctx: TrustedContext,
+    now: datetime,
+    undated_max_age: timedelta,
+    limit: int = TIDY_BATCH,
 ) -> TidyReport:
     """Cancel tasks that earlier versions made from old messages: triage-made, still at
     revision 1 (nobody decided, edited or linked anything), proposed or active, and stale by the
-    creation gate at the time they were made. The source time is the newest of their evidence's
-    source events; when it cannot be found the task is left alone."""
+    creation gate at the time they were made, from the same evidence events the gate saw. When a
+    source time cannot be found the task is left alone, and so is one the owner engaged with
+    (`cancel_unattended` refuses). At most `limit` are cancelled per call; the pass is then
+    incomplete and the next one continues, since a cancelled task is not a candidate again."""
     from pa.obligations.service import ObligationService, is_owner_authored
 
     service = ObligationService(store)
@@ -192,12 +215,14 @@ def tidy_stale_on_arrival(
         if o.revision == 1 and not is_owner_authored(o)
     ]
     for obligation in candidates:
+        if cancelled >= limit:
+            return TidyReport(examined, cancelled, complete=False)
         examined += 1
         events = _evidence_events(store, ctx, [r.source_event_id for r in obligation.evidence])
         if events is None:
             continue
         reason = gate_reason(
-            obligation.due, newest_time(events), obligation.created_at, undated_max_age
+            obligation.due, newest_source_age(events), obligation.created_at, undated_max_age
         )
         if reason is None:
             continue
@@ -237,6 +262,7 @@ __all__ = [
     "STALE_GRACE",
     "STALE_OLD_UNDATED",
     "STALE_PAST_DUE",
+    "TIDY_BATCH",
     "UNDATED_PROPOSAL_MAX_AGE",
     "TidyReport",
     "ended_at",
@@ -244,7 +270,7 @@ __all__ = [
     "expire_unanswered",
     "gate_reason",
     "is_dated",
-    "newest_time",
+    "newest_source_age",
     "sweep_reason",
     "tidy_stale_on_arrival",
 ]

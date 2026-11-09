@@ -43,6 +43,14 @@ PENDING_ACTION_STATES = (
 TIDIED_NOTE = "tidied"
 
 
+# The prune pass leaves this one when it closes suggestions nobody answered (counts only).
+CLOSED_NOTE = "closed"
+
+
+def closed_text(count: int, language: str | None = None) -> str:
+    return label("closed_unanswered", language).format(n=count)
+
+
 def tidied_text(count: int, language: str | None = None) -> str:
     return label("tidied_old_tasks", language).format(n=count)
 

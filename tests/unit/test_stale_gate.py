@@ -27,8 +27,11 @@ from pa.ops.config import Settings
 PROCESSED = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
 
 
-def written(body: str, age: timedelta, *, owner: bool = True) -> TriageMessage:
-    """A message written `age` before the processing time."""
+def written(
+    body: str, age: timedelta, *, owner: bool = True, seen_gap: timedelta = timedelta(0)
+) -> TriageMessage:
+    """A message written `age` before the processing time and first seen `seen_gap` before it
+    (so it was `age - seen_gap` old when John saw it)."""
     sample = base.message(body, owner=owner)
     anchor = TemporalAnchor(
         precision=TemporalPrecision.INSTANT,
@@ -37,7 +40,11 @@ def written(body: str, age: timedelta, *, owner: bool = True) -> TriageMessage:
         zone="Europe/Brussels",
     )
     return TriageMessage(
-        event=sample.event.model_copy(update={"anchor": anchor}), body=body, is_owner=owner
+        event=sample.event.model_copy(
+            update={"anchor": anchor, "observed_at": PROCESSED - seen_gap}
+        ),
+        body=body,
+        is_owner=owner,
     )
 
 
@@ -67,9 +74,20 @@ def test_live_mail_about_a_date_just_gone_is_a_real_overdue_task() -> None:
     assert command.due.start_day == date(2026, 11, 7)
 
 
-def test_the_grace_ends_after_forty_eight_hours() -> None:
-    inside, _ = derive("Pagar 2026-11-05.", "2026-11-05", timedelta(hours=47))
-    outside, notes = derive("Pagar 2026-11-05.", "2026-11-05", timedelta(hours=49))
+def test_a_backlog_never_turns_live_mail_into_history() -> None:
+    # Written 3 days before processing but seen one hour after it was written: the model was
+    # down for three days. The age that counts is the one at first sight.
+    answer = extraction().model_copy(update={"when_quote": "2026-11-07"})
+    message = written(
+        "Pagar 2026-11-07.", timedelta(days=3), seen_gap=timedelta(days=3) - timedelta(hours=1)
+    )
+    command, notes = derive_command(base.context((message,)), answer, PROCESSED)
+    assert command is not None and notes == ()
+
+
+def test_the_grace_ends_after_seven_days_at_first_sight() -> None:
+    inside, _ = derive("Pagar 2026-10-30.", "2026-10-30", timedelta(days=6, hours=23))
+    outside, notes = derive("Pagar 2026-10-30.", "2026-10-30", timedelta(days=7, hours=1))
     assert inside is not None
     assert outside is None and notes == ("skipped:stale_past_due",)
 
@@ -133,7 +151,7 @@ def test_the_newest_message_of_the_window_sets_the_age() -> None:
 
 def test_a_day_that_is_still_today_in_brussels_is_not_past_across_the_dst_change() -> None:
     today = TimeWindow(start_day=date(2026, 10, 25), end_day=date(2026, 10, 25), uncertain=False)
-    old = datetime(2026, 8, 1, tzinfo=UTC)
+    old = timedelta(days=60)
     # 01:30 UTC on 25 Oct 2026 is 02:30 CET, after the clocks went back: still the 25th.
     now = datetime(2026, 10, 25, 1, 30, tzinfo=UTC)
     assert staleness.gate_reason(today, old, now, DEFAULT_UNDATED_MAX_AGE) is None
@@ -146,10 +164,7 @@ def test_a_day_that_is_still_today_in_brussels_is_not_past_across_the_dst_change
 def test_a_date_at_the_edge_of_the_calendar_is_not_a_crash() -> None:
     far = TimeWindow(end_day=date(9999, 12, 31), uncertain=False)
     assert staleness.ended_at(far) is None
-    assert (
-        staleness.gate_reason(far, PROCESSED - timedelta(days=60), PROCESSED, timedelta(days=14))
-        is None
-    )
+    assert staleness.gate_reason(far, timedelta(days=60), PROCESSED, timedelta(days=14)) is None
 
 
 def test_the_setting_defaults_to_fourteen_days_and_stays_in_range() -> None:
@@ -168,3 +183,21 @@ def test_the_setting_defaults_to_fourteen_days_and_stays_in_range() -> None:
 def test_a_new_obligation_state_is_unchanged_by_the_gate() -> None:
     command, _ = derive("Entrego 2026-12-24.", "2026-12-24", timedelta(days=3))
     assert command is not None and command.state is ObligationState.ACTIVE
+
+
+def test_a_start_with_no_end_is_over_at_the_end_of_its_brussels_day() -> None:
+    meeting = TimeWindow(start=datetime(2026, 11, 7, 17, 0, tzinfo=UTC), uncertain=False)
+    assert staleness.ended_at(meeting) == datetime(2026, 11, 7, 23, 0, tzinfo=UTC)
+    age = timedelta(days=60)
+    during = datetime(2026, 11, 7, 20, tzinfo=UTC)
+    after = datetime(2026, 11, 7, 23, 30, tzinfo=UTC)
+    assert staleness.gate_reason(meeting, age, during, DEFAULT_UNDATED_MAX_AGE) is None
+    assert staleness.gate_reason(meeting, age, after, DEFAULT_UNDATED_MAX_AGE) == "stale:past_due"
+
+
+def test_the_age_is_that_of_the_newest_event_when_it_was_first_seen() -> None:
+    old = written("Vens no Natal?", timedelta(days=60), owner=False)
+    fresh = written("Sim", timedelta(hours=1), owner=True)
+    assert staleness.newest_source_age([old.event]) == timedelta(days=60)
+    assert staleness.newest_source_age([old.event, fresh.event]) == timedelta(hours=1)
+    assert staleness.newest_source_age([]) is None

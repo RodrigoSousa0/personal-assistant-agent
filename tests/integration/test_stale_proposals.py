@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,6 +17,8 @@ from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.status import TIDIED_NOTE, tidied_text
 from pa.core.models import (
     LinkIntent,
+    LinkOutcome,
+    LinkResult,
     Obligation,
     ObligationKind,
     ObligationLinkCommand,
@@ -75,12 +78,18 @@ def make(
     due: TimeWindow,
     *,
     state: ObligationState = ObligationState.PROPOSED,
-    created: datetime = LATER,
+    created: datetime = T0,
     evidence: int = 2,
+    seen: datetime | None = None,
 ) -> str:
     """One extracted obligation created at `created` from the world's evidence event."""
     window = f"win_{name}"
     with w.store.writer.transaction() as conn:
+        if seen is not None:  # John first saw this message late, as on a first mailbox read
+            conn.execute(
+                "UPDATE source_events SET observed_at = ? WHERE event_id = ?",
+                (to_text(seen), _evidence(evidence).source_event_id),
+            )
         conn.execute(
             "INSERT INTO conversation_windows (window_id, owner_id, connection_id, resource_id,"
             " state, opened_at, last_event_at, total_bytes, closed_at, close_reason)"
@@ -107,6 +116,13 @@ def make(
     )
     assert result.obligation_id is not None
     return result.obligation_id
+
+
+def old(w: World, name: str, due: TimeWindow, **kw: Any) -> str:
+    """An obligation made 60 days after the world's message, which was first seen only then."""
+    kw.setdefault("created", LATER)
+    kw.setdefault("seen", LATER)
+    return make(w, name, due, **kw)
 
 
 def state_of(w: World, obligation_id: str) -> ObligationState:
@@ -233,9 +249,9 @@ def tidy(w: World) -> TidyReport:
 
 def test_the_tidy_cancels_what_would_have_failed_the_gate_and_keeps_the_rest(w: World) -> None:
     # The world's own obligation is undated and was created at T0, from a message at T0: fine.
-    gone = make(w, "gone", past(20), state=ObligationState.ACTIVE)  # past date, mail 60 days old
-    undated = make(w, "undated", TimeWindow(label="Natal", uncertain=True), created=LATER)
-    coming = make(w, "coming", past(-30), state=ObligationState.ACTIVE)  # old mail, future date
+    gone = old(w, "gone", past(20), state=ObligationState.ACTIVE)  # past date, mail 60 days old
+    undated = old(w, "undated", TimeWindow(label="Natal", uncertain=True))
+    coming = old(w, "coming", past(-30), state=ObligationState.ACTIVE)  # old mail, future date
     report = tidy(w)
     assert (report.examined, report.cancelled) == (4, 2)
     assert state_of(w, gone) is ObligationState.CANCELLED
@@ -246,7 +262,7 @@ def test_the_tidy_cancels_what_would_have_failed_the_gate_and_keeps_the_rest(w: 
 
 
 def test_the_tidy_never_touches_a_decided_or_owner_written_task(w: World) -> None:
-    accepted = make(w, "accepted", past(20))
+    accepted = old(w, "accepted", past(20))
     current = w.obligations.get_obligation(w.ctx, accepted)
     assert current is not None
     w.obligations.decide_proposed(
@@ -268,7 +284,7 @@ def test_the_tidy_never_touches_a_decided_or_owner_written_task(w: World) -> Non
 
 
 def test_a_task_whose_source_time_cannot_be_found_is_left_alone(w: World) -> None:
-    orphan = make(w, "orphan", past(20), state=ObligationState.ACTIVE)
+    orphan = old(w, "orphan", past(20), state=ObligationState.ACTIVE)
     with w.store.writer.transaction() as conn:
         conn.execute("PRAGMA foreign_keys=OFF")
         conn.execute(
@@ -281,7 +297,7 @@ def test_a_task_whose_source_time_cannot_be_found_is_left_alone(w: World) -> Non
 
 
 def test_the_tidy_is_state_based_so_a_second_run_finds_nothing(w: World) -> None:
-    make(w, "gone", past(20), state=ObligationState.ACTIVE)
+    old(w, "gone", past(20), state=ObligationState.ACTIVE)
     assert tidy(w).cancelled == 1
     assert tidy(w).cancelled == 0
 
@@ -321,3 +337,133 @@ def test_the_expiry_reason_is_free_text_in_the_event_log(w: World) -> None:
         "proposed",
         "cancelled",
     )
+
+
+# --- review round: the owner's engagement, premature expiry, tombstones, the batch -------------
+
+
+def test_a_snoozed_task_is_never_tidied_or_cancelled_by_the_worker(w: World) -> None:
+    from pa.obligations.reminders import snooze_reminder
+
+    snoozed = old(w, "snoozed", past(20), state=ObligationState.ACTIVE)
+    snooze_reminder(
+        w.store,
+        w.ctx,
+        snoozed,
+        expected_revision=1,
+        run_at=LATER + timedelta(days=1),
+        receipt_key="tap_1",
+        now=LATER,
+    )
+    found = w.obligations.get_obligation(w.ctx, snoozed)
+    assert found is not None and found.revision == 1  # a snooze does not bump the revision
+    assert tidy(w).cancelled == 0
+    assert state_of(w, snoozed) is ObligationState.ACTIVE
+    assert not w.obligations.cancel_unattended(
+        WORKER, snoozed, expected_revision=1, reason="expired_unanswered", now=LATER
+    )
+    assert state_of(w, snoozed) is ObligationState.ACTIVE
+
+
+def test_the_worker_refuses_a_task_with_an_owner_event_in_its_history(w: World) -> None:
+    kept = make(w, "kept", past(30))
+    current = w.obligations.get_obligation(w.ctx, kept)
+    assert current is not None
+    w.obligations.decide_proposed(
+        w.ctx, kept, accept=True, expected_revision=current.revision, now=LATER
+    )
+    assert not w.obligations.cancel_unattended(
+        WORKER, kept, expected_revision=2, reason="stale_on_arrival", now=LATER
+    )
+    assert state_of(w, kept) is ObligationState.ACTIVE
+
+
+def test_live_mail_today_about_a_date_ten_days_ago_is_not_expired_by_the_next_prune(
+    w: World,
+) -> None:
+    fresh = make(w, "fresh", past(10), created=LATER)
+    assert sweep(w, LATER + timedelta(hours=6)) == 0
+    assert state_of(w, fresh) is ObligationState.PROPOSED
+    assert sweep(w, LATER + timedelta(days=8)) == 1  # a week after it arrived, it goes
+
+
+def test_an_undated_proposal_linked_yesterday_is_not_expired_though_created_long_ago(
+    w: World,
+) -> None:
+    undated = make(w, "undated", TimeWindow(label="Natal", uncertain=True), created=T0)
+    touched = LATER - timedelta(days=1)
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE obligations SET updated_at = ? WHERE obligation_id = ?",
+            (to_text(touched), undated),
+        )
+    assert sweep(w, T0 + timedelta(days=61)) == 0
+    assert state_of(w, undated) is ObligationState.PROPOSED
+    assert sweep(w, touched + timedelta(days=31)) == 1
+
+
+def link_again(w: World, name: str, window: str, state: ObligationState) -> LinkResult:
+    """A later message with the same key (kind, chat, quote) as `make(w, name, ...)`."""
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO conversation_windows (window_id, owner_id, connection_id, resource_id,"
+            " state, opened_at, last_event_at, total_bytes, closed_at, close_reason)"
+            " VALUES (?, ?, ?, ?, 'closed', ?, ?, 10, ?, 'quiet')",
+            (window, OWNER, SOURCE_CONN, FAMILY, to_text(T0), to_text(T0), to_text(T0)),
+        )
+    return w.obligations.create_or_link(
+        w.ctx,
+        ObligationLinkCommand(
+            owner_id=OWNER,
+            connection_id=SOURCE_CONN,
+            resource_id=FAMILY,
+            window_id=window,
+            intent=LinkIntent.UPSERT,
+            kind=ObligationKind.MEETING,
+            state=state,
+            tentative=True,
+            title=f"Synthetic {name}",
+            due=past(-5),
+            when_key=normalise_when(name),
+            evidence=(_evidence(3),),
+            requested_at=LATER + timedelta(days=2),
+        ),
+    )
+
+
+@pytest.mark.parametrize("state", [ObligationState.PROPOSED, ObligationState.ACTIVE])
+def test_a_system_closed_suggestion_does_not_swallow_a_later_live_one(
+    w: World, state: ObligationState
+) -> None:
+    stale = make(w, "again", past(30))
+    assert sweep(w) == 1
+    result = link_again(w, "again", "win_again_2", state)
+    assert result.outcome is LinkOutcome.REOPENED and result.obligation_id == stale
+    reopened = w.obligations.get_obligation(w.ctx, stale)
+    assert reopened is not None
+    assert (reopened.state, reopened.revision) == (state, 3)
+    assert {e.source_event_id for e in reopened.evidence} == {"evt_2", "evt_3"}
+
+
+def test_the_tidy_tombstone_also_reopens_but_an_owner_dismissal_stays_closed(w: World) -> None:
+    tidied = old(w, "tidied", past(20), state=ObligationState.ACTIVE)
+    assert tidy(w).cancelled == 1
+    again = link_again(w, "tidied", "win_tidied_2", ObligationState.ACTIVE)
+    assert again.outcome is LinkOutcome.REOPENED and again.obligation_id == tidied
+
+    dismissed = make(w, "no", past(-5))
+    w.obligations.decide_proposed(w.ctx, dismissed, accept=False, expected_revision=1, now=LATER)
+    kept = link_again(w, "no", "win_no_2", ObligationState.PROPOSED)
+    assert kept.outcome is LinkOutcome.UNCHANGED
+    assert state_of(w, dismissed) is ObligationState.CANCELLED
+
+
+def test_the_tidy_stops_at_its_batch_and_the_next_pass_continues(w: World) -> None:
+    for n in range(5):
+        old(w, f"many{n}", past(20), state=ObligationState.ACTIVE)
+    first = tidy_stale_on_arrival(w.store, WORKER, LATER, MAX_AGE, limit=2)
+    assert (first.cancelled, first.complete) == (2, False)
+    second = tidy_stale_on_arrival(w.store, WORKER, LATER, MAX_AGE, limit=2)
+    assert (second.cancelled, second.complete) == (2, False)
+    last = tidy_stale_on_arrival(w.store, WORKER, LATER, MAX_AGE, limit=2)
+    assert (last.cancelled, last.complete) == (1, True)

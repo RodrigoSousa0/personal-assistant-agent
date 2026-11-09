@@ -1976,21 +1976,31 @@ def _edit_world(db: Path, sql: str, *args: object) -> None:
         conn.commit()
 
 
+def _stamp(value: datetime) -> str:
+    return value.strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+
+
+def _make_world_task_old(rig: Rig, world: World) -> None:
+    """The world's task cites a message first seen at T0 and is undated. Saying the message was
+    first seen 60 days after it was written makes it a task made from old mail."""
+    _edit_world(
+        rig.db,
+        "UPDATE source_events SET observed_at = ? WHERE event_id = 'evt_1'",
+        _stamp(world.clock.now() + timedelta(days=60)),
+    )
+
+
+def _marker(db: Path) -> Path:
+    return db.with_name(db.name + runtime_module.TIDY_MARKER_SUFFIX)
+
+
 @pytest.mark.anyio
 async def test_the_one_time_tidy_runs_at_start_once_and_the_status_says_so(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level("INFO", logger="pa.activity")
     rig, world, _ = world_rig(tmp_path)
-    # The world's task was made from a message at T0; saying it was created 60 days later makes
-    # it a task made from old, undated mail, as earlier versions did.
-    _edit_world(
-        rig.db,
-        "UPDATE obligations SET created_at = ?, updated_at = ? WHERE obligation_id = ?",
-        (world.clock.now() + timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z",
-        (world.clock.now() + timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z",
-        world.obligation_id,
-    )
+    _make_world_task_old(rig, world)
     async with running(rig.supervisor(WORLD_OWNER)) as sup:
         obligation = ObligationService(sup.store).get_obligation(sup.ctx, world.obligation_id)
         assert obligation is not None and obligation.state is ObligationState.CANCELLED
@@ -1999,6 +2009,7 @@ async def test_the_one_time_tidy_runs_at_start_once_and_the_status_says_so(
         assert "tidied: Tidied 1 outdated tasks from old messages" in sup.health.status_lines()
     lines = [r.getMessage() for r in caplog.records if r.name == "pa.activity"]
     assert any("area=tasks code=tidied_old n=1" in line for line in lines)
+    assert _marker(rig.db).exists()  # a finished pass is recorded
 
     # The next start finds nothing: no second line, no second log entry.
     caplog.clear()
@@ -2006,6 +2017,55 @@ async def test_the_one_time_tidy_runs_at_start_once_and_the_status_says_so(
     async with running(rig2.supervisor(WORLD_OWNER)) as sup:
         assert not any(line.startswith("tidied:") for line in sup.health.status_lines())
     assert not any("code=tidied_old" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_with_the_marker_present_a_later_start_does_nothing_even_for_new_stale_tasks(
+    tmp_path: Path,
+) -> None:
+    rig, world, _ = world_rig(tmp_path)
+    async with running(rig.supervisor(WORLD_OWNER)):
+        pass  # nothing stale: the pass finishes and the marker is written
+    assert _marker(rig.db).exists()
+    _make_world_task_old(rig, world)
+    rig2 = make_rig(tmp_path, db=rig.db, start=world.clock.now(), triage_undated_max_age_days=1)
+    async with running(rig2.supervisor(WORLD_OWNER)) as sup:
+        found = ObligationService(sup.store).get_obligation(sup.ctx, world.obligation_id)
+        assert found is not None and found.state is ObligationState.ACTIVE
+        assert not any(line.startswith("tidied:") for line in sup.health.status_lines())
+
+
+@pytest.mark.anyio
+async def test_an_incomplete_or_faulty_pass_leaves_the_marker_unwritten_so_the_next_start_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.obligations.staleness import TidyReport
+
+    rig, world, _ = world_rig(tmp_path)
+    _make_world_task_old(rig, world)
+    real = runtime_module.tidy_stale_on_arrival
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            runtime_module,
+            "tidy_stale_on_arrival",
+            lambda *a, **k: TidyReport(examined=5, cancelled=0, complete=False),
+        )
+        async with running(rig.supervisor(WORLD_OWNER)):
+            pass
+        assert not _marker(rig.db).exists()
+
+        def boom(*a: Any, **k: Any) -> TidyReport:
+            raise RuntimeError("synthetic fault")
+
+        patched.setattr(runtime_module, "tidy_stale_on_arrival", boom)
+        async with running(rig.supervisor(WORLD_OWNER)):
+            pass
+        assert not _marker(rig.db).exists()
+        patched.setattr(runtime_module, "tidy_stale_on_arrival", real)
+    async with running(rig.supervisor(WORLD_OWNER)) as sup:
+        found = ObligationService(sup.store).get_obligation(sup.ctx, world.obligation_id)
+        assert found is not None and found.state is ObligationState.CANCELLED
+    assert _marker(rig.db).exists()
 
 
 @pytest.mark.anyio
@@ -2022,8 +2082,11 @@ async def test_the_prune_pass_expires_a_stale_proposal_and_logs_counts_only(
     )
     _edit_world(
         rig.db,
-        "UPDATE obligations SET state = 'proposed', due_json = ? WHERE obligation_id = ?",
+        "UPDATE obligations SET state = 'proposed', due_json = ?, created_at = ?,"
+        " updated_at = ? WHERE obligation_id = ?",
         due.model_dump_json(),
+        _stamp(datetime(2026, 10, 1, tzinfo=UTC)),
+        _stamp(datetime(2026, 10, 1, tzinfo=UTC)),
         world.obligation_id,
     )
     async with running(rig.supervisor(WORLD_OWNER)) as sup:
@@ -2032,5 +2095,6 @@ async def test_the_prune_pass_expires_a_stale_proposal_and_logs_counts_only(
         found = service.get_obligation(sup.ctx, world.obligation_id)
         assert found is not None and found.state is ObligationState.CANCELLED
         assert service.history(sup.ctx, world.obligation_id)[-1].reason == "expired_unanswered"
+        assert "closed: Closed 1 unanswered suggestions" in sup.health.status_lines()
     lines = [r.getMessage() for r in caplog.records if r.name == "pa.activity"]
     assert any("area=tasks code=expired n=1" in line for line in lines)

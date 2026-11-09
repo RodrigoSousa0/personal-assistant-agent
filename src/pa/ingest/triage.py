@@ -46,7 +46,7 @@ from pa.memory.travel_slots import (
     SlotFact,
     TravelCommand,
 )
-from pa.obligations.staleness import gate_reason, newest_time
+from pa.obligations.staleness import gate_reason, newest_source_age
 
 logger = logging.getLogger(__name__)
 # A bill or a deadline falls due at the end of its day; a meeting or a trip on a date does not.
@@ -341,9 +341,12 @@ def derive_command(
         # Old mail about a date that has passed, or about nothing dated at all, is history and
         # not a task. Dates and types only; a cancellation is never judged (an old "cancelled"
         # still closes things), and a future date from old mail still counts.
-        stale = gate_reason(
-            due, newest_time(m.event for m in context.new), requested_at, undated_max_age
-        )
+        command_evidence = tuple(dict.fromkeys(evidence))
+        # The newest of the events the obligation will cite, the same set the one-time tidy reads
+        # back, judged by how old it was when first seen and not by when this run happens.
+        seen = {m.event.event_id: m.event for m in (*context.new, *context.earlier)}
+        cited = [seen[i] for i in dict.fromkeys(e.source_event_id for e in command_evidence)]
+        stale = gate_reason(due, newest_source_age(cited), requested_at, undated_max_age)
         if stale is not None:
             return None, (*notes, SKIPPED_PREFIX + stale.replace(":", "_"))
     window = context.window

@@ -428,3 +428,13 @@ def test_the_telegram_status_shows_the_tidy_note_as_a_runtime_line() -> None:
     )
     assert lines[0] == "Runtime: running"
     assert "Tidied 2 outdated tasks from old messages" in lines[1]
+
+
+def test_the_closed_suggestions_note_is_an_info_row_catalogued_in_both_languages() -> None:
+    from pa.channel.status import closed_text
+
+    inputs = with_lines("closed: " + closed_text(4))
+    (row,) = [r for r in rows_of(inputs) if r.code == "closed"]
+    assert row.kind == "info" and row.detail == "Closed 4 unanswered suggestions"
+    assert closed_text(4, "pt") == "Fechei 4 sugestões sem resposta"
+    assert problems_of(inputs) == problems_of(with_lines())
