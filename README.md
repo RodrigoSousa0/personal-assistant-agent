@@ -1,22 +1,41 @@
-# Personal Assistant Agent
+# John AI (Personal Assistant Agent)
 
-A local, proactive personal assistant for the Howest Generative AI project
-(Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu). It reads selected sources,
-keeps track of obligations and acts only through approved, checkable actions.
-The model runs on the local GPU through Ollama; personal data stays on the machine.
+John AI is a local, proactive personal assistant for the Howest Generative AI project
+(Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu). It reads the sources you select (Gmail,
+Calendar, chosen WhatsApp chats), notices obligations, prepares the next step and tells you on your
+own Telegram bot or in the `john` terminal. It acts only through approved, checkable actions. The
+model runs on your GPU through Ollama; personal data stays on your machine.
 
-This repository holds the development environment and a synthetic source-to-obligation
-pipeline: settings, environment checks, model probes, durable events/jobs, trusted owner
-routing, conversation windows, bounded triage and revisioned obligations. Features arrive
-one work package (D1–D11) at a time; progress is in
+**Status: v1.0.0 (9 November 2026).** Complete and runnable, not perfect. What works, what is new,
+the steps only the owner can run and the known limitations are in
+[docs/release-v1.md](docs/release-v1.md); the dated evidence is in
 [docs/delivery/status.md](docs/delivery/status.md).
+
+### Quickstart (a fresh Windows 11 machine)
+
+You need an NVIDIA GPU with 8 GB of VRAM, [Git](https://git-scm.com/) and
+[Ollama](https://ollama.com/) 0.40.x.
+
+```powershell
+git clone <repo-url> personal-assistant-agent
+cd personal-assistant-agent
+ollama pull qwen3.5:4b
+ollama create pa-qwen3.5-4b:8k -f models/Modelfile
+scripts\install.ps1
+john doctor --load
+john
+```
+
+The installer needs no administrator rights and starts `john onboard` by itself (Telegram first,
+then Google, WhatsApp and the web as you choose). `john run` starts the assistant. The full guide
+is [docs/setup.md](docs/setup.md).
 
 For the full shared plan, requirements, architecture and D1–D11 backlog, start at
 [docs/plan/README.md](docs/plan/README.md). These checked-in snapshots and the
 [D4 handoff](docs/delivery/D4-plan.md) and [D5 handoff](docs/delivery/D5-plan.md) let a teammate
 continue without BigBrain or this chat.
 
-## Quick start
+## Quick start, step by step
 
 You need Windows 11 (x64), [Git](https://git-scm.com/), [Ollama](https://ollama.com/) and an
 NVIDIA GPU with 8 GB of VRAM. Python 3.12 is installed for you if it is missing (the installer
@@ -106,7 +125,7 @@ it drifts from `uv.lock`.
 | [uv](https://docs.astral.sh/uv/) | 0.11 or later | `uv --version` |
 | Python | 3.12 (installed by uv) | `uv run python --version` |
 | Git | 2.40 or later | `git --version` |
-| [Ollama](https://ollama.com/) | 0.30 or later | `ollama --version` |
+| [Ollama](https://ollama.com/) | 0.40.x | `ollama --version` |
 | NVIDIA GPU | 8 GB VRAM | `nvidia-smi` |
 
 ### Setup
@@ -241,9 +260,9 @@ Setting up the harness on a new machine:
 
 ```
 src/pa/
-  app.py          `pa` command line (doctor, probe, fixture run|d4|d5|g1|g2)
+  app.py          command-line entry point (the module is named `pa`)
   core/           shared records, ids, clocks, canonical hashing, typed failures
-  db/             migrations 001-012, single writer, repositories, retention
+  db/             migrations 001-034, single writer, repositories, retention
   connectors/     synthetic chat adapter (live adapters are later D3 work)
   channel/        owner router, previews, reminder delivery, approve/deny commands
   ingest/         windows, tool-free triage, publication

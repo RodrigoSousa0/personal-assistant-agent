@@ -1,7 +1,7 @@
 # Setting up your own assistant (Windows 11)
 
-This guide takes you from a fresh clone to a running assistant that reads **your** Gmail and
-Calendar and WhatsApp chats), triages them on a local model and tells you what it
+This guide takes you from a fresh clone to a running assistant that reads **your** Gmail,
+Calendar and chosen WhatsApp chats, triages them on a local model and tells you what it
 found through **your** Telegram bot. Every account, token and ID below is yours: nothing personal
 is in this repository, and nothing leaves your machine except calls to Google, Telegram and (for
 WhatsApp) the linked-device connection. Placeholders look like `<your-...>`; replace them with your
@@ -12,8 +12,8 @@ Your mail and chats stay read-only: the Google consent asks for `gmail.readonly`
 your own Telegram chat. The one exception is optional and yours to switch on: the consent can also
 carry `calendar.events.owned`, which lets John AI add or move events on calendars you own, and
 only after you approve the exact change (section 8, "Calendar changes"). Google's scope is wider
-than what John AI does with it: John AI only creates and moves events; it never deletes one and
-never invites anyone.
+than what John AI does with it: John AI only creates, moves or deletes events you ask for, on calendars you own (an event with
+guests needs a one-use confirmation first), and never invites anyone.
 
 ## 1. What you need
 
@@ -22,7 +22,7 @@ never invites anyone.
 | Windows 11 (x64) | `winver` |
 | Git | `git --version` |
 | Python 3.12 (the installer offers to install it for you) | `py -3.12 --version` |
-| [Ollama](https://ollama.com/) 0.30 or later, running | `ollama --version` |
+| [Ollama](https://ollama.com/) 0.40.x, running | `ollama --version` |
 | An NVIDIA GPU with at least 8 GB of VRAM | `nvidia-smi` |
 | Microsoft Edge (used by consent pages and later browser steps) | open it once |
 | A Google account **you own** and may test with | |
@@ -216,7 +216,9 @@ see /tasks", stands for the rest (at most one per hour); send `/tasks` to list t
 
 ## 4. The local model
 
-With `.env` in place (section 3), the model and the machine can be checked in one go:
+Build the model once (the quickstart in the README does it before the installer; `john onboard`
+checks it too). With `.env` in place (section 3), the model and the machine can be checked in
+one go:
 
 ```powershell
 ollama pull qwen3.5:4b
@@ -752,6 +754,26 @@ john status           # the "Web search" line says on, off or not set up
 - **Off switch.** `PA_WEB_SEARCH=off` turns it off even with a key stored. Removing the key
   (`Windows Credential Manager`, entry `tavily_api_key` of `personal-assistant-agent`) does the same.
 
+### 7.5 The terminal: skins, themes and the interactive session
+
+`john` with nothing after it opens the interactive session at a terminal. Type `/` for the command
+list (Tab completes it), the up arrow brings back earlier lines, and a bar under the prompt shows
+the run state. Where a command needs a choice (tasks, sources, tools, skills, confirmations) it
+shows an arrow-key menu; `--no-menus` (or `JOHN_MENUS=off`) types the commands instead, and
+`--screen-reader` gives numbered menus with no art. Esc or Ctrl-C while John AI answers stops
+*waiting*; the model call itself runs to its end. Ctrl-D leaves.
+
+```powershell
+john skin                # the four skins: ember (the default), harbor, ansi, mono
+john skin harbor         # choose one; it is saved for next time
+john theme               # dark, light or auto: tell John AI your terminal background
+john theme light
+```
+
+`NO_COLOR` gives the plain `mono` look, and `JOHN_SKIN` or `JOHN_THEME` override the saved choice for
+one run. Inside the session `/skin` and `/theme` do the same. The choice is a presentation setting
+in `cli.json` in the data folder; it changes no behaviour.
+
 ## 8. What works today, and what does not yet
 
 - Gmail and Calendar sync, triage, tasks, reminders and `/status`, `/tasks`, `/why` work end to
@@ -777,7 +799,10 @@ john status           # the "Web search" line says on, off or not set up
   lexical search profile old chats are found through what was learned (tasks, facts, the digest),
   not through their text; `PA_RETRIEVAL_PROFILE=hybrid` keeps text searchable within the grace period
   too.
-- A `john forget` command does not exist yet. Section 11 lists how to remove your data by hand.
+- `john forget chat` erases the conversation, what you told John AI and the profile built from
+  it. Removing your accounts and the data folder is by hand: section 11.
+- What is new in v1, the steps only you can run and the known limits are in
+  [release-v1.md](release-v1.md).
 
 ## 9. Troubleshooting
 
@@ -796,7 +821,7 @@ Ctrl-D. `john --help` lists them too.
 | `john run is active; stop it first` | `john setup` and `john connect` need the instance lock that `john run` holds. Press Ctrl-C in its window. |
 | `no Google consent is stored` | Run sections 5.1 steps 5 and 6 again. |
 | `consent expired or revoked` | Testing-status tokens last about seven days. Stop `john run` first (`john google consent` is refused while it runs), run `john google consent`, then `john connect gmail` and `john run` again. |
-| `this is a different account from the one already connected` | You consented as another Google account. Connections never switch accounts. Use the original account again, or remove the old one by hand (section 11): a `john forget` command is not built yet. |
+| `this is a different account from the one already connected` | You consented as another Google account. Connections never switch accounts. Use the original account again, or remove the old one by hand (section 11): `john forget` erases only the conversation. |
 | `/status` shows `Runtime: not running (stale ...)` | Nothing is running. Start `john run`. If it is running, check that you are talking to the right bot. |
 | `owner_channel: failing (...)` in the status lines | The Telegram poller is down. `409 conflict` means another program is polling the same bot or a webhook is set. Stop the other one. |
 | `not ready: no adapter for gmail yet` | Consent or the client is missing from the Credential Manager (repeat section 5.1), or the stored credential is no longer the one `john connect` verified for this connection (for example after consenting again). Stop `john run`, then run `john connect gmail` again: it asks Google whose credential it is and refuses another account. |

@@ -4,6 +4,9 @@ What exists, at what level of evidence, as of 25 October 2026. `fixture_only` me
 data, fake adapters and offline or scripted models; it is never a live or personal-data claim.
 The authoritative, dated record is `docs/delivery/status.md`.
 
+The table below is the 25 October ledger and is not rewritten for v1; where it differs, the 9 November
+state in `docs/delivery/status.md` and the v1 limitations in [release-v1.md](release-v1.md) win.
+
 | Capability (FR) | State | Evidence level | What is missing |
 |---|---|---|---|
 | Selected-source intake, dedupe, windows (FR-1, FR-9) | implemented | fixture_only; real-model triage on Rodrigo's GPU (23–25 Oct) | live WhatsApp/Gmail/Calendar adapters, provider cursors, reconnect |
