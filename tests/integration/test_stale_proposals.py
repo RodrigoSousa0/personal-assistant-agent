@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
+from pa.channel.owner_text import task_handle
 from pa.channel.status import TIDIED_NOTE, tidied_text
 from pa.core.models import (
     LinkIntent,
@@ -310,9 +311,11 @@ def test_an_obligation_cancelled_before_its_notice_pass_gets_no_notice(w: World)
     w.clock.advance(timedelta(minutes=1))
     assert expire_unanswered(w.store, WORKER, w.clock.now() + timedelta(days=100)) == 1
     deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock)
-    assert all(stale not in record.text for record in w.channel.log)
+    # Owner text shows the short handle, never the full ID (D11.10).
+    assert task_handle(stale) != task_handle(w.obligation_id)
+    assert all(task_handle(stale) not in record.text for record in w.channel.log)
     # The world's own, still-live obligation is announced as before.
-    assert any(w.obligation_id in record.text for record in w.channel.log)
+    assert any(task_handle(w.obligation_id) in record.text for record in w.channel.log)
     assert count(w.store, "actions", "obligation_id = ?", stale) == 0
     assert deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock) == NewTaskReport()
 
