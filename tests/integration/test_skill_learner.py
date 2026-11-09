@@ -760,7 +760,8 @@ class Mixed:
                 )
                 return ModelResponse(parts=[TextPart(json.dumps(one(GOOD)))])
             self.chat_calls += 1
-            return ModelResponse(parts=[TextPart("Noted.")])
+            # Distinct words each turn: an exact repeat of the previous reply is re-asked (D4.17k).
+            return ModelResponse(parts=[TextPart(f"Noted ({self.chat_calls}).")])
 
         return FunctionModel(
             respond,

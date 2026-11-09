@@ -50,6 +50,7 @@ from tests.integration.test_ask_john import (  # noqa: F401  (`prepared` is a fi
     Models,
     Prepared,
     ask_world,
+    distinct_answers,
     prepared,
     running,
     say_and_wait,
@@ -161,7 +162,7 @@ async def test_the_too_long_reply_is_the_same_in_both_channels(
 def test_the_cli_enforces_the_hourly_cap_with_the_same_fixed_line(
     cli_of: Callable[..., tuple[Cli, World]],
 ) -> None:
-    models = Models()
+    models = Models(ask=distinct_answers())
     cli, _ = cli_of(models, per_hour=2)
     assert "14:00" in cli.say(QUESTION)
     assert "14:00" in cli.say("and tomorrow?")
@@ -176,7 +177,7 @@ def test_the_cli_enforces_the_hourly_cap_with_the_same_fixed_line(
 def test_a_follow_up_uses_the_earlier_turns_and_the_turns_are_stored(
     cli_of: Callable[..., tuple[Cli, World]],
 ) -> None:
-    models = Models()
+    models = Models(ask=distinct_answers())
     cli, _ = cli_of(models)
     cli.say(QUESTION)
     cli.say("and tomorrow?")
@@ -283,7 +284,7 @@ def test_the_entry_answers_free_text_in_the_session_and_greets_with_the_help_tex
 ) -> None:
     """`john` alone: free text goes to the chat agent (no greeting table), and the identity is
     the paired owner of the local data directory."""
-    models = Models()
+    models = Models(ask=distinct_answers())
     world = ask_world(prepared, models)
     settings = world.settings
     monkeypatch.chdir(Path(settings.data_dir).parent)
@@ -313,7 +314,7 @@ def test_the_entry_answers_free_text_in_the_session_and_greets_with_the_help_tex
     with contextlib.redirect_stdout(out):
         assert app.main([], prog="john", seams=seams) == 0
     text = out.getvalue()
-    assert "It is at 14:00." in text
+    assert "It is at 14:00" in text
     assert models.kinds().count("ask") == 2  # "hello" is a message to the agent, not a table hit
     assert closed == [True]  # the model client is closed when the session ends
 
