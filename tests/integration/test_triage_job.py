@@ -1761,10 +1761,13 @@ async def test_old_undated_mail_is_skipped_after_fourteen_days(
 
 
 @pytest.mark.anyio
-async def test_live_mail_about_a_date_just_gone_is_linked(store: Store) -> None:
-    add(store, "Entrego ontem, ups.", handle="owner_handle")
-    _, linker, _ = await run(store, [future_answer("ontem")])  # an hour after it was written
-    assert len(linker.commands) == 1
+async def test_live_mail_about_a_date_just_gone_makes_no_task(store: Store) -> None:
+    """9 Nov: no outdated tasks, however fresh the message."""
+    add(store, "Pagar 2026-10-22, ups.", handle="owner_handle")
+    jobs, linker, calls = await run(store, [future_answer("2026-10-22")])
+    assert len(calls) == 1 and not linker.commands
+    assert jobs[0].state is JobState.SUCCEEDED
+    assert records(store)[0].outcome.failure_stage == "skipped:stale_past_due"
 
 
 @pytest.mark.anyio
@@ -1777,10 +1780,30 @@ async def test_a_cancellation_from_old_mail_is_still_linked(store: Store) -> Non
 
 
 @pytest.mark.anyio
-async def test_mail_seen_live_but_processed_days_later_is_still_linked(store: Store) -> None:
-    """The model was down for three days: the age that counts is the one at first sight."""
-    add(store, "Entrego ontem, ups.", handle="owner_handle", seen_after=timedelta(hours=1))
+async def test_mail_seen_live_but_processed_days_later_is_still_linked_when_the_due_is_ahead(
+    store: Store,
+) -> None:
+    """The model was down for ten days: the due resolves against the message's own time and is
+    still ahead at processing, so the task is made."""
+    add(store, "Voo a 25 December 2026.", handle="owner_handle", seen_after=timedelta(hours=1))
     _, linker, _ = await run(
-        store, [future_answer("ontem")], clock=VirtualClock(T0 + timedelta(days=10, hours=1))
+        store,
+        [future_answer("25 December 2026")],
+        clock=VirtualClock(T0 + timedelta(days=10, hours=1)),
     )
     assert len(linker.commands) == 1
+
+
+@pytest.mark.anyio
+async def test_mail_seen_live_but_processed_days_later_is_skipped_when_the_due_is_over(
+    store: Store,
+) -> None:
+    """Same backlog, but "amanhã" (25 Oct) is over by processing: no task, one model call, and
+    the job completes (9 Nov: the age at first sight no longer excuses a dated past due)."""
+    add(store, "Entrego amanhã.", handle="owner_handle", seen_after=timedelta(hours=1))
+    jobs, linker, calls = await run(
+        store, [future_answer("amanhã")], clock=VirtualClock(T0 + timedelta(days=10, hours=1))
+    )
+    assert len(calls) == 1 and not linker.commands
+    assert jobs[0].state is JobState.SUCCEEDED
+    assert records(store)[0].outcome.failure_stage == "skipped:stale_past_due"

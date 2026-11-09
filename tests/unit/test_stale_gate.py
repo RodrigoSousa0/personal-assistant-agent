@@ -67,29 +67,45 @@ def test_old_mail_about_a_future_date_still_makes_a_task() -> None:
     assert notes == ()
 
 
-def test_live_mail_about_a_date_just_gone_is_a_real_overdue_task() -> None:
-    # Received two hours ago, due the day before: inside the grace, so it counts.
-    command, _ = derive("Pagar 2026-11-07.", "2026-11-07", timedelta(hours=2))
-    assert command is not None
-    assert command.due.start_day == date(2026, 11, 7)
+def test_live_mail_about_a_date_just_gone_makes_no_task() -> None:
+    # Received two hours ago, due the day before: the owner asked for no outdated tasks
+    # (9 Nov), so a date already over is skipped however fresh the message.
+    command, notes = derive("Pagar 2026-11-07.", "2026-11-07", timedelta(hours=2))
+    assert command is None and notes == ("skipped:stale_past_due",)
 
 
-def test_a_backlog_never_turns_live_mail_into_history() -> None:
-    # Written 3 days before processing but seen one hour after it was written: the model was
-    # down for three days. The age that counts is the one at first sight.
+def test_a_dated_past_due_is_skipped_whatever_the_age_at_first_sight() -> None:
+    # Seen the moment it was written, or seen only after a three-day backlog: either way the
+    # date is over at processing time, so there is no task.
     answer = extraction().model_copy(update={"when_quote": "2026-11-07"})
+    for seen_gap in (timedelta(0), timedelta(days=3) - timedelta(hours=1)):
+        message = written("Pagar 2026-11-07.", timedelta(days=3), seen_gap=seen_gap)
+        command, notes = derive_command(base.context((message,)), answer, PROCESSED)
+        assert command is None and notes == ("skipped:stale_past_due",)
+
+
+def test_a_dated_future_due_stands_after_a_backlog() -> None:
+    # The model was down for three days: the due is resolved against the message's own time and
+    # is still ahead, so the task is made.
+    answer = extraction().model_copy(update={"when_quote": "2026-11-20"})
     message = written(
-        "Pagar 2026-11-07.", timedelta(days=3), seen_gap=timedelta(days=3) - timedelta(hours=1)
+        "Pagar 2026-11-20.", timedelta(days=3), seen_gap=timedelta(days=3) - timedelta(hours=1)
     )
     command, notes = derive_command(base.context((message,)), answer, PROCESSED)
     assert command is not None and notes == ()
 
 
-def test_the_grace_ends_after_seven_days_at_first_sight() -> None:
-    inside, _ = derive("Pagar 2026-10-30.", "2026-10-30", timedelta(days=6, hours=23))
-    outside, notes = derive("Pagar 2026-10-30.", "2026-10-30", timedelta(days=7, hours=1))
-    assert inside is not None
-    assert outside is None and notes == ("skipped:stale_past_due",)
+def test_age_at_first_sight_matters_only_for_an_undated_suggestion() -> None:
+    past = TimeWindow(start_day=date(2026, 10, 30), end_day=date(2026, 10, 30), uncertain=False)
+    ahead = TimeWindow(start_day=date(2026, 12, 1), end_day=date(2026, 12, 1), uncertain=False)
+    undated = TimeWindow(uncertain=True)
+    limit = DEFAULT_UNDATED_MAX_AGE
+    for age in (timedelta(hours=1), timedelta(days=6), timedelta(days=60), None):
+        assert staleness.gate_reason(past, age, PROCESSED, limit) == "stale:past_due"
+        assert staleness.gate_reason(ahead, age, PROCESSED, limit) is None
+    assert staleness.gate_reason(undated, timedelta(days=60), PROCESSED, limit) is not None
+    assert staleness.gate_reason(undated, timedelta(days=1), PROCESSED, limit) is None
+    assert staleness.gate_reason(undated, None, PROCESSED, limit) is None
 
 
 @pytest.mark.parametrize(("days", "made"), [(20, False), (15, False), (10, True), (1, True)])
