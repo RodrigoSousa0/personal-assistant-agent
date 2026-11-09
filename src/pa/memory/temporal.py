@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from pa.core.clock import ensure_utc
 from pa.core.models import TimeWindow
+
+
+def last_day(window: TimeWindow) -> date | None:
+    """The last calendar day a day window covers, or None when it has no day. `end_day` is
+    exclusive (half-open, as `match_window` reads it), so the one-day window `[Fri, Sat)` is
+    Friday and `[21 Dec, 28 Dec)` ends on the 27th. A window with only one of the two days names
+    that day, as its readers always showed it."""
+    if window.start_day is not None and window.end_day is not None:
+        return max(window.start_day, window.end_day - timedelta(days=1))
+    return window.start_day or window.end_day
 
 
 def uncertain_window(window: TimeWindow) -> bool:

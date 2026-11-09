@@ -114,7 +114,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pa.actions.adapters import AdapterAck, EffectAdapter, KnownNotSent, effect_content_hash
 from pa.actions.approvals import ApprovalService
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, buttons_of
-from pa.channel.briefing import FOLLOW_UP_TEMPLATE
 from pa.channel.button_tap import ButtonTap, TapAnswer
 from pa.channel.commands import (
     NEXT_STEP_MARK,
@@ -124,6 +123,7 @@ from pa.channel.commands import (
 )
 from pa.channel.inbound import DEFAULT_ASK_PER_HOUR, LoopResult, OwnerChannelLoop
 from pa.channel.new_task_notices import NEW_TASK_TEMPLATE
+from pa.channel.notifications import FOLLOW_UP_TEMPLATE
 from pa.channel.owner_router import (
     DurableSeenMessages,
     OwnerChannelConfig,

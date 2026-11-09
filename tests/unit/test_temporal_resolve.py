@@ -48,6 +48,7 @@ ANCHORS = {
     "xmas": anchor_at(2026, 12, 25, 9, 0),
     "leap": anchor_at(2028, 3, 1, 10, 0),
     "oct24": anchor_at(2026, 10, 24, 12, 0),
+    "jan5": anchor_at(2027, 1, 5, 10, 0),
     "mar28": anchor_at(2026, 3, 28, 12, 0),
     # A bridge that does not know the sender's zone (WhatsApp never does): a Wednesday, 10:00.
     "wed_nozone": anchor_at(2026, 11, 4, 10, 0, None),
@@ -149,13 +150,22 @@ CASES: list[tuple[str, str, str | None, str]] = [
     ("20 janeiro 2026", "dec", None, "D? 2026-01-20 [past_date]"),
     ("20 January", "wed", None, "D 2027-01-20"),
     ("4 November", "wed", None, "D 2026-11-04"),
-    ("3 November", "wed", None, "D 2027-11-03"),
+    # A day and month with no year that passed within the last 90 days is that recent date, flagged
+    # (an overdue "5 November" read on the 9th is not next year's): owner, 9 Nov.
+    ("3 November", "wed", None, "D? 2026-11-03 [past_date]"),
+    ("dia 3 de novembro", "wed", "pt", "D? 2026-11-03 [past_date]"),
+    ("6 August", "wed", None, "D? 2026-08-06 [past_date]"),  # 90 days before: still recent
+    ("5 August", "wed", None, "D 2027-08-05"),  # 91 days before: the next one
+    ("20 December", "jan5", None, "D? 2026-12-20 [past_date]"),  # across the new year
+    ("20 January", "jan5", None, "D 2027-01-20"),
     ("20 November 2028", "wed", None, "D 2028-11-20"),
     ("20 November 2040", "wed", None, "X year_out_of_range"),
     ("20/11/2029", "wed", None, "X year_out_of_range"),
     ("2099-01-01", "wed", None, "X year_out_of_range"),
     ("29 February", "wed", None, "D 2028-02-29"),
-    ("29 February", "leap", None, "X invalid_date"),
+    # Read on 1 March 2028, the 29th was yesterday: that recent day, flagged (before 9 Nov the next
+    # one, 2032, was out of range and the quote was refused).
+    ("29 February", "leap", None, "D? 2028-02-29 [past_date]"),
     # --- day of the month -----------------------------------------------------------------
     # A day with no month is a guess at which month (D6.8): never certain, so a trip is not
     # searched on the next 20th by accident. With the month spelt out it stays certain.
@@ -646,8 +656,10 @@ def test_the_module_source_never_names_a_clock() -> None:
 @pytest.mark.parametrize(
     ("quote", "sent", "year"),
     [
-        ("31 de dezembro", (2026, 12, 31, 23, 30), 2027),  # already 1 Jan in Brussels
-        ("25 de dezembro", (2026, 12, 25, 23, 30), 2027),  # already the 26th in Brussels
+        # Already 1 Jan (the 26th) in Brussels: the day named was yesterday there, so it is that
+        # recent day, flagged past as well as zone-unknown (before 9 Nov: next year's).
+        ("31 de dezembro", (2026, 12, 31, 23, 30), 2026),
+        ("25 de dezembro", (2026, 12, 25, 23, 30), 2026),
         ("25 de dezembro", (2026, 12, 24, 23, 30), 2026),  # the eve in UTC, the day in Brussels
         ("1 de janeiro", (2026, 12, 31, 23, 30), 2027),
     ],

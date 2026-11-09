@@ -30,6 +30,7 @@ from pa.core.models import (
 from pa.db.codec import event_from_row
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
+from pa.memory.temporal import last_day
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ def ended_at(due: TimeWindow) -> datetime | None:
         if due.start is not None:
             day = due.start.astimezone(_ZONE).date()
             return datetime.combine(day + timedelta(days=1), time(0), tzinfo=_ZONE).astimezone(UTC)
-        day = due.end_day or due.start_day
+        day = last_day(due)  # `end_day` is exclusive; its last covered day ends at midnight
         if day is None:
             return None
         following: date = day + timedelta(days=1)

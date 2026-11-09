@@ -61,7 +61,12 @@ from pa.channel.confirmations import (
     ConfirmationStatus,
     TelegramConfirmations,
 )
-from pa.channel.notifications import MAX_ATTEMPTS, notice_buttons, notify_owner_payload
+from pa.channel.notifications import (
+    FOLLOW_UP_TEMPLATE,
+    MAX_ATTEMPTS,
+    notice_buttons,
+    notify_owner_payload,
+)
 from pa.channel.owner_text import (
     GLYPHS,
     Mark,
@@ -99,7 +104,6 @@ _LOG = logging.getLogger(__name__)
 
 BRIEFER_TEMPLATE_FILE = "briefer.agent.md"
 BRIEFING_TEMPLATE = "briefing"
-FOLLOW_UP_TEMPLATE = "briefing_item"
 DEFAULT_BRIEFING_TIME = time(8, 0)
 # A briefing that was not sent by then is skipped for the day: "good morning" at 15:00 is noise.
 BRIEFING_WINDOW = timedelta(hours=6)

@@ -91,6 +91,10 @@ DIGEST_AFTER = 3
 # each, inside the 2,000-character limit of a payload argument).
 MAX_PASS_JOBS = 15
 REMINDER_DIGEST_TEMPLATE = "reminder_digest"
+# The briefing's per-item follow-up (it reuses the new-task notice). Kept here, not in
+# `pa.channel.briefing`, so the Telegram channel can name it without importing the briefing's
+# model stack at CLI start-up.
+FOLLOW_UP_TEMPLATE = "briefing_item"
 # Notice states that mean the reminder went out, or may have: it is never listed or sent again.
 _SENT_STATES = frozenset({ActionState.CONFIRMED, ActionState.UNKNOWN, ActionState.DISPATCHING})
 _MEMBER = "digest_member\x1f"
