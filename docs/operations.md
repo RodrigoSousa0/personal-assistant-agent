@@ -1625,8 +1625,18 @@ activity log line is `job requeued_fit n=<jobs>`.
 
 A triage job whose process stopped while it held the lease needs nothing from this: after the
 lease (3 minutes) expires, `lease_next` hands it out again. If the process died after the model
-call was charged but before the answer was stored, recovery refuses a second prompt and the job
-ends as a `budget_exhausted` failure at stage `recovery`; that is by design and is not requeued.
+call was charged but before the answer was stored, recovery asks once more: triage is a read-only
+call with atomic publication, so it has no external effect. The lost call is charged its full
+per-call timeout (60 s) of active time, saved with the next reservation; if the episode (8 calls,
+120 s, 2 repairs) still has room the window is prompted again and the completed run's stage carries
+`recovered_after_lost_call`. A second lost call meets the same charge and the budget stops it: the
+job ends as a `budget_exhausted` failure at stage `recovery` whose message says an earlier call was
+lost and nothing is left to ask again. The earlier rule failed such windows for good with the
+message `prior triage attempt has no reusable completed result; recovery stopped`; when the worker
+starts it puts those jobs (no recorded call, stage `recovery`, that exact message) back to pending
+once (`job requeued_recovery n=<jobs>`). The new message differs, so no job is selected twice.
+The `finished`, `failed`, `read_in_part` and `cut_messages` lines are written as each triage job
+ends, not after the whole backlog, so a stop in the middle of a long drain no longer loses them.
 
 Not done on purpose: Gmail stores the plain-text part (or the HTML reduced to text) with the
 quoted history kept, up to 64 KiB, and triage does not strip it. A structural clean-up (quoted

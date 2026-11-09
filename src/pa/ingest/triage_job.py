@@ -72,6 +72,22 @@ TRANSIENT_MAX_ATTEMPTS = 3
 # each time would otherwise lease it for ever.
 MAX_JOB_ATTEMPTS = 20
 
+# The most one triage call may run: the timeout given to the model, and so what a call whose
+# outcome is unknown is conservatively assumed to have used.
+CALL_TIMEOUT_S = 60.0
+LOST_CALL_CHARGE_MS = int(CALL_TIMEOUT_S * 1000)
+# Stage marker on a completed run that was prompted again after its first call was lost to a
+# kill. Content-free; it sits beside the fit and quote notes in `failure_stage`.
+RECOVERED_AFTER_LOST_CALL = "recovered_after_lost_call"
+# What recovery used to say for every window whose earlier call reached the model. Runs written
+# before the retry carry exactly this pair (stage `recovery`), which `requeue_lost_call_windows`
+# selects once; the current refusal says something else, so it is never selected again.
+OLD_RECOVERY_MESSAGE = "prior triage attempt has no reusable completed result; recovery stopped"
+OLD_RECOVERY_STAGE = "recovery"
+LOST_CALL_NO_ROOM_MESSAGE = (
+    "an earlier triage call was lost and the episode has no calls or time left to ask again"
+)
+
 
 def never_reached_model(exc: BaseException) -> bool:
     """True when `exc` proves the prompt never left this machine, so the call is not a re-prompt.
@@ -126,6 +142,24 @@ def requeue_unfitted_windows(ctx: TrustedContext, store: Store, now: datetime) -
     )
 
 
+def requeue_lost_call_windows(ctx: TrustedContext, store: Store, now: datetime) -> int:
+    """Give each window that the old recovery rule failed for good one more try.
+
+    Before the retry, a window whose first call reached the model and was lost to a kill ended as
+    a budget failure at stage `recovery` with this exact message and no recorded call, so that
+    mail was never triaged. Triage is a read-only call with atomic publication, so asking again
+    has no external effect; the selection is the same as for the fit requeue and cannot loop: the
+    retry records a newer run, and a refusal by the current rule carries a different message.
+    """
+    return store.jobs.requeue_failed_by_last_run(
+        ctx,
+        now,
+        JobKind.TRIAGE_WINDOW,
+        stage=OLD_RECOVERY_STAGE,
+        message=OLD_RECOVERY_MESSAGE,
+    )
+
+
 def _sources(context: TriageContext) -> tuple[SourceEvent, ...]:
     return tuple(m.event for m in (*context.new, *context.earlier))
 
@@ -160,6 +194,7 @@ async def _process(
     failure: Failure | None = None
     notes: tuple[str, ...] = ()
     command = None
+    recovered = False
     lease_held = True
     unreachable = False
     try:
@@ -184,12 +219,25 @@ async def _process(
             command, _ = derive_command(context, cached.output, cached.outcome.started_at)
             raise _Reused
         stage = "recovery"
-        if budget.calls_used > 0:
-            # Missing terminal output leaves elapsed time and repair phase unrecoverable.
-            raise PaError(
-                ErrorCategory.BUDGET_EXHAUSTED,
-                "prior triage attempt has no reusable completed result; recovery stopped",
+        if budget.calls_used > 0 and context.new:
+            # A call was reserved and no answer was stored: the process died while it ran. Its
+            # elapsed time is unknown, so charge the full per-call timeout and prompt once more
+            # if the episode still has room. A process life leaves at most one such call (earlier
+            # ones finished and were charged), so one charge per recovery covers it, and it is
+            # saved together with the next reservation: a crash in between repeats the same
+            # arithmetic. A second lost call meets the same rule and the budget stops it. Once
+            # the repairs are used the lost call may have been the last repair: no new prompt.
+            charged = budget.model_copy(
+                update={"active_ms_used": budget.active_ms_used + LOST_CALL_CHARGE_MS}
             )
+            try:
+                charged.check_call()
+            except PaError:
+                raise PaError(ErrorCategory.BUDGET_EXHAUSTED, LOST_CALL_NO_ROOM_MESSAGE) from None
+            if budget.repairs_used >= budget.max_repairs:
+                raise PaError(ErrorCategory.BUDGET_EXHAUSTED, LOST_CALL_NO_ROOM_MESSAGE)
+            budget = charged
+            recovered = True
         if context.new:
             agent = Agent(
                 model,
@@ -203,7 +251,7 @@ async def _process(
                 context, prompt, estimate = fit_context(context, repair=attempt > 0)
                 stage = "budget"
                 budget.check_call(repair=attempt > 0)
-                timeout = min(60.0, budget.remaining_ms / 1000)
+                timeout = min(CALL_TIMEOUT_S, budget.remaining_ms / 1000)
                 stage = "publish"
                 before_call = budget
                 reserved = budget.charged(active_ms=0, repair=attempt > 0)
@@ -232,9 +280,9 @@ async def _process(
                             ErrorCategory.VERIFIER_FAILED, "triage output failed schema validation"
                         ) from None
                 except ModelAPIError as exc:
-                    # Only the very first call can be given back: after an earlier call reached
-                    # the model, recovery refuses a second prompt for the same input, so a
-                    # deferral would only end in a failure later. A job that has waited out
+                    # Only the very first call can be given back: a deferral after an earlier
+                    # call would be recovered as a lost call and charged a full timeout for a
+                    # prompt that never left, so it is a failure now. A job that has waited out
                     # `UNAVAILABLE_MAX_ATTEMPTS` leases fails instead of waiting for ever.
                     if (
                         before_call.calls_used > 0
@@ -324,6 +372,7 @@ async def _process(
                 part
                 for part in (
                     None if context is None else fit_stage(context.cut, context.left_out),
+                    RECOVERED_AFTER_LOST_CALL if recovered else None,
                     "quotes_dropped:" + ",".join(notes) if notes else None,
                 )
                 if part

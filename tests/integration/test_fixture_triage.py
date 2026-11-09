@@ -7,7 +7,7 @@ import subprocess
 import sys
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic_ai import models
@@ -263,13 +263,19 @@ def test_cli_restart_stops_an_attempt_without_persisted_output(
         with pytest.raises(ProcessDied, match="synthetic crash"):
             app.main(args)
     assert len(calls) == 2
-    counters = rows(path, "SELECT calls_used, repairs_used, active_ms_used FROM episodes")
-    assert app.main(args) == 1
-    assert len(calls) == 2
-    assert rows(path, "SELECT calls_used, repairs_used, active_ms_used FROM episodes") == counters
-    assert rows(path, "SELECT COUNT(*) FROM obligations") == [(0,)]
-    assert rows(path, "SELECT status, failure_stage FROM runs ORDER BY rowid DESC LIMIT 1") == [
-        ("budget_exhausted", "recovery")
+    before = cast(
+        tuple[int, int], rows(path, "SELECT SUM(calls_used), SUM(active_ms_used) FROM episodes")[0]
+    )
+    # A restart asks once more for the call that was lost (triage is read-only), and charges the
+    # lost call its full per-call timeout.
+    assert app.main(args) == 0
+    assert len(calls) == 3
+    after = cast(
+        tuple[int, int], rows(path, "SELECT SUM(calls_used), SUM(active_ms_used) FROM episodes")[0]
+    )
+    assert after[0] > before[0] and after[1] >= before[1] + 60_000
+    assert rows(path, "SELECT COUNT(*) FROM runs WHERE failure_stage LIKE '%recovered_after%'") == [
+        (1,)
     ]
 
 
