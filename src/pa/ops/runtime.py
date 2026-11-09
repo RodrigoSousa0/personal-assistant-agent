@@ -121,7 +121,11 @@ from pa.ingest.chat_gate import ChatGate
 from pa.ingest.digest import DigestOutcome, digest_next_window
 from pa.ingest.retraction import reapply_retractions
 from pa.ingest.triage_fit import parse_fit_stage
-from pa.ingest.triage_job import process_triage_jobs, requeue_unfitted_windows
+from pa.ingest.triage_job import (
+    process_triage_jobs,
+    requeue_lost_call_windows,
+    requeue_unfitted_windows,
+)
 from pa.memory.chunk_index import ChunkIndex
 from pa.memory.chunks import Corpus
 from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Turn
@@ -1611,6 +1615,9 @@ class Supervisor:
                 requeued = requeue_unfitted_windows(ctx, store, now)
                 if requeued:
                     log_activity("job", "requeued_fit", count=requeued)
+                lost = requeue_lost_call_windows(ctx, store, now)
+                if lost:
+                    log_activity("job", "requeued_recovery", count=lost)
             # Idempotent: also covers a crash between a publication and its job creation.
             created = store.jobs.materialize_jobs(ctx, now)
             windows = WindowRepository(store.db)
@@ -1626,6 +1633,7 @@ class Supervisor:
         # triage caller, so the jobs still run one at a time.
         done: list[Job] = []
         unavailable = False
+        runs = RunRepository(store.db)
         while not self._stopping:
             await self._owner_first()
             async with self.model_lock:
@@ -1650,6 +1658,10 @@ class Supervisor:
                 unavailable = True
                 break
             done.extend(taken)
+            # Logged as each job ends, not after the drain: a backlog of hundreds of windows
+            # takes hours, and a stop or a fault before the end of the loop dropped every line
+            # of the jobs already finished (the cut counts never reached the log).
+            self._log_triage_end(runs, taken[0])
         if unavailable:
             if not self.health.failing("triage"):
                 log_activity("run", "model_unavailable")
@@ -1659,20 +1671,6 @@ class Supervisor:
             self.health.ok("triage")
             if done:  # a job that ran proves the model answered
                 self.health.set_model("resident")
-        runs = RunRepository(store.db)
-        for job in done:
-            log_activity(
-                "job", "finished" if job.state is JobState.SUCCEEDED else "failed", ref=job.job_id
-            )
-            # A window that was shortened or read in part is a completed run that says so: the
-            # counts are the only thing logged, never a message.
-            fit = parse_fit_stage(runs.last_stage(ctx, job.job_id))
-            if fit is not None and job.state is JobState.SUCCEEDED:
-                cut, left_out = fit
-                if left_out:
-                    log_activity("triage", "read_in_part", ref=job.job_id, count=left_out)
-                if cut:
-                    log_activity("triage", "cut_messages", ref=job.job_id, count=cut)
         remark = None if deps.note is None else deps.note()
         if remark is None:
             self.health.clear("owner_alias")
@@ -1688,6 +1686,21 @@ class Supervisor:
         hold = self._window_hold_until is not None and self._clock.now() < self._window_hold_until
         await self._wait_for(wake, self._triage_idle.idle(idle, hold=hold))
         return 0.0
+
+    def _log_triage_end(self, runs: RunRepository, job: Job) -> None:
+        """The content-free lines for one ended triage job: it finished or failed, and, for a
+        completed run, how the window was read. A window that was shortened or read in part says
+        so with counts only, never a message."""
+        log_activity(
+            "job", "finished" if job.state is JobState.SUCCEEDED else "failed", ref=job.job_id
+        )
+        fit = parse_fit_stage(runs.last_stage(self._ctx, job.job_id))
+        if fit is not None and job.state is JobState.SUCCEEDED:
+            cut, left_out = fit
+            if left_out:
+                log_activity("triage", "read_in_part", ref=job.job_id, count=left_out)
+            if cut:
+                log_activity("triage", "cut_messages", ref=job.job_id, count=cut)
 
     # --- digest and retention (D3.21) --------------------------------------------------------
 

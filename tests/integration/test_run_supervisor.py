@@ -58,6 +58,7 @@ from pa.core.models import (
 )
 from pa.core.ports import SourceAdapter
 from pa.core.results import ErrorCategory, PaError
+from pa.db.runs import RunRepository
 from pa.db.store import Store, open_store
 from pa.db.sync import SyncRepository
 from pa.ops.backup import create_backup, instance_lock, list_backups, restore_backup, verify_backup
@@ -770,9 +771,12 @@ async def test_the_triage_worker_drains_sync_jobs_one_at_a_time(tmp_path: Path) 
     assert len([j for j in jobs if j.kind.value == "triage_window"]) == 4
 
 
-def _triage_rig(tmp_path: Path, db: Path, item: FakeItem, calls: list[str]) -> Rig:
+def _triage_rig(
+    tmp_path: Path, db: Path, item: FakeItem | tuple[FakeItem, ...], calls: list[str]
+) -> Rig:
     vt = VirtualTime()
-    mail, _ = provider(vt, {None: FakePage((item,), final_token="t")})
+    items = item if isinstance(item, tuple) else (item,)
+    mail, _ = provider(vt, {None: FakePage(items, final_token="t")})
     answer = json.dumps(
         {
             "kind": "travel",
@@ -850,6 +854,79 @@ async def test_a_window_the_old_rule_refused_is_retried_once_when_the_worker_sta
     assert any("code=requeued_fit n=1" in line for line in lines)
     assert any("area=triage code=cut_messages" in line and " n=1" in line for line in lines)
     assert not any("texto longo" in line for line in lines)
+
+
+@pytest.mark.anyio
+async def test_a_cut_window_is_logged_when_its_job_ends_not_after_the_whole_backlog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The lines were written only after the drain loop ended, so a stop or a fault in the middle
+    of a long backlog lost every one of them. The first job's lines must exist before the second
+    job is taken."""
+    caplog.set_level("INFO", logger="pa.activity")
+    db = tmp_path / "pa.db"
+    seed(db, ("conn_mail", "fake_mail"))
+    items = (
+        FakeItem("big1", "Vens cá no Natal? " + "texto longo. " * 3000, kind=EventKind.MESSAGE),
+        FakeItem("big2", "Vens cá no Ano Novo? " + "texto longo. " * 3000, kind=EventKind.MESSAGE),
+    )
+    calls: list[str] = []
+    seen_before_next: list[list[str]] = []
+    real = runtime_module.process_triage_jobs
+
+    async def watching(*args: Any, **kwargs: Any) -> Any:
+        seen_before_next.append([r.getMessage() for r in caplog.records if r.name == "pa.activity"])
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(runtime_module, "process_triage_jobs", watching)
+    rig = _triage_rig(tmp_path, db, items, calls)
+    async with running(rig.supervisor()) as sup:
+        await rig.vt.run_for(timedelta(minutes=3))
+        jobs = [j for j in sup.store.jobs.list_jobs(sup.ctx) if j.kind.value == "triage_window"]
+    assert [j.state for j in jobs] == [JobState.SUCCEEDED] * 2 and len(calls) == 2
+    # A look taken between the two jobs already holds the first job's line and not the second's.
+    counts = [sum("code=cut_messages" in line for line in seen) for seen in seen_before_next]
+    assert 1 in counts and counts.index(1) < len(counts) - 1
+    ours = [r.getMessage() for r in caplog.records if r.name == "pa.activity"]
+    assert sum("code=cut_messages" in line for line in ours) == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("stage", "expected"),
+    [
+        ("fit-v2:cut=2,left_out=0", [("cut_messages", 2)]),
+        ("fit-v2:cut=2,left_out=3", [("read_in_part", 3), ("cut_messages", 2)]),
+        ("fit-v2:cut=1,left_out=0;quotes_dropped:when_quote", [("cut_messages", 1)]),
+        ("fit-v2:cut=0,left_out=4;quotes_dropped:when_quote,title", [("read_in_part", 4)]),
+        ("fit-v2:cut=1,left_out=0;recovered_after_lost_call", [("cut_messages", 1)]),
+        ("quotes_dropped:when_quote", []),
+    ],
+)
+async def test_the_cut_lines_name_the_counts_for_every_stage_shape(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    stage: str,
+    expected: list[tuple[str, int]],
+) -> None:
+    db = tmp_path / "pa.db"
+    seed(db, ("conn_mail", "fake_mail"))
+    item = FakeItem("one", "Vens cá no Natal?", kind=EventKind.MESSAGE)
+    rig = _triage_rig(tmp_path, db, item, [])
+    caplog.set_level("INFO", logger="pa.activity")
+    async with running(rig.supervisor()) as sup:
+        await rig.vt.run_for(timedelta(minutes=3))
+        (job,) = [j for j in sup.store.jobs.list_jobs(sup.ctx) if j.kind.value == "triage_window"]
+        assert job.state is JobState.SUCCEEDED
+        with sup.store.writer.transaction() as conn:
+            conn.execute("UPDATE runs SET failure_stage = ? WHERE job_id = ?", (stage, job.job_id))
+        caplog.clear()
+        sup._log_triage_end(RunRepository(sup.store.db), job)  # pyright: ignore[reportPrivateUsage] - the per-job log step itself
+    lines = [r.getMessage() for r in caplog.records if r.name == "pa.activity"]
+    assert [line for line in lines if "area=triage" in line] == [
+        f"area=triage code={code} ref={job.job_id} n={n}" for code, n in expected
+    ]
+    assert any("code=finished" in line for line in lines)
 
 
 # --- acceptance 6: the owner channel poller ---------------------------------------------------

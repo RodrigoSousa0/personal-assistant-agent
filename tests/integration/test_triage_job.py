@@ -57,11 +57,16 @@ from pa.ingest.triage_fit import (
     parse_fit_stage,
 )
 from pa.ingest.triage_job import (
+    LOST_CALL_CHARGE_MS,
+    LOST_CALL_NO_ROOM_MESSAGE,
     MAX_JOB_ATTEMPTS,
+    OLD_RECOVERY_MESSAGE,
+    RECOVERED_AFTER_LOST_CALL,
     TRANSIENT_MAX_ATTEMPTS,
     UNAVAILABLE_MAX_ATTEMPTS,
     never_reached_model,
     process_triage_jobs,
+    requeue_lost_call_windows,
     requeue_unfitted_windows,
 )
 from pa.ingest.triage_prompt import SYSTEM_PROMPT, render_user_prompt
@@ -989,16 +994,9 @@ async def test_valid_response_after_active_budget_exhaustion_cannot_publish(stor
     assert persisted is not None and persisted.active_ms_used == 120075
 
 
-@pytest.mark.anyio
-async def test_interrupted_elapsed_charge_fails_closed_after_re_lease(
-    store: Store,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    add(store, "Sim Natal", handle="owner_handle")
-    job = store.jobs.list_jobs(ctx())[0]
-    repo = EpisodeRepository(store.db)
-    clock = VirtualClock(T0 + timedelta(hours=1))
-    linker = Linker()
+async def _die_mid_call(store: Store, clock: VirtualClock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One process that reaches the model and dies before the elapsed time is stored: the call
+    stays reserved (calls_used up) and nothing else is left behind."""
 
     def interrupted_save(*args: Any, **kwargs: Any) -> None:
         # The process dying, not a bug: a BaseException passes the unexpected-error handler.
@@ -1011,25 +1009,85 @@ async def test_interrupted_elapsed_charge_fails_closed_after_re_lease(
                 store,
                 [answer()],
                 clock=clock,
-                linker=linker,
                 during=lambda: clock.advance(timedelta(seconds=59)),
             )
+
+
+@pytest.mark.anyio
+async def test_a_call_lost_to_a_kill_is_charged_in_full_and_prompted_once_more(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    job = store.jobs.list_jobs(ctx())[0]
+    repo = EpisodeRepository(store.db)
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    await _die_mid_call(store, clock, monkeypatch)
     persisted = repo.get(ctx(), episode_id_for_job(job.job_id))
     assert persisted is not None
     assert (persisted.calls_used, persisted.repairs_used, persisted.active_ms_used) == (1, 0, 0)
-    assert not linker.commands and not records(store)
+    assert not records(store)
     clock.advance(timedelta(minutes=6))
-    jobs, recovered, calls = await run(store, [answer()], clock=clock)
-    assert not calls
-    assert not recovered.commands
-    assert jobs[0].state is JobState.FAILED
+    jobs, linker, calls = await run(store, [answer()], clock=clock)
+    assert len(calls) == 1 and jobs[0].state is JobState.SUCCEEDED and linker.commands
+    # Two calls in all: the lost one (full per-call timeout charged) and the re-prompt (125 ms).
+    after = repo.get(ctx(), persisted.episode_id)
+    assert after is not None
+    assert (after.calls_used, after.active_ms_used) == (2, LOST_CALL_CHARGE_MS + 125)
+    (record,) = records(store)
+    assert record.outcome.status == "completed"
+    assert record.outcome.model_calls == 1
+    assert RECOVERED_AFTER_LOST_CALL in (record.outcome.failure_stage or "").split(";")
+
+
+@pytest.mark.anyio
+async def test_a_second_lost_call_in_one_episode_hits_the_budget_and_never_loops(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    job = store.jobs.list_jobs(ctx())[0]
+    repo = EpisodeRepository(store.db)
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    await _die_mid_call(store, clock, monkeypatch)  # lost call 1
+    clock.advance(timedelta(minutes=6))
+    await _die_mid_call(store, clock, monkeypatch)  # the re-prompt is lost as well
+    persisted = repo.get(ctx(), episode_id_for_job(job.job_id))
+    assert persisted is not None
+    assert (persisted.calls_used, persisted.active_ms_used) == (2, LOST_CALL_CHARGE_MS)
+    clock.advance(timedelta(minutes=6))
+    jobs, linker, calls = await run(store, [answer()], clock=clock)
+    assert not calls and not linker.commands and jobs[0].state is JobState.FAILED
     failure = records(store)[0].outcome
-    assert failure.status == "budget_exhausted"
-    assert failure.failure_stage == "recovery"
-    assert failure.failure is not None
-    assert failure.failure.category == "budget_exhausted"
+    assert failure.status == "budget_exhausted" and failure.failure_stage == "recovery"
+    assert failure.failure is not None and failure.failure.message == LOST_CALL_NO_ROOM_MESSAGE
     assert failure.model_calls == 0
-    assert repo.get(ctx(), persisted.episode_id) == persisted
+    assert repo.get(ctx(), persisted.episode_id) == persisted  # the refusal charges nothing
+    clock.advance(timedelta(minutes=6))
+    assert not (await run(store, [answer()], clock=clock))[0]  # the job is over: not leased again
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"calls_used": 8},
+        {"calls_used": 1, "active_ms_used": 70_000},
+        {"calls_used": 1, "cancelled": True},
+    ],
+    ids=["calls", "time", "cancelled"],
+)
+async def test_recovery_with_no_room_left_in_the_episode_fails_with_a_clear_message(
+    store: Store, state: dict[str, Any]
+) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    job = store.jobs.list_jobs(ctx())[0]
+    repo = EpisodeRepository(store.db)
+    budget = repo.get_or_create(ctx(), job.job_id, T0)
+    repo.save(ctx(), budget.model_copy(update=state), T0)
+    jobs, linker, calls = await run(store, [answer()])
+    assert not calls and not linker.commands and jobs[0].state is JobState.FAILED
+    outcome = records(store)[0].outcome
+    assert outcome.status == "budget_exhausted" and outcome.failure_stage == "recovery"
+    assert outcome.failure is not None and outcome.failure.message == LOST_CALL_NO_ROOM_MESSAGE
 
 
 @pytest.mark.anyio
@@ -1614,3 +1672,39 @@ async def test_a_job_whose_process_died_is_recovered_by_lease_expiry(store: Stor
     jobs, _, calls = await run(store, [answer()], clock=clock)
     assert len(calls) == 1 and jobs[0].job_id == leased.job_id
     assert jobs[0].state is JobState.SUCCEEDED
+
+
+# --- the two windows the old recovery rule failed for good (9 November) ------------------------
+
+
+def requeue_recovery(store: Store) -> int:
+    return requeue_lost_call_windows(ctx(), store, T0 + timedelta(hours=1))
+
+
+@pytest.mark.anyio
+async def test_a_window_the_old_recovery_rule_failed_is_requeued_once_and_succeeds(
+    store: Store,
+) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    failed = fail_like_before_the_fix(store, stage="recovery", message=OLD_RECOVERY_MESSAGE)
+    assert failed.state is JobState.FAILED
+    assert requeue_recovery(store) == 1
+    assert requeue_recovery(store) == 0  # already pending
+    jobs, linker, calls = await run(store, [answer()])
+    assert len(calls) == 1 and jobs[0].state is JobState.SUCCEEDED and linker.commands
+    assert requeue_recovery(store) == 0 and not store.jobs.list_jobs(ctx(), JobState.PENDING)
+
+
+@pytest.mark.anyio
+async def test_a_failure_under_the_new_recovery_rule_is_not_requeued_again(store: Store) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    fail_like_before_the_fix(store, stage="recovery", message=OLD_RECOVERY_MESSAGE)
+    assert requeue_recovery(store) == 1
+    # The retry meets a model that is reached and fails: not the old pair, so no second requeue.
+    jobs, _, _ = await run(store, [ModelHTTPError(503, "synthetic-triage", "detail")])
+    assert jobs[0].state is JobState.FAILED
+    assert requeue_recovery(store) == 0
+    # And a recovery refusal written by the current rule carries the new message.
+    add(store, "Outra", handle="owner_handle", chat="chat_b")
+    fail_like_before_the_fix(store, stage="recovery", message=LOST_CALL_NO_ROOM_MESSAGE)
+    assert requeue_recovery(store) == 0
