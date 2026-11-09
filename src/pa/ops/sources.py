@@ -427,12 +427,12 @@ def render_chat_rows(rows: Sequence[ChatRow]) -> tuple[str, ...]:
     )
 
 
-def chat_rows(data_dir: Path) -> tuple[ChatRow, ...]:
+def chat_rows(data_dir: Path, clock: Clock | None = None) -> tuple[ChatRow, ...]:
     """Every chat in the bridge log, busiest first, plus a chat the owner excluded that the log
     no longer lists (it can still be included again)."""
     folder = whatsapp_dir(data_dir)
     excluded = ChatExclusions(folder).chats
-    names = ChatNames(folder).names()
+    names = ChatNames(folder, clock=clock).names()
     log = _open_log(data_dir)
     try:
         seen = {t.chat_ref: (t.is_group, t.total) for t in log.summary().chats}

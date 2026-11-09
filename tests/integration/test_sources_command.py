@@ -25,6 +25,7 @@ from pa.connectors.neonize_bridge import (
 )
 from pa.connectors.whatsapp import ChatExclusions
 from pa.core.canonical import content_hash
+from pa.core.clock import SystemClock
 from pa.core.ids import ConnectionId, EventId
 from pa.core.models import (
     AnchorProvenance,
@@ -260,8 +261,9 @@ def test_the_list_shows_names_and_a_placeholder_and_the_name_goes_with_a_forgott
     seed(rig.settings)
     folder = whatsapp_dir(rig.settings.data_dir)
     names = ChatNames(folder)
-    names.record(WORK_CHAT, "Family group", START)
-    names.flush(START, force=True)
+    now = SystemClock().now()
+    names.record(WORK_CHAT, "Family group", now)
+    names.flush(now, force=True)
 
     code, lines = run(rig.settings)
 

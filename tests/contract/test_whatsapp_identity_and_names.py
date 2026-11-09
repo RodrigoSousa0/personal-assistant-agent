@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
@@ -85,6 +86,18 @@ class NamedFake(FakeNeonize):
 
     async def _get_all_contacts(self) -> Any:
         return self._contacts
+
+
+def names_at(folder: Path, **kwargs: Any) -> ChatNames:
+    """The names store reading at the tests' fixed time (retention uses the clock)."""
+    return ChatNames(folder, clock=VirtualClock(NOW), **kwargs)
+
+
+async def seen_chats(bridge: Any) -> None:
+    """Put the group chat and the friend chat into the bridge log, as history would."""
+    client = bridge._client._client
+    await client.fire(EvMessage, text_message(GROUP_CHAT, "S1", "hello", sender=FRIEND_CHAT))
+    await client.fire(EvMessage, text_message(FRIEND_CHAT, "S2", "hi"))
 
 
 def read_all(bridge: Any) -> list[Any]:
@@ -206,7 +219,7 @@ async def test_the_identity_file_holds_hashes_only(tmp_path: Path) -> None:
 
 
 def names_bridge(tmp_path: Path, client: FakeNeonize | None = None, **kwargs: Any) -> Any:
-    names = ChatNames(whatsapp_dir(tmp_path))
+    names = names_at(whatsapp_dir(tmp_path))
     return make_bridge(tmp_path, client or NamedFake(), chat_names=names, **kwargs)
 
 
@@ -214,12 +227,15 @@ def names_bridge(tmp_path: Path, client: FakeNeonize | None = None, **kwargs: An
 async def test_the_bridge_keeps_group_and_contact_names_in_the_local_file(tmp_path: Path) -> None:
     bridge, _ = names_bridge(tmp_path)
     await bridge.start()
+    # Only chats the bridge log already has are named (the address book is not copied).
+    await seen_chats(bridge)
+    await bridge.refresh_names()
     await bridge.stop()
     bridge.close()
-    stored = ChatNames(whatsapp_dir(tmp_path)).names()
+    stored = names_at(whatsapp_dir(tmp_path)).names()
     assert stored == {HASHER.chat(GROUP_CHAT): FAMILY, HASHER.chat(FRIEND_CHAT): MARK}
-    mode = (whatsapp_dir(tmp_path) / CHAT_NAMES_FILE_NAME).stat().st_mode & 0o777
-    assert mode == 0o600 or mode == 0o666  # owner-only (the Windows folder ACL governs there)
+    if os.name == "posix":
+        assert (whatsapp_dir(tmp_path) / CHAT_NAMES_FILE_NAME).stat().st_mode & 0o777 == 0o600
 
 
 @pytest.mark.anyio
@@ -231,7 +247,7 @@ async def test_a_push_name_on_an_incoming_message_names_an_unnamed_chat(tmp_path
     await client.fire(EvMessage, event)
     await bridge.stop()
     bridge.close()
-    assert ChatNames(whatsapp_dir(tmp_path)).names() == {HASHER.chat(FRIEND_CHAT): MARK}
+    assert names_at(whatsapp_dir(tmp_path)).names() == {HASHER.chat(FRIEND_CHAT): MARK}
 
 
 @pytest.mark.anyio
@@ -273,11 +289,12 @@ async def test_pair_refreshes_the_names_after_the_link_settles(tmp_path: Path) -
 
     async def settle(_seconds: float) -> None:
         client._groups = [SimpleNamespace(JID=jid(GROUP_ID, "g.us"), GroupName=FAMILY)]
+        await seen_chats(bridge)  # the history that arrived while the link settled
 
     lines: list[str] = []
     assert await pair_account(bridge, emit=lines.append, linger_s=1, sleep=settle) == 0
     bridge.close()
-    assert ChatNames(whatsapp_dir(tmp_path)).names() == {HASHER.chat(GROUP_CHAT): FAMILY}
+    assert names_at(whatsapp_dir(tmp_path)).names() == {HASHER.chat(GROUP_CHAT): FAMILY}
     assert not any(FAMILY in line for line in lines)
 
 
@@ -297,38 +314,44 @@ def test_names_are_stripped_and_capped() -> None:
 
 def test_the_store_drops_names_of_chats_idle_for_the_retention(tmp_path: Path) -> None:
     folder = whatsapp_dir(tmp_path)
-    store = ChatNames(folder, retention_days=7)
+    clock = VirtualClock(NOW)
+    store = ChatNames(folder, retention_days=7, clock=clock)
     store.record("chat_old", "Old chat", NOW)
     store.record("chat_new", "New chat", NOW + timedelta(days=6))
-    store.flush(NOW + timedelta(days=8), force=True)
-    assert ChatNames(folder).names() == {"chat_new": "New chat"}
-    store.touch("chat_new", NOW + timedelta(days=9))
-    store.flush(NOW + timedelta(days=20), force=True)
-    assert ChatNames(folder).names() == {}
+    clock.advance(timedelta(days=8))
+    # Pruned on read, with no flush in between (a reader sees nothing past retention).
+    assert store.names() == {"chat_new": "New chat"}
+    store.flush(clock.now(), force=True)
+    assert ChatNames(folder, clock=clock).names() == {"chat_new": "New chat"}
+    store.touch("chat_new", clock.now())  # message activity renews it
+    clock.advance(timedelta(days=6))
+    assert store.names() == {"chat_new": "New chat"}
+    clock.advance(timedelta(days=2))
+    assert store.names() == {}
 
 
 def test_a_damaged_or_hostile_names_file_is_ignored_not_trusted(tmp_path: Path) -> None:
     folder = whatsapp_dir(tmp_path)
     folder.mkdir(parents=True)
     (folder / CHAT_NAMES_FILE_NAME).write_text('{"names": {"chat_a": {"name": 7, "seen": "x"}}')
-    assert ChatNames(folder).names() == {}
+    assert names_at(folder).names() == {}
     (folder / CHAT_NAMES_FILE_NAME).write_text(
         json.dumps({"names": {"chat_a": {"name": "A‮B", "seen": "2026-10-26T09:00:00Z"}}})
     )
-    assert ChatNames(folder).names() == {"chat_a": "AB"}  # re-cleaned on read
+    assert names_at(folder).names() == {"chat_a": "AB"}  # re-cleaned on read
 
 
 def test_erase_deletes_the_file_and_forget_drops_one_name(tmp_path: Path) -> None:
     folder = whatsapp_dir(tmp_path)
-    store = ChatNames(folder)
+    store = names_at(folder)
     store.record("chat_a", "A", NOW)
     store.record("chat_b", "B", NOW)
     store.flush(NOW, force=True)
     store.forget("chat_a", NOW)
-    assert ChatNames(folder).names() == {"chat_b": "B"}
+    assert names_at(folder).names() == {"chat_b": "B"}
     store.erase()
     assert not (folder / CHAT_NAMES_FILE_NAME).exists()
-    assert ChatNames(folder).names() == {}
+    assert names_at(folder).names() == {}
 
 
 # --- the owner's screens ------------------------------------------------------------------------
@@ -366,11 +389,11 @@ def test_the_chat_list_shows_names_busiest_first_and_a_placeholder_when_unknown(
     tmp_path: Path,
 ) -> None:
     group, friend = seed_log(tmp_path)
-    store = ChatNames(whatsapp_dir(tmp_path))
+    store = names_at(whatsapp_dir(tmp_path))
     store.record(group, FAMILY, NOW)
     store.flush(NOW, force=True)
 
-    rows = chat_rows(tmp_path)
+    rows = chat_rows(tmp_path, VirtualClock(NOW))
     lines = render_chat_rows(rows)
 
     assert [row.ref for row in rows] == [group, friend]
@@ -385,5 +408,5 @@ def test_a_name_with_terminal_tricks_is_displayed_as_clean_data(tmp_path: Path) 
     (folder / CHAT_NAMES_FILE_NAME).write_text(
         json.dumps({"names": {group: {"name": "Bad\x1b[2J‮name", "seen": "2026-10-26T09:00:00Z"}}})
     )
-    line = render_chat_rows(chat_rows(tmp_path))[0]
+    line = render_chat_rows(chat_rows(tmp_path, VirtualClock(NOW)))[0]
     assert "\x1b" not in line and "‮" not in line

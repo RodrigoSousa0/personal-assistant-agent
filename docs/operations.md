@@ -85,17 +85,24 @@ Two different acts, tested separately and in both orders (`tests/integration/tes
   name of each chat (a group subject, a contact's saved or push name) in
   `<data_dir>/whatsapp/chat-names.json`, keyed by the hashed chat reference, so the picker in
   `john onboard whatsapp`, `john sources` and `john connect whatsapp --list` can show a name next to
-  the short reference ("(no name yet)" when none is known). The file is personal data: owner-only
-  permissions, written atomically, names stripped of control and bidi characters and capped at 60
-  characters, a name dropped once its chat saw no activity for `PA_CHAT_BODY_DAYS` (at least one
-  day). It is never put in the database, a log line, the model context, a digest, a snapshot or a
-  Telegram message; it is erased when WhatsApp is disconnected (`/sources disconnect whatsapp`,
-  `john sources disconnect whatsapp`), one chat's name goes with `john sources exclude <chat>
-  --forget`, and deleting the data folder removes everything. A bridge still
-  running when WhatsApp is disconnected can write the file again at its next name refresh; stop
-  `john run` first when the names must be gone at once. `whatsapp/own-identity.json` holds the two
+  the short reference ("(no name yet)" when none is known). Only chats the bridge log already has
+  are named; the address book is not copied. The file is personal data: created owner-only (mode
+  0600 on POSIX; on Windows the user-private `%LOCALAPPDATA%` folder ACL is the protection), written
+  atomically, names stripped of control and bidi characters and capped at 60 characters. A name is
+  kept while its chat had message activity within `PA_CHAT_BODY_DAYS` (at least one day), is pruned
+  on read as well as on write, and a refresh from the contact list never renews it. It is never put
+  in the database, a log line, the model context, a digest, a snapshot or a Telegram message.
+  Names can imitate each other, so the picker says the short reference is the one that identifies a
+  chat. Erasure: disconnecting WhatsApp (`/sources disconnect whatsapp`, `john sources disconnect
+  whatsapp`) deletes the names file and `own-identity.json` and leaves an erased marker
+  (`chat-names.erased`) that a bridge still running honours at its next flush (it writes nothing and
+  drops its names); `john sources exclude <chat> --forget` drops that chat's name and the running
+  bridge notices. Connecting again lifts the marker. `whatsapp/own-identity.json` holds the two
   hashed sender references (phone number and LID) of the linked account, which is how
-  `john connect whatsapp` tells the owner's own messages from another account's.
+  `john connect whatsapp` tells the owner's own messages from another account's. A computer linked
+  by an older version reconnects once during `john onboard whatsapp`: no QR code (a lost link stops
+  with a pointer to `john whatsapp pair`), no log row written, and refused while `john run` holds
+  the instance.
 - The digest lines are owner notes of kind `info`, source `chat_digest` (migration 030). They are
   untrusted: other people's words shaped them. `pa.memory.digest.digest_items` reads them typed.
 - **Privacy note.** All chat text sits on disk for up to the grace period (and in the bridge log

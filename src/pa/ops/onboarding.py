@@ -56,8 +56,8 @@ from pa.connectors.google_auth import (
     PRINCIPAL_KEY,
     check_reconsent_principal,
 )
-from pa.connectors.neonize_bridge import BridgeLog, log_path, read_own_identity
-from pa.connectors.whatsapp import WHATSAPP_PROVIDER, BridgeError
+from pa.connectors.neonize_bridge import BridgeLog, log_path, read_own_identity, whatsapp_dir
+from pa.connectors.whatsapp import WHATSAPP_PROVIDER, BridgeError, ChatNames
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
@@ -605,6 +605,7 @@ def _connect_whatsapp(
         sender = _scan_own_sender(log, read_own_identity(data_dir))
     finally:
         log.close()
+    ChatNames(whatsapp_dir(data_dir)).clear_erased()  # a new connection starts names afresh
     for wanted in chats:
         set_chat_excluded(data_dir, wanted, False)
     for wanted in remove:

@@ -50,6 +50,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from collections.abc import Collection
@@ -259,6 +260,7 @@ class ChatExclusions:
 # --- chat names (local display data) -----------------------------------------------------------
 
 CHAT_NAMES_FILE_NAME = "chat-names.json"
+OWN_IDENTITY_FILE_NAME = "own-identity.json"  # hashed sender references of the linked account
 MAX_CHAT_NAMES_BYTES = 2 * 1024 * 1024
 CHAT_NAME_MAX_CHARS = 60
 MAX_CHAT_NAMES = 5000
@@ -286,23 +288,50 @@ def _stamp_text(moment: datetime) -> str:
     return ensure_utc(moment).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def write_private(path: Path, text: str) -> None:
+    """Write `text` to `path` atomically, the partial file created owner-only (0600) so the
+    content is never readable by others, not even briefly. Windows ignores the mode bits and
+    relies on the user-private `%LOCALAPPDATA%` ACL of the data folder."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + ".partial")
+    partial.unlink(missing_ok=True)  # a leftover from a crash
+    descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        stream.write(text)
+    partial.replace(path)
+
+
 class ChatNames:
     """Display names of chats (a group subject, a contact's saved or push name), kept only so the
     owner can tell the chats apart when choosing what to exclude. They are personal data: the file
     `<whatsapp folder>/chat-names.json` is written atomically with owner-only permissions, keyed
     by the hashed chat reference, and is read by the owner's own commands (`john onboard`,
     `john sources`) only. Names never reach the database, the model context, a digest, a log line
-    or Telegram; the file is erased when the WhatsApp connection is disconnected, and a name whose
-    chat saw no activity for `retention_days` is dropped.
+    or Telegram.
+
+    Retention: a name is kept while its chat had message activity within `retention_days` (at
+    least one); older names are dropped on read and on write. Only message activity (`touch`)
+    renews that, never a refresh from the contact list.
+
+    Erasure beats the running bridge, which holds the names in memory: `erase` leaves a marker
+    file that `flush` honours (it then writes nothing and drops its entries), and `flush` notices a
+    name another process removed from the file (`forget`) and drops it too. A new connection
+    clears the marker (`clear_erased`).
 
     The writer is the running bridge; readers call `names()`."""
 
-    def __init__(self, folder: Path, *, retention_days: int = 7) -> None:
+    ERASED_FILE_NAME = "chat-names.erased"
+
+    def __init__(
+        self, folder: Path, *, retention_days: int = 7, clock: Clock | None = None
+    ) -> None:
         self.folder = folder
         # Zero means "drop the text at once" for message bodies; a name still needs a day to be
         # useful in the picker.
         self._retention = timedelta(days=max(1, retention_days))
+        self._clock = clock or SystemClock()
         self._entries: dict[str, tuple[str, datetime]] | None = None
+        self._on_disk: set[str] = set()
         self._dirty = False
         self._flushed_at: datetime | None = None
 
@@ -310,9 +339,19 @@ class ChatNames:
     def path(self) -> Path:
         return self.folder / CHAT_NAMES_FILE_NAME
 
-    def _load(self) -> dict[str, tuple[str, datetime]]:
-        if self._entries is not None:
-            return self._entries
+    @property
+    def marker(self) -> Path:
+        return self.folder / self.ERASED_FILE_NAME
+
+    def is_erased(self) -> bool:
+        return self.marker.exists()
+
+    def clear_erased(self) -> None:
+        """A new connection starts from nothing: lift the erased marker."""
+        with contextlib.suppress(OSError):
+            self.marker.unlink(missing_ok=True)
+
+    def _read_file(self) -> dict[str, tuple[str, datetime]]:
         entries: dict[str, tuple[str, datetime]] = {}
         try:
             with self.path.open("rb") as stream:
@@ -326,45 +365,82 @@ class ChatNames:
                     if isinstance(ref, str) and name and isinstance(seen, str):
                         entries[ref] = (name, ensure_utc(datetime.fromisoformat(seen)))
         except (OSError, ValueError, AttributeError, TypeError):
-            entries = {}  # display data only: a damaged file is rebuilt, never trusted
-        self._entries = entries
+            return {}  # display data only: a damaged file is rebuilt, never trusted
         return entries
 
+    def _prune(self, entries: dict[str, tuple[str, datetime]], now: datetime) -> None:
+        for ref in [r for r, (_, seen) in entries.items() if now - seen > self._retention]:
+            del entries[ref]
+
+    def _load(self) -> dict[str, tuple[str, datetime]]:
+        if self._entries is None:
+            self.path.with_name(self.path.name + ".partial").unlink(missing_ok=True)
+            entries = self._read_file()
+            self._on_disk = set(entries)
+            self._entries = entries
+        self._prune(self._entries, self._clock.now())
+        return self._entries
+
     def names(self) -> dict[str, str]:
-        """chat reference -> name, as last written. Empty when the file is missing or damaged."""
+        """chat reference -> name, without the names past retention. Empty when the file is
+        missing, erased or damaged."""
         return {ref: name for ref, (name, _) in self._load().items()}
 
-    def record(self, ref: str, name: object, now: datetime) -> bool:
-        """Remember `name` for `ref` (cleaned and capped); False when it is not a usable name."""
+    def has(self, ref: str) -> bool:
+        return ref in self._load()
+
+    def record(
+        self,
+        ref: str,
+        name: object,
+        now: datetime,
+        *,
+        bump: bool = True,
+        seen: datetime | None = None,
+    ) -> bool:
+        """Remember `name` for `ref` (cleaned and capped); False when it is not a usable name.
+        With `bump=False` an existing entry keeps its activity stamp (a contact-list refresh is
+        not activity); a new entry starts at `seen` (the chat's last activity) or `now`."""
         cleaned = clean_chat_name(name)
         if cleaned is None:
             return False
         entries = self._load()
-        if ref not in entries and len(entries) >= MAX_CHAT_NAMES:
-            return False
         old = entries.get(ref)
-        entries[ref] = (cleaned, now)
+        if old is None and len(entries) >= MAX_CHAT_NAMES:
+            return False
+        stamp = now if bump else (old[1] if old is not None else seen or now)
+        entries[ref] = (cleaned, stamp)
         if old is None or old[0] != cleaned:
             self._dirty = True
         return True
 
     def touch(self, ref: str, now: datetime) -> None:
-        """The chat had activity: keep its name from expiring (written at the next `flush`)."""
+        """The chat had message activity: keep its name from expiring (written at the next
+        `flush`)."""
         entries = self._load()
         old = entries.get(ref)
         if old is not None and now > old[1]:
             entries[ref] = (old[0], now)
 
     def flush(self, now: datetime, *, force: bool = False) -> None:
-        """Write the file when a name changed, or when the stamps are a few minutes old."""
+        """Write the file when a name changed, or when the stamps are a few minutes old. Writes
+        nothing after an erase, and drops names another process removed from the file."""
         entries = self._load()
+        if self.is_erased():
+            entries.clear()
+            self._on_disk.clear()
+            self._dirty = False
+            return
         due = self._flushed_at is None or now - self._flushed_at >= timedelta(
             seconds=NAMES_FLUSH_SECONDS
         )
         if not (force or self._dirty or (entries and due)):
             return
-        for ref in [r for r, (_, seen) in entries.items() if now - seen > self._retention]:
-            del entries[ref]
+        if self._on_disk:  # something we wrote or read earlier that is gone now was erased
+            on_disk = set(self._read_file())
+            for ref in self._on_disk - on_disk:
+                entries.pop(ref, None)
+        self._prune(entries, now)
         payload = json.dumps(
             {
                 "names": {
@@ -373,27 +449,42 @@ class ChatNames:
                 }
             }
         )
-        self.folder.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + ".partial")
-        temporary.write_text(payload, encoding="utf-8")
-        with contextlib.suppress(OSError):  # owner-only; Windows keeps the folder's own ACL
-            temporary.chmod(0o600)
-        temporary.replace(self.path)
+        write_private(self.path, payload)
+        self._on_disk = set(entries)
         self._dirty = False
         self._flushed_at = now
 
     def forget(self, ref: str, now: datetime) -> None:
-        """Drop one chat's name (the owner erased what was read from that chat)."""
-        if self._load().pop(ref, None) is not None:
-            self.flush(now, force=True)
+        """Drop one chat's name (the owner erased what was read from that chat). A running
+        bridge notices at its next flush."""
+        entries = self._read_file()
+        if entries.pop(ref, None) is not None:
+            self._on_disk = set(entries)
+            self._entries = entries
+            self._prune(entries, now)
+            write_private(
+                self.path,
+                json.dumps(
+                    {
+                        "names": {
+                            r: {"name": n, "seen": _stamp_text(s)}
+                            for r, (n, s) in sorted(entries.items())
+                        }
+                    }
+                ),
+            )
 
     def erase(self) -> None:
-        """Delete the file (the connection is forgotten)."""
+        """Delete the file and leave the erased marker, so a bridge that is still running cannot
+        write the names back."""
         self._entries = {}
+        self._on_disk = set()
         self._dirty = False
         for path in (self.path, self.path.with_name(self.path.name + ".partial")):
             with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            write_private(self.marker, "erased")
 
 
 class ExcludingBridge:

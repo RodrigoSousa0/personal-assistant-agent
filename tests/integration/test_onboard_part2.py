@@ -37,6 +37,7 @@ from pa.connectors.neonize_bridge import (
     whatsapp_dir,
 )
 from pa.connectors.whatsapp import EXCLUSIONS_FILE_NAME, BridgeHistoryGone, ChatExclusions
+from pa.core.clock import SystemClock
 from pa.core.models import TrustedChannel, issue_trusted_context
 from pa.db.store import open_store
 from pa.ops import onboard, service
@@ -651,7 +652,6 @@ def test_the_default_groups_read_the_shipped_skills_and_the_chat_skills_in_the_d
 
 def test_the_default_groups_mark_a_chat_skill_the_owner_turned_off(tmp_path: Path) -> None:
     """D11.7g: the onboarding list matches `/skills`: a skill that is off says so."""
-    from pa.core.clock import SystemClock
     from pa.core.ids import OwnerId
     from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
     from pa.db.store import open_store
@@ -1061,7 +1061,7 @@ def test_the_picker_shows_chat_names_and_a_placeholder_for_an_unknown_one(
     def pair_and_name(data_dir: Path, emit: Any, render_qr: Any, settings: Settings) -> int:
         code = bridge(data_dir, emit, render_qr, settings)
         names = ChatNames(whatsapp_dir(data_dir))
-        now = world.clock.now()
+        now = SystemClock().now()  # the picker reads names with the real clock
         names.record(BUSY, NAME_BUSY, now)
         names.record(QUIET, NAME_QUIET, now)
         names.flush(now, force=True)
@@ -1090,8 +1090,8 @@ def test_a_chat_name_is_not_stored_anywhere_but_the_names_file(
     def pair_and_name(data_dir: Path, emit: Any, render_qr: Any, settings: Settings) -> int:
         code = bridge(data_dir, emit, render_qr, settings)
         names = ChatNames(whatsapp_dir(data_dir))
-        names.record(BUSY, NAME_BUSY, world.clock.now())
-        names.flush(world.clock.now(), force=True)
+        names.record(BUSY, NAME_BUSY, SystemClock().now())
+        names.flush(SystemClock().now(), force=True)
         return code
 
     with_seams(world, monkeypatch, whatsapp_pair=pair_and_name)
@@ -1102,7 +1102,7 @@ def test_a_chat_name_is_not_stored_anywhere_but_the_names_file(
             assert NAME_BUSY.encode() not in path.read_bytes(), path.name
 
 
-def test_a_log_linked_before_the_identity_was_recorded_reconnects_once(
+def test_a_log_linked_before_the_identity_was_recorded_reconnects_once_without_a_qr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world, bridge, console = whatsapp_world(tmp_path, monkeypatch, whatsapp=[True], exclude=[""])
@@ -1111,8 +1111,41 @@ def test_a_log_linked_before_the_identity_was_recorded_reconnects_once(
     )
     (whatsapp_dir(world.data_dir) / "own-identity.json").unlink()  # linked by an older version
     assert bridge.calls == 1
+    reconnects: list[Path] = []
+
+    def reconnect(data_dir: Path, emit: Any, settings: Settings) -> int:
+        reconnects.append(data_dir)
+        (whatsapp_dir(data_dir) / "own-identity.json").write_text(json.dumps({"senders": [OWN]}))
+        return 0
+
+    with_seams(world, monkeypatch, whatsapp_reconnect=reconnect)
 
     assert world.run("whatsapp") == 0, console.text
 
-    assert bridge.calls == 2  # reconnected (no QR needed) to record the identity and the names
-    assert "Reconnecting to the linked WhatsApp" in console.text
+    assert reconnects == [world.data_dir] and bridge.calls == 1  # no pair, so no QR code
+    assert not console.drawn
+    assert "shows no QR code" in console.text and "John run must not be running" in console.text
+
+
+def test_the_reconnect_is_refused_while_john_run_holds_the_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, bridge, _console = whatsapp_world(tmp_path, monkeypatch, whatsapp=[True], exclude=[""])
+    bridge(
+        world.data_dir, lambda _line: None, lambda _payload: None, world.settings(world.env_path)
+    )
+    (whatsapp_dir(world.data_dir) / "own-identity.json").unlink()
+    called: list[int] = []
+    with_seams(world, monkeypatch, whatsapp_reconnect=lambda *a: called.append(1) or 0)
+    monkeypatch.setattr(onboard, "lock_is_held", lambda _db: True)
+
+    assert world.run("whatsapp") != 0
+    assert called == []
+
+
+def test_the_picker_says_the_short_reference_is_the_ground_truth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, _, console = whatsapp_world(tmp_path, monkeypatch, whatsapp=[True], exclude=[""])
+    assert world.run("whatsapp") == 0, console.text
+    assert "can imitate each other" in console.text

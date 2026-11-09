@@ -734,13 +734,19 @@ def test_disconnecting_whatsapp_erases_the_chat_names_and_gmail_does_not(
     names = ChatNames(folder)
     names.record("chat_x", "Family group", rig.w.clock.now())
     names.flush(rig.w.clock.now(), force=True)
+    identity = folder / "own-identity.json"
+    identity.write_text('{"senders": ["snd_x"]}')
+    (folder / "own-identity.json.partial").write_text("leftover")
     actions = SourceActions(rig.w.store, rig.w.clock, whatsapp_folder=folder)
     connect(rig, "whatsapp")
     connect(rig, "gmail")
 
     actions.disconnect(rig.ctx, actions.find(rig.ctx, "gmail"))
     assert (folder / CHAT_NAMES_FILE_NAME).exists()  # another source: the names stay
+    assert identity.exists()
 
     actions.disconnect(rig.ctx, actions.find(rig.ctx, "whatsapp"))
     assert not (folder / CHAT_NAMES_FILE_NAME).exists()
     assert ChatNames(folder).names() == {}
+    assert not identity.exists() and not (folder / "own-identity.json.partial").exists()
+    assert ChatNames(folder).is_erased()  # a running bridge honours this and writes nothing
