@@ -758,7 +758,9 @@ def _runtime_parts(
     if bridge is None and personal:
         # The real bridge of the paired account (None, so "not ready", until `john whatsapp pair`
         # wrote a session). It reads every chat but the ones the owner excluded (D3.21).
-        live_whatsapp = WhatsAppBridgeSupplier(settings.data_dir, secrets, clock)
+        live_whatsapp = WhatsAppBridgeSupplier(
+            settings.data_dir, secrets, clock, settings.chat_body_days
+        )
         bridge = live_whatsapp
     keep_text = (seams.retention if seams.retention is not None else personal) is True
     models: list[Model] = []

@@ -47,12 +47,14 @@ without a bridge epoch; a restart below the token is caught and rebuilt).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
+import unicodedata
 from collections.abc import Collection
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
@@ -252,6 +254,146 @@ class ChatExclusions:
         temporary.write_text(payload, encoding="utf-8")
         temporary.replace(self.path)
         self._stamp = None  # the next read checks the file it just wrote
+
+
+# --- chat names (local display data) -----------------------------------------------------------
+
+CHAT_NAMES_FILE_NAME = "chat-names.json"
+MAX_CHAT_NAMES_BYTES = 2 * 1024 * 1024
+CHAT_NAME_MAX_CHARS = 60
+MAX_CHAT_NAMES = 5000
+NAMES_FLUSH_SECONDS = 300  # activity stamps reach the disk at most this often
+
+
+def clean_chat_name(raw: object) -> str | None:
+    """A chat name as display data: no control, format (bidi, zero-width) or line-break
+    characters, spaces collapsed, at most `CHAT_NAME_MAX_CHARS`. None when nothing is left. The
+    name is untrusted text from a contact or a group admin and is only ever rendered as data."""
+    if not isinstance(raw, str):
+        return None
+    kept: list[str] = []
+    for char in raw:
+        category = unicodedata.category(char)
+        if category in {"Cc", "Zl", "Zp"}:
+            kept.append(" ")
+        elif category[0] != "C":
+            kept.append(char)
+    text = " ".join("".join(kept).split())
+    return text[:CHAT_NAME_MAX_CHARS].rstrip() or None
+
+
+def _stamp_text(moment: datetime) -> str:
+    return ensure_utc(moment).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class ChatNames:
+    """Display names of chats (a group subject, a contact's saved or push name), kept only so the
+    owner can tell the chats apart when choosing what to exclude. They are personal data: the file
+    `<whatsapp folder>/chat-names.json` is written atomically with owner-only permissions, keyed
+    by the hashed chat reference, and is read by the owner's own commands (`john onboard`,
+    `john sources`) only. Names never reach the database, the model context, a digest, a log line
+    or Telegram; the file is erased when the WhatsApp connection is disconnected, and a name whose
+    chat saw no activity for `retention_days` is dropped.
+
+    The writer is the running bridge; readers call `names()`."""
+
+    def __init__(self, folder: Path, *, retention_days: int = 7) -> None:
+        self.folder = folder
+        # Zero means "drop the text at once" for message bodies; a name still needs a day to be
+        # useful in the picker.
+        self._retention = timedelta(days=max(1, retention_days))
+        self._entries: dict[str, tuple[str, datetime]] | None = None
+        self._dirty = False
+        self._flushed_at: datetime | None = None
+
+    @property
+    def path(self) -> Path:
+        return self.folder / CHAT_NAMES_FILE_NAME
+
+    def _load(self) -> dict[str, tuple[str, datetime]]:
+        if self._entries is not None:
+            return self._entries
+        entries: dict[str, tuple[str, datetime]] = {}
+        try:
+            with self.path.open("rb") as stream:
+                raw = stream.read(MAX_CHAT_NAMES_BYTES + 1)
+            if len(raw) <= MAX_CHAT_NAMES_BYTES:
+                data = json.loads(raw.decode("utf-8"))
+                items = data.get("names") if isinstance(data, dict) else None
+                for ref, item in (items or {}).items():
+                    name = clean_chat_name(item.get("name")) if isinstance(item, dict) else None
+                    seen = item.get("seen") if isinstance(item, dict) else None
+                    if isinstance(ref, str) and name and isinstance(seen, str):
+                        entries[ref] = (name, ensure_utc(datetime.fromisoformat(seen)))
+        except (OSError, ValueError, AttributeError, TypeError):
+            entries = {}  # display data only: a damaged file is rebuilt, never trusted
+        self._entries = entries
+        return entries
+
+    def names(self) -> dict[str, str]:
+        """chat reference -> name, as last written. Empty when the file is missing or damaged."""
+        return {ref: name for ref, (name, _) in self._load().items()}
+
+    def record(self, ref: str, name: object, now: datetime) -> bool:
+        """Remember `name` for `ref` (cleaned and capped); False when it is not a usable name."""
+        cleaned = clean_chat_name(name)
+        if cleaned is None:
+            return False
+        entries = self._load()
+        if ref not in entries and len(entries) >= MAX_CHAT_NAMES:
+            return False
+        old = entries.get(ref)
+        entries[ref] = (cleaned, now)
+        if old is None or old[0] != cleaned:
+            self._dirty = True
+        return True
+
+    def touch(self, ref: str, now: datetime) -> None:
+        """The chat had activity: keep its name from expiring (written at the next `flush`)."""
+        entries = self._load()
+        old = entries.get(ref)
+        if old is not None and now > old[1]:
+            entries[ref] = (old[0], now)
+
+    def flush(self, now: datetime, *, force: bool = False) -> None:
+        """Write the file when a name changed, or when the stamps are a few minutes old."""
+        entries = self._load()
+        due = self._flushed_at is None or now - self._flushed_at >= timedelta(
+            seconds=NAMES_FLUSH_SECONDS
+        )
+        if not (force or self._dirty or (entries and due)):
+            return
+        for ref in [r for r, (_, seen) in entries.items() if now - seen > self._retention]:
+            del entries[ref]
+        payload = json.dumps(
+            {
+                "names": {
+                    ref: {"name": name, "seen": _stamp_text(seen)}
+                    for ref, (name, seen) in sorted(entries.items())
+                }
+            }
+        )
+        self.folder.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_name(self.path.name + ".partial")
+        temporary.write_text(payload, encoding="utf-8")
+        with contextlib.suppress(OSError):  # owner-only; Windows keeps the folder's own ACL
+            temporary.chmod(0o600)
+        temporary.replace(self.path)
+        self._dirty = False
+        self._flushed_at = now
+
+    def forget(self, ref: str, now: datetime) -> None:
+        """Drop one chat's name (the owner erased what was read from that chat)."""
+        if self._load().pop(ref, None) is not None:
+            self.flush(now, force=True)
+
+    def erase(self) -> None:
+        """Delete the file (the connection is forgotten)."""
+        self._entries = {}
+        self._dirty = False
+        for path in (self.path, self.path.with_name(self.path.name + ".partial")):
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
 
 
 class ExcludingBridge:

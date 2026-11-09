@@ -56,7 +56,7 @@ from pa.connectors.google_auth import (
     PRINCIPAL_KEY,
     check_reconsent_principal,
 )
-from pa.connectors.neonize_bridge import BridgeLog, log_path
+from pa.connectors.neonize_bridge import BridgeLog, log_path, read_own_identity
 from pa.connectors.whatsapp import WHATSAPP_PROVIDER, BridgeError
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
@@ -517,9 +517,15 @@ async def _connect_google(
     return connection, created, (f"account {_mask(verified)} (named by the provider)",)
 
 
-def _scan_own_sender(log: BridgeLog) -> str:
+def _scan_own_sender(log: BridgeLog, own: Sequence[str] = ()) -> str:
     """The sender reference of the owner's own messages (`from_me`), the handle the WhatsApp
-    adapter reports for them. Exactly one is expected; none or several is refused."""
+    adapter reports for them.
+
+    `own` is the linked device's own identity (phone and LID forms, as sender references, phone
+    first) that the bridge recorded. When it is known, an own form in the log that is one of
+    those is the owner, whatever other forms the log also holds (older logs mix the phone and LID
+    forms of one account); a log with own forms and none of them the device's is refused. Without
+    a recorded identity exactly one form is accepted."""
     found: set[str] = set()
     after: int | None = None
     for _ in range(_SCAN_PAGES):
@@ -543,17 +549,31 @@ def _scan_own_sender(log: BridgeLog) -> str:
             "the bridge log has no message from your own account yet; send one from the linked "
             "phone while the bridge runs, then connect again",
         )
+    if own:
+        matched = [form for form in own if form in found]
+        if matched:
+            return matched[0]
+        raise PaError(
+            ErrorCategory.AMBIGUOUS,
+            "the bridge log shows more than one own account, and none is the linked WhatsApp "
+            "account; the log may come from another phone. Run john whatsapp pair to see the "
+            "account that is linked now, and remove the WhatsApp folder in the data directory "
+            "to start over with a different phone",
+        )
     if len(found) > 1:
         raise PaError(
-            ErrorCategory.AMBIGUOUS, "the bridge log shows more than one own account; pair again"
+            ErrorCategory.AMBIGUOUS,
+            "the bridge log shows more than one own account and the linked account is not "
+            "recorded yet; run john whatsapp pair once (it reconnects without a new QR code and "
+            "records which account is yours), then connect again",
         )
     return next(iter(found))
 
 
 def list_whatsapp_chats(data_dir: Path) -> tuple[str, ...]:
-    """The lines `john connect whatsapp --list` and `john sources` print: short reference, kind
-    and count, and "(excluded)" for a chat the owner said never to read. Hashed references only:
-    the log holds no names and no numbers."""
+    """The lines `john connect whatsapp --list` and `john sources` print: short reference, the
+    chat's name from the local names file ("(no name yet)" when unknown), kind and count, and
+    "(excluded)" for a chat the owner said never to read. The log itself holds hashes only."""
     rows = chat_rows(data_dir)
     if not rows:
         return ("the bridge log has seen no chat yet",)
@@ -582,7 +602,7 @@ def _connect_whatsapp(
     toggles are `john sources include|exclude`."""
     log = _open_bridge_log(data_dir)
     try:
-        sender = _scan_own_sender(log)
+        sender = _scan_own_sender(log, read_own_identity(data_dir))
     finally:
         log.close()
     for wanted in chats:

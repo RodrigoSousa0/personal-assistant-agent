@@ -21,7 +21,8 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 
-from pa.connectors.whatsapp import WHATSAPP_PROVIDER
+from pa.connectors.neonize_bridge import whatsapp_dir
+from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatNames
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
 from pa.core.models import TrustedChannel, issue_trusted_context
@@ -226,6 +227,8 @@ def _forget_chat(args: argparse.Namespace, settings: Settings, chat_ref: str) ->
         for connection in store.connections.list_connections(ctx):
             if connection.provider == WHATSAPP_PROVIDER:
                 erased += erase_chat(store, ctx, connection.connection_id, chat_ref)
+        # The chat's name is local display data and goes with what was read from the chat.
+        ChatNames(whatsapp_dir(settings.data_dir)).forget(chat_ref, SystemClock().now())
     return erased
 
 

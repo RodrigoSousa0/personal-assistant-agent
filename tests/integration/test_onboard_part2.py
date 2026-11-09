@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -117,6 +118,8 @@ class FakeBridge:
             emit("the phone did not scan the code in time")
             return self.code
         whatsapp_dir(data_dir).mkdir(parents=True, exist_ok=True)
+        # The real bridge records the linked account's identity when it connects.
+        (whatsapp_dir(data_dir) / "own-identity.json").write_text(json.dumps({"senders": [OWN]}))
         log = BridgeLog(
             log_path(data_dir), self.world.clock, BridgeMode.TEXT if self.text else None
         )
@@ -1039,3 +1042,77 @@ def test_the_json_list_has_sees_and_the_per_step_fields(tmp_path: Path) -> None:
     assert sources["needs_keyboard"] is True
     assert rows["settings"]["consequence"] is None and rows["settings"]["needs_keyboard"] is False
     assert rows["web"]["step"] == 7 and rows["skills"]["step"] == 8
+
+
+# --- D3.x: chat names in the picker, and a log linked before the own identity was recorded -----
+
+
+NAME_BUSY = "Family group"
+NAME_QUIET = "Mark"
+
+
+def test_the_picker_shows_chat_names_and_a_placeholder_for_an_unknown_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.connectors.whatsapp import ChatNames
+
+    world, bridge, console = whatsapp_world(tmp_path, monkeypatch, whatsapp=[True], exclude=[""])
+
+    def pair_and_name(data_dir: Path, emit: Any, render_qr: Any, settings: Settings) -> int:
+        code = bridge(data_dir, emit, render_qr, settings)
+        names = ChatNames(whatsapp_dir(data_dir))
+        now = world.clock.now()
+        names.record(BUSY, NAME_BUSY, now)
+        names.record(QUIET, NAME_QUIET, now)
+        names.flush(now, force=True)
+        return code
+
+    with_seams(world, monkeypatch, whatsapp_pair=pair_and_name)
+
+    assert world.run("whatsapp") == 0, console.text
+
+    lines = {
+        ref: next(line for line in console.lines if short_ref(ref) in line)
+        for ref in (BUSY, MIDDLE, QUIET)
+    }
+    assert NAME_BUSY in lines[BUSY] and "7 messages" in lines[BUSY]
+    assert NAME_QUIET in lines[QUIET]
+    assert "(no name yet)" in lines[MIDDLE]
+
+
+def test_a_chat_name_is_not_stored_anywhere_but_the_names_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.connectors.whatsapp import ChatNames
+
+    world, bridge, console = whatsapp_world(tmp_path, monkeypatch, whatsapp=[True], exclude=[""])
+
+    def pair_and_name(data_dir: Path, emit: Any, render_qr: Any, settings: Settings) -> int:
+        code = bridge(data_dir, emit, render_qr, settings)
+        names = ChatNames(whatsapp_dir(data_dir))
+        names.record(BUSY, NAME_BUSY, world.clock.now())
+        names.flush(world.clock.now(), force=True)
+        return code
+
+    with_seams(world, monkeypatch, whatsapp_pair=pair_and_name)
+    assert world.run("whatsapp") == 0, console.text
+
+    for path in world.data_dir.rglob("*"):
+        if path.is_file() and path.name != "chat-names.json":
+            assert NAME_BUSY.encode() not in path.read_bytes(), path.name
+
+
+def test_a_log_linked_before_the_identity_was_recorded_reconnects_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, bridge, console = whatsapp_world(tmp_path, monkeypatch, whatsapp=[True], exclude=[""])
+    bridge(
+        world.data_dir, lambda _line: None, lambda _payload: None, world.settings(world.env_path)
+    )
+    (whatsapp_dir(world.data_dir) / "own-identity.json").unlink()  # linked by an older version
+    assert bridge.calls == 1
+
+    assert world.run("whatsapp") == 0, console.text
+
+    assert bridge.calls == 2  # reconnected (no QR needed) to record the identity and the names
+    assert "Reconnecting to the linked WhatsApp" in console.text

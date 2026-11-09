@@ -62,6 +62,7 @@ from pa.connectors.whatsapp import (
     WHATSAPP_PROVIDER,
     ChatBridge,
     ChatExclusions,
+    ChatNames,
     ExcludingBridge,
     WhatsAppAdapter,
 )
@@ -83,6 +84,7 @@ from pa.ops.secrets import SecretStore
 __all__ = [
     "GOOGLE_SECRETS",
     "KNOWN_PROVIDERS",
+    "NO_NAME_YET",
     "ChatRow",
     "CredentialMismatch",
     "GoogleApis",
@@ -90,6 +92,7 @@ __all__ = [
     "SourceFactory",
     "SourceRegistry",
     "StoreHolder",
+    "chat_label",
     "chat_rows",
     "credential_digest",
     "google_account_matches",
@@ -383,13 +386,24 @@ class StoreHolder:
 class ChatRow:
     """One chat the bridge saw, as the owner sees it in `john sources`: a hashed reference (the
     log holds no name and no number), whether it is a group, how many messages it logged and
-    whether the owner excluded it."""
+    whether the owner excluded it. `name` is the chat's display name from the local names file
+    (`ChatNames`), when the bridge learned one: personal data for the owner's screen only, never
+    stored in the database, logged or sent anywhere."""
 
     ref: str
     short: str
     is_group: bool
     events: int
     excluded: bool
+    name: str | None = None
+
+
+NO_NAME_YET = "(no name yet)"
+
+
+def chat_label(row: ChatRow) -> str:
+    """The name to show next to the short reference. Display text only, already cleaned."""
+    return row.name or NO_NAME_YET
 
 
 def _open_log(data_dir: Path) -> BridgeLog:
@@ -402,10 +416,12 @@ def _open_log(data_dir: Path) -> BridgeLog:
 
 
 def render_chat_rows(rows: Sequence[ChatRow]) -> tuple[str, ...]:
-    """The lines of `john sources`: short reference, kind, message count, and what the owner said
-    about the chat. A reference, never a name or a number: the log holds neither."""
+    """The lines of `john sources`: short reference, name (or "(no name yet)"), kind, message
+    count, and what the owner said about the chat. The log holds no name and no number; the name
+    comes from the local names file."""
     return tuple(
-        f"{row.short}  {'group' if row.is_group else 'chat'}  {row.events} events"
+        f"{row.short}  {chat_label(row)}  {'group' if row.is_group else 'chat'}  "
+        f"{row.events} events"
         f"{'  (excluded: never read)' if row.excluded else ''}"
         for row in rows
     )
@@ -416,16 +432,21 @@ def chat_rows(data_dir: Path) -> tuple[ChatRow, ...]:
     no longer lists (it can still be included again)."""
     folder = whatsapp_dir(data_dir)
     excluded = ChatExclusions(folder).chats
+    names = ChatNames(folder).names()
     log = _open_log(data_dir)
     try:
         seen = {t.chat_ref: (t.is_group, t.total) for t in log.summary().chats}
     finally:
         log.close()
     rows = [
-        ChatRow(ref, short_ref(ref), group, total, ref in excluded)
+        ChatRow(ref, short_ref(ref), group, total, ref in excluded, names.get(ref))
         for ref, (group, total) in seen.items()
     ]
-    rows += [ChatRow(ref, short_ref(ref), False, 0, True) for ref in sorted(excluded - seen.keys())]
+    rows += [
+        ChatRow(ref, short_ref(ref), False, 0, True, names.get(ref))
+        for ref in sorted(excluded - seen.keys())
+    ]
+    rows.sort(key=lambda row: (-row.events, row.short))  # busiest first
     return tuple(rows)
 
 
@@ -454,7 +475,7 @@ def set_chat_excluded(data_dir: Path, wanted: str, excluded: bool) -> ChatRow:
             log.scrub_chat(row.ref)
         finally:
             log.close()
-    return ChatRow(row.ref, row.short, row.is_group, row.events, excluded)
+    return ChatRow(row.ref, row.short, row.is_group, row.events, excluded, row.name)
 
 
 def _whatsapp_factory(

@@ -246,3 +246,33 @@ def test_forget_holds_the_instance_lock_for_the_whole_erase(
     assert code == 0, lines
     assert held == [True]
     assert not lock_is_held(rig.db)  # and it is released afterwards
+
+
+# --- D3.x: names next to the references, local only ---------------------------------------------
+
+
+def test_the_list_shows_names_and_a_placeholder_and_the_name_goes_with_a_forgotten_chat(
+    rig: Rig,  # noqa: F811
+) -> None:
+    from pa.connectors.whatsapp import ChatNames
+
+    set_up(rig)
+    seed(rig.settings)
+    folder = whatsapp_dir(rig.settings.data_dir)
+    names = ChatNames(folder)
+    names.record(WORK_CHAT, "Family group", START)
+    names.flush(START, force=True)
+
+    code, lines = run(rig.settings)
+
+    assert code == 0
+    work = next(line for line in lines if short_ref(WORK_CHAT) in line)
+    family = next(line for line in lines if short_ref(FAMILY_CHAT) in line)
+    assert "Family group" in work and "(no name yet)" in family
+
+    # `--forget` erases what was read from the chat, and its name with it.
+    code, lines = run(
+        rig.settings, "exclude", short_ref(WORK_CHAT), "--forget", "--db", str(rig.db)
+    )
+    assert code == 0, lines
+    assert ChatNames(folder).names() == {}

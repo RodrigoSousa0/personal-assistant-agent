@@ -106,7 +106,7 @@ from pa.connectors.google_auth import (
     import_client,
     run_google_command,
 )
-from pa.connectors.neonize_bridge import BridgeLog, log_path, whatsapp_dir
+from pa.connectors.neonize_bridge import BridgeLog, log_path, read_own_identity, whatsapp_dir
 from pa.connectors.whatsapp import BridgeError, ChatExclusions
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
@@ -147,7 +147,7 @@ from pa.ops.run_status import lock_is_held
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.service import PROBLEM_SUMMARY, ServiceError, ServiceHost, install, read_status
 from pa.ops.setup_steps import command_for_source
-from pa.ops.sources import ChatRow, SourceRegistry, chat_rows, set_chat_excluded
+from pa.ops.sources import ChatRow, SourceRegistry, chat_label, chat_rows, set_chat_excluded
 from pa.ops.storage import StorageGuard, find_repo_root
 from pa.web.search import KEY_NAME, WebSearchState, read_key, web_search_state
 
@@ -1644,7 +1644,10 @@ def _parse_choice(answer: str, count: int) -> tuple[int, ...] | None:
 
 def _chat_line(number: int, row: ChatRow) -> str:
     kind = "group" if row.is_group else "chat"
-    return f"{number:>3}  {kind:<5} {row.short}  {_plural(row.events, 'message', 'messages')}"
+    return (
+        f"{number:>3}  {kind:<5} {row.short}  {chat_label(row)}  "
+        f"{_plural(row.events, 'message', 'messages')}"
+    )
 
 
 CHECKLIST_TITLE = "Is there a chat John AI should never read?"
@@ -1652,7 +1655,7 @@ CHECKLIST_TITLE = "Is there a chat John AI should never read?"
 
 def _checklist_row(row: ChatRow) -> str:
     kind = "group" if row.is_group else "chat"
-    return f"{kind:<5} {row.short}  {_plural(row.events, 'message', 'messages')}"
+    return f"{kind:<5} {row.short}  {chat_label(row)}  {_plural(row.events, 'message', 'messages')}"
 
 
 def _pick_exclusions(ctx: OnboardContext, rows: Sequence[ChatRow]) -> tuple[ChatRow, ...]:
@@ -1745,8 +1748,30 @@ def _whatsapp_run(ctx: OnboardContext) -> str:
     console.say(_whatsapp_copy(ctx.settings.chat_body_days), kind="hint")
     if not console.confirm(WHATSAPP_QUESTION, default=False):
         raise OnboardStop(status.detail, WHATSAPP_ONBOARD)
-    if _whatsapp_linked(data_dir):
+    if _whatsapp_linked(data_dir) and read_own_identity(data_dir):
         console.step("whatsapp: linked", StepState.ALREADY, "this computer is already linked")
+    elif _whatsapp_linked(data_dir):
+        # Linked before this version: reconnect once (no QR code) so the bridge records which
+        # account is yours and the names of your chats, which the log does not hold.
+        console.say(
+            "Reconnecting to the linked WhatsApp to learn which account is yours and the names of "
+            "your chats. This takes about a minute.",
+            kind="hint",
+        )
+        maybe_draw = _hook(console, "draw_qr")
+        pair = seams.whatsapp_pair or _pair_whatsapp
+        redo: list[str] = []
+
+        def reshow(payload: bytes) -> None:
+            if maybe_draw is not None:
+                maybe_draw(payload)
+
+        if pair(data_dir, redo.append, reshow, ctx.settings) != 0:
+            raise OnboardStop(
+                f"WhatsApp did not reconnect: {redo[-1] if redo else 'no answer from the bridge'}",
+                WHATSAPP_COMMAND,
+            )
+        console.step("whatsapp: linked", StepState.DONE, "reconnected to the linked WhatsApp")
     else:
         can_draw, draw = _hook(console, "can_draw_qr"), _hook(console, "draw_qr")
         if can_draw is None or draw is None or not can_draw():

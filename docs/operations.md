@@ -81,6 +81,21 @@ Two different acts, tested separately and in both orders (`tests/integration/tes
   removes the text *and* what was derived from it, by the triggers above. It does the same whether or
   not retention already dropped the text. A digest line two chats both state rests on both, so
   erasing either chat removes it.
+- **Chat names and the owner's own identity (D3.x).** While the bridge runs it keeps the display
+  name of each chat (a group subject, a contact's saved or push name) in
+  `<data_dir>/whatsapp/chat-names.json`, keyed by the hashed chat reference, so the picker in
+  `john onboard whatsapp`, `john sources` and `john connect whatsapp --list` can show a name next to
+  the short reference ("(no name yet)" when none is known). The file is personal data: owner-only
+  permissions, written atomically, names stripped of control and bidi characters and capped at 60
+  characters, a name dropped once its chat saw no activity for `PA_CHAT_BODY_DAYS` (at least one
+  day). It is never put in the database, a log line, the model context, a digest, a snapshot or a
+  Telegram message; it is erased when WhatsApp is disconnected (`/sources disconnect whatsapp`,
+  `john sources disconnect whatsapp`), one chat's name goes with `john sources exclude <chat>
+  --forget`, and deleting the data folder removes everything. A bridge still
+  running when WhatsApp is disconnected can write the file again at its next name refresh; stop
+  `john run` first when the names must be gone at once. `whatsapp/own-identity.json` holds the two
+  hashed sender references (phone number and LID) of the linked account, which is how
+  `john connect whatsapp` tells the owner's own messages from another account's.
 - The digest lines are owner notes of kind `info`, source `chat_digest` (migration 030). They are
   untrusted: other people's words shaped them. `pa.memory.digest.digest_items` reads them typed.
 - **Privacy note.** All chat text sits on disk for up to the grace period (and in the bridge log

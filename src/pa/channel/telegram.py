@@ -2113,11 +2113,18 @@ def _tools_service(
     process computes from its settings and the keyring) and `registry` (the process's source
     registry, for `/sources test`) come from the caller that owns them; without them the web
     search row says it is off and a test says the source cannot be read from here."""
+    from pa.connectors.neonize_bridge import whatsapp_dir  # lazy: keeps the bridge off import
+
     return ToolsService(
         store,
         env.clock,
         mode=env.mode.value,
-        actions=SourceActions(store, env.clock, secrets=env.secret_store()),
+        actions=SourceActions(
+            store,
+            env.clock,
+            secrets=env.secret_store(),
+            whatsapp_folder=whatsapp_dir(env.data_dir),
+        ),
         registry=registry or (lambda: None),
         web_search=web_search or (lambda: None),
         data_dir=env.data_dir,
