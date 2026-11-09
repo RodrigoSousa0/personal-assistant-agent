@@ -21,9 +21,12 @@ recorded account stay, so signing in again is one step.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
+from pathlib import Path
 
 from pa.connectors.google_auth import GRANTED_SCOPES_KEY, REFRESH_TOKEN_KEY
+from pa.connectors.whatsapp import OWN_IDENTITY_FILE_NAME, WHATSAPP_PROVIDER, ChatNames
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId
 from pa.core.models import ConnectionState, TrustedContext
@@ -65,7 +68,9 @@ class SourceActions:
         *,
         secrets: SecretStore | None = None,
         book: ConfirmationBook[DisconnectRequest] | None = None,
+        whatsapp_folder: Path | None = None,
     ) -> None:
+        self._whatsapp_folder = whatsapp_folder
         self._store = store
         self._clock = clock
         self._secrets = secrets
@@ -113,6 +118,13 @@ class SourceActions:
             self._store.connections.set_connection_state(
                 ctx, current.connection_id, ConnectionState.REVOKED, now
             )
+        if current.provider == WHATSAPP_PROVIDER and self._whatsapp_folder is not None:
+            # Chat names are personal display data kept only for the owner's picker: they go
+            # with the connection.
+            ChatNames(self._whatsapp_folder).erase()
+            for name in (OWN_IDENTITY_FILE_NAME, OWN_IDENTITY_FILE_NAME + ".partial"):
+                with contextlib.suppress(OSError):
+                    (self._whatsapp_folder / name).unlink(missing_ok=True)
         return Disconnected(request.key, request.label, self.google_signin_removable(ctx))
 
     def google_signin_removable(self, ctx: TrustedContext) -> bool:

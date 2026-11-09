@@ -106,8 +106,8 @@ from pa.connectors.google_auth import (
     import_client,
     run_google_command,
 )
-from pa.connectors.neonize_bridge import BridgeLog, log_path, whatsapp_dir
-from pa.connectors.whatsapp import BridgeError, ChatExclusions
+from pa.connectors.neonize_bridge import BridgeLog, log_path, read_own_identity, whatsapp_dir
+from pa.connectors.whatsapp import BridgeError, ChatExclusions, ChatNames
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
 from pa.core.models import (
@@ -147,7 +147,7 @@ from pa.ops.run_status import lock_is_held
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.service import PROBLEM_SUMMARY, ServiceError, ServiceHost, install, read_status
 from pa.ops.setup_steps import command_for_source
-from pa.ops.sources import ChatRow, SourceRegistry, chat_rows, set_chat_excluded
+from pa.ops.sources import ChatRow, SourceRegistry, chat_label, chat_rows, set_chat_excluded
 from pa.ops.storage import StorageGuard, find_repo_root
 from pa.web.search import KEY_NAME, WebSearchState, read_key, web_search_state
 
@@ -158,6 +158,8 @@ if TYPE_CHECKING:  # annotations only: the runtime pulls in the model libraries
 # Links WhatsApp: (data folder, emit, draw the QR, settings) -> exit code. The default is the same
 # Neonize pairing as `john whatsapp pair`, with the QR drawn by the console (D11.7d).
 WhatsAppPair = Callable[[Path, Callable[[str], None], Callable[[bytes], None], Settings], int]
+# Reconnect an already linked session to learn the identity and chat names: no QR, no log row.
+WhatsAppReconnect = Callable[[Path, Callable[[str], None], Settings], int]
 
 __all__ = [
     "FIXTURE_TELEGRAM_NOTE",
@@ -455,6 +457,7 @@ class OnboardSeams:
     # test crawls instantly) and the three skill groups. Tests pass fakes; Neonize never runs in
     # one.
     whatsapp_pair: WhatsAppPair | None = None
+    whatsapp_reconnect: WhatsAppReconnect | None = None
     web_fetcher: Fetcher | None = None
     web_sleep: Callable[[float], Awaitable[None]] | None = None
     skill_groups: Callable[[OnboardContext], SkillGroups] | None = None
@@ -1606,6 +1609,24 @@ def _pair_whatsapp(
     )
 
 
+RECONNECT_LINGER_S = 30.0
+
+
+def _reconnect_whatsapp(data_dir: Path, emit: Callable[[str], None], settings: Settings) -> int:
+    """Reconnect the linked session without a QR code and without writing a log row, only to
+    record which account is the owner's and the chat names."""
+    from pa.connectors.neonize_bridge import run_whatsapp_pair_command
+
+    return run_whatsapp_pair_command(
+        data_dir,
+        emit,
+        timeout_s=PAIR_TIMEOUT_S,
+        linger_s=RECONNECT_LINGER_S,
+        settings=settings,
+        identity_only=True,
+    )
+
+
 def _scrub_bridge_text(data_dir: Path) -> None:
     """Blank every logged message text. Run when the step is abandoned between linking and the
     registration: the history WhatsApp sent on linking must not stay readable in `bridge.db` for
@@ -1644,15 +1665,22 @@ def _parse_choice(answer: str, count: int) -> tuple[int, ...] | None:
 
 def _chat_line(number: int, row: ChatRow) -> str:
     kind = "group" if row.is_group else "chat"
-    return f"{number:>3}  {kind:<5} {row.short}  {_plural(row.events, 'message', 'messages')}"
+    return (
+        f"{number:>3}  {kind:<5} {row.short}  {chat_label(row)}  "
+        f"{_plural(row.events, 'message', 'messages')}"
+    )
 
 
 CHECKLIST_TITLE = "Is there a chat John AI should never read?"
+PICKER_REF_HINT = (
+    "Names come from WhatsApp and can imitate each other; the short reference (chat_...) is the "
+    "one that identifies a chat."
+)
 
 
 def _checklist_row(row: ChatRow) -> str:
     kind = "group" if row.is_group else "chat"
-    return f"{kind:<5} {row.short}  {_plural(row.events, 'message', 'messages')}"
+    return f"{kind:<5} {row.short}  {chat_label(row)}  {_plural(row.events, 'message', 'messages')}"
 
 
 def _pick_exclusions(ctx: OnboardContext, rows: Sequence[ChatRow]) -> tuple[ChatRow, ...]:
@@ -1661,6 +1689,7 @@ def _pick_exclusions(ctx: OnboardContext, rows: Sequence[ChatRow]) -> tuple[Chat
     in."""
     console = ctx.console
     ordered = sorted(rows, key=lambda row: (-row.events, row.short))
+    console.say(PICKER_REF_HINT, kind="hint")
     # A console with keyboard menus (D11.9d) offers a checklist of every chat instead of the typed
     # numbers; it gives back the same rows the typed `1 3` would. None: ask the typed question.
     checklist: Callable[[str, Sequence[str]], tuple[int, ...] | None] | None = getattr(
@@ -1745,8 +1774,32 @@ def _whatsapp_run(ctx: OnboardContext) -> str:
     console.say(_whatsapp_copy(ctx.settings.chat_body_days), kind="hint")
     if not console.confirm(WHATSAPP_QUESTION, default=False):
         raise OnboardStop(status.detail, WHATSAPP_ONBOARD)
-    if _whatsapp_linked(data_dir):
+    ChatNames(whatsapp_dir(data_dir)).clear_erased()  # connecting again starts the names afresh
+    if _whatsapp_linked(data_dir) and read_own_identity(data_dir):
         console.step("whatsapp: linked", StepState.ALREADY, "this computer is already linked")
+    elif _whatsapp_linked(data_dir):
+        # Linked before this version: reconnect once so the bridge records which account is
+        # yours and the names of your chats, which the log does not hold.
+        if lock_is_held(ctx.db):
+            raise OnboardStop(
+                RUN_ACTIVE_MESSAGE,
+                f"stop john run (Ctrl-C in its window), then run {WHATSAPP_ONBOARD}",
+            )
+        console.say(
+            "Reconnecting to the linked WhatsApp to learn which account is yours and the names of "
+            "your chats. It shows no QR code (if the link was lost, it stops and tells you to "
+            "run john whatsapp pair), reads no messages into John AI and takes about half a "
+            "minute. John run must not be running.",
+            kind="hint",
+        )
+        reconnect = seams.whatsapp_reconnect or _reconnect_whatsapp
+        redo: list[str] = []
+        if reconnect(data_dir, redo.append, ctx.settings) != 0:
+            raise OnboardStop(
+                f"WhatsApp did not reconnect: {redo[-1] if redo else 'no answer from the bridge'}",
+                WHATSAPP_COMMAND,
+            )
+        console.step("whatsapp: linked", StepState.DONE, "reconnected to the linked WhatsApp")
     else:
         can_draw, draw = _hook(console, "can_draw_qr"), _hook(console, "draw_qr")
         if can_draw is None or draw is None or not can_draw():

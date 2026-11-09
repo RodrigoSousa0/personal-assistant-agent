@@ -696,6 +696,8 @@ def _tools_service(
     """The Tools commands of the terminal: the same service the Telegram loop uses. `sources test`
     builds the real read-only adapters on first use (personal mode with a keyring only), and web
     search is read from the settings and the keyring each time."""
+    from pa.connectors.neonize_bridge import whatsapp_dir  # lazy: keeps the bridge off import
+
     built: list[SourceRegistry] = []
 
     def registry() -> SourceRegistry | None:
@@ -703,7 +705,6 @@ def _tools_service(
             return None
         if not built:
             from pa.connectors.gmail_filter import gmail_dir
-            from pa.connectors.neonize_bridge import whatsapp_dir
             from pa.ops.sources import HttpGoogleApis, StoreHolder, register_real_sources
 
             made = SourceRegistry(settings)
@@ -724,7 +725,12 @@ def _tools_service(
         store,
         clock,
         mode=settings.mode.value,
-        actions=SourceActions(store, clock, secrets=secrets),
+        actions=SourceActions(
+            store,
+            clock,
+            secrets=secrets,
+            whatsapp_folder=whatsapp_dir(settings.data_dir),
+        ),
         registry=registry,
         telegram=lambda: (paired, None),
         web_search=lambda: web_search_state(settings.web_search, secrets).value,

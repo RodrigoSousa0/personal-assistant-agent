@@ -50,6 +50,7 @@ the expected behaviour, not yet confirmed, and it is probe evidence to confirm o
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import hashlib
 import hmac
@@ -74,6 +75,7 @@ from pydantic import ValidationError
 
 from pa.connectors.base import InboundMessage
 from pa.connectors.whatsapp import (
+    OWN_IDENTITY_FILE_NAME,
     BridgeDisconnected,
     BridgeError,
     BridgeEvent,
@@ -82,6 +84,8 @@ from pa.connectors.whatsapp import (
     BridgeHistoryGone,
     BridgeLoggedOut,
     ChatExclusions,
+    ChatNames,
+    write_private,
 )
 from pa.core.clock import Clock, SystemClock, ensure_utc
 from pa.core.ids import ConnectionId
@@ -106,6 +110,7 @@ REPLY_MAX_CHARS = 4000
 REF_HEX_CHARS = 32
 SHORT_REF_CHARS = 12
 _MS_THRESHOLD = 10**11  # an epoch above this is milliseconds (seconds stay below until year 5138)
+MAX_NAME_ROWS = 5000
 _PROTO_REVOKE = 0
 _PROTO_EDIT = 14
 
@@ -128,6 +133,27 @@ def session_path(data_dir: Path) -> Path:
 
 def log_path(data_dir: Path) -> Path:
     return whatsapp_dir(data_dir) / LOG_FILE_NAME
+
+
+def read_own_identity(data_dir: Path) -> tuple[str, ...]:
+    """The sender references of the linked account's own forms (phone JID first, then LID), as
+    the bridge recorded them from the device identity the last time it connected. Hashes only.
+    Empty when the bridge never recorded one (or the file is unusable)."""
+    try:
+        raw = (whatsapp_dir(data_dir) / OWN_IDENTITY_FILE_NAME).read_bytes()[:4096]
+        data = json.loads(raw.decode("utf-8"))
+        senders = data.get("senders") if isinstance(data, dict) else None
+        if not isinstance(senders, list):
+            return ()
+        return tuple(item for item in senders if isinstance(item, str) and item)[:4]
+    except (OSError, ValueError):
+        return ()
+
+
+def _write_own_identity(data_dir: Path, senders: Sequence[str]) -> None:
+    write_private(
+        whatsapp_dir(data_dir) / OWN_IDENTITY_FILE_NAME, json.dumps({"senders": list(senders)})
+    )
 
 
 class BridgeMode(StrEnum):
@@ -595,6 +621,15 @@ class BridgeLog:
         return None if row is None else _parse_stamp(row[0])
 
     @_locked
+    def last_activity(self) -> dict[str, datetime]:
+        """chat reference -> the newest send time the log holds for the chat."""
+        rows = self._conn.execute(
+            "SELECT chat_ref, MAX(sent_at) FROM bridge_log WHERE chat_ref IS NOT NULL"
+            " AND kind IN ('message','edit') AND sent_at IS NOT NULL GROUP BY chat_ref"
+        ).fetchall()
+        return {row[0]: _parse_stamp(row[1]) for row in rows}
+
+    @_locked
     def read(self, after_seq: int | None, limit: int) -> BridgeEvents:
         floor = self.history_floor
         if after_seq is not None and after_seq + 1 < floor:
@@ -1049,6 +1084,14 @@ class ReadOnlyClient:
     async def get_me(self) -> Any:
         return await self._client.get_me()
 
+    async def get_joined_groups(self) -> Any:
+        """The groups of the account, with their subjects (read-only lookup)."""
+        return await self._client.get_joined_groups()
+
+    async def get_all_contacts(self) -> Any:
+        """The contact store of the session: saved and push names (read-only lookup)."""
+        return await self._client.contact.get_all_contacts()
+
     @property
     def is_connected(self) -> bool:
         return bool(self._client.is_connected)
@@ -1162,6 +1205,8 @@ class NeonizeBridge:
         mode: BridgeMode = BridgeMode.PROBE,
         storage_checked: bool = False,
         exclusions: ChatExclusions | None = None,
+        chat_names: ChatNames | None = None,
+        record_log: bool = True,
         control_replies_enabled: bool = False,
         clock: Clock | None = None,
         jid_factory: Callable[[str], Any] | None = None,
@@ -1196,8 +1241,11 @@ class NeonizeBridge:
         # The raw client is kept only to send to the control chat, and only when enabled.
         self._reply_client = client if control_replies_enabled else None
         self._jid_factory = jid_factory or _neonize_jid
-        self._log = BridgeLog(log_path(data_dir), self._clock, mode)
+        self._log = BridgeLog(log_path(data_dir), self._clock, mode if record_log else None)
         self._exclusions = exclusions
+        self._data_dir = data_dir
+        self._names = chat_names
+        self._record_log = record_log
         self._connected = False
         self._started = False
         self._ready = asyncio.Event()
@@ -1324,6 +1372,7 @@ class NeonizeBridge:
                 f"the WhatsApp session failed ({self._failure or 'unknown'})",
             )
         await self._load_identity()
+        await self.refresh_names()
 
     async def stop(self) -> None:
         """End the session and the control feed. Best-effort: it runs in cleanup paths."""
@@ -1363,8 +1412,71 @@ class NeonizeBridge:
         except Exception:  # identity is evidence, not a requirement to read
             return
         self._account_jid = jid_text(_get(me, "JID"))
-        own = {self._account_jid, jid_text(_get(me, "LID"))}
+        lid = jid_text(_get(me, "LID"))
+        own = {self._account_jid, lid}
         self._own_jids = frozenset(own - {""})
+        # The owner has two identifier forms (phone number and LID). Record both, as hashes, so
+        # `john connect` can tell the owner's own rows from a different account's.
+        forms = [form for form in (self._account_jid, lid) if form]
+        if forms:
+            with contextlib.suppress(OSError):
+                _write_own_identity(self._data_dir, [self._hasher.sender(f) for f in forms])
+
+    def _sender_ref(self, parsed: ParsedMessage) -> str:
+        """The sender reference of a message. The owner's own messages carry the phone JID or
+        the LID depending on the event; both map to one reference (the phone form)."""
+        if self._account_jid and (parsed.from_me or parsed.sender in self._own_jids):
+            return self._hasher.sender(self._account_jid)
+        return self._hasher.sender(parsed.sender)
+
+    async def refresh_names(self) -> None:
+        """Read the group subjects and contact names the session knows and keep them locally for
+        the owner's chat picker, for chats the bridge log already has only (the address book is
+        not copied). A refresh never renews a name's retention: only message activity does. Best
+        effort: a failure keeps what is stored. Nothing here is logged, and the names go nowhere
+        but `chat-names.json`."""
+        names = self._names
+        if names is None or not self._connected or names.is_erased():
+            return
+        now = self._clock.now()
+        try:
+            known = self._log.last_activity()  # a chat's name ages from its last message
+            for group in list(await self._client.get_joined_groups() or ())[:MAX_NAME_ROWS]:
+                jid = jid_text(_get(group, "JID"))
+                ref = self._hasher.chat(jid) if jid else ""
+                if ref in known:
+                    names.record(ref, _get(group, "GroupName"), now, bump=False, seen=known[ref])
+            for contact in list(await self._client.get_all_contacts() or ())[:MAX_NAME_ROWS]:
+                jid = jid_text(_get(contact, "JID"))
+                ref = self._hasher.chat(jid) if jid else ""
+                if ref not in known:
+                    continue
+                info = _get(contact, "Info")
+                label = next(
+                    (
+                        text
+                        for field_name in ("FullName", "FirstName", "PushName", "BusinessName")
+                        if (text := _get(info, field_name))
+                    ),
+                    None,
+                )
+                if label:
+                    names.record(ref, label, now, bump=False, seen=known[ref])
+            names.flush(now, force=True)
+        except Exception:  # best effort; the error text could carry a name
+            return
+
+    def _note_name(self, parsed: ParsedMessage, event: Any, now: datetime) -> None:
+        """Keep chat activity fresh, and a contact's push name when a message brings one."""
+        names = self._names
+        if names is None:
+            return
+        chat_ref = self._hasher.chat(parsed.chat)
+        names.touch(chat_ref, now)
+        if not parsed.from_me and not parsed.is_group and not names.has(chat_ref):
+            names.record(chat_ref, _get(_get(event, "Info"), "Pushname"), now)
+        with contextlib.suppress(OSError):  # display data only: a full disk must not stop reading
+            names.flush(now)
 
     # --- Neonize callbacks -------------------------------------------------------------------
 
@@ -1397,6 +1509,8 @@ class NeonizeBridge:
             self.ignored_events += 1
             return
         self._note_chat(parsed.chat, parsed.from_me, parsed.sender)
+        if parsed.chat not in self._control_ids:
+            self._note_name(parsed, event, self._clock.now())
         if parsed.chat in self._control_ids:
             self.control_events_seen += 1
             self._offer_control(parsed)
@@ -1447,7 +1561,7 @@ class NeonizeBridge:
             Origin.LIVE,
             now,
             chat_ref=chat_ref,
-            sender_ref=self._hasher.sender(parsed.sender),
+            sender_ref=self._sender_ref(parsed),
             message_ref=message_ref,
             edit_ref=None if parsed.edit_id is None else self._hasher.edit(parsed.edit_id),
             quoted_ref=None if parsed.quoted_id is None else self._hasher.message(parsed.quoted_id),
@@ -1466,7 +1580,7 @@ class NeonizeBridge:
             Origin.HISTORY,
             now,
             chat_ref=self._hasher.chat(parsed.chat),
-            sender_ref=self._hasher.sender(parsed.sender),
+            sender_ref=self._sender_ref(parsed),
             message_ref=self._hasher.message(parsed.message_id),
             quoted_ref=None if parsed.quoted_id is None else self._hasher.message(parsed.quoted_id),
             from_me=parsed.from_me,
@@ -1495,6 +1609,8 @@ class NeonizeBridge:
         self._append_all([row])
 
     def _append_all(self, rows: Sequence[LogRow]) -> None:
+        if not self._record_log:
+            return  # a reconnect that only learns the identity and the names writes no row
         try:
             self._log.append_many(rows)
         except sqlite3.Error as exc:
@@ -1609,10 +1725,17 @@ class LiveWhatsAppBridge:
     start (a timeout) is a plain `BridgeDisconnected`, so the supervisor's own backoff shows it
     and tries again later. Nothing here sends: the bridge is built without replies."""
 
-    def __init__(self, data_dir: Path, secrets: SecretStore, clock: Clock | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        secrets: SecretStore,
+        clock: Clock | None = None,
+        name_retention_days: int = 7,
+    ) -> None:
         self._data_dir = data_dir
         self._secrets = secrets
         self._clock = clock or SystemClock()
+        self._name_retention_days = name_retention_days
         self._bridge: NeonizeBridge | None = None
         self._lost = False
         self._starting = asyncio.Lock()
@@ -1642,6 +1765,9 @@ class LiveWhatsAppBridge:
                     mode=BridgeMode.TEXT,
                     storage_checked=True,  # only personal mode builds this supplier
                     exclusions=ChatExclusions(whatsapp_dir(self._data_dir)),
+                    chat_names=ChatNames(
+                        whatsapp_dir(self._data_dir), retention_days=self._name_retention_days
+                    ),
                     clock=self._clock,
                 )
             except PaError as exc:
@@ -1675,9 +1801,15 @@ class WhatsAppBridgeSupplier:
     (`john whatsapp pair` wrote `session.db`), None before, so an unpaired install reports the
     source as "not ready" and nothing connects."""
 
-    def __init__(self, data_dir: Path, secrets: SecretStore, clock: Clock | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        secrets: SecretStore,
+        clock: Clock | None = None,
+        name_retention_days: int = 7,
+    ) -> None:
         self._data_dir = data_dir
-        self._live = LiveWhatsAppBridge(data_dir, secrets, clock)
+        self._live = LiveWhatsAppBridge(data_dir, secrets, clock, name_retention_days)
 
     @property
     def live(self) -> LiveWhatsAppBridge:
@@ -1707,8 +1839,10 @@ async def pair_account(
     timeout_s: float = 240.0,
     linger_s: float = 60.0,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    allow_qr: bool = True,
 ) -> int:
-    """Pair (or reconnect) and report only "paired" and the hashed account identity.
+    """Pair (or reconnect) and report only "paired" and the hashed account identity. With
+    `allow_qr` False a session that needs a QR code fails at once instead of showing one.
 
     The session stays up for `linger_s` afterwards: WhatsApp sends the initial history right
     after linking and never again, and the probe needs that evidence. It is logged without text,
@@ -1719,11 +1853,12 @@ async def pair_account(
         render_qr(payload)
 
     try:
-        await bridge.start(on_qr=on_qr, connect_timeout_s=timeout_s)
+        await bridge.start(on_qr=on_qr if allow_qr else None, connect_timeout_s=timeout_s)
         account = bridge.account_ref()
         emit("paired")
         emit(f"account {short_ref(account)}" if account else "account identity not available")
         await sleep(linger_s)
+        await bridge.refresh_names()  # contacts sync some time after linking
         summary = bridge.log.summary()
         emit(
             f"history sync events: {len(summary.history_syncs)} (message text is kept only "
@@ -1774,8 +1909,12 @@ def run_whatsapp_pair_command(
     linger_s: float,
     settings: Settings | None = None,
     render_qr: Callable[[bytes], None] = render_qr_to_terminal,
+    identity_only: bool = False,
 ) -> int:
     """`pa whatsapp pair`: show the QR, wait for the link, print "paired" and the hashed account.
+
+    `identity_only` reconnects an already linked session to record the account's identity and the
+    chat names: it writes no log row, never shows a QR code and keeps the erased-names marker.
 
     Run it with the spare test number's phone in hand (WhatsApp, Linked devices, Link a device).
     The session is written by Neonize to `<data_dir>/whatsapp/session.db`.
@@ -1788,7 +1927,13 @@ def run_whatsapp_pair_command(
         ensure_outside_repository(data_dir)
         key = load_or_create_hash_key(open_windows_secret_store())
         client, classes = open_neonize(session_path(data_dir))
-        mode, checked = _pairing_mode(settings)
+        mode, checked = (BridgeMode.PROBE, False) if identity_only else _pairing_mode(settings)
+        names = ChatNames(
+            whatsapp_dir(data_dir),
+            retention_days=7 if settings is None else settings.chat_body_days,
+        )
+        if not identity_only:
+            names.clear_erased()  # a new link starts its names from nothing
         bridge = NeonizeBridge(
             data_dir=data_dir,
             client=client,
@@ -1798,6 +1943,8 @@ def run_whatsapp_pair_command(
             mode=mode,
             storage_checked=checked,
             exclusions=ChatExclusions(whatsapp_dir(data_dir)),
+            chat_names=names,
+            record_log=not identity_only,
         )
     except PaError as exc:
         emit(str(exc))
@@ -1805,7 +1952,12 @@ def run_whatsapp_pair_command(
     try:
         return asyncio.run(
             pair_account(
-                bridge, emit=emit, render_qr=render_qr, timeout_s=timeout_s, linger_s=linger_s
+                bridge,
+                emit=emit,
+                render_qr=render_qr,
+                timeout_s=timeout_s,
+                linger_s=linger_s,
+                allow_qr=not identity_only,
             )
         )
     finally:

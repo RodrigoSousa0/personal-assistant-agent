@@ -720,3 +720,33 @@ def test_an_unanswered_source_notice_is_redacted_when_the_request_expires(rig: T
     rig.w.clock.advance(SOURCE_REQUEST_TTL + timedelta(minutes=1))
     ActionService(rig.w.store).redact_ended_confirmation_notices(rig.ctx, rig.w.clock.now())
     assert rows(rig.w.store, "SELECT 1 FROM actions WHERE payload_json LIKE ?", f"%{code}%") == []
+
+
+# --- D3.x: disconnecting WhatsApp erases the local chat names -----------------------------------
+
+
+def test_disconnecting_whatsapp_erases_the_chat_names_and_gmail_does_not(
+    rig: TapRig, tmp_path: Path
+) -> None:
+    from pa.connectors.whatsapp import CHAT_NAMES_FILE_NAME, ChatNames
+
+    folder = tmp_path / "wa"
+    names = ChatNames(folder)
+    names.record("chat_x", "Family group", rig.w.clock.now())
+    names.flush(rig.w.clock.now(), force=True)
+    identity = folder / "own-identity.json"
+    identity.write_text('{"senders": ["snd_x"]}')
+    (folder / "own-identity.json.partial").write_text("leftover")
+    actions = SourceActions(rig.w.store, rig.w.clock, whatsapp_folder=folder)
+    connect(rig, "whatsapp")
+    connect(rig, "gmail")
+
+    actions.disconnect(rig.ctx, actions.find(rig.ctx, "gmail"))
+    assert (folder / CHAT_NAMES_FILE_NAME).exists()  # another source: the names stay
+    assert identity.exists()
+
+    actions.disconnect(rig.ctx, actions.find(rig.ctx, "whatsapp"))
+    assert not (folder / CHAT_NAMES_FILE_NAME).exists()
+    assert ChatNames(folder).names() == {}
+    assert not identity.exists() and not (folder / "own-identity.json.partial").exists()
+    assert ChatNames(folder).is_erased()  # a running bridge honours this and writes nothing

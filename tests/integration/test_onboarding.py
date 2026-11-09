@@ -685,6 +685,36 @@ def test_whatsapp_connect_refuses_two_own_accounts(rig: Rig) -> None:
     assert code == 1 and "more than one own account" in out
 
 
+def test_whatsapp_connect_takes_the_account_the_device_recorded_when_the_log_has_two_forms(
+    rig: Rig,
+) -> None:
+    set_up(rig)
+    seed_bridge_log(rig, second_own=True)
+    folder = whatsapp_dir(rig.settings.data_dir)
+    (folder / "own-identity.json").write_text(json.dumps({"senders": [OWN, "snd_lid_form"]}))
+
+    code, out = rig.run("connect", "whatsapp")
+
+    assert code == 0, out
+    assert rows(rig.db, "SELECT provider, provider_principal FROM connections") == [
+        ("whatsapp", OWN)
+    ]
+
+
+def test_whatsapp_connect_still_refuses_own_forms_that_are_not_the_linked_account(
+    rig: Rig,
+) -> None:
+    set_up(rig)
+    seed_bridge_log(rig, own=False, second_own=True)
+    folder = whatsapp_dir(rig.settings.data_dir)
+    (folder / "own-identity.json").write_text(json.dumps({"senders": [OWN]}))
+
+    code, out = rig.run("connect", "whatsapp")
+
+    assert code == 1 and "more than one own account" in out and "pair again" not in out
+    assert rows(rig.db, "SELECT COUNT(*) FROM connections") == [(0,)]
+
+
 def test_whatsapp_connect_without_a_bridge_log_says_to_pair(rig: Rig) -> None:
     set_up(rig)
 
