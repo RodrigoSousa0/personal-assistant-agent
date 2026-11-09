@@ -58,12 +58,13 @@ def is_dated(due: TimeWindow) -> bool:
 def ended_at(due: TimeWindow) -> datetime | None:
     """The instant a due has fully ended, or None when it has no date.
 
-    The end instant; for a start with no end, the end of the start's day in Brussels (a meeting
-    "at 18:00" is not over at 18:00 for a reader who sees it at 18:30 that day); for days, the end
-    of the last day on the owner's calendar (so "today" is not past until midnight in Brussels,
-    DST included)."""
+    A deadline (an end with no start) or a range ends at its end. An event at a set time (the
+    resolver writes it as `start == end`) or a start with no end lasts until the end of the
+    start's day in Brussels: a meeting "at 18:00" is not over for a reader who sees it at 18:30
+    that day. Days end at the end of the last day on the owner's calendar (so "today" is not past
+    until midnight in Brussels, DST included)."""
     try:
-        if due.end is not None:
+        if due.end is not None and (due.start is None or due.end > due.start):
             return due.end
         if due.start is not None:
             day = due.start.astimezone(_ZONE).date()
@@ -200,9 +201,10 @@ def tidy_stale_on_arrival(
     """Cancel tasks that earlier versions made from old messages: triage-made, still at
     revision 1 (nobody decided, edited or linked anything), proposed or active, and stale by the
     creation gate at the time they were made, from the same evidence events the gate saw. A dated
-    task whose due had already ended when it was made needs no source time (the gate judges it
-    by the due alone); an undated one whose source time cannot be found is left alone, and so is
-    any task the owner engaged with (`cancel_unattended` refuses). At most `limit` are cancelled
+    task is judged by its due alone, so an unknown source time does not save it; an undated one
+    whose source time cannot be found is left alone. A task whose evidence event is gone (erased)
+    is left alone either way, and so is any task the owner engaged with (`cancel_unattended`
+    refuses). At most `limit` are cancelled
     per call; the pass is then incomplete and the next one continues, since a cancelled task is
     not a candidate again."""
     from pa.obligations.service import ObligationService, is_owner_authored
