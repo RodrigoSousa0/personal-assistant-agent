@@ -1,0 +1,876 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>John AI terminal screens</title><style>
+:root{color-scheme:dark light;--page:#0e0e11;--ink:#e8e6e1;--mute:#9a968c;--line:#2b2b33}
+@media (prefers-color-scheme:light){
+:root{--page:#f1eee8;--ink:#23211d;--mute:#6d685e;--line:#d6d1c6}}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:980px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:24px;margin:0 0 4px}p.lead{color:var(--mute);margin:0 0 20px}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 24px}
+nav button{background:none;border:1px solid var(--line);color:var(--ink);padding:6px 12px;
+border-radius:6px;cursor:pointer;font:inherit}
+nav button[aria-pressed=true]{background:var(--ink);color:var(--page)}
+h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);
+margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
+figure{margin:0 0 20px}figcaption{font-size:13px;color:var(--mute);margin:0 0 4px}
+.win{border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.bar{height:22px;padding:0 10px;display:flex;align-items:center;gap:6px;background:#0003}
+.bar i{width:9px;height:9px;border-radius:50%;background:#8886;display:block}
+pre{margin:0;padding:12px 14px;overflow-x:auto;font:13px/1.35 ui-monospace,"Cascadia Mono",
+Menlo,Consolas,monospace;white-space:pre}
+.set{display:none}.set.on{display:block}
+</style></head><body><main><h1>John AI terminal screens</h1><p class="lead">The current output of the real code, drawn from synthetic data at 80 columns. Pick a colour profile.</p><nav><button data-k="ember80" aria-pressed="true">Ember, dark</button><button data-k="ember_light80" aria-pressed="false">Ember, light</button><button data-k="harbor80" aria-pressed="false">Harbor, dark</button></nav><div class="set on" id="ember80"><h2>Session</h2><figure><figcaption>john: start, one turn</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#ffe29a">     ██╗ ██████╗ ██╗  ██╗███╗   ██╗</span><span style="color:#ff8fa3">    █████╗ ██╗</span>
+<span style="color:#ffe29a">     ██║██╔═══██╗██║  ██║████╗  ██║</span><span style="color:#ff8fa3">   ██╔══██╗██║</span>   <span style="font-weight:700">John AI</span> <span style="color:#a39e93">0.1.0</span>
+<span style="color:#f9c74f">     ██║██║   ██║███████║██╔██╗ ██║</span><span style="color:#ff8fa3">   ███████║██║</span>   <span style="color:#a39e93">your local assistant</span>
+<span style="color:#f8961e">██   ██║██║   ██║██╔══██║██║╚██╗██║</span><span style="color:#ff8fa3">   ██╔══██║██║</span>
+<span style="color:#f3722c">╚█████╔╝╚██████╔╝██║  ██║██║ ╚████║</span><span style="color:#ff8fa3">   ██║  ██║██║</span>   personal mode<span style="color:#a39e93"> · </span>owner_demo
+<span style="color:#f3722c"> ╚════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝</span><span style="color:#ff8fa3">   ╚═╝  ╚═╝╚═╝</span>   <span style="color:#a39e93">Wed 28 Oct · 14:32</span>
+
+<span style="color:#7ee2a8">✓</span> John AI is running  <span style="color:#a39e93">last tick 12 s ago</span>
+<span style="color:#7ee2a8">✓</span> 2 open tasks        <span style="color:#a39e93">1 proposed task to review</span>
+
+Type <span style="font-weight:700">/help</span> for commands, <span style="font-weight:700">/quit</span> to leave. Tab completes commands and IDs.
+
+› what is on this week?
+
+  <span style="color:#a39e93">┊</span> <span style="color:#a39e93">Calendar  looked at your calendar</span>
+  <span style="color:#a39e93">┊</span> <span style="color:#a39e93">Notes     looked at your notes</span>
+
+<span style="color:#f9c74f;font-weight:700">John AI</span>  <span style="color:#a39e93">14:32</span>
+  <span style="color:#a39e93">│</span> Saturday evening is free from 18:00. Dinner with Mark is on Friday at 19:00
+  <span style="color:#a39e93">│</span> and has guests, so I need your OK before I move it.
+
+  <span style="color:#7ee2a8">▌</span> <span style="color:#7ee2a8">✓</span> Moved: <span style="font-weight:700">Dinner with Mark</span> · 2026-10-31 19:00–21:00
+  <span style="color:#f9c74f;font-weight:700">▌</span> <span style="color:#f9c74f;font-weight:700">○</span> Waiting for you: confirm the move</pre></div></figure><figure><figcaption>toolbar</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"> owner_demo │ ● running │ model ✓ │ 2 sources ✓</pre></div></figure><figure><figcaption>the / menu</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#5a4a3a">────────────────────────────────────────────────────────────────────────────────</span>
+/
+ ❯ /status           Run state, model, sources
+   /tasks            Open and proposed tasks
+   /why &lt;task&gt;       Why a task exists
+   /inbox            Approvals waiting for you
+   /accept &lt;task&gt;    Keep a proposed task
+   /dismiss &lt;task&gt;   Drop a proposed task
+   /done &lt;task&gt;      Mark one of your tasks as finished</pre></div></figure><figure><figcaption>confirmation card</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1">  <span style="color:#5a4a3a">╭─ </span><span style="font-weight:700">Confirm this change?</span><span style="color:#5a4a3a"> </span><span style="color:#5a4a3a">─────────────────────────────────────╮</span>
+  <span style="color:#5a4a3a">│</span> Move: Dinner with Mark                                     <span style="color:#5a4a3a">│</span>
+  <span style="color:#5a4a3a">│</span> From: Fri 30 Oct 19:00                                     <span style="color:#5a4a3a">│</span>
+  <span style="color:#5a4a3a">│</span> To:   Sat 31 Oct 19:00                                     <span style="color:#5a4a3a">│</span>
+  <span style="color:#5a4a3a">│</span> Guests: 2                                                  <span style="color:#5a4a3a">│</span>
+  <span style="color:#5a4a3a">╰────────────────────────────────────────────────────────────╯</span>
+  &gt; No     Yes</pre></div></figure><h2>Commands</h2><figure><figcaption>john status</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#f9c74f">◆</span> <span style="color:#f9c74f;font-weight:700">John AI</span> <span style="font-weight:700">status</span>                                      <span style="color:#a39e93">personal mode</span><span style="color:#a39e93"> · </span><span style="color:#a39e93">owner_demo</span>
+<span style="color:#5a4a3a">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#7ee2a8">✓</span> <span style="font-weight:700">Healthy.</span> 1 thing is waiting for you: <span style="font-weight:700">john tasks</span>
+
+<span style="color:#f9c74f;font-weight:700">Runtime</span>
+  <span style="color:#7ee2a8">✓</span> John AI            running, last tick 12 s ago
+<span style="color:#f9c74f;font-weight:700">Model</span>
+  <span style="color:#7ee2a8">✓</span> pa-qwen3.5-4b:8k   loaded, context 8192
+  <span style="color:#7ee2a8">✓</span> Search             finds your words and their meaning
+<span style="color:#f9c74f;font-weight:700">Sources</span>
+  <span style="color:#7ee2a8">✓</span> Gmail              last read 6 min ago
+  <span style="color:#7ee2a8">✓</span> Google Calendar    last read 6 min ago
+<span style="color:#f9c74f;font-weight:700">Telegram</span>
+  <span style="color:#7ee2a8">✓</span> <span style="color:#9ccbff">@john_example_bot</span>  paired with <span style="color:#9ccbff">•••••4821</span>, last poll 3 s ago
+<span style="color:#f9c74f;font-weight:700">Tasks</span>
+  <span style="color:#7ee2a8">✓</span> Open               2
+  <span style="color:#ff9f5a">!</span> Proposed tasks     1 waiting for your decision
+      <span style="color:#a39e93">→</span> <span style="font-weight:700">john tasks</span>
+  <span style="color:#7ee2a8">✓</span> Approvals          none waiting</pre></div></figure><figure><figcaption>john status, with problems</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#f9c74f">◆</span> <span style="color:#f9c74f;font-weight:700">John AI</span> <span style="font-weight:700">status</span>                                      <span style="color:#a39e93">personal mode</span><span style="color:#a39e93"> · </span><span style="color:#a39e93">owner_demo</span>
+<span style="color:#5a4a3a">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#ff9f5a">!</span> <span style="font-weight:700">3 things need attention.</span> Start with: <span style="font-weight:700">john run</span>
+
+<span style="color:#f9c74f;font-weight:700">Runtime</span>
+  <span style="color:#ff9f5a">○</span> John AI            not running, last seen 09:12 today
+      <span style="color:#a39e93">→</span> <span style="font-weight:700">john run</span>  <span style="color:#a39e93">(keep that window open)</span>
+<span style="color:#f9c74f;font-weight:700">Model</span>
+  <span style="color:#7ee2a8">✓</span> pa-qwen3.5-4b:8k   installed, loads when needed
+  <span style="color:#ff9f5a">!</span> Search             finds your words only (meaning needs the model)
+      <span style="color:#a39e93">→</span> <span style="font-weight:700">ollama pull nomic-embed-text</span>
+<span style="color:#f9c74f;font-weight:700">Sources</span>
+  <span style="color:#ff9f5a">!</span> Gmail              Google is limiting requests (3 tries in a row)
+      <span style="color:#a39e93">→</span> <span style="color:#a39e93">Nothing to do: John AI retries on its own.</span>
+  <span style="color:#7ee2a8">✓</span> Google Calendar    last read 6 min ago
+<span style="color:#f9c74f;font-weight:700">Telegram</span>
+  <span style="color:#7ee2a8">✓</span> <span style="color:#9ccbff">@john_example_bot</span>  paired with <span style="color:#9ccbff">•••••4821</span>, last poll 14 min ago
+<span style="color:#f9c74f;font-weight:700">Tasks</span>
+  <span style="color:#7ee2a8">✓</span> Open               2
+  <span style="color:#7ee2a8">✓</span> Proposed tasks     none waiting
+  <span style="color:#ff9f5a">!</span> Approvals          1 sent but never confirmed (John AI will not retry)
+      <span style="color:#a39e93">→</span> Check the result yourself, then run <span style="font-weight:700">john why obl_3f2a9c</span></pre></div></figure><figure><figcaption>john doctor</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#f9c74f">◆</span> <span style="color:#f9c74f;font-weight:700">John AI</span> <span style="font-weight:700">health check</span>                                             <span style="color:#a39e93">personal mode</span>
+<span style="color:#5a4a3a">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#f9c74f;font-weight:700">This computer</span>
+  <span style="color:#7ee2a8">✓</span> Python           3.12.13
+  <span style="color:#a39e93">–</span> Time zones       <span style="color:#a39e93">not checked: the model is missing</span>
+  <span style="color:#a39e93">–</span> SQLite           <span style="color:#a39e93">not checked: the model is missing</span>
+<span style="color:#f9c74f;font-weight:700">Storage and secrets</span>
+  <span style="color:#a39e93">–</span> Data folder      <span style="color:#a39e93">not checked: the model is missing</span>
+  <span style="color:#a39e93">–</span> Secret store     <span style="color:#a39e93">not checked: the model is missing</span>
+  <span style="color:#7ee2a8">✓</span> Disk encryption  encrypted volume
+<span style="color:#f9c74f;font-weight:700">Local model</span>
+  <span style="color:#a39e93">–</span> Ollama address   <span style="color:#a39e93">not checked: the model is missing</span>
+  <span style="color:#7ee2a8">✓</span> Ollama           0.40.6 at http://127.0.0.1:11434 (this computer only)
+  <span style="color:#ff6b6b;font-weight:700">✗</span> Model            pa-qwen3.5-4b:8k is not installed
+      <span style="color:#a39e93">→</span> <span style="font-weight:700">ollama pull qwen3.5:4b</span>
+      <span style="color:#a39e93">→</span> <span style="font-weight:700">ollama create pa-qwen3.5-4b:8k -f models/Modelfile</span>
+  <span style="color:#a39e93">–</span> Context size     <span style="color:#a39e93">not checked: the model is missing</span>
+  <span style="color:#a39e93">–</span> Tool calling     <span style="color:#a39e93">not checked: the model is missing</span>
+<span style="color:#f9c74f;font-weight:700">This terminal</span>
+  <span style="color:#7ee2a8">✓</span> Colours          true colour, ember skin
+  <span style="color:#ff9f5a">!</span> Background       assumed dark (Windows Terminal)
+      <span style="color:#a39e93">→</span> If your background is light: <span style="font-weight:700">john theme light</span>
+  <span style="color:#7ee2a8">✓</span> Symbols          Unicode
+  <span style="color:#7ee2a8">✓</span> Keyboard         menus, completion and history (prompt_toolkit 3.0.53)
+
+<span style="color:#ff6b6b;font-weight:700">✗</span> <span style="font-weight:700">1 problem.</span> Fix it, then run <span style="font-weight:700">john doctor</span> again.</pre></div></figure><figure><figcaption>john tools</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#f9c74f">◆</span> <span style="color:#f9c74f;font-weight:700">John AI</span> <span style="font-weight:700">tools</span>                                       <span style="color:#a39e93">personal mode</span><span style="color:#a39e93"> · </span><span style="color:#a39e93">owner_demo</span>
+<span style="color:#5a4a3a">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#7ee2a8">✓</span> <span style="font-weight:700">Everything you set up works.</span>
+  <span style="color:#a39e93">Not connected: WhatsApp.</span>
+
+<span style="color:#f9c74f;font-weight:700">Sources</span> (3)
+  <span style="color:#7ee2a8">✓</span> Gmail             connected, read 6 min ago
+  <span style="color:#7ee2a8">✓</span> Google Calendar   connected, read 6 min ago
+  <span style="color:#a39e93">○</span> WhatsApp          not connected, so John AI cannot see your chats
+      <span style="color:#a39e93">→</span> <span style="font-weight:700">john onboard whatsapp</span>
+<span style="color:#f9c74f;font-weight:700">The web</span> (1)
+  <span style="color:#7ee2a8">✓</span> Web search   on: only when you ask
+<span style="color:#f9c74f;font-weight:700">Control chat</span> (1)
+  <span style="color:#7ee2a8">✓</span> Telegram   @john_example_bot, paired
+<span style="color:#f9c74f;font-weight:700">Skills</span> (4)
+  <span style="color:#7ee2a8">✓</span> On             travel, calendar
+  <span style="color:#7ee2a8">✓</span> By John AI     1 text skill it wrote
+  <span style="color:#a39e93">–</span> Off            web search (no Tavily key yet)
+<span style="color:#f9c74f;font-weight:700">MCP servers</span> (1)
+  <span style="color:#7ee2a8">✓</span> John AI context    built in: 2 tools that only read
+
+<span style="color:#a39e93">Details:</span> <span style="font-weight:700">/sources</span>, <span style="font-weight:700">/skills</span>, <span style="font-weight:700">/mcp</span>, <span style="font-weight:700">/sites</span></pre></div></figure><figure><figcaption>john sources</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#f9c74f">◆</span> <span style="font-weight:700">Sources</span>                                                  <span style="color:#a39e93">what John AI can read</span>
+<span style="color:#5a4a3a">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#ff9f5a">!</span> <span style="font-weight:700">2 of 3 accounts connected.</span>
+  <span style="color:#a39e93">Not connected: WhatsApp.</span>
+
+<span style="color:#f9c74f;font-weight:700">Your accounts</span> (3)
+  <span style="color:#7ee2a8">✓</span> Gmail             connected, read 6 min ago
+  <span style="color:#7ee2a8">✓</span> Google Calendar   connected, read 6 min ago
+  <span style="color:#a39e93">○</span> WhatsApp          not connected, so John AI cannot see your chats
+      <span style="color:#a39e93">→</span> <span style="font-weight:700">john onboard whatsapp</span>
+<span style="color:#f9c74f;font-weight:700">The web</span> (1)
+  <span style="color:#7ee2a8">✓</span> Web search   on: only when you ask
+<span style="color:#f9c74f;font-weight:700">Control chat</span> (1)
+  <span style="color:#7ee2a8">✓</span> Telegram   @john_example_bot, paired
+
+<span style="color:#a39e93">/pause gmail stops reading one. /sources gmail shows one in detail.</span></pre></div></figure><h2>Lists</h2><figure><figcaption>/tasks</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#f9c74f;font-weight:700">Your tasks</span> (6)
+  <span style="color:#a39e93">ID</span>            <span style="color:#a39e93">State</span>      <span style="color:#a39e93">Due</span>         <span style="color:#a39e93">Task</span>
+  <span style="color:#9ccbff">obl_3f2a9c01</span>  <span style="color:#ff9f5a">needs you</span>  <span style="color:#ff9f5a">overdue 1d</span>  Reply to the school about pickup
+  <span style="color:#9ccbff">obl_3f2a9c02</span>  open       Fri 30 Oct  Book the Christmas flights to Lisbon
+  <span style="color:#9ccbff">obl_3f2a9c03</span>  open       no date     Renew the library card
+  +3 more. <span style="font-weight:700">john tasks --all</span> lists every task.
+
+<span style="color:#f9c74f;font-weight:700">Proposed by John AI</span> (3)
+  <span style="color:#a39e93">ID</span>            <span style="color:#a39e93">Due</span>        <span style="color:#a39e93">Task</span>
+  <span style="color:#9ccbff">obl_3f2a9c04</span>  Tue 3 Nov  Send Mark the dinner address
+  +2 more. <span style="font-weight:700">john tasks --all</span> lists every task.
+
+  Keep it with <span style="font-weight:700">john accept obl_3f2a9c04</span> or drop it with <span style="font-weight:700">john dismiss</span>
+  <span style="font-weight:700">obl_3f2a9c04</span>.</pre></div></figure><figure><figcaption>/tasks picker</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1">Your tasks (3) · proposed (1)
+ ❯ 1  obl_3f2a9c01  needs you  Tue 27 Oct    Reply to the school about…
+   2  obl_3f2a9c02  open       Fri 30 Oct    Book the Christmas flight…
+   3  obl_3f2a9c03  open       no date       Renew the library card
+   4  obl_3f2a9c04  proposed   Tue 3 Nov     Send Mark the dinner addr…
+  up/down move · enter opens · esc closes</pre></div></figure><figure><figcaption>/inbox</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#f9c74f;font-weight:700">Waiting for your approval</span> (2)
+  <span style="color:#9ccbff">act_5d19e0</span>  Move Dinner with Mark
+              <span style="color:#a39e93">valid until today 14:41 (in 9 min)</span>
+  +1 more
+
+  Look at it with <span style="font-weight:700">john approve act_5d19e0</span>, or refuse it with <span style="font-weight:700">john deny</span>
+  <span style="font-weight:700">act_5d19e0</span>.</pre></div></figure><figure><figcaption>/skills picker</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1">Skills · 3 on
+ ❯ 1  travel        on  built_in
+   2  calendar      on  built_in
+   3  gift ideas    on  by_john
+   4  web search    off  built_in
+  up/down move · enter opens · esc closes</pre></div></figure><h2>Errors</h2><figure><figcaption>error card</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1">  <span style="color:#ff6b6b;font-weight:700">╭─ </span><span style="color:#ff6b6b;font-weight:700">✗</span> <span style="font-weight:700">Telegram does not answer.</span><span style="color:#ff6b6b;font-weight:700"> </span><span style="color:#ff6b6b;font-weight:700">──────────────────────────────╮</span>
+  <span style="color:#ff6b6b;font-weight:700">│</span> This computer has no connection.                           <span style="color:#ff6b6b;font-weight:700">│</span>
+  <span style="color:#ff6b6b;font-weight:700">│</span> <span style="color:#a39e93">→</span> Check your connection, then run <span style="font-weight:700">john onboard telegram</span>    <span style="color:#ff6b6b;font-weight:700">│</span>
+  <span style="color:#ff6b6b;font-weight:700">│</span> <span style="color:#a39e93">More detail: john logs</span>                                     <span style="color:#ff6b6b;font-weight:700">│</span>
+  <span style="color:#ff6b6b;font-weight:700">╰────────────────────────────────────────────────────────────╯</span></pre></div></figure><h2>Help</h2><figure><figcaption>/help</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#f9c74f">◆</span> <span style="color:#f9c74f;font-weight:700">John AI</span> <span style="font-weight:700">help</span>                                            <span style="color:#a39e93">type a command, or ask</span>
+<span style="color:#5a4a3a">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#f9c74f;font-weight:700">What is happening</span>
+  <span style="font-weight:700">/status</span>                How John AI is doing: run state, model, sources
+  <span style="font-weight:700">/tasks</span>                 Your open tasks and the ones John AI proposes
+  <span style="font-weight:700">/why</span> <span style="color:#a39e93">&lt;task&gt;</span>            Why a task exists: evidence and next step
+  <span style="font-weight:700">/inbox</span>                 Approvals waiting for you
+<span style="color:#f9c74f;font-weight:700">Decide</span>
+  <span style="font-weight:700">/accept</span> <span style="color:#a39e93">&lt;task&gt;</span>         Keep a proposed task
+  <span style="font-weight:700">/dismiss</span> <span style="color:#a39e93">&lt;task&gt;</span>        Drop a proposed task
+  <span style="font-weight:700">/done</span> <span style="color:#a39e93">&lt;task&gt;</span>           Mark one of your tasks as finished
+  <span style="font-weight:700">/snooze</span> <span style="color:#a39e93">&lt;task&gt; &lt;when&gt;</span>  Move the reminder of one of your tasks
+  <span style="font-weight:700">/approve</span> <span style="color:#a39e93">&lt;approval&gt;</span>    Approve an action, after you have seen it
+  <span style="font-weight:700">/deny</span> <span style="color:#a39e93">&lt;approval&gt;</span>       Refuse an action
+  <span style="font-weight:700">/reissue</span> <span style="color:#a39e93">&lt;approval&gt;</span>    New approval code when the old one is lost
+<span style="color:#f9c74f;font-weight:700">Teach and control</span>
+  <span style="font-weight:700">/correct</span> <span style="color:#a39e93">&lt;text&gt;</span>        Tell John AI something it got wrong
+  <span style="font-weight:700">/new</span>                   Start a new conversation
+  <span style="font-weight:700">/forget</span> <span style="color:#a39e93">chat</span>           Erase our conversation
+<span style="color:#f9c74f;font-weight:700">Tools and sources</span>
+  <span style="font-weight:700">/tools</span>                 Everything John AI uses, on one screen
+  <span style="font-weight:700">/sources</span> <span style="color:#a39e93">[source]</span>      What John AI reads, and what it cannot see
+  <span style="font-weight:700">/mcp</span> <span style="color:#a39e93">[server]</span>          Tools from other programs (MCP servers)
+  <span style="font-weight:700">/pause</span> <span style="color:#a39e93">&lt;source&gt;</span>        Stop reading a source, for example gmail
+  <span style="font-weight:700">/resume</span> <span style="color:#a39e93">&lt;source&gt;</span>       Start reading it again
+  <span style="font-weight:700">/skills</span> <span style="color:#a39e93">[skill]</span>        The skills John AI has; turn one on or off
+  <span style="font-weight:700">/sites</span>                 Web sites John AI may read: list, add, remove
+<span style="color:#f9c74f;font-weight:700">This session</span>
+  <span style="font-weight:700">/help</span> <span style="color:#a39e93">[command]</span>        This list, or details for one command
+  <span style="font-weight:700">/skin</span> <span style="color:#a39e93">[name]</span>           Choose the colours: ember, harbor, ansi or mono
+  <span style="font-weight:700">/theme</span> <span style="color:#a39e93">[mode]</span>          Say whether your terminal background is dark or light
+  <span style="font-weight:700">/clear</span>                 Clear the screen
+  <span style="font-weight:700">/quit</span>                  Leave (Ctrl-D works too)
+
+<span style="color:#f9c74f;font-weight:700">Try</span>
+  <span style="font-weight:700">/tasks</span>  <span style="color:#a39e93">see what you have to do</span>
+  <span style="font-weight:700">/why &lt;task&gt;</span>  <span style="color:#a39e93">see where a task came from</span>
+  what is on this week?  <span style="color:#a39e93">or just ask, in your own words</span></pre></div></figure><figure><figcaption>john --help</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#ffe29a">  ╻ ┏━┓ ╻ ╻ ┏┓╻</span><span style="color:#ff8fa3">    ┏━┓ ╻</span>   <span style="font-weight:700">John AI</span> <span style="color:#a39e93">0.1.0</span>
+<span style="color:#f9c74f">  ┃ ┃ ┃ ┣━┫ ┃┗┫</span><span style="color:#ff8fa3">    ┣━┫ ┃</span>   <span style="color:#a39e93">your local assistant</span>
+<span style="color:#f3722c">┗━┛ ┗━┛ ╹ ╹ ╹ ╹</span><span style="color:#ff8fa3">    ╹ ╹ ╹</span>
+
+John AI CLI: your assistant, from the terminal.
+
+Usage: john &lt;command&gt; [options]
+       john                 opens the John AI session
+
+<span style="color:#f9c74f;font-weight:700">What is happening</span>
+  <span style="font-weight:700">status</span>                   How John AI is doing: run state, model, sources
+  <span style="font-weight:700">tasks</span>                    Your open tasks and the ones John AI proposes
+  <span style="font-weight:700">why</span> &lt;task&gt;               Why a task exists: evidence and next step
+  <span style="font-weight:700">inbox</span>                    Approvals waiting for you
+<span style="color:#f9c74f;font-weight:700">Decide</span>
+  <span style="font-weight:700">accept</span> &lt;task&gt;            Keep a proposed task
+  <span style="font-weight:700">dismiss</span> &lt;task&gt;           Drop a proposed task
+  <span style="font-weight:700">done</span> &lt;task&gt;              Mark one of your tasks as finished
+  <span style="font-weight:700">snooze</span> &lt;task&gt; &lt;when&gt;     Move the reminder of one of your tasks
+  <span style="font-weight:700">approve</span> &lt;approval&gt;       Approve an action, after you have seen it
+  <span style="font-weight:700">deny</span> &lt;approval&gt;          Refuse an action
+  <span style="font-weight:700">reissue</span> &lt;approval&gt;       New approval code when the old one is lost
+<span style="color:#f9c74f;font-weight:700">Teach and control</span>
+  <span style="font-weight:700">correct</span> &lt;text&gt;           Tell John AI something it got wrong
+  <span style="font-weight:700">new</span>                      Start a new conversation
+  <span style="font-weight:700">forget</span> chat              Erase our conversation
+<span style="color:#f9c74f;font-weight:700">Tools and sources</span>
+  <span style="font-weight:700">tools</span>                    Everything John AI uses, on one screen
+  <span style="font-weight:700">sources</span> [source]         What John AI reads, and what it cannot see
+  <span style="font-weight:700">mcp</span> [server]             Tools from other programs (MCP servers)
+  <span style="font-weight:700">pause</span> &lt;source&gt;           Stop reading a source, for example gmail
+  <span style="font-weight:700">resume</span> &lt;source&gt;          Start reading it again
+  <span style="font-weight:700">skills</span> [skill]           The skills John AI has; turn one on or off
+  <span style="font-weight:700">sites</span>                    Web sites John AI may read: list, add, remove
+<span style="color:#f9c74f;font-weight:700">Set up, run and help</span>
+  <span style="font-weight:700">onboard</span> [section]        Set up John AI step by step
+  <span style="font-weight:700">run</span>                      Start John AI and keep it running
+  <span style="font-weight:700">doctor</span>                   Check this computer
+  <span style="font-weight:700">skin</span> [name]              Choose the colours: ember, harbor, ansi or mono
+  <span style="font-weight:700">theme</span> [dark|light|auto]  Say whether your terminal background is dark or light
+  <span style="font-weight:700">logs</span>                     Recent activity: what ran and what changed
+  <span style="font-weight:700">pairing</span> list | approve   Approve the Telegram account that asked
+  <span style="font-weight:700">sources</span> [&lt;action&gt;]       Which WhatsApp chats are read; show, test, disconnect
+  <span style="font-weight:700">mcp</span> add &lt;name&gt; -- &lt;cmd&gt;  Add an MCP server (shell only)
+  <span style="font-weight:700">service</span> &lt;action&gt;         Windows autostart: install, status, uninstall
+  <span style="font-weight:700">update</span> [--check]         Update John AI to the newest version
+  <span style="font-weight:700">uninstall</span>                Remove John AI from this computer (your data stays)
+  <span style="font-weight:700">help</span> [command]           This list, or details for one command
+<span style="color:#f9c74f;font-weight:700">Developer</span>
+  <span style="font-weight:700">probe</span> &lt;name&gt;             Measure the local model and runtime
+                           tokens, tools, runtime, context, thinking
+  <span style="font-weight:700">eval</span> &lt;command&gt;           Run the evaluation harness
+                           validate, dev-report, run, freeze-sut ...
+
+<span style="color:#f9c74f;font-weight:700">Options (before or after the command)</span>
+  <span style="font-weight:700">--json</span>         One JSON document, for scripts
+  <span style="font-weight:700">--no-color</span>     No colour (NO_COLOR=1 does the same)
+  <span style="font-weight:700">--ascii</span>        Plain ASCII symbols
+  <span style="font-weight:700">--screen-reader</span> No art or animation, numbered menus
+  <span style="font-weight:700">--no-menus</span>     Type commands instead of using arrow-key menus
+  <span style="font-weight:700">-v,</span> --verbose  Add internal names
+  <span style="font-weight:700">--version</span>      Show the version
+  <span style="font-weight:700">-h,</span> --help     Show this help; `john &lt;command&gt; --help` shows one command
+
+Exit codes: 0 done, 1 something needs attention or failed, 2 wrong usage,
+130 stopped with Ctrl-C.</pre></div></figure><h2>Onboard</h2><figure><figcaption>john onboard: welcome (resumed)</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#f9c74f">◆</span> <span style="color:#f9c74f;font-weight:700">John AI</span> <span style="font-weight:700">setup</span>                                       <span style="color:#a39e93">personal mode</span><span style="color:#a39e93"> · </span><span style="color:#a39e93">owner_demo</span>
+<span style="color:#5a4a3a">────────────────────────────────────────────────────────────────────────────────</span>
+Picking up where you left off: 2 of 4 steps are done.
+<span style="color:#7ee2a8">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span><span style="color:#a39e93">╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌</span>  <span style="font-weight:700">2/4</span></pre></div></figure><figure><figcaption>john onboard: a step</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1">
+<span style="color:#f9c74f;font-weight:700">━━ </span><span style="color:#f9c74f;font-weight:700">Step 4 of 7: Telegram</span> <span style="color:#f9c74f;font-weight:700">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span>
+<span style="color:#7ee2a8">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span><span style="color:#a39e93">╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌</span>  <span style="font-weight:700">4/7</span>
+<span style="color:#a39e93">You can change this later with </span><span style="font-weight:700">john onboard telegram</span>
+  <span style="color:#7ee2a8">✓</span> Bot            <span style="color:#9ccbff">@john_example_bot</span> found</pre></div></figure><figure><figcaption>john onboard: summary</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#16161b;color:#e8e6e1"><span style="color:#7ee2a8">✓</span> <span style="font-weight:700">You are set up.</span>
+
+  <span style="color:#7ee2a8">✓</span> Settings  personal mode, owner_demo
+  <span style="color:#7ee2a8">✓</span> Telegram  <span style="color:#9ccbff">@john_example_bot</span> paired
+
+<span style="color:#f9c74f;font-weight:700">Next</span>
+  1  Start John AI:  <span style="font-weight:700">john run</span>
+  2  Then send <span style="font-weight:700">/status</span> to <span style="color:#9ccbff">@john_example_bot</span> in Telegram.</pre></div></figure></div><div class="set" id="ember_light80"><h2>Session</h2><figure><figcaption>john: start, one turn</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#b7791f">     ██╗ ██████╗ ██╗  ██╗███╗   ██╗</span><span style="color:#be185d">    █████╗ ██╗</span>
+<span style="color:#b7791f">     ██║██╔═══██╗██║  ██║████╗  ██║</span><span style="color:#be185d">   ██╔══██╗██║</span>   <span style="font-weight:700">John AI</span> <span style="color:#6b6459">0.1.0</span>
+<span style="color:#975a16">     ██║██║   ██║███████║██╔██╗ ██║</span><span style="color:#be185d">   ███████║██║</span>   <span style="color:#6b6459">your local assistant</span>
+<span style="color:#b45309">██   ██║██║   ██║██╔══██║██║╚██╗██║</span><span style="color:#be185d">   ██╔══██║██║</span>
+<span style="color:#c2410c">╚█████╔╝╚██████╔╝██║  ██║██║ ╚████║</span><span style="color:#be185d">   ██║  ██║██║</span>   personal mode<span style="color:#6b6459"> · </span>owner_demo
+<span style="color:#c2410c"> ╚════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝</span><span style="color:#be185d">   ╚═╝  ╚═╝╚═╝</span>   <span style="color:#6b6459">Wed 28 Oct · 14:32</span>
+
+<span style="color:#1a7f37">✓</span> John AI is running  <span style="color:#6b6459">last tick 12 s ago</span>
+<span style="color:#1a7f37">✓</span> 2 open tasks        <span style="color:#6b6459">1 proposed task to review</span>
+
+Type <span style="font-weight:700">/help</span> for commands, <span style="font-weight:700">/quit</span> to leave. Tab completes commands and IDs.
+
+› what is on this week?
+
+  <span style="color:#6b6459">┊</span> <span style="color:#6b6459">Calendar  looked at your calendar</span>
+  <span style="color:#6b6459">┊</span> <span style="color:#6b6459">Notes     looked at your notes</span>
+
+<span style="color:#8a5a00;font-weight:700">John AI</span>  <span style="color:#6b6459">14:32</span>
+  <span style="color:#6b6459">│</span> Saturday evening is free from 18:00. Dinner with Mark is on Friday at 19:00
+  <span style="color:#6b6459">│</span> and has guests, so I need your OK before I move it.
+
+  <span style="color:#1a7f37">▌</span> <span style="color:#1a7f37">✓</span> Moved: <span style="font-weight:700">Dinner with Mark</span> · 2026-10-31 19:00–21:00
+  <span style="color:#8a5a00;font-weight:700">▌</span> <span style="color:#8a5a00;font-weight:700">○</span> Waiting for you: confirm the move</pre></div></figure><figure><figcaption>toolbar</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"> owner_demo │ ● running │ model ✓ │ 2 sources ✓</pre></div></figure><figure><figcaption>the / menu</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#c9b79c">────────────────────────────────────────────────────────────────────────────────</span>
+/
+ ❯ /status           Run state, model, sources
+   /tasks            Open and proposed tasks
+   /why &lt;task&gt;       Why a task exists
+   /inbox            Approvals waiting for you
+   /accept &lt;task&gt;    Keep a proposed task
+   /dismiss &lt;task&gt;   Drop a proposed task
+   /done &lt;task&gt;      Mark one of your tasks as finished</pre></div></figure><figure><figcaption>confirmation card</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824">  <span style="color:#c9b79c">╭─ </span><span style="font-weight:700">Confirm this change?</span><span style="color:#c9b79c"> </span><span style="color:#c9b79c">─────────────────────────────────────╮</span>
+  <span style="color:#c9b79c">│</span> Move: Dinner with Mark                                     <span style="color:#c9b79c">│</span>
+  <span style="color:#c9b79c">│</span> From: Fri 30 Oct 19:00                                     <span style="color:#c9b79c">│</span>
+  <span style="color:#c9b79c">│</span> To:   Sat 31 Oct 19:00                                     <span style="color:#c9b79c">│</span>
+  <span style="color:#c9b79c">│</span> Guests: 2                                                  <span style="color:#c9b79c">│</span>
+  <span style="color:#c9b79c">╰────────────────────────────────────────────────────────────╯</span>
+  &gt; No     Yes</pre></div></figure><h2>Commands</h2><figure><figcaption>john status</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#975a16">◆</span> <span style="color:#8a5a00;font-weight:700">John AI</span> <span style="font-weight:700">status</span>                                      <span style="color:#6b6459">personal mode</span><span style="color:#6b6459"> · </span><span style="color:#6b6459">owner_demo</span>
+<span style="color:#c9b79c">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#1a7f37">✓</span> <span style="font-weight:700">Healthy.</span> 1 thing is waiting for you: <span style="font-weight:700">john tasks</span>
+
+<span style="color:#8a5a00;font-weight:700">Runtime</span>
+  <span style="color:#1a7f37">✓</span> John AI            running, last tick 12 s ago
+<span style="color:#8a5a00;font-weight:700">Model</span>
+  <span style="color:#1a7f37">✓</span> pa-qwen3.5-4b:8k   loaded, context 8192
+  <span style="color:#1a7f37">✓</span> Search             finds your words and their meaning
+<span style="color:#8a5a00;font-weight:700">Sources</span>
+  <span style="color:#1a7f37">✓</span> Gmail              last read 6 min ago
+  <span style="color:#1a7f37">✓</span> Google Calendar    last read 6 min ago
+<span style="color:#8a5a00;font-weight:700">Telegram</span>
+  <span style="color:#1a7f37">✓</span> <span style="color:#0b5fa5">@john_example_bot</span>  paired with <span style="color:#0b5fa5">•••••4821</span>, last poll 3 s ago
+<span style="color:#8a5a00;font-weight:700">Tasks</span>
+  <span style="color:#1a7f37">✓</span> Open               2
+  <span style="color:#b4400a">!</span> Proposed tasks     1 waiting for your decision
+      <span style="color:#6b6459">→</span> <span style="font-weight:700">john tasks</span>
+  <span style="color:#1a7f37">✓</span> Approvals          none waiting</pre></div></figure><figure><figcaption>john status, with problems</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#975a16">◆</span> <span style="color:#8a5a00;font-weight:700">John AI</span> <span style="font-weight:700">status</span>                                      <span style="color:#6b6459">personal mode</span><span style="color:#6b6459"> · </span><span style="color:#6b6459">owner_demo</span>
+<span style="color:#c9b79c">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#b4400a">!</span> <span style="font-weight:700">3 things need attention.</span> Start with: <span style="font-weight:700">john run</span>
+
+<span style="color:#8a5a00;font-weight:700">Runtime</span>
+  <span style="color:#b4400a">○</span> John AI            not running, last seen 09:12 today
+      <span style="color:#6b6459">→</span> <span style="font-weight:700">john run</span>  <span style="color:#6b6459">(keep that window open)</span>
+<span style="color:#8a5a00;font-weight:700">Model</span>
+  <span style="color:#1a7f37">✓</span> pa-qwen3.5-4b:8k   installed, loads when needed
+  <span style="color:#b4400a">!</span> Search             finds your words only (meaning needs the model)
+      <span style="color:#6b6459">→</span> <span style="font-weight:700">ollama pull nomic-embed-text</span>
+<span style="color:#8a5a00;font-weight:700">Sources</span>
+  <span style="color:#b4400a">!</span> Gmail              Google is limiting requests (3 tries in a row)
+      <span style="color:#6b6459">→</span> <span style="color:#6b6459">Nothing to do: John AI retries on its own.</span>
+  <span style="color:#1a7f37">✓</span> Google Calendar    last read 6 min ago
+<span style="color:#8a5a00;font-weight:700">Telegram</span>
+  <span style="color:#1a7f37">✓</span> <span style="color:#0b5fa5">@john_example_bot</span>  paired with <span style="color:#0b5fa5">•••••4821</span>, last poll 14 min ago
+<span style="color:#8a5a00;font-weight:700">Tasks</span>
+  <span style="color:#1a7f37">✓</span> Open               2
+  <span style="color:#1a7f37">✓</span> Proposed tasks     none waiting
+  <span style="color:#b4400a">!</span> Approvals          1 sent but never confirmed (John AI will not retry)
+      <span style="color:#6b6459">→</span> Check the result yourself, then run <span style="font-weight:700">john why obl_3f2a9c</span></pre></div></figure><figure><figcaption>john doctor</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#975a16">◆</span> <span style="color:#8a5a00;font-weight:700">John AI</span> <span style="font-weight:700">health check</span>                                             <span style="color:#6b6459">personal mode</span>
+<span style="color:#c9b79c">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#8a5a00;font-weight:700">This computer</span>
+  <span style="color:#1a7f37">✓</span> Python           3.12.13
+  <span style="color:#6b6459">–</span> Time zones       <span style="color:#6b6459">not checked: the model is missing</span>
+  <span style="color:#6b6459">–</span> SQLite           <span style="color:#6b6459">not checked: the model is missing</span>
+<span style="color:#8a5a00;font-weight:700">Storage and secrets</span>
+  <span style="color:#6b6459">–</span> Data folder      <span style="color:#6b6459">not checked: the model is missing</span>
+  <span style="color:#6b6459">–</span> Secret store     <span style="color:#6b6459">not checked: the model is missing</span>
+  <span style="color:#1a7f37">✓</span> Disk encryption  encrypted volume
+<span style="color:#8a5a00;font-weight:700">Local model</span>
+  <span style="color:#6b6459">–</span> Ollama address   <span style="color:#6b6459">not checked: the model is missing</span>
+  <span style="color:#1a7f37">✓</span> Ollama           0.40.6 at http://127.0.0.1:11434 (this computer only)
+  <span style="color:#b42318;font-weight:700">✗</span> Model            pa-qwen3.5-4b:8k is not installed
+      <span style="color:#6b6459">→</span> <span style="font-weight:700">ollama pull qwen3.5:4b</span>
+      <span style="color:#6b6459">→</span> <span style="font-weight:700">ollama create pa-qwen3.5-4b:8k -f models/Modelfile</span>
+  <span style="color:#6b6459">–</span> Context size     <span style="color:#6b6459">not checked: the model is missing</span>
+  <span style="color:#6b6459">–</span> Tool calling     <span style="color:#6b6459">not checked: the model is missing</span>
+<span style="color:#8a5a00;font-weight:700">This terminal</span>
+  <span style="color:#1a7f37">✓</span> Colours          true colour, ember skin
+  <span style="color:#b4400a">!</span> Background       assumed light (Windows Terminal)
+      <span style="color:#6b6459">→</span> If your background is dark: <span style="font-weight:700">john theme dark</span>
+  <span style="color:#1a7f37">✓</span> Symbols          Unicode
+  <span style="color:#1a7f37">✓</span> Keyboard         menus, completion and history (prompt_toolkit 3.0.53)
+
+<span style="color:#b42318;font-weight:700">✗</span> <span style="font-weight:700">1 problem.</span> Fix it, then run <span style="font-weight:700">john doctor</span> again.</pre></div></figure><figure><figcaption>john tools</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#975a16">◆</span> <span style="color:#8a5a00;font-weight:700">John AI</span> <span style="font-weight:700">tools</span>                                       <span style="color:#6b6459">personal mode</span><span style="color:#6b6459"> · </span><span style="color:#6b6459">owner_demo</span>
+<span style="color:#c9b79c">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#1a7f37">✓</span> <span style="font-weight:700">Everything you set up works.</span>
+  <span style="color:#6b6459">Not connected: WhatsApp.</span>
+
+<span style="color:#8a5a00;font-weight:700">Sources</span> (3)
+  <span style="color:#1a7f37">✓</span> Gmail             connected, read 6 min ago
+  <span style="color:#1a7f37">✓</span> Google Calendar   connected, read 6 min ago
+  <span style="color:#6b6459">○</span> WhatsApp          not connected, so John AI cannot see your chats
+      <span style="color:#6b6459">→</span> <span style="font-weight:700">john onboard whatsapp</span>
+<span style="color:#8a5a00;font-weight:700">The web</span> (1)
+  <span style="color:#1a7f37">✓</span> Web search   on: only when you ask
+<span style="color:#8a5a00;font-weight:700">Control chat</span> (1)
+  <span style="color:#1a7f37">✓</span> Telegram   @john_example_bot, paired
+<span style="color:#8a5a00;font-weight:700">Skills</span> (4)
+  <span style="color:#1a7f37">✓</span> On             travel, calendar
+  <span style="color:#1a7f37">✓</span> By John AI     1 text skill it wrote
+  <span style="color:#6b6459">–</span> Off            web search (no Tavily key yet)
+<span style="color:#8a5a00;font-weight:700">MCP servers</span> (1)
+  <span style="color:#1a7f37">✓</span> John AI context    built in: 2 tools that only read
+
+<span style="color:#6b6459">Details:</span> <span style="font-weight:700">/sources</span>, <span style="font-weight:700">/skills</span>, <span style="font-weight:700">/mcp</span>, <span style="font-weight:700">/sites</span></pre></div></figure><figure><figcaption>john sources</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#975a16">◆</span> <span style="font-weight:700">Sources</span>                                                  <span style="color:#6b6459">what John AI can read</span>
+<span style="color:#c9b79c">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#b4400a">!</span> <span style="font-weight:700">2 of 3 accounts connected.</span>
+  <span style="color:#6b6459">Not connected: WhatsApp.</span>
+
+<span style="color:#8a5a00;font-weight:700">Your accounts</span> (3)
+  <span style="color:#1a7f37">✓</span> Gmail             connected, read 6 min ago
+  <span style="color:#1a7f37">✓</span> Google Calendar   connected, read 6 min ago
+  <span style="color:#6b6459">○</span> WhatsApp          not connected, so John AI cannot see your chats
+      <span style="color:#6b6459">→</span> <span style="font-weight:700">john onboard whatsapp</span>
+<span style="color:#8a5a00;font-weight:700">The web</span> (1)
+  <span style="color:#1a7f37">✓</span> Web search   on: only when you ask
+<span style="color:#8a5a00;font-weight:700">Control chat</span> (1)
+  <span style="color:#1a7f37">✓</span> Telegram   @john_example_bot, paired
+
+<span style="color:#6b6459">/pause gmail stops reading one. /sources gmail shows one in detail.</span></pre></div></figure><h2>Lists</h2><figure><figcaption>/tasks</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#8a5a00;font-weight:700">Your tasks</span> (6)
+  <span style="color:#6b6459">ID</span>            <span style="color:#6b6459">State</span>      <span style="color:#6b6459">Due</span>         <span style="color:#6b6459">Task</span>
+  <span style="color:#0b5fa5">obl_3f2a9c01</span>  <span style="color:#b4400a">needs you</span>  <span style="color:#b4400a">overdue 1d</span>  Reply to the school about pickup
+  <span style="color:#0b5fa5">obl_3f2a9c02</span>  open       Fri 30 Oct  Book the Christmas flights to Lisbon
+  <span style="color:#0b5fa5">obl_3f2a9c03</span>  open       no date     Renew the library card
+  +3 more. <span style="font-weight:700">john tasks --all</span> lists every task.
+
+<span style="color:#8a5a00;font-weight:700">Proposed by John AI</span> (3)
+  <span style="color:#6b6459">ID</span>            <span style="color:#6b6459">Due</span>        <span style="color:#6b6459">Task</span>
+  <span style="color:#0b5fa5">obl_3f2a9c04</span>  Tue 3 Nov  Send Mark the dinner address
+  +2 more. <span style="font-weight:700">john tasks --all</span> lists every task.
+
+  Keep it with <span style="font-weight:700">john accept obl_3f2a9c04</span> or drop it with <span style="font-weight:700">john dismiss</span>
+  <span style="font-weight:700">obl_3f2a9c04</span>.</pre></div></figure><figure><figcaption>/tasks picker</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824">Your tasks (3) · proposed (1)
+ ❯ 1  obl_3f2a9c01  needs you  Tue 27 Oct    Reply to the school about…
+   2  obl_3f2a9c02  open       Fri 30 Oct    Book the Christmas flight…
+   3  obl_3f2a9c03  open       no date       Renew the library card
+   4  obl_3f2a9c04  proposed   Tue 3 Nov     Send Mark the dinner addr…
+  up/down move · enter opens · esc closes</pre></div></figure><figure><figcaption>/inbox</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#8a5a00;font-weight:700">Waiting for your approval</span> (2)
+  <span style="color:#0b5fa5">act_5d19e0</span>  Move Dinner with Mark
+              <span style="color:#6b6459">valid until today 14:41 (in 9 min)</span>
+  +1 more
+
+  Look at it with <span style="font-weight:700">john approve act_5d19e0</span>, or refuse it with <span style="font-weight:700">john deny</span>
+  <span style="font-weight:700">act_5d19e0</span>.</pre></div></figure><figure><figcaption>/skills picker</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824">Skills · 3 on
+ ❯ 1  travel        on  built_in
+   2  calendar      on  built_in
+   3  gift ideas    on  by_john
+   4  web search    off  built_in
+  up/down move · enter opens · esc closes</pre></div></figure><h2>Errors</h2><figure><figcaption>error card</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824">  <span style="color:#b42318;font-weight:700">╭─ </span><span style="color:#b42318;font-weight:700">✗</span> <span style="font-weight:700">Telegram does not answer.</span><span style="color:#b42318;font-weight:700"> </span><span style="color:#b42318;font-weight:700">──────────────────────────────╮</span>
+  <span style="color:#b42318;font-weight:700">│</span> This computer has no connection.                           <span style="color:#b42318;font-weight:700">│</span>
+  <span style="color:#b42318;font-weight:700">│</span> <span style="color:#6b6459">→</span> Check your connection, then run <span style="font-weight:700">john onboard telegram</span>    <span style="color:#b42318;font-weight:700">│</span>
+  <span style="color:#b42318;font-weight:700">│</span> <span style="color:#6b6459">More detail: john logs</span>                                     <span style="color:#b42318;font-weight:700">│</span>
+  <span style="color:#b42318;font-weight:700">╰────────────────────────────────────────────────────────────╯</span></pre></div></figure><h2>Help</h2><figure><figcaption>/help</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#975a16">◆</span> <span style="color:#8a5a00;font-weight:700">John AI</span> <span style="font-weight:700">help</span>                                            <span style="color:#6b6459">type a command, or ask</span>
+<span style="color:#c9b79c">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#8a5a00;font-weight:700">What is happening</span>
+  <span style="font-weight:700">/status</span>                How John AI is doing: run state, model, sources
+  <span style="font-weight:700">/tasks</span>                 Your open tasks and the ones John AI proposes
+  <span style="font-weight:700">/why</span> <span style="color:#6b6459">&lt;task&gt;</span>            Why a task exists: evidence and next step
+  <span style="font-weight:700">/inbox</span>                 Approvals waiting for you
+<span style="color:#8a5a00;font-weight:700">Decide</span>
+  <span style="font-weight:700">/accept</span> <span style="color:#6b6459">&lt;task&gt;</span>         Keep a proposed task
+  <span style="font-weight:700">/dismiss</span> <span style="color:#6b6459">&lt;task&gt;</span>        Drop a proposed task
+  <span style="font-weight:700">/done</span> <span style="color:#6b6459">&lt;task&gt;</span>           Mark one of your tasks as finished
+  <span style="font-weight:700">/snooze</span> <span style="color:#6b6459">&lt;task&gt; &lt;when&gt;</span>  Move the reminder of one of your tasks
+  <span style="font-weight:700">/approve</span> <span style="color:#6b6459">&lt;approval&gt;</span>    Approve an action, after you have seen it
+  <span style="font-weight:700">/deny</span> <span style="color:#6b6459">&lt;approval&gt;</span>       Refuse an action
+  <span style="font-weight:700">/reissue</span> <span style="color:#6b6459">&lt;approval&gt;</span>    New approval code when the old one is lost
+<span style="color:#8a5a00;font-weight:700">Teach and control</span>
+  <span style="font-weight:700">/correct</span> <span style="color:#6b6459">&lt;text&gt;</span>        Tell John AI something it got wrong
+  <span style="font-weight:700">/new</span>                   Start a new conversation
+  <span style="font-weight:700">/forget</span> <span style="color:#6b6459">chat</span>           Erase our conversation
+<span style="color:#8a5a00;font-weight:700">Tools and sources</span>
+  <span style="font-weight:700">/tools</span>                 Everything John AI uses, on one screen
+  <span style="font-weight:700">/sources</span> <span style="color:#6b6459">[source]</span>      What John AI reads, and what it cannot see
+  <span style="font-weight:700">/mcp</span> <span style="color:#6b6459">[server]</span>          Tools from other programs (MCP servers)
+  <span style="font-weight:700">/pause</span> <span style="color:#6b6459">&lt;source&gt;</span>        Stop reading a source, for example gmail
+  <span style="font-weight:700">/resume</span> <span style="color:#6b6459">&lt;source&gt;</span>       Start reading it again
+  <span style="font-weight:700">/skills</span> <span style="color:#6b6459">[skill]</span>        The skills John AI has; turn one on or off
+  <span style="font-weight:700">/sites</span>                 Web sites John AI may read: list, add, remove
+<span style="color:#8a5a00;font-weight:700">This session</span>
+  <span style="font-weight:700">/help</span> <span style="color:#6b6459">[command]</span>        This list, or details for one command
+  <span style="font-weight:700">/skin</span> <span style="color:#6b6459">[name]</span>           Choose the colours: ember, harbor, ansi or mono
+  <span style="font-weight:700">/theme</span> <span style="color:#6b6459">[mode]</span>          Say whether your terminal background is dark or light
+  <span style="font-weight:700">/clear</span>                 Clear the screen
+  <span style="font-weight:700">/quit</span>                  Leave (Ctrl-D works too)
+
+<span style="color:#8a5a00;font-weight:700">Try</span>
+  <span style="font-weight:700">/tasks</span>  <span style="color:#6b6459">see what you have to do</span>
+  <span style="font-weight:700">/why &lt;task&gt;</span>  <span style="color:#6b6459">see where a task came from</span>
+  what is on this week?  <span style="color:#6b6459">or just ask, in your own words</span></pre></div></figure><figure><figcaption>john --help</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#b7791f">  ╻ ┏━┓ ╻ ╻ ┏┓╻</span><span style="color:#be185d">    ┏━┓ ╻</span>   <span style="font-weight:700">John AI</span> <span style="color:#6b6459">0.1.0</span>
+<span style="color:#975a16">  ┃ ┃ ┃ ┣━┫ ┃┗┫</span><span style="color:#be185d">    ┣━┫ ┃</span>   <span style="color:#6b6459">your local assistant</span>
+<span style="color:#c2410c">┗━┛ ┗━┛ ╹ ╹ ╹ ╹</span><span style="color:#be185d">    ╹ ╹ ╹</span>
+
+John AI CLI: your assistant, from the terminal.
+
+Usage: john &lt;command&gt; [options]
+       john                 opens the John AI session
+
+<span style="color:#8a5a00;font-weight:700">What is happening</span>
+  <span style="font-weight:700">status</span>                   How John AI is doing: run state, model, sources
+  <span style="font-weight:700">tasks</span>                    Your open tasks and the ones John AI proposes
+  <span style="font-weight:700">why</span> &lt;task&gt;               Why a task exists: evidence and next step
+  <span style="font-weight:700">inbox</span>                    Approvals waiting for you
+<span style="color:#8a5a00;font-weight:700">Decide</span>
+  <span style="font-weight:700">accept</span> &lt;task&gt;            Keep a proposed task
+  <span style="font-weight:700">dismiss</span> &lt;task&gt;           Drop a proposed task
+  <span style="font-weight:700">done</span> &lt;task&gt;              Mark one of your tasks as finished
+  <span style="font-weight:700">snooze</span> &lt;task&gt; &lt;when&gt;     Move the reminder of one of your tasks
+  <span style="font-weight:700">approve</span> &lt;approval&gt;       Approve an action, after you have seen it
+  <span style="font-weight:700">deny</span> &lt;approval&gt;          Refuse an action
+  <span style="font-weight:700">reissue</span> &lt;approval&gt;       New approval code when the old one is lost
+<span style="color:#8a5a00;font-weight:700">Teach and control</span>
+  <span style="font-weight:700">correct</span> &lt;text&gt;           Tell John AI something it got wrong
+  <span style="font-weight:700">new</span>                      Start a new conversation
+  <span style="font-weight:700">forget</span> chat              Erase our conversation
+<span style="color:#8a5a00;font-weight:700">Tools and sources</span>
+  <span style="font-weight:700">tools</span>                    Everything John AI uses, on one screen
+  <span style="font-weight:700">sources</span> [source]         What John AI reads, and what it cannot see
+  <span style="font-weight:700">mcp</span> [server]             Tools from other programs (MCP servers)
+  <span style="font-weight:700">pause</span> &lt;source&gt;           Stop reading a source, for example gmail
+  <span style="font-weight:700">resume</span> &lt;source&gt;          Start reading it again
+  <span style="font-weight:700">skills</span> [skill]           The skills John AI has; turn one on or off
+  <span style="font-weight:700">sites</span>                    Web sites John AI may read: list, add, remove
+<span style="color:#8a5a00;font-weight:700">Set up, run and help</span>
+  <span style="font-weight:700">onboard</span> [section]        Set up John AI step by step
+  <span style="font-weight:700">run</span>                      Start John AI and keep it running
+  <span style="font-weight:700">doctor</span>                   Check this computer
+  <span style="font-weight:700">skin</span> [name]              Choose the colours: ember, harbor, ansi or mono
+  <span style="font-weight:700">theme</span> [dark|light|auto]  Say whether your terminal background is dark or light
+  <span style="font-weight:700">logs</span>                     Recent activity: what ran and what changed
+  <span style="font-weight:700">pairing</span> list | approve   Approve the Telegram account that asked
+  <span style="font-weight:700">sources</span> [&lt;action&gt;]       Which WhatsApp chats are read; show, test, disconnect
+  <span style="font-weight:700">mcp</span> add &lt;name&gt; -- &lt;cmd&gt;  Add an MCP server (shell only)
+  <span style="font-weight:700">service</span> &lt;action&gt;         Windows autostart: install, status, uninstall
+  <span style="font-weight:700">update</span> [--check]         Update John AI to the newest version
+  <span style="font-weight:700">uninstall</span>                Remove John AI from this computer (your data stays)
+  <span style="font-weight:700">help</span> [command]           This list, or details for one command
+<span style="color:#8a5a00;font-weight:700">Developer</span>
+  <span style="font-weight:700">probe</span> &lt;name&gt;             Measure the local model and runtime
+                           tokens, tools, runtime, context, thinking
+  <span style="font-weight:700">eval</span> &lt;command&gt;           Run the evaluation harness
+                           validate, dev-report, run, freeze-sut ...
+
+<span style="color:#8a5a00;font-weight:700">Options (before or after the command)</span>
+  <span style="font-weight:700">--json</span>         One JSON document, for scripts
+  <span style="font-weight:700">--no-color</span>     No colour (NO_COLOR=1 does the same)
+  <span style="font-weight:700">--ascii</span>        Plain ASCII symbols
+  <span style="font-weight:700">--screen-reader</span> No art or animation, numbered menus
+  <span style="font-weight:700">--no-menus</span>     Type commands instead of using arrow-key menus
+  <span style="font-weight:700">-v,</span> --verbose  Add internal names
+  <span style="font-weight:700">--version</span>      Show the version
+  <span style="font-weight:700">-h,</span> --help     Show this help; `john &lt;command&gt; --help` shows one command
+
+Exit codes: 0 done, 1 something needs attention or failed, 2 wrong usage,
+130 stopped with Ctrl-C.</pre></div></figure><h2>Onboard</h2><figure><figcaption>john onboard: welcome (resumed)</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#975a16">◆</span> <span style="color:#8a5a00;font-weight:700">John AI</span> <span style="font-weight:700">setup</span>                                       <span style="color:#6b6459">personal mode</span><span style="color:#6b6459"> · </span><span style="color:#6b6459">owner_demo</span>
+<span style="color:#c9b79c">────────────────────────────────────────────────────────────────────────────────</span>
+Picking up where you left off: 2 of 4 steps are done.
+<span style="color:#1a7f37">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span><span style="color:#6b6459">╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌</span>  <span style="font-weight:700">2/4</span></pre></div></figure><figure><figcaption>john onboard: a step</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824">
+<span style="color:#8a5a00;font-weight:700">━━ </span><span style="color:#8a5a00;font-weight:700">Step 4 of 7: Telegram</span> <span style="color:#8a5a00;font-weight:700">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span>
+<span style="color:#1a7f37">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span><span style="color:#6b6459">╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌</span>  <span style="font-weight:700">4/7</span>
+<span style="color:#6b6459">You can change this later with </span><span style="font-weight:700">john onboard telegram</span>
+  <span style="color:#1a7f37">✓</span> Bot            <span style="color:#0b5fa5">@john_example_bot</span> found</pre></div></figure><figure><figcaption>john onboard: summary</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#fbf8f2;color:#2a2824"><span style="color:#1a7f37">✓</span> <span style="font-weight:700">You are set up.</span>
+
+  <span style="color:#1a7f37">✓</span> Settings  personal mode, owner_demo
+  <span style="color:#1a7f37">✓</span> Telegram  <span style="color:#0b5fa5">@john_example_bot</span> paired
+
+<span style="color:#8a5a00;font-weight:700">Next</span>
+  1  Start John AI:  <span style="font-weight:700">john run</span>
+  2  Then send <span style="font-weight:700">/status</span> to <span style="color:#0b5fa5">@john_example_bot</span> in Telegram.</pre></div></figure></div><div class="set" id="harbor80"><h2>Session</h2><figure><figcaption>john: start, one turn</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#7ff0e0">     ██╗ ██████╗ ██╗  ██╗███╗   ██╗</span><span style="color:#ff9e7a">    █████╗ ██╗</span>
+<span style="color:#7ff0e0">     ██║██╔═══██╗██║  ██║████╗  ██║</span><span style="color:#ff9e7a">   ██╔══██╗██║</span>   <span style="font-weight:700">John AI</span> <span style="color:#8d99a6">0.1.0</span>
+<span style="color:#3fd9c8">     ██║██║   ██║███████║██╔██╗ ██║</span><span style="color:#ff9e7a">   ███████║██║</span>   <span style="color:#8d99a6">your local assistant</span>
+<span style="color:#22b8cf">██   ██║██║   ██║██╔══██║██║╚██╗██║</span><span style="color:#ff9e7a">   ██╔══██║██║</span>
+<span style="color:#4c9aff">╚█████╔╝╚██████╔╝██║  ██║██║ ╚████║</span><span style="color:#ff9e7a">   ██║  ██║██║</span>   personal mode<span style="color:#8d99a6"> · </span>owner_demo
+<span style="color:#4c9aff"> ╚════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝</span><span style="color:#ff9e7a">   ╚═╝  ╚═╝╚═╝</span>   <span style="color:#8d99a6">Wed 28 Oct · 14:32</span>
+
+<span style="color:#5bd98a">✓</span> John AI is running  <span style="color:#8d99a6">last tick 12 s ago</span>
+<span style="color:#5bd98a">✓</span> 2 open tasks        <span style="color:#8d99a6">1 proposed task to review</span>
+
+Type <span style="font-weight:700">/help</span> for commands, <span style="font-weight:700">/quit</span> to leave. Tab completes commands and IDs.
+
+› what is on this week?
+
+  <span style="color:#8d99a6">┊</span> <span style="color:#8d99a6">Calendar  looked at your calendar</span>
+  <span style="color:#8d99a6">┊</span> <span style="color:#8d99a6">Notes     looked at your notes</span>
+
+<span style="color:#3fd9c8;font-weight:700">John AI</span>  <span style="color:#8d99a6">14:32</span>
+  <span style="color:#8d99a6">│</span> Saturday evening is free from 18:00. Dinner with Mark is on Friday at 19:00
+  <span style="color:#8d99a6">│</span> and has guests, so I need your OK before I move it.
+
+  <span style="color:#5bd98a">▌</span> <span style="color:#5bd98a">✓</span> Moved: <span style="font-weight:700">Dinner with Mark</span> · 2026-10-31 19:00–21:00
+  <span style="color:#3fd9c8;font-weight:700">▌</span> <span style="color:#3fd9c8;font-weight:700">○</span> Waiting for you: confirm the move</pre></div></figure><figure><figcaption>toolbar</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"> owner_demo │ ● running │ model ✓ │ 2 sources ✓</pre></div></figure><figure><figcaption>the / menu</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#3e5563">────────────────────────────────────────────────────────────────────────────────</span>
+/
+ ❯ /status           Run state, model, sources
+   /tasks            Open and proposed tasks
+   /why &lt;task&gt;       Why a task exists
+   /inbox            Approvals waiting for you
+   /accept &lt;task&gt;    Keep a proposed task
+   /dismiss &lt;task&gt;   Drop a proposed task
+   /done &lt;task&gt;      Mark one of your tasks as finished</pre></div></figure><figure><figcaption>confirmation card</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec">  <span style="color:#3e5563">╭─ </span><span style="font-weight:700">Confirm this change?</span><span style="color:#3e5563"> </span><span style="color:#3e5563">─────────────────────────────────────╮</span>
+  <span style="color:#3e5563">│</span> Move: Dinner with Mark                                     <span style="color:#3e5563">│</span>
+  <span style="color:#3e5563">│</span> From: Fri 30 Oct 19:00                                     <span style="color:#3e5563">│</span>
+  <span style="color:#3e5563">│</span> To:   Sat 31 Oct 19:00                                     <span style="color:#3e5563">│</span>
+  <span style="color:#3e5563">│</span> Guests: 2                                                  <span style="color:#3e5563">│</span>
+  <span style="color:#3e5563">╰────────────────────────────────────────────────────────────╯</span>
+  &gt; No     Yes</pre></div></figure><h2>Commands</h2><figure><figcaption>john status</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#3fd9c8">◆</span> <span style="color:#3fd9c8;font-weight:700">John AI</span> <span style="font-weight:700">status</span>                                      <span style="color:#8d99a6">personal mode</span><span style="color:#8d99a6"> · </span><span style="color:#8d99a6">owner_demo</span>
+<span style="color:#3e5563">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#5bd98a">✓</span> <span style="font-weight:700">Healthy.</span> 1 thing is waiting for you: <span style="font-weight:700">john tasks</span>
+
+<span style="color:#3fd9c8;font-weight:700">Runtime</span>
+  <span style="color:#5bd98a">✓</span> John AI            running, last tick 12 s ago
+<span style="color:#3fd9c8;font-weight:700">Model</span>
+  <span style="color:#5bd98a">✓</span> pa-qwen3.5-4b:8k   loaded, context 8192
+  <span style="color:#5bd98a">✓</span> Search             finds your words and their meaning
+<span style="color:#3fd9c8;font-weight:700">Sources</span>
+  <span style="color:#5bd98a">✓</span> Gmail              last read 6 min ago
+  <span style="color:#5bd98a">✓</span> Google Calendar    last read 6 min ago
+<span style="color:#3fd9c8;font-weight:700">Telegram</span>
+  <span style="color:#5bd98a">✓</span> <span style="color:#8ccbff">@john_example_bot</span>  paired with <span style="color:#8ccbff">•••••4821</span>, last poll 3 s ago
+<span style="color:#3fd9c8;font-weight:700">Tasks</span>
+  <span style="color:#5bd98a">✓</span> Open               2
+  <span style="color:#f7c04a">!</span> Proposed tasks     1 waiting for your decision
+      <span style="color:#8d99a6">→</span> <span style="font-weight:700">john tasks</span>
+  <span style="color:#5bd98a">✓</span> Approvals          none waiting</pre></div></figure><figure><figcaption>john status, with problems</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#3fd9c8">◆</span> <span style="color:#3fd9c8;font-weight:700">John AI</span> <span style="font-weight:700">status</span>                                      <span style="color:#8d99a6">personal mode</span><span style="color:#8d99a6"> · </span><span style="color:#8d99a6">owner_demo</span>
+<span style="color:#3e5563">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#f7c04a">!</span> <span style="font-weight:700">3 things need attention.</span> Start with: <span style="font-weight:700">john run</span>
+
+<span style="color:#3fd9c8;font-weight:700">Runtime</span>
+  <span style="color:#f7c04a">○</span> John AI            not running, last seen 09:12 today
+      <span style="color:#8d99a6">→</span> <span style="font-weight:700">john run</span>  <span style="color:#8d99a6">(keep that window open)</span>
+<span style="color:#3fd9c8;font-weight:700">Model</span>
+  <span style="color:#5bd98a">✓</span> pa-qwen3.5-4b:8k   installed, loads when needed
+  <span style="color:#f7c04a">!</span> Search             finds your words only (meaning needs the model)
+      <span style="color:#8d99a6">→</span> <span style="font-weight:700">ollama pull nomic-embed-text</span>
+<span style="color:#3fd9c8;font-weight:700">Sources</span>
+  <span style="color:#f7c04a">!</span> Gmail              Google is limiting requests (3 tries in a row)
+      <span style="color:#8d99a6">→</span> <span style="color:#8d99a6">Nothing to do: John AI retries on its own.</span>
+  <span style="color:#5bd98a">✓</span> Google Calendar    last read 6 min ago
+<span style="color:#3fd9c8;font-weight:700">Telegram</span>
+  <span style="color:#5bd98a">✓</span> <span style="color:#8ccbff">@john_example_bot</span>  paired with <span style="color:#8ccbff">•••••4821</span>, last poll 14 min ago
+<span style="color:#3fd9c8;font-weight:700">Tasks</span>
+  <span style="color:#5bd98a">✓</span> Open               2
+  <span style="color:#5bd98a">✓</span> Proposed tasks     none waiting
+  <span style="color:#f7c04a">!</span> Approvals          1 sent but never confirmed (John AI will not retry)
+      <span style="color:#8d99a6">→</span> Check the result yourself, then run <span style="font-weight:700">john why obl_3f2a9c</span></pre></div></figure><figure><figcaption>john doctor</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#3fd9c8">◆</span> <span style="color:#3fd9c8;font-weight:700">John AI</span> <span style="font-weight:700">health check</span>                                             <span style="color:#8d99a6">personal mode</span>
+<span style="color:#3e5563">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#3fd9c8;font-weight:700">This computer</span>
+  <span style="color:#5bd98a">✓</span> Python           3.12.13
+  <span style="color:#8d99a6">–</span> Time zones       <span style="color:#8d99a6">not checked: the model is missing</span>
+  <span style="color:#8d99a6">–</span> SQLite           <span style="color:#8d99a6">not checked: the model is missing</span>
+<span style="color:#3fd9c8;font-weight:700">Storage and secrets</span>
+  <span style="color:#8d99a6">–</span> Data folder      <span style="color:#8d99a6">not checked: the model is missing</span>
+  <span style="color:#8d99a6">–</span> Secret store     <span style="color:#8d99a6">not checked: the model is missing</span>
+  <span style="color:#5bd98a">✓</span> Disk encryption  encrypted volume
+<span style="color:#3fd9c8;font-weight:700">Local model</span>
+  <span style="color:#8d99a6">–</span> Ollama address   <span style="color:#8d99a6">not checked: the model is missing</span>
+  <span style="color:#5bd98a">✓</span> Ollama           0.40.6 at http://127.0.0.1:11434 (this computer only)
+  <span style="color:#ff6b6b;font-weight:700">✗</span> Model            pa-qwen3.5-4b:8k is not installed
+      <span style="color:#8d99a6">→</span> <span style="font-weight:700">ollama pull qwen3.5:4b</span>
+      <span style="color:#8d99a6">→</span> <span style="font-weight:700">ollama create pa-qwen3.5-4b:8k -f models/Modelfile</span>
+  <span style="color:#8d99a6">–</span> Context size     <span style="color:#8d99a6">not checked: the model is missing</span>
+  <span style="color:#8d99a6">–</span> Tool calling     <span style="color:#8d99a6">not checked: the model is missing</span>
+<span style="color:#3fd9c8;font-weight:700">This terminal</span>
+  <span style="color:#5bd98a">✓</span> Colours          true colour, harbor skin
+  <span style="color:#f7c04a">!</span> Background       assumed dark (Windows Terminal)
+      <span style="color:#8d99a6">→</span> If your background is light: <span style="font-weight:700">john theme light</span>
+  <span style="color:#5bd98a">✓</span> Symbols          Unicode
+  <span style="color:#5bd98a">✓</span> Keyboard         menus, completion and history (prompt_toolkit 3.0.53)
+
+<span style="color:#ff6b6b;font-weight:700">✗</span> <span style="font-weight:700">1 problem.</span> Fix it, then run <span style="font-weight:700">john doctor</span> again.</pre></div></figure><figure><figcaption>john tools</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#3fd9c8">◆</span> <span style="color:#3fd9c8;font-weight:700">John AI</span> <span style="font-weight:700">tools</span>                                       <span style="color:#8d99a6">personal mode</span><span style="color:#8d99a6"> · </span><span style="color:#8d99a6">owner_demo</span>
+<span style="color:#3e5563">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#5bd98a">✓</span> <span style="font-weight:700">Everything you set up works.</span>
+  <span style="color:#8d99a6">Not connected: WhatsApp.</span>
+
+<span style="color:#3fd9c8;font-weight:700">Sources</span> (3)
+  <span style="color:#5bd98a">✓</span> Gmail             connected, read 6 min ago
+  <span style="color:#5bd98a">✓</span> Google Calendar   connected, read 6 min ago
+  <span style="color:#8d99a6">○</span> WhatsApp          not connected, so John AI cannot see your chats
+      <span style="color:#8d99a6">→</span> <span style="font-weight:700">john onboard whatsapp</span>
+<span style="color:#3fd9c8;font-weight:700">The web</span> (1)
+  <span style="color:#5bd98a">✓</span> Web search   on: only when you ask
+<span style="color:#3fd9c8;font-weight:700">Control chat</span> (1)
+  <span style="color:#5bd98a">✓</span> Telegram   @john_example_bot, paired
+<span style="color:#3fd9c8;font-weight:700">Skills</span> (4)
+  <span style="color:#5bd98a">✓</span> On             travel, calendar
+  <span style="color:#5bd98a">✓</span> By John AI     1 text skill it wrote
+  <span style="color:#8d99a6">–</span> Off            web search (no Tavily key yet)
+<span style="color:#3fd9c8;font-weight:700">MCP servers</span> (1)
+  <span style="color:#5bd98a">✓</span> John AI context    built in: 2 tools that only read
+
+<span style="color:#8d99a6">Details:</span> <span style="font-weight:700">/sources</span>, <span style="font-weight:700">/skills</span>, <span style="font-weight:700">/mcp</span>, <span style="font-weight:700">/sites</span></pre></div></figure><figure><figcaption>john sources</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#3fd9c8">◆</span> <span style="font-weight:700">Sources</span>                                                  <span style="color:#8d99a6">what John AI can read</span>
+<span style="color:#3e5563">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#f7c04a">!</span> <span style="font-weight:700">2 of 3 accounts connected.</span>
+  <span style="color:#8d99a6">Not connected: WhatsApp.</span>
+
+<span style="color:#3fd9c8;font-weight:700">Your accounts</span> (3)
+  <span style="color:#5bd98a">✓</span> Gmail             connected, read 6 min ago
+  <span style="color:#5bd98a">✓</span> Google Calendar   connected, read 6 min ago
+  <span style="color:#8d99a6">○</span> WhatsApp          not connected, so John AI cannot see your chats
+      <span style="color:#8d99a6">→</span> <span style="font-weight:700">john onboard whatsapp</span>
+<span style="color:#3fd9c8;font-weight:700">The web</span> (1)
+  <span style="color:#5bd98a">✓</span> Web search   on: only when you ask
+<span style="color:#3fd9c8;font-weight:700">Control chat</span> (1)
+  <span style="color:#5bd98a">✓</span> Telegram   @john_example_bot, paired
+
+<span style="color:#8d99a6">/pause gmail stops reading one. /sources gmail shows one in detail.</span></pre></div></figure><h2>Lists</h2><figure><figcaption>/tasks</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#3fd9c8;font-weight:700">Your tasks</span> (6)
+  <span style="color:#8d99a6">ID</span>            <span style="color:#8d99a6">State</span>      <span style="color:#8d99a6">Due</span>         <span style="color:#8d99a6">Task</span>
+  <span style="color:#8ccbff">obl_3f2a9c01</span>  <span style="color:#f7c04a">needs you</span>  <span style="color:#f7c04a">overdue 1d</span>  Reply to the school about pickup
+  <span style="color:#8ccbff">obl_3f2a9c02</span>  open       Fri 30 Oct  Book the Christmas flights to Lisbon
+  <span style="color:#8ccbff">obl_3f2a9c03</span>  open       no date     Renew the library card
+  +3 more. <span style="font-weight:700">john tasks --all</span> lists every task.
+
+<span style="color:#3fd9c8;font-weight:700">Proposed by John AI</span> (3)
+  <span style="color:#8d99a6">ID</span>            <span style="color:#8d99a6">Due</span>        <span style="color:#8d99a6">Task</span>
+  <span style="color:#8ccbff">obl_3f2a9c04</span>  Tue 3 Nov  Send Mark the dinner address
+  +2 more. <span style="font-weight:700">john tasks --all</span> lists every task.
+
+  Keep it with <span style="font-weight:700">john accept obl_3f2a9c04</span> or drop it with <span style="font-weight:700">john dismiss</span>
+  <span style="font-weight:700">obl_3f2a9c04</span>.</pre></div></figure><figure><figcaption>/tasks picker</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec">Your tasks (3) · proposed (1)
+ ❯ 1  obl_3f2a9c01  needs you  Tue 27 Oct    Reply to the school about…
+   2  obl_3f2a9c02  open       Fri 30 Oct    Book the Christmas flight…
+   3  obl_3f2a9c03  open       no date       Renew the library card
+   4  obl_3f2a9c04  proposed   Tue 3 Nov     Send Mark the dinner addr…
+  up/down move · enter opens · esc closes</pre></div></figure><figure><figcaption>/inbox</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#3fd9c8;font-weight:700">Waiting for your approval</span> (2)
+  <span style="color:#8ccbff">act_5d19e0</span>  Move Dinner with Mark
+              <span style="color:#8d99a6">valid until today 14:41 (in 9 min)</span>
+  +1 more
+
+  Look at it with <span style="font-weight:700">john approve act_5d19e0</span>, or refuse it with <span style="font-weight:700">john deny</span>
+  <span style="font-weight:700">act_5d19e0</span>.</pre></div></figure><figure><figcaption>/skills picker</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec">Skills · 3 on
+ ❯ 1  travel        on  built_in
+   2  calendar      on  built_in
+   3  gift ideas    on  by_john
+   4  web search    off  built_in
+  up/down move · enter opens · esc closes</pre></div></figure><h2>Errors</h2><figure><figcaption>error card</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec">  <span style="color:#ff6b6b;font-weight:700">╭─ </span><span style="color:#ff6b6b;font-weight:700">✗</span> <span style="font-weight:700">Telegram does not answer.</span><span style="color:#ff6b6b;font-weight:700"> </span><span style="color:#ff6b6b;font-weight:700">──────────────────────────────╮</span>
+  <span style="color:#ff6b6b;font-weight:700">│</span> This computer has no connection.                           <span style="color:#ff6b6b;font-weight:700">│</span>
+  <span style="color:#ff6b6b;font-weight:700">│</span> <span style="color:#8d99a6">→</span> Check your connection, then run <span style="font-weight:700">john onboard telegram</span>    <span style="color:#ff6b6b;font-weight:700">│</span>
+  <span style="color:#ff6b6b;font-weight:700">│</span> <span style="color:#8d99a6">More detail: john logs</span>                                     <span style="color:#ff6b6b;font-weight:700">│</span>
+  <span style="color:#ff6b6b;font-weight:700">╰────────────────────────────────────────────────────────────╯</span></pre></div></figure><h2>Help</h2><figure><figcaption>/help</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#3fd9c8">◆</span> <span style="color:#3fd9c8;font-weight:700">John AI</span> <span style="font-weight:700">help</span>                                            <span style="color:#8d99a6">type a command, or ask</span>
+<span style="color:#3e5563">────────────────────────────────────────────────────────────────────────────────</span>
+<span style="color:#3fd9c8;font-weight:700">What is happening</span>
+  <span style="font-weight:700">/status</span>                How John AI is doing: run state, model, sources
+  <span style="font-weight:700">/tasks</span>                 Your open tasks and the ones John AI proposes
+  <span style="font-weight:700">/why</span> <span style="color:#8d99a6">&lt;task&gt;</span>            Why a task exists: evidence and next step
+  <span style="font-weight:700">/inbox</span>                 Approvals waiting for you
+<span style="color:#3fd9c8;font-weight:700">Decide</span>
+  <span style="font-weight:700">/accept</span> <span style="color:#8d99a6">&lt;task&gt;</span>         Keep a proposed task
+  <span style="font-weight:700">/dismiss</span> <span style="color:#8d99a6">&lt;task&gt;</span>        Drop a proposed task
+  <span style="font-weight:700">/done</span> <span style="color:#8d99a6">&lt;task&gt;</span>           Mark one of your tasks as finished
+  <span style="font-weight:700">/snooze</span> <span style="color:#8d99a6">&lt;task&gt; &lt;when&gt;</span>  Move the reminder of one of your tasks
+  <span style="font-weight:700">/approve</span> <span style="color:#8d99a6">&lt;approval&gt;</span>    Approve an action, after you have seen it
+  <span style="font-weight:700">/deny</span> <span style="color:#8d99a6">&lt;approval&gt;</span>       Refuse an action
+  <span style="font-weight:700">/reissue</span> <span style="color:#8d99a6">&lt;approval&gt;</span>    New approval code when the old one is lost
+<span style="color:#3fd9c8;font-weight:700">Teach and control</span>
+  <span style="font-weight:700">/correct</span> <span style="color:#8d99a6">&lt;text&gt;</span>        Tell John AI something it got wrong
+  <span style="font-weight:700">/new</span>                   Start a new conversation
+  <span style="font-weight:700">/forget</span> <span style="color:#8d99a6">chat</span>           Erase our conversation
+<span style="color:#3fd9c8;font-weight:700">Tools and sources</span>
+  <span style="font-weight:700">/tools</span>                 Everything John AI uses, on one screen
+  <span style="font-weight:700">/sources</span> <span style="color:#8d99a6">[source]</span>      What John AI reads, and what it cannot see
+  <span style="font-weight:700">/mcp</span> <span style="color:#8d99a6">[server]</span>          Tools from other programs (MCP servers)
+  <span style="font-weight:700">/pause</span> <span style="color:#8d99a6">&lt;source&gt;</span>        Stop reading a source, for example gmail
+  <span style="font-weight:700">/resume</span> <span style="color:#8d99a6">&lt;source&gt;</span>       Start reading it again
+  <span style="font-weight:700">/skills</span> <span style="color:#8d99a6">[skill]</span>        The skills John AI has; turn one on or off
+  <span style="font-weight:700">/sites</span>                 Web sites John AI may read: list, add, remove
+<span style="color:#3fd9c8;font-weight:700">This session</span>
+  <span style="font-weight:700">/help</span> <span style="color:#8d99a6">[command]</span>        This list, or details for one command
+  <span style="font-weight:700">/skin</span> <span style="color:#8d99a6">[name]</span>           Choose the colours: ember, harbor, ansi or mono
+  <span style="font-weight:700">/theme</span> <span style="color:#8d99a6">[mode]</span>          Say whether your terminal background is dark or light
+  <span style="font-weight:700">/clear</span>                 Clear the screen
+  <span style="font-weight:700">/quit</span>                  Leave (Ctrl-D works too)
+
+<span style="color:#3fd9c8;font-weight:700">Try</span>
+  <span style="font-weight:700">/tasks</span>  <span style="color:#8d99a6">see what you have to do</span>
+  <span style="font-weight:700">/why &lt;task&gt;</span>  <span style="color:#8d99a6">see where a task came from</span>
+  what is on this week?  <span style="color:#8d99a6">or just ask, in your own words</span></pre></div></figure><figure><figcaption>john --help</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#7ff0e0">  ╻ ┏━┓ ╻ ╻ ┏┓╻</span><span style="color:#ff9e7a">    ┏━┓ ╻</span>   <span style="font-weight:700">John AI</span> <span style="color:#8d99a6">0.1.0</span>
+<span style="color:#3fd9c8">  ┃ ┃ ┃ ┣━┫ ┃┗┫</span><span style="color:#ff9e7a">    ┣━┫ ┃</span>   <span style="color:#8d99a6">your local assistant</span>
+<span style="color:#4c9aff">┗━┛ ┗━┛ ╹ ╹ ╹ ╹</span><span style="color:#ff9e7a">    ╹ ╹ ╹</span>
+
+John AI CLI: your assistant, from the terminal.
+
+Usage: john &lt;command&gt; [options]
+       john                 opens the John AI session
+
+<span style="color:#3fd9c8;font-weight:700">What is happening</span>
+  <span style="font-weight:700">status</span>                   How John AI is doing: run state, model, sources
+  <span style="font-weight:700">tasks</span>                    Your open tasks and the ones John AI proposes
+  <span style="font-weight:700">why</span> &lt;task&gt;               Why a task exists: evidence and next step
+  <span style="font-weight:700">inbox</span>                    Approvals waiting for you
+<span style="color:#3fd9c8;font-weight:700">Decide</span>
+  <span style="font-weight:700">accept</span> &lt;task&gt;            Keep a proposed task
+  <span style="font-weight:700">dismiss</span> &lt;task&gt;           Drop a proposed task
+  <span style="font-weight:700">done</span> &lt;task&gt;              Mark one of your tasks as finished
+  <span style="font-weight:700">snooze</span> &lt;task&gt; &lt;when&gt;     Move the reminder of one of your tasks
+  <span style="font-weight:700">approve</span> &lt;approval&gt;       Approve an action, after you have seen it
+  <span style="font-weight:700">deny</span> &lt;approval&gt;          Refuse an action
+  <span style="font-weight:700">reissue</span> &lt;approval&gt;       New approval code when the old one is lost
+<span style="color:#3fd9c8;font-weight:700">Teach and control</span>
+  <span style="font-weight:700">correct</span> &lt;text&gt;           Tell John AI something it got wrong
+  <span style="font-weight:700">new</span>                      Start a new conversation
+  <span style="font-weight:700">forget</span> chat              Erase our conversation
+<span style="color:#3fd9c8;font-weight:700">Tools and sources</span>
+  <span style="font-weight:700">tools</span>                    Everything John AI uses, on one screen
+  <span style="font-weight:700">sources</span> [source]         What John AI reads, and what it cannot see
+  <span style="font-weight:700">mcp</span> [server]             Tools from other programs (MCP servers)
+  <span style="font-weight:700">pause</span> &lt;source&gt;           Stop reading a source, for example gmail
+  <span style="font-weight:700">resume</span> &lt;source&gt;          Start reading it again
+  <span style="font-weight:700">skills</span> [skill]           The skills John AI has; turn one on or off
+  <span style="font-weight:700">sites</span>                    Web sites John AI may read: list, add, remove
+<span style="color:#3fd9c8;font-weight:700">Set up, run and help</span>
+  <span style="font-weight:700">onboard</span> [section]        Set up John AI step by step
+  <span style="font-weight:700">run</span>                      Start John AI and keep it running
+  <span style="font-weight:700">doctor</span>                   Check this computer
+  <span style="font-weight:700">skin</span> [name]              Choose the colours: ember, harbor, ansi or mono
+  <span style="font-weight:700">theme</span> [dark|light|auto]  Say whether your terminal background is dark or light
+  <span style="font-weight:700">logs</span>                     Recent activity: what ran and what changed
+  <span style="font-weight:700">pairing</span> list | approve   Approve the Telegram account that asked
+  <span style="font-weight:700">sources</span> [&lt;action&gt;]       Which WhatsApp chats are read; show, test, disconnect
+  <span style="font-weight:700">mcp</span> add &lt;name&gt; -- &lt;cmd&gt;  Add an MCP server (shell only)
+  <span style="font-weight:700">service</span> &lt;action&gt;         Windows autostart: install, status, uninstall
+  <span style="font-weight:700">update</span> [--check]         Update John AI to the newest version
+  <span style="font-weight:700">uninstall</span>                Remove John AI from this computer (your data stays)
+  <span style="font-weight:700">help</span> [command]           This list, or details for one command
+<span style="color:#3fd9c8;font-weight:700">Developer</span>
+  <span style="font-weight:700">probe</span> &lt;name&gt;             Measure the local model and runtime
+                           tokens, tools, runtime, context, thinking
+  <span style="font-weight:700">eval</span> &lt;command&gt;           Run the evaluation harness
+                           validate, dev-report, run, freeze-sut ...
+
+<span style="color:#3fd9c8;font-weight:700">Options (before or after the command)</span>
+  <span style="font-weight:700">--json</span>         One JSON document, for scripts
+  <span style="font-weight:700">--no-color</span>     No colour (NO_COLOR=1 does the same)
+  <span style="font-weight:700">--ascii</span>        Plain ASCII symbols
+  <span style="font-weight:700">--screen-reader</span> No art or animation, numbered menus
+  <span style="font-weight:700">--no-menus</span>     Type commands instead of using arrow-key menus
+  <span style="font-weight:700">-v,</span> --verbose  Add internal names
+  <span style="font-weight:700">--version</span>      Show the version
+  <span style="font-weight:700">-h,</span> --help     Show this help; `john &lt;command&gt; --help` shows one command
+
+Exit codes: 0 done, 1 something needs attention or failed, 2 wrong usage,
+130 stopped with Ctrl-C.</pre></div></figure><h2>Onboard</h2><figure><figcaption>john onboard: welcome (resumed)</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#3fd9c8">◆</span> <span style="color:#3fd9c8;font-weight:700">John AI</span> <span style="font-weight:700">setup</span>                                       <span style="color:#8d99a6">personal mode</span><span style="color:#8d99a6"> · </span><span style="color:#8d99a6">owner_demo</span>
+<span style="color:#3e5563">────────────────────────────────────────────────────────────────────────────────</span>
+Picking up where you left off: 2 of 4 steps are done.
+<span style="color:#5bd98a">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span><span style="color:#8d99a6">╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌</span>  <span style="font-weight:700">2/4</span></pre></div></figure><figure><figcaption>john onboard: a step</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec">
+<span style="color:#3fd9c8;font-weight:700">━━ </span><span style="color:#3fd9c8;font-weight:700">Step 4 of 7: Telegram</span> <span style="color:#3fd9c8;font-weight:700">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span>
+<span style="color:#5bd98a">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span><span style="color:#8d99a6">╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌</span>  <span style="font-weight:700">4/7</span>
+<span style="color:#8d99a6">You can change this later with </span><span style="font-weight:700">john onboard telegram</span>
+  <span style="color:#5bd98a">✓</span> Bot            <span style="color:#8ccbff">@john_example_bot</span> found</pre></div></figure><figure><figcaption>john onboard: summary</figcaption><div class=win><div class=bar><i></i><i></i><i></i></div><pre style="background:#10181f;color:#dfe7ec"><span style="color:#5bd98a">✓</span> <span style="font-weight:700">You are set up.</span>
+
+  <span style="color:#5bd98a">✓</span> Settings  personal mode, owner_demo
+  <span style="color:#5bd98a">✓</span> Telegram  <span style="color:#8ccbff">@john_example_bot</span> paired
+
+<span style="color:#3fd9c8;font-weight:700">Next</span>
+  1  Start John AI:  <span style="font-weight:700">john run</span>
+  2  Then send <span style="font-weight:700">/status</span> to <span style="color:#8ccbff">@john_example_bot</span> in Telegram.</pre></div></figure></div></main><script>document.querySelectorAll('nav button').forEach(function(b){b.onclick=function(){document.querySelectorAll('nav button').forEach(function(x){x.setAttribute('aria-pressed',x===b?'true':'false')});document.querySelectorAll('.set').forEach(function(s){s.classList.toggle('on',s.id===b.dataset.k)})}})</script></body></html>

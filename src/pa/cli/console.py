@@ -553,6 +553,14 @@ class RichConsole:
         label = f"{current.number} {current.title}".strip()
         if self._ui.profile.decor:
             self._ui.step_rule(label)
+            if current.name in self._sections:  # a numbered step: where it is, how to redo it
+                self._ui.progress(self._sections.index(current.name) + 1, len(self._sections))
+                self._ui.line(
+                    t(
+                        ("You can change this later with ", Role.MUTED),
+                        self._ui.cmd("onboard", current.name),
+                    )
+                )
         else:
             self._ui.line(t((label, Role.BOLD)))
 

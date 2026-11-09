@@ -519,7 +519,7 @@ class Session:
         `reply.records` and from the confirmation lines, both written by code."""
         ui = self._ui
         if reply.model.strip():
-            ui.reply(reply.model)
+            ui.reply(reply.model, self._s.clock.now())
         if reply.records:
             if reply.model.strip():
                 ui.blank()

@@ -72,6 +72,7 @@ __all__ = [
     "fmt_in",
     "fmt_when",
     "mask_id",
+    "overdue_days",
     "plural",
     "safe_text",
     "short_id",
@@ -304,6 +305,25 @@ def fmt_when(value: datetime | date | None, now: datetime, *, uncertain: bool = 
         if day.year != local_now.year:
             label += f" {day.year}"
     return label + clock + (" (uncertain)" if uncertain else "")
+
+
+def overdue_days(value: datetime | date | None, now: datetime) -> int | None:
+    """How many calendar days ago (in Brussels) a due date was, or None when it is today, ahead,
+    unknown or unusable. Whole days: "overdue 2d" never promises more precision than the date."""
+    local_now = _local(now)
+    if value is None or local_now is None:
+        return None
+    if isinstance(value, datetime):
+        local = _local(value)
+        if local is None:
+            return None
+        day = local.date()
+    elif value.year in _SANE_YEARS:
+        day = value
+    else:
+        return None
+    late = (local_now.date() - day).days
+    return late if late > 0 else None
 
 
 def fmt_day_time(value: datetime, sep: str = " ") -> str | None:
@@ -1005,6 +1025,8 @@ class Ui:
         for item in steps:  # a fix that wraps hangs under its first word, as outside a card
             for index, piece in enumerate(wrap_text(item.text, room - _w(arrow))):
                 body.append(t(arrow, piece) if index == 0 else t(" " * _w(arrow), piece))
+        # Where to read more: the log already holds what ran, in words and without message text.
+        body.append(t((f"More detail: {owner_command('logs')}", Role.MUTED)))
         self.panel(body, title=head if in_title else None, border=Role.ERROR)
 
     # --- the banner, the reply and the setup bar -----------------------------------------------
@@ -1023,13 +1045,16 @@ class Ui:
             self._emit(line)
         return bool(lines)
 
-    def reply(self, model_text: str) -> None:
+    def reply(self, model_text: str, at: datetime | None = None) -> None:
         """The model's words (P13): the code-written label `John AI`, then the text in a muted
         gutter, unstyled, wrapped, with box and block characters removed so it cannot draw a bar
         or a panel. Markup and escape sequences are only ever literal text here. A screen reader
-        gets the label and the plain lines."""
+        gets the label and the plain lines. `at` is the turn's time from code's clock, shown muted
+        beside the label on a terminal (never for a screen reader or a pipe)."""
         reader = self.profile.screen_reader
-        self._emit(t(("John AI", Role.ACCENT)))
+        stamp = _local(at) if at is not None and self.profile.decor and not reader else None
+        label = t(("John AI", Role.ACCENT))
+        self._emit(t(label, "  ", (f"{stamp:%H:%M}", Role.MUTED)) if stamp is not None else label)
         gutter = self.glyphs.gutter
         room = self.width - (0 if reader else INDENT + 2)
         for raw in model_text.splitlines():

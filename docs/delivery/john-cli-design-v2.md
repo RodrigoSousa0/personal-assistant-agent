@@ -1359,3 +1359,16 @@ Decided by Rodrigo on 8 November 2026 (the proposal column is what this design f
   `/help`, the plan rail list and the pinned `Start?` choice bar of the welcome (they belong to the
   D11.7 flow, which is not built on this branch), and notices while the prompt waits
   (`patch_stdout`).
+
+- **D11.9e** (polish, 9 Nov 2026, Rodrigo: "more detail, but still clean"): decoration only, so
+  P12 holds (a pipe, `--json` and the screen reader are byte-identical). On a terminal: a past due
+  date reads `overdue 2d` in the warning colour in `/tasks` (the words carry the meaning); the reply
+  label carries the turn time (`John AI  14:32`, code's clock); `/help` ends with a three-line
+  `Try` block; the error card ends with `More detail: john logs`; a numbered onboarding step shows
+  its place on a thin bar and `You can change this later with john onboard <step>`; the headings
+  of `/tools` and `/sources` carry counts. The gallery of the real screens is
+  `docs/delivery/john-cli-v2-screens.html` (`scripts/render_cli_gallery.py`; the pre-polish copy is
+  `john-cli-v2-screens-before.html`). Not built, because each needs data the screens do not read
+  today (no new reads were added): the `john status` Today and Learning sections and per-source
+  counts, the toolbar's next-event countdown, skill provenance dates, citation lines under a
+  reply (`Reply` carries none), and the regrouped `/help` (the groups are shared with Telegram).

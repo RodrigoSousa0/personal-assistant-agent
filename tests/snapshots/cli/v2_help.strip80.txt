@@ -31,3 +31,8 @@ This session
   /theme [mode]          Say whether your terminal background is dark or light
   /clear                 Clear the screen
   /quit                  Leave (Ctrl-D works too)
+
+Try
+  /tasks  see what you have to do
+  /why <task>  see where a task came from
+  what is on this week?  or just ask, in your own words
