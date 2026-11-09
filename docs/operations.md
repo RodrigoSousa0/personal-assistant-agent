@@ -1768,9 +1768,9 @@ The first mailbox read brings up to 90 days of history, so triage compares dates
 a task. Only dates and types decide; no wording is ever checked.
 
 - **A date already over makes no task.** If the due the quote resolves to has fully ended when the
-  worker reads the message (the end of its day in Brussels, DST included; a start with no end
-  counts from the end of its day), nothing is linked and the run stage says
-  `skipped:stale_past_due`. This holds however fresh the message is: the owner asked for no
+  worker reads the message, nothing is linked and the run stage says `skipped:stale_past_due`. A
+  day ends at midnight after it in Brussels (DST included; a day window's end day is exclusive).
+  An event at a set time lasts until the end of its day; a deadline at a set time ends then. This holds however fresh the message is: the owner asked for no
   outdated tasks (9 Nov), and a meeting that a backlog held until after it happened is over too.
 - **Old mail with no date makes no task.** A message's age is how old it already was when John
   first saw it (its own time against the time it was observed), never the time the worker gets to

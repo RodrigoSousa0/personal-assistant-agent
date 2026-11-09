@@ -60,3 +60,26 @@ def test_the_gate_skips_a_friday_task_read_on_saturday_and_keeps_it_on_friday_ni
     friday_late = datetime(2026, 11, 6, 22, 30, tzinfo=UTC)  # 23:30 Friday in Brussels
     assert gate_reason(ONE_DAY, None, saturday_early, UNDATED) == "stale:past_due"
     assert gate_reason(ONE_DAY, None, friday_late, UNDATED) is None
+
+
+SIX_PM = datetime(2026, 11, 6, 17, 0, tzinfo=UTC)  # Friday 18:00 in Brussels
+
+
+def test_an_event_at_a_set_time_stays_current_until_the_end_of_its_day() -> None:
+    # The resolver writes an event time as `start == end`; a meeting at 18:00 read at 18:30 is not
+    # an outdated task yet (review, 9 Nov).
+    event = TimeWindow(start=SIX_PM, end=SIX_PM, zone="Europe/Brussels", uncertain=False)
+    assert ended_at(event) == datetime(2026, 11, 6, 23, 0, tzinfo=UTC)
+    assert gate_reason(event, None, SIX_PM + timedelta(minutes=30), UNDATED) is None
+    assert gate_reason(event, None, datetime(2026, 11, 6, 23, 30, tzinfo=UTC), UNDATED) == (
+        "stale:past_due"
+    )
+
+
+def test_a_deadline_and_a_range_end_at_their_end() -> None:
+    deadline = TimeWindow(end=SIX_PM, zone="Europe/Brussels", uncertain=False)
+    assert ended_at(deadline) == SIX_PM
+    meeting = TimeWindow(
+        start=SIX_PM - timedelta(hours=1), end=SIX_PM, zone="Europe/Brussels", uncertain=False
+    )
+    assert ended_at(meeting) == SIX_PM
