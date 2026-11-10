@@ -93,7 +93,7 @@ Run by the laptop orchestration session; reports stay outside the repository (no
 | Item | Result | Commit |
 |---|---|---|
 | D1.3 GPU probes | 7 of 7 exit 0: runtime, context, thinking (off 3/3 valid 1.07 s; on 0/3 at 1,024 tokens), tokens (22 cases, max ratio 0.705, 0 undercounts), tools (3/3 structured), vision (27/27 fields), embeddings (768 dims, recall@5 0.93) | `b300f52` |
-| D1.4 Google consent and probes | pass after the dead-sign-in fix was needed (bugs A to C, fixed in `5331955`): 3 scopes granted; Gmail probe 2 pages, 50 messages, history-expired mapping; Calendar probe 164 events, sync-token-expired mapping | `b300f52` |
+| D1.4 Google consent and probes | pass after the dead-sign-in fix was needed (bugs A to C, fixed in `5331955`): 3 scopes granted; Gmail read probe passed (paging and the history-expired mapping observed); Calendar read probe passed (the sync-token-expired mapping observed). Counts from the owner's own mail and calendar are not recorded here | `b300f52` |
 | D1.5 / D2.4 backup, restore, doctor | backup created and verified (hash, integrity, schema 29); restore drill into a temporary folder upgraded 29 to 34 with turns and notes kept; `john doctor --load` read-only on the real folder, all checks pass except the expected installer row (clone run through uv) | `006cfdb`, `b300f52` |
 | D3.21 digest, real model | 1 passed after D4.17g (people, owner facts, short plans; Ana not yet typed as a person) | `b300f52` |
 | D4.17 chat, real model | 20 of 21 in each of 3 runs after D4.17g; the misses were Ollama `model_unavailable` and one unrequested memory save, which led to D4.17h (background-only memory, owner decision) | `b300f52` |

@@ -740,10 +740,11 @@ john run --owner <owner>
   `john whatsapp run` process. One process holds the instance lock, the Neonize session file and the
   log writer, a stop is one graceful shutdown, `NeonizeBridge.read` reads in-process connection
   state that a second process could not share, and there is nothing for the owner to remember to
-  start. **Not implemented yet:** the bridge supplier of production returns none, because the
-  bridge log has no text column and `BridgeMode.LIVE` is refused (a text-carrying mode stores
-  message text on disk and needs its own decision). The factory, the selection and the adapter are
-  built and tested against the fake bridge; the slot reports `not ready`.
+  start. **Built since (D3.21, AD-31):** in personal mode `john run` creates the bridge supplier
+  of the paired account (`WhatsAppBridgeSupplier`, `src/pa/app.py`), and the bridge has a text
+  mode (`BridgeMode.TEXT`) behind the storage gate. The slot reports `not ready` until
+  `john whatsapp pair` has written a session. A first live sync on a paired account is still an
+  owner-run step that has not been done ([release-v1.md](release-v1.md)).
 - **`/status` runtime line.** The reply has a `Runtime:` line after the header. It reads
   `<database>.run-status.json` and probes the instance lock: `Runtime: running` (with `, N
   failing` and up to two `! <component>: ...` health lines, the rest counted) while the lock is held,
@@ -2759,9 +2760,11 @@ start with `/`.
   preparation. Reading any of them takes `search`, which returns the text quoted inside a data
   fence with a marker that is random per turn, and taints the turn. The tool results of
   `calendar_read` and a text-call retry sit in the same fence.
-- **What is rendered and does not taint (accepted risk).** Event titles in the agenda, including
-  invites other people sent (the connector keeps no organizer, and the owner sees those titles in
-  their own calendar), and the notes John saved. See "The accepted risk" below.
+- **What is rendered and does not taint.** The titles of the owner's own events in the agenda,
+  and the notes John saved. **Changed since D4.17b (review item H1):** an event another person
+  organized, or one with guests, still shows its title but now taints the turn
+  (`ChatContextReader.event_line`), so such a turn writes nothing that lasts and deletes nothing
+  without a tap. See "The accepted risk" below for what that replaced.
 - **Short aliases** `E1`, `T2`, `N3` stand for events, tasks and notes. The model may act only on an
   alias the pack, a tool result or one of the last three live replies supplied. Anything else is
   `invalid_input`; there is no fuzzy matching.
@@ -2770,8 +2773,11 @@ start with `/`.
 
 Eleven core tools (`chat_tools.py`): `calendar_read`, `calendar_create`, `calendar_move`,
 `calendar_delete`, `task_create`, `task_update` (done, snooze, accept, dismiss), `search` (messages,
-memory, sites, tasks), `memory` (save, profile, update, forget), `source_set` (pause, resume),
-`skill` (view, write) and `site_add`. A calendar write by an owner turn runs directly; if the turn
+memory, sites, tasks), `memory` (update, forget), `source_set` (pause, resume), `skill` (view) and
+`site_add`. Saving a note and writing a skill are no longer chat tools: a background pass keeps
+what the owner states (D4.17h) and the skill learner drafts skills with an Undo (D4.17j), so the
+"at most three memory entries" and `skill` write rules below describe D4.17b, not v1. A calendar
+write by an owner turn runs directly; if the turn
 read third-party text (`search`), or a delete or move touches an event with guests, it returns
 `needs_confirmation` and the transport shows one Yes/No button. After every effect or edit code adds
 one language-neutral line under the reply (`Added: ...`, `Saved: ...`, `Not done: <reason>`,
@@ -2795,8 +2801,9 @@ reach the transport" below).
 
 ### The accepted risk
 
-Invite titles render in the agenda without tainting the turn, and the model may write a note in a
-clean turn. So an invite titled with an instruction could steer a note that turn writes (at most
+**Superseded for invites (review item H1, see "What the model is given").** As decided on
+1 November: invite titles rendered in the agenda without tainting the turn, and the model could
+write a note in a clean turn. So an invite titled with an instruction could steer a note that turn writes (at most
 three, each one statement, each one forgettable by asking John, and a note can only be written in a
 turn that read no message or page). Rodrigo decided on 1 November 2026 that this is accepted: no
 NSA project. Recorded in AD-30 section 11, item 10.
