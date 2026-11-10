@@ -65,13 +65,21 @@ table changes.
 - **Reviewed and found sound:** no effect outside the gateway, one-use approvals bound to the
   payload, no retry of `unknown`, no token or message body in a log, no I/O inside a write
   transaction, atomic migrations, scope applied before ranking.
-- **Not done, waiting for the owner** (schema, action policy or protocol): an index migration
-  (dense eligibility 3.4 to 5.3 s down to 0.2 s at 50,000 chunks; the retention pass holds the
-  writer 1.4 to 5.9 s); the agenda taint rule (one shared event in the week makes every chat
-  turn tainted); reply lines for direct calendar writes built from the action rows; the names of
-  two evaluation metrics; CI timeouts and shards once billing allows a run. One scale test
-  (`test_dense_scale.py`, 50,000 chunks, 5 s bound) is load-sensitive on the laptop: it took
-  9.7 s on untouched `6294a7e` in one run and passed in both full runs.
+- **Migration 035, `3472c61` (approved by Rodrigo, 10 Nov):** seven lookup indexes, no table,
+  column, trigger or row changes. Measured on synthetic data built through the real pipeline:
+  the warm hybrid query over 50,000 chunks 7.14 s down to 0.39 s; one retention pass of 500
+  bodies held the writer 5.68 s at 12,000 events, now 0.15 s; job materialization with nothing
+  new 2.55 ms down to 0.18 ms at 12,000 calendar heads. The two `runs` indexes and the
+  `actions` index are plan-checked, not timed. **Gate on `3472c61`:** ruff, format (922 files),
+  pyright and pre-commit clean; `uv run pytest` 12,380 passed, 163 skipped, 0 failed (59 min).
+  The upgrade is one-way: v1.0.0 refuses a database this version has opened, so back up first
+  (operations guide, "Backup, restore and the deletion manifest").
+- **Not done, waiting for the owner** (action policy or protocol): the agenda taint rule (one
+  shared event in the week makes every chat turn tainted); reply lines for direct calendar
+  writes built from the action rows; the names of two evaluation metrics; CI timeouts and
+  shards once billing allows a run. The scale test `test_dense_scale.py` (50,000 chunks, 5 s
+  bound) was load-sensitive on the laptop (9.7 s on untouched `6294a7e` in one run); with
+  migration 035 its warm query takes about 0.4 s.
 
 ## v1.0.0 standing — 9 November 2026
 
