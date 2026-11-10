@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic_ai.exceptions import ModelConnectionError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.ollama import OllamaModel
@@ -669,6 +670,95 @@ async def test_a_context_that_moved_under_a_run_is_tried_again_once_as_the_next_
     )
     assert len(episodes) == 2
     assert query(rig.db, "SELECT MAX(calls_used) FROM episodes")[0][0] <= 8
+
+
+class RefusedOnce(Model):
+    """The model server refuses the first connection (Ollama not running, or restarting), then
+    answers normally."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refused = 0
+
+    def answer(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if self.refused == 0:
+            self.refused += 1
+            raise ModelConnectionError("synthetic-model", "Connection error.", phase="connect")
+        return super().answer(messages, info)
+
+
+async def test_a_refused_connection_does_not_end_the_preparation_for_good(tmp_path: Path) -> None:
+    """A refused connection proves the prompt never left this machine: triage, the digest and
+    the briefing give such work back. A preparation recorded it as a terminal failure of the
+    revision instead, so one moment without the model server dropped that next step for good,
+    restart or not. It now uses one attempt, the status says the model is unavailable, and the
+    next attempt prepares after a wait."""
+    scripted = RefusedOnce()
+    rig, channel = await world(tmp_path, scripted.build())
+    (obligation,) = query(rig.db, "SELECT obligation_id FROM obligations")
+    oid = str(obligation[0])
+
+    async with running(rig.supervisor(OWNER)) as sup:
+        await rig.vt.run_for(timedelta(minutes=2))
+        assert prepare_runs(rig.db) == [
+            ("unavailable", "source_unavailable", f"prepare-retry:{oid}:1:1")
+        ]
+        lines = sup.health.status_lines()
+        assert any(line.startswith("prepare: failing (model unavailable") for line in lines), lines
+        assert sup.health.model_state == "unavailable"
+        await rig.vt.run_for(timedelta(minutes=30))
+        assert not any(line.startswith("prepare:") for line in sup.health.status_lines())
+
+    assert scripted.refused == 1
+    assert prepare_runs(rig.db) == [
+        ("unavailable", "source_unavailable", f"prepare-retry:{oid}:1:1"),
+        ("completed", None, None),
+    ]
+    assert len(prepared_notices(channel)) == 1
+
+
+class MovesBeforeTheRead(Model):
+    """The same sync insert, earlier: while the specialist is still choosing its tool call, so
+    the fence inside the read tool is what meets it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.db: Path | None = None
+        self.moved = False
+
+    def answer(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        names = {tool.name for tool in info.function_tools}
+        returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+        if "ask_specialist" not in names and not returns and not self.moved:
+            self.moved = True
+            assert self.db is not None
+            bump_epoch(self.db)
+        return super().answer(messages, info)
+
+
+async def test_a_context_that_moves_before_the_specialists_read_is_tried_again_too(
+    tmp_path: Path,
+) -> None:
+    """The fence inside the first-party read tool raises `stale_revision`, but the tool runs
+    behind the MCP server, which handed the client a plain tool error. That is no typed failure:
+    it escaped the handler, and the next pass found the abandoned claim and ended the revision
+    as `budget_exhausted` with no notice. The toolset now gives back the failure the tool
+    raised, so this is the designed retry."""
+    scripted = MovesBeforeTheRead()
+    rig, channel = await world(tmp_path, scripted.build())
+    scripted.db = rig.db
+    (obligation,) = query(rig.db, "SELECT obligation_id FROM obligations")
+    oid = str(obligation[0])
+
+    async with running(rig.supervisor(OWNER)):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+        await rig.vt.run_for(timedelta(minutes=10))
+
+    assert prepare_runs(rig.db) == [
+        ("failed", "stale_revision", f"prepare-retry:{oid}:1:1"),
+        ("completed", None, None),
+    ]
+    assert len(prepared_notices(channel)) == 1
 
 
 async def test_three_stale_attempts_end_the_revision_with_a_typed_failure(tmp_path: Path) -> None:

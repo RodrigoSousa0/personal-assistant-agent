@@ -109,7 +109,7 @@ async def web_search(ctx: RunContext[ToolDeps], query: str) -> str:
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED,
                 "this turn read other people's text; a web search would send it out. "
-                "Ask the owner to ask again in a new message",
+                "The owner can start a new chat with /new and ask again",
             )
         clean = scrub_query(query)
         check_overlap(clean, state.seen_text, deps.message)

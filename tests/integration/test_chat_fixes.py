@@ -15,7 +15,7 @@ import pytest
 
 from pa.agents.ask_sources import SourceKind
 from pa.agents.chat_context import ChatContextReader, Pack
-from pa.agents.chat_state import TurnState
+from pa.agents.chat_state import MAX_CITED, TurnState
 from pa.core.models import TimeWindow
 from pa.core.results import PaError
 from pa.memory.notes import NoteKind, NoteSource
@@ -252,14 +252,14 @@ async def test_after_an_unknown_outcome_even_a_read_waits(rig: ChatRig) -> None:
 
 def test_the_cap_keeps_the_refs_of_what_a_tool_returned_before_the_pack_ones() -> None:
     state = TurnState("t", "m", rig_time())
-    for n in range(40):
+    for n in range(MAX_CITED + 8):  # more aliased refs than a reply can list
         ref = f"event:e{n}"
         state.alias_for(ref, "x")
         state.supply(ref)
     state.supply("event:msg_ana")  # a message a search returned: no alias
     state.supply("reference:site/page")
     cited = state.cited()
-    assert len(cited) == 32
+    assert len(cited) == MAX_CITED
     assert "event:msg_ana" in cited and "reference:site/page" in cited
     assert cited[:2] == ("event:msg_ana", "reference:site/page")
 
@@ -278,7 +278,7 @@ async def test_erasing_the_message_a_reply_cited_erases_the_reply_even_among_man
         ]
     )
     result = await rig.turn(script, "any news on the quarterly numbers?")
-    assert f"event:{message}" in result.cited and len(result.cited) <= 32
+    assert f"event:{message}" in result.cited and len(result.cited) <= MAX_CITED
     assert rig.log.live_cited(owner_ctx(), result.cited)
     with rig.world.store.writer.transaction() as conn:
         conn.execute(

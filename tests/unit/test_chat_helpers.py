@@ -20,7 +20,7 @@ from pa.agents.chat import (
     strip_tool_markup,
 )
 from pa.agents.chat_context import date_table, due_text, fenced, strip_special, untrusted
-from pa.agents.chat_state import TurnState, aliases_from_plan
+from pa.agents.chat_state import MAX_CITED, TurnState, aliases_from_plan
 from pa.agents.chat_tools import parse_when
 from pa.agents.role_tools import ChargedChatModel, ChargedRoleModel, ChatBudget
 from pa.core.clock import VirtualClock
@@ -231,10 +231,11 @@ def test_three_identical_errors_block_a_tool_but_different_arguments_do_not() ->
 
 def test_the_stored_refs_are_capped_and_only_citable_kinds_are_kept() -> None:
     state = TurnState("t", "m", T0)
-    for n in range(40):
+    for n in range(MAX_CITED + 8):
         state.supply(f"event:e{n}")
     state.supply("profile:health")  # not a kind a reply can cite
-    assert len(state.cited()) == 32 and "profile:health" not in state.cited()
+    assert len(state.cited()) == MAX_CITED and "profile:health" not in state.cited()
+    assert not state.cited_complete()
 
 
 # --- the charged chat model ---------------------------------------------------------------------

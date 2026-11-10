@@ -358,6 +358,20 @@ def test_only_a_real_venv_and_the_record_in_johns_own_folder_may_be_removed(
     assert not removable(venv)  # no pyvenv.cfg: not an environment
 
 
+def link_folder(link: Path, target: Path) -> None:
+    """A folder link to `target`: a symbolic link where this account may make one, else a
+    junction. A Windows account without Developer Mode cannot make a symbolic link (WinError
+    1314), but anyone can make a junction, so that is the link the guard has to refuse there."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        if sys.platform != "win32":
+            pytest.skip("cannot create a symbolic link here")
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+
+
 def test_a_link_is_never_removed_as_the_venv(tmp_path: Path) -> None:
     precious = tmp_path / "precious"
     precious.mkdir()
@@ -365,7 +379,8 @@ def test_a_link_is_never_removed_as_the_venv(tmp_path: Path) -> None:
     (precious / "keep.txt").write_text("keep", encoding="utf-8")
     root = tmp_path / "JohnAI"
     root.mkdir()
-    (root / "venv").symlink_to(precious, target_is_directory=True)
+    link_folder(root / "venv", precious)
+    assert (root / "venv" / "pyvenv.cfg").is_file()  # the link resolves: only the guard refuses
     assert not removable(root / "venv")
 
 

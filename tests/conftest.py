@@ -72,6 +72,27 @@ def _isolated_env(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureReques
 
 
 @pytest.fixture(autouse=True)
+def _no_host_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The terminal answers in the language of the computer's locale (`cli_language`), so a
+    developer's Windows in Portuguese changed the fixed lines that CLI tests compare with the
+    English ones: six tests were red on the owner's laptop and green on the English runners.
+
+    Every test starts from a host that names no language, which gives the default. A locale
+    variable that names one keeps its encoding (the emoji check reads it) and loses the language.
+    A test of the detection itself sets the locale it wants on top of this."""
+    import locale
+
+    from pa.channel import transport_language
+
+    monkeypatch.setattr(locale, "getlocale", lambda *_a, **_k: (None, None))
+    monkeypatch.setattr(transport_language, "_windows_locale", lambda: None)
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(name, "")
+        if transport_language.primary_language(value.split(".", 1)[0].split("@", 1)[0]):
+            monkeypatch.setenv(name, "C.UTF-8" if "utf" in value.lower() else "C")
+
+
+@pytest.fixture(autouse=True)
 def _never_the_real_task_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep every unseamed autostart call (`john doctor`, `john onboard --flow advanced`) off the
     machine's real Task Scheduler: on a Windows runner the default host would otherwise run

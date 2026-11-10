@@ -302,12 +302,17 @@ async def test_an_event_with_guests_asks_before_it_is_deleted(rig: ChatRig) -> N
         f"{FRIDAY}T20:00:00+01:00",
         guests=True,
     )
+    # The pack does not show the title of an event with guests; `calendar_read` does.
     script = Script(
-        [lambda shown: Call("calendar_delete", {"event": alias_of(shown, "Team party")}), "ok"]
+        [
+            Call("calendar_read", {"day": FRIDAY, "days": 1}),
+            lambda shown: Call("calendar_delete", {"event": alias_of(shown, "Team party")}),
+            "ok",
+        ]
     )
     result = await rig.turn(script, "delete the party")
     assert rig.world.calendar.deletes == 0
-    assert "needs_confirmation" in script.shown[1]
+    assert "needs_confirmation" in script.shown[2]
     shown = [rig.env.actions.get(owner_ctx(), c.action_id) for c in result.confirmations]
     assert [a.preview if a else None for a in shown] == ["Delete: Team party · 2026-10-30 18:00"]
     assert action_rows(rig)[0][1:] == ("awaiting_approval", "confirm_token")

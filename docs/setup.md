@@ -796,9 +796,10 @@ in `cli.json` in the data folder; it changes no behaviour.
   except the ones you excluded (`john sources`). A logged-out session shows one status line
   ("WhatsApp was logged out; run john whatsapp pair, then start john run again") and is not retried
   until you link again. Not covered: media, reactions and group membership events. In the default
-  lexical search profile old chats are found through what was learned (tasks, facts, the digest),
-  not through their text; `PA_RETRIEVAL_PROFILE=hybrid` keeps text searchable within the grace period
-  too.
+  lexical search profile old chats are found through what was learned (tasks and facts), not
+  through their text; `PA_RETRIEVAL_PROFILE=hybrid` keeps text searchable within the grace period
+  too. The digest of a chat is stored, but nothing shows it to the chat agent or the search yet
+  (`docs/delivery/traceability.toml`, D3.21 gap).
 - `john forget chat` erases the conversation, what you told John AI and the profile built from
   it. Removing your accounts and the data folder is by hand: section 11.
 - What is new in v1, the steps only you can run and the known limits are in

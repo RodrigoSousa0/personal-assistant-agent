@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from fastmcp import FastMCP
 from fastmcp.client.transports.memory import FastMCPTransport
+from fastmcp.exceptions import ToolError
+from mcp.shared.exceptions import MCPError
 from pydantic_ai.mcp import MCPToolset
 
 from pa.core.canonical import canonical_json
@@ -126,43 +129,77 @@ def _aware(value: str) -> datetime:
     return parsed
 
 
+class ContextServer(FastMCP):
+    """The first-party server, plus the typed failure its last tool call raised.
+
+    A tool runs behind the MCP protocol, which hands the client a plain tool error: the failure's
+    category (`stale_revision` from the fence, say) is lost on the way. Server and client are one
+    process here, so the tool leaves its `PaError` in `raised` and `PinnedContextToolset` raises
+    it again on the client side, where the callers handle typed failures."""
+
+    raised: PaError | None = None
+
+
 def make_context_server(
     payload: dict[str, Any],
     repair: ScheduleRepairResult | None,
     allowed: tuple[str, ...],
     fence: Callable[[], None] = lambda: None,
     calendar: CalendarLookup | None = None,
-) -> FastMCP:
+) -> ContextServer:
     encoded = canonical_json(payload).decode("utf-8")
     # `specialist_payload` fits what the runtime builds; this guards any other caller.
     if len(encoded.encode("utf-8")) > PAYLOAD_LIMIT:
         raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "specialist context exceeds read bound")
-    server = FastMCP(SERVER_NAME)
+    server = ContextServer(SERVER_NAME)
+
+    def typed(read: Callable[[], str]) -> str:
+        try:
+            return read()
+        except PaError as exc:
+            # A typed failure is a result the caller records (a stale context is the designed
+            # retry), so it leaves as the protocol's own tool error at debug level, with the same
+            # code-written text as before. Any other exception keeps FastMCP's traceback.
+            server.raised = exc
+            raise ToolError(str(exc), log_level=logging.DEBUG) from None
+
     if "current_context" in allowed:
 
         @server.tool(description=DESCRIPTIONS["current_context"])
         async def current_context() -> str:
-            fence()
-            return encoded
+            def read() -> str:
+                fence()
+                return encoded
+
+            return typed(read)
 
     if "schedule_candidates" in allowed:
 
         @server.tool(description=DESCRIPTIONS["schedule_candidates"])
         async def schedule_candidates() -> str:
-            fence()
-            if repair is None:
-                raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "schedule inputs are missing")
-            return canonical_json(repair).decode("utf-8")
+            def read() -> str:
+                fence()
+                if repair is None:
+                    raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "schedule inputs are missing")
+                return canonical_json(repair).decode("utf-8")
+
+            return typed(read)
 
     if "calendar_busy" in allowed:
 
         @server.tool(description=DESCRIPTIONS["calendar_busy"])
         async def calendar_busy(start: str, end: str) -> str:
-            fence()
-            if calendar is None:
-                raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "calendar projection is missing")
-            # `calendar` is bound to the trusted owner by the caller; the window is the only input.
-            return canonical_json(calendar(_aware(start), _aware(end))).decode("utf-8")
+            def read() -> str:
+                fence()
+                if calendar is None:
+                    raise PaError(
+                        ErrorCategory.SOURCE_UNAVAILABLE, "calendar projection is missing"
+                    )
+                # `calendar` is bound to the trusted owner by the caller; the window is the only
+                # input.
+                return canonical_json(calendar(_aware(start), _aware(end))).decode("utf-8")
+
+            return typed(read)
 
     return server
 
@@ -255,4 +292,22 @@ class PinnedContextToolset(MCPToolset):
         if len(self.called_tools) >= 4:
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "specialist tool-call cap reached")
         self.called_tools.append(name)
-        return await super().direct_call_tool(name, args, **kwargs)
+        server = self._bound_server
+        if isinstance(server, ContextServer):
+            server.raised = None
+        try:
+            return await super().direct_call_tool(name, args, **kwargs)
+        except ToolError:
+            # The tool's own typed failure when it left one (the fence, a missing input, a bad
+            # window); any other fault inside a read tool is bad input, never an untyped escape.
+            raised = server.raised if isinstance(server, ContextServer) else None
+            if raised is not None:
+                raise PaError(raised.category, raised.failure.message) from None
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "a first-party read tool could not answer"
+            ) from None
+        except MCPError:
+            # No answer within the read timeout: a hung tool, not a result.
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE, "a first-party read tool did not answer in time"
+            ) from None

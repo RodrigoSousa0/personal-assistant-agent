@@ -79,13 +79,13 @@ async def test_an_answer_cannot_close_its_own_fence(tmp_path: Path) -> None:
 
 def crowded() -> TurnState:
     state = TurnState("turn_x", "msg_x", datetime.now(tz=UTC))
-    for n in range(40):
+    for n in range(MAX_CITED + 8):  # more than a reply can list, all before the call
         state.supply(f"event:evt_{n}")
     state.supply("mcp_call:weather:mcpcall_late")
     return state
 
 
-def test_forty_refs_before_the_call_still_cite_the_call() -> None:
+def test_more_refs_than_the_cap_before_the_call_still_cite_the_call() -> None:
     cited = crowded().cited()
     assert "mcp_call:weather:mcpcall_late" in cited and len(cited) == MAX_CITED
 

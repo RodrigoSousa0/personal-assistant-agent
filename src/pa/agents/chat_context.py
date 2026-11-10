@@ -96,6 +96,9 @@ AGENDA_DAYS = 7
 MAX_AGENDA_LINES = 14
 MAX_TASK_LINES = 10
 MAX_TITLE_CHARS = 80
+# What the pack's agenda writes in place of the title of an event the owner did not organize or
+# that has other guests. Code's own words, so the line carries no third-party text.
+SHARED_EVENT_NOTE = "(shared event: calendar_read shows its title)"
 MAX_RECENT_EXCHANGES = 3
 RECENT_TEXT_CHARS = 280
 RECORD_LINE_CHARS = 240
@@ -688,12 +691,13 @@ class ChatContextReader:
         used = self._count(f"Agenda {label}: 99 events; 99 more not shown, use calendar_read\n")
         shown: list[AgendaEvent] = []
         for event in list(report.events)[:MAX_AGENDA_LINES]:
-            cost = self._count("E99 " + " ".join(self.event_parts(event)) + "\n")
+            cost = self._count("E99 " + " ".join(self.event_parts(event, reveal=False)) + "\n")
             if used + cost > SHARES["agenda"]:
                 break
             shown.append(event)
             used += cost
-        lines = [self.event_line(state, event) for event in shown]
+        # Titles other people wrote are not rendered here (H1): see `event_line`.
+        lines = [self.event_line(state, event, reveal=False) for event in shown]
         more = len(report.events) - len(shown)
         tail = f"; {more} more not shown, use calendar_read" if more > 0 else ""
         if report.truncated:
@@ -705,20 +709,29 @@ class ChatContextReader:
         return draft
 
     @staticmethod
-    def event_parts(event: AgendaEvent) -> tuple[str, str]:
-        """The time and the quoted title of an event, as the pack writes them."""
-        title = untrusted(event.title or "(no title)", MAX_TITLE_CHARS)
+    def event_parts(event: AgendaEvent, *, reveal: bool = True) -> tuple[str, str]:
+        """The time and the quoted title of an event, as the pack and `calendar_read` write
+        them. Without `reveal`, an event someone else organized or shares has the fixed
+        `SHARED_EVENT_NOTE` in place of its title."""
+        if event.third_party and not reveal:
+            title = SHARED_EVENT_NOTE
+        else:
+            title = untrusted(event.title or "(no title)", MAX_TITLE_CHARS)
         if event.all_day and event.start_date is not None:
             return f"{event.start_date:%Y-%m-%d} all day", title
         return f"{local_text(event.start)}-{local(event.end):%H:%M}", title
 
     @staticmethod
-    def event_line(state: TurnState, event: AgendaEvent) -> str:
-        """`E1 2026-11-02 09:30-10:00 "title"`, with the alias made on the spot."""
-        when, title = ChatContextReader.event_parts(event)
-        if event.third_party:
-            # H1: the title could be a stranger's invite. It stays visible, and the turn can no
-            # longer write anything that lasts or delete without a tap.
+    def event_line(state: TurnState, event: AgendaEvent, *, reveal: bool = True) -> str:
+        """`E1 2026-11-02 09:30-10:00 "title"`, with the alias made on the spot.
+
+        H1: the title of an event someone else organized, or shares, could be a stranger's
+        instruction. Where it is shown (`reveal`, which is `calendar_read`) the turn is tainted:
+        it can no longer write anything that lasts or delete without a tap. The pack, which
+        every turn carries, does not show it: the line keeps the time and the alias, so one
+        shared meeting in the week does not taint every turn the owner ever starts."""
+        when, title = ChatContextReader.event_parts(event, reveal=reveal)
+        if event.third_party and reveal:
             state.taint("an event title written by someone else is shown")
         alias = state.alias_for(f"event:{event.event_id}", f"{when} {title}")
         return f"{alias} {when} {title}"

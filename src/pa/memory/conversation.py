@@ -53,8 +53,15 @@ MAX_SEARCH_TERMS = 6
 MAX_RECENT = 12
 MAX_RELATED = 8
 MAX_UNANSWERED = 50
-MAX_CITED = 32
+# The most references one reply may list. It has to hold everything a turn can show the model
+# (the pack plus the lines of its tool results): at 32 a turn that read a busy month kept the
+# newest 32 and dropped the pack's notes, so forgetting such a note left John's reply in place.
+MAX_CITED = 256
 MAX_CITED_CHARS = 200
+# Set in a reply's plan when the turn used more references than `MAX_CITED`. No later forget
+# could find such a reply through the ones that were left out, so its text is not kept.
+CITED_TRUNCATED = "cited_truncated"
+ERASED_TEXT = "[erased]"
 # The kinds of source a reply may cite: exactly the ones `live_cited` can check. A reply that cited
 # anything else could never be shown to still exist, so it is refused when it is written.
 CITED_KINDS = frozenset({"event", "obligation", "fact", "note", "reference", "mcp_call"})
@@ -67,6 +74,17 @@ def check_cited(cited: tuple[str, ...]) -> None:
         raise PaError(ErrorCategory.INVALID_INPUT, "a reply cites too many or invalid sources")
     if any(c.partition(":")[0] not in CITED_KINDS for c in cited):
         raise PaError(ErrorCategory.INVALID_INPUT, "a reply cites a kind of source it cannot track")
+
+
+def _storable(
+    text: str, cited: tuple[str, ...], plan: dict[str, object] | None
+) -> tuple[str, tuple[str, ...], dict[str, object] | None]:
+    """What is stored for a reply: the reply, or the erased placeholder when its plan says the
+    reference list was cut (`CITED_TRUNCATED`). The erasure triggers find a reply through the
+    references it lists, so one that is missing some could keep a forgotten source's text."""
+    if plan is not None and plan.get(CITED_TRUNCATED):
+        return ERASED_TEXT, (), {"outcome": "erased", "reason": CITED_TRUNCATED}
+    return text, cited, plan
 
 
 CHAT_PROVIDER_PREFIX = f"{OWNER_COMMAND_PROVIDER_PREFIX}chat:"
@@ -229,6 +247,7 @@ class ConversationLog:
         if not reply.strip() or "\x00" in reply:
             raise PaError(ErrorCategory.INVALID_INPUT, "a reply has text")
         check_cited(cited)
+        reply, cited, plan = _storable(reply, cited, plan)
         event, at = self._owner_event(
             ctx,
             connection_id=connection_id,
@@ -402,10 +421,16 @@ class ConversationLog:
         """Store John's reply to `owner_turn` (clipped to the turn cap); None when that turn
         already has a reply or is not this owner's. `cited` names what the reply was built from
         (`event:`, `obligation:`, `fact:`, `note:`, `reference:` references) so `live_cited`
-        can drop it later."""
+        can drop it later.
+
+        A reply whose plan says its reference list was cut (`CITED_TRUNCATED`) is stored as the
+        erased placeholder: the triggers erase a reply through the references it lists, so one
+        that is missing some could keep a forgotten source's text. The caller still has the text
+        and delivers it; only the stored copy and its replay to the model are given up."""
         if not text.strip() or "\x00" in text:
             raise PaError(ErrorCategory.INVALID_INPUT, "a reply has text")
         check_cited(cited)
+        text, cited, plan = _storable(text, cited, plan)
         with self._store.writer.transaction() as conn:
             cursor = conn.execute(
                 "INSERT OR IGNORE INTO conversation_turns (owner_id, session_id, role, text,"

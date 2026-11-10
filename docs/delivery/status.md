@@ -24,6 +24,71 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D10 | Training route probe | Rodrigo | in_progress | fixture_only | Separate `finetune/` project (not in the runtime lock): deterministic 20/8 synthetic dataset, leakage and label-permutation tests, train/export/evaluate scripts, stage-report template (all `not_run`). `f483046`, `8097b66`; CI 40232829217. [Slice](../slices/D10-finetune-route.md) | Rodrigo's GPU: lock, train, export, Ollama import, post-restart checks; Andrei: label review |
 | D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below. v1.0.0 notes: [release-v1.md](../release-v1.md) | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
 
+## Audit after v1.0.0 — 10 November 2026 (branch `audit/2026-11-improvements`, local only)
+
+Owner instruction (Rodrigo, 10 Nov): audit, fix and improve before the defence. Offline only: no
+live account, no real-model or GPU call. Nothing was pushed; no Status or Mode in the package
+table changes.
+
+- **Baseline on v1.0.0 (`6294a7e`), Rodrigo's Windows laptop:** ruff, format, pyright and
+  pre-commit clean; `uv run pytest` **9 failed**, 12,343 passed, 163 skipped (64 min). All nine
+  are environment-dependent and repeat when run alone: six CLI tests inherit the host's locale
+  (Portuguese here), one true-colour test uses the host platform, one needs a symlink
+  privilege, and one meets a real fault in `scripts/install.ps1`. The gate recorded for v1 ran
+  in a Linux container, so this was not known.
+- **Hosted CI:** the last run on `main` (9 Nov) stopped every job after two seconds with a
+  billing message from GitHub; no test ran. The last run that executed tests was green on
+  3 November (`d12e0cd`).
+- **Final on `dd10897` (14 commits):** ruff, format (921 files), pyright and pre-commit clean;
+  `uv run pytest` **12,372 passed, 163 skipped, 0 failed** (58 min). These numbers are for
+  `dd10897`, not for the commit that adds this section. The five `john fixture` replays exited 0
+  on `6294a7e` and again with this section in place (2 to 9 s each).
+- **Fixed, each with a test that fails on `6294a7e`:**
+  - `402e469`: `install.ps1` crashed without a console when Python 3.12 is missing, and its
+    `-WhatIf` could still start winget (PowerShell 7 and 5.1).
+  - `4f5c34f`: chunk search read the text index once per chunk; 12,000 synthetic chunks went
+    from 5.6 to 12.2 s per search to 0.37 to 0.63 s, same hits.
+  - `0c0e3f1`: a sync opened a database connection per event inside the write transaction; a
+    2,000-event publication held the writer 49.6 s, now 0.66 s.
+  - `f67d880`: a reference on a clipped tool-result line could still be acted on (a calendar
+    delete of an event the model was never shown); a reply kept at most 32 source references,
+    so a forgotten note could stay in a stored reply and be replayed.
+  - `0d6d049`: a model answering 5xx failed the whole triage backlog in seconds while the status
+    said the model was resident; the drain now stops and the status says so.
+  - `7ad1a27`: a typed failure inside a first-party MCP read tool lost its category and ended a
+    preparation as `budget_exhausted`.
+  - `3b43170`: one refused model connection ended a preparation for good; it now uses one of
+    three attempts.
+  - `38e795c`: the same time words on different days in one window gave a certain due from the
+    wrong message.
+  - Test hermeticity: `492ae83`, `acf4c14`, `c9911cd`, `dd10897`. Docs: `9b97fe7`, `d31834b`.
+- **Reviewed and found sound:** no effect outside the gateway, one-use approvals bound to the
+  payload, no retry of `unknown`, no token or message body in a log, no I/O inside a write
+  transaction, atomic migrations, scope applied before ranking.
+- **Migration 035, `3472c61` (approved by Rodrigo, 10 Nov):** seven lookup indexes, no table,
+  column, trigger or row changes. Measured on synthetic data built through the real pipeline:
+  the warm hybrid query over 50,000 chunks 7.14 s down to 0.39 s; one retention pass of 500
+  bodies held the writer 5.68 s at 12,000 events, now 0.15 s; job materialization with nothing
+  new 2.55 ms down to 0.18 ms at 12,000 calendar heads. The two `runs` indexes and the
+  `actions` index are plan-checked, not timed. **Gate on `3472c61`:** ruff, format (922 files),
+  pyright and pre-commit clean; `uv run pytest` 12,380 passed, 163 skipped, 0 failed (59 min).
+  The upgrade is one-way: v1.0.0 refuses a database this version has opened, so back up first
+  (operations guide, "Backup, restore and the deletion manifest").
+- **Agenda taint rule, `9b7c012` (approved by Rodrigo, 10 Nov; amends AD-30 section 11):** one
+  event with a guest in the next seven days tainted every chat turn, so `task_create` and
+  `source_set` were refused (reproduced) and every calendar write asked for a tap. The pack now
+  shows such an event with its time and alias only; `calendar_read` still shows the title and
+  taints, and moving or deleting such an event taints the turn before its proposal is stored.
+  Eight tests that encoded the old rule were rewritten to the new one. **Gate on `9b7c012`:**
+  ruff, format, pyright and pre-commit clean; `uv run pytest` 12,383 passed, 163 skipped,
+  0 failed (59 min). **Not run on the real model:** the agenda line for a shared event is new
+  prompt text, so the local chat cases must be rerun on the laptop.
+- **Not done, waiting for the owner** (action policy or protocol): reply lines for direct
+  calendar writes built from the action rows; the names of two evaluation metrics; CI timeouts
+  and shards once billing allows a run. The scale test `test_dense_scale.py` (50,000 chunks, 5 s
+  bound) was load-sensitive on the laptop (9.7 s on untouched `6294a7e` in one run); with
+  migration 035 its warm query takes about 0.4 s.
+
 ## v1.0.0 standing — 9 November 2026
 
 Owner instruction (Rodrigo, 9 Nov): a complete version 1, docs updated, ready for Andrei to
@@ -93,7 +158,7 @@ Run by the laptop orchestration session; reports stay outside the repository (no
 | Item | Result | Commit |
 |---|---|---|
 | D1.3 GPU probes | 7 of 7 exit 0: runtime, context, thinking (off 3/3 valid 1.07 s; on 0/3 at 1,024 tokens), tokens (22 cases, max ratio 0.705, 0 undercounts), tools (3/3 structured), vision (27/27 fields), embeddings (768 dims, recall@5 0.93) | `b300f52` |
-| D1.4 Google consent and probes | pass after the dead-sign-in fix was needed (bugs A to C, fixed in `5331955`): 3 scopes granted; Gmail probe 2 pages, 50 messages, history-expired mapping; Calendar probe 164 events, sync-token-expired mapping | `b300f52` |
+| D1.4 Google consent and probes | pass after the dead-sign-in fix was needed (bugs A to C, fixed in `5331955`): 3 scopes granted; Gmail read probe passed (paging and the history-expired mapping observed); Calendar read probe passed (the sync-token-expired mapping observed). Counts from the owner's own mail and calendar are not recorded here | `b300f52` |
 | D1.5 / D2.4 backup, restore, doctor | backup created and verified (hash, integrity, schema 29); restore drill into a temporary folder upgraded 29 to 34 with turns and notes kept; `john doctor --load` read-only on the real folder, all checks pass except the expected installer row (clone run through uv) | `006cfdb`, `b300f52` |
 | D3.21 digest, real model | 1 passed after D4.17g (people, owner facts, short plans; Ana not yet typed as a person) | `b300f52` |
 | D4.17 chat, real model | 20 of 21 in each of 3 runs after D4.17g; the misses were Ollama `model_unavailable` and one unrequested memory save, which led to D4.17h (background-only memory, owner decision) | `b300f52` |

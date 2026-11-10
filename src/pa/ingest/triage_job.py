@@ -70,6 +70,9 @@ UNAVAILABLE_MAX_ATTEMPTS = 12
 # Attempts after which a transient store fault (sqlite3.Error, OSError) stops being retried with
 # the lease and ends the job.
 TRANSIENT_MAX_ATTEMPTS = 3
+# The `failure_stage` of a run that ended inside the model call. The supervisor reads it to tell
+# a model that is failing (stop feeding it windows) from a window that is itself the problem.
+MODEL_STAGE = "model"
 # Attempts after which any job is ended without more work: a process that dies in the same place
 # each time would otherwise lease it for ever.
 MAX_JOB_ATTEMPTS = 20
@@ -267,7 +270,7 @@ async def _process(
                     )
                     episodes.save_in(conn, ctx, reserved, clock.now())
                 budget = reserved
-                stage = "model"
+                stage = MODEL_STAGE
                 call_usage = RunUsage()
                 started = clock.monotonic()
                 try:

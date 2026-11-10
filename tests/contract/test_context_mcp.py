@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from fastmcp import Client
 
-from pa.core.results import PaError
+from pa.core.results import ErrorCategory, PaError
 from pa.mcp_servers.context import PinnedContextToolset, make_context_server
 
 pytestmark = pytest.mark.anyio
@@ -45,3 +45,39 @@ async def test_owner_or_url_arguments_cannot_expand_the_bound_read() -> None:
         with pytest.raises(PaError, match="scope"):
             await toolset.direct_call_tool("arbitrary_http", {"url": "https://example.invalid/"})
         assert not toolset.called_tools
+
+
+async def test_a_failure_inside_a_read_tool_reaches_the_caller_as_its_typed_failure() -> None:
+    """The tool runs behind the MCP protocol, which gives the client a plain tool error. Callers
+    handle typed failures only (a stale context is tried again; anything else is recorded), so the
+    toolset must give back the category the tool raised and never let an untyped error out."""
+
+    def moved() -> None:
+        raise PaError(ErrorCategory.STALE_REVISION, "the context moved")
+
+    server = make_context_server({"sources": []}, None, ("current_context",), fence=moved)
+    async with PinnedContextToolset(server, ("current_context",)) as toolset:
+        with pytest.raises(PaError) as stale:
+            await toolset.direct_call_tool("current_context", {})
+    assert stale.value.category is ErrorCategory.STALE_REVISION
+
+
+async def test_a_fault_inside_a_read_tool_is_bad_input_and_a_missing_input_keeps_its_category() -> (
+    None
+):
+    def overflow(start: object, end: object) -> object:
+        raise OverflowError("date value out of range")
+
+    tools = ("calendar_busy", "schedule_candidates")
+    server = make_context_server({"sources": []}, None, tools, calendar=overflow)  # type: ignore[arg-type]  # a lookup that fails
+    window = {"start": "2026-11-02T09:00:00+01:00", "end": "2026-11-03T09:00:00+01:00"}
+    async with PinnedContextToolset(server, tools) as toolset:
+        with pytest.raises(PaError) as fault:
+            await toolset.direct_call_tool("calendar_busy", window)
+        with pytest.raises(PaError) as missing:
+            await toolset.direct_call_tool("schedule_candidates", {})
+        with pytest.raises(PaError) as naive:
+            await toolset.direct_call_tool("calendar_busy", {"start": "2026-11-02", "end": "x"})
+    assert fault.value.category is ErrorCategory.INVALID_INPUT
+    assert missing.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert naive.value.category is ErrorCategory.INVALID_INPUT

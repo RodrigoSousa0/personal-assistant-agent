@@ -404,7 +404,7 @@ class EventRepository:
                     "this revision was already stored with different content",
                 )
             return False
-        self._refuse_forgotten(event)
+        self._refuse_forgotten(event, conn)
         self._insert_body(conn, event, body)
         try:
             seq = self._insert_event_row(conn, event)
@@ -522,7 +522,9 @@ class EventRepository:
                     "a provider delete could not be applied; nothing was stored",
                 ) from exc
 
-    def is_listed_forgotten(self, event: SourceEvent) -> bool:
+    def is_listed_forgotten(
+        self, event: SourceEvent, conn: sqlite3.Connection | None = None
+    ) -> bool:
         """True when this revision must not be stored: the external deletion manifest lists it,
         its connection or its provider object (any revision, under this connection or the same
         account), or the owner erased another revision of the same provider object in this
@@ -530,7 +532,11 @@ class EventRepository:
         revision) from bringing erased text back; the manifest's one holds on a restored database
         too, the database's only for what it still records. The same revision erased here is not
         matched: its tombstone is a plain duplicate. An empty delete is never suppressed by an
-        object rule."""
+        object rule.
+
+        A caller inside a write transaction passes its `conn`. Without it every event opened a
+        read connection of its own (pragmas and a schema parse, milliseconds each) while the
+        transaction held the single writer: a 2,000-event publication held it for 20 to 48 s."""
         manifest = self._manifest
         if manifest is not None and manifest.is_forgotten(
             event.owner_id, event.connection_id, event.provider_id, event.revision
@@ -549,21 +555,21 @@ class EventRepository:
             # (D2.9). This holds on a database that never held the erased row, which the
             # database-side rule below cannot see.
             return True
-        with self._db.reader() as conn:
-            return (
-                conn.execute(
-                    "SELECT 1 FROM source_events WHERE owner_id = ? AND connection_id = ?"
-                    " AND provider_id = ? AND retention = ? AND revision <> ? LIMIT 1",
-                    (
-                        event.owner_id,
-                        event.connection_id,
-                        event.provider_id,
-                        RetentionState.ERASED.value,
-                        event.revision,
-                    ),
-                ).fetchone()
-                is not None
-            )
+        query = (
+            "SELECT 1 FROM source_events WHERE owner_id = ? AND connection_id = ?"
+            " AND provider_id = ? AND retention = ? AND revision <> ? LIMIT 1"
+        )
+        bound = (
+            event.owner_id,
+            event.connection_id,
+            event.provider_id,
+            RetentionState.ERASED.value,
+            event.revision,
+        )
+        if conn is not None:
+            return conn.execute(query, bound).fetchone() is not None
+        with self._db.reader() as reader:
+            return reader.execute(query, bound).fetchone() is not None
 
     def is_identity_forgotten(
         self, owner_id: OwnerId, connection_id: ConnectionId, provider_id: str, revision: str
@@ -576,7 +582,12 @@ class EventRepository:
         )
 
     def is_rejected_object_forgotten(
-        self, owner_id: OwnerId, connection_id: ConnectionId, provider_id: str, revision: str
+        self,
+        owner_id: OwnerId,
+        connection_id: ConnectionId,
+        provider_id: str,
+        revision: str,
+        conn: sqlite3.Connection | None = None,
     ) -> bool:
         """Whether an item an adapter rejected belongs to something the owner erased.
 
@@ -592,22 +603,22 @@ class EventRepository:
             owner_id, connection_id, provider_id
         ):
             return True
-        with self._db.reader() as conn:
-            return (
-                conn.execute(
-                    "SELECT 1 FROM source_events WHERE owner_id = ? AND connection_id = ?"
-                    " AND provider_id = ? AND retention = ? LIMIT 1",
-                    (owner_id, connection_id, provider_id, RetentionState.ERASED.value),
-                ).fetchone()
-                is not None
-            )
+        query = (
+            "SELECT 1 FROM source_events WHERE owner_id = ? AND connection_id = ?"
+            " AND provider_id = ? AND retention = ? LIMIT 1"
+        )
+        bound = (owner_id, connection_id, provider_id, RetentionState.ERASED.value)
+        if conn is not None:  # the caller's write transaction, as in `is_listed_forgotten`
+            return conn.execute(query, bound).fetchone() is not None
+        with self._db.reader() as reader:
+            return reader.execute(query, bound).fetchone() is not None
 
-    def _refuse_forgotten(self, event: SourceEvent) -> None:
+    def _refuse_forgotten(self, event: SourceEvent, conn: sqlite3.Connection) -> None:
         """Intake check against the external deletion manifest (AD-27 item 8): a revision the
         owner erased, or one from a forgotten connection, is never stored again, whatever
         restored or re-consented database receives it. A tombstone still in this database is a
         plain duplicate and never reaches this check."""
-        if self.is_listed_forgotten(event):
+        if self.is_listed_forgotten(event, conn):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "forgotten source: the owner erased it")
 
     @staticmethod

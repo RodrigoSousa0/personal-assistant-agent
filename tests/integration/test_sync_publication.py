@@ -577,3 +577,39 @@ def test_erasure_is_per_message_redelivery_cannot_revive_it(store: Store) -> Non
     assert store.events.get_body(ctx, erased.event_id) is None
     kept = next(e for e in store.events.list_events(ctx) if e.provider_id == "msg_other")
     assert store.events.get_body(ctx, kept.event_id) == "secret"
+
+
+def test_staging_and_publication_open_no_connection_per_event(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The forgotten-item check opened a new read connection for every event, inside the one write
+    transaction (one per event while staging, two while publishing). An open costs milliseconds,
+    so a 2,000-event publication held the single writer for 20 to 48 s and a second process got
+    "database is locked". The check now reads through the transaction's own connection."""
+    from pa.db import connection
+
+    opened: list[bool] = []
+    real_connect = connection.connect
+
+    def counting(path: Path, *, read_only: bool = False):  # type: ignore[no-untyped-def]  # a pass-through wrapper
+        opened.append(read_only)
+        return real_connect(path, read_only=read_only)
+
+    monkeypatch.setattr(connection, "connect", counting)
+    ctx = ctx_for()
+    events = 30
+    batch = store.sync.begin_batch(ctx, CONN, FP, T0)
+    opened.clear()
+    staged = store.sync.stage_page(
+        ctx,
+        batch.batch_id,
+        page(batch, *(f"synthetic-{n}" for n in range(events)), final="tok-1"),
+        T0,
+        requested_page=None,
+    )
+    while_staging = len(opened)
+    opened.clear()
+    receipt = store.sync.publish_batch(ctx, staged.batch_id, T0)
+
+    assert receipt.events_new == events
+    assert while_staging < events and len(opened) < events, (while_staging, len(opened))

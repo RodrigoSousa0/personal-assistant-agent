@@ -11,8 +11,12 @@ is used.
 git clone https://github.com/RodrigoSousa0/personal-assistant-agent.git
 cd personal-assistant-agent
 uv sync --locked
-uv run ruff check . ; uv run ruff format --check . ; uv run pyright ; uv run pytest
+uv run ruff check . ; uv run ruff format --check . ; uv run pyright
+uv run pytest tests/unit tests/policy tests/contract tests/recovery   # the fast suites, about 7 minutes
 ```
+
+The whole offline suite (`uv run pytest`) has about 12,500 tests and takes about an hour on the
+laptop. Run it before a session, not during one.
 
 Then the demonstrations, in the order of the shared capability spine:
 
@@ -44,6 +48,27 @@ reports contain IDs, states and counts, never message bodies.
 Label everything as **fixture replay**: the owner channel and calendar are in-memory fakes, the
 "owner" approval in `g2` is the replay reading the request it just rendered, and the models are
 scripted. Real-model and live-source evidence are separate (see `docs/delivery/status.md`).
+
+## Before a live session on the laptop
+
+Checked in the code on 10 November 2026; the fixture replays above are the fallback if any of
+these fails on the day.
+
+- **Warm the model first.** Run `uv run john doctor --load` just before. Ollama unloads an idle
+  model after five minutes by default, and a chat call waits at most 60 s, so the first question
+  after a pause can end as "cannot reach the language model". Setting `OLLAMA_KEEP_ALIVE=-1` in
+  the environment that starts Ollama keeps it loaded.
+- **Pick the language.** The terminal answers its fixed lines and buttons in the language of the
+  computer's locale. To show English on a computer set to another language, start the terminal
+  with `$env:LANG = "en_US.UTF-8"`.
+- **Expect minutes, not seconds, from a new message to a notice.** WhatsApp is read every 60 s
+  (`PA_RUN_WHATSAPP_INTERVAL_S`), Gmail every 300 s, a conversation window closes after 60 s
+  of quiet, and the outbox ticks every 30 s (`PA_RUN_OUTBOX_TICK_S`). Rehearse with the real
+  timings or lower the two settings for the session.
+- **Mind the question cap.** The assistant answers 20 questions per rolling hour
+  (`PA_ASK_RATE_PER_HOUR`); a rehearsal just before counts.
+- **If the model server fails mid-session,** `john status` shows `triage: failing (model
+  unavailable ...)`; restart Ollama and the waiting windows are read on the next look.
 
 ## Model-backed replays (Rodrigo's laptop only)
 

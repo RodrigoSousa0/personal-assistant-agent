@@ -995,3 +995,36 @@ def test_removing_a_site_stops_its_pages_being_served_even_if_a_chunk_survives(
         conn.execute("DELETE FROM web_sites")
 
     assert len(world.chunks()) == 1 and world.hits("zqxlive", Corpus.REFERENCE) == []
+
+
+class _Recorder:
+    """Passes statements through and keeps them, so their plans can be asked for afterwards."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        self.seen: list[tuple[str, list[object]]] = []
+
+    def execute(self, sql: str, params: list[object] | tuple[object, ...] = ()) -> sqlite3.Cursor:
+        self.seen.append((sql, list(params)))
+        return self.conn.execute(sql, params)
+
+
+@pytest.mark.parametrize("text", ["zqxplan", "zqxplan friday meeting"])
+def test_the_text_index_is_read_first_in_a_one_corpus_search(world: World, text: str) -> None:
+    """Every production caller searches one corpus. Nothing runs ANALYZE, so SQLite had no row
+    counts and chose to walk every chunk of the owner and probe the text index once per chunk:
+    about 10 s per search at 12,000 chunks against 0.4 s the other way round (same hits). The
+    join order is pinned, and this asks SQLite which table each MATCH statement reads first."""
+    world.index.index_personal(ctx(), [world.message("the zqxplan meeting is on friday")])
+    query = world.query(text, Corpus.PERSONAL)
+    terms = chunk_index._query_terms(query.query, stop_words=True)
+    scope, params = chunk_index._scope_sql(ctx(), query)
+    with world.store.db.reader() as conn:
+        recorder = _Recorder(conn)
+        lane = chunk_index._lexical_lane(recorder, terms, scope, params)  # pyright: ignore[reportArgumentType] - the recorder stands in for the connection
+        assert lane is not None and lane.scored
+        matched = [(sql, bound) for sql, bound in recorder.seen if " MATCH " in sql]
+        assert matched
+        for sql, bound in matched:
+            first = conn.execute("EXPLAIN QUERY PLAN " + sql, bound).fetchall()[0]
+            assert "retrieval_chunks_fts" in first["detail"], (first["detail"], sql[:80])
