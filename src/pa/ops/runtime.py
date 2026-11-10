@@ -846,6 +846,7 @@ class Supervisor:
         self._prepare_state = PrepareState()
         self._memory_epoch: int | None = None  # the context epoch the memory index matches
         self._prepare_failures = 0
+        self._prepare_unreachable = False  # the last model-bound preparation was refused
         self._triage_model_failures = 0  # looks in a row that ended on a failing model
         self._triage_idle = _IdleBackoff()
         self._prepare_idle = _IdleBackoff()
@@ -1830,6 +1831,30 @@ class Supervisor:
                 model_lock=self.model_lock,
                 research=self._research,
             )
+        if report.unreachable:
+            # The model refused the connection: that attempt asked nothing and is tried again
+            # later. The next candidates would meet the same closed door and each use up an
+            # attempt, so this look ends here, as triage does.
+            if not self.health.failing("prepare"):
+                log_activity("run", "model_unavailable")
+            self.health.fail("prepare", "model unavailable")
+            self.health.set_model("unavailable")
+            self._prepare_unreachable = True
+            self._prepare_failures += report.failed
+            return TRIAGE_UNAVAILABLE_WAIT_S
+        if self._prepare_unreachable and (report.prepared or report.retried or report.failed):
+            # A run got through to the model again, so the "model unavailable" line goes. A pass
+            # that only skipped the waiting candidate proves nothing and leaves it.
+            self._prepare_unreachable = False
+            if report.prepared:
+                self.health.set_model("resident")
+            if self._prepare_failures:
+                self.health.note(
+                    "prepare",
+                    f"{self._prepare_failures} preparation(s) ended in a typed failure since start",
+                )
+            else:
+                self.health.ok("prepare")
         if report.failed:
             # Terminal for that revision and recorded as a typed run; shown, not retried.
             self._prepare_failures += report.failed
@@ -1839,7 +1864,7 @@ class Supervisor:
             )
         elif (report.notices_failed and not self._in_quiet_hours()) or report.effects_refused:
             self.health.fail("prepare", "a notice or proposal was not delivered")
-        elif not self._prepare_failures:
+        elif not self._prepare_failures and not self._prepare_unreachable:
             self.health.ok("prepare")
         # A pass whose notice could not be delivered is retried on the idle schedule, so a
         # silent channel cannot make this a hot loop.

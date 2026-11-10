@@ -98,6 +98,7 @@ from pa.core.results import ErrorCategory, Failure, PaError
 from pa.db.obligations import ObligationRepository
 from pa.db.runs import EpisodeRepository, RunRepository
 from pa.db.store import Store
+from pa.ingest.triage_job import never_reached_model
 from pa.memory.chunk_index import ChunkIndex
 from pa.obligations.service import ObligationService, is_open, is_owner_authored
 from pa.ops.config import RetrievalProfile
@@ -188,6 +189,7 @@ class PrepareReport:
     replayed: int = 0  # a stored preparation finished its proposals and notice, no model call
     failed: int = 0  # a terminal typed failure was recorded
     retried: int = 0  # the context moved under the run: a later tick tries the next attempt
+    unreachable: int = 0  # the model refused the connection: nothing was asked, look again later
     skipped: int = 0  # the store cannot serve a handoff for this obligation yet
     approvals_asked: int = 0
     notices_failed: int = 0
@@ -828,14 +830,29 @@ async def _model_phase(
             ).prepare(ctx, handoff, episode_key=key)
         except (PaError, AgentRunError, TimeoutError) as exc:
             stale = isinstance(exc, PaError) and exc.category is ErrorCategory.STALE_REVISION
-            # Terminal for this revision unless the context merely moved under the run and
-            # attempts remain: then the next tick builds a fresh handoff for attempt n+1.
-            retry = attempt if stale and attempt < MAX_PREPARE_ATTEMPTS else None
+            # A refused connection on the attempt's first call proves the prompt never left this
+            # machine: the rule triage, the digest and the briefing use to give work back. After
+            # an earlier call of the attempt was answered it is a failure like any other, since
+            # trying again would ask the model the same thing twice.
+            asked = EpisodeRepository(store.db).get_or_create_keyed(ctx, key, started_at)
+            unreached = never_reached_model(exc) and asked.calls_used - calls_before <= 1
+            # Terminal for this revision unless attempts remain and either the context merely
+            # moved under the run or the model was never reached: then a later tick builds a
+            # fresh handoff for attempt n+1.
+            retry = attempt if (stale or unreached) and attempt < MAX_PREPARE_ATTEMPTS else None
             _record_run(
                 store, ctx, deps.model, obligation, key, calls_before, started_at, clock,
                 _failure_of(exc), retry_attempt=retry,
             )  # fmt: skip
-            return PrepareReport(failed=0 if retry else 1, retried=1 if retry else 0)
+            if unreached:
+                # Not at once: the model server needs a moment, and the next candidates would
+                # only meet the same closed door (the supervisor waits before it looks again).
+                state.unservable[(obligation_id, revision)] = clock.now() + UNSERVABLE_RETRY
+            return PrepareReport(
+                failed=0 if retry else 1,
+                retried=1 if retry else 0,
+                unreachable=1 if unreached else 0,
+            )
         _record_run(store, ctx, deps.model, obligation, key, calls_before, started_at, clock, None)
         return _Prepared(obligation, publication, replay=False), skipped
     return PrepareReport(skipped=skipped)
