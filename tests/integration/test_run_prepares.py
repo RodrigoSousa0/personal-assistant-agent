@@ -668,6 +668,50 @@ async def test_a_context_that_moved_under_a_run_is_tried_again_once_as_the_next_
     assert query(rig.db, "SELECT MAX(calls_used) FROM episodes")[0][0] <= 8
 
 
+class MovesBeforeTheRead(Model):
+    """The same sync insert, earlier: while the specialist is still choosing its tool call, so
+    the fence inside the read tool is what meets it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.db: Path | None = None
+        self.moved = False
+
+    def answer(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        names = {tool.name for tool in info.function_tools}
+        returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+        if "ask_specialist" not in names and not returns and not self.moved:
+            self.moved = True
+            assert self.db is not None
+            bump_epoch(self.db)
+        return super().answer(messages, info)
+
+
+async def test_a_context_that_moves_before_the_specialists_read_is_tried_again_too(
+    tmp_path: Path,
+) -> None:
+    """The fence inside the first-party read tool raises `stale_revision`, but the tool runs
+    behind the MCP server, which handed the client a plain tool error. That is no typed failure:
+    it escaped the handler, and the next pass found the abandoned claim and ended the revision
+    as `budget_exhausted` with no notice. The toolset now gives back the failure the tool
+    raised, so this is the designed retry."""
+    scripted = MovesBeforeTheRead()
+    rig, channel = await world(tmp_path, scripted.build())
+    scripted.db = rig.db
+    (obligation,) = query(rig.db, "SELECT obligation_id FROM obligations")
+    oid = str(obligation[0])
+
+    async with running(rig.supervisor(OWNER)):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+        await rig.vt.run_for(timedelta(minutes=10))
+
+    assert prepare_runs(rig.db) == [
+        ("failed", "stale_revision", f"prepare-retry:{oid}:1:1"),
+        ("completed", None, None),
+    ]
+    assert len(prepared_notices(channel)) == 1
+
+
 async def test_three_stale_attempts_end_the_revision_with_a_typed_failure(tmp_path: Path) -> None:
     scripted = Model(on_draft=lambda: bump_epoch(rig.db))
     rig, channel = await world(tmp_path, scripted.build())
