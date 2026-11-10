@@ -344,7 +344,7 @@ Setting up the harness on a new machine:
 src/pa/
   app.py          command-line entry point (the module is named `pa`)
   core/           shared records, ids, clocks, canonical hashing, typed failures
-  db/             migrations 001-034, single writer, repositories, retention
+  db/             migrations 001-035, single writer, repositories, retention
   connectors/     source adapters: Gmail, Calendar, the WhatsApp bridge, Google sign-in, fakes
   channel/        owner channel: Telegram transport, command router, confirmations, briefing
   cli/            the terminal: session, screens, themes (presentation only)

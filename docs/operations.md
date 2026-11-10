@@ -281,6 +281,12 @@ john backup restore <backup>.db --db <pa.db>
 - Not yet wired: only `john backup` passes the manifest to `open_store`. The runtime supervisor
   (D3.7) must open its store the same way, and `Store` callers that omit it leave erasure with no
   external record.
+- **An upgrade of the schema is one-way.** The first start of a newer version applies its
+  migrations, and an older version then refuses the database ("schema version is newer than
+  this code supports"). Migration 035, the first after v1.0.0, adds indexes only (no table,
+  column or row changes), and going back to v1.0.0 still needs a backup taken before it. Run
+  `john backup create` before the first start of a version with a new migration, and restore
+  that backup with the older version if you return to it.
 
 ## WhatsApp bridge probe (owner steps, D1.4)
 
