@@ -122,6 +122,7 @@ from pa.ingest.digest import DigestOutcome, digest_next_window
 from pa.ingest.retraction import reapply_retractions
 from pa.ingest.triage_fit import parse_fit_stage
 from pa.ingest.triage_job import (
+    MODEL_STAGE,
     process_triage_jobs,
     requeue_lost_call_windows,
     requeue_unfitted_windows,
@@ -229,6 +230,9 @@ WEB_HEALTH = "web_sites"
 WEB_EMBED_ROUNDS = 4  # embedding passes after one refresh, each under the model lock on its own
 TRIAGE_LEASE = timedelta(minutes=3)
 TRIAGE_UNAVAILABLE_WAIT_S = 60.0  # the look after a model that was not reachable
+# A model that answers with an error costs the window that met it (a call that may have reached
+# the model is never repeated), so each further look waits twice as long, up to this.
+TRIAGE_FAILING_MAX_WAIT_S = 900.0
 HONING_STEP_S = 6 * 3600.0  # how often honing looks; each workflow is honed at most once a day
 CURATOR_STEP_S = 24 * 3600.0  # the curator's sweep (D5.6c)
 BRIEFING_TICK_S = 60.0  # how often the briefing step asks whether a briefing is owed
@@ -565,6 +569,11 @@ class RuntimeHealth:
         if changed or flushed is None or (now - flushed).total_seconds() >= MODEL_FLUSH_S:
             self._flush(force=True)
 
+    @property
+    def model_state(self) -> str | None:
+        """What the last model step found (`resident`, `loading`, `unavailable`), or None."""
+        return self._model
+
     def model_starting(self) -> None:
         """A model step is about to run: `loading` unless the model is known to be resident."""
         if self._model != "resident":
@@ -837,6 +846,7 @@ class Supervisor:
         self._prepare_state = PrepareState()
         self._memory_epoch: int | None = None  # the context epoch the memory index matches
         self._prepare_failures = 0
+        self._triage_model_failures = 0  # looks in a row that ended on a failing model
         self._triage_idle = _IdleBackoff()
         self._prepare_idle = _IdleBackoff()
         self._triage_wake = anyio.Event()
@@ -1633,6 +1643,7 @@ class Supervisor:
         # triage caller, so the jobs still run one at a time.
         done: list[Job] = []
         unavailable = False
+        model_failed = False
         runs = RunRepository(store.db)
         while not self._stopping:
             await self._owner_first()
@@ -1662,6 +1673,18 @@ class Supervisor:
             # takes hours, and a stop or a fault before the end of the loop dropped every line
             # of the jobs already finished (the cut counts never reached the log).
             self._log_triage_end(runs, taken[0])
+            if taken[0].state is JobState.FAILED and runs.last_failure(ctx, taken[0].job_id) == (
+                ErrorCategory.SOURCE_UNAVAILABLE.value,
+                MODEL_STAGE,
+            ):
+                # The model answered with an error, dropped the call or timed out. That window
+                # is spent, and the next ones would meet the same fault: stop the drain here
+                # instead of failing the whole backlog in seconds, and say so in the status.
+                unavailable = model_failed = True
+                break
+        answered = any(job.state is JobState.SUCCEEDED for job in done)
+        if answered:
+            self._triage_model_failures = 0
         if unavailable:
             if not self.health.failing("triage"):
                 log_activity("run", "model_unavailable")
@@ -1669,7 +1692,7 @@ class Supervisor:
             self.health.set_model("unavailable")
         else:
             self.health.ok("triage")
-            if done:  # a job that ran proves the model answered
+            if answered:  # only a job that succeeded proves the model answered
                 self.health.set_model("resident")
         remark = None if deps.note is None else deps.note()
         if remark is None:
@@ -1678,6 +1701,10 @@ class Supervisor:
             self.health.note("owner_alias", remark)
         if done:
             self._prepare_wake.set()  # a triaged window may have made or changed a task
+        if model_failed:
+            self._triage_model_failures += 1
+            doubled = TRIAGE_UNAVAILABLE_WAIT_S * 2 ** (self._triage_model_failures - 1)
+            return min(doubled, TRIAGE_FAILING_MAX_WAIT_S)
         if unavailable:
             return TRIAGE_UNAVAILABLE_WAIT_S
         if created or admitted or done:

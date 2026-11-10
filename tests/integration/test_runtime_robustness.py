@@ -25,7 +25,7 @@ import anyio
 import anyio.lowlevel
 import httpx
 import pytest
-from pydantic_ai.exceptions import ModelConnectionError
+from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
@@ -211,6 +211,38 @@ async def test_a_model_outage_defers_the_backlog_and_it_is_read_when_the_model_r
         assert job_states(sup) == ["succeeded"] * 4
         assert not any(line.startswith("triage:") for line in sup.health.status_lines())
     assert len(calls) == during + 4  # each window read once after the model came back
+
+
+async def test_a_model_that_answers_with_an_error_stops_the_drain_and_is_reported(
+    tmp_path: Path,
+) -> None:
+    """A 503 from the model server (busy, or its runner restarting) ends that window's job: a call
+    that may have reached the model is never repeated. The drain used to go on regardless and
+    feed every other waiting window to the same broken model within seconds, while the status
+    said triage was fine and the model resident. Now the first failure at the model stage stops
+    the drain, shows as a failing line, and each next look waits longer."""
+    up = {"value": False}
+
+    async def respond(messages: Any, info: Any) -> ModelResponse:
+        if not up["value"]:
+            raise ModelHTTPError(503, "synthetic-model", {"error": "server busy"})
+        return ok_reply()
+
+    rig, vt = triage_rig(tmp_path, respond)
+    async with running(rig.supervisor()) as sup:
+        await vt.run_for(timedelta(minutes=2))
+        states = job_states(sup)
+        failed = states.count("failed")
+        assert 1 <= failed <= 2 and states.count("pending") == 4 - failed, states
+        lines = sup.health.status_lines()
+        assert any(line.startswith("triage: failing (model unavailable") for line in lines), lines
+        assert sup.health.model_state == "unavailable"
+
+        up["value"] = True
+        await vt.run_for(timedelta(minutes=40))
+        states = job_states(sup)
+        assert states.count("failed") == failed and states.count("succeeded") == 4 - failed
+        assert not any(line.startswith("triage:") for line in sup.health.status_lines())
 
 
 # --- B3: the owner channel ------------------------------------------------------------------------

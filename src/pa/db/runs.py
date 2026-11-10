@@ -221,6 +221,19 @@ class RunRepository:
             ).fetchone()
         return None if row is None else row["failure_stage"]
 
+    def last_failure(self, ctx: TrustedContext, job_id: str) -> tuple[str, str | None] | None:
+        """`(failure category, failure stage)` of the job's newest run, or None when it has no
+        run or that run did not fail. Content-free: the category and the stage name only."""
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT failure_category, failure_stage FROM runs WHERE owner_id = ?"
+                " AND job_id = ? ORDER BY rowid DESC LIMIT 1",
+                (ctx.owner_id, job_id),
+            ).fetchone()
+        if row is None or row["failure_category"] is None:
+            return None
+        return str(row["failure_category"]), row["failure_stage"]
+
     def completed(
         self, ctx: TrustedContext, window_id: str, prompt_version: str, model_id: str
     ) -> RecordedRun | None:
