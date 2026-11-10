@@ -231,6 +231,27 @@ def _resolved_key(resolved: ResolvedTime) -> str:
     return f"{resolved.start_day}..{resolved.end_day}"
 
 
+def _anchors_disagree(context: TriageContext, quote: str) -> bool:
+    """True when the quoted time words occur in more than one shown message and mean different
+    times there. A window is cut by arrival time, so one backlog read holds messages of several
+    days: "amanhã" in Monday's message and in Friday's are different days, and the first match is
+    not known to be the one the model read. Words that give the same time from every message
+    that holds them (a written date) are not in doubt, and a new message still wins over the
+    lead-in: only messages of the tier the quote was found in are compared."""
+    holders = [m for m in context.new if quote in m.visible] or [
+        m for m in context.earlier if quote in m.visible
+    ]
+    meanings: set[str | None] = set()
+    for message in holders:
+        try:
+            resolved = resolve_time(quote, message.event.anchor)
+        except Exception:  # a resolver fault is an unknown meaning, as in `derive_command`
+            meanings.add(None)
+            continue
+        meanings.add(_resolved_key(resolved) if resolved.resolved else None)
+    return len(meanings) > 1
+
+
 def _owner_committed(
     context: TriageContext, kind: ObligationKind, quoted: list[TriageMessage]
 ) -> bool:
@@ -313,6 +334,9 @@ def derive_command(
     when = quotes["when_quote"]
     due = TimeWindow(label=when, uncertain=True)
     when_key = None if when is None else normalise_when(_escape_pipe(when))
+    if when is not None and when_message is not None and _anchors_disagree(context, when):
+        logger.info("due quote left unresolved: the same words occur with different dates")
+        when_message = None
     if when is not None and when_message is not None:
         try:
             resolved = resolve_time(when, when_message.event.anchor)
