@@ -475,8 +475,8 @@ def refuse_if_tainted(deps: ToolDeps, what: str) -> None:
     if deps.state.tainted:
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
-            f"this turn read other people's text, so it cannot {what}; ask the owner to say it"
-            " again in a new message",
+            f"this turn read other people's text, so it cannot {what}; the owner can start a"
+            " new chat with /new and say it again",
         )
 
 
@@ -505,6 +505,9 @@ class EventRow:
     title: str
     start: datetime
     end: datetime
+    # Someone else organized it, or other people are on it (the agenda's rule, `AgendaReader`):
+    # its title is not the owner's own words.
+    third_party: bool = True
 
 
 def read_event(deps: ToolDeps, ref: str) -> EventRow:
@@ -515,12 +518,10 @@ def read_event(deps: ToolDeps, ref: str) -> EventRow:
             "SELECT e.provider_id, e.revision, e.resource_id, e.connection_id,"
             " (SELECT b.body FROM source_bodies b WHERE b.owner_id = e.owner_id"
             "  AND b.content_hash = e.content_hash) AS body,"
-            " (SELECT s.start_utc FROM calendar_slots s WHERE s.owner_id = e.owner_id"
-            "  AND s.event_id = e.event_id) AS start_utc,"
-            " (SELECT s.end_utc FROM calendar_slots s WHERE s.owner_id = e.owner_id"
-            "  AND s.event_id = e.event_id) AS end_utc"
-            " FROM source_events e WHERE e.owner_id = ? AND e.event_id = ?"
-            " AND e.retention = 'retained'",
+            " s.start_utc, s.end_utc, s.organizer_is_owner, s.has_other_attendees"
+            " FROM source_events e LEFT JOIN calendar_slots s ON s.owner_id = e.owner_id"
+            " AND s.event_id = e.event_id WHERE e.owner_id = ? AND e.event_id = ?"
+            " AND e.retention = 'retained' LIMIT 1",
             (ctx.owner_id, event_id),
         ).fetchone()
     if row is None or row["start_utc"] is None or row["end_utc"] is None:
@@ -535,7 +536,20 @@ def read_event(deps: ToolDeps, ref: str) -> EventRow:
         title or "(no title)",
         from_text(row["start_utc"]),
         from_text(row["end_utc"]),
+        third_party=not row["organizer_is_owner"] or bool(row["has_other_attendees"]),
     )
+
+
+def read_event_to_change(deps: ToolDeps, ref: str) -> EventRow:
+    """The stored event a move or a delete is about. From here on its title is in what code
+    writes for this turn (the stored proposal's preview, the record line under the reply), so an
+    event someone else organized or shares taints the turn now: the pack no longer shows that
+    title, and without this a write on it would carry a stranger's words into a clean turn's
+    reply and into the next prompts that replay it (H1)."""
+    row = read_event(deps, ref)
+    if row.third_party:
+        deps.state.taint("an event someone else organized or shares is changed")
+    return row
 
 
 class CalendarNotConnected(PaError):
@@ -779,7 +793,7 @@ async def calendar_move(ctx: RunContext[ToolDeps], event: str, start: str, end: 
     async def body() -> str:
         adapter, connection = calendar_ready(deps)
         ref = deps.state.resolve(event, "event")
-        row = await deps.env.blocking(lambda: read_event(deps, ref))
+        row = await deps.env.blocking(lambda: read_event_to_change(deps, ref))
         first = parse_when(start, label="start", sent_at=deps.state.sent_at)
         last = parse_when(end, label="end") if end else first + (row.end - row.start)
         check_window(first, last)
@@ -829,7 +843,7 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
     async def body() -> str:
         adapter, connection = calendar_ready(deps)
         ref = deps.state.resolve(event, "event")
-        row = await deps.env.blocking(lambda: read_event(deps, ref))
+        row = await deps.env.blocking(lambda: read_event_to_change(deps, ref))
         now = deps.env.clock.now()
 
         def prepare() -> ProposedAction:

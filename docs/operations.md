@@ -2767,10 +2767,14 @@ start with `/`.
   fence with a marker that is random per turn, and taints the turn. The tool results of
   `calendar_read` and a text-call retry sit in the same fence.
 - **What is rendered and does not taint.** The titles of the owner's own events in the agenda,
-  and the notes John saved. **Changed since D4.17b (review item H1):** an event another person
-  organized, or one with guests, still shows its title but now taints the turn
-  (`ChatContextReader.event_line`), so such a turn writes nothing that lasts and deletes nothing
-  without a tap. See "The accepted risk" below for what that replaced.
+  and the notes John saved. An event another person organized, or one with guests, is in the
+  agenda with its time and alias only: the line reads `(shared event: calendar_read shows its
+  title)`. **History:** D4.17b rendered such titles untainted (the accepted risk below); review
+  item H1 made rendering one taint the turn; since 10 November 2026 the pack does not render it
+  at all, because one shared meeting in the week otherwise tainted every turn and switched off
+  the task, memory, source and web tools. `calendar_read` shows the title and taints the turn,
+  and moving or deleting such an event taints it too (`read_event_to_change`), so its preview
+  and record line never reach a clean turn.
 - **Short aliases** `E1`, `T2`, `N3` stand for events, tasks and notes. The model may act only on an
   alias the pack, a tool result or one of the last three live replies supplied. Anything else is
   `invalid_input`; there is no fuzzy matching.
@@ -2807,8 +2811,8 @@ reach the transport" below).
 
 ### The accepted risk
 
-**Superseded for invites (review item H1, see "What the model is given").** As decided on
-1 November: invite titles rendered in the agenda without tainting the turn, and the model could
+**Superseded for invites (review item H1 and the 10 November 2026 amendment, see "What the
+model is given").** As decided on 1 November: invite titles rendered in the agenda without tainting the turn, and the model could
 write a note in a clean turn. So an invite titled with an instruction could steer a note that turn writes (at most
 three, each one statement, each one forgettable by asking John, and a note can only be written in a
 turn that read no message or page). Rodrigo decided on 1 November 2026 that this is accepted: no

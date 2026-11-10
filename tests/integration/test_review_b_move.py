@@ -18,6 +18,9 @@ from tests.integration.test_chat_agent import FRIDAY, alias_of
 
 pytestmark = pytest.mark.anyio
 
+# The pack does not show the title of an event with guests; `calendar_read` does (H1).
+READ_FRIDAY = Call("calendar_read", {"day": FRIDAY, "days": 1})
+
 
 @pytest.fixture
 def rig(tmp_path: Path) -> Iterator[ChatRig]:
@@ -73,7 +76,7 @@ async def test_a_chat_move_confirmation_names_the_event(rig: ChatRig) -> None:
             "calendar_move", {"event": alias_of(shown, "party"), "start": f"{FRIDAY}T19:00"}
         )
 
-    result = await rig.turn(Script([move, "ok"]), "move the party an hour later")
+    result = await rig.turn(Script([READ_FRIDAY, move, "ok"]), "move the party an hour later")
     action = rig.env.actions.get(owner_ctx(), result.confirmations[0].action_id)
     assert action is not None and action.preview is not None
     assert action.preview.startswith("Move: Team party to ")
@@ -94,7 +97,7 @@ async def test_a_pending_revision_3_move_expires_under_revision_4(rig: ChatRig) 
             "calendar_move", {"event": alias_of(shown, "party"), "start": f"{FRIDAY}T19:00"}
         )
 
-    result = await rig.turn(Script([move, "ok"]), "move the party an hour later")
+    result = await rig.turn(Script([READ_FRIDAY, move, "ok"]), "move the party an hour later")
     token = rig.env.approvals.issue_confirmation(
         owner_ctx(), result.confirmations[0].action_id, rig.clock.now()
     )
