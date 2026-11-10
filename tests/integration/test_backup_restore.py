@@ -566,7 +566,7 @@ def test_verify_is_read_only_and_never_writes_the_keyring_or_the_manifest(
     # The owner's acceptance is the parsed flag.
     args = build_parser().parse_args(["backup", "verify", str(backup), "--accept-unauthenticated"])
     assert args.accept_unauthenticated is True
-    assert run_backup_command(args, Settings(), print) == 0
+    assert run_backup_command(args, Settings(_env_file=None), print) == 0  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     assert "not authenticated" in capsys.readouterr().out
     assert env.keyring.items == {}
     assert not env.manifest_path.exists()
@@ -577,7 +577,7 @@ def test_verify_is_read_only_and_never_writes_the_keyring_or_the_manifest(
         encoding="utf-8",
     )
     before = env.manifest_path.read_bytes()
-    assert run_backup_command(args, Settings(), print) == 0
+    assert run_backup_command(args, Settings(_env_file=None), print) == 0  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     assert "deletion manifest not checked (the deletion manifest has entries" in (
         capsys.readouterr().out
     )

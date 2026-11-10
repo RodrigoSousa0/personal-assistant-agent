@@ -858,7 +858,7 @@ def test_approving_is_refused_while_john_run_holds_the_instance_lock(paired: Pai
 
     paired.run("pairing", "list")
     (request,) = TelegramFiles(paired.dir).read_pending().pending(paired.clock.now())
-    db = database_path(Settings())
+    db = database_path(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     db.parent.mkdir(parents=True, exist_ok=True)
     db.touch()
     with instance_lock(db):

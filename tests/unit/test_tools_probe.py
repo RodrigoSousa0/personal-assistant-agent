@@ -96,7 +96,7 @@ class FakeOllama:
 
 def run_probe(fake: FakeOllama, runs: int = 2) -> dict[str, Any]:
     with httpx.Client(base_url="http://127.0.0.1:11434", transport=httpx.MockTransport(fake)) as c:
-        return tools_probe(c, Settings(), runs=runs)
+        return tools_probe(c, Settings(_env_file=None), runs=runs)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
 
 
 def test_the_probe_sends_each_arm_with_the_setting_it_is_named_for() -> None:
@@ -133,7 +133,7 @@ def test_a_server_that_is_down_gives_errors_and_no_claim() -> None:
         return httpx.Response(500, json={"error": "x"})
 
     with httpx.Client(base_url="http://127.0.0.1:11434", transport=httpx.MockTransport(down)) as c:
-        report = tools_probe(c, Settings(), runs=1)
+        report = tools_probe(c, Settings(_env_file=None), runs=1)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     assert report["summary"]["v1_effort_none"]["errors"] == 1
     assert report["findings"]["reasoning_effort_none_turns_thinking_off"] is None
     assert report["findings"]["parallel_tool_calls_false_is_honoured"] is None
