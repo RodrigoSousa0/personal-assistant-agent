@@ -323,9 +323,18 @@ def render(prof_env: dict[str, str], **kw: object) -> str:
 
 
 def test_a_named_skin_draws_true_colour_on_a_truecolor_terminal() -> None:
-    out = render({"COLORTERM": "truecolor", "JOHN_THEME": "dark"})
+    # The platform is named: with the host's own, Windows saw no VT hint in this environment,
+    # took it for the legacy console and drew the ansi skin, so the test could not pass there.
+    out = render({"COLORTERM": "truecolor", "JOHN_THEME": "dark"}, platform="linux")
     assert f"{ESC}[1;38;2;249;199;79m" in out  # ember dark accent #F9C74F, bold
     assert f"{ESC}[38;2;126;226;168m" in out  # ok #7EE2A8
+
+
+def test_windows_terminal_draws_true_colour_and_the_legacy_console_does_not() -> None:
+    modern = render({"WT_SESSION": "synthetic", "JOHN_THEME": "dark"}, platform="win32")
+    assert f"{ESC}[1;38;2;249;199;79m" in modern
+    legacy = render({"COLORTERM": "truecolor", "JOHN_THEME": "dark"}, platform="win32")
+    assert "38;2;" not in legacy and "38;5;" not in legacy
 
 
 def test_a_named_skin_draws_its_explicit_256_value_on_a_256_terminal() -> None:
