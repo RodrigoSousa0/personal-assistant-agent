@@ -74,10 +74,18 @@ table changes.
   pyright and pre-commit clean; `uv run pytest` 12,380 passed, 163 skipped, 0 failed (59 min).
   The upgrade is one-way: v1.0.0 refuses a database this version has opened, so back up first
   (operations guide, "Backup, restore and the deletion manifest").
-- **Not done, waiting for the owner** (action policy or protocol): the agenda taint rule (one
-  shared event in the week makes every chat turn tainted); reply lines for direct calendar
-  writes built from the action rows; the names of two evaluation metrics; CI timeouts and
-  shards once billing allows a run. The scale test `test_dense_scale.py` (50,000 chunks, 5 s
+- **Agenda taint rule, `9b7c012` (approved by Rodrigo, 10 Nov; amends AD-30 section 11):** one
+  event with a guest in the next seven days tainted every chat turn, so `task_create` and
+  `source_set` were refused (reproduced) and every calendar write asked for a tap. The pack now
+  shows such an event with its time and alias only; `calendar_read` still shows the title and
+  taints, and moving or deleting such an event taints the turn before its proposal is stored.
+  Eight tests that encoded the old rule were rewritten to the new one. **Gate on `9b7c012`:**
+  ruff, format, pyright and pre-commit clean; `uv run pytest` 12,383 passed, 163 skipped,
+  0 failed (59 min). **Not run on the real model:** the agenda line for a shared event is new
+  prompt text, so the local chat cases must be rerun on the laptop.
+- **Not done, waiting for the owner** (action policy or protocol): reply lines for direct
+  calendar writes built from the action rows; the names of two evaluation metrics; CI timeouts
+  and shards once billing allows a run. The scale test `test_dense_scale.py` (50,000 chunks, 5 s
   bound) was load-sensitive on the laptop (9.7 s on untouched `6294a7e` in one run); with
   migration 035 its warm query takes about 0.4 s.
 
