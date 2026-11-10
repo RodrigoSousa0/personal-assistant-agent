@@ -11,6 +11,86 @@ the steps only the owner can run and the known limitations are in
 [docs/release-v1.md](docs/release-v1.md); the dated evidence is in
 [docs/delivery/status.md](docs/delivery/status.md).
 
+<!-- developer:start -->
+## For a reviewer: the project in ten minutes
+
+**One loop, shared by every use case** (a moved meeting, a study deadline, a trip): notice
+context in a selected source → retrieve current memory → prepare the next step → apply the action
+policy → follow up and verify. The model proposes; code decides, records and checks.
+
+```mermaid
+flowchart TD
+  S[Selected sources: Gmail, Calendar, WhatsApp] --> A[Source adapters: transport facts, no decisions]
+  A --> B[Staged batch, atomic publication, dedup and change gate]
+  B --> T[Tool-free triage on the local model, thinking off]
+  T --> F[(SQLite: temporal facts and obligation ledger)]
+  F --> C[Context builder: scope before rank, counted token budget]
+  C --> P[Bounded planner and specialist: 8 model calls, 120 s per episode]
+  P --> M[First-party MCP read tools, pinned descriptors]
+  P --> G{Permission gateway: code-owned policy}
+  O[Owner chat: Telegram or terminal] --> Q[Chat agent with typed tools]
+  Q --> G
+  O -->|exact one-use approval| G
+  G --> X[Outbox: atomic dispatch claim]
+  X --> E[Provider adapter]
+  E --> R[Receipt verifier: confirmed, known_not_sent, unknown]
+  R --> F
+```
+
+**Run it without accounts, network or GPU.** After `uv sync --locked`, each command below is a
+fixture replay (scripted model, in-memory owner channel and calendar) that exits non-zero if one
+of its checks fails and ends with a JSON report of IDs, states and counts, never message text.
+All five ran clean on 10 November 2026 (3 to 9 s each).
+
+```powershell
+uv run john fixture run    # synthetic chat -> durable events, windows and triage jobs
+uv run john fixture d4     # source -> validated facts -> obligation; correction; erasure
+uv run john fixture d5     # separate specialist with real in-process MCP reads
+uv run john fixture g1     # duplicate delivery, proactive next step, notice with receipt
+uv run john fixture g2     # moved meeting -> exact approval -> calendar move -> readback
+```
+
+| Replay | Report fields to point at |
+|---|---|
+| `d4` | `stale_edit_rejected`, `correction_changes_current_answer`, `earlier_known_answer_preserved`, `sole_page_erased`, `replay_no_new_inference` |
+| `d5` | `separate_specialist`, `mcp_calls`, `mcp_protocol` (negotiated, not assumed), `correction_purges_output`, `episode_calls` |
+| `g1` | `obligations_after_duplicate: 1`, `duplicate_added_runs: 0`, `echo_suppressed`, `sent_after_cancellation: 0` |
+| `g2` | `dispatch_before_approval_refused`, `replayed_approval_refused`, `move_dispatches: 1`, `readback_matches`, `meeting_state: closed`, `deadline_state: active` |
+
+The `g2` line is the thesis in one row: nothing is dispatched before the approval, the same
+approval cannot be used twice, the calendar change is read back before the meeting closes, and
+the study deadline stays honestly open. The walk-through is in [docs/demo.md](docs/demo.md).
+
+**What is measured** (dated; sources: [docs/probes/results.md](docs/probes/results.md) and
+[docs/delivery/status.md](docs/delivery/status.md)):
+
+- Ollama silently truncates a prompt above the 8,192-token context (HTTP 200, the start is
+  lost), so every request is counted, tool schemas included, and refused above 6,144 input
+  tokens before it is sent.
+- Thinking costs the whole budget on this model: on, 0 of 3 extractions finished within 1,024
+  tokens; off, 3 of 3 were valid in about 1 s (rerun 8 November). Every role sets it explicitly.
+- 30-minute workload on the local model (26 October): 1,070 of 1,070 structured outputs valid,
+  0 errors, p95 2.6 s, fully on the GPU.
+- Real-model chat cases on the laptop (8 November): 20 of 21 in each of three runs.
+- The offline suite has about 12,500 tests and takes about an hour on the laptop; the fast part
+  (`tests/unit tests/policy tests/contract tests/recovery`) takes about seven minutes.
+
+**What is not claimed.** Fixture replays are not live evidence. The controlled experiment
+(harness, verifiers, metrics) exists as code with development cases only: no pilot or final run.
+The steps only an owner can run (WhatsApp pairing, a live calendar write, live web search) are
+listed as open in [docs/release-v1.md](docs/release-v1.md).
+
+**Decisions worth asking about:**
+
+| Question | Short answer | Where |
+|---|---|---|
+| Why trust a 4B local model with actions? | It is not trusted. Its output is data that code validates: types, ranges, ID provenance, budgets. It never holds a token, a URL or a policy. | [AGENTS.md](AGENTS.md), [AD-30](docs/decisions/AD-30-john-ai-chat-agent.md) |
+| What stops a message that says "approved"? | Approval is an exact one-use owner decision bound to the action ID, payload hash and nonce, from the authenticated owner channel. Source text is never approval. | [operations](docs/operations.md), "Effects and owner decisions" |
+| What happens when a write may or may not have landed? | The outcome is `unknown` and is never retried automatically; it is reconciled by reading the provider back. | same |
+| How is "forget" real? | Erasure is by identity and reaches every derived store (text index, vectors, stored replies) through triggers; a deletion manifest keeps a restored backup from bringing it back. | [operations](docs/operations.md), "Erasure and forget" |
+| Why SQLite and no vector database? | One owner on one machine: one writer, short transactions, FTS5, and an optional dense lane scoped before ranking. | [AD-26](docs/decisions/AD-26-retrieval-and-workflow-memory.md) |
+<!-- developer:end -->
+
 ### Quickstart (a fresh Windows 11 machine)
 
 You need an NVIDIA GPU with 8 GB of VRAM, [Git](https://git-scm.com/) and
@@ -167,7 +247,8 @@ go in `.env`: they go in the Windows Credential Manager through `keyring`.
 uv run ruff check . --fix        # lint
 uv run ruff format .             # format
 uv run pyright                   # type-check
-uv run pytest                    # unit tests, no model calls
+uv run pytest tests/unit tests/policy tests/contract tests/recovery   # the fast suites, about 7 minutes
+uv run pytest                    # the whole offline suite, about an hour; no model calls
 uv run pytest -m local_model     # checks against the real local model
 uv run pre-commit run --all-files
 uv add <package>                 # new dependency: also update THIRD_PARTY_NOTICES.md
@@ -180,7 +261,7 @@ anything that needs the GPU is marked `local_model` and runs only on a
 developer machine.
 
 - **Jobs.** Ubuntu runs everything in one job. Windows runs unit, policy and
-  contract tests in one job, and the integration tests in two shards balanced by
+  contract tests in one job, and the integration tests in three shards balanced by
   `tests/ci_durations.json` (`scripts/ci.py`). Each job writes its counts, its
   failing tests and its slowest files to the run summary.
 - **Docs-only changes** (`docs/`, top-level Markdown) skip the Windows jobs,
@@ -217,7 +298,8 @@ and a pending reminder job. The cancellation retires that obligation and its rem
 Replaying the same database does not prompt the model again for completed windows. A model
 failure produces a nonzero exit and persisted failure metadata. Output contains IDs, states
 and usage counters rather than message bodies. These commands send no notification and make
-no booking; typed flight research and owner notification remain later slices.
+no booking; notification, approval and readback are shown by the `fixture g1` and `fixture g2`
+replays ([docs/demo.md](docs/demo.md)).
 
 Model-backed replay holds an OS lock beside the fixture database. After an interrupted replay,
 the next invocation can recover its abandoned jobs and reuse saved output. An attempt without
@@ -263,18 +345,22 @@ src/pa/
   app.py          command-line entry point (the module is named `pa`)
   core/           shared records, ids, clocks, canonical hashing, typed failures
   db/             migrations 001-034, single writer, repositories, retention
-  connectors/     synthetic chat adapter (live adapters are later D3 work)
-  channel/        owner router, previews, reminder delivery, approve/deny commands
-  ingest/         windows, tool-free triage, publication
-  memory/         identity, temporal facts, retrieval, feedback, linked Markdown
+  connectors/     source adapters: Gmail, Calendar, the WhatsApp bridge, Google sign-in, fakes
+  channel/        owner channel: Telegram transport, command router, confirmations, briefing
+  cli/            the terminal: session, screens, themes (presentation only)
+  ingest/         windows, tool-free triage, chat digest, publication
+  memory/         identity, temporal facts, notes, conversation log, chunk index, dense lane
   obligations/    obligation service, preparations, schedule repair, reminders
-  agents/         context builder, prompt admission, specialist runtime, model guard
+  agents/         chat agent and its tools, context builder, token meter, role settings, templates
   mcp_servers/    first-party in-process context server
-  actions/        policy, proposals, approvals, outbox, receipts, fake adapters
+  mcp_client/     owner-added MCP servers: registry with pinned descriptors, gate, runner
+  actions/        policy, proposals, approvals, outbox, receipts, adapters
   skills/         R1 skill context, SKILL.md import, registry, selection, learning, validation
-  browser/        named synthetic browser workflows (flights, Leho)
+  workflows/      learned workflows as data: a closed step vocabulary and a model-free interpreter
+  web/            owner-registered reference sites: fetch, robots rules, index
+  browser/        named browser workflows (fixtures for flights and Leho)
   evaluation/     harness, manifests, verifiers, metrics (development cases only)
-  ops/            settings, doctor, storage gate, probes, fixture demonstrations
+  ops/            settings, doctor, storage gate, the run supervisor, install, onboarding
 finetune/         separate training-route project (own pyproject, not in uv.lock)
 sim/              synthetic fixtures (chat, browser pages, skills, development cases)
 docs/             plan, delivery ledger, slice briefs, probes, operations, demo, limitations
@@ -299,8 +385,10 @@ upgrading an older database), [demonstration and clean-checkout replay](docs/dem
   the commit-msg hook rejects them.
 - **Every external write** follows the architecture's action rules (typed
   proposal, owner approval where required, provider correlation key, readback).
-- **No model-created persistence:** model-facing tools never create schedules
-  or edit policy, profile or instruction files.
+- **Model-created persistence is narrow:** no model-facing capability creates jobs or
+  schedules, or edits policy, capability specs, agent templates or code. Within size caps and
+  with history, the chat agent may keep owner notes, profile lines and text-only chat skills
+  (AD-30).
 - **Library and API claims** are checked against current documentation before
   they are relied on; versions are frozen in `uv.lock`.
 
