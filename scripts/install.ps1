@@ -65,12 +65,19 @@ function Find-Python312 {
 $Python = Find-Python312
 if (-not $Python) {
     $Winget = Get-Command winget -ErrorAction SilentlyContinue
-    if ($Winget) {
+    if ($Winget -and $WhatIfPreference) {
+        # A dry run asks nothing and installs nothing.
+        Write-Host "would run: $PythonFix"
+    }
+    elseif ($Winget) {
         $Answer = 'n'
         try {
             $Answer = Read-Host 'John AI needs Python 3.12 and it is not installed. Install it now with winget, for your user only? [Y/n]'
         }
         catch { $Answer = 'n' }
+        # Without a console (a piped or scheduled run) Read-Host gives $null and raises nothing.
+        # No answer is not a yes.
+        if ($null -eq $Answer) { $Answer = 'n' }
         if (@('', 'y', 'yes') -contains $Answer.Trim().ToLowerInvariant()) {
             & $Winget.Source install -e --id Python.Python.3.12 --scope user --source winget
             $Python = Find-Python312

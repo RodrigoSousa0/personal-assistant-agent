@@ -291,3 +291,60 @@ def test_install_ps1_runs_in_whatif_mode_when_powershell_exists(tmp_path: Path) 
         cwd=tmp_path,
     )
     assert "would run" in done.stdout or "Python 3.12" in done.stdout
+
+
+# Both PowerShells an owner may start the script from: 7 (`pwsh`) and Windows PowerShell 5.1.
+SHELLS = [name for name in ("pwsh", "powershell") if shutil.which(name)]
+
+
+def run_ps1_without_python(
+    shell: str, tmp_path: Path, *flags: str
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run `install.ps1` where no Python 3.12 can be found and `winget` is a stub that leaves a
+    marker when anything starts it. There is no console to answer the question from."""
+    program = shutil.which(shell)
+    assert program is not None
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    marker = tmp_path / "winget-was-started.txt"
+    (stubs / "winget.cmd").write_text(f'@echo started> "{marker}"\r\n', encoding="ascii")
+    system32 = Path(os.environ["SYSTEMROOT"]) / "System32"
+    done = subprocess.run(  # noqa: S603 - fixed test command
+        [program, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PS1), *flags],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        cwd=tmp_path,
+        env={**os.environ, "PATH": f"{stubs}{os.pathsep}{system32}"},
+        stdin=subprocess.DEVNULL,
+    )
+    return done, marker
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer")
+@pytest.mark.parametrize("shell", SHELLS)
+def test_install_ps1_without_python_and_without_a_console_says_what_to_do(
+    shell: str, tmp_path: Path
+) -> None:
+    """`Read-Host` gives nothing when there is no console (a piped or scheduled run). The script
+    called a method on that nothing and stopped with "You cannot call a method on a null-valued
+    expression" instead of its own line. No answer is not a yes: winget is not started."""
+    done, marker = run_ps1_without_python(shell, tmp_path)
+    assert done.returncode == 1
+    assert "John AI needs Python 3.12" in done.stdout
+    assert "null-valued" not in done.stderr
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer")
+@pytest.mark.parametrize("shell", SHELLS)
+def test_install_ps1_whatif_without_python_asks_nothing_and_installs_nothing(
+    shell: str, tmp_path: Path
+) -> None:
+    """`-WhatIf` is documented as "print what would run and change nothing", but the winget offer
+    ignored it: a yes (the default answer) installed Python during a dry run."""
+    done, marker = run_ps1_without_python(shell, tmp_path, "-WhatIf")
+    assert "would run: winget install" in done.stdout
+    assert "null-valued" not in done.stderr
+    assert not marker.exists()
