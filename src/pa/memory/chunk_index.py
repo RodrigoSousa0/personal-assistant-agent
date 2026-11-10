@@ -155,7 +155,11 @@ _JOINS = (
     "LEFT JOIN source_events e ON e.owner_id=c.owner_id AND e.event_id=c.event_id "
     "LEFT JOIN connections k ON k.owner_id=c.owner_id AND k.connection_id=c.connection_id"
 )
-_FTS_JOIN = "JOIN retrieval_chunks c ON c.seq=retrieval_chunks_fts.rowid"
+# CROSS JOIN, not JOIN: SQLite never reorders across it, so the text index is read first and each
+# match is one primary-key lookup. With a plain JOIN and no statistics (nothing runs ANALYZE) the
+# planner walked every chunk in the scope and probed the text index once per chunk, which made a
+# one-corpus search take seconds on a few thousand chunks.
+_FTS_JOIN = "CROSS JOIN retrieval_chunks c ON c.seq=retrieval_chunks_fts.rowid"
 
 
 def _unique_corpora(values: tuple[Corpus, ...]) -> tuple[Corpus, ...]:
