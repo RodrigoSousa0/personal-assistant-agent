@@ -66,6 +66,7 @@ from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import EventId
 from pa.core.models import EpisodeBudget, TrustedContext
 from pa.core.results import ErrorCategory, PaError
+from pa.memory.conversation import CITED_TRUNCATED
 from pa.ops.logging import log_activity
 
 logger = logging.getLogger(__name__)
@@ -525,6 +526,8 @@ class ChatAgent:
             "record_lines": len(render_lines(state.effects).split("\n")) if state.effects else 0,
         }
         plan.update(diagnostics(state, captured, language))
+        if not state.cited_complete():
+            plan[CITED_TRUNCATED] = True
         if reason is not None:
             plan.update(reason.plan())
             reason.log()

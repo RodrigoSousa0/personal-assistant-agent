@@ -314,16 +314,37 @@ def parse_day(text: str, label: str) -> date:
 
 def clip_lines(lines: list[str], max_tokens: int = MAX_RESULT_TOKENS) -> str:
     """Whole lines within `max_tokens`; what does not fit is counted, never cut mid-line."""
-    out: list[str] = []
+    kept = lines_that_fit(lines, max_tokens)
+    out = lines[:kept]
+    if kept < len(lines):
+        out.append(f"{RESULT_ROOM_NOTE[:-1]}: {len(lines) - kept} more lines)")
+    return "\n".join(out)
+
+
+def lines_that_fit(lines: list[str], max_tokens: int = MAX_RESULT_TOKENS) -> int:
+    """How many leading lines stay whole within `max_tokens`."""
     used = 0
     for index, line in enumerate(lines):
-        cost = estimate_tokens(line + "\n")
-        if used + cost > max_tokens:
-            out.append(f"{RESULT_ROOM_NOTE[:-1]}: {len(lines) - index} more lines)")
-            break
-        out.append(line)
-        used += cost
-    return "\n".join(out)
+        used += estimate_tokens(line + "\n")
+        if used > max_tokens:
+            return index
+    return len(lines)
+
+
+def clip_shown(
+    state: TurnState,
+    rows: list[tuple[str, tuple[str, ...]]],
+    max_tokens: int = MAX_RESULT_TOKENS,
+) -> str:
+    """`clip_lines` over rows of (line, the references that line shows). Only the references of
+    the lines that stay are supplied to the turn. A reference on a line that was cut is not one
+    the model was given: it cannot be acted on (`TurnState.resolve`), and it is not stored as a
+    source of the reply."""
+    lines = [line for line, _ in rows]
+    for _, refs in rows[: lines_that_fit(lines, max_tokens)]:
+        for ref in refs:
+            state.supply(ref)
+    return clip_lines(lines, max_tokens)
 
 
 # --- the guard every tool runs through --------------------------------------------------------
@@ -582,15 +603,16 @@ async def calendar_read(ctx: RunContext[ToolDeps], day: str, days: int = 7) -> s
             report = AgendaReader(deps.env.store.db).events(
                 deps.ctx, local_day_start(first), local_day_start(last + timedelta(days=1))
             )
-            lines = [ChatContextReader.event_line(deps.state, event) for event in report.events]
-            for event in report.events:
-                deps.state.supply(f"event:{event.event_id}")
+            rows = [
+                (ChatContextReader.event_line(deps.state, event), (f"event:{event.event_id}",))
+                for event in report.events
+            ]
             head = f"calendar {first:%Y-%m-%d}..{last:%Y-%m-%d}: {len(report.events)} events"
             if report.truncated:
                 head += " (more exist than can be listed; narrow the range)"
             if not report.events:
                 head += " (the calendar was read; nothing is scheduled)"
-            return data_block(deps, "calendar", clip_lines([head, *lines]))
+            return data_block(deps, "calendar", clip_shown(deps.state, [(head, ()), *rows]))
 
         return await deps.env.blocking(read)
 
@@ -882,17 +904,22 @@ def _task_due(text: str | None, sent_at: datetime | None = None) -> TimeWindow:
     return _due_at(parse_when(stripped, label="due", sent_at=sent_at))
 
 
-def _open_tasks(deps: ToolDeps) -> tuple[list[str], bool]:
-    """All the open tasks and the proposals that wait, and whether any of what is listed came from
-    other people's text (a task extracted from a message, a proposal from John's preparation)."""
+def _open_tasks(deps: ToolDeps) -> tuple[list[tuple[str, tuple[str, ...]]], bool]:
+    """All the open tasks and the proposals that wait, as rows for `clip_shown` (a line and the
+    reference it shows), and whether any of what is listed came from other people's text (a task
+    extracted from a message, a proposal from John's preparation)."""
     repo = ObligationRepository(deps.env.store.db)
     found = [o for o in repo.list_obligations(deps.ctx) if o.state in OPEN_STATES]
     found.sort(key=lambda o: (o.due.end or o.due.start or o.created_at, o.obligation_id))
-    lines = [f"open tasks: {len(found)}"]
+    rows: list[tuple[str, tuple[str, ...]]] = [(f"open tasks: {len(found)}", ())]
     third_party = False
     for obligation in found[:MAX_LIST_TASKS]:
-        lines.append(ChatContextReader.task_line(deps.state, obligation))
-        deps.state.supply(f"obligation:{obligation.obligation_id}")
+        rows.append(
+            (
+                ChatContextReader.task_line(deps.state, obligation),
+                (f"obligation:{obligation.obligation_id}",),
+            )
+        )
         third_party = third_party or not is_owner_authored(obligation)
     waiting = [
         r
@@ -900,10 +927,10 @@ def _open_tasks(deps: ToolDeps) -> tuple[list[str], bool]:
         if r["origin"] != "owner_chat" or r["tainted"]
     ]
     if waiting:
-        lines.append(f"proposals from John's preparation that wait: {len(waiting)}")
-        lines.extend(f"- {untrusted(r['preview'], 100)}" for r in waiting)
+        rows.append((f"proposals from John's preparation that wait: {len(waiting)}", ()))
+        rows.extend((f"- {untrusted(r['preview'], 100)}", ()) for r in waiting)
         third_party = True
-    return lines, third_party
+    return rows, third_party
 
 
 async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> str:
@@ -1096,12 +1123,12 @@ async def search(
             # All the open tasks and the waiting proposals (the query is ignored). The pack lists
             # only the owner's own; the rest came from other people's text, so reading them
             # taints the turn.
-            lines, third_party = await env.blocking(lambda: _open_tasks(deps))
+            rows, third_party = await env.blocking(lambda: _open_tasks(deps))
             if third_party:
                 state.taint("search (tasks) returned text from messages")
-            return data_block(deps, "tasks", clip_lines(lines))
+            return data_block(deps, "tasks", clip_shown(state, rows))
 
-        def read() -> list[str]:
+        def read() -> list[tuple[str, tuple[str, ...]]]:
             sent = ensure_utc(state.sent_at)
             connections = tuple(
                 c.connection_id
@@ -1156,20 +1183,18 @@ async def search(
                 state.taint("web pages returned by search")
             elif any(item.kind is not EvidenceKind.STATEMENT for item in items):
                 state.taint(f"search ({scope}) returned third-party text")
-            lines: list[str] = []
+            rows: list[tuple[str, tuple[str, ...]]] = []
             for item in items:
-                for ref in (item.ref, *item.also):
-                    state.supply(ref)
                 prefix = ""
                 if item.ref.startswith("obligation:"):
                     prefix = state.alias_for(item.ref, item.when) + " "
-                lines.append(prefix + item.line)
+                rows.append((prefix + item.line, (item.ref, *item.also)))
             head = f"search {scope}: {len(items)} results"
             if not items:
                 head += " (search complete, nothing found)" if complete else " (index incomplete)"
-            return [head, *lines]
+            return [(head, ()), *rows]
 
-        return data_block(deps, f"search {scope}", clip_lines(await env.blocking(read)))
+        return data_block(deps, f"search {scope}", clip_shown(state, await env.blocking(read)))
 
     marker = SITES_SCOPE_LINE if scope == "sites" else LOCAL_SCOPE_LINE
     return f"{marker}\n{await guarded(ctx, 'search', {'q': q, 's': scope}, body)}"

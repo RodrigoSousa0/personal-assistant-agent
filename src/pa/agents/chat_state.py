@@ -30,11 +30,14 @@ from typing import TYPE_CHECKING
 
 from pa.channel.confirmations import ConfirmationRequest
 from pa.core.results import ErrorCategory, PaError
+from pa.memory import conversation
 
 if TYPE_CHECKING:
     from pa.web.search import WebHit
 
-MAX_CITED = 32  # `ConversationLog` caps a reply's reference list
+# `ConversationLog` caps a reply's reference list. One number, owned there: `cited` reads it when
+# it runs, so the list a turn hands over is never longer than the log accepts.
+MAX_CITED = conversation.MAX_CITED
 CITED_KINDS = frozenset({"event", "obligation", "fact", "note", "reference", "mcp_call"})
 ALIAS_KINDS: dict[str, str] = {"E": "event", "T": "obligation", "N": "note"}
 MAX_LABEL_CHARS = 96
@@ -276,7 +279,13 @@ class TurnState:
         calls = [r for r in self.supplied if r.startswith("mcp_call:")]
         sourced = [r for r in self.supplied if r not in aliased and r not in calls]
         listed = [r for r in reversed(list(self.supplied)) if r in aliased]
-        return tuple(dict.fromkeys([*calls, *sourced, *listed]))[:MAX_CITED]
+        return tuple(dict.fromkeys([*calls, *sourced, *listed]))[: conversation.MAX_CITED]
+
+    def cited_complete(self) -> bool:
+        """False when the turn was given more references than a reply can list. The stored reply
+        is erased through the references it lists, so one that is missing some must not be kept
+        (`ConversationLog.record_reply` stores the placeholder for it)."""
+        return len(self.supplied) <= conversation.MAX_CITED
 
     def alias_plan(self) -> dict[str, list[str]]:
         """The aliases to store with the reply (`[ref, label]`), only for refs it cites."""
