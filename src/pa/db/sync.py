@@ -271,7 +271,7 @@ class SyncRepository:
                             ErrorCategory.STALE_REVISION,
                             "staged item carries another connection generation",
                         )
-                    if self._events.is_listed_forgotten(event):
+                    if self._events.is_listed_forgotten(event, conn):
                         # The owner erased this identity (AD-27 item 8). Staging it would only
                         # keep its text and make publication fail, and a raise here would wedge
                         # the source on one message forever; drop it and count it.
@@ -298,7 +298,11 @@ class SyncRepository:
                             "a rejected item cannot use the owner-command provider prefix",
                         )
                     if self._events.is_rejected_object_forgotten(
-                        ctx.owner_id, batch.connection_id, rejected.provider_id, rejected.revision
+                        ctx.owner_id,
+                        batch.connection_id,
+                        rejected.provider_id,
+                        rejected.revision,
+                        conn,
                     ):
                         # The owner erased this identity, or another revision of its object (an
                         # adapter's reject carries a made-up revision, so only the object can
@@ -582,7 +586,7 @@ class SyncRepository:
             # as `invalid_input` below, and the event is quarantined like any refused item.
             event = SourceEvent.model_validate_json(row["event_json"])
             body: str = row["body"]
-            if self._events.is_listed_forgotten(event):
+            if self._events.is_listed_forgotten(event, conn):
                 # Staged before the owner erased it: skip instead of rolling the batch back, so
                 # the cursor still advances. Direct `record_source_event` keeps the raise.
                 suppressed += 1
