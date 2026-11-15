@@ -25,7 +25,15 @@ from pa.ops import probes
 from pa.ops.config import ModelProvider, Settings
 
 REPO = Path(__file__).resolve().parents[2]
-HOSTED = Settings(model_provider=ModelProvider.ANTHROPIC)
+
+
+def _settings(provider: ModelProvider) -> Settings:
+    # No `.env`: an offline test must not depend on what the developer keeps in the checkout.
+    # _env_file is a runtime-only pydantic-settings argument, absent from the typed signature.
+    return Settings(_env_file=None, model_provider=provider)  # pyright: ignore[reportCallIssue]
+
+
+HOSTED = _settings(ModelProvider.ANTHROPIC)
 
 
 def _no_network(request: httpx.Request) -> httpx.Response:
@@ -47,7 +55,7 @@ def test_the_guard_refuses_a_hosted_provider_and_accepts_the_local_one() -> None
     with pytest.raises(PaError) as caught:
         require_local_provider(HOSTED)
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
-    require_local_provider(Settings(model_provider=ModelProvider.OLLAMA))
+    require_local_provider(_settings(ModelProvider.OLLAMA))
 
 
 def test_the_run_command_refuses_a_hosted_provider_before_it_builds_a_model(
