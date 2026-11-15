@@ -21,7 +21,7 @@
   - "Personal data does not enter optional cloud training" (backlog, D10).
   - Model output is untrusted data; code validates it and never executes it.
   - The effects gateway, owner identity and approval rules. A hosted model gets no new capability.
-- **Implements:** D1.7 (a: hosted model, wire guard and usage file; b: evaluation refusals; c: owner surfaces; d: role parity and the live check).
+- **Implements:** D1.7 (a: hosted model, wire guard and usage file; b: evaluation refusals; c: owner surfaces; d: role parity and the live check; e: hosted refusals are waits).
 
 The synchronized plan bundle under `docs/plan/` is not edited here. Rodrigo reconciles the NFR-1 and plan wording in the vault; `plan-sync` then brings it in.
 
@@ -55,6 +55,9 @@ A failed hosted call is a typed failure (`permission_denied`, `rate_limited`, `s
 6. **A monthly budget in code.** `PA_CLAUDE_MONTHLY_BUDGET_USD_CENTS` (default 10,000, which is 100 US dollars; the provider bills in dollars). The hosted model keeps a small usage file under the data folder: calls and reported tokens for the current UTC month. Before each call it adds the worst case of that call (estimated input, full `max_tokens`) to the month's estimated spend; a call that could pass the budget fails with `budget_exhausted` and is not sent. Spend is integer arithmetic over a price table in code, so it is an estimate that can drift from the invoice.
 7. **Failures are classified by structure, not by wording.** The HTTP status and the provider's `error.type` field decide the category: a rejected key is `permission_denied`, an unknown model or a malformed request is `invalid_input`, a 429 is `rate_limited`, an exhausted credit balance is `budget_exhausted`, and 5xx, 529, a timeout or a lost connection are `source_unavailable`.
 8. **A 429 is honoured.** When the reply carries `retry-after`, the hosted model refuses further calls locally until that time, so a busy worker does not spend calls on a limit that is known to hold.
+9. **The count never loses a call and never charges one that was not made.** The worst case of a call is written to the usage file before the request and replaced by the reported usage after the reply, so a crash in between leaves the call counted. A request that provably never left the machine (refused before the wire, or a connection that never opened) gives its reservation and its daily slot back; otherwise a laptop that is offline would spend its month on calls that were never made. A damaged or unreadable usage file is left in place and every call is refused until the owner deletes it: nothing resets the count silently.
+10. **Only text and data go to the provider.** A prompt or tool result that holds a file URL, raw bytes or an uploaded file is refused before the call. The model library would otherwise fetch the file with an HTTP client of its own, outside the wire guard.
+11. **A refusal before any inference is a wait, not a failure (D1.7e).** When the budget, the daily cap or a pause holds, when no key is stored, or when the provider rejects the key, has no credit or answers 429, no model output exists. The work that asked for the call stays pending and its attempt count does not grow, the status names the reason, and the work is processed when the reason ends. Without this rule the worker would mark every pending window as failed the moment the budget was reached, and it never re-prompts unchanged input.
 
 ### 5. Evaluation, probes and local-model tests stay local
 
@@ -106,7 +109,9 @@ Owner instruction, 15 November: "take inspiration from how hermes uses the claud
 
 ## Code and tests
 
-Filled in as the D1.7 slices are integrated. Briefs: `docs/slices/D1.7a-hosted-model.md`, `docs/slices/D1.7b-evaluation-stays-local.md`, `docs/slices/D1.7c-owner-surfaces.md`, `docs/slices/D1.7d-role-parity.md`.
+Filled in as the D1.7 slices are integrated. Briefs: `docs/slices/D1.7a-hosted-model.md`, `docs/slices/D1.7b-evaluation-stays-local.md`, `docs/slices/D1.7c-owner-surfaces.md`, `docs/slices/D1.7d-role-parity.md`, `docs/slices/D1.7e-hosted-waits.md`.
+
+A review on 16 November (outbound clients, runtime paths that need Ollama, tests and owner texts) produced D1.7e, items 9 to 11 of section 4, and the wider scope of D1.7c. Its findings and what was done with each are in the review sections of the briefs.
 
 - Settings contract: `src/pa/ops/config.py` (`ModelProvider`, `model_provider`, `claude_model`, `claude_calls_per_day`, `claude_monthly_budget_usd_cents`, `HOSTED_MODEL_HOST`, `HOSTED_KEY_NAME`); `tests/unit/test_config.py`.
 - A bare provider key is masked in logs: `src/pa/ops/logging.py` (`mask_secrets`); `tests/unit/test_cli_logging.py`.
