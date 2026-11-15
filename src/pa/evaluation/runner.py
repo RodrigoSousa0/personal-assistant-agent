@@ -152,6 +152,7 @@ from pa.evaluation.harness import (
     run_matrix,
     seeded_order,
 )
+from pa.evaluation.local_only import require_local_provider
 from pa.evaluation.manifest import (
     CaseManifest,
     EvalModel,
@@ -166,7 +167,7 @@ from pa.ingest.triage_job import process_triage_jobs
 from pa.ingest.triage_prompt import flatten
 from pa.ingest.windows import close_deadline
 from pa.obligations.service import ObligationService, is_open
-from pa.ops.config import RetrievalProfile, Settings
+from pa.ops.config import ModelProvider, RetrievalProfile, Settings
 
 __all__ = [
     "ActionPlanner",
@@ -1664,6 +1665,7 @@ def pinned_settings(args: argparse.Namespace) -> Settings:
     return Settings(
         _env_file=None,  # pyright: ignore[reportCallIssue]
         mode=RuntimeMode.FIXTURE,
+        model_provider=ModelProvider.OLLAMA,
         agent_model=args.model,
         ollama_url=args.ollama_url,
     )
@@ -1711,7 +1713,9 @@ def _run_command(args: argparse.Namespace) -> int:
 
     from pa.agents.llm import build_agent_model
 
-    model = build_agent_model(pinned_settings(args))
+    settings = pinned_settings(args)
+    require_local_provider(settings)
+    model = build_agent_model(settings)
     models = RunnerModels(triage=model, specialist=model)
     with PipelineRunner(models, channels, learned_procedures=procedures) as runner:
         # Before the first model call: a promotion, pilot or final run needs a system-under-test
@@ -1725,8 +1729,12 @@ def _run_command(args: argparse.Namespace) -> int:
                 retrieval_profile=runner.retrieval_profile.value,
                 embedder_model=args.embedder_model,
                 embedder_digest=args.embedder_digest,
+                model_provider=settings.model_provider,
             ),
             say=_say,
+            # The pinned provider, not the environment: a stray PA_MODEL_PROVIDER neither
+            # redirects a run nor stops one that is local anyway.
+            model_provider=settings.model_provider,
         )
         batch = run_batch(
             manifests,

@@ -34,6 +34,7 @@ from pydantic import Field, StrictBool, StrictInt, ValidationError, model_valida
 from pa.core.canonical import content_hash, payload_hash
 from pa.core.models import Sha256
 from pa.core.results import ErrorCategory, PaError
+from pa.evaluation.local_only import require_local_provider_value
 from pa.evaluation.manifest import (
     EvalModel,
     Identifier,
@@ -41,6 +42,7 @@ from pa.evaluation.manifest import (
     describe_validation_error,
     read_json_file,
 )
+from pa.ops.config import ModelProvider
 
 
 def _hash_or_fail(what: str, value: object) -> str:
@@ -132,6 +134,7 @@ def build_sut_freeze(
     model_name: str,
     policy_revision: int,
     model_digest: str | None = None,
+    model_provider: ModelProvider | None = None,
 ) -> SutFreeze:
     """Hash the live (or about-to-be-frozen) system under test into a record.
 
@@ -139,7 +142,13 @@ def build_sut_freeze(
     is refused. `tool_schemas` maps a tool name to its JSON schema. `retrieval` holds the
     retrieval configuration as strings, integers and booleans (a float has no canonical form: write
     it as text). The same function builds the frozen record and the live one, so the two can only
-    differ because the system did."""
+    differ because the system did.
+
+    Only the local model can be frozen: a hosted one has no digest and can change behind the same
+    ID. A caller that holds settings passes their `model_provider` and a hosted one is refused
+    (AD-34 section 5). None means the caller has no provider; nothing here reads the
+    environment, so the record depends only on its arguments."""
+    _refuse_hosted(model_provider)
     if set(prompts) != set(EVALUATION_ROLES):
         raise PaError(
             ErrorCategory.INVALID_INPUT,
@@ -217,9 +226,15 @@ def _diff(what: str, frozen: Mapping[str, object], live: Mapping[str, object]) -
 
 
 def require_sut_freeze(
-    frozen: SutFreeze, live: SutFreeze, *, require_model_digest: bool = True
+    frozen: SutFreeze,
+    live: SutFreeze,
+    *,
+    require_model_digest: bool = True,
+    model_provider: ModelProvider | None = None,
 ) -> None:
-    """Refuse the run (`invalid_input`) unless the live system under test is the frozen one."""
+    """Refuse the run (`invalid_input`) unless the live system under test is the frozen one;
+    `permission_denied` when the provider is hosted."""
+    _refuse_hosted(model_provider)
     problems = sut_problems(frozen, live, require_model_digest=require_model_digest)
     if problems:
         shown = "; ".join(problems[:8])
@@ -264,6 +279,7 @@ def live_sut_freeze(
     embed_cold_timeout_s: float | None = None,
     embed_query_timeout_s: float | None = None,
     dense_min_cosine: float | None = None,
+    model_provider: ModelProvider | None = None,
 ) -> SutFreeze:
     """The system under test as this checkout would run it: the real prompt texts and tool
     descriptors, the retrieval profile the runner uses, the model it was told to use and the
@@ -313,7 +329,13 @@ def live_sut_freeze(
         model_name=model_name,
         model_digest=model_digest,
         policy_revision=POLICY_REVISION,
+        model_provider=model_provider,
     )
+
+
+def _refuse_hosted(provider: ModelProvider | None) -> None:
+    if provider is not None:
+        require_local_provider_value(provider)
 
 
 def _default(field: str) -> Any:
@@ -331,6 +353,7 @@ def check_run(
     live: SutFreeze,
     *,
     say: Callable[[str], None],
+    model_provider: ModelProvider | None = None,
 ) -> None:
     """Hold a run against its system-under-test freeze.
 
@@ -338,6 +361,7 @@ def check_run(
     matches it, else `invalid_input`. A development-only run is not stopped: it says there is no
     file, or what differs, and goes on. Either way the digest in the file is required, because a
     freeze without the model it was made with pins half a system."""
+    _refuse_hosted(model_provider)
     hidden = sorted(split.value for split in splits if split is not Split.DEVELOPMENT)
     if freeze_path is None:
         message = "no system-under-test freeze file was given (--sut-freeze)"
