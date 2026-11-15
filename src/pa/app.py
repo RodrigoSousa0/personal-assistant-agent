@@ -137,7 +137,6 @@ from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
 
 if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pydantic_ai.models import Model
-    from pydantic_ai.models.ollama import OllamaModel
 
     from pa.agents.ask_memory import AskRetrieval
     from pa.agents.ask_reference import ReferenceReader
@@ -512,6 +511,13 @@ def run_fixture(
                 print(f"triage job {job.job_id} {job.kind.value} {job.state.value}")
 
 
+async def _close_model(model: Model) -> None:
+    """Close the client of the local or the hosted agent model (AD-34)."""
+    from pa.agents.llm import close_agent_model
+
+    await close_agent_model(model)
+
+
 async def _run_owned_fixture_triage(
     db_path: Path, settings: Settings, *, fixture_path: Path
 ) -> bool:
@@ -520,8 +526,7 @@ async def _run_owned_fixture_triage(
     try:
         return await run_fixture_triage(db_path, model, fixture_path=fixture_path)
     finally:
-        if isinstance(model, OllamaModel):
-            await model.client.close()
+        await _close_model(model)
 
 
 async def run_fixture_triage(
@@ -962,8 +967,7 @@ def _runtime_parts(
 
     async def close() -> None:
         for model in models:
-            if isinstance(model, OllamaModel):
-                await model.client.close()
+            await _close_model(model)
         for embedder in embedders:
             if isinstance(embedder, OllamaEmbedder):
                 embedder.close()

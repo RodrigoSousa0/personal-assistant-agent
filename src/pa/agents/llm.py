@@ -6,6 +6,7 @@ through to Ollama. All model requests still pass the offline test guard in Pydan
 
 from __future__ import annotations
 
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -23,7 +24,7 @@ from pydantic_ai.providers.ollama import OllamaProvider
 from pa.agents.request_guard import check_response_usage, request_hook, track_estimates
 from pa.agents.tokens import calibration, calibration_file
 from pa.core.results import ErrorCategory, PaError
-from pa.ops.config import Settings
+from pa.ops.config import ModelProvider, Settings
 
 # Ollama ignores the key, but the SDK requires one.
 _UNUSED_API_KEY = "ollama-local"  # pragma: allowlist secret  (not a credential)
@@ -78,7 +79,22 @@ class _AdmittedOllamaModel(OllamaModel):
 def is_guarded_model(model: Model) -> bool:
     """True for the admitted local model (request guard, no retries, no streaming) or an offline
     test model. A hand-built OllamaModel would reach Ollama without the wire guard."""
-    return isinstance(model, (_AdmittedOllamaModel, FunctionModel, TestModel))
+    if isinstance(model, (_AdmittedOllamaModel, FunctionModel, TestModel)):
+        return True
+    # A hosted model can only exist once its module is loaded, so the default provider never
+    # imports it (or the SDK) just to answer this.
+    hosted = sys.modules.get("pa.agents.hosted_llm")
+    return hosted is not None and hosted.is_guarded_hosted_model(model)
+
+
+async def close_agent_model(model: Model) -> None:
+    """Close the HTTP client of whichever admitted model `build_agent_model` returned."""
+    if isinstance(model, OllamaModel):
+        await model.client.close()
+        return
+    hosted = sys.modules.get("pa.agents.hosted_llm")
+    if hosted is not None and type(model) is hosted.HostedAnthropicModel:
+        await model.aclose()  # pyright: ignore[reportAttributeAccessIssue] - the hosted class
 
 
 def bind_calibration(settings: Settings) -> None:
@@ -88,7 +104,20 @@ def bind_calibration(settings: Settings) -> None:
     calibration.bind(calibration_file(settings.data_dir))
 
 
-def build_agent_model(settings: Settings) -> OllamaModel:
+def build_agent_model(settings: Settings) -> Any:
+    """The agent model the owner chose: the local one (default) or, by opt-in, the hosted one.
+
+    The two never back each other up (AD-34 section 2): a hosted failure is raised as it is.
+    The result is an `OllamaModel` or a `HostedAnthropicModel`; it is typed `Any` so the existing
+    local-only callers and tests keep compiling. New callers should treat it as a `Model`."""
+    if settings.model_provider is ModelProvider.ANTHROPIC:
+        from pa.agents.hosted_llm import build_hosted_model
+
+        return build_hosted_model(settings)
+    return build_local_model(settings)
+
+
+def build_local_model(settings: Settings) -> OllamaModel:
     """The local agent model, served by Ollama with the context fixed in its Modelfile."""
     bind_calibration(settings)
     client = AsyncOpenAI(
