@@ -41,6 +41,26 @@ class RetrievalProfile(StrEnum):
     HYBRID = "hybrid"
 
 
+class ModelProvider(StrEnum):
+    """Where operational inference runs (`PA_MODEL_PROVIDER`, AD-34).
+
+    `ollama` is the default and the measured reference: the local model on loopback.
+    `anthropic` is the owner's opt-in: prompts, with the chat, mail and calendar text in them,
+    go to the Claude API. The two never back each other up; a failed call is a typed failure."""
+
+    OLLAMA = "ollama"
+    ANTHROPIC = "anthropic"
+
+
+# The hosted provider's one host and its keyring entry. Constants, not settings: a setting could
+# send the stored key to another host, and a key in `.env` would sit in a plain file.
+HOSTED_MODEL_HOST = "api.anthropic.com"
+HOSTED_KEY_NAME = "anthropic_api_key"  # the keyring entry's name, not a credential
+
+_MODEL_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+_MODEL_ID_MAX = 64
+
+
 def default_data_dir() -> Path:
     """Per-user data directory, outside the repository.
 
@@ -88,6 +108,28 @@ class Settings(BaseSettings):
         default=8192,
         ge=2048,
         description="Context size the agent model must run with (architecture rule H-1).",
+    )
+
+    # --- opt-in hosted model (AD-34). Local unless the owner sets the provider and stores a key.
+
+    model_provider: ModelProvider = Field(
+        default=ModelProvider.OLLAMA,
+        description="`ollama` (default, the local model) or `anthropic` (the Claude API). The "
+        "hosted provider sends every prompt, with the chat, mail and calendar text in it, to "
+        "api.anthropic.com, and needs a key stored by `john onboard`. Neither provider is a "
+        "fallback for the other. Anything else is rejected.",
+    )
+    claude_model: str = Field(
+        default="claude-haiku-5-5",
+        description="Claude model ID used when PA_MODEL_PROVIDER=anthropic.",
+    )
+    claude_calls_per_day: int = Field(
+        default=2000,
+        ge=1,
+        le=100_000,
+        description="Most hosted model calls in one day; further calls fail as rate_limited. "
+        "Sized for claude-haiku-5-5. A guard in code, not a budget: the spend limit that holds "
+        "is the one set in the Anthropic Console.",
     )
 
     # --- `pa run` (D3.7). Intervals are whole seconds; every one must be positive. -----------
@@ -368,6 +410,19 @@ class Settings(BaseSettings):
         if url.endswith("/v1"):
             raise ValueError("PA_OLLAMA_URL is the server root; leave out /v1")
         return url
+
+    @field_validator("claude_model")
+    @classmethod
+    def _check_claude_model(cls, value: str) -> str:
+        """A model ID is lowercase letters, digits and hyphens. Checked here so a typo or a pasted
+        URL stops the start instead of reaching the provider as part of a request."""
+        if (
+            not value.startswith("claude-")
+            or len(value) > _MODEL_ID_MAX
+            or not set(value) <= _MODEL_ID_CHARS
+        ):
+            raise ValueError("PA_CLAUDE_MODEL must be a Claude model ID such as claude-haiku-5-5")
+        return value
 
     @property
     def fixture_dir(self) -> Path:

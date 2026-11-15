@@ -38,6 +38,7 @@ the Odysseus source adaptation on 23 October 2026; its original license remains 
 |---|---|---|
 | [pydantic-ai-slim](https://pypi.org/project/pydantic-ai-slim/) with the `openai` extra | MIT | Agent framework; `OllamaModel` |
 | [openai](https://pypi.org/project/openai/) (via the extra) | Apache-2.0 | Client for Ollama's OpenAI-compatible API |
+| [anthropic](https://pypi.org/project/anthropic/) (via the `anthropic` extra of pydantic-ai-slim; held below 2) | MIT | Client for the opt-in hosted model (Claude API, AD-34); not used unless `PA_MODEL_PROVIDER=anthropic`; approved by Rodrigo 15 Nov 2026 |
 | [pydantic-ai-slim](https://pypi.org/project/pydantic-ai-slim/) `mcp` extra, via [fastmcp-slim](https://pypi.org/project/fastmcp-slim/) and [mcp](https://pypi.org/project/mcp/) | Apache-2.0 / MIT | MCP client (`MCPToolset`) |
 | [fastmcp](https://pypi.org/project/fastmcp/) | Apache-2.0 | First-party MCP servers |
 | [pydantic-settings](https://pypi.org/project/pydantic-settings/) | MIT | `PA_*` settings |

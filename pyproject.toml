@@ -11,13 +11,18 @@ requires-python = ">=3.12,<3.13"
 # Add dependencies with `uv add <package>` in the work package that needs them,
 # and record the licence in THIRD_PARTY_NOTICES.md in the same commit.
 dependencies = [
+    # Held below 2: Pydantic AI 2.59 was released against the 1.x SDK and constructs
+    # `BetaMessageParam`, which SDK 2 turned into a Union (TypeError on every request).
+    "anthropic>=1.12.1,<2",
     "fastmcp>=4.1,<5",                       # first-party MCP servers (server side)
     "httpx>=0.28,<1",
     "keyring>=25.7,<26",                     # SecretStore on WinVaultKeyring (no plaintext fallback)
     "numpy>=2.5.4",
     "playwright>=1.64,<2",
     "prompt-toolkit==3.0.53",
-    "pydantic-ai-slim[mcp,openai]>=2.59,<3", # APIs verified against 2.59.0 (MCPToolset)
+    # APIs verified against 2.59.0 (MCPToolset). The `anthropic` extra is the opt-in hosted
+    # model (AD-34); nothing imports it unless PA_MODEL_PROVIDER=anthropic.
+    "pydantic-ai-slim[anthropic,mcp,openai]>=2.59,<3",
     "pydantic-settings>=2.10,<3",
     "rich>=15.0.0",
     "tzdata>=2026.1",                        # Windows has no IANA time-zone database

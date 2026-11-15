@@ -17,9 +17,12 @@ the booking stays open.
 ## Technology stack and versions (exact versions in `uv.lock`)
 
 - **Python 3.12 only** (`>=3.12,<3.13`), managed by uv. Target: Windows 11; CI also runs Ubuntu.
-- **Pydantic AI 2.59** (`pydantic-ai-slim[mcp,openai]`). `OllamaModel` talks to Ollama's
+- **Pydantic AI 2.59** (`pydantic-ai-slim[anthropic,mcp,openai]`). `OllamaModel` talks to Ollama's
   OpenAI-compatible `/v1`. MCP goes through `pydantic_ai.mcp.MCPToolset` (v2). Older examples
   with `MCPServerStdio` or `FastMCPToolset` are v1 and wrong here.
+- **Optional hosted model (AD-34)**: `AnthropicModel` on the `anthropic` SDK, default
+  `claude-haiku-5-5`. Off unless the owner sets `PA_MODEL_PROVIDER=anthropic` and stores a key.
+  The SDK is held below 2: Pydantic AI 2.59 raises `TypeError` on every request with SDK 2.
 - **FastMCP 4.1** for first-party MCP servers. Record the negotiated protocol
   (`client.protocol_version`), never assume it.
 - **Ollama 0.40** on loopback only. Agent model `pa-qwen3.5-4b:8k`, built from `models/Modelfile`
@@ -103,7 +106,12 @@ uv run john eval validate sim/development     # evaluation commands (developer)
   `ModelSettings(thinking=...)` explicitly per role; triage and extraction use `False`.
 - Episode budget: at most 8 model calls and 120 s active time per episode, shared by nested roles,
   repairs and approval resumes; at most two structured-output repairs.
-- Operational inference stays on the local Ollama. No hosted LLM fallback in the application.
+- Operational inference is local by default. The owner may opt in to the Claude API (AD-34):
+  one admitted hosted model class behind its own final-wire guard (`api.anthropic.com` only),
+  the key in the keyring, the same input cap and episode budget, retries off. There is no
+  fallback in either direction: a failed call is a typed failure, never a call to the other
+  provider. Evaluation, probes and `-m local_model` runs refuse the hosted provider. Tests never
+  call the real API.
 
 ### Testing
 

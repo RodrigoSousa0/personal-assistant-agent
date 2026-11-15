@@ -7,7 +7,14 @@ import pytest
 from pydantic import ValidationError
 
 from pa.core.models import RuntimeMode
-from pa.ops.config import APP_DIR_NAME, Settings, default_data_dir
+from pa.ops.config import (
+    APP_DIR_NAME,
+    HOSTED_KEY_NAME,
+    HOSTED_MODEL_HOST,
+    ModelProvider,
+    Settings,
+    default_data_dir,
+)
 
 
 def make_settings(**overrides: Any) -> Settings:
@@ -85,3 +92,60 @@ def test_the_new_task_notice_cap_must_be_a_positive_number(
     monkeypatch.setenv("PA_NEW_TASK_NOTICES_PER_HOUR", value)
     with pytest.raises(ValidationError):
         make_settings()
+
+
+# --- opt-in hosted model (AD-34) ----------------------------------------------------------------
+
+
+def test_the_model_provider_defaults_to_the_local_model() -> None:
+    settings = make_settings()
+    assert settings.model_provider is ModelProvider.OLLAMA
+    assert settings.claude_model == "claude-haiku-5-5"
+    assert settings.claude_calls_per_day == 2000
+
+
+def test_the_hosted_provider_is_chosen_by_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PA_MODEL_PROVIDER", "anthropic")
+    monkeypatch.setenv("PA_CLAUDE_MODEL", "claude-opus-5-5")
+    settings = make_settings()
+    assert settings.model_provider is ModelProvider.ANTHROPIC
+    assert settings.claude_model == "claude-opus-5-5"
+
+
+@pytest.mark.parametrize("value", ["openai", "claude", "Anthropic ", "", "ollama,anthropic"])
+def test_an_unknown_model_provider_is_rejected(value: str) -> None:
+    """A typo must stop the start: guessing a provider would decide where personal text goes."""
+    with pytest.raises(ValidationError):
+        make_settings(model_provider=value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "gpt-5",
+        "Claude-Haiku-5-5",
+        "claude haiku",
+        "claude-haiku-5-5/../x",
+        "https://example.test/claude-haiku-5-5",
+        "claude-" + "a" * 64,
+    ],
+)
+def test_a_malformed_claude_model_id_is_rejected(value: str) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(claude_model=value)
+
+
+@pytest.mark.parametrize("value", [0, -1, 100_001])
+def test_the_hosted_daily_call_cap_has_bounds(value: int) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(claude_calls_per_day=value)
+
+
+def test_the_hosted_host_and_key_name_are_fixed_constants() -> None:
+    """Neither is a setting: a setting could point the key at another host."""
+    assert HOSTED_MODEL_HOST == "api.anthropic.com"
+    assert HOSTED_KEY_NAME == "anthropic_api_key"
+    assert not {"hosted_model_host", "hosted_key_name", "anthropic_api_key"} & set(
+        Settings.model_fields
+    )

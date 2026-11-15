@@ -1,0 +1,90 @@
+# AD-34: The owner may run inference on the Claude API instead of the local model
+
+- **Status:** adopted by Rodrigo on 15 November 2026.
+- **Owner decision, in Rodrigo's words:** "Add the option for the user to use a claude api instead of the local llm". His answers to the four questions that followed, same day:
+  1. Which calls may go to the provider: **all roles**.
+  2. Default model: "I have a 100 euros monthly budget, you choose." The orchestrator chose `claude-haiku-5-5` (section 3).
+  3. New dependency: **add the SDK**.
+  4. Timing: **build now, merge when the gate is green**.
+- **Amends:**
+  - `AGENTS.md`, "Operational inference stays on the local Ollama. No hosted LLM fallback in the application." Now: local by default, hosted by owner opt-in, still no fallback.
+  - NFR-1, "Local inference and primary memory". Now: local inference by default; a hosted provider only by owner opt-in; primary memory stays local.
+  - Development plan: the user-confirmed boundary "local operational inference", the rejected assumption "All runtime reasoning can use a hosted model", and "Loopback Ollama, cloud disabled, approved destinations only". These describe the default and the evaluated system, not the only allowed configuration.
+  - Architecture AD-14 and H-1 (pinned model, digest, template and context). They keep applying to the local profile. A hosted model has no digest to pin.
+  - Architecture, "Cloud-disable and loopback are checked at startup". The check stays for the local provider.
+  - Backlog, "Operational LLM fallback remains local." There is still no fallback (section 2).
+  - AD-27, rejected item "Hosted fallbacks". Still rejected as a *fallback*. This record adds a provider the owner selects.
+  - AD-30 section 12.1, Tavily as "the one added outbound host". There are now two: `api.tavily.com` and `api.anthropic.com`.
+  - `docs/setup.md`, "No hosted model is used."
+- **Unchanged:**
+  - H-9: model-backed evaluation allows only pinned loopback Ollama.
+  - "Personal data does not enter optional cloud training" (backlog, D10).
+  - Model output is untrusted data; code validates it and never executes it.
+  - The effects gateway, owner identity and approval rules. A hosted model gets no new capability.
+- **Implements:** D1.7 (a: hosted model and wire guard; b: evaluation refusals; c: owner surfaces).
+
+The synchronized plan bundle under `docs/plan/` is not edited here. Rodrigo reconciles the NFR-1 and plan wording in the vault; `plan-sync` then brings it in.
+
+## Decision
+
+### 1. One switch, set by the owner
+
+1. `PA_MODEL_PROVIDER` is `ollama` (default) or `anthropic`. Any other value stops the start.
+2. The hosted provider also needs an API key in the operating-system keyring (entry `anthropic_api_key`), stored by the onboarding step after it has shown what leaves the machine. The key is never a setting, never in `.env` and never model-facing.
+3. Both steps are owner actions in the shell. No model-facing capability can change the provider, the model name or the key.
+4. With `anthropic` set and no key stored, model calls fail with a typed `permission_denied`. The application does not start using the local model instead.
+
+### 2. No fallback in either direction
+
+A failed hosted call is a typed failure (`permission_denied`, `rate_limited`, `source_unavailable`, `budget_exhausted`). It never becomes a local call, and a failed local call never becomes a hosted one. Where a prompt goes is decided once, by the owner's setting, so the owner can always say where a given text was sent.
+
+### 3. Model
+
+1. Default `claude-haiku-5-5`, changeable with `PA_CLAUDE_MODEL`.
+2. Reason: the owner's budget is 100 euros a month. Background triage runs on every message window, so cost follows volume. Estimated at about 4,000 input and 1,500 output tokens a call, 10,000 calls a month cost about 12 dollars on Haiku 5.5, about 230 on Sonnet 5.5 and about 460 on Opus 5.5. The volume is an estimate, not a measurement.
+3. Haiku 5.5 also accepts disabled thinking, so triage and extraction keep "thinking off", which is how they were measured on the local model.
+4. On models where thinking cannot be disabled (Opus 5.5, Sonnet 5.5) thinking counts against `max_tokens`. The hosted model class adds a fixed thinking allowance to the wire `max_tokens` for those models only. The role's own output cap is unchanged.
+
+### 4. The same code-owned limits, with their own wire guard
+
+1. One admitted hosted model class. It reaches the provider only through a final-wire guard that allows `POST https://api.anthropic.com/v1/messages` and nothing else: the configured model name, no streaming, no provider-hosted tools, no MCP connector, a bounded `max_tokens`.
+2. The input cap stays 6,144 estimated tokens a request, and the episode budget stays 8 model calls and 120 seconds. On the local model the cap protects correctness (Ollama truncates silently). On the hosted model it bounds cost and keeps behaviour comparable.
+3. SDK and framework retries are off. A call that fails is reported once.
+4. A daily call cap (`PA_CLAUDE_CALLS_PER_DAY`, default 2,000) refuses further calls with `rate_limited`. It is a guard in code and resets with the process. The limit that holds is the spend limit the owner sets in the Anthropic Console.
+5. Token calibration is kept per provider, so counts reported by Claude never change the factors measured for the local model.
+
+### 5. Evaluation, probes and local-model tests stay local
+
+`john eval`, the frozen system under test, `john probe` and `pytest -m local_model` refuse the hosted provider. The experiment's claims are about the local model. A stray `PA_MODEL_PROVIDER` in the environment must not change an evaluation run.
+
+### 6. The owner is told what leaves the machine
+
+1. The onboarding step, `john doctor`, `john status` and the setup guide name the active provider and model.
+2. Text that says inference stays on this computer is shown only when it is true.
+3. The setup guide lists what is sent: every prompt the assistant builds, which includes text from chats, mail, calendar entries and owner notes, including text written by other people.
+4. `john doctor` makes no billable call.
+
+## Consequences
+
+- **This is the largest egress in the project.** Tavily receives a search query. The hosted model receives the content the assistant reasons about.
+- **Erasure does not reach the provider.** "Forget this chat" (FR-32, AD-31) removes local bodies and what was derived from them. What the provider retains follows the provider's own retention terms. The setup guide and the onboarding step say so.
+- **Quality on the hosted model is unmeasured.** The prompts and templates were written and measured for `pa-qwen3.5-4b:8k`. No evaluation result in this repository describes the hosted provider.
+- **Embeddings stay local.** The dense retrieval lane uses an embedding model on Ollama. Without Ollama, search is lexical, as it already is when the embedding model is missing.
+- **Tests stay offline.** Hosted-path tests use a mock transport or `FunctionModel`. A call to the real API is an owner step and is not part of any automated suite.
+
+## Rejected alternatives
+
+- **Hosted for the owner's chat turns only.** Less data leaves, but Ollama and the GPU stay required, which defeats "instead of the local LLM". Rodrigo chose all roles.
+- **Automatic fallback to the hosted model when the local one fails.** The owner could no longer say where a text went. Already rejected in AD-27.
+- **The provider's OpenAI-compatible endpoint, or a hand-written HTTP client.** No new dependency, but more code to keep correct, and the per-model rules (thinking, sampling, structured output) are already handled by Pydantic AI's `AnthropicModel`.
+- **Opus 5.5 or Sonnet 5.5 as the default.** Over the stated budget at the estimated volume.
+
+## Dependency note
+
+`pydantic-ai-slim[anthropic]` brings the `anthropic` SDK (MIT). The SDK is held below version 2: Pydantic AI 2.59 was released against 1.x and constructs `BetaMessageParam`, which SDK 2 turned into a `Union`, so every request raised `TypeError` (found by an offline probe on 15 November 2026). Lift the pin together with a Pydantic AI upgrade, after repeating that probe.
+
+## Code and tests
+
+Filled in as the D1.7 slices are integrated. Briefs: `docs/slices/D1.7a-hosted-model.md`, `docs/slices/D1.7b-evaluation-stays-local.md`, `docs/slices/D1.7c-owner-surfaces.md`.
+
+- Settings contract: `src/pa/ops/config.py` (`ModelProvider`, `model_provider`, `claude_model`, `claude_calls_per_day`, `HOSTED_MODEL_HOST`, `HOSTED_KEY_NAME`); `tests/unit/test_config.py`.

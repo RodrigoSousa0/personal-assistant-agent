@@ -46,6 +46,13 @@ gap = "encryption at rest and data-directory ACL on Rodrigo's device"
 status = "owner_gate"
 gap = "sanitized gate report; human capacity is Rodrigo's to record"
 
+[tasks."D1.7"]
+decision = "docs/decisions/AD-34-opt-in-hosted-inference.md"
+status = "partial"
+code = ["src/pa/ops/config.py"]
+tests = ["tests/unit/test_config.py"]
+gap = "AD-34 opt-in hosted inference (Claude API), owner decision 15 Nov. Done: the settings contract (PA_MODEL_PROVIDER, PA_CLAUDE_MODEL, PA_CLAUDE_CALLS_PER_DAY, the fixed host and the keyring entry name) and the dependency (anthropic SDK held below 2 because Pydantic AI 2.59 breaks on SDK 2). NOT DONE: D1.7a the hosted model class and its wire guard; D1.7b the evaluation, probe and freeze refusals; D1.7c onboarding, doctor, status and the setup guide. Never run against the real API (owner step); quality on the hosted model is unmeasured"
+
 [tasks."D2.1"]
 status = "fixture_done"
 code = ["src/pa/app.py", "src/pa/__main__.py"]
