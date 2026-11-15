@@ -241,3 +241,29 @@ def test_an_all_digit_secret_under_a_compound_label_is_masked(text: str) -> None
 )
 def test_a_plain_count_of_up_to_nine_digits_stays_readable(text: str) -> None:
     assert mask_secrets(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "client_secret=" + "123" + "456",
+        "db_password: " + "1234" + "567",
+        "session_token=" + "1234" + "5678",
+        "api_key=" + "12345" + "6789",
+        "refresh_token=" + "123456" + ")abcdef",
+        "(session_token=" + "654321" + ")",
+    ],
+)
+def test_only_a_count_label_is_exempt_never_a_short_number_under_a_credential_label(
+    text: str,
+) -> None:
+    """The exemption follows the label, not the value: `...tokens` is a count, while a short
+    all-digit value under any other label (a PIN, a numeric secret) is a credential."""
+    digits = "".join(ch for ch in text.split("=")[-1].split(": ")[-1] if ch.isdigit())
+    masked = mask_secrets(text)
+    assert digits not in masked and MASK in masked
+
+
+def test_a_count_next_to_a_closing_bracket_stays_readable() -> None:
+    text = 'usage (input_tokens=123456) {"output_tokens": 654321} [total_tokens=777777]'
+    assert mask_secrets(text) == text

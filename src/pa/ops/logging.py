@@ -71,16 +71,34 @@ _BARE_SECRETS = (
 )
 # `access_token=...`, `"refresh_token": "..."`, `X-Api-Key: ...`: a name that contains one of the
 # words, in any of the forms a URL, a header or a JSON body gives it. `_BEARER` alone missed
-# these: it wants a word boundary before the word, and an underscore is a word character. Only a
-# plain number of up to nine digits is left alone, so a token count (`input_tokens=4098`) stays
-# readable; a secret may be digits only, so a longer number and any other value are masked.
+# these: it wants a word boundary before the word, and an underscore is a word character.
 _LABELLED = re.compile(
     r"""(?ix)
-    ( [A-Za-z0-9_-]* (?:token|secret|password|api[_-]?key) [A-Za-z0-9_-]* ["']? \s* [=:] \s* ["']? )
-    (?! [0-9]{1,9} (?: [\s"',;&}\])] | $ ) )
-    [^\s"',;&]{6,}
+    (
+        ( [A-Za-z0-9_-]* (?:token|secret|password|api[_-]?key) [A-Za-z0-9_-]* )
+        ["']? \s* [=:] \s* ["']?
+    )
+    ( [^\s"',;&]{6,} )
     """
 )
+# The one labelled value that is not a secret: a count. It is told apart by its label, never by
+# how the value looks, because a credential can be a short number too (a PIN, a numeric secret).
+_COUNT_LABEL_END = "tokens"
+_COUNT_MAX_DIGITS = 9
+_CLOSERS = "})]"
+
+
+def _mask_labelled(match: re.Match[str]) -> str:
+    label, value = match.group(2), match.group(3).rstrip(_CLOSERS)
+    if (
+        label.lower().endswith(_COUNT_LABEL_END)
+        and value.isascii()
+        and value.isdigit()
+        and len(value) <= _COUNT_MAX_DIGITS
+    ):
+        return match.group(0)  # `input_tokens=4098`: the owner needs to read it
+    return match.group(1) + MASK
+
 
 _AREA = re.compile(r"[a-z_]{1,24}")
 _REF = re.compile(r"[a-z]{2,6}_[A-Za-z0-9_.-]{1,64}")
@@ -99,7 +117,7 @@ def mask_secrets(text: str) -> str:
     text = _TOKEN.sub(MASK, text)
     for shape in _BARE_SECRETS:
         text = shape.sub(MASK, text)
-    text = _LABELLED.sub(lambda m: f"{m.group(1)}{MASK}", text)
+    text = _LABELLED.sub(_mask_labelled, text)
     return _BEARER.sub(lambda m: f"{m.group(1)}{m.group(2)}{MASK}", text)
 
 
