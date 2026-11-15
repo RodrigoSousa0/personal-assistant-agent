@@ -1,0 +1,346 @@
+"""The hosted usage file and the monthly budget (D1.7a items 18 to 22). Offline, no sleep: every
+time comes from an injected clock."""
+
+from __future__ import annotations
+
+import ast
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from pa.agents import hosted_usage
+from pa.agents.hosted_usage import (
+    NANO_PER_CENT,
+    USAGE_FILE,
+    UsageStore,
+    month_summary,
+    price_for,
+)
+from pa.core.clock import VirtualClock
+from pa.core.results import ErrorCategory, PaError
+
+MODEL = "claude-haiku-5-5"
+
+
+def clock_at(*args: int) -> VirtualClock:
+    return VirtualClock(datetime(*args, tzinfo=UTC))  # pyright: ignore[reportArgumentType] - ints
+
+
+def store_for(
+    folder: Path, clock: VirtualClock, *, budget_cents: int = 10_000, model: str = MODEL
+) -> UsageStore:
+    return UsageStore(folder, clock, model=model, budget_cents=budget_cents)
+
+
+def read(folder: Path) -> dict[str, object]:
+    return json.loads((folder / USAGE_FILE).read_text(encoding="utf-8"))
+
+
+def write(folder: Path, **fields: object) -> None:
+    document: dict[str, object] = {
+        "version": 1,
+        "month": "2026-11",
+        "calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "spend_nano": 0,
+        **fields,
+    }
+    (folder / USAGE_FILE).write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_module_has_no_float_arithmetic() -> None:
+    """Item 18: whole numbers only, anywhere in the module."""
+    source = Path(hosted_usage.__file__).read_text(encoding="utf-8")
+    assert "float" not in source
+    tree = ast.parse(source)
+    # A path join is a Div too, so only a Div whose left side is not a name or attribute counts.
+    divisions = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.BinOp)
+        and isinstance(node.op, ast.Div)
+        and not isinstance(node.left, ast.Name | ast.Attribute)
+    ]
+    literals = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and type(node.value) is float
+    ]
+    assert divisions == [] and literals == []
+
+
+def test_price_table_matches_by_longest_prefix_and_unknown_is_dearest() -> None:
+    """Item 20: a dated snapshot is a prefix of its family row; an unknown model costs the most."""
+    assert price_for("claude-haiku-5-5-20260101") == price_for("claude-haiku-5-5")
+    assert price_for("claude-opus-5-5") != price_for("claude-opus-5")
+    assert price_for("claude-opus-5-5-20260301") == price_for("claude-opus-5-5")
+    dearest = max(
+        (price_for(name) for name in ("claude-haiku-5-5", "claude-opus-5-5", "claude-opus-4-1")),
+        key=lambda p: p.output_nano + p.input_nano,
+    )
+    unknown = price_for("claude-unheard-of-9")
+    assert unknown.input_nano >= dearest.input_nano
+    assert unknown.output_nano >= dearest.output_nano
+    assert type(unknown.input_nano) is int and type(unknown.output_nano) is int
+
+
+def test_reservation_is_written_before_the_call_and_replaced_by_the_reported_usage(
+    tmp_path: Path,
+) -> None:
+    """Item 19: worst case first, then what the provider reported."""
+    store = store_for(tmp_path, clock_at(2026, 11, 15, 12))
+    price = price_for(MODEL)
+    reservation = store.reserve(input_tokens=500, max_output_tokens=1024)
+    held = read(tmp_path)
+    assert held["calls"] == 1
+    assert held["input_tokens"] == 500
+    assert held["output_tokens"] == 1024
+    assert held["spend_nano"] == 500 * price.input_nano + 1024 * price.output_nano
+    store.settle(reservation, input_tokens=321, output_tokens=7)
+    settled = read(tmp_path)
+    assert settled["calls"] == 1
+    assert settled["input_tokens"] == 321
+    assert settled["output_tokens"] == 7
+    assert settled["spend_nano"] == 321 * price.input_nano + 7 * price.output_nano
+
+
+def test_release_removes_the_reservation_of_an_error_status(tmp_path: Path) -> None:
+    store = store_for(tmp_path, clock_at(2026, 11, 15, 12))
+    keep = store.reserve(input_tokens=100, max_output_tokens=10)
+    store.settle(keep, input_tokens=100, output_tokens=10)
+    failed = store.reserve(input_tokens=900, max_output_tokens=1024)
+    store.release(failed)
+    after = read(tmp_path)
+    assert (after["calls"], after["input_tokens"], after["output_tokens"]) == (1, 100, 10)
+
+
+def test_a_crash_between_the_two_writes_leaves_the_reservation_for_the_next_process(
+    tmp_path: Path,
+) -> None:
+    """Item 19: nothing settles it, so a second model on the same folder pays for it."""
+    clock = clock_at(2026, 11, 15, 12)
+    store_for(tmp_path, clock).reserve(input_tokens=600, max_output_tokens=1000)
+    summary = month_summary(tmp_path, clock, 10_000)
+    assert (summary.calls, summary.input_tokens, summary.output_tokens) == (1, 600, 1000)
+    again = store_for(tmp_path, clock).reserve(input_tokens=1, max_output_tokens=1)
+    assert read(tmp_path)["calls"] == 2
+    del again
+
+
+def test_a_second_process_sees_the_spend_of_the_first(tmp_path: Path) -> None:
+    """Item 20: the file is re-read before every check, never cached."""
+    clock = clock_at(2026, 11, 15, 12)
+    price = price_for(MODEL)
+    first = store_for(tmp_path, clock, budget_cents=1)
+    second = store_for(tmp_path, clock, budget_cents=1)
+    # 1 cent = 10_000_000 nano; one call that costs 6_000_000 leaves room for no second one.
+    out = 6_000_000 // price.output_nano
+    first.settle(
+        first.reserve(input_tokens=0, max_output_tokens=out), input_tokens=0, output_tokens=out
+    )
+    with pytest.raises(PaError) as exc:
+        second.reserve(input_tokens=0, max_output_tokens=out)
+    assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
+
+
+def test_budget_boundary_is_exact_to_one_nano_dollar(tmp_path: Path) -> None:
+    """Item 20: month spend plus the worst case greater than the budget refuses; equal passes."""
+    clock = clock_at(2026, 11, 15, 12)
+    price = price_for(MODEL)
+    worst = 100 * price.input_nano + 50 * price.output_nano
+    budget_nano = 3 * NANO_PER_CENT
+    write(tmp_path, spend_nano=budget_nano - worst, calls=1)
+    store_for(tmp_path, clock, budget_cents=3).reserve(input_tokens=100, max_output_tokens=50)
+    write(tmp_path, spend_nano=budget_nano - worst + 1, calls=1)
+    with pytest.raises(PaError) as exc:
+        store_for(tmp_path, clock, budget_cents=3).reserve(input_tokens=100, max_output_tokens=50)
+    assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
+    assert read(tmp_path)["spend_nano"] == budget_nano - worst + 1  # a refusal writes nothing
+
+
+def test_a_reply_of_a_trillion_tokens_closes_the_budget(tmp_path: Path) -> None:
+    clock = clock_at(2026, 11, 15, 12)
+    store = store_for(tmp_path, clock)
+    reservation = store.reserve(input_tokens=10, max_output_tokens=10)
+    store.settle(reservation, input_tokens=10**12, output_tokens=10**12)
+    assert read(tmp_path)["input_tokens"] == 10**12
+    with pytest.raises(PaError) as exc:
+        store.reserve(input_tokens=1, max_output_tokens=1)
+    assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
+
+
+@pytest.mark.parametrize(
+    ("now", "kept"),
+    [
+        ((2026, 1, 31, 23, 59, 59), True),
+        ((2026, 2, 1, 0, 0, 0), False),
+        ((2026, 10, 31, 23, 30, 0), True),  # November in Brussels, still October in UTC
+    ],
+)
+def test_the_month_turns_at_midnight_utc(tmp_path: Path, now: tuple[int, ...], kept: bool) -> None:
+    """Item 21: the count resets at 1 February 00:00:00 UTC, not at Brussels midnight."""
+    month = {1: "2026-01", 2: "2026-01", 10: "2026-10"}[now[1]]
+    write(tmp_path, month=month, calls=4, input_tokens=40, output_tokens=8, spend_nano=99)
+    store_for(tmp_path, clock_at(*now)).reserve(input_tokens=1, max_output_tokens=1)
+    document = read(tmp_path)
+    assert document["calls"] == (5 if kept else 1)
+    assert document["month"] == f"2026-{now[1]:02d}"
+
+
+def test_a_file_from_a_later_month_is_kept_not_reset(tmp_path: Path) -> None:
+    """Item 21: a clock that went backwards must not erase a month's spend."""
+    write(tmp_path, month="2026-12", calls=9, input_tokens=90, spend_nano=5)
+    store_for(tmp_path, clock_at(2026, 11, 15, 12)).reserve(input_tokens=1, max_output_tokens=1)
+    document = read(tmp_path)
+    assert document["month"] == "2026-12"
+    assert document["calls"] == 10
+
+
+def damage_not_json(folder: Path) -> None:
+    (folder / USAGE_FILE).write_text("{not json", encoding="utf-8")
+
+
+def damage_duplicate_key(folder: Path) -> None:
+    (folder / USAGE_FILE).write_text(
+        '{"version":1,"month":"2026-11","calls":1,"calls":2,"input_tokens":0,'
+        '"output_tokens":0,"spend_nano":0}',
+        encoding="utf-8",
+    )
+
+
+def damage_negative(folder: Path) -> None:
+    write(folder, calls=-1)
+
+
+def damage_fractional(folder: Path) -> None:
+    write(folder, input_tokens=1.5)
+
+
+def damage_bool(folder: Path) -> None:
+    write(folder, output_tokens=True)
+
+
+def damage_oversized(folder: Path) -> None:
+    write(folder, month="2026-11" + " " * 10_000)
+
+
+def damage_directory(folder: Path) -> None:
+    (folder / USAGE_FILE).mkdir()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        damage_not_json,
+        damage_duplicate_key,
+        damage_negative,
+        damage_fractional,
+        damage_bool,
+        damage_oversized,
+        damage_directory,
+    ],
+)
+def test_a_damaged_file_is_moved_aside_and_counting_restarts(
+    tmp_path: Path, damage: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Item 22: moved aside under a fresh name, restart at zero, one warning."""
+    caplog.set_level(logging.WARNING)
+    damage(tmp_path)  # type: ignore[operator]  # a plain function from the parametrize list
+    clock = clock_at(2026, 11, 15, 12)
+    store = store_for(tmp_path, clock)
+    store.reserve(input_tokens=5, max_output_tokens=5)
+    assert read(tmp_path)["calls"] == 1
+    aside = [p for p in tmp_path.iterdir() if p.name.startswith(USAGE_FILE + ".damaged")]
+    assert len(aside) == 1
+    assert store.restarted is True
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
+    # A second damage does not collide with the first aside name.
+    damage_not_json(tmp_path) if (tmp_path / USAGE_FILE).is_file() else None
+    store_for(tmp_path, clock).reserve(input_tokens=1, max_output_tokens=1)
+    assert len([p for p in tmp_path.iterdir() if ".damaged" in p.name]) == 2
+
+
+def test_a_folder_that_cannot_be_written_refuses_every_call(tmp_path: Path) -> None:
+    """Item 22 and 18: the write fails, the call is refused, nothing was sent."""
+    blocked = tmp_path / "not-a-folder"
+    blocked.write_text("a file where the data folder should be", encoding="utf-8")
+    store = store_for(blocked, clock_at(2026, 11, 15, 12))
+    for _ in range(2):
+        with pytest.raises(PaError) as exc:
+            store.reserve(input_tokens=1, max_output_tokens=1)
+        assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
+
+
+def test_a_failed_write_leaves_the_old_file_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 18: atomic write. The temporary file replaces the old one only when complete."""
+    clock = clock_at(2026, 11, 15, 12)
+    store = store_for(tmp_path, clock)
+    store.settle(
+        store.reserve(input_tokens=7, max_output_tokens=7), input_tokens=7, output_tokens=7
+    )
+    before = (tmp_path / USAGE_FILE).read_bytes()
+
+    def broken_replace(self: Path, target: object) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", broken_replace)
+    with pytest.raises(PaError) as exc:
+        store.reserve(input_tokens=1, max_output_tokens=1)
+    assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
+    monkeypatch.undo()
+    assert (tmp_path / USAGE_FILE).read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_the_summary_reports_the_month_rounds_cents_up_and_writes_nothing(tmp_path: Path) -> None:
+    """Item 22: the one read-only function."""
+    clock = clock_at(2026, 11, 15, 12)
+    price = price_for(MODEL)
+    store = store_for(tmp_path, clock)
+    store.settle(
+        store.reserve(input_tokens=300, max_output_tokens=200), input_tokens=300, output_tokens=200
+    )
+    before = sorted((p.name, p.stat().st_mtime_ns) for p in tmp_path.iterdir())
+    summary = month_summary(tmp_path, clock, 10_000)
+    assert sorted((p.name, p.stat().st_mtime_ns) for p in tmp_path.iterdir()) == before
+    nano = 300 * price.input_nano + 200 * price.output_nano
+    assert summary.month == "2026-11"
+    assert (summary.calls, summary.input_tokens, summary.output_tokens) == (1, 300, 200)
+    assert summary.estimated_cents == -(-nano // NANO_PER_CENT)
+    assert summary.budget_cents == 10_000
+    assert summary.restarted is False
+    empty = month_summary(tmp_path / "missing", clock, 5)
+    assert (empty.calls, empty.estimated_cents, empty.budget_cents) == (0, 0, 5)
+
+
+def test_the_summary_of_a_damaged_file_says_a_restart_happened_and_leaves_it(
+    tmp_path: Path,
+) -> None:
+    damage_not_json(tmp_path)
+    summary = month_summary(tmp_path, clock_at(2026, 11, 15, 12), 10_000)
+    assert summary.restarted is True and summary.calls == 0
+    assert (tmp_path / USAGE_FILE).read_text(encoding="utf-8") == "{not json"
+
+
+def test_the_summary_after_a_restart_still_says_so(tmp_path: Path) -> None:
+    damage_not_json(tmp_path)
+    clock = clock_at(2026, 11, 15, 12)
+    store_for(tmp_path, clock).reserve(input_tokens=1, max_output_tokens=1)
+    assert month_summary(tmp_path, clock, 10_000).restarted is True
+
+
+def test_a_settle_after_the_month_turned_does_not_touch_the_new_month(tmp_path: Path) -> None:
+    clock = clock_at(2026, 11, 30, 23, 59, 59)
+    store = store_for(tmp_path, clock)
+    reservation = store.reserve(input_tokens=10, max_output_tokens=10)
+    clock.advance(timedelta(seconds=2))
+    store.settle(reservation, input_tokens=1, output_tokens=1)
+    fresh = store_for(tmp_path, clock).reserve(input_tokens=2, max_output_tokens=2)
+    assert read(tmp_path)["calls"] == 1
+    del fresh
