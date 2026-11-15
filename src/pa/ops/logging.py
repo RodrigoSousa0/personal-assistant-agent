@@ -71,12 +71,13 @@ _BARE_SECRETS = (
 )
 # `access_token=...`, `"refresh_token": "..."`, `X-Api-Key: ...`: a name that contains one of the
 # words, in any of the forms a URL, a header or a JSON body gives it. `_BEARER` alone missed
-# these: it wants a word boundary before the word, and an underscore is a word character. The
-# value must hold a letter, so a token count (`input_tokens=4098`) stays readable.
+# these: it wants a word boundary before the word, and an underscore is a word character. Only a
+# plain number of up to nine digits is left alone, so a token count (`input_tokens=4098`) stays
+# readable; a secret may be digits only, so a longer number and any other value are masked.
 _LABELLED = re.compile(
     r"""(?ix)
     ( [A-Za-z0-9_-]* (?:token|secret|password|api[_-]?key) [A-Za-z0-9_-]* ["']? \s* [=:] \s* ["']? )
-    (?= [^\s"',;&]* [A-Za-z] )
+    (?! [0-9]{1,9} (?: [\s"',;&}\])] | $ ) )
     [^\s"',;&]{6,}
     """
 )

@@ -213,3 +213,31 @@ def test_counts_and_ordinary_words_are_left_alone(text: str) -> None:
     """A token count is a number the owner needs to read; only a value with a letter in it is
     treated as a secret."""
     assert mask_secrets(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "client_secret=" + "9834720193" + "84",
+        "db_password: " + "1234567890" + "1",
+        "session_token=" + "0" * 16,
+    ],
+)
+def test_an_all_digit_secret_under_a_compound_label_is_masked(text: str) -> None:
+    """A secret can be digits only. The rule keeps a count readable by excluding a short plain
+    number, not by requiring a letter in the value."""
+    value = text.split("=")[-1].split(": ")[-1]
+    masked = mask_secrets(text)
+    assert value not in masked and MASK in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "total_tokens=123456789",
+        "cache_read_input_tokens: 204800, output_tokens: 1024",
+        'usage {"input_tokens": 6144, "max_tokens": 1024}',
+    ],
+)
+def test_a_plain_count_of_up_to_nine_digits_stays_readable(text: str) -> None:
+    assert mask_secrets(text) == text
