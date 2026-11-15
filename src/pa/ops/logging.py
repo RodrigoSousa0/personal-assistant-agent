@@ -59,9 +59,27 @@ MASK = "[token]"
 _TOKEN = re.compile(r"[0-9]{6,12}:[A-Za-z0-9_-]{30,}")
 _BOT_URL = re.compile(r"/bot[0-9]{6,12}:[^/\s]*")
 _BEARER = re.compile(r"(?i)\b(bearer|token|secret|password|api[_-]?key)(\s*[=:]\s*|\s+)\S{6,}")
-# The hosted model's key shape (AD-34). A library can log a header value on its own, so this one
-# is masked without a label in front of it.
-_PROVIDER_KEY = re.compile(r"\bsk-ant-[A-Za-z0-9_-]{8,}")
+# Credential shapes that are masked without a label in front of them: an exception text or a
+# library line can carry the value on its own. One pattern for each shape this project handles.
+_BARE_SECRETS = (
+    re.compile(r"\bsk-ant-[A-Za-z0-9_-]{8,}"),  # the hosted model key (AD-34)
+    re.compile(r"\bya29\.[A-Za-z0-9_.-]{20,}"),  # a Google access token
+    re.compile(r"(?<![A-Za-z0-9])1//[A-Za-z0-9_-]{20,}"),  # a Google refresh token
+    re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{10,}"),  # a Google client secret
+    re.compile(r"(?<![A-Za-z0-9])4/0A[A-Za-z0-9_-]{10,}"),  # a Google authorisation code
+    re.compile(r"\btvly-[A-Za-z0-9_-]{8,}"),  # the web search key
+)
+# `access_token=...`, `"refresh_token": "..."`, `X-Api-Key: ...`: a name that contains one of the
+# words, in any of the forms a URL, a header or a JSON body gives it. `_BEARER` alone missed
+# these: it wants a word boundary before the word, and an underscore is a word character. The
+# value must hold a letter, so a token count (`input_tokens=4098`) stays readable.
+_LABELLED = re.compile(
+    r"""(?ix)
+    ( [A-Za-z0-9_-]* (?:token|secret|password|api[_-]?key) [A-Za-z0-9_-]* ["']? \s* [=:] \s* ["']? )
+    (?= [^\s"',;&]* [A-Za-z] )
+    [^\s"',;&]{6,}
+    """
+)
 
 _AREA = re.compile(r"[a-z_]{1,24}")
 _REF = re.compile(r"[a-z]{2,6}_[A-Za-z0-9_.-]{1,64}")
@@ -78,7 +96,9 @@ def mask_secrets(text: str) -> str:
     """Replace token-shaped strings, `bot<token>` URL parts and `token=...` values."""
     text = _BOT_URL.sub("/bot" + MASK, text)
     text = _TOKEN.sub(MASK, text)
-    text = _PROVIDER_KEY.sub(MASK, text)
+    for shape in _BARE_SECRETS:
+        text = shape.sub(MASK, text)
+    text = _LABELLED.sub(lambda m: f"{m.group(1)}{MASK}", text)
     return _BEARER.sub(lambda m: f"{m.group(1)}{m.group(2)}{MASK}", text)
 
 

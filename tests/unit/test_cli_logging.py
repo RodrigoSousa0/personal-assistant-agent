@@ -157,3 +157,59 @@ def test_a_bare_provider_key_is_masked_without_a_label() -> None:
     assert "x" * 12 not in masked
     assert masked.startswith("request failed for ") and masked.endswith(" after 1 attempt")
     assert mask_secrets("the task-ant-farm note") == "the task-ant-farm note"
+
+
+# Key-shaped strings are assembled here, so no literal in this file looks like a credential.
+_FILL = "".join(chr(ord("a") + index % 26) for index in range(24))  # letters a to x
+_SHAPES = {
+    "google access": "ya29." + _FILL + _FILL,
+    "google refresh": "1//" + _FILL + _FILL,
+    "google client": "GOCSPX-" + _FILL,
+    "google authorisation code": "4/0A" + _FILL,
+    "web search": "tvly-" + _FILL,
+}
+
+
+@pytest.mark.parametrize("name", sorted(_SHAPES))
+def test_a_bare_credential_of_each_shape_in_use_is_masked(name: str) -> None:
+    """16 November review: only the Telegram token and the hosted key were masked on their own.
+    An exception text or a library line can carry any of the others without a label."""
+    value = _SHAPES[name]
+    masked = mask_secrets(f"refresh failed with {value} for the account")
+    assert value not in masked and _FILL not in masked
+    assert masked.startswith("refresh failed with ") and masked.endswith(" for the account")
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "access_token={v}",
+        "refresh_token={v}&grant_type=refresh_token",
+        "client_secret: {v}",
+        '{{"access_token": "{v}", "expires_in": 3599}}',
+        "'id_token': '{v}'",
+        "X-Api-Key={v}",
+    ],
+)
+def test_a_labelled_value_is_masked_whatever_surrounds_the_label(template: str) -> None:
+    """`access_token=` was not matched: the old rule wanted a word boundary before `token`,
+    and an underscore is a word character. A quoted JSON form was not matched either."""
+    masked = mask_secrets(template.format(v=_FILL))
+    assert _FILL not in masked
+    assert MASK in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "input_tokens=4098 output_tokens=120",
+        "prompt_tokens: 123456 of 6144 allowed",
+        "scale 1//2 and version ya29 are ordinary words",
+        "4/0 is not a code and tvly is a name",
+        "sync finished: 3 items at 12:34:56",
+    ],
+)
+def test_counts_and_ordinary_words_are_left_alone(text: str) -> None:
+    """A token count is a number the owner needs to read; only a value with a letter in it is
+    treated as a secret."""
+    assert mask_secrets(text) == text
