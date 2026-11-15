@@ -440,3 +440,34 @@ def test_the_estimate_charges_every_string_in_a_block(
     large = estimate({**block, extra_key: "word " * 500})
     assert base < small < large
     assert large - small >= 300  # 450 more words are not free
+
+
+def _block_estimate(value: dict[str, Any]) -> int:
+    from pa.agents.tokens import estimate_messages_wire
+
+    body = {"messages": [{"role": "user", "content": [value]}]}
+    return estimate_messages_wire(body, calibration=Calibration()).total
+
+
+def test_object_keys_inside_a_block_are_not_free() -> None:
+    """Item 9 (amended again): a nested object with a long key and a tiny value costs the key."""
+    block = {"type": "text", "text": "t"}
+    base = _block_estimate(block)
+    keyed = _block_estimate({**block, "meta": {"k" * 400: 1}})
+    assert keyed - base >= 100  # 400 key characters are not free
+    deep = _block_estimate({**block, "meta": [{"a": {"k" * 400: 1}}]})
+    assert deep - base >= 100
+
+
+def test_a_tool_result_with_nested_text_blocks_costs_the_same_text_in_a_text_block() -> None:
+    """Item 9 (amended again): nested blocks are walked as blocks, with the per-block accounting."""
+    text = "the same sentence about a date and a place " * 20
+    nested = _block_estimate(
+        {"type": "tool_result", "tool_use_id": "a", "content": [{"type": "text", "text": text}]}
+    )
+    plain = _block_estimate({"type": "text", "text": text})
+    overhead = _block_estimate({"type": "tool_result", "tool_use_id": "a", "content": ""})
+    empty_text = _block_estimate({"type": "text", "text": ""})
+    # Same text, same cost beyond what each wrapper costs on its own.
+    assert abs((nested - overhead) - (plain - empty_text)) <= 8
+    assert nested - overhead >= (plain - empty_text) - 8

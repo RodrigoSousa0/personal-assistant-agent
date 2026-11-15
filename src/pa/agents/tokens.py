@@ -595,11 +595,15 @@ def _messages_blocks(content: Any, tally: _Tally) -> None:
         if kind == "tool_use":
             tally.framing(TOOL_CALL_OVERHEAD)
         for key, value in block.items():
-            if kind == "tool_use" and key == "input":
+            if kind == "tool_result" and key == "content" and isinstance(value, list):
+                _messages_blocks(value, tally)  # nested blocks are counted as blocks
+            elif isinstance(value, Mapping | list | tuple):
+                # Compact JSON text, so object keys cost what they weigh: a nested object with
+                # long keys and tiny values is not free (the tool input, a citation, any field).
                 tally.text(_compact(value))
             else:
-                # Every string in the block counts, whatever its field: a signature, a citation
-                # or a field this code has never seen is text the provider reads.
+                # Every string counts, whatever its field: a signature or a field this code has
+                # never seen is text the provider reads.
                 _strings(value, tally)
 
 
