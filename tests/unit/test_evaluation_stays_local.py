@@ -97,13 +97,63 @@ def test_building_a_freeze_refuses_a_hosted_provider() -> None:
     assert "digest" in str(caught.value)
 
 
-def test_the_freeze_reads_the_environment_when_no_provider_is_given(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("value", ["anthropic", "bogus"])
+def test_a_freeze_built_without_a_provider_never_reads_the_environment(
+    value: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The builders hash what they are given. Reading `PA_*` here made the record depend on the
+    shell, and an invalid value surfaced as an untyped pydantic error."""
+    plain = live_sut_freeze(model_name="m", model_digest=None, retrieval_profile="lexical")
+    monkeypatch.setenv("PA_MODEL_PROVIDER", value)
+    with_variable = live_sut_freeze(model_name="m", model_digest=None, retrieval_profile="lexical")
+    assert with_variable.content_hash == plain.content_hash
+
+
+class _ReachedTheBatch(Exception):
+    pass
+
+
+def _run_arguments(tmp_path: Path) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    add_run_arguments(parser)
+    development = REPO / "sim" / "development"
+    return parser.parse_args(
+        [
+            str(tmp_path / "work"),
+            "--manifests",
+            str(development / "manifests.json"),
+            "--sources",
+            str(development / "sources"),
+            "--out",
+            str(tmp_path / "runs.json"),
+        ]
+    )
+
+
+def test_a_run_goes_on_locally_when_the_environment_names_the_hosted_provider(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stray variable must not change the run: not what it talks to, and not whether it starts.
+    The runner is pinned to the local model, so the freeze check gets the pinned provider."""
     monkeypatch.setenv("PA_MODEL_PROVIDER", "anthropic")
-    with pytest.raises(PaError) as caught:
-        live_sut_freeze(model_name="m", model_digest=None, retrieval_profile="lexical")
-    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    seen: dict[str, Any] = {}
+
+    def stop_at_the_batch(*_a: Any, **_k: Any) -> Any:
+        raise _ReachedTheBatch
+
+    import pa.evaluation.runner as runner_module
+
+    real_check = runner_module.check_run
+
+    def recording_check(*args: Any, **kwargs: Any) -> None:
+        seen.update(kwargs)
+        real_check(*args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "check_run", recording_check)
+    monkeypatch.setattr(runner_module, "run_batch", stop_at_the_batch)
+    with pytest.raises(_ReachedTheBatch):
+        _run_command(_run_arguments(tmp_path))
+    assert seen["model_provider"] is ModelProvider.OLLAMA
 
 
 def test_requiring_a_freeze_and_checking_a_run_refuse_a_hosted_provider() -> None:
@@ -162,4 +212,18 @@ def test_the_local_suite_fails_rather_than_skips_when_the_environment_is_hosted(
     monkeypatch.setenv("PA_MODEL_PROVIDER", "ollama")
     check()
     monkeypatch.delenv("PA_MODEL_PROVIDER")
+    check()
+
+
+def test_the_local_suite_fails_when_only_the_env_file_names_the_hosted_provider(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The owner opts in through `.env`, and several local tests build `Settings()` from it
+    (`test_digest_local.py`, `test_ollama_live.py`), so the check must read it too."""
+    check = _local_conftest().assert_local_provider
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("PA_MODEL_PROVIDER=anthropic\n", encoding="utf-8")
+    with pytest.raises(pytest.fail.Exception, match="PA_MODEL_PROVIDER"):
+        check()
+    (tmp_path / ".env").write_text("PA_MODEL_PROVIDER=ollama\n", encoding="utf-8")
     check()

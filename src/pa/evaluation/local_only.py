@@ -24,9 +24,3 @@ def require_local_provider_value(provider: ModelProvider) -> None:
 def require_local_provider(settings: Settings) -> None:
     """Refuse (`permission_denied`) settings that name the hosted provider."""
     require_local_provider_value(settings.model_provider)
-
-
-def environment_provider() -> ModelProvider:
-    """The provider the environment would select; the freeze has no `Settings` of its own."""
-    # _env_file is a runtime-only pydantic-settings argument, absent from the typed signature.
-    return Settings(_env_file=None).model_provider  # pyright: ignore[reportCallIssue]

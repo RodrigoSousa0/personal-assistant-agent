@@ -1729,8 +1729,12 @@ def _run_command(args: argparse.Namespace) -> int:
                 retrieval_profile=runner.retrieval_profile.value,
                 embedder_model=args.embedder_model,
                 embedder_digest=args.embedder_digest,
+                model_provider=settings.model_provider,
             ),
             say=_say,
+            # The pinned provider, not the environment: a stray PA_MODEL_PROVIDER neither
+            # redirects a run nor stops one that is local anyway.
+            model_provider=settings.model_provider,
         )
         batch = run_batch(
             manifests,

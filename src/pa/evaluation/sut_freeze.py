@@ -34,7 +34,7 @@ from pydantic import Field, StrictBool, StrictInt, ValidationError, model_valida
 from pa.core.canonical import content_hash, payload_hash
 from pa.core.models import Sha256
 from pa.core.results import ErrorCategory, PaError
-from pa.evaluation.local_only import environment_provider, require_local_provider_value
+from pa.evaluation.local_only import require_local_provider_value
 from pa.evaluation.manifest import (
     EvalModel,
     Identifier,
@@ -145,7 +145,9 @@ def build_sut_freeze(
     differ because the system did.
 
     Only the local model can be frozen: a hosted one has no digest and can change behind the same
-    ID. `model_provider` None reads the environment (AD-34 section 5)."""
+    ID. A caller that holds settings passes their `model_provider` and a hosted one is refused
+    (AD-34 section 5). None means the caller has no provider; nothing here reads the
+    environment, so the record depends only on its arguments."""
     _refuse_hosted(model_provider)
     if set(prompts) != set(EVALUATION_ROLES):
         raise PaError(
@@ -332,7 +334,8 @@ def live_sut_freeze(
 
 
 def _refuse_hosted(provider: ModelProvider | None) -> None:
-    require_local_provider_value(provider if provider is not None else environment_provider())
+    if provider is not None:
+        require_local_provider_value(provider)
 
 
 def _default(field: str) -> Any:
