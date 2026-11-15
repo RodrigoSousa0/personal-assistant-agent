@@ -594,19 +594,13 @@ def _messages_blocks(content: Any, tally: _Tally) -> None:
         kind = block.get("type")
         if kind == "tool_use":
             tally.framing(TOOL_CALL_OVERHEAD)
-            _strings(block.get("id"), tally)
-            _strings(block.get("name"), tally)
-            tally.text(_compact(block.get("input")))
-        elif kind == "tool_result":
-            _strings(block.get("tool_use_id"), tally)
-            _messages_blocks(block.get("content"), tally)
-        elif kind == "thinking":
-            _strings(block.get("thinking"), tally)
-        elif kind == "text":
-            _strings(block.get("text"), tally)
-        else:
-            # Not a block the guard admits; charge all of it so nothing is free if one gets here.
-            _strings(block, tally)
+        for key, value in block.items():
+            if kind == "tool_use" and key == "input":
+                tally.text(_compact(value))
+            else:
+                # Every string in the block counts, whatever its field: a signature, a citation
+                # or a field this code has never seen is text the provider reads.
+                _strings(value, tally)
 
 
 def estimate_messages_wire(

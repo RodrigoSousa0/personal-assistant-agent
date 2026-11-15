@@ -106,7 +106,7 @@ class MonthSummary:
     output_tokens: int
     estimated_cents: int
     budget_cents: int
-    restarted: bool
+    damaged: bool
 
 
 def _month_of(clock: Clock) -> str:
@@ -131,6 +131,11 @@ def _count(value: object) -> int | None:
     if type(value) is int and 0 <= value <= _MAX_COUNT:
         return value
     return None
+
+
+_DAMAGED_MESSAGE = (
+    f"{USAGE_FILE} is damaged: fix or delete it to count from zero; calls are refused"
+)
 
 
 class _Damaged(Exception):
@@ -172,13 +177,6 @@ def _parse(path: Path) -> _State | None:
     return _State(document["month"], calls, tokens_in, tokens_out, spend)
 
 
-def _asides(data_dir: Path) -> list[Path]:
-    try:
-        return sorted(data_dir.glob(f"{USAGE_FILE}.damaged-*"))
-    except OSError:
-        return []
-
-
 class UsageStore:
     """Reads and writes the usage file for one hosted model. Synchronous on purpose: the check
     and the reservation must follow each other with no `await` between them."""
@@ -189,37 +187,23 @@ class UsageStore:
         self._clock = clock
         self._price = price_for(model)
         self._budget_nano = budget_cents * NANO_PER_CENT
-        self.restarted = False
 
     def _load(self) -> _State:
-        """The current month's state, fresh from disk. A damaged file is moved aside first."""
+        """The current month's state, fresh from disk.
+
+        A damaged file fails closed: it is left exactly where it is and every call is refused,
+        because resetting the count would let a corrupted file reopen the budget. A missing file
+        is a fresh start, which is also how the owner resets the count on purpose."""
         try:
             state = _parse(self._path)
         except _Damaged:
-            self._move_aside()
-            state = None
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, _DAMAGED_MESSAGE) from None
         month = _month_of(self._clock)
         if state is None:
             return _State(month)
         if state.month < month:
             return _State(month)  # a new month starts at zero; a later one in the file is kept
         return state
-
-    def _move_aside(self) -> None:
-        stamp = self._clock.now().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
-        for attempt in range(1, 1000):
-            suffix = "" if attempt == 1 else f"-{attempt}"
-            target = self._dir / f"{USAGE_FILE}.damaged-{stamp}{suffix}"
-            if target.exists() or target.is_symlink():
-                continue
-            try:
-                self._path.rename(target)
-            except OSError:
-                break
-            self.restarted = True
-            logger.warning("hosted usage file was unusable and was moved aside; counting restarts")
-            return
-        raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "hosted usage file cannot be replaced")
 
     def _write(self, state: _State) -> None:
         document = (
@@ -313,15 +297,15 @@ class UsageStore:
 
 
 def month_summary(data_dir: Path, clock: Clock, budget_cents: int) -> MonthSummary:
-    """This month's calls, tokens and estimated cents (rounded up), and whether the file was ever
-    restarted. Read-only: a damaged file is reported and left where it is."""
+    """This month's calls, tokens and estimated cents (rounded up), and whether the file is
+    damaged (every call is then refused). Read-only: nothing is moved, repaired or written."""
     month = _month_of(clock)
-    restarted = bool(_asides(data_dir))
+    damaged = False
     try:
         state = _parse(data_dir / USAGE_FILE)
     except _Damaged:
         state = None
-        restarted = True
+        damaged = True
     except PaError:
         state = None
     if state is None or state.month < month:
@@ -333,5 +317,5 @@ def month_summary(data_dir: Path, clock: Clock, budget_cents: int) -> MonthSumma
         output_tokens=state.output_tokens,
         estimated_cents=-(-state.spend_nano // NANO_PER_CENT),
         budget_cents=budget_cents,
-        restarted=restarted,
+        damaged=damaged,
     )

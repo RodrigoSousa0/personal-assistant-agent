@@ -414,3 +414,29 @@ async def test_an_observer_that_raises_does_not_put_the_body_or_the_key_in_the_e
     text = " ".join(repr(e) + str(e) for e in chain if e is not None)
     assert KEY not in text and "private words" not in text
     assert wire.calls == []
+
+
+@pytest.mark.parametrize(
+    ("block", "extra_key"),
+    [
+        ({"type": "thinking", "thinking": "t"}, "signature"),
+        ({"type": "text", "text": "t"}, "citations"),
+        ({"type": "tool_result", "tool_use_id": "a", "content": "r"}, "note"),
+        ({"type": "tool_use", "id": "a", "name": "n", "input": {}}, "caller"),
+    ],
+)
+def test_the_estimate_charges_every_string_in_a_block(
+    block: dict[str, Any], extra_key: str
+) -> None:
+    """Item 9 (amended): a field the estimate has never heard of still costs what it weighs."""
+    from pa.agents.tokens import estimate_messages_wire
+
+    def estimate(value: dict[str, Any]) -> int:
+        body = {"messages": [{"role": "user", "content": [value]}]}
+        return estimate_messages_wire(body, calibration=Calibration()).total
+
+    base = estimate(block)
+    small = estimate({**block, extra_key: "word " * 50})
+    large = estimate({**block, extra_key: "word " * 500})
+    assert base < small < large
+    assert large - small >= 300  # 450 more words are not free

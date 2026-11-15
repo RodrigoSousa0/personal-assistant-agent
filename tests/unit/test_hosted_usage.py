@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
-import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -15,6 +15,7 @@ from pa.agents import hosted_usage
 from pa.agents.hosted_usage import (
     NANO_PER_CENT,
     USAGE_FILE,
+    Reservation,
     UsageStore,
     month_summary,
     price_for,
@@ -244,24 +245,41 @@ def damage_directory(folder: Path) -> None:
         damage_directory,
     ],
 )
-def test_a_damaged_file_is_moved_aside_and_counting_restarts(
-    tmp_path: Path, damage: object, caplog: pytest.LogCaptureFixture
+def test_a_damaged_file_fails_closed_and_is_left_in_place(
+    tmp_path: Path, damage: Callable[[Path], None]
 ) -> None:
-    """Item 22: moved aside under a fresh name, restart at zero, one warning."""
-    caplog.set_level(logging.WARNING)
-    damage(tmp_path)  # type: ignore[operator]  # a plain function from the parametrize list
+    """Item 22 (amended): nothing resets the count silently and nothing is moved aside. Deleting
+    the file is the explicit reset."""
+    damage(tmp_path)
+    path = tmp_path / USAGE_FILE
+    before = None if path.is_dir() else path.read_bytes()
     clock = clock_at(2026, 11, 15, 12)
-    store = store_for(tmp_path, clock)
-    store.reserve(input_tokens=5, max_output_tokens=5)
-    assert read(tmp_path)["calls"] == 1
-    aside = [p for p in tmp_path.iterdir() if p.name.startswith(USAGE_FILE + ".damaged")]
-    assert len(aside) == 1
-    assert store.restarted is True
-    assert any(r.levelno == logging.WARNING for r in caplog.records)
-    # A second damage does not collide with the first aside name.
-    damage_not_json(tmp_path) if (tmp_path / USAGE_FILE).is_file() else None
+    for _ in range(2):
+        with pytest.raises(PaError) as exc:
+            store_for(tmp_path, clock).reserve(input_tokens=5, max_output_tokens=5)
+        assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
+        assert USAGE_FILE in str(exc.value)  # the message names the file
+    assert [p.name for p in tmp_path.iterdir()] == [USAGE_FILE]
+    assert path.is_dir() if before is None else path.read_bytes() == before
+    summary = month_summary(tmp_path, clock, 10_000)
+    assert summary.damaged is True and summary.calls == 0
+    assert [p.name for p in tmp_path.iterdir()] == [USAGE_FILE]  # the summary wrote nothing
+    # Settling or releasing a held reservation cannot repair it either.
+    if before is not None:
+        stale = Reservation("2026-11", 1, 1, 1)
+        store_for(tmp_path, clock).release(stale)
+        assert path.read_bytes() == before
+
+
+def test_deleting_a_damaged_file_is_the_reset(tmp_path: Path) -> None:
+    damage_not_json(tmp_path)
+    clock = clock_at(2026, 11, 15, 12)
+    with pytest.raises(PaError):
+        store_for(tmp_path, clock).reserve(input_tokens=1, max_output_tokens=1)
+    (tmp_path / USAGE_FILE).unlink()
+    assert month_summary(tmp_path, clock, 10_000).damaged is False
     store_for(tmp_path, clock).reserve(input_tokens=1, max_output_tokens=1)
-    assert len([p for p in tmp_path.iterdir() if ".damaged" in p.name]) == 2
+    assert read(tmp_path)["calls"] == 1
 
 
 def test_a_folder_that_cannot_be_written_refuses_every_call(tmp_path: Path) -> None:
@@ -314,25 +332,9 @@ def test_the_summary_reports_the_month_rounds_cents_up_and_writes_nothing(tmp_pa
     assert (summary.calls, summary.input_tokens, summary.output_tokens) == (1, 300, 200)
     assert summary.estimated_cents == -(-nano // NANO_PER_CENT)
     assert summary.budget_cents == 10_000
-    assert summary.restarted is False
+    assert summary.damaged is False
     empty = month_summary(tmp_path / "missing", clock, 5)
     assert (empty.calls, empty.estimated_cents, empty.budget_cents) == (0, 0, 5)
-
-
-def test_the_summary_of_a_damaged_file_says_a_restart_happened_and_leaves_it(
-    tmp_path: Path,
-) -> None:
-    damage_not_json(tmp_path)
-    summary = month_summary(tmp_path, clock_at(2026, 11, 15, 12), 10_000)
-    assert summary.restarted is True and summary.calls == 0
-    assert (tmp_path / USAGE_FILE).read_text(encoding="utf-8") == "{not json"
-
-
-def test_the_summary_after_a_restart_still_says_so(tmp_path: Path) -> None:
-    damage_not_json(tmp_path)
-    clock = clock_at(2026, 11, 15, 12)
-    store_for(tmp_path, clock).reserve(input_tokens=1, max_output_tokens=1)
-    assert month_summary(tmp_path, clock, 10_000).restarted is True
 
 
 def test_a_settle_after_the_month_turned_does_not_touch_the_new_month(tmp_path: Path) -> None:
