@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
+import inspect
 import json
 import math
 import os
@@ -27,8 +29,8 @@ from typing import Any
 import httpx
 
 from pa.agents.tokens import Calibration, estimate_wire, script_units
-from pa.core.results import ErrorCategory
-from pa.ops.config import Settings
+from pa.core.results import ErrorCategory, PaError
+from pa.ops.config import ModelProvider, Settings
 from pa.ops.doctor import parse_num_ctx
 from pa.ops.engine import owner_timezone_profile, sqlite_profile
 from pa.ops.probe_samples import VisionSample, embedding_corpus, render_pngs, vision_samples
@@ -78,6 +80,29 @@ EXTRACTION_MESSAGES = [
         ),
     },
 ]
+
+
+def local_model_only[**P, R](probe: Callable[P, R]) -> Callable[P, R]:
+    """Refuse a hosted `Settings` inside the probe itself, before any request (AD-34 section 5).
+
+    Each existing probe measures the local Ollama, and a hosted model has no digest to record.
+    The refusal is per probe, not at the dispatcher: a later `john probe claude` target must be
+    able to run on the hosted provider."""
+    signature = inspect.signature(probe)
+
+    @functools.wraps(probe)
+    def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
+        bound = signature.bind(*args, **kwargs)
+        settings = bound.arguments["settings"]
+        if settings.model_provider is not ModelProvider.OLLAMA:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                f"this probe measures the local model; PA_MODEL_PROVIDER is "
+                f"{settings.model_provider.value}, set it to ollama",
+            )
+        return probe(*args, **kwargs)
+
+    return guarded
 
 
 def header(
@@ -215,6 +240,7 @@ def openai_prompt_tokens(
     return int(tokens) if isinstance(tokens, int) else None
 
 
+@local_model_only
 def context_probe(client: httpx.Client, settings: Settings, *, seed: int = 2026) -> dict[str, Any]:
     """Calibrate tokens per filler sentence, then test the input budget, near-full and oversize."""
     rng = random.Random(seed)  # noqa: S311 - synthetic inputs, not security
@@ -280,6 +306,7 @@ def _score_extraction(content: str) -> dict[str, Any]:
     }
 
 
+@local_model_only
 def thinking_probe(client: httpx.Client, settings: Settings, *, runs: int = 3) -> dict[str, Any]:
     """One synthetic structured extraction with thinking off and on: a smoke test, not a study."""
     results: dict[str, list[dict[str, Any]]] = {"off": [], "on": []}
@@ -318,6 +345,7 @@ def thinking_probe(client: httpx.Client, settings: Settings, *, runs: int = 3) -
     return {**header(settings, "thinking"), "runs": results, "summary": summary}
 
 
+@local_model_only
 def runtime_probe(client: httpx.Client, settings: Settings) -> dict[str, Any]:
     """Exact versions and engine facts for the run manifest. No host name or user data."""
     report: dict[str, Any] = {
@@ -462,6 +490,7 @@ def _percentile(values: list[float], fraction: float) -> float | None:
     return ordered[min(len(ordered) - 1, round(fraction * (len(ordered) - 1)))]
 
 
+@local_model_only
 def workload_probe(
     client: httpx.Client,
     settings: Settings,
@@ -682,6 +711,7 @@ def _json_object(content: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+@local_model_only
 def vision_probe(
     client: httpx.Client,
     settings: Settings,
@@ -910,6 +940,7 @@ def _model_contexts(
     }
 
 
+@local_model_only
 def context_compare_probe(
     client: httpx.Client,
     settings: Settings,
@@ -1006,6 +1037,7 @@ def _resident(client: httpx.Client) -> list[dict[str, Any]] | None:
     ]
 
 
+@local_model_only
 def embeddings_probe(
     client: httpx.Client,
     settings: Settings,
@@ -1207,6 +1239,7 @@ TOKEN_PROBE_TOOL: dict[str, Any] = {
 }
 
 
+@local_model_only
 def tokens_probe(client: httpx.Client, settings: Settings, *, seed: int = 2026) -> dict[str, Any]:
     """Send each fixed synthetic text, with and without a tool schema, through the
     OpenAI-compatible route the application uses, and put Ollama's `prompt_tokens` beside the
@@ -1421,6 +1454,7 @@ def _rates(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+@local_model_only
 def tools_probe(client: httpx.Client, settings: Settings, *, runs: int = 5) -> dict[str, Any]:
     """The three measurements above, `runs` seeds each. Never writes anything and never reads the
     owner's data."""
