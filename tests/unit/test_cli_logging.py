@@ -147,3 +147,13 @@ def test_the_queue_does_not_block_and_stop_flushes(
     handle.stop()
     assert log_path(tmp_path).read_text(encoding="utf-8").count("entry ") == 200
     assert log_path(tmp_path).parent.name == "logs"
+
+
+def test_a_bare_provider_key_is_masked_without_a_label() -> None:
+    """AD-34: a library may log a header value on its own, with no `api_key=` in front of it."""
+    key = "sk-ant-" + "api03-" + "x" * 40  # built here: a key-shaped string, not a credential
+    masked = mask_secrets(f"request failed for {key} after 1 attempt")
+    assert key not in masked
+    assert "x" * 12 not in masked
+    assert masked.startswith("request failed for ") and masked.endswith(" after 1 attempt")
+    assert mask_secrets("the task-ant-farm note") == "the task-ant-farm note"

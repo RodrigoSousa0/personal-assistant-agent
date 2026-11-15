@@ -131,6 +131,15 @@ class Settings(BaseSettings):
         "Sized for claude-haiku-5-5. A guard in code, not a budget: the spend limit that holds "
         "is the one set in the Anthropic Console.",
     )
+    claude_monthly_budget_usd_cents: int = Field(
+        default=10_000,
+        ge=1,
+        le=10_000_000,
+        description="Estimated hosted spend allowed in one calendar month (UTC), in US cents, "
+        "the currency the provider bills in. A call that could pass it fails as "
+        "budget_exhausted before it is sent. The estimate comes from reported token counts "
+        "and a price table in code, so it can drift from the invoice.",
+    )
 
     # --- `pa run` (D3.7). Intervals are whole seconds; every one must be positive. -----------
 

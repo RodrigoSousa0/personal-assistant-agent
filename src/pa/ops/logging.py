@@ -59,6 +59,9 @@ MASK = "[token]"
 _TOKEN = re.compile(r"[0-9]{6,12}:[A-Za-z0-9_-]{30,}")
 _BOT_URL = re.compile(r"/bot[0-9]{6,12}:[^/\s]*")
 _BEARER = re.compile(r"(?i)\b(bearer|token|secret|password|api[_-]?key)(\s*[=:]\s*|\s+)\S{6,}")
+# The hosted model's key shape (AD-34). A library can log a header value on its own, so this one
+# is masked without a label in front of it.
+_PROVIDER_KEY = re.compile(r"\bsk-ant-[A-Za-z0-9_-]{8,}")
 
 _AREA = re.compile(r"[a-z_]{1,24}")
 _REF = re.compile(r"[a-z]{2,6}_[A-Za-z0-9_.-]{1,64}")
@@ -75,6 +78,7 @@ def mask_secrets(text: str) -> str:
     """Replace token-shaped strings, `bot<token>` URL parts and `token=...` values."""
     text = _BOT_URL.sub("/bot" + MASK, text)
     text = _TOKEN.sub(MASK, text)
+    text = _PROVIDER_KEY.sub(MASK, text)
     return _BEARER.sub(lambda m: f"{m.group(1)}{m.group(2)}{MASK}", text)
 
 

@@ -21,7 +21,7 @@
   - "Personal data does not enter optional cloud training" (backlog, D10).
   - Model output is untrusted data; code validates it and never executes it.
   - The effects gateway, owner identity and approval rules. A hosted model gets no new capability.
-- **Implements:** D1.7 (a: hosted model and wire guard; b: evaluation refusals; c: owner surfaces).
+- **Implements:** D1.7 (a: hosted model, wire guard and usage file; b: evaluation refusals; c: owner surfaces; d: role parity and the live check).
 
 The synchronized plan bundle under `docs/plan/` is not edited here. Rodrigo reconciles the NFR-1 and plan wording in the vault; `plan-sync` then brings it in.
 
@@ -43,7 +43,7 @@ A failed hosted call is a typed failure (`permission_denied`, `rate_limited`, `s
 1. Default `claude-haiku-5-5`, changeable with `PA_CLAUDE_MODEL`.
 2. Reason: the owner's budget is 100 euros a month. Background triage runs on every message window, so cost follows volume. Estimated at about 4,000 input and 1,500 output tokens a call, 10,000 calls a month cost about 12 dollars on Haiku 5.5, about 230 on Sonnet 5.5 and about 460 on Opus 5.5. The volume is an estimate, not a measurement.
 3. Haiku 5.5 also accepts disabled thinking, so triage and extraction keep "thinking off", which is how they were measured on the local model.
-4. On models where thinking cannot be disabled (Opus 5.5, Sonnet 5.5) thinking counts against `max_tokens`. The hosted model class adds a fixed thinking allowance to the wire `max_tokens` for those models only. The role's own output cap is unchanged.
+4. **Only models that can do what the harness does are admitted.** Every role runs with thinking off, and the specialist forces a tool call until its mandatory reads have returned (`src/pa/agents/role_tools.py`). A model that cannot switch thinking off, or cannot be forced to call a tool, is refused when the model is built, with a message that names the reason. Today that refuses Opus 5.5, Sonnet 5.5 and the Fable models, and admits Haiku 5.5, Opus 5, Sonnet 5 and the 4.x models. The rule reads the model profile of the installed Pydantic AI; it is not a list of names in this project.
 
 ### 4. The same code-owned limits, with their own wire guard
 
@@ -52,6 +52,9 @@ A failed hosted call is a typed failure (`permission_denied`, `rate_limited`, `s
 3. SDK and framework retries are off. A call that fails is reported once.
 4. A daily call cap (`PA_CLAUDE_CALLS_PER_DAY`, default 2,000) refuses further calls with `rate_limited`. It is a guard in code and resets with the process. The limit that holds is the spend limit the owner sets in the Anthropic Console.
 5. Token calibration is kept per provider, so counts reported by Claude never change the factors measured for the local model.
+6. **A monthly budget in code.** `PA_CLAUDE_MONTHLY_BUDGET_USD_CENTS` (default 10,000, which is 100 US dollars; the provider bills in dollars). The hosted model keeps a small usage file under the data folder: calls and reported tokens for the current UTC month. Before each call it adds the worst case of that call (estimated input, full `max_tokens`) to the month's estimated spend; a call that could pass the budget fails with `budget_exhausted` and is not sent. Spend is integer arithmetic over a price table in code, so it is an estimate that can drift from the invoice.
+7. **Failures are classified by structure, not by wording.** The HTTP status and the provider's `error.type` field decide the category: a rejected key is `permission_denied`, an unknown model or a malformed request is `invalid_input`, a 429 is `rate_limited`, an exhausted credit balance is `budget_exhausted`, and 5xx, 529, a timeout or a lost connection are `source_unavailable`.
+8. **A 429 is honoured.** When the reply carries `retry-after`, the hosted model refuses further calls locally until that time, so a busy worker does not spend calls on a limit that is known to hold.
 
 ### 5. Evaluation, probes and local-model tests stay local
 
@@ -63,6 +66,24 @@ A failed hosted call is a typed failure (`permission_denied`, `rate_limited`, `s
 2. Text that says inference stays on this computer is shown only when it is true.
 3. The setup guide lists what is sent: every prompt the assistant builds, which includes text from chats, mail, calendar entries and owner notes, including text written by other people.
 4. `john doctor` makes no billable call.
+
+### 7. Everything that works on the local model works on the hosted one
+
+Owner requirement, 15 November, in Rodrigo's words: "Everything should work perfectly with the api like it does with the local llm."
+
+1. **Role parity, offline.** Every production role (triage, digest, chat with tools, specialist with its forced reads, owner facts, skill learner, skill candidate, workflow labeller, briefing) runs its real code against the hosted model class and a scripted provider transport, and reaches the same typed outcome it reaches today.
+2. **Admission parity.** A request the local guard admits is admitted by the hosted guard. Context that fits locally is never refused on the hosted provider.
+3. **Schema parity.** Every role's output schema, as the hosted model sends it, stays inside the provider's documented limits for structured output (no recursive schema, every object closed). Checked offline for each role.
+4. **A reply is never refused for its token count.** The local tripwire exists because Ollama cuts a prompt silently. The provider does not, so a hosted reply is used whatever count it reports; the count feeds calibration and the usage file.
+5. **One owner-run live check.** `john probe claude` sends one synthetic request per role to the real API and prints pass or fail, tokens and estimated cost per role. It is the only code path that is meant to be run against the real service on purpose, it needs the stored key, and it is never part of an automated suite. Until Rodrigo has run it, parity is proven for the wiring and not for the live service.
+
+### 8. Ideas taken from Hermes
+
+Owner instruction, 15 November: "take inspiration from how hermes uses the claude api". Read as data at commit `bf0203a` (`agent/anthropic_adapter.py`, `prompt_caching.py`, `error_classifier.py`, `rate_limit_tracker.py`, `usage_pricing.py`); nothing was run and no code was copied.
+
+- Taken: the SDK is imported only when the hosted provider is selected; sampling fields are left out instead of sent and dropped; `max_tokens` is checked locally as a positive whole number; a failure taxonomy that decides the recovery (here keyed on `error.type`, not on message text); `retry-after` is honoured; usage is counted as input plus cache reads plus cache writes and priced from a dated table, shown as an estimate, with sub-cent amounts printed to four decimals.
+- Considered and not taken: prompt caching. Hermes marks the system prefix and the last three messages, and skips one-shot requests because a marker there only buys a cache write that nothing reads. Most roles here are one request per window, the saving on Haiku 5.5 is a few dollars a month at most, and cached tokens are reported separately, which the calibration would have to learn first. A later slice can add it for the triage instructions once the live check gives real counts.
+- Not taken: the OAuth and Claude Code identity path. This project uses a Console API key only.
 
 ## Consequences
 
@@ -85,6 +106,7 @@ A failed hosted call is a typed failure (`permission_denied`, `rate_limited`, `s
 
 ## Code and tests
 
-Filled in as the D1.7 slices are integrated. Briefs: `docs/slices/D1.7a-hosted-model.md`, `docs/slices/D1.7b-evaluation-stays-local.md`, `docs/slices/D1.7c-owner-surfaces.md`.
+Filled in as the D1.7 slices are integrated. Briefs: `docs/slices/D1.7a-hosted-model.md`, `docs/slices/D1.7b-evaluation-stays-local.md`, `docs/slices/D1.7c-owner-surfaces.md`, `docs/slices/D1.7d-role-parity.md`.
 
-- Settings contract: `src/pa/ops/config.py` (`ModelProvider`, `model_provider`, `claude_model`, `claude_calls_per_day`, `HOSTED_MODEL_HOST`, `HOSTED_KEY_NAME`); `tests/unit/test_config.py`.
+- Settings contract: `src/pa/ops/config.py` (`ModelProvider`, `model_provider`, `claude_model`, `claude_calls_per_day`, `claude_monthly_budget_usd_cents`, `HOSTED_MODEL_HOST`, `HOSTED_KEY_NAME`); `tests/unit/test_config.py`.
+- A bare provider key is masked in logs: `src/pa/ops/logging.py` (`mask_secrets`); `tests/unit/test_cli_logging.py`.

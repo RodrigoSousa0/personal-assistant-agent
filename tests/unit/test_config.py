@@ -149,3 +149,37 @@ def test_the_hosted_host_and_key_name_are_fixed_constants() -> None:
     assert not {"hosted_model_host", "hosted_key_name", "anthropic_api_key"} & set(
         Settings.model_fields
     )
+
+
+def test_the_hosted_monthly_budget_defaults_to_one_hundred_dollars_in_cents() -> None:
+    """Integer minor units and the currency in the name: the provider bills in US dollars."""
+    assert make_settings().claude_monthly_budget_usd_cents == 10_000
+
+
+@pytest.mark.parametrize("value", [0, -5, 10_000_001])
+def test_the_hosted_monthly_budget_has_bounds(value: int) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(claude_monthly_budget_usd_cents=value)
+
+
+def test_the_hosted_monthly_budget_is_a_whole_number_of_cents() -> None:
+    with pytest.raises(ValidationError):
+        make_settings(claude_monthly_budget_usd_cents=99.5)
+
+
+def test_the_hosted_limits_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An owner sets these in `.env`, where every value is text."""
+    monkeypatch.setenv("PA_CLAUDE_MONTHLY_BUDGET_USD_CENTS", "2500")
+    monkeypatch.setenv("PA_CLAUDE_CALLS_PER_DAY", "300")
+    settings = make_settings()
+    assert settings.claude_monthly_budget_usd_cents == 2500
+    assert settings.claude_calls_per_day == 300
+
+
+@pytest.mark.parametrize("value", ["99.5", "ten", ""])
+def test_a_hosted_budget_that_is_not_whole_cents_is_rejected(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PA_CLAUDE_MONTHLY_BUDGET_USD_CENTS", value)
+    with pytest.raises(ValidationError):
+        make_settings()
