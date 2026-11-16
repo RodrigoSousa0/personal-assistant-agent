@@ -7,11 +7,15 @@ the instance lock check; the real `CliAsk` is imported by whoever builds it.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pa.channel.fallback_text import fallback
 from pa.channel.inbound import HELP_TEXT
+from pa.channel.transport_language import cli_language
+from pa.core.results import PaError
 from pa.ops.run_status import lock_is_held
 
 if TYPE_CHECKING:
@@ -55,7 +59,19 @@ class LazyCliAsk:
         if self._db is not None and lock_is_held(self._db):
             return RUNNING_LINE
         if self._real is None:
-            self._real = self._build()
+            try:
+                self._real = self._build()
+            except PaError as exc:
+                # No key, or a Claude model the class cannot run: one sentence and back to the
+                # prompt. Nothing is kept, so the next question looks again (D1.7e item 7). The
+                # class exists only once the hosted module is loaded, so it is looked up there.
+                refused = getattr(
+                    sys.modules.get("pa.agents.hosted_wait"), "HostedBuildRefused", ()
+                )
+                if not isinstance(exc, refused):
+                    raise
+                key = getattr(exc, "key", None)
+                return fallback(key, cli_language()) if key else exc.failure.message
         if self._real is None:
             return HELP_TEXT
         return self._real.answer(text, on_activity=on_activity)

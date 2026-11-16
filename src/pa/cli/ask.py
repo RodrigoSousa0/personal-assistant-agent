@@ -38,6 +38,7 @@ from datetime import datetime
 from pathlib import Path
 
 from pa.agents.chat import ChatAgent, compose_text, fallback
+from pa.agents.hosted_wait import FALLBACK_KEY, HostedWait
 from pa.agents.role_tools import ChatBudget
 from pa.channel.confirmations import ConfirmationPort, ConfirmationRequest
 from pa.channel.inbound import ASK_WINDOW
@@ -202,6 +203,11 @@ class CliAsk:
                 )
             )
         except BaseException as exc:
+            if isinstance(exc, HostedWait):
+                # The hosted model is not taking calls: the sentence of the reason, not a failure.
+                key = FALLBACK_KEY[exc.reason]
+                self._settle_chat(turn, key)
+                return fallback(key, self._language)
             self._settle_chat(turn)
             if isinstance(exc, Exception) and not isinstance(exc, PaError):
                 return fallback("unreliable", self._language)
@@ -239,12 +245,13 @@ class CliAsk:
         asked = self._deps.log.owner_questions_since(self._ctx, now - ASK_WINDOW)
         return asked < self._per_hour
 
-    def _settle_chat(self, turn: Turn) -> None:
-        """A turn stored without a reply gets the fixed "unreliable" one. Never raises."""
+    def _settle_chat(self, turn: Turn, key: str = "unreliable") -> None:
+        """A turn stored without a reply gets a fixed one ("unreliable", or the sentence of a
+        hosted wait). Never raises."""
         with contextlib.suppress(Exception):  # the original failure is the one to report
             self._deps.log.record_reply(
                 self._ctx,
                 turn,
-                fallback("unreliable", self._language),
-                plan={"outcome": "unreliable"},
+                fallback(key, self._language),
+                plan={"outcome": "unreliable" if key == "unreliable" else "model_unavailable"},
             )

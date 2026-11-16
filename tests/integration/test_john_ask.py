@@ -22,8 +22,10 @@ import pytest
 
 from pa import app
 from pa.agents.chat import fallback
+from pa.agents.hosted_wait import FALLBACK_KEY, HostedBuildRefused, HostedWait, WaitReason
 from pa.channel.inbound import HELP_TEXT
 from pa.channel.telegram import telegram_connection_id
+from pa.channel.transport_language import cli_language
 from pa.cli.ask import (
     CLI_CHAT_ID,
     RUNNING_LINE,
@@ -382,6 +384,67 @@ def test_a_failing_chat_turn_leaves_no_unanswered_turn(
     assert cli.deps.log.unanswered(cli.ctx, since) == ()
     assert [role for role, _ in cli.turns()] == ["owner", "assistant"]
     assert cli.turns()[1][1] == fallback("unreliable", "en")
+
+
+@pytest.mark.parametrize("reason", list(WaitReason))
+def test_a_hosted_wait_in_the_terminal_is_one_sentence_and_the_session_stays_usable(
+    cli_of: Callable[..., tuple[Cli, World]], monkeypatch: pytest.MonkeyPatch, reason: WaitReason
+) -> None:
+    """D1.7e item 7, the turn half: a wait that escapes the chat agent prints the sentence of its
+    reason (the owner's language), no traceback, and the next question is asked normally."""
+    models = Models()
+    cli, _ = cli_of(models)
+    real = app_answer_chat()
+
+    async def wait(*_a: object, **_k: object) -> object:
+        raise HostedWait(reason)
+
+    monkeypatch.setattr("pa.cli.ask.answer_chat", wait)
+    assert cli.say(QUESTION) == fallback(FALLBACK_KEY[reason], "en")
+    assert [role for role, _ in cli.turns()] == ["owner", "assistant"]
+    monkeypatch.setattr("pa.cli.ask.answer_chat", real)
+    assert "14:00" in cli.say(QUESTION)  # the next question is an ordinary turn
+
+
+def app_answer_chat() -> Any:
+    from pa.cli import ask as cli_ask
+
+    return cli_ask.answer_chat
+
+
+def test_a_key_that_is_missing_when_the_first_question_builds_the_model_is_one_sentence() -> None:
+    """D1.7e item 7, the build half: no key stored (or a Claude model the class does not admit)
+    prints a sentence and returns to the prompt; the next question builds again."""
+    builds: list[int] = []
+    outcomes: list[Any] = [
+        HostedBuildRefused(ErrorCategory.PERMISSION_DENIED, "no key", key="hosted_key"),
+        HostedBuildRefused(ErrorCategory.INVALID_INPUT, "this Claude model cannot run"),
+    ]
+
+    def build() -> Any:
+        builds.append(1)
+        raise outcomes[len(builds) - 1]
+
+    lazy = LazyCliAsk(build, available=True)
+    assert lazy.answer(QUESTION) == fallback("hosted_key", cli_language())
+    assert lazy.answer(QUESTION) == "this Claude model cannot run"
+    assert builds == [1, 1]  # nothing was kept: each question looks again
+    assert lazy.confirm_pending() == []
+
+
+def test_any_other_build_failure_still_reaches_the_session() -> None:
+    def build() -> Any:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the store is gone")
+
+    with pytest.raises(PaError):
+        LazyCliAsk(build, available=True).answer(QUESTION)
+
+    # A permission failure of any other kind is not the hosted key's.
+    def build_other() -> Any:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "the store is read-only")
+
+    with pytest.raises(PaError):
+        LazyCliAsk(build_other, available=True).answer(QUESTION)
 
 
 def test_a_bug_in_the_chat_turn_gives_the_fixed_reply_and_no_details(

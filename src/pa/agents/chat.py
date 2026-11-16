@@ -56,6 +56,7 @@ from pa.agents.chat_state import TurnState, same_words
 from pa.agents.chat_tools import READ_TOOLS, TOOL_NAMES, ChatEnv, ToolDeps, core_tools
 from pa.agents.chat_web import WEB_READ_TOOLS, WEB_SKILL_OF, WEB_TOOL_NAMES, web_tools
 from pa.agents.context_budget import CHAT_BUDGET
+from pa.agents.hosted_wait import FALLBACK_KEY, HostedWait
 from pa.agents.llm import is_guarded_model
 from pa.agents.role_tools import ChargedChatModel, ChatBudget
 from pa.agents.roles import CHAT
@@ -461,6 +462,7 @@ class ChatAgent:
         deps = ToolDeps(env, ctx, state, message, message_event)
         outcome = ChatOutcome.ANSWERED
         reason: FailureReason | None = None
+        wait_key: str | None = None
         model_text = ""
         captured: list[ModelMessage] = []
         tick = self._clock.monotonic()
@@ -496,6 +498,12 @@ class ChatAgent:
         except TimeoutError:
             outcome = ChatOutcome.MODEL_UNAVAILABLE
             reason = FailureReason("timeout")
+        except HostedWait as exc:
+            # The hosted model is not taking calls and nothing was generated: one sentence for
+            # the reason, never "that took too long" (D1.7e). The reason is a fixed code.
+            outcome = ChatOutcome.MODEL_UNAVAILABLE
+            reason = FailureReason("model_waiting", exc.reason.value)
+            wait_key = FALLBACK_KEY[exc.reason]
         except ModelAPIError as exc:
             outcome = ChatOutcome.MODEL_UNAVAILABLE
             reason = FailureReason("model_error", type(exc).__name__)
@@ -510,7 +518,7 @@ class ChatAgent:
             reason = FailureReason("turn_failed", type(exc).__name__)
         spent = max(0, round((self._clock.monotonic() - tick) * 1000))
         calls = chat_budget.episode.calls_used
-        styled = self._styled(outcome, model_text, state, language)
+        styled = self._styled(outcome, model_text, state, language, wait_key)
         text = styled.plain()
         final = chat_budget.episode
         plan: dict[str, object] = {
@@ -556,15 +564,22 @@ class ChatAgent:
 
     @staticmethod
     def _styled(
-        outcome: ChatOutcome, model_text: str, state: TurnState, language: str | None
+        outcome: ChatOutcome,
+        model_text: str,
+        state: TurnState,
+        language: str | None,
+        wait_key: str | None = None,
     ) -> Styled:
         if outcome is ChatOutcome.ANSWERED:
             return compose_styled(model_text, state.effects, fallback("empty", language))
-        key = {
-            ChatOutcome.BUDGET_EXHAUSTED: "budget",
-            ChatOutcome.MODEL_UNAVAILABLE: "unavailable",
-            ChatOutcome.UNRELIABLE: "unreliable",
-        }[outcome]
+        key = (
+            wait_key
+            or {
+                ChatOutcome.BUDGET_EXHAUSTED: "budget",
+                ChatOutcome.MODEL_UNAVAILABLE: "unavailable",
+                ChatOutcome.UNRELIABLE: "unreliable",
+            }[outcome]
+        )
         return compose_styled(fallback(key, language), state.effects, fallback(key, language))
 
 

@@ -17,6 +17,7 @@ from pydantic_ai.models import override_allow_model_requests
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
+from pa.agents.hosted_wait import HostedWait, WaitReason
 from pa.core.canonical import content_hash
 from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, EventId, OwnerId, RunId, new_id
@@ -391,6 +392,30 @@ async def test_a_model_that_was_never_reached_defers_the_job_and_stops_the_drain
     assert len(calls) == 1 and len(records(store)) == 3  # the trace and two readings
     budget = EpisodeRepository(store.db).get(ctx(), episode_id_for_job(first.job_id))
     assert budget is not None and budget.calls_used == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reason", list(WaitReason))
+async def test_a_hosted_wait_defers_the_job_exactly_like_a_refused_connection(
+    store: Store, reason: WaitReason
+) -> None:
+    """D1.7e item 3, second line of defence: a wait that slipped past the supervisor's look
+    spends nothing: the call is given back, the job is pending behind a backoff, the rest of the
+    backlog is not tried, and the trace says the model was not reachable."""
+    add(store, "Sim Natal", handle="owner_handle")
+    add(store, "Vens cá no Natal?", 10, chat="chat_b")
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    jobs, linker, calls = await run(store, [HostedWait(reason)], clock=clock)
+    assert len(calls) == 1
+    assert [j.state for j in jobs] == [JobState.PENDING]
+    assert jobs[0].run_at > clock.now() and jobs[0].lease_owner is None
+    assert not linker.commands
+    (trace,) = records(store)
+    assert trace.outcome.status == "unavailable" and trace.outcome.model_calls == 0
+    assert trace.outcome.failure_stage == "model_unreachable"
+    budget = EpisodeRepository(store.db).get(ctx(), episode_id_for_job(jobs[0].job_id))
+    assert budget is not None and budget.calls_used == 0
+    assert sorted(j.state.value for j in store.jobs.list_jobs(ctx())) == ["pending", "pending"]
 
 
 @pytest.mark.anyio

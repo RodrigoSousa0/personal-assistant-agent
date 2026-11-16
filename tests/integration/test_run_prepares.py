@@ -25,6 +25,7 @@ from pydantic_ai.models.ollama import OllamaModel
 from pa import app
 from pa.actions.adapters import FakeOwnerChannel
 from pa.agents.handoff import HandoffBuilder, PlannedEffect, request_key
+from pa.agents.hosted_wait import HostedWait, WaitReason
 from pa.agents.runtime import NextStepService
 from pa.core.clock import ModelReplayClock, VirtualClock
 from pa.core.ids import EventId, OwnerId
@@ -711,6 +712,73 @@ async def test_a_refused_connection_does_not_end_the_preparation_for_good(tmp_pa
         ("unavailable", "source_unavailable", f"prepare-retry:{oid}:1:1"),
         ("completed", None, None),
     ]
+    assert len(prepared_notices(channel)) == 1
+
+
+async def test_a_hosted_wait_holds_the_preparation_until_it_ends_without_an_attempt(
+    tmp_path: Path,
+) -> None:
+    """D1.7e items 1 and 2, preparation: while the model is not taking calls the supervisor
+    makes no run, spends no attempt, asks the model nothing and names the reason; when the reason
+    ends the revision is prepared once and the line goes."""
+    scripted = Model()
+    model = scripted.build()
+    waiting: list[HostedWait | None] = [HostedWait(WaitReason.DAILY_CAP)]
+    model.current_wait = lambda: waiting[0]  # type: ignore[attr-defined]  # the wait accessor
+    rig, channel = await world(tmp_path, model)
+
+    async with running(rig.supervisor(OWNER)) as sup:
+        await rig.vt.run_for(timedelta(minutes=20))
+        assert scripted.calls == [] and prepare_runs(rig.db) == []
+        assert preparation_rows(rig.db) == [] and prepared_notices(channel) == []
+        lines = sup.health.status_lines()
+        assert "prepare: waiting for the Claude API: daily_cap" in lines, lines
+        waiting[0] = None
+        await settle(rig, lambda: bool(prepared_notices(channel)), limit=80)
+        assert not any(line.startswith("prepare:") for line in sup.health.status_lines())
+
+    assert prepare_runs(rig.db) == [("completed", None, None)]
+    assert len(prepared_notices(channel)) == 1
+
+
+class WaitsOnce(Model):
+    """The hosted model refuses before any inference (a daily cap), then answers normally."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waited = 0
+
+    def answer(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if self.waited == 0:
+            self.waited += 1
+            raise HostedWait(WaitReason.DAILY_CAP)
+        return super().answer(messages, info)
+
+
+async def test_a_hosted_wait_is_an_unavailable_run_with_its_reason_and_the_step_is_retried(
+    tmp_path: Path,
+) -> None:
+    """D1.7e items 3 and 8: the same deferral as a refused connection, and the stored failure
+    says the model (not "the local model") is unavailable and why, by reason code only."""
+    scripted = WaitsOnce()
+    rig, channel = await world(tmp_path, scripted.build())
+    (obligation,) = query(rig.db, "SELECT obligation_id FROM obligations")
+    oid = str(obligation[0])
+
+    async with running(rig.supervisor(OWNER)):
+        await rig.vt.run_for(timedelta(minutes=2))
+        assert prepare_runs(rig.db) == [
+            ("unavailable", "source_unavailable", f"prepare-retry:{oid}:1:1")
+        ]
+        (message,) = query(
+            rig.db,
+            "SELECT failure_message FROM runs WHERE prompt_version = ?",
+            PREPARE_PROMPT_VERSION,
+        )
+        assert message[0] == "the model is unavailable: daily_cap"
+        await rig.vt.run_for(timedelta(minutes=30))
+
+    assert prepare_runs(rig.db)[-1] == ("completed", None, None)
     assert len(prepared_notices(channel)) == 1
 
 

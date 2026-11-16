@@ -66,6 +66,7 @@ from pa.agents.handoff import (
     request_key,
     request_key_prefix,
 )
+from pa.agents.hosted_wait import HostedWait
 from pa.agents.runtime import NextStepService
 from pa.channel.confirmations import TelegramConfirmations, confirmation_request
 from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
@@ -302,8 +303,11 @@ def _failure_of(exc: BaseException) -> tuple[RunStatus, Failure]:
             category=ErrorCategory.BUDGET_EXHAUSTED, message="the preparation ran out of time"
         )
     if isinstance(exc, ModelAPIError):
+        # The reason code of a hosted wait is one of a fixed set, so it is safe to store; the
+        # message of any other model error is not, and stays out.
+        reason = f": {exc.reason.value}" if isinstance(exc, HostedWait) else ""
         return RunStatus.UNAVAILABLE, Failure(
-            category=ErrorCategory.SOURCE_UNAVAILABLE, message="the local model is unavailable"
+            category=ErrorCategory.SOURCE_UNAVAILABLE, message=f"the model is unavailable{reason}"
         )
     return RunStatus.FAILED, Failure(
         category=ErrorCategory.VERIFIER_FAILED, message="the preparation run failed"

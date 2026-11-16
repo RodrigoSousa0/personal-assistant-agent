@@ -117,3 +117,47 @@ async def test_the_briefing_step_sends_one_briefing_after_quiet_hours_across_tic
         sum(t.startswith("\U0001f4c5 Daily briefing") for t in texts) == 1
     )  # 180 ticks, one briefing
     assert set(states) == {"confirmed"}
+
+
+@pytest.mark.anyio
+async def test_a_hosted_wait_sends_the_briefing_by_code_without_asking_the_model(
+    tmp_path: Path,
+) -> None:
+    """D1.7e items 1 and 2, briefing: while the hosted model is not taking calls the briefing
+    still goes out, composed by code, with no call made or counted and the reason named; once the
+    reason ends the next day's briefing asks the model and the line goes."""
+    from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    from pa.agents.hosted_wait import HostedWait, WaitReason
+
+    asked: list[int] = []
+
+    def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        asked.append(1)
+        return ModelResponse(parts=[TextPart("Good morning.")])
+
+    model = FunctionModel(answer)
+    waiting: list[HostedWait | None] = [HostedWait(WaitReason.MONTHLY_BUDGET)]
+    model.current_wait = lambda: waiting[0]  # type: ignore[attr-defined]  # the wait accessor
+    rig, channel = night_rig(tmp_path, start=END + timedelta(minutes=1), briefing=True)
+    rig.parts.briefing = lambda store: BriefingDeps(model=model, weekly=False)
+    with sqlite3.connect(tmp_path / "pa.db") as conn:
+        due = TimeWindow(start=END + timedelta(hours=2), uncertain=False)
+        conn.execute("UPDATE obligations SET due_json = ?", (due.model_dump_json(),))
+
+    async with running(rig.supervisor(WORLD_OWNER)) as sup:
+        await rig.vt.run_for(timedelta(hours=3))
+        texts = [r.text for r in channel.adapter.log]
+        used = rows(sup.store, "SELECT COALESCE(MAX(calls_used), 0) AS used FROM episodes")
+        lines = sup.health.status_lines()
+        assert sum(t.startswith("📅 Daily briefing") for t in texts) == 1
+        assert asked == [] and used[0]["used"] == 0
+        assert "briefing: waiting for the Claude API: monthly_budget" in lines, lines
+        waiting[0] = None
+        with sqlite3.connect(tmp_path / "pa.db") as conn:
+            due = TimeWindow(start=END + timedelta(days=1, hours=2), uncertain=False)
+            conn.execute("UPDATE obligations SET due_json = ?", (due.model_dump_json(),))
+        await rig.vt.run_for(timedelta(hours=26))
+        assert len(asked) == 1  # the next day's briefing asked the model once
+        assert not any(x.startswith("briefing:") for x in sup.health.status_lines())

@@ -41,6 +41,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 from pa.agents import hosted_llm, llm
 from pa.agents.hosted_llm import HostedAnthropicModel, build_hosted_model
 from pa.agents.hosted_usage import USAGE_FILE, month_summary
+from pa.agents.hosted_wait import HostedWait
 from pa.agents.llm import is_guarded_model, role_settings
 from pa.agents.request_guard import observe_requests
 from pa.agents.tokens import (
@@ -57,6 +58,9 @@ from pa.core.results import ErrorCategory, PaError
 from pa.ops.config import Settings
 
 MODEL = "claude-haiku-5-5"
+# A refusal before inference is a `HostedWait` since D1.7e (budget, cap, pause, key, credit, usage
+# file); every other failure is still a `PaError`. Both carry `.category`.
+REFUSED = (PaError, HostedWait)
 KEY = "sk-ant-" + "sentinel" * 5  # built at runtime: not a real-looking literal
 OTHER_CREDENTIAL = "other-" * 8  # a stand-in for an unrelated credential in the environment
 T0 = datetime(2026, 11, 15, 12, tzinfo=UTC)
@@ -166,7 +170,7 @@ async def ask(
 
 
 def category_of(exc: BaseException) -> ErrorCategory:
-    if isinstance(exc, PaError):
+    if isinstance(exc, PaError | HostedWait):
         return exc.category
     assert isinstance(exc, ModelConnectionError)  # a connect failure is known not sent
     return ErrorCategory.SOURCE_UNAVAILABLE
@@ -218,7 +222,7 @@ def test_a_missing_empty_or_blank_key_is_permission_denied_and_builds_no_local_m
     monkeypatch.setattr(llm, "_AdmittedOllamaModel", forbidden)
     monkeypatch.setattr(llm, "AsyncOpenAI", forbidden)
     monkeypatch.setattr(hosted_llm, "read_api_key", lambda: key)
-    with pytest.raises(PaError) as exc:
+    with pytest.raises(REFUSED) as exc:
         llm.build_agent_model(settings_for(tmp_path))
     assert exc.value.category is ErrorCategory.PERMISSION_DENIED
 
@@ -249,7 +253,7 @@ async def test_the_key_appears_only_in_the_api_key_header(
     api = Api(ok(), err(401, "authentication_error", f"invalid x-api-key {KEY}"))
     model = make(tmp_path, api)
     await ask(model, "plain question")
-    with pytest.raises(PaError) as exc:
+    with pytest.raises(REFUSED) as exc:
         await ask(model, "plain question")
     assert exc.value.category is ErrorCategory.PERMISSION_DENIED
     for request in api.requests:
@@ -285,7 +289,7 @@ def test_a_model_that_cannot_be_forced_or_unthought_is_refused_from_the_profile(
     if admitted:
         assert make(tmp_path, api, claude_model=name).model_name == name
         return
-    with pytest.raises(PaError) as exc:
+    with pytest.raises(REFUSED) as exc:
         make(tmp_path, api, claude_model=name)
     assert exc.value.category is ErrorCategory.INVALID_INPUT
     assert api.requests == []
@@ -601,7 +605,7 @@ async def test_every_failure_is_one_wire_request_and_one_typed_failure(
     monkeypatch.setattr(hosted_llm, "read_api_key", lambda: KEY)
     monkeypatch.setattr(hosted_llm, "_default_transport", lambda: api.transport)
     model = llm.build_agent_model(settings_for(tmp_path))
-    with pytest.raises((PaError, ModelConnectionError)) as exc:
+    with pytest.raises((PaError, HostedWait, ModelConnectionError)) as exc:
         await ask(model)  # type: ignore[arg-type]  # build_agent_model returns the hosted class here
     assert len(api.requests) == 1
     assert category_of(exc.value) is category
@@ -617,10 +621,10 @@ async def test_retries_other_than_zero_and_streaming_are_refused_before_the_wire
     for retries in (1, 2, True, None):
         settings = role_settings(thinking=False, max_tokens=64, timeout_s=3.0)
         settings["max_retries"] = retries  # type: ignore[typeddict-item]
-        with pytest.raises(PaError) as exc:
+        with pytest.raises(REFUSED) as exc:
             await ask(model, settings=settings)
         assert exc.value.category is ErrorCategory.INVALID_INPUT
-    with pytest.raises(PaError) as exc:
+    with pytest.raises(REFUSED) as exc:
         async with model.request_stream(
             messages(),
             role_settings(thinking=False, max_tokens=64, timeout_s=3.0),
@@ -645,7 +649,7 @@ async def test_a_structured_output_repair_is_a_new_call_through_every_guard(tmp_
     assert usage_file(tmp_path)["calls"] == 2
     capped_api = Api(ok('{"wrong": 1}'), ok('{"text": "fixed"}'))
     capped = make(tmp_path / "capped", capped_api, claude_calls_per_day=1)
-    with pytest.raises(PaError) as exc:
+    with pytest.raises(REFUSED) as exc:
         await Agent(capped, output_type=NativeOutput(Answer), retries=1).run(
             "q", model_settings=role_settings(thinking=False, max_tokens=64, timeout_s=30.0)
         )
@@ -676,7 +680,7 @@ async def test_a_budget_refusal_is_its_own_failure_and_never_falls_back(
         ),
         encoding="utf-8",
     )
-    with pytest.raises(PaError) as exc:
+    with pytest.raises(REFUSED) as exc:
         await ask(model)
     assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
     assert api.requests == []
@@ -688,7 +692,7 @@ async def test_a_damaged_usage_file_refuses_every_call_before_the_wire(tmp_path:
     model = make(tmp_path, api)
     (tmp_path / USAGE_FILE).write_text("{broken", encoding="utf-8")
     for _ in range(2):
-        with pytest.raises(PaError) as exc:
+        with pytest.raises(REFUSED) as exc:
             await ask(model)
         assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
     assert api.requests == [] and (tmp_path / USAGE_FILE).read_text(encoding="utf-8") == "{broken"
@@ -699,23 +703,25 @@ async def test_a_damaged_usage_file_refuses_every_call_before_the_wire(tmp_path:
     ("header", "pause_s"),
     [
         ("30", 30),
-        ("0", 0),
+        ("0", 60),
         ("99999999999", 3600),
-        ("Wed, 21 Oct 2026 07:28:00 GMT", 0),
-        ("1.5", 0),
-        ("-5", 0),
-        ("", 0),
-        ("30s", 0),
+        ("Wed, 21 Oct 2026 07:28:00 GMT", 60),
+        ("1.5", 60),
+        ("-5", 60),
+        ("", 60),
+        ("30s", 60),
     ],
 )
 async def test_a_429_with_retry_after_pauses_later_calls_locally(
     tmp_path: Path, header: str, pause_s: int
 ) -> None:
-    """Item 16: whole seconds only, clamped to an hour; any other form means no pause."""
+    """Item 16, as changed by the D1.7e review: whole seconds, clamped to an hour. A zero, a
+    date or any other form is one minute, never no pause: with no pause every queued window
+    would be leased, refused and deferred until its attempts ran out."""
     clock = VirtualClock(T0)
     api = Api(err(429, "rate_limit_error", headers={"retry-after": header}), ok())
     model = make(tmp_path, api, clock=clock)
-    with pytest.raises(PaError):
+    with pytest.raises(REFUSED):
         await ask(model)
     assert len(api.requests) == 1
     if pause_s == 0:
@@ -724,7 +730,7 @@ async def test_a_429_with_retry_after_pauses_later_calls_locally(
         return
     for waited in (0, pause_s - 1):
         clock.advance(timedelta(seconds=waited))
-        with pytest.raises(PaError) as exc:
+        with pytest.raises(REFUSED) as exc:
             await ask(model)
         assert exc.value.category is ErrorCategory.RATE_LIMITED
         assert len(api.requests) == 1  # refused locally, nothing on the wire
@@ -737,7 +743,7 @@ async def test_a_429_with_retry_after_pauses_later_calls_locally(
 async def test_retry_after_on_other_statuses_is_ignored(tmp_path: Path) -> None:
     api = Api(err(529, "overloaded_error", headers={"retry-after": "60"}), ok())
     model = make(tmp_path, api)
-    with pytest.raises(PaError):
+    with pytest.raises(REFUSED):
         await ask(model)
     await ask(model)
     assert len(api.requests) == 2
@@ -754,13 +760,13 @@ async def test_the_daily_cap_puts_exactly_n_calls_on_the_wire_under_concurrency(
     api = Api()
     model = make(tmp_path, api, clock=clock, claude_calls_per_day=3)
     results = await asyncio.gather(*(ask(model, f"q{i}") for i in range(8)), return_exceptions=True)
-    refused = [r for r in results if isinstance(r, PaError)]
+    refused = [r for r in results if isinstance(r, REFUSED)]
     assert len(api.requests) == 3
     assert len(refused) == 5
     assert {r.category for r in refused} == {ErrorCategory.RATE_LIMITED}
     # A refused call used no slot: the window is the three calls, and it slides.
     clock.advance(timedelta(hours=12))
-    with pytest.raises(PaError):
+    with pytest.raises(REFUSED):
         await ask(model)
     clock.advance(timedelta(hours=12, seconds=1))
     await ask(model)
@@ -782,7 +788,7 @@ async def test_a_budget_refusal_uses_no_daily_slot(tmp_path: Path) -> None:
     path = tmp_path / USAGE_FILE
     path.write_text(json.dumps(spent), encoding="utf-8")
     for _ in range(3):
-        with pytest.raises(PaError) as exc:
+        with pytest.raises(REFUSED) as exc:
             await ask(model)
         assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
     path.unlink()  # the owner's reset
@@ -857,7 +863,7 @@ async def test_a_reply_without_usable_usage_leaves_the_reservation(
 )
 async def test_an_error_status_releases_the_reservation(tmp_path: Path, reply: Any) -> None:
     model = make(tmp_path, Api(reply))
-    with pytest.raises(PaError):
+    with pytest.raises(REFUSED):
         await ask(model)
     held = usage_file(tmp_path)
     assert (held["calls"], held["input_tokens"], held["output_tokens"], held["spend_nano"]) == (
@@ -877,7 +883,7 @@ async def test_a_failure_after_the_request_left_keeps_the_reservation(
 ) -> None:
     """The request may have been processed and billed, so the worst case stands."""
     model = make(tmp_path, Api(failure))
-    with pytest.raises(PaError):
+    with pytest.raises(REFUSED):
         await ask(model, max_tokens=256)
     held = usage_file(tmp_path)
     assert held["calls"] == 1 and held["output_tokens"] == 256
@@ -924,7 +930,7 @@ async def test_a_second_model_on_the_folder_sees_the_first_ones_spend(tmp_path: 
     two_api = Api()
     two = make(tmp_path, two_api, claude_monthly_budget_usd_cents=100)
     await ask(one)
-    with pytest.raises(PaError) as exc:
+    with pytest.raises(REFUSED) as exc:
         await ask(two)
     assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
     assert two_api.requests == []
@@ -1047,7 +1053,7 @@ async def test_a_file_or_binary_part_is_refused_before_anything_is_fetched(
     monkeypatch.setattr(anthropic_models, "download_item", record)
     api = Api()
     model = make(tmp_path, api)
-    with pytest.raises(PaError) as caught:
+    with pytest.raises(REFUSED) as caught:
         await model.request(
             _file_parts()[name],
             role_settings(thinking=False, max_tokens=64, timeout_s=30.0),
@@ -1064,11 +1070,11 @@ async def test_an_absurd_retry_after_is_a_pause_of_an_hour_not_an_error(tmp_path
     clock = VirtualClock(T0)
     api = Api(err(429, "rate_limit_error", headers={"retry-after": "9" * 5000}), ok())
     model = make(tmp_path, api, clock=clock)
-    with pytest.raises(PaError) as first:
+    with pytest.raises(REFUSED) as first:
         await ask(model)
     assert first.value.category is ErrorCategory.RATE_LIMITED
     clock.advance(timedelta(minutes=59))
-    with pytest.raises(PaError) as paused:
+    with pytest.raises(REFUSED) as paused:
         await ask(model)
     assert paused.value.category is ErrorCategory.RATE_LIMITED
     assert len(api.requests) == 1  # the pause refused the second call before the wire
@@ -1083,7 +1089,7 @@ async def test_counting_tokens_on_the_provider_is_refused_without_a_request(
 ) -> None:
     api = Api()
     model = make(tmp_path, api)
-    with pytest.raises(PaError) as caught:
+    with pytest.raises(REFUSED) as caught:
         await model.count_tokens(messages(), None, ModelRequestParameters())
     assert caught.value.category is ErrorCategory.INVALID_INPUT
     assert api.requests == []
