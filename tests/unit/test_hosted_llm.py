@@ -39,7 +39,7 @@ from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from pa.agents import hosted_llm, llm
-from pa.agents.hosted_llm import HostedAnthropicModel, build_hosted_model
+from pa.agents.hosted_llm import HostedAnthropicModel, HostedUnavailable, build_hosted_model
 from pa.agents.hosted_usage import USAGE_FILE, month_summary
 from pa.agents.hosted_wait import HostedWait
 from pa.agents.llm import is_guarded_model, role_settings
@@ -59,8 +59,9 @@ from pa.ops.config import Settings
 
 MODEL = "claude-haiku-5-5"
 # A refusal before inference is a `HostedWait` since D1.7e (budget, cap, pause, key, credit, usage
-# file); every other failure is still a `PaError`. Both carry `.category`.
-REFUSED = (PaError, HostedWait)
+# file); an outage is `HostedUnavailable` (a model-library error, like the local model's, since
+# D1.7d); every other failure is a `PaError`. All three carry `.category`.
+REFUSED = (PaError, HostedWait, HostedUnavailable)
 KEY = "sk-ant-" + "sentinel" * 5  # built at runtime: not a real-looking literal
 OTHER_CREDENTIAL = "other-" * 8  # a stand-in for an unrelated credential in the environment
 T0 = datetime(2026, 11, 15, 12, tzinfo=UTC)
@@ -170,7 +171,7 @@ async def ask(
 
 
 def category_of(exc: BaseException) -> ErrorCategory:
-    if isinstance(exc, PaError | HostedWait):
+    if isinstance(exc, PaError | HostedWait | HostedUnavailable):
         return exc.category
     assert isinstance(exc, ModelConnectionError)  # a connect failure is known not sent
     return ErrorCategory.SOURCE_UNAVAILABLE
@@ -605,7 +606,7 @@ async def test_every_failure_is_one_wire_request_and_one_typed_failure(
     monkeypatch.setattr(hosted_llm, "read_api_key", lambda: KEY)
     monkeypatch.setattr(hosted_llm, "_default_transport", lambda: api.transport)
     model = llm.build_agent_model(settings_for(tmp_path))
-    with pytest.raises((PaError, HostedWait, ModelConnectionError)) as exc:
+    with pytest.raises((PaError, HostedWait, HostedUnavailable, ModelConnectionError)) as exc:
         await ask(model)  # type: ignore[arg-type]  # build_agent_model returns the hosted class here
     assert len(api.requests) == 1
     assert category_of(exc.value) is category
@@ -844,7 +845,7 @@ async def test_a_reply_without_usable_usage_leaves_the_reservation(
         observe_requests(
             lambda accounting, body: estimates.append(accounting.estimated_input_tokens)
         ),
-        contextlib.suppress(PaError),
+        contextlib.suppress(*REFUSED),
     ):  # an unreadable reply may fail too; the reservation stays
         await ask(model, max_tokens=256)
     held = usage_file(tmp_path)
@@ -1272,3 +1273,30 @@ async def test_ordinary_data_in_a_tool_result_is_still_sent(tmp_path: Path) -> N
         ModelRequestParameters(),
     )
     assert len(api.requests) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "reply",
+    [
+        err(500, "api_error"),
+        err(529, "overloaded_error"),
+        httpx2.ReadTimeout("slow"),
+        httpx2.Response(200, content=b"<html>"),
+    ],
+    ids=["500", "529", "read-timeout", "not-json"],
+)
+async def test_an_outage_is_the_model_librarys_error_class_the_roles_already_handle(
+    tmp_path: Path, reply: Any
+) -> None:
+    """D1.7d: the roles that catch `ModelAPIError` (owner facts, the skill learner, chat) give
+    the work back or say "unavailable" only if the hosted outage is one. It still carries the
+    typed category and no text of the reply, and it is never mistaken for a `PaError`."""
+    from pydantic_ai.exceptions import ModelAPIError
+
+    model = make(tmp_path, Api(reply))
+    with pytest.raises(HostedUnavailable) as caught:
+        await ask(model)
+    assert isinstance(caught.value, ModelAPIError) and not isinstance(caught.value, PaError)
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert caught.value.__context__ is None and KEY not in chain_text(caught.value)

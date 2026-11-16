@@ -87,6 +87,30 @@ _MESSAGES: dict[ErrorCategory, str] = {
 }
 
 
+class HostedUnavailable(ModelAPIError):
+    """The provider could not give an answer: a 5xx, an overloaded reply, a lost connection, a
+    timeout, or a reply that is not a message.
+
+    A `ModelAPIError` and not a `PaError`, like `HostedWait` and like the failure of the local
+    model (an HTTP error, a lost connection): every role already handles that class by giving the
+    work back (owner facts, the skill learner), by the unavailable sentence (chat) or by its own
+    failure record (triage, digest, labeller). A `PaError` here slipped past those handlers and
+    ended a background pass with an exception (D1.7d). `category` is the typed category, for code
+    that reports it; the message is fixed and holds nothing from the reply."""
+
+    category: ErrorCategory = ErrorCategory.SOURCE_UNAVAILABLE
+
+    def __init__(self, model_name: str, message: str | None = None) -> None:
+        super().__init__(model_name, message or _MESSAGES[ErrorCategory.SOURCE_UNAVAILABLE])
+
+
+def _unavailable_or(model_name: str, category: ErrorCategory) -> PaError | HostedUnavailable:
+    """The failure for a category: the model-library type for "unavailable", else a `PaError`."""
+    if category is ErrorCategory.SOURCE_UNAVAILABLE:
+        return HostedUnavailable(model_name)
+    return PaError(category, _MESSAGES[category])
+
+
 def read_api_key() -> str | None:
     """The stored key, from the keyring wrapper. A named seam: tests replace it."""
     return open_windows_secret_store().get(HOSTED_KEY_NAME)
@@ -426,7 +450,7 @@ class HostedAnthropicModel(AnthropicModel):
             except Exception as exc:
                 failure = self._failure(exc, call)
             else:
-                failure = self._reply_failure(call)
+                failure = self._reply_failure(call, self.model_name)
             self._settle(call)
         finally:
             _call.reset(token)
@@ -435,9 +459,7 @@ class HostedAnthropicModel(AnthropicModel):
         if failure is not None:
             raise failure
         if response is None:  # unreachable: a call without a failure has a response
-            raise PaError(
-                ErrorCategory.SOURCE_UNAVAILABLE, _MESSAGES[ErrorCategory.SOURCE_UNAVAILABLE]
-            )
+            raise HostedUnavailable(self.model_name)
         return response
 
     @asynccontextmanager
@@ -484,11 +506,9 @@ class HostedAnthropicModel(AnthropicModel):
         if status is not None and not 200 <= status < 300:
             category = classify_status(status, _error_type(call.raw))
             wait = self._wait_learned(category)
-            return wait if wait is not None else PaError(category, _MESSAGES[category])
+            return wait if wait is not None else _unavailable_or(self.model_name, category)
         if status is not None:  # a 2xx the framework could not use
-            return self._reply_failure(call) or PaError(
-                ErrorCategory.SOURCE_UNAVAILABLE, _MESSAGES[ErrorCategory.SOURCE_UNAVAILABLE]
-            )
+            return self._reply_failure(call, self.model_name) or HostedUnavailable(self.model_name)
         refusal = _find_pa_error(exc)
         if refusal is not None:
             return refusal
@@ -510,9 +530,7 @@ class HostedAnthropicModel(AnthropicModel):
             | TimeoutError
             | UnexpectedModelBehavior,
         ):
-            return PaError(
-                ErrorCategory.SOURCE_UNAVAILABLE, _MESSAGES[ErrorCategory.SOURCE_UNAVAILABLE]
-            )
+            return HostedUnavailable(self.model_name)
         return exc  # a bug in this code or a misuse: not for the failure taxonomy
 
     def _wait_learned(self, category: ErrorCategory) -> HostedWait | None:
@@ -536,13 +554,13 @@ class HostedAnthropicModel(AnthropicModel):
         return self._gate.current_wait()
 
     @staticmethod
-    def _reply_failure(call: _Call) -> PaError | None:
+    def _reply_failure(call: _Call, model_name: str) -> PaError | HostedUnavailable | None:
         raw = call.raw
         if not isinstance(raw, dict):
-            return PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the hosted reply is not a message")
+            return HostedUnavailable(model_name, "the hosted reply is not a message")
         fields = cast("dict[str, object]", raw)
         if fields.get("type") != "message" or fields.get("role") != "assistant":
-            return PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the hosted reply is not a message")
+            return HostedUnavailable(model_name, "the hosted reply is not a message")
         stop, content = fields.get("stop_reason"), fields.get("content")
         if (
             not isinstance(stop, str)

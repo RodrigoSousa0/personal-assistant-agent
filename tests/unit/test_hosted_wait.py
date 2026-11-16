@@ -38,6 +38,7 @@ from tests.unit.test_hosted_llm import (
 )
 
 from pa.agents import hosted_llm, llm
+from pa.agents.hosted_llm import HostedUnavailable
 from pa.agents.hosted_usage import USAGE_FILE
 from pa.agents.hosted_wait import FALLBACK_KEY, HostedWait, LateHostedModel, WaitReason
 from pa.agents.llm import close_agent_model, is_guarded_model, model_wait, role_settings
@@ -288,7 +289,7 @@ async def test_a_folder_that_cannot_hold_the_usage_file_is_a_usage_wait(tmp_path
 async def test_other_failures_are_not_waits_and_set_no_wait(tmp_path: Path, reply: Any) -> None:
     api = Api(reply, ok())
     model = make(tmp_path, api)
-    with pytest.raises((PaError, ModelConnectionError)) as caught:
+    with pytest.raises((PaError, HostedUnavailable, ModelConnectionError)) as caught:
         await ask(model)
     assert not isinstance(caught.value, HostedWait)
     assert model.current_wait() is None
