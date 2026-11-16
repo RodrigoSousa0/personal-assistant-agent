@@ -700,19 +700,21 @@ async def test_a_damaged_usage_file_refuses_every_call_before_the_wire(tmp_path:
     ("header", "pause_s"),
     [
         ("30", 30),
-        ("0", 0),
+        ("0", 60),
         ("99999999999", 3600),
-        ("Wed, 21 Oct 2026 07:28:00 GMT", 0),
-        ("1.5", 0),
-        ("-5", 0),
-        ("", 0),
-        ("30s", 0),
+        ("Wed, 21 Oct 2026 07:28:00 GMT", 60),
+        ("1.5", 60),
+        ("-5", 60),
+        ("", 60),
+        ("30s", 60),
     ],
 )
 async def test_a_429_with_retry_after_pauses_later_calls_locally(
     tmp_path: Path, header: str, pause_s: int
 ) -> None:
-    """Item 16: whole seconds only, clamped to an hour; any other form means no pause."""
+    """Item 16, as changed by the D1.7e review: whole seconds, clamped to an hour. A zero, a
+    date or any other form is one minute, never no pause: with no pause every queued window
+    would be leased, refused and deferred until its attempts ran out."""
     clock = VirtualClock(T0)
     api = Api(err(429, "rate_limit_error", headers={"retry-after": header}), ok())
     model = make(tmp_path, api, clock=clock)

@@ -140,6 +140,18 @@ class LateHostedModel(WrapperModel):
         self._name = model_name
         self._inner: Model | None = None
         self._next_try: datetime | None = None
+        self._fault: tuple[ErrorCategory, str] | None = None
+
+    # `WrapperModel` is a dataclass over `wrapped`, which raises while there is no key: the
+    # generated `repr` and `eq` would raise with it.
+    def __repr__(self) -> str:
+        return f"LateHostedModel(model_name={self._name!r}, built={self._inner is not None})"
+
+    def __eq__(self, other: object) -> bool:
+        return self is other
+
+    def __hash__(self) -> int:
+        return id(self)
 
     @property
     def inner(self) -> Model | None:
@@ -154,6 +166,11 @@ class LateHostedModel(WrapperModel):
     def _ready(self) -> Model | None:
         if self._inner is not None:
             return self._inner
+        if self._fault is not None:
+            # The settings do not change while the process runs, so neither does this answer.
+            # Raised on every look: reported once and then as `no_key` it would send the owner
+            # to store a key that is already there.
+            raise PaError(*self._fault)
         now = self._clock.now()
         if self._next_try is not None and now < self._next_try:
             return None
@@ -162,6 +179,7 @@ class LateHostedModel(WrapperModel):
             self._inner = self._build()
         except PaError as exc:
             if exc.category is not ErrorCategory.PERMISSION_DENIED:
+                self._fault = (exc.category, exc.failure.message)
                 raise
             return None
         return self._inner

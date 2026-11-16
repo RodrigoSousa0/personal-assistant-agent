@@ -26,21 +26,19 @@ FALLBACK: dict[str, dict[str, str]] = {
         # the turn took too long, none says to try again at once.
         "hosted_budget": (
             "The monthly budget for the Claude API is used up. I will answer again next month, "
-            "or sooner if you raise it."
+            "or after you raise it and restart `john run`."
         ),
         "hosted_cap": "Today's limit of Claude API calls is reached. I will answer again later.",
-        "hosted_pause": (
-            "The Claude API asked me to slow down. Please ask again in a few minutes."
-        ),
+        "hosted_pause": ("The Claude API asked me to slow down. Please ask again a little later."),
         "hosted_key": (
             "The Claude API key is missing or was refused. Run `john onboard claude` on your "
-            "computer."
+            "computer, then restart `john run`."
         ),
         "hosted_credit": (
             "The Claude API account has no credit left. Add credit in the Anthropic Console."
         ),
         "hosted_usage": (
-            "The usage file of the Claude API is damaged, so I stopped calling it. Run "
+            "The usage file of the Claude API cannot be used, so I stopped calling it. Run "
             "`john doctor` on your computer."
         ),
     },
@@ -55,23 +53,23 @@ FALLBACK: dict[str, dict[str, str]] = {
         "stale": "Estive offline quando perguntaste, por isso não respondi. Pergunta outra vez.",
         "hosted_budget": (
             "O orçamento mensal da API do Claude esgotou-se. Volto a responder no próximo mês, "
-            "ou antes se o aumentares."
+            "ou depois de o aumentares e reiniciares o `john run`."
         ),
         "hosted_cap": (
             "O limite diário de pedidos à API do Claude foi atingido. Volto a responder mais tarde."
         ),
         "hosted_pause": (
-            "A API do Claude pediu-me para abrandar. Pergunta outra vez daqui a uns minutos."
+            "A API do Claude pediu-me para abrandar. Pergunta outra vez um pouco mais tarde."
         ),
         "hosted_key": (
             "A chave da API do Claude falta ou foi recusada. Corre `john onboard claude` no teu "
-            "computador."
+            "computador e depois reinicia o `john run`."
         ),
         "hosted_credit": (
             "A conta da API do Claude ficou sem crédito. Adiciona crédito na Anthropic Console."
         ),
         "hosted_usage": (
-            "O ficheiro de utilização da API do Claude está danificado, por isso parei de a "
+            "O ficheiro de utilização da API do Claude não pode ser usado, por isso parei de a "
             "usar. Corre `john doctor` no teu computador."
         ),
     },

@@ -260,10 +260,12 @@ class _Gate:
         """The usage file or the monthly budget as a refusal for a call of this worst case, from
         a read-only look (`month_summary`), or `None` when the call fits.
 
-        The summary rounds the spend up to a cent, so this may call a budget spent up to a cent
-        before `reserve` would: the look only decides whether to lease work, and the last cent
-        stays unused. It is also how a refusal `reserve` already made is told from a file
-        fault, so a refused call is never mislabelled one."""
+        The look is coarser than `reserve`: the summary rounds the spend up to a cent, and the
+        caller asks about the largest call this project can make. So a budget can be called
+        spent while a little is left (a few cents on a dear model). That is the safe side: the
+        look only decides whether to lease work, and `reserve` stays exact for a call that is
+        made. It is also how a refusal `reserve` already made is told from a file fault, so
+        a refused call is never mislabelled one."""
         summary = month_summary(self.data_dir, self.clock, self.budget_cents)
         if summary.damaged:
             return HostedWait(WaitReason.USAGE_FILE, model_name=self.model)
@@ -332,10 +334,11 @@ class _Gate:
             return
         call.status = response.status_code
         if response.status_code == 429:
-            header = response.headers.get("retry-after")
-            pause = (
-                DEFAULT_PAUSE if header is None else timedelta(seconds=_retry_after_seconds(header))
-            )
+            # A 429 always pauses. Without the header, or with a zero, a date or any form this
+            # code does not read, it is the default: with no pause at all every queued window
+            # would be leased, refused and deferred until its attempts ran out.
+            seconds = _retry_after_seconds(response.headers.get("retry-after"))
+            pause = timedelta(seconds=seconds) if seconds else DEFAULT_PAUSE
             self.pause_until = self.clock.now() + pause
         body = await response.aread()  # may raise mid-body: the status above is already known
         if len(body) <= _MAX_REPLY_BYTES:

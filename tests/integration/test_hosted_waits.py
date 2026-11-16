@@ -25,6 +25,7 @@ from pa.agents.hosted_usage import USAGE_FILE
 from pa.agents.hosted_wait import HostedWait, LateHostedModel, WaitReason
 from pa.connectors.fake_provider import FakeItem, FakePage
 from pa.core.models import EventKind
+from pa.core.results import ErrorCategory, PaError
 from pa.ops.runtime import Supervisor, TriageDeps
 from tests.integration.test_run_supervisor import (
     NullLinker,
@@ -329,3 +330,49 @@ async def test_a_hosted_wait_holds_the_digest_pass_and_it_resumes_when_the_wait_
         await vt.run_for(timedelta(minutes=10))
         assert reached  # the pass looks again
         assert not any(x.startswith("digest:") for x in sup.health.status_lines())
+
+
+# --- review round ---------------------------------------------------------------------------------
+
+
+async def test_a_cap_reached_part_way_through_a_backlog_spends_no_attempt(tmp_path: Path) -> None:
+    """The supervisor asked whether the model takes calls once a pass, not before each window.
+    With a cap of two and four windows, the third was leased, refused and deferred with an
+    attempt spent; twelve of those fail a window."""
+    api = Api(ok(ANSWER))
+    rig, vt, _ = hosted_rig(
+        tmp_path, lambda vt: make(tmp_path, api, clock=vt.clock, claude_calls_per_day=2)
+    )
+    async with running(rig.supervisor()) as sup:
+        await vt.run_for(timedelta(minutes=5))
+        jobs = [j for j in sup.store.jobs.list_jobs(sup.ctx) if j.kind.value == "triage_window"]
+        line = next(x for x in sup.health.status_lines() if x.startswith("triage:"))
+        assert job_states(sup) == ["pending", "pending", "succeeded", "succeeded"]
+        waiting = [j for j in jobs if j.state.value == "pending"]
+        assert all(j.attempt == 0 and j.lease_owner is None for j in waiting)
+        assert len(api.requests) == 2
+        assert line == "triage: waiting for the Claude API: daily_cap", line
+        await vt.fast_forward(timedelta(hours=23, minutes=50))
+        await vt.run_for(timedelta(minutes=30))
+        assert job_states(sup) == ["succeeded"] * 4
+    assert len(api.requests) == 4  # every window read exactly once
+
+
+async def test_a_model_that_can_never_be_built_holds_the_work_and_says_why(tmp_path: Path) -> None:
+    """A late build fault escaped the pass. It must hold the work (nothing leased), keep the
+    supervisor running and name itself in the status."""
+
+    def build_broken(vt: VirtualTime) -> Model:
+        def build() -> Any:
+            raise PaError(ErrorCategory.INVALID_INPUT, "this Claude model cannot run here")
+
+        return LateHostedModel(build, vt.clock, "claude-opus-5-5")
+
+    rig, vt, _ = hosted_rig(tmp_path, build_broken)
+    async with running(rig.supervisor()) as sup:
+        await vt.run_for(timedelta(minutes=5))
+        jobs = [j for j in sup.store.jobs.list_jobs(sup.ctx) if j.kind.value == "triage_window"]
+        line = next(x for x in sup.health.status_lines() if x.startswith("triage:"))
+        assert job_states(sup) == ["pending"] * 4
+        assert all(j.attempt == 0 and j.lease_owner is None for j in jobs)
+        assert "invalid_input" in line and "no_key" not in line, line

@@ -1623,7 +1623,14 @@ class Supervisor:
         credit, usage file) neither fails nor spends an attempt on any window. The health line
         names the reason code; it is a note, not a failure, and the pass that finds the model open
         again clears it. Nothing is sent to ask."""
-        wait = None if model is None else model_wait(model)
+        try:
+            wait = None if model is None else model_wait(model)
+        except PaError as exc:
+            # The hosted model cannot be built at all (a Claude model the class does not run).
+            # Nothing is leased, and the status says what it is: a setting to fix, not a wait.
+            self.health.fail(name, f"the Claude API model cannot be used: {exc.category.value}")
+            self.health.set_model("unavailable")
+            return TRIAGE_UNAVAILABLE_WAIT_S
         if wait is None:
             return None
         detail = f"waiting for the Claude API: {wait.reason.value}"
@@ -1682,8 +1689,14 @@ class Supervisor:
         done: list[Job] = []
         unavailable = False
         model_failed = False
+        waiting = False
         runs = RunRepository(store.db)
         while not self._stopping:
+            # Asked before every lease, not once a pass: a cap or a budget reached part way
+            # through a backlog must not cost the next window an attempt.
+            if done and self._hold_for_model("triage", deps.model) is not None:
+                waiting = True
+                break
             await self._owner_first()
             async with self.model_lock:
                 with self._work():
@@ -1728,7 +1741,7 @@ class Supervisor:
                 log_activity("run", "model_unavailable")
             self.health.fail("triage", "model unavailable")
             self.health.set_model("unavailable")
-        else:
+        elif not waiting:  # while it waits, the note that names the reason stands
             self.health.ok("triage")
             if answered:  # only a job that succeeded proves the model answered
                 self.health.set_model("resident")

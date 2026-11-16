@@ -27,6 +27,7 @@ from pydantic_ai.exceptions import (
 from pydantic_ai.models.function import FunctionModel
 from tests.unit.test_hosted_llm import (
     KEY,
+    MODEL,
     T0,
     Api,
     ask,
@@ -408,3 +409,71 @@ async def test_a_key_the_builder_refuses_for_another_reason_is_not_hidden(
     model = LateHostedModel(build, clock, "claude-haiku-5-5")
     with pytest.raises(PaError):
         model_wait(model)
+
+
+# --- review round ---------------------------------------------------------------------------------
+
+
+def test_a_late_model_that_cannot_be_built_says_so_every_time_and_never_says_no_key() -> None:
+    """A builder fault that is not a missing key (a Claude model the class cannot run) was
+    raised once and then reported as `no_key` for the next minute."""
+    clock = VirtualClock(datetime(2026, 11, 15, 12, tzinfo=UTC))
+    built: list[int] = []
+
+    def build() -> Any:
+        built.append(1)
+        raise PaError(ErrorCategory.INVALID_INPUT, "this Claude model cannot run here")
+
+    late = LateHostedModel(build, clock, "claude-opus-5-5")
+    for _ in range(3):
+        with pytest.raises(PaError) as caught:
+            late.current_wait()
+        assert caught.value.category is ErrorCategory.INVALID_INPUT
+        assert not isinstance(caught.value, HostedWait)
+    assert built == [1]  # the fault is the configuration: asked once, remembered
+
+
+def test_a_late_model_with_no_key_can_be_printed_and_compared() -> None:
+    clock = VirtualClock(datetime(2026, 11, 15, 12, tzinfo=UTC))
+
+    def build() -> Any:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "no key")
+
+    late = LateHostedModel(build, clock, "claude-haiku-5-5")
+    assert "claude-haiku-5-5" in repr(late)
+    assert late == late and late != LateHostedModel(build, clock, "claude-haiku-5-5")
+    assert late in {late}
+
+
+def test_a_late_model_is_guarded_only_while_empty_or_holding_the_admitted_class(
+    tmp_path: Path,
+) -> None:
+    """The wrapper was guarded whatever it held. It may only vouch for the real hosted class."""
+    from pydantic_ai.models.anthropic import AnthropicModel
+    from pydantic_ai.providers.anthropic import AnthropicProvider
+
+    from pa.agents.llm import is_guarded_model
+
+    clock = VirtualClock(datetime(2026, 11, 15, 12, tzinfo=UTC))
+    real = make(tmp_path, Api(), clock=clock)
+
+    def no_key() -> Any:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "no key")
+
+    empty = LateHostedModel(no_key, clock, MODEL)
+    assert empty.current_wait() is not None and is_guarded_model(empty)
+
+    holding_real = LateHostedModel(lambda: real, clock, MODEL)
+    assert holding_real.current_wait() is None and is_guarded_model(holding_real)
+
+    plain = AnthropicModel(MODEL, provider=AnthropicProvider(anthropic_client=real.client))
+    holding_plain = LateHostedModel(lambda: plain, clock, MODEL)
+    holding_plain.current_wait()
+    assert holding_plain.inner is plain and not is_guarded_model(holding_plain)
+
+
+def test_the_sentences_for_a_key_and_a_budget_say_that_a_restart_is_needed() -> None:
+    """A key replaced after a refusal, or a raised budget, is read when `john run` starts."""
+    for language in ("en", "pt"):
+        assert "`john run`" in FALLBACK[language]["hosted_key"]
+        assert "`john run`" in FALLBACK[language]["hosted_budget"]

@@ -84,8 +84,10 @@ def is_guarded_model(model: Model) -> bool:
         return True
     # A hosted model can only exist once its module is loaded, so the default provider never
     # imports it (or the SDK) just to answer this.
-    if isinstance(model, LateHostedModel):
-        return True  # it only ever builds the hosted class through the guarded builder
+    if type(model) is LateHostedModel:
+        # Empty, it can send nothing. Built, it is guarded only if what it holds is.
+        inner = model.inner
+        return inner is None or is_guarded_model(inner)
     hosted = sys.modules.get("pa.agents.hosted_llm")
     return hosted is not None and hosted.is_guarded_hosted_model(model)
 
