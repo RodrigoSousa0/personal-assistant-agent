@@ -26,6 +26,7 @@ from pa.agents.owner_facts import (
     save_owner_facts,
 )
 from pa.core.ids import EventId
+from pa.core.results import ErrorCategory, PaError
 from pa.memory.notes import NoteKind, NoteSource
 from tests.integration.chat_support import Call, ChatRig, Script, make_rig, owner_ctx
 from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN
@@ -37,7 +38,7 @@ class FactsModel:
     """A scripted facts model: one JSON reply per call (the last repeats), and every prompt it
     was shown, so a test can read exactly what reached the model."""
 
-    def __init__(self, *replies: dict[str, object] | str) -> None:
+    def __init__(self, *replies: dict[str, object] | str | Exception) -> None:
         self.replies = replies
         self.prompts: list[str] = []
         self.instructions: list[str] = []
@@ -272,13 +273,29 @@ async def test_an_answer_that_is_not_the_typed_shape_saves_nothing_and_is_not_as
 async def test_a_model_that_is_down_is_tried_again_and_then_given_up_on(rig: ChatRig) -> None:
     await owner_turn(rig, "I am Sam.")
     state = PassState()
-    down = FactsModel(ConnectionError("no model"))  # type: ignore[arg-type]
+    down = FactsModel(ConnectionError("no model"))
     first = await run_pass(rig, down, state)
     assert first.unavailable and not first.worked
     second = await run_pass(rig, down, state)
     assert second.worked  # the second failure marks it failed, so the queue moves on
     third = await run_pass(rig, down, state)
     assert not third.worked and not third.unavailable and down.calls == 2
+
+
+async def test_a_typed_refusal_from_the_model_is_a_failed_read_and_not_an_exception(
+    rig: ChatRig,
+) -> None:
+    """The hosted model answers a provider refusal, or a request it will not take, with a
+    `PaError` (AD-34); a bad answer from the local model is `UnexpectedModelBehavior`. Both end
+    the same way: nothing saved and the message not asked again. Uncaught, the error ended the
+    pass and left the message marked as being attempted for good."""
+    await owner_turn(rig, "I am Sam.")
+    model = FactsModel(PaError(ErrorCategory.VERIFIER_FAILED, "the hosted model refused"))
+    done = await run_pass(rig, model)
+    assert done.worked and done.saved == 0 and not done.unavailable
+    again = await run_pass(rig, model)
+    assert not again.worked and model.calls == 1
+    assert rig.notes.list(owner_ctx()) == ()
 
 
 async def test_the_daily_cap_stops_the_calls(rig: ChatRig) -> None:

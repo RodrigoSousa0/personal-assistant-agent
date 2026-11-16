@@ -130,6 +130,11 @@ async def read_owner_facts(
                 model_settings=OWNER_FACTS.settings(timeout_s=CALL_TIMEOUT_S),
                 usage_limits=OWNER_FACTS.usage_limits(),
             )
+    except PaError as exc:
+        # The hosted model answers a provider refusal, or a request it will not take, with a
+        # typed failure where the local one gives a bad answer (AD-34). It is this read's
+        # result, like the two below; uncaught it ended the pass and left the mark behind.
+        return FactsRead((), 1, exc.category)
     except UnexpectedModelBehavior:
         return FactsRead((), 1, ErrorCategory.VERIFIER_FAILED)
     except (ModelAPIError, OSError):  # a refused connection and a timeout are both OSError
