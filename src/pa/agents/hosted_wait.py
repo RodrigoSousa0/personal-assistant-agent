@@ -170,7 +170,8 @@ class LateHostedModel(WrapperModel):
             # The settings do not change while the process runs, so neither does this answer.
             # Raised on every look: reported once and then as `no_key` it would send the owner
             # to store a key that is already there.
-            raise PaError(*self._fault)
+            category, message = self._fault
+            raise PaError(category, message)
         now = self._clock.now()
         if self._next_try is not None and now < self._next_try:
             return None
