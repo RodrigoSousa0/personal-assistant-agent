@@ -37,8 +37,9 @@ from pa.agents.agent_template import (
     owner_facts_template,
     skill_learner_template,
 )
-from pa.agents.hosted_usage import price_for
+from pa.agents.hosted_usage import MonthSummary, month_summary, price_for
 from pa.agents.owner_facts import OwnerFactsOutput
+from pa.agents.request_guard import INPUT_LIMIT
 from pa.agents.roles import (
     BRIEFER,
     CHAT,
@@ -53,6 +54,7 @@ from pa.agents.roles import (
 )
 from pa.agents.skill_learner import SkillLearnerOutput
 from pa.agents.tokens import estimate_chat_request
+from pa.core.clock import SystemClock
 from pa.core.models import SkillCandidateDraft, SpecialistDraft, TriageExtraction
 from pa.core.results import ErrorCategory, PaError
 from pa.ingest.digest import DIGEST_TEMPLATE_FILE, DigestExtraction
@@ -287,9 +289,10 @@ async def run_role(model: Model, case: RoleCase, model_name: str) -> RoleResult:
     return RoleResult(case.role, True, None, usage.input_tokens, usage.output_tokens, cost)
 
 
-def worst_case_nano(case: RoleCase, model_name: str) -> int:
-    """The most this role can cost: the input as the request estimator counts it, and every output
-    token of the card's cap, for each wire request the role makes."""
+def expected_nano(case: RoleCase, model_name: str) -> int:
+    """What this role costs when it answers at once: the input as the request estimator counts
+    it and the whole answer length, for each wire request the role then makes. An estimate that
+    leans high (answers are shorter than the cap), not a limit: see `worst_case_nano`."""
     schema = None if case.output is None else case.output.model_json_schema()
     estimate = estimate_chat_request(
         case.instructions,
@@ -300,6 +303,41 @@ def worst_case_nano(case: RoleCase, model_name: str) -> int:
     price = price_for(model_name)
     per_request = estimate * price.input_nano + case.card.max_output_tokens * price.output_nano
     return per_request * case.wire_requests
+
+
+def worst_case_nano(case: RoleCase, model_name: str) -> int:
+    """The most this role can cost: every request its card allows (a model that keeps calling a
+    tool is stopped there), each at the input cap and the whole answer length. That is also the
+    most the usage file reserves for one call, so the month's figure cannot pass it either."""
+    price = price_for(model_name)
+    per_request = INPUT_LIMIT * price.input_nano + case.card.max_output_tokens * price.output_nano
+    return per_request * case.card.request_limit
+
+
+@dataclass(frozen=True, slots=True)
+class Spent:
+    """What the run added to the month in the usage file: the calls of a role that failed after
+    the provider answered are in it, which the per-role lines cannot show."""
+
+    input_tokens: int
+    output_tokens: int
+    cost_nano: int
+
+
+def spent_between(before: MonthSummary, after: MonthSummary, results: list[RoleResult]) -> Spent:
+    """The difference of two readings of the usage file. When the file cannot say (it is damaged,
+    or the month turned during the run), the sum of the roles that passed."""
+    if before.damaged or after.damaged or before.month != after.month:
+        return Spent(
+            sum(r.input_tokens for r in results),
+            sum(r.output_tokens for r in results),
+            sum(r.cost_nano for r in results),
+        )
+    return Spent(
+        max(after.input_tokens - before.input_tokens, 0),
+        max(after.output_tokens - before.output_tokens, 0),
+        max(after.spend_nano - before.spend_nano, 0),
+    )
 
 
 def usd4(nano: int) -> str:
@@ -346,16 +384,25 @@ async def run_claude_probe(
 
     cases = role_cases()
     name = settings.claude_model
+    expected = sum(expected_nano(case, name) for case in cases)
     worst = sum(worst_case_nano(case, name) for case in cases)
     wire = sum(case.wire_requests for case in cases)
+    most = sum(case.card.request_limit for case in cases)
     emit(
-        f"This sends {len(cases)} synthetic requests ({wire} calls) to {HOSTED_MODEL_HOST}, "
-        f"model {name}. Nothing from your accounts is sent. Expected cost: at most {usd4(worst)} "
-        "(an estimate from the price table; the invoice is the truth)."
+        f"This sends {len(cases)} synthetic requests to {HOSTED_MODEL_HOST}, model {name}: "
+        f"{wire} calls when every role answers at once, never more than {most}. Nothing from "
+        f"your accounts is sent. Expected cost: about {usd4(expected)}, at most {usd4(worst)} "
+        "(estimates from the price table; the invoice is the truth)."
     )
     if ask("Send them? [y/N] ").strip().lower() not in {"y", "yes"}:
         emit("Cancelled. No request was sent.")
         return 1
+    clock = clock or SystemClock()
+
+    def month() -> MonthSummary:
+        return month_summary(settings.data_dir, clock, settings.claude_monthly_budget_usd_cents)
+
+    before = month()
     model = hosted_llm.build_hosted_model(
         settings, key_source=key_source, transport=transport, clock=clock, calibration=calibration
     )
@@ -373,12 +420,13 @@ async def run_claude_probe(
         await model.aclose()
     for case in cases[len(results) :]:
         emit(f"{case.role:<16} not run")
-    total = sum(r.cost_nano for r in results)
+    spent = spent_between(before, month(), results)
     passed = sum(r.passed for r in results)
+    if passed < len(results):
+        emit("The total is what the usage file counted, the calls of a failed role included.")
     emit(
         f"{'total':<16} {passed}/{len(cases)} passed  "
-        f"in={sum(r.input_tokens for r in results)} out={sum(r.output_tokens for r in results)}  "
-        f"cost={usd4(total)}"
+        f"in={spent.input_tokens} out={spent.output_tokens}  cost={usd4(spent.cost_nano)}"
     )
     if stopped:
         emit("Stopped at the first refused key; the later roles were not asked.")

@@ -15,6 +15,7 @@ from pydantic_ai import models
 from tests.integration.hosted_support import (
     Wire,
     err,
+    ok,
     reply_json,
     reply_text,
     reply_tool,
@@ -22,6 +23,8 @@ from tests.integration.hosted_support import (
 from tests.unit.test_hosted_llm import KEY, T0, settings_for
 
 from pa.agents import hosted_llm
+from pa.agents.hosted_usage import price_for
+from pa.agents.request_guard import INPUT_LIMIT
 from pa.agents.roles import (
     BRIEFER,
     CHAT,
@@ -37,6 +40,7 @@ from pa.agents.tokens import Calibration
 from pa.app import CLAUDE_PROBE, build_parser
 from pa.core.clock import VirtualClock
 from pa.core.results import ErrorCategory, PaError
+from pa.ops import hosted_check
 from pa.ops.config import Settings
 from pa.ops.hosted_check import (
     role_cases,
@@ -221,11 +225,57 @@ async def test_the_cost_is_stated_before_the_question_and_the_actual_stays_under
     assert run.log[order[0]].startswith("This sends") and run.log[order[1]].startswith("ASK")
     statement = run.log[order[0]]
     assert "api.anthropic.com" in statement and "claude-haiku-5-5" in statement
-    assert "9 synthetic requests (11 calls)" in statement and "at most $" in statement
+    assert "9 synthetic requests" in statement and "11 calls when every role" in statement
     assert run.log[order[1]].endswith("[y/N] ")  # the default is written as the capital N
-    stated = float(statement.split("at most $")[1].split(" ")[0])
+    about, stated = stated_costs(statement)
     total = float(run.log[-1].split("cost=$")[1])
-    assert 0 < total <= stated
+    assert 0 < total <= about <= stated
+
+
+def stated_costs(statement: str) -> tuple[float, float]:
+    """The two figures of the cost statement: the expected cost and the most it can be."""
+    about = float(statement.split("about $")[1].split(",")[0])
+    most = float(statement.split("at most $")[1].split(" ")[0])
+    return about, most
+
+
+def looping_chat_wire() -> Wire:
+    """As `good_replies`, but the chat model calls its tool on every request, each one as long as
+    the limits allow, until the role card stops it. The chat is told apart by its instructions,
+    so however many calls it makes, the other roles still get their own replies."""
+    good = good_replies()
+    others = [*good[:4], *good[6:]]
+    dear = {"input_tokens": INPUT_LIMIT, "output_tokens": CHAT.max_output_tokens}
+    call = {"type": "tool_use", "id": "toolu_loop", "name": "_synthetic_clock", "input": {}}
+
+    def answer(request: Any) -> Any:
+        if hosted_check.CHAT_INSTRUCTIONS in request.content.decode("utf-8"):
+            return ok(content=[call], stop="tool_use", usage=dear)
+        return others.pop(0)
+
+    return Wire(answer)
+
+
+async def test_a_chat_that_keeps_calling_its_tool_stays_inside_the_stated_calls_and_cost(
+    tmp_path: Path,
+) -> None:
+    """Review: "at most" counted two chat calls, and the role card allows eight. The statement
+    now names the most calls the cards allow and prices each at the caps; the total is what the
+    usage file counted, so the calls of the role that failed are in it."""
+    run = Run(tmp_path, looping_chat_wire())
+    assert await run.go() == 1
+    statement = next(line for line in run.log if line.startswith("This sends"))
+    most_calls = int(statement.split("never more than ")[1].split(".")[0])
+    assert 11 < len(run.wire.requests) <= most_calls
+    chat = next(line for line in run.log if line.startswith("chat"))
+    assert "FAIL  category=budget_exhausted" in chat
+    assert "8/9 passed" in run.log[-1] and "failed role included" in run.log[-2]
+    price = price_for("claude-haiku-5-5")
+    one_chat_call = INPUT_LIMIT * price.input_nano + CHAT.max_output_tokens * price.output_nano
+    chat_calls = len(run.wire.requests) - 9  # every other role made its usual calls
+    total = float(run.log[-1].split("cost=$")[1])
+    assert total >= chat_calls * one_chat_call / 1e9  # the failed role's calls are counted
+    assert total <= stated_costs(statement)[1]
 
 
 async def test_one_synthetic_request_per_role_with_pass_tokens_and_cost(tmp_path: Path) -> None:
@@ -321,13 +371,20 @@ def test_usd4_rounds_up_to_four_decimals() -> None:
     assert usd4(1_234_500_000) == "$1.2345"
 
 
-def test_the_worst_case_covers_every_wire_request_of_a_role() -> None:
+def test_the_most_a_role_can_cost_covers_every_call_its_card_allows() -> None:
     cases = {case.role: case for case in role_cases()}
-    single = worst_case_nano(cases["triage"], "claude-haiku-5-5")
-    assert single > 0
+    haiku = "claude-haiku-5-5"
+    for case in cases.values():
+        assert 0 < hosted_check.expected_nano(case, haiku) <= worst_case_nano(case, haiku)
     assert cases["specialist"].wire_requests == 2 and cases["chat"].wire_requests == 2
+    # A model that keeps calling a tool is stopped by the card, so the card sets the ceiling.
+    chat, triage = cases["chat"], cases["triage"]
+    assert worst_case_nano(chat, haiku) * triage.card.request_limit > (
+        worst_case_nano(triage, haiku) * 2
+    )
+    assert chat.card.request_limit > chat.wire_requests
     # A dearer model is stated dearer: the estimate follows the model that will be called.
-    assert worst_case_nano(cases["triage"], "claude-opus-5") > single
+    assert worst_case_nano(triage, "claude-opus-5") > worst_case_nano(triage, haiku)
 
 
 def test_the_parser_knows_the_claude_probe_and_the_help_names_stay_the_followup() -> None:
