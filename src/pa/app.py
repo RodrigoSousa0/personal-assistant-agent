@@ -278,7 +278,10 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
         help="forget what the token estimator learned and go back to its starting weights",
     )
 
-    probe = commands.add_parser("probe", help="measure the runtime or the local model")
+    probe = commands.add_parser(
+        "probe",
+        help="measure the runtime or the local model; `claude` checks the Claude API (asks first)",
+    )
     probe.add_argument("name", choices=(*PROBES, *LIVE_PROBES, WHATSAPP_PROBE, CLAUDE_PROBE))
     probe.add_argument("--out", type=Path, help="write the JSON report into this directory")
     probe.add_argument(

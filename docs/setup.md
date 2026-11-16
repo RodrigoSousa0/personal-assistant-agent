@@ -245,8 +245,10 @@ local call, and the other way round). No chat message can change it.
 2. **Turn it on** by adding one line to `.env`: `PA_MODEL_PROVIDER=anthropic`.
 3. **Check it.** `john doctor` and `john status` show the provider, the model and this month's
    estimated use; neither sends anything to the provider. `john probe claude` is the one live
-   check: it sends one synthetic request per role to the real API and prints pass or fail, tokens
-   and estimated cost. It needs the stored key, is a billable call and is run by you, on purpose.
+   check: it says how many calls it makes and the most they can cost, asks yes or no (the default
+   is no), sends one synthetic request per role to the real API and prints pass or fail, tokens
+   and the estimated cost the usage file counted. It needs the stored key, is a billable call
+   (a few cents at most on the default model) and is run by you, on purpose.
 
 **What is sent.** Every prompt John AI builds goes to `api.anthropic.com`. A prompt holds text from
 your chats, mail, calendar entries and notes, including text other people wrote. Nothing else is

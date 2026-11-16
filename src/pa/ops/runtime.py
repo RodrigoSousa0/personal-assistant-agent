@@ -2035,6 +2035,12 @@ class Supervisor:
         deps = self._ask
         if deps is None or not deps.owner_facts:
             return ASK_IDLE_S
+        # Asked before a message is marked: a hosted model that is not taking calls would refuse
+        # inside the read, which counts as a try, and two tries give a message up for good.
+        held = self._hold_for_model("owner_facts", deps.model)
+        if held is not None:
+            return held
+        self._model_open("owner_facts")
         wake = self._facts_wake = anyio.Event()
         await self._owner_first()
         if await self._parts.blocking(lambda: self._fresh_questions(deps, 1)):
@@ -2067,6 +2073,12 @@ class Supervisor:
         undos = None if deps is None else deps.skill_undos
         if deps is None or undos is None:
             return LEARNER_CHECK_S
+        # As for owner facts: a look that the hosted model would refuse is not started, so it
+        # is neither marked nor counted against the day.
+        held = self._hold_for_model("skill_learner", deps.model)
+        if held is not None:
+            return held
+        self._model_open("skill_learner")
         channel = self._channel
         await self._owner_first()
         if await self._parts.blocking(lambda: self._fresh_questions(deps, 1)):
