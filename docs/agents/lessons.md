@@ -145,7 +145,7 @@ machine. A gate started with a 60-minute background limit was stopped before it 
 On the real 4B model, one word decides whether a joke opens an invented skill. "just answer; never call skill" passed; "never skill" failed 3 of 3; adding "Why: phones." to the brevity rule brought the joke failures back in 4 of 8 runs.
 - **After any edit to `john.agent.md`, the pack header or a tool description**, the laptop reruns `tests/local/test_chat_local.py` three times before the change merges. Offline tests only pin the text.
 
-## A piped check reports the pipe, not the check (17 Nov 2026)
+## A piped check reports the pipe, not the check (16 Nov 2026)
 
 `uv run pytest ... | tail -3` exits with the status of `tail`. A run with one failing test came back "exit code 0" and was committed before the summary line was read.
 - **Read the summary line, not the exit code, of a piped check.** `1 failed, 7465 passed` is the result; "exit code 0" is not.
