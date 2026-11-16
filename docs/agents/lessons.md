@@ -144,3 +144,15 @@ machine. A gate started with a 60-minute background limit was stopped before it 
 
 On the real 4B model, one word decides whether a joke opens an invented skill. "just answer; never call skill" passed; "never skill" failed 3 of 3; adding "Why: phones." to the brevity rule brought the joke failures back in 4 of 8 runs.
 - **After any edit to `john.agent.md`, the pack header or a tool description**, the laptop reruns `tests/local/test_chat_local.py` three times before the change merges. Offline tests only pin the text.
+
+## A piped check reports the pipe, not the check (17 Nov 2026)
+
+`uv run pytest ... | tail -3` exits with the status of `tail`. A run with one failing test came back "exit code 0" and was committed before the summary line was read.
+- **Read the summary line, not the exit code, of a piped check.** `1 failed, 7465 passed` is the result; "exit code 0" is not.
+- **When the status must be machine-read,** drop the pipe or count the failures yourself (`grep -c "^FAILED"`).
+
+## An SDK's default HTTP client is not the project's (16 Nov 2026)
+
+Two SDK defaults were found the same day: the `anthropic` and `openai` default clients follow redirects, and a client built without `trust_env=False` reads proxy settings from the environment and, on Windows, from the system. httpx removes `Authorization` on a redirect to another origin, but not a custom key header.
+- **Every client that carries a credential or a prompt is built with `follow_redirects=False` and `trust_env=False`,** and a test proves each with a redirect reply and with the proxy variables set.
+- **A resolver may pick a newer SDK than the framework was written for.** `uv` chose `anthropic` 2.8 for Pydantic AI 2.59, which raised `TypeError` on every request. Probe a new provider offline on a mock transport before briefing a slice on it.
