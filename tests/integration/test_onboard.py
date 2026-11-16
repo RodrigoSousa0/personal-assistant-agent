@@ -99,6 +99,7 @@ class ScriptedConsole:
     sites: list[str] = field(default_factory=list)  # "Add a web site ..." answers
     site_yes: list[bool] = field(default_factory=list)  # "Let John AI read pages under ...?"
     search: list[bool] = field(default_factory=list)  # "Turn on web search? ..."
+    claude: list[bool] = field(default_factory=list)  # "Send John AI's prompts to the Claude API?"
 
     def say(self, text: str, *, kind: str = "text") -> None:
         self.kinds.append((kind, text))
@@ -140,6 +141,8 @@ class ScriptedConsole:
             return self.site_yes.pop(0) if self.site_yes else True
         if prompt == onboard.SEARCH_QUESTION:
             return self.search.pop(0) if self.search else False
+        if prompt == onboard.CLAUDE_QUESTION:
+            return self.claude.pop(0) if self.claude else False  # D1.7c: unscripted, a no
         if prompt == SOURCES_QUESTION:
             # Sources (D11.7c) has its own queue, like the travel section: unscripted, a no.
             return self.sources.pop(0) if self.sources else False
@@ -973,6 +976,7 @@ def test_status_walks_from_nothing_to_done_without_prompting_or_the_network(
         "instance",
         "telegram",
         "model",
+        "claude",
         "sources",
         "web",
         "skills",
@@ -1171,6 +1175,7 @@ def test_a_registered_section_runs_in_order_before_the_summary(
         "instance",
         "telegram",
         "model",
+        "claude",
         "google",
         "sources",
         "whatsapp",

@@ -58,6 +58,7 @@ class ScriptedRich(RichConsole):
                 or "Connect WhatsApp" in prompt  # D11.7d: so is the optional WhatsApp offer
                 or "Add a web site" in prompt  # and the web step: no address, no search
                 or "Turn on web search" in prompt
+                or "prompts to the Claude API" in prompt  # D1.7c: the optional Claude step: no
             ):
                 skip = "Home airport" in prompt or "Add a web site" in prompt
                 return "" if skip else "n"  # the travel section (D6.8)
