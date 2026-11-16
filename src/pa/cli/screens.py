@@ -281,13 +281,17 @@ def _help_examples(ui: Ui) -> None:
     everything; nothing here is the only place a command is named)."""
     ui.blank()
     ui.heading("Try")
-    for example, what, is_command in (
+    examples = (
         ("/tasks", "see what you have to do", True),
         ("/why <task>", "see where a task came from", True),
         ("what is on this week?", "or just ask, in your own words", False),
-    ):
+    )
+    column = max(len(example) for example, _, _ in examples) + 2  # two columns, like the list above
+    for example, what, is_command in examples:
         shown = t((example, Role.CMD)) if is_command else t(example)
-        ui.line(t(shown, "  ", (what, Role.MUTED)), indent=2)
+        ui.line(
+            t(shown, " " * (column - len(example)), (what, Role.MUTED)), indent=2, hang=2 + column
+        )
 
 
 def draw_unknown_command(ui: Ui, word: str, suggestion: str | None = None) -> None:
@@ -353,10 +357,7 @@ def draw_tasks(ui: Ui, view: TasksView) -> None:
         ui.heading("Your tasks", len(view.open) + view.more_open)
         _task_list(ui, view.open, shown, now, with_state=True, hidden=title)
         if view.more_open:
-            ui.line(
-                ui.copy_line(f"+{view.more_open} more. `john tasks --all` lists every task."),
-                indent=2,
-            )
+            ui.line(ui.copy_line(_more_line(view.more_open, explain=True)), indent=2)
     else:
         ui.line("No open tasks yet.")
     if view.proposed:
@@ -364,8 +365,9 @@ def draw_tasks(ui: Ui, view: TasksView) -> None:
         ui.heading(voice.PROPOSED_HEADING, len(view.proposed) + view.more_proposed)
         _task_list(ui, view.proposed, shown, now, with_state=False, hidden=title)
         if view.more_proposed:
+            # when the first group already said how to see them all, this one only counts
             ui.line(
-                ui.copy_line(f"+{view.more_proposed} more. `john tasks --all` lists every task."),
+                ui.copy_line(_more_line(view.more_proposed, explain=not view.more_open)),
                 indent=2,
             )
         first = shown[view.proposed[0].obligation_id]
@@ -375,6 +377,20 @@ def draw_tasks(ui: Ui, view: TasksView) -> None:
     if view.titles_hidden:
         ui.blank()
         ui.para("Titles are hidden because minimal replies are on.", indent=2, muted=True)
+
+
+def task_due_label(ui: Ui, item: TaskItem, now: datetime) -> str:
+    """The due date as words: on a terminal a date already past reads `overdue 2d`. The list and
+    the pickers of `/tasks` all word it through this one function."""
+    return _due_cell(ui, item, now).plain
+
+
+def _more_line(count: int, *, explain: bool) -> str:
+    """`+3 more. john tasks --all lists every task.`; the second cut group of a screen says only
+    `+2 more`, so the way to the full list is named once."""
+    if not explain:
+        return f"+{count} more"
+    return f"+{count} more. `john tasks --all` lists every task."
 
 
 def _due_cell(ui: Ui, item: TaskItem, now: datetime) -> Text:
@@ -955,13 +971,7 @@ def draw_tools(ui: Ui, ov: ToolsOverview) -> None:
         t(
             ("Details:", Role.MUTED),
             " ",
-            ui.slash("/sources"),
-            ", ",
-            ui.slash("/skills"),
-            ", ",
-            ui.slash("/mcp"),
-            ", ",
-            ui.slash("/sites"),
+            ui.copy_line("`/sources`, `/skills`, `/mcp`, `/sites`"),
         )
     )
 
@@ -1081,7 +1091,7 @@ def draw_mcp(ui: Ui, ov: ToolsOverview, now: datetime | None = None) -> None:
     ui.blank()
     if owned:
         ui.line("Add one: john mcp add <name> -- <program> [arguments]")
-        ui.line("Details: john mcp <server>")
+        ui.line(ui.copy_line("Details: `/mcp <server>`"))
     else:
         ui.para(
             "An MCP server is a program on this computer that gives John AI extra tools that "
@@ -1197,9 +1207,11 @@ def draw_mcp_server(ui: Ui, ov: ToolsOverview, key: str, now: datetime) -> bool:
     pick = shown or (server.tool_entries[0] if server.tool_entries else None)
     commands = [
         (f"/mcp disable {server.key} {pick.name if pick else '<tool>'}", "turn one tool off"),
-        (f"john mcp off {server.key}", f"stop using every tool of {server.key}"),
+        (f"/mcp off {server.key}", f"stop using every tool of {server.key}"),
         (f"john mcp forget {server.key}", "remove it and everything John AI kept"),
     ]
+    # each command in the form of the place it is read in; `forget` exists in the shell only
+    commands = [(ui.program(f"`{c}`").strip("`"), what) for c, what in commands]
     width = max(len(c) for c, _ in commands) + 4
     for command, what in commands:
         ui.line(t((command.ljust(width), Role.CMD), what), indent=2, hang=2 + width)
@@ -1224,4 +1236,4 @@ def draw_sources(ui: Ui, ov: ToolsOverview) -> None:
     groups = (("accounts", "Your accounts"), ("web", "The web"), ("control", "Control chat"))
     _source_block(ui, ov, groups, _value_column(ui, _source_labels(ov, groups)))
     ui.blank()
-    ui.para("/pause gmail stops reading one. /sources gmail shows one in detail.", muted=True)
+    ui.para(ui.copy_line("`/pause gmail` stops reading one. `/sources gmail` shows one in detail."))

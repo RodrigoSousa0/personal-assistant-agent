@@ -22,8 +22,9 @@ Tools
 What it answers is information from another program. John AI
 labels it and never treats it as a fact about you.
 
-  /mcp disable weather forecast    turn one tool off
-  john mcp off weather             stop using every tool of
-                                   weather
-  john mcp forget weather          remove it and everything
-                                   John AI kept
+  john mcp disable weather forecast    turn one tool off
+  john mcp off weather                 stop using every tool
+                                       of weather
+  john mcp forget weather              remove it and
+                                       everything John AI
+                                       kept
