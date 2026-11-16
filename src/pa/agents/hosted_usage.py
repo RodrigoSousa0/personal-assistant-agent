@@ -49,23 +49,27 @@ class Price:
     output_nano: int
 
 
-# Dollars per million tokens times 1,000, taken from the installed price data on PRICES_AS_OF.
-# Matched by the longest prefix, so a dated snapshot takes its family's row.
+# Dollars per million tokens times 1,000: the base tier of the price data installed with the
+# model library (`genai-prices`) on PRICES_AS_OF. The base tier is the right one because a request
+# here is capped at 6,144 input tokens, and the dearer tiers start at 100,000 tokens or more.
+# Matched by the longest prefix, so a dated snapshot takes its family's row. A test compares
+# every row with the installed data.
 _PRICES = (
-    Price("claude-haiku-5-5", 500, 2_500),
+    Price("claude-haiku-5-5", 100, 500),
     Price("claude-sonnet-5-5", 2_000, 10_000),
-    Price("claude-opus-5-5", 4_000, 20_000),
-    Price("claude-haiku-5", 500, 2_500),
     Price("claude-sonnet-5", 2_000, 10_000),
+    Price("claude-opus-5-5", 4_000, 20_000),
     Price("claude-opus-5", 5_000, 25_000),
-    Price("claude-haiku-4-5", 1_000, 5_000),
-    Price("claude-sonnet-4-5", 3_000, 15_000),
+    Price("claude-opus-4-8", 5_000, 25_000),
+    Price("claude-opus-4-7", 5_000, 25_000),
+    Price("claude-opus-4-6", 5_000, 25_000),
     Price("claude-opus-4-5", 5_000, 25_000),
-    Price("claude-sonnet-4", 3_000, 15_000),
     Price("claude-opus-4-1", 15_000, 75_000),
-    Price("claude-opus-4", 15_000, 75_000),
-    Price("claude-3-7-sonnet", 3_000, 15_000),
-    Price("claude-3-5-haiku", 800, 4_000),
+    Price("claude-opus-4-0", 15_000, 75_000),
+    Price("claude-haiku-4-5", 1_000, 5_000),
+    Price("claude-sonnet-4-6", 3_000, 15_000),
+    Price("claude-sonnet-4-5", 3_000, 15_000),
+    Price("claude-sonnet-4-0", 3_000, 15_000),
 )
 # A model this table does not know is charged as the dearest one, so a new model never makes the
 # estimate smaller than the truth.
@@ -161,7 +165,7 @@ def _parse(path: Path) -> _State | None:
         raise _Damaged from None
     except OSError:
         raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "hosted usage file is unreadable") from None
-    if not isinstance(document, dict) or set(document) != _FIELDS:  # pyright: ignore[reportUnknownArgumentType]
+    if not isinstance(document, dict) or set(document) != _FIELDS:
         raise _Damaged
     counts = [
         _count(document[name]) for name in ("calls", "input_tokens", "output_tokens", "spend_nano")
@@ -298,16 +302,17 @@ class UsageStore:
 
 def month_summary(data_dir: Path, clock: Clock, budget_cents: int) -> MonthSummary:
     """This month's calls, tokens and estimated cents (rounded up), and whether the file is
-    damaged (every call is then refused). Read-only: nothing is moved, repaired or written."""
+    damaged: unusable or unreadable, so every call is refused. Read-only: nothing is moved,
+    repaired or written."""
     month = _month_of(clock)
     damaged = False
     try:
         state = _parse(data_dir / USAGE_FILE)
-    except _Damaged:
+    except (_Damaged, PaError):
+        # Unreadable counts as damaged too: calls are refused in both cases, and a summary
+        # that showed a clean month of zero spend would hide why.
         state = None
         damaged = True
-    except PaError:
-        state = None
     if state is None or state.month < month:
         state = _State(month)
     return MonthSummary(

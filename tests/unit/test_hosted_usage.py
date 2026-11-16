@@ -8,6 +8,7 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -346,3 +347,70 @@ def test_a_settle_after_the_month_turned_does_not_touch_the_new_month(tmp_path: 
     fresh = store_for(tmp_path, clock).reserve(input_tokens=2, max_output_tokens=2)
     assert read(tmp_path)["calls"] == 1
     del fresh
+
+
+# --- review round, 16 November -----------------------------------------------------------------
+
+
+def _installed_base_prices() -> dict[str, tuple[int, int]]:
+    """Input and output nano-dollars per token, base tier, from the installed price data."""
+    genai_prices = pytest.importorskip("genai_prices")
+    snapshot = genai_prices.data_snapshot.get_snapshot()
+    provider = next(p for p in snapshot.providers if p.id == "anthropic")
+
+    def base(value: Any) -> int:
+        amount = getattr(value, "base", value)  # a tiered price carries its base tier
+        return int(amount * 1000)
+
+    found: dict[str, tuple[int, int]] = {}
+    for model in provider.models:
+        prices = model.prices
+        if isinstance(prices, list):  # conditional prices: the first row is the standing one
+            prices = prices[0].prices
+        found[model.id] = (base(prices.input_mtok), base(prices.output_mtok))
+    return found
+
+
+def test_every_price_row_is_the_base_tier_of_the_installed_price_data() -> None:
+    """The first table charged Haiku 5.5 at the tier for prompts over 100,000 tokens, five times
+    the price of a request this project can send, and Opus 4.6 to 4.8 at three times theirs.
+    Each row is checked against a source that is not this file."""
+    installed = _installed_base_prices()
+    rows = {p.prefix: (p.input_nano, p.output_nano) for p in hosted_usage._PRICES}  # pyright: ignore[reportPrivateUsage] - the table under test
+    assert rows, "the price table is empty"
+    for prefix, row in rows.items():
+        assert prefix in installed, f"{prefix} is not a model ID in the installed price data"
+        assert row == installed[prefix], prefix
+
+
+def test_the_default_model_costs_what_the_decision_record_says() -> None:
+    """AD-34 section 3: about 12 dollars for 10,000 calls of 4,000 input and 1,500 output tokens."""
+    price = price_for("claude-haiku-5-5")
+    month_nano = 10_000 * (4_000 * price.input_nano + 1_500 * price.output_nano)
+    assert month_nano == 11_500_000_000  # 11.50 dollars
+
+
+def test_a_model_family_without_a_row_is_charged_as_the_dearest() -> None:
+    dearest = price_for("not-a-known-model")
+    assert price_for("claude-haiku-5") == dearest  # there is no such model: no cheap guess
+    assert price_for("claude-fable-5-2") == dearest
+    assert dearest.input_nano == max(p.input_nano for p in hosted_usage._PRICES)  # pyright: ignore[reportPrivateUsage] - the table under test
+
+
+def test_the_summary_says_damaged_when_the_file_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Calls are refused when the folder cannot be read, so the status must not show a clean
+    month of zero spend."""
+    (tmp_path / USAGE_FILE).write_text("{}", encoding="utf-8")
+    real = Path.lstat
+
+    def refuse(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == USAGE_FILE:
+            raise PermissionError("no access")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", refuse)
+    summary = month_summary(tmp_path, clock_at(2026, 11, 15, 12), 10_000)
+    assert summary.damaged is True
+    assert (summary.calls, summary.estimated_cents) == (0, 0)

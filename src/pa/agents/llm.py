@@ -104,12 +104,11 @@ def bind_calibration(settings: Settings) -> None:
     calibration.bind(calibration_file(settings.data_dir))
 
 
-def build_agent_model(settings: Settings) -> Any:
+def build_agent_model(settings: Settings) -> Model:
     """The agent model the owner chose: the local one (default) or, by opt-in, the hosted one.
 
     The two never back each other up (AD-34 section 2): a hosted failure is raised as it is.
-    The result is an `OllamaModel` or a `HostedAnthropicModel`; it is typed `Any` so the existing
-    local-only callers and tests keep compiling. New callers should treat it as a `Model`."""
+    A caller that needs the local model's own attributes builds it with `build_local_model`."""
     if settings.model_provider is ModelProvider.ANTHROPIC:
         from pa.agents.hosted_llm import build_hosted_model
 

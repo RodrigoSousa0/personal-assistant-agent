@@ -632,7 +632,7 @@ async def test_the_real_local_model_client_reports_a_closed_port_as_never_reache
         data_dir=tmp_path,
         ollama_url=f"http://127.0.0.1:{port}",
     )
-    model = llm.build_agent_model(settings)
+    model = llm.build_local_model(settings)
     add(store, "Sim Natal", handle="owner_handle")
     clock = VirtualClock(T0 + timedelta(hours=1))
     # The suite forbids model requests; this one is refused by the closed loopback port.
@@ -1444,7 +1444,7 @@ async def test_triage_on_the_real_model_class_never_uses_a_reply_the_tripwire_re
             transport=httpx2.MockTransport(transport), **kwargs
         ),
     )
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     add(store, "Sim, vejo voos no Natal.", handle="owner_handle")
     linker = Linker()
     try:

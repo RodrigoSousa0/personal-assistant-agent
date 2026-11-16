@@ -18,13 +18,14 @@ from typing import Any
 
 import httpx2
 
+from pa.agents import tokens
 from pa.agents.request_guard import (
     INPUT_LIMIT,
     MAX_WIRE_BYTES,
     emit_admission,
     strict_json_loads,
 )
-from pa.agents.tokens import Calibration, TokenEstimate, estimate_messages_wire, hosted_calibration
+from pa.agents.tokens import Calibration, TokenEstimate, estimate_messages_wire
 from pa.core.canonical import content_hash
 from pa.core.models import RequestAccounting
 from pa.core.results import ErrorCategory, PaError
@@ -123,28 +124,28 @@ def _check_blocks(content: object, *, allow_nested: bool) -> None:
         return
     if not isinstance(content, list) or not content:
         raise _invalid()
-    for block in content:  # pyright: ignore[reportUnknownVariableType]
+    for block in content:
         if not isinstance(block, dict):
             raise _invalid()
-        kind = block.get("type")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        kind = block.get("type")
         if not isinstance(kind, str) or kind not in _BLOCK_KEYS:
             raise _invalid()
-        if not set(block) <= _BLOCK_KEYS[kind]:  # pyright: ignore[reportUnknownArgumentType]
+        if not set(block) <= _BLOCK_KEYS[kind]:
             raise _invalid()
-        if kind == "text" and not _is_str(block.get("text")):  # pyright: ignore[reportUnknownMemberType]
+        if kind == "text" and not _is_str(block.get("text")):
             raise _invalid()
-        if kind == "thinking" and not _is_str(block.get("thinking")):  # pyright: ignore[reportUnknownMemberType]
+        if kind == "thinking" and not _is_str(block.get("thinking")):
             raise _invalid()
         if kind == "tool_use" and not (
-            _is_str(block.get("id"))  # pyright: ignore[reportUnknownMemberType]
-            and _is_str(block.get("name"))  # pyright: ignore[reportUnknownMemberType]
-            and isinstance(block.get("input"), dict)  # pyright: ignore[reportUnknownMemberType]
+            _is_str(block.get("id"))
+            and _is_str(block.get("name"))
+            and isinstance(block.get("input"), dict)
         ):
             raise _invalid()
         if kind == "tool_result":
-            if not _is_str(block.get("tool_use_id")):  # pyright: ignore[reportUnknownMemberType]
+            if not _is_str(block.get("tool_use_id")):
                 raise _invalid()
-            nested = block.get("content", "")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            nested = block.get("content", "")
             if not allow_nested and not isinstance(nested, str):
                 raise _invalid()
             if isinstance(nested, list):
@@ -168,16 +169,16 @@ def _check_body(parsed: dict[str, Any], model: str) -> int:
         raise _invalid()
     output_config = parsed.get("output_config")
     if "output_config" in parsed and (
-        not isinstance(output_config, dict) or set(output_config) != {"format"}  # pyright: ignore[reportUnknownArgumentType]
+        not isinstance(output_config, dict) or set(output_config) != {"format"}
     ):
         raise _invalid()
     messages = parsed.get("messages")
     if not isinstance(messages, list) or not messages:
         raise _invalid()
-    for message in messages:  # pyright: ignore[reportUnknownVariableType]
+    for message in messages:
         if (
             not isinstance(message, dict)
-            or set(message) != {"role", "content"}  # pyright: ignore[reportUnknownArgumentType]
+            or set(message) != {"role", "content"}
             or message["role"] not in _ROLES
         ):
             raise _invalid()
@@ -185,8 +186,7 @@ def _check_body(parsed: dict[str, Any], model: str) -> int:
     if "system" in parsed:
         system = parsed["system"]
         if isinstance(system, list) and any(
-            not isinstance(block, dict) or block.get("type") != "text"  # pyright: ignore[reportUnknownMemberType]
-            for block in system  # pyright: ignore[reportUnknownVariableType]
+            not isinstance(block, dict) or block.get("type") != "text" for block in system
         ):
             raise _invalid()
         _check_blocks(system, allow_nested=False)
@@ -194,21 +194,21 @@ def _check_body(parsed: dict[str, Any], model: str) -> int:
         tools = parsed["tools"]
         if not isinstance(tools, list):
             raise _invalid()
-        for tool in tools:  # pyright: ignore[reportUnknownVariableType]
+        for tool in tools:
             if (
                 not isinstance(tool, dict)
-                or not set(tool) <= _TOOL_KEYS  # pyright: ignore[reportUnknownArgumentType]
-                or not _is_str(tool.get("name"))  # pyright: ignore[reportUnknownMemberType]
-                or not isinstance(tool.get("input_schema"), dict)  # pyright: ignore[reportUnknownMemberType]
-                or tool.get("type", "custom") != "custom"  # pyright: ignore[reportUnknownMemberType]
+                or not set(tool) <= _TOOL_KEYS
+                or not _is_str(tool.get("name"))
+                or not isinstance(tool.get("input_schema"), dict)
+                or tool.get("type", "custom") != "custom"
             ):
                 raise _invalid()
     if "tool_choice" in parsed:
         choice = parsed["tool_choice"]
         if (
             not isinstance(choice, dict)
-            or not set(choice) <= _TOOL_CHOICE_KEYS  # pyright: ignore[reportUnknownArgumentType]
-            or choice.get("type") not in _TOOL_CHOICES  # pyright: ignore[reportUnknownMemberType]
+            or not set(choice) <= _TOOL_CHOICE_KEYS
+            or choice.get("type") not in _TOOL_CHOICES
         ):
             raise _invalid()
     return requested
@@ -216,7 +216,7 @@ def _check_body(parsed: dict[str, Any], model: str) -> int:
 
 def admit_body(body: bytes, model: str, calibration: Calibration) -> Admission:
     """Parse strictly, apply the closed contract and the input cap, and return the accounting."""
-    if not isinstance(body, bytes):  # pyright: ignore[reportUnnecessaryIsInstance]
+    if not isinstance(body, bytes):
         raise _invalid()
     if len(body) > MAX_WIRE_BYTES:
         raise _over_cap()
@@ -227,8 +227,8 @@ def admit_body(body: bytes, model: str, calibration: Calibration) -> Admission:
         raise _invalid() from None
     if not isinstance(parsed, dict):
         raise _invalid()
-    requested = _check_body(parsed, model)  # pyright: ignore[reportUnknownArgumentType]
-    estimate = estimate_messages_wire(parsed, calibration=calibration)  # pyright: ignore[reportUnknownArgumentType]
+    requested = _check_body(parsed, model)
+    estimate = estimate_messages_wire(parsed, calibration=calibration)
     if estimate.total > INPUT_LIMIT:
         raise _over_cap()
     return Admission(
@@ -238,7 +238,7 @@ def admit_body(body: bytes, model: str, calibration: Calibration) -> Admission:
             estimated_input_tokens=estimate.total,
             requested_output_tokens=requested,
         ),
-        parsed,  # pyright: ignore[reportUnknownArgumentType]
+        parsed,
         estimate,
     )
 
@@ -248,7 +248,7 @@ async def admit_request(
 ) -> Admission:
     """Admit the wire request or raise a typed refusal. Nothing is sent by this function."""
     check_target(request)
-    return admit_body(await request.aread(), model, calibration or hosted_calibration)
+    return admit_body(await request.aread(), model, calibration or tokens.calibration)
 
 
 def guard_hook(

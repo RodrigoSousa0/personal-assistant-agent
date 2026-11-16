@@ -19,8 +19,8 @@ from __future__ import annotations
 import logging
 import os
 from collections import deque
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -32,23 +32,25 @@ from pydantic_ai import ModelSettings, RunContext
 from pydantic_ai.exceptions import (
     ModelAPIError,
     ModelConnectionError,
-    ModelTimeoutError,
     UnexpectedModelBehavior,
 )
-from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.messages import (
+    BinaryContent,
+    FileUrl,
+    ModelMessage,
+    ModelResponse,
+    UploadedFile,
+)
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.profiles.anthropic import anthropic_model_profile
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
+from pa.agents import tokens
 from pa.agents.hosted_guard import admit_request
 from pa.agents.hosted_usage import Reservation, UsageStore
 from pa.agents.request_guard import emit_admission, strict_json_loads
-from pa.agents.tokens import (
-    Calibration,
-    TokenEstimate,
-    hosted_calibration,
-    hosted_calibration_file,
-)
+from pa.agents.tokens import Calibration, TokenEstimate, hosted_calibration_file
 from pa.core.clock import Clock, SystemClock
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.config import HOSTED_KEY_NAME, HOSTED_MODEL_HOST, Settings
@@ -57,6 +59,7 @@ from pa.ops.secrets import open_windows_secret_store
 logger = logging.getLogger("pa.hosted")
 
 MAX_PAUSE_SECONDS = 3600
+_RETRY_AFTER_DIGITS = 10
 DAY = timedelta(days=1)
 _MAX_REPLY_BYTES = 4 * 1024 * 1024
 # A reply that stopped for any other reason (a refusal, the output cap, a paused turn, a value this
@@ -90,7 +93,9 @@ class _Call:
 
     reservation: Reservation | None = None
     estimate: TokenEstimate | None = None
+    slot: datetime | None = None
     dispatched: bool = False
+    unsent: bool = False
     status: int | None = None
     raw: object = None
 
@@ -153,6 +158,8 @@ def _retry_after_seconds(value: str | None) -> int:
     """Whole seconds only, clamped to an hour; an HTTP date or any other form is no pause."""
     if value is None or not value.isascii() or not value.isdigit():
         return 0
+    if len(value) > _RETRY_AFTER_DIGITS:
+        return MAX_PAUSE_SECONDS  # longer than any real delay; `int()` refuses huge strings
     return min(int(value), MAX_PAUSE_SECONDS)
 
 
@@ -164,6 +171,32 @@ def _find_pa_error(exc: BaseException | None) -> PaError | None:
         seen.add(id(exc))
         exc = exc.__cause__ or exc.__context__
     return None
+
+
+def _holds_a_file(value: object) -> bool:
+    """True when a prompt or tool-result value holds a file: a URL, raw bytes or an uploaded
+    file. A check on types only."""
+    stack: list[object] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, FileUrl | BinaryContent | UploadedFile):
+            return True
+        if isinstance(item, Mapping):
+            stack.extend(cast("Mapping[object, object]", item).values())
+        elif isinstance(item, list | tuple):
+            stack.extend(cast("list[object]", item))
+    return False
+
+
+def _refuse_files(messages: list[ModelMessage]) -> None:
+    """Only text and data may go to the hosted model. A file part makes the library download
+    it with an HTTP client of its own, before the wire guard has seen a request, so the
+    destination would not be pinned. Refused here, before anything is built or fetched."""
+    for message in messages:
+        for part in message.parts:
+            content: object = getattr(part, "content", None)
+            if content is not None and not isinstance(content, str) and _holds_a_file(content):
+                raise PaError(ErrorCategory.INVALID_INPUT, "the hosted model takes text only")
 
 
 class _Gate:
@@ -206,8 +239,18 @@ class _Gate:
         )
         call.estimate = admission.estimate
         self._window.append(now)  # a refused call above never reaches this line
+        call.slot = now
+        # An observer that raises stops the request here: `dispatched` stays false, and the
+        # settle step returns the slot and the reservation.
         emit_admission(admission.accounting, admission.parsed, admission.estimate)
         call.dispatched = True
+
+    def give_back(self, call: _Call) -> None:
+        """Return the daily slot of a call that provably sent nothing."""
+        if call.slot is not None:
+            with suppress(ValueError):
+                self._window.remove(call.slot)
+            call.slot = None
 
     async def response_hook(self, response: httpx2.Response) -> None:
         call = _call.get()
@@ -260,6 +303,7 @@ class HostedAnthropicModel(AnthropicModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
+        _refuse_files(messages)
         settings = self._admitted_settings(model_settings)
         call = _Call()
         token = _call.set(call)
@@ -337,12 +381,12 @@ class HostedAnthropicModel(AnthropicModel):
         if refusal is not None:
             return refusal
         # A connection that never opened is known not sent: keep the library's own type so the
-        # triage job can give the window back instead of charging a call for it.
-        if (
-            isinstance(exc, ModelConnectionError)
-            and not isinstance(exc, ModelTimeoutError)
-            and exc.phase in ("pool", "connect")
-        ):
+        # triage job can give the window back instead of charging a call for it. The rule is the
+        # one `never_reached_model` applies to the local model: the `pool` and `connect` phases,
+        # a timeout in one of them included (no request byte is written before the connection
+        # is open). A timeout while writing or reading may have reached the provider.
+        if isinstance(exc, ModelConnectionError) and exc.phase in ("pool", "connect"):
+            call.unsent = True
             return ModelConnectionError(
                 self.model_name, "hosted model is unreachable", phase=exc.phase
             )
@@ -379,11 +423,19 @@ class HostedAnthropicModel(AnthropicModel):
 
     def _settle(self, call: _Call) -> None:
         reservation = call.reservation
+        store = self._gate.store
+        if not call.dispatched or call.unsent:
+            # Refused before the wire, or the connection never opened: nothing left the machine,
+            # so neither the daily slot nor the reservation is held. An offline laptop would
+            # otherwise spend its whole budget on calls that were never made.
+            self._gate.give_back(call)
+            if reservation is not None:
+                store.release(reservation)
+            return
         if reservation is None:
             return
-        store = self._gate.store
-        if not call.dispatched or (call.status is not None and not 200 <= call.status < 300):
-            store.release(reservation)  # nothing was sent, or an error status: no work was done
+        if call.status is not None and not 200 <= call.status < 300:
+            store.release(reservation)  # an error status: the provider did no work for it
             return
         if call.status is None:
             return  # no status (a timeout, a lost connection): it may have been billed
@@ -393,6 +445,17 @@ class HostedAnthropicModel(AnthropicModel):
         store.settle(reservation, input_tokens=usage[0], output_tokens=usage[1])
         if call.estimate is not None and usage[0] > 0:
             self._gate.calibration.observe(call.estimate, usage[0])
+
+
+def unsupported_model_reason(model_name: str) -> str | None:
+    """Why the hosted class would refuse this model ID, or `None` when it admits it. Reads the
+    installed model profile only: no key, no client and no request (for doctor and setup)."""
+    profile = anthropic_model_profile(model_name) or {}
+    if profile.get("thinking_always_enabled"):
+        return "thinking cannot be switched off on this model"
+    if profile.get("supports_forced_tool_choice") is False:
+        return "a tool call cannot be forced on this model"
+    return None
 
 
 def _admit_profile(model: HostedAnthropicModel) -> None:
@@ -429,7 +492,11 @@ def build_hosted_model(
     # The SDK logs request options (the prompt) at DEBUG; the prompt is never logged here.
     logging.getLogger("anthropic").setLevel(logging.WARNING)
     clock = clock or SystemClock()
-    calibration = calibration or hosted_calibration
+    # The process-wide calibration, the one the context builders size a prompt with: a guard
+    # that learned the counts of the provider in a calibration of its own would come to
+    # refuse prompts the builders had sized to fit. One process talks to one provider, so it
+    # is bound to the hosted file, and the file of the local model is never touched.
+    calibration = calibration or tokens.calibration
     calibration.bind(hosted_calibration_file(settings.data_dir))
     gate = _Gate(
         model=settings.claude_model,

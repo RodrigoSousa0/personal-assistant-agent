@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.models.test import TestModel
 
-from pa.agents.llm import build_agent_model, role_settings
+from pa.agents.llm import build_local_model, role_settings
 from pa.ops.config import Settings
 
 pytestmark = pytest.mark.anyio
@@ -20,31 +20,31 @@ def settings() -> Settings:
 
 
 def test_agent_model_targets_local_openai_endpoint() -> None:
-    model = build_agent_model(settings())
+    model = build_local_model(settings())
     assert model.model_name == "pa-qwen3.5-4b:8k"
     assert model.base_url.rstrip("/") == "http://127.0.0.1:11434/v1"
 
 
 async def test_agent_runs_on_test_model() -> None:
-    agent = Agent(build_agent_model(settings()), output_type=Reply)
+    agent = Agent(build_local_model(settings()), output_type=Reply)
     with agent.override(model=TestModel()):
         result = await agent.run("ping")
     assert isinstance(result.output, Reply)
 
 
 async def test_real_model_requests_are_blocked_in_tests() -> None:
-    agent = Agent(build_agent_model(settings()))
+    agent = Agent(build_local_model(settings()))
     with pytest.raises(RuntimeError, match="ALLOW_MODEL_REQUESTS"):
         await agent.run("ping")
 
 
 def test_the_sdk_never_retries_on_its_own() -> None:
-    model = build_agent_model(settings())
+    model = build_local_model(settings())
     assert model.client.max_retries == 0
 
 
 def test_the_profile_lets_thinking_and_max_tokens_through() -> None:
-    profile = build_agent_model(settings()).profile
+    profile = build_local_model(settings()).profile
     assert profile.get("supports_thinking") is True
     assert profile.get("openai_chat_supports_max_completion_tokens") is False
     assert profile.get("supports_json_schema_output") is True  # kept from the provider

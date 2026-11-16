@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic_ai import models
 
-from pa.agents.llm import build_agent_model
+from pa.agents.llm import build_local_model
 from pa.core.clock import ModelReplayClock
 from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.db.store import open_store
@@ -31,7 +31,7 @@ async def test_real_orchestrator_invokes_specialist_and_bound_mcp_reads(
     ctx = issue_trusted_context(handoff.owner_id, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
     # BaseSettings supports _env_file; its synthesized signature omits that private option.
     settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
-    model = build_agent_model(settings)
+    model = build_local_model(settings)
     try:
         with open_store(path) as store:
             service = NextStepService(store, ModelReplayClock(FIXTURE_NOW), model)

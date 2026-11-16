@@ -16,7 +16,7 @@ from pydantic_ai import models
 from tests.integration.skill_support import SKILL
 from tests.integration.test_procedure_injection import rig
 
-from pa.agents.llm import build_agent_model
+from pa.agents.llm import build_local_model
 from pa.agents.runtime import NextStepService
 from pa.core.clock import ModelReplayClock
 from pa.core.models import SpecialistDomain
@@ -35,7 +35,7 @@ async def test_two_owners_procedures_give_different_slots_on_the_real_model(
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", True)
     # BaseSettings supports _env_file; its synthesized signature omits that private option.
     settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
-    model = build_agent_model(settings)
+    model = build_local_model(settings)
     slots = {}
     try:
         for label, window in PERSONA_WINDOWS.items():

@@ -77,7 +77,9 @@ _SCALE_MARGIN = 1.0 + 1e-7
 # A raise is written to disk only when this many observations in a row asked for it.
 PERSIST_AFTER = 3
 CALIBRATION_FILE = "token_calibration.json"
-# The hosted provider counts in its own tokens, so its factors live apart (AD-34 section 4.5).
+# The hosted provider counts in its own tokens, so its factors are kept in a file of their own
+# (AD-34 section 4.5). In memory there is one calibration: a hosted process binds it to this
+# file, so the builders and the wire guard count alike.
 HOSTED_CALIBRATION_FILE = "token_calibration_hosted.json"
 _CALIBRATION_VERSION = 1
 MAX_FILE_BYTES = 4096
@@ -439,9 +441,6 @@ _DEFAULT = calibration  # the functions below take a `calibration` argument that
 # The starting weights, never observed: for callers whose output must not depend on what this
 # machine has learned (the prompt compiler's packing).
 BASELINE = Calibration()
-# The hosted provider's own factors. Replies from the Claude API are observed here and never in
-# `calibration`, so a count measured on one tokenizer cannot loosen or tighten the other's guard.
-hosted_calibration = Calibration()
 
 
 class _Tally:
@@ -615,7 +614,8 @@ def estimate_messages_wire(
     The same rule as `estimate_wire`, for the other body shape: `system` (a string or blocks) is
     one framed message, every message block is counted by its kind, `tools` and the output
     `format` as JSON text. Controls (`max_tokens`, `stream`, `thinking`, `tool_choice`) are not
-    prompt. The default calibration is the hosted provider's, never the local one."""
+    prompt. The default calibration is the process-wide one, which a hosted process binds to
+    the hosted file: the builders and the wire guard must count with the same factors."""
     tally = _Tally()
     tally.framing(REQUEST_OVERHEAD)
     system = body.get("system")
@@ -634,7 +634,7 @@ def estimate_messages_wire(
     output_config = body.get("output_config")
     if isinstance(output_config, Mapping) and output_config.get("format"):
         tally.text(_compact(output_config["format"]))
-    return tally.estimate((calibration or hosted_calibration).factors())
+    return tally.estimate((calibration or _DEFAULT).factors())
 
 
 def estimate_chat_request(
@@ -833,7 +833,6 @@ __all__ = [
     "estimate_text",
     "estimate_tokens",
     "estimate_wire",
-    "hosted_calibration",
     "hosted_calibration_file",
     "measure_text",
     "script_units",

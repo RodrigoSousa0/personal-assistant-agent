@@ -11,7 +11,7 @@ import pytest
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.output import OutputObjectDefinition
 
-from pa.agents.llm import build_agent_model
+from pa.agents.llm import build_local_model
 from pa.agents.tokens import MESSAGE_OVERHEAD, REQUEST_OVERHEAD, estimate_wire
 from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EntityId, EventId, FactId, ObligationId, OwnerId
@@ -55,7 +55,7 @@ CID = ConnectionId("conn_compiler_a")
 
 @pytest.mark.anyio
 async def test_compiled_schema_matches_installed_provider_preparation() -> None:
-    model = build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     try:
         _, params = model.prepare_request(
             None,

@@ -21,8 +21,17 @@ import pytest
 from pydantic import BaseModel
 from pydantic_ai import Agent, ModelSettings, NativeOutput, models
 from pydantic_ai.exceptions import ModelConnectionError
-from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
+from pydantic_ai.messages import (
+    BinaryContent,
+    DocumentUrl,
+    ImageUrl,
+    ModelMessage,
+    ModelRequest,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models import anthropic as anthropic_models
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
@@ -36,6 +45,7 @@ from pa.agents.tokens import (
     Calibration,
     calibration,
     calibration_file,
+    estimate_tokens,
     hosted_calibration_file,
 )
 from pa.core.canonical import content_hash
@@ -856,15 +866,36 @@ async def test_an_error_status_releases_the_reservation(tmp_path: Path, reply: A
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("failure", [httpx2.ReadTimeout("slow"), httpx2.ConnectError("lost")])
-async def test_a_failure_without_a_status_keeps_the_reservation(
+@pytest.mark.parametrize(
+    "failure", [httpx2.ReadTimeout("slow"), httpx2.RemoteProtocolError("cut mid-body")]
+)
+async def test_a_failure_after_the_request_left_keeps_the_reservation(
     tmp_path: Path, failure: Exception
 ) -> None:
+    """The request may have been processed and billed, so the worst case stands."""
     model = make(tmp_path, Api(failure))
-    with pytest.raises((PaError, ModelConnectionError)):
+    with pytest.raises(PaError):
         await ask(model, max_tokens=256)
     held = usage_file(tmp_path)
     assert held["calls"] == 1 and held["output_tokens"] == 256
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", [httpx2.ConnectError("refused"), httpx2.PoolTimeout("busy")])
+async def test_a_connection_that_never_opened_costs_nothing(
+    tmp_path: Path, failure: Exception
+) -> None:
+    """Review, 16 November: an offline laptop charged the worst case and a daily slot on every
+    retry, and so closed its own budget. Nothing was sent, so nothing is held."""
+    api = Api(failure, failure, failure, ok())
+    model = make(tmp_path, api, claude_calls_per_day=1)
+    for _ in range(3):
+        with pytest.raises(ModelConnectionError):
+            await ask(model, max_tokens=256)
+    held = usage_file(tmp_path)
+    assert (held["calls"], held["output_tokens"], held["spend_nano"]) == (0, 0, 0)
+    await ask(model, max_tokens=256)  # the one daily slot was never used up
+    assert usage_file(tmp_path)["calls"] == 1
 
 
 class Crash(BaseException):
@@ -960,3 +991,181 @@ async def test_close_agent_model_closes_the_hosted_client(tmp_path: Path) -> Non
     assert model._http.is_closed is False
     await llm.close_agent_model(model)
     assert model._http.is_closed is True
+
+
+# --- review round, 16 November -----------------------------------------------------------------
+
+
+def _file_parts() -> dict[str, list[ModelMessage]]:
+    link = "https://files.example/statement.txt"
+    return {
+        "document url": [ModelRequest(parts=[UserPromptPart(content=["read", DocumentUrl(link)])])],
+        "forced image download": [
+            ModelRequest(
+                parts=[UserPromptPart(content=["look", ImageUrl(link, force_download=True)])]
+            )
+        ],
+        "binary content": [
+            ModelRequest(
+                parts=[
+                    UserPromptPart(
+                        content=["see", BinaryContent(b"%PDF-", media_type="application/pdf")]
+                    )
+                ]
+            )
+        ],
+        "file inside a tool result": [
+            ModelRequest(
+                parts=[
+                    ToolReturnPart(
+                        tool_name="fetch",
+                        content={"pages": [{"body": DocumentUrl(link)}]},
+                        tool_call_id="call_1",
+                    )
+                ]
+            )
+        ],
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name", sorted(_file_parts()))
+async def test_a_file_or_binary_part_is_refused_before_anything_is_fetched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A file part makes the library download it with its own HTTP client, before the wire
+    guard sees a request. Only text and data may reach the hosted model."""
+    fetched: list[object] = []
+
+    async def record(item: object, **_kwargs: object) -> object:
+        fetched.append(item)
+        raise AssertionError("a file part must never be downloaded")
+
+    monkeypatch.setattr(anthropic_models, "download_item", record)
+    api = Api()
+    model = make(tmp_path, api)
+    with pytest.raises(PaError) as caught:
+        await model.request(
+            _file_parts()[name],
+            role_settings(thinking=False, max_tokens=64, timeout_s=30.0),
+            ModelRequestParameters(),
+        )
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert fetched == [] and api.requests == []
+    assert not (tmp_path / USAGE_FILE).exists()  # refused before any reservation
+
+
+@pytest.mark.anyio
+async def test_an_absurd_retry_after_is_a_pause_of_an_hour_not_an_error(tmp_path: Path) -> None:
+    """A header of thousands of digits raised `ValueError` inside the response hook."""
+    clock = VirtualClock(T0)
+    api = Api(err(429, "rate_limit_error", headers={"retry-after": "9" * 5000}), ok())
+    model = make(tmp_path, api, clock=clock)
+    with pytest.raises(PaError) as first:
+        await ask(model)
+    assert first.value.category is ErrorCategory.RATE_LIMITED
+    clock.advance(timedelta(minutes=59))
+    with pytest.raises(PaError) as paused:
+        await ask(model)
+    assert paused.value.category is ErrorCategory.RATE_LIMITED
+    assert len(api.requests) == 1  # the pause refused the second call before the wire
+    clock.advance(timedelta(minutes=2))
+    await ask(model)
+    assert len(api.requests) == 2
+
+
+@pytest.mark.anyio
+async def test_counting_tokens_on_the_provider_is_refused_without_a_request(
+    tmp_path: Path,
+) -> None:
+    api = Api()
+    model = make(tmp_path, api)
+    with pytest.raises(PaError) as caught:
+        await model.count_tokens(messages(), None, ModelRequestParameters())
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert api.requests == []
+
+
+@pytest.mark.anyio
+async def test_the_client_cannot_be_used_outside_a_model_call(tmp_path: Path) -> None:
+    """The hook belongs to one `request()`: the same client used directly sends nothing."""
+    api = Api()
+    model = make(tmp_path, api)
+    with pytest.raises(Exception) as caught:
+        await model.client.messages.create(
+            model=MODEL, max_tokens=16, messages=[{"role": "user", "content": "hello"}]
+        )
+    assert "PaError" in chain_text(caught.value)
+    assert api.requests == []
+    assert not (tmp_path / USAGE_FILE).exists()
+
+
+@pytest.mark.anyio
+async def test_an_observer_that_raises_leaves_no_reservation_and_no_daily_slot(
+    tmp_path: Path,
+) -> None:
+    api = Api()
+    model = make(tmp_path, api, claude_calls_per_day=1)
+
+    def broken(_accounting: object, _parsed: object) -> None:
+        raise RuntimeError("observer fault")
+
+    with observe_requests(broken), pytest.raises(Exception):  # noqa: B017 - any failure
+        await ask(model, max_tokens=256)
+    assert api.requests == []
+    held = usage_file(tmp_path)
+    assert (held["calls"], held["spend_nano"]) == (0, 0)
+    await ask(model, max_tokens=256)  # the one daily slot is still free
+    assert len(api.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_the_builders_and_the_hosted_guard_share_one_calibration(tmp_path: Path) -> None:
+    """The context builders size a prompt with the process-wide calibration. If the guard learned
+    the provider's counts in a calibration of its own, it would come to refuse prompts the
+    builders had sized to fit. One process talks to one provider, so they share one, bound to the
+    hosted file."""
+    text = "A sentence the builder sizes before the call. " * 40
+    before = estimate_tokens(text)
+    api = Api(ok(usage={"input_tokens": 9000, "output_tokens": 5}))
+    model = build_hosted_model(
+        settings_for(tmp_path),
+        key_source=lambda: KEY,
+        transport=api.transport,
+        clock=VirtualClock(T0),
+    )
+    for _ in range(3):
+        await ask(model, text)
+    assert estimate_tokens(text) > before  # the builder now sees what the provider counted
+    assert hosted_calibration_file(tmp_path).is_file()
+    assert not calibration_file(tmp_path).exists()  # the local file is another provider's
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "claude-haiku-5-5",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-fable-5-1",
+    ],
+)
+def test_the_name_only_check_agrees_with_what_the_build_admits(tmp_path: Path, name: str) -> None:
+    """Doctor and setup ask by name, with no key and no client. Their answer must be the one the
+    build gives, or the owner is told a model is fine and then every call is refused."""
+    reason = hosted_llm.unsupported_model_reason(name)
+    try:
+        make(tmp_path, Api(), claude_model=name)
+    except PaError as exc:
+        assert exc.category is ErrorCategory.INVALID_INPUT
+        assert reason is not None
+    else:
+        assert reason is None
+
+
+def test_the_default_model_is_admitted_and_the_models_that_cannot_stop_thinking_are_not() -> None:
+    assert hosted_llm.unsupported_model_reason("claude-haiku-5-5") is None
+    assert hosted_llm.unsupported_model_reason("claude-opus-5-5") is not None
+    assert hosted_llm.unsupported_model_reason("claude-sonnet-5-5") is not None
