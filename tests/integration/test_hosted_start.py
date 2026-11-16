@@ -155,3 +155,26 @@ async def test_close_agent_model_closes_a_late_model_that_was_never_built(
         lambda: (_ for _ in ()).throw(AssertionError("no")), VirtualClock(T0), "m"
     )
     await close_agent_model(model)
+
+
+def test_the_probe_client_ignores_proxy_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """16 November review: three Ollama helper clients read proxy settings from the environment
+    (and, on Windows, from the system proxy), so a probe prompt meant for loopback could go
+    through another host. This is the one in `pa.app`; doctor and status were fixed in D1.7c."""
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:9999")
+    seen: list[dict[str, Any]] = []
+
+    class Reached(Exception):
+        pass
+
+    def client(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs)
+        raise Reached
+
+    monkeypatch.setattr(app.httpx, "Client", client)
+    with pytest.raises(Reached):
+        app.main(["probe", "runtime"])
+    assert len(seen) == 1 and seen[0]["trust_env"] is False

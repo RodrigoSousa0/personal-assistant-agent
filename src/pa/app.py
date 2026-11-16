@@ -618,7 +618,11 @@ async def _run_fixture_triage(db_path: Path, model: Model, *, fixture_path: Path
 
 
 def _probe(settings: Settings, args: argparse.Namespace) -> dict[str, object]:
-    with httpx.Client(base_url=settings.ollama_url, timeout=REQUEST_TIMEOUT_S) as client:
+    # trust_env=False like every other client here: a proxy variable (or the Windows proxy
+    # setting) must not carry a request meant for the loopback Ollama to another host.
+    with httpx.Client(
+        base_url=settings.ollama_url, timeout=REQUEST_TIMEOUT_S, trust_env=False
+    ) as client:
         match args.name:
             case "workload":
                 return workload_probe(client, settings, minutes=args.minutes)

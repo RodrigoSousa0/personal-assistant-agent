@@ -141,8 +141,11 @@ def build_local_model(settings: Settings) -> OllamaModel:
         base_url=settings.ollama_openai_url,
         api_key=_UNUSED_API_KEY,
         max_retries=0,
+        # Redirects off: the SDK's client follows them by default, and the wire guard accepts
+        # any loopback port, so a 3xx from whatever answers on the Ollama port would re-send
+        # the whole prompt to another local listener. One request leaves, whatever the reply.
         http_client=DefaultAsyncHttpxClient(
-            event_hooks={"request": [request_hook]}, trust_env=False
+            event_hooks={"request": [request_hook]}, trust_env=False, follow_redirects=False
         ),
     )
     provider = OllamaProvider(openai_client=client)
