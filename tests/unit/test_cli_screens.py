@@ -358,7 +358,7 @@ def test_tasks_screen_is_the_spec_mockup_at_80_and_60() -> None:
 
 def test_the_tasks_screen_names_shell_commands_when_it_is_not_in_the_session() -> None:
     out = draw_tasks(tasks_view(), in_session=False)
-    assert "  Keep it   john accept #a41b77\n  Drop it   john dismiss #a41b77\n" in out
+    assert "  Keep it   john accept a41b77\n  Drop it   john dismiss a41b77\n" in out
     assert "/accept" not in out and "/dismiss" not in out
 
 

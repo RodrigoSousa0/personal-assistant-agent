@@ -35,6 +35,7 @@ from pa.cli.render import (
     mask_id,
     plural,
     safe_text,
+    shell_safe,
     short_id,
 )
 from pa.cli.theme import UNICODE
@@ -1230,7 +1231,9 @@ _COMMAND_WORDS = ("ollama ", "john ")
 
 def fix_to_json(line: str) -> dict[str, str | None]:
     """A fix line as data for a script: the command to run and the words around it, so nobody
-    has to pull a command out of a sentence. A line that is only a command has no note."""
+    has to pull a command out of a sentence. A line that is only a command has no note. The
+    command is for a shell, so a task handle in it carries no `#` (`render.shell_safe`)."""
+    line = shell_safe(line)
     command = command_of(line)
     if command is None:
         plain = plain_fix(line).strip()

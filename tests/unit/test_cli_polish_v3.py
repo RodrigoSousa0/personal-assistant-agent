@@ -78,8 +78,10 @@ def test_tasks_hint_keeps_each_command_with_its_id_on_one_line(
     out = _draw(profile, width, lambda ui: screens.draw_tasks(ui, view), session=session)
     shown = [line for line in out.splitlines() if COMMAND.search(line)]
     assert len(shown) == 2
-    # The task is named by its handle (`#` and the end of the ID), longer when two share it.
-    assert all(re.search(r"#3f2a9c\w+", line) for line in shown), out
+    # The task is named by its handle, longer when two share it: `#3f2a9c04` in the session and,
+    # because `#` starts a comment in a shell, `3f2a9c04` in a command printed for the shell.
+    handle = r"#3f2a9c\w+" if session else r" 3f2a9c\w+"
+    assert all(re.search(handle, line) for line in shown), out
     assert "Keep it" in out and "Drop it" in out and "or drop it with" not in out
 
 
@@ -105,7 +107,7 @@ def test_the_hint_lines_read_label_then_command_with_the_labels_in_one_column() 
     assert "  Look at it   /approve act_5d19e0\n" in inbox
     assert "  Refuse it    /deny act_5d19e0\n" in inbox
     shell = _draw("plain80", 80, lambda ui: screens.draw_tasks(ui, _tasks()), session=False)
-    assert "  Keep it   john accept #3f2a9c04\n" in shell
+    assert "  Keep it   john accept 3f2a9c04\n" in shell
 
 
 def test_the_command_in_the_hint_is_drawn_as_a_command() -> None:

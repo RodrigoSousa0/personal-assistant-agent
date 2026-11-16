@@ -395,10 +395,23 @@ _OWNER_VERBS = (
 # Forms that exist in the shell only (`john mcp add`, `john skills delete`, the Gmail re-check):
 # the session has no such slash command, so copy that names them keeps `john` in both places.
 _SHELL_ONLY_FORMS = (
-    r"(?!mcp (?:add|enable|on|review|try|forget)\b|skills delete\b|sources recheck-mail\b)"
+    r"(?!mcp (?:add|enable|on|review|try|forget)\b|skills delete\b|sources recheck-mail\b"
+    r"|sites [^`]*--)"  # the session's `/sites` takes no options
 )
 _SLASH_COMMAND = re.compile(rf"`/({_OWNER_VERBS})((?: [^`]*)?)`")
 _SHELL_COMMAND = re.compile(rf"`john {_SHELL_ONLY_FORMS}({_OWNER_VERBS})((?: [^`]*)?)`")
+_JOHN_COMMAND = re.compile(r"`john [^`]*`")
+_HANDLE_ARGUMENT = re.compile(r" #(?=[0-9a-f]{6})")
+
+
+def shell_safe(text: str) -> str:
+    """Copy whose backticked `john ...` commands can be typed or pasted into a shell.
+
+    A task is shown by its handle (`#` and the start of its ID), and `#` starts a comment in
+    PowerShell and in a POSIX shell: `john why` followed by a handle runs `john why` with
+    nothing after it. The handle without `#` names the same task (`views.resolve_prefix`), so a
+    command printed for the shell drops it. Lists, and slash commands in the session, keep it."""
+    return _JOHN_COMMAND.sub(lambda m: _HANDLE_ARGUMENT.sub(" ", m.group(0)), text)
 
 
 _BOX_AND_BLOCK = range(0x2500, 0x25A0)  # box drawing and block elements
@@ -689,6 +702,7 @@ class Ui:
             # names the shell form here, so `/tasks lists yours` never reaches a shell prompt.
             text = text.replace("`/tasks all`", "`john tasks --all`")
             text = _SLASH_COMMAND.sub(lambda m: f"`john {m.group(1)}{m.group(2)}`", text)
+            text = shell_safe(text)
         return text
 
     def copy_line(self, text: str) -> Text:

@@ -184,9 +184,27 @@ def draw_john_help(
             verb = line.split()[0]
             gap = len(line) - len(line.lstrip()) + len(verb)
             tail = line[gap:]
-            ui.line(t("  ", (verb, Role.CMD), tail))
+            # The indent is given to `ui.line`, not written into the text: a row too long for
+            # the screen (60 columns) is wrapped, and wrapping drops leading spaces, which put
+            # the row and its continuation at the left edge. The rest hangs under the
+            # description, or under the verb when that column leaves too little room.
+            ui.line(t((verb, Role.CMD), tail), indent=2, hang=_help_hang(ui, line))
+        elif line:
+            lead = len(line) - len(line.lstrip())
+            ui.line(t(line.lstrip()), indent=lead, hang=lead if lead < ui.width // 2 else 4)
         else:
-            ui.line(t(line)) if line else ui.blank()
+            ui.blank()
+
+
+_HELP_COLUMNS = re.compile(r"\S {2,}(?=\S)")
+
+
+def _help_hang(ui: Ui, line: str) -> int:
+    """Where the continuation of a wrapped help row starts: the column of its description,
+    which the plain help separates from the command by two spaces or more."""
+    found = _HELP_COLUMNS.search(line, 2)
+    column = found.end() if found else 4
+    return column if column < ui.width // 2 else 4
 
 
 def draw_banner(
@@ -1236,4 +1254,8 @@ def draw_sources(ui: Ui, ov: ToolsOverview) -> None:
     groups = (("accounts", "Your accounts"), ("web", "The web"), ("control", "Control chat"))
     _source_block(ui, ov, groups, _value_column(ui, _source_labels(ov, groups)))
     ui.blank()
-    ui.para(ui.copy_line("`/pause gmail` stops reading one. `/sources gmail` shows one in detail."))
+    # Muted, as it was before it went through `copy_line`: a closing aside, not an instruction.
+    ui.para(
+        ui.copy_line("`/pause gmail` stops reading one. `/sources gmail` shows one in detail."),
+        muted=True,
+    )

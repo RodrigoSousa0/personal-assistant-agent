@@ -18,7 +18,7 @@ from tests.cli_support import NOW, make_ui, problem_inputs
 from tests.unit.test_cli_screens_v2 import bare, drawn, onboarding
 
 from pa import app
-from pa.cli import parser, screens
+from pa.cli import parser, screens, views
 from pa.cli.render import Ui
 from pa.cli.session import task_picker_rows
 from pa.cli.views import (
@@ -218,8 +218,9 @@ def test_the_unconfirmed_hint_names_the_task_by_the_handle_the_list_prints(
     view = build_status_view(inputs, compact=width < 72, mask=lambda uid: str(uid))
     out = _draw(profile, lambda ui: screens.draw_status(ui, view), session=session, width=width)
     flat = " ".join(out.split())
-    assert "#3f2a9c" in flat and "obl_3f2a9c" not in flat
-    assert ("/why #3f2a9c" if session else "john why #3f2a9c") in flat
+    # The handle the lists print; from the shell without its `#`, which a shell reads as a comment.
+    assert "obl_3f2a9c" not in flat
+    assert ("/why #3f2a9c" if session else "john why 3f2a9c") in flat
 
 
 # --- 6. "+N more" explains itself once ----------------------------------------------------------
@@ -331,3 +332,57 @@ def test_the_hosted_samples_are_built_from_the_hosted_inputs(gallery: Any) -> No
 def test_the_gallery_tasks_picker_uses_the_sessions_own_rows(gallery: Any) -> None:
     shown = {title: bare(text) for _, title, text in gallery.screens_for("ember80")}
     assert "overdue 1d" in shown["/tasks picker"] and "overdue 1d" in shown["/tasks"]
+
+
+# --- review: a command printed for the shell must survive the shell ------------------------------
+
+
+def test_a_task_handle_in_a_shell_command_has_no_hash_and_names_the_same_task() -> None:
+    """`#` starts a comment in PowerShell and in a POSIX shell: `john accept #3f2a9c04`, typed
+    or pasted there, runs `john accept` with nothing after it. From the shell the hint prints
+    the handle without `#`, which resolves to the same task; in the session `#` stays."""
+    from tests.unit.test_cli_polish_v3 import _draw, _tasks
+
+    view = _tasks()
+    shell = _draw("plain80", 80, lambda ui: screens.draw_tasks(ui, view), session=False)
+    typed = [line for line in shell.splitlines() if "john accept" in line or "john dismiss" in line]
+    assert len(typed) == 2 and all("#" not in line for line in typed), shell
+    assert "john accept 3f2a9c04" in shell
+    session = _draw("plain80", 80, lambda ui: screens.draw_tasks(ui, view), session=True)
+    assert "/accept #3f2a9c04" in session
+    ids = [item.obligation_id for item in (*view.open, *view.proposed)]
+    bare = views.resolve_prefix("3f2a9c04", ids)
+    assert bare.full is not None and bare == views.resolve_prefix("#3f2a9c04", ids)
+
+
+def test_the_status_fix_for_a_script_is_a_command_the_shell_runs_whole() -> None:
+    fix = views.fix_to_json("Check the result yourself, then run `john why #3f2a9c`")
+    assert fix["command"] == "john why 3f2a9c"
+
+
+def test_a_sites_command_with_an_option_keeps_its_shell_form_in_the_session() -> None:
+    """The session's `/sites` takes no options, so `/sites add <address> --every 12` would not
+    work there."""
+    from tests.cli_support import make_ui
+
+    ui, _ = make_ui("plain80", 80, in_session=True)
+    assert ui.program("`john sites add <address> --every 12`") == (
+        "`john sites add <address> --every 12`"
+    )
+    assert ui.program("`john sites`") == "`/sites`"
+
+
+def test_a_help_row_too_long_for_the_screen_keeps_its_indent_and_hangs_under_its_text() -> None:
+    """At 60 columns every row that wrapped started at the left edge, the continuation too, so
+    the groups could not be told from their rows. A row keeps its two spaces and the rest of
+    its description continues under the description."""
+    groups = [name for name, _ in parser.help_rows()]
+    headings = {*groups, "Options (before or after the command)"}
+    out = bare(drawn("narrow60", lambda ui: screens.draw_john_help(ui, parser.john_help(), groups)))
+    lines = out.splitlines()
+    body = lines[lines.index(groups[0]) : lines.index("Options (before or after the command)")]
+    rows = [line for line in body if line and line not in headings]
+    assert rows and all(line.startswith("  ") for line in rows), out
+    assert all(len(line) <= 60 for line in lines)
+    start = body.index("  skin [name]              Choose the colours: ember,")
+    assert body[start + 1] == " " * 27 + "harbor, ansi or mono"
