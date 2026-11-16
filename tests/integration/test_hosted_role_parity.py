@@ -393,8 +393,9 @@ async def test_the_briefing_on_the_hosted_model_goes_out_in_the_models_words(
     text: list[str] = []
 
     def reply(request: httpx2.Request) -> httpx2.Response:
-        # A faithful model repeats the ids and times of the digest it was given.
-        facts = re.findall(r"obl_\w+|act_\w+|\b\d\d:\d\d\b", request_text(request))
+        # A faithful model repeats the handles and times of the digest it was given (a task is
+        # named by its short handle since the merge with main, as in `test_briefing.Scripted`).
+        facts = re.findall(r"#[0-9a-f]{6,8}\b|act_\w+|\b\d\d:\d\d\b", user_text(request))
         text.append(" ".join(["Good morning. One bill is due today.", *dict.fromkeys(facts)]))
         return reply_text(text[0])
 
