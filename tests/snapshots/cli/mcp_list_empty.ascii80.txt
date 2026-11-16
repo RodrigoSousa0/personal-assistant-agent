@@ -3,7 +3,7 @@ MCP servers | tools from other programs John AI may use
 + Only the built-in server. You have not added one.
 
 Built in, part of John AI
-  + John AI context      3 tools that only read; always on
+  + John AI context  3 tools that only read; always on
 
 An MCP server is a program on this computer that gives John AI extra tools that
 only read, for example a weather forecast or a search in your notes.

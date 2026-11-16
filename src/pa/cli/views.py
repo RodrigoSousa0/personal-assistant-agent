@@ -1502,6 +1502,7 @@ class BannerView:
     rows: tuple[BannerRow, ...]
     env_path: str | None
     now: datetime | None = None  # for the clock beside the banner art
+    hosted: bool = False  # the Claude API is the provider: the banner does not say "local"
 
 
 def build_banner_view(i: StatusInputs) -> BannerView:
@@ -1560,7 +1561,7 @@ def build_banner_view(i: StatusInputs) -> BannerView:
                 fix=fix_copy("google"),
             )
         )
-    return BannerView(i.mode, i.owner, tuple(rows), i.env_path, i.now)
+    return BannerView(i.mode, i.owner, tuple(rows), i.env_path, i.now, i.hosted)
 
 
 # --- doctor -----------------------------------------------------------------------------------

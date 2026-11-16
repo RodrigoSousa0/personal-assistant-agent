@@ -137,7 +137,8 @@ def john_help() -> str:
             lines.append(f"  {f'{verb} {arg}'.strip():<{column}}{first}")
             lines.extend(f"  {'':<{column}}{line}" for line in more)
     lines += ["", "Options (before or after the command)"]
-    lines.extend(f"  {flag:<14} {text}" for flag, text in _OPTIONS)
+    flag_column = max(len(flag) for flag, _ in _OPTIONS) + 2
+    lines.extend(f"  {flag:<{flag_column}}{text}" for flag, text in _OPTIONS)
     lines += ["", EXIT_CODES_LINE, ""]
     return "\n".join(lines)
 
@@ -195,6 +196,8 @@ class ProgramParser(argparse.ArgumentParser):
 
             ui = build_ui(cast(TextIO, stream), os.environ)
             if ui.profile.decor:
+                # No provider is passed: the help is drawn before any settings file is read,
+                # so it cannot tell where inference runs and does not say.
                 screens.draw_john_help(ui, john_help(), [name for name, _ in help_rows()])
                 return
         super().print_help(file)

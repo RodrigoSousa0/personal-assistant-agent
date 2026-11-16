@@ -561,7 +561,9 @@ class RichConsole:
         if self._ui.profile.decor:
             self._ui.step_rule(label)
             if current.name in self._sections:  # a numbered step: where it is, how to redo it
-                self._ui.progress(self._sections.index(current.name) + 1, len(self._sections))
+                self._ui.progress(
+                    self._sections.index(current.name) + 1, len(self._sections), count=False
+                )
                 self._ui.line(
                     t(
                         ("You can change this later with ", Role.MUTED),
