@@ -68,6 +68,8 @@ from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.agents.chat import ChatAgent, ChatOutcome, fallback
+from pa.agents.hosted_wait import WaitReason
+from pa.agents.llm import model_wait
 from pa.agents.owner_facts import PassState, run_owner_facts_pass
 from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
@@ -235,6 +237,19 @@ TRIAGE_UNAVAILABLE_WAIT_S = 60.0  # the look after a model that was not reachabl
 # A model that answers with an error costs the window that met it (a call that may have reached
 # the model is never repeated), so each further look waits twice as long, up to this.
 TRIAGE_FAILING_MAX_WAIT_S = 900.0
+# A window that failed inside the model call for one of these says something about the model,
+# not only about the window, so the drain stops and looks again later with a growing pause.
+# "Unavailable" is an error status, a dropped call or a timeout. "Invalid input" is a provider
+# that refused the request itself (a hosted 400, 413 or 422): it may be this one window, or it
+# may be every request (the provider changed what it accepts), and the two cannot be told
+# apart from one answer. Stopping costs a pause in the first case and saves the backlog in the
+# second. A bad answer (`verifier_failed`) is the window's own and does not stop anything.
+_MODEL_FAULTS = frozenset(
+    {
+        (ErrorCategory.SOURCE_UNAVAILABLE.value, MODEL_STAGE),
+        (ErrorCategory.INVALID_INPUT.value, MODEL_STAGE),
+    }
+)
 HONING_STEP_S = 6 * 3600.0  # how often honing looks; each workflow is honed at most once a day
 CURATOR_STEP_S = 24 * 3600.0  # the curator's sweep (D5.6c)
 BRIEFING_TICK_S = 60.0  # how often the briefing step asks whether a briefing is owed
@@ -852,6 +867,8 @@ class Supervisor:
         self._memory_epoch: int | None = None  # the context epoch the memory index matches
         self._prepare_failures = 0
         self._prepare_unreachable = False  # the last model-bound preparation was refused
+        self._prepare_waiting = False  # the hosted model was not taking calls at the last look
+        self._waiting: dict[str, WaitReason] = {}  # pass name -> why it is waiting, for the log
         self._triage_model_failures = 0  # looks in a row that ended on a failing model
         self._triage_idle = _IdleBackoff()
         self._prepare_idle = _IdleBackoff()
@@ -1617,6 +1634,39 @@ class Supervisor:
             ).fetchone()
         return row is not None
 
+    # --- the hosted model that is not taking calls (D1.7e) ----------------------------------
+
+    def _hold_for_model(self, name: str, model: Model | None) -> float | None:
+        """Seconds to wait before looking again when the hosted model is not taking calls, else
+        `None`. Asked before a pass leases anything, so a closed door (budget, cap, pause, key,
+        credit, usage file) neither fails nor spends an attempt on any window. The health line
+        names the reason code; it is a note, not a failure, and the pass that finds the model open
+        again clears it. Nothing is sent to ask."""
+        try:
+            wait = None if model is None else model_wait(model)
+        except PaError as exc:
+            # The hosted model cannot be built at all (a Claude model the class does not run).
+            # Nothing is leased, and the status says what it is: a setting to fix, not a wait.
+            self.health.fail(name, f"the Claude API model cannot be used: {exc.category.value}")
+            self.health.set_model("unavailable")
+            return TRIAGE_UNAVAILABLE_WAIT_S
+        if wait is None:
+            return None
+        detail = f"waiting for the Claude API: {wait.reason.value}"
+        if self._waiting.get(name) != wait.reason:
+            self._waiting[name] = wait.reason
+            log_activity("run", "model_waiting")
+        self.health.note(name, detail)
+        self.health.set_model("unavailable")
+        if wait.until is None:
+            return TRIAGE_UNAVAILABLE_WAIT_S  # only the owner can end it: look again in a minute
+        remaining = (wait.until - self._clock.now()).total_seconds()
+        return min(max(remaining, 1.0), TRIAGE_FAILING_MAX_WAIT_S)
+
+    def _model_open(self, name: str) -> None:
+        """The pass found the model taking calls: forget that it waited."""
+        self._waiting.pop(name, None)
+
     # --- triage -----------------------------------------------------------------------------
 
     async def _triage_step(self) -> float:
@@ -1648,11 +1698,24 @@ class Supervisor:
         # backlog of hundreds of windows (a first mailbox read) would otherwise keep every
         # question behind it, since the lock is first come, first served. This is the only
         # triage caller, so the jobs still run one at a time.
+        held = self._hold_for_model("triage", deps.model)
+        if held is not None:
+            # New events still wake this look: their windows are made and closed above, so they
+            # wait as pending jobs and none is lost behind a long wait.
+            await self._wait_for(wake, held)
+            return 0.0
+        self._model_open("triage")
         done: list[Job] = []
         unavailable = False
         model_failed = False
+        waiting = False
         runs = RunRepository(store.db)
         while not self._stopping:
+            # Asked before every lease, not once a pass: a cap or a budget reached part way
+            # through a backlog must not cost the next window an attempt.
+            if done and self._hold_for_model("triage", deps.model) is not None:
+                waiting = True
+                break
             await self._owner_first()
             async with self.model_lock:
                 with self._work():
@@ -1681,9 +1744,9 @@ class Supervisor:
             # takes hours, and a stop or a fault before the end of the loop dropped every line
             # of the jobs already finished (the cut counts never reached the log).
             self._log_triage_end(runs, taken[0])
-            if taken[0].state is JobState.FAILED and runs.last_failure(ctx, taken[0].job_id) == (
-                ErrorCategory.SOURCE_UNAVAILABLE.value,
-                MODEL_STAGE,
+            if (
+                taken[0].state is JobState.FAILED
+                and runs.last_failure(ctx, taken[0].job_id) in _MODEL_FAULTS
             ):
                 # The model answered with an error, dropped the call or timed out. That window
                 # is spent, and the next ones would meet the same fault: stop the drain here
@@ -1698,7 +1761,7 @@ class Supervisor:
                 log_activity("run", "model_unavailable")
             self.health.fail("triage", "model unavailable")
             self.health.set_model("unavailable")
-        else:
+        elif not waiting:  # while it waits, the note that names the reason stands
             self.health.ok("triage")
             if answered:  # only a job that succeeded proves the model answered
                 self.health.set_model("resident")
@@ -1777,6 +1840,10 @@ class Supervisor:
         """Digest the oldest triaged chat window that has no digest yet: one model call under the
         model lock, after a look for the owner's waiting question like every other model job."""
         deps, retention = _need(self._triage), _need(self._retention)
+        held = self._hold_for_model("digest", deps.model)
+        if held is not None:
+            return held
+        self._model_open("digest")
         await self._owner_first()
         async with self.model_lock:
             with self._work():
@@ -1859,6 +1926,23 @@ class Supervisor:
         if self._research is not None and not self._research_indexed:
             await self._parts.blocking(self._sync_research_index)
             self._research_indexed = True
+        held = self._hold_for_model("prepare", deps.model)
+        if held is not None:
+            self._prepare_waiting = True
+            await self._wait_for(wake, held)  # a triaged window ends the wait early to look again
+            return 0.0
+        self._model_open("prepare")
+        if self._prepare_waiting:
+            # The wait ended: the line it set goes, back to what it said before it (the count of
+            # typed failures, if any, or nothing).
+            self._prepare_waiting = False
+            if self._prepare_failures:
+                self.health.note(
+                    "prepare",
+                    f"{self._prepare_failures} preparation(s) ended in a typed failure since start",
+                )
+            else:
+                self.health.ok("prepare")
         with self._work():
             # Only the model run holds the lock; the notice and proposals run after it.
             report = await prepare_next(
@@ -2005,6 +2089,12 @@ class Supervisor:
         deps = self._ask
         if deps is None or not deps.owner_facts:
             return ASK_IDLE_S
+        # Asked before a message is marked: a hosted model that is not taking calls would refuse
+        # inside the read, which counts as a try, and two tries give a message up for good.
+        held = self._hold_for_model("owner_facts", deps.model)
+        if held is not None:
+            return held
+        self._model_open("owner_facts")
         wake = self._facts_wake = anyio.Event()
         await self._owner_first()
         if await self._parts.blocking(lambda: self._fresh_questions(deps, 1)):
@@ -2037,6 +2127,12 @@ class Supervisor:
         undos = None if deps is None else deps.skill_undos
         if deps is None or undos is None:
             return LEARNER_CHECK_S
+        # As for owner facts: a look that the hosted model would refuse is not started, so it
+        # is neither marked nor counted against the day.
+        held = self._hold_for_model("skill_learner", deps.model)
+        if held is not None:
+            return held
+        self._model_open("skill_learner")
         channel = self._channel
         await self._owner_first()
         if await self._parts.blocking(lambda: self._fresh_questions(deps, 1)):
@@ -2583,6 +2679,11 @@ class Supervisor:
         """The morning briefing and the Sunday review: at most one of each per local day, sent
         when due. A failed pass is looked at again next tick; the intent key keeps it to one."""
         deps, channel = _need(self._briefing), _need(self._channel)
+        # A hosted model that is not taking calls does not stop the briefing: it goes out
+        # composed by code, as it does after any model failure, and no call is made or counted.
+        held = self._hold_for_model("briefing", deps.model)
+        if held is None:
+            self._model_open("briefing")
         with self._work():
             report = await deliver_briefing(
                 self._ctx,
@@ -2592,14 +2693,14 @@ class Supervisor:
                 quiet=self._parts.quiet_hours,
                 daily=deps.daily,
                 weekly=deps.weekly,
-                model=deps.model,
+                model=None if held is not None else deps.model,
                 model_lock=self.model_lock,
                 blocking=self._parts.blocking,
             )
         if report.outcome is BriefingOutcome.FAILED:
             self.health.fail("briefing", "the briefing was not delivered")
-        else:
-            self.health.ok("briefing")
+        elif held is None:
+            self.health.ok("briefing")  # while it waits, the note naming the reason stands
         if report.outcome in (BriefingOutcome.NOT_DUE, BriefingOutcome.DONE):
             # Nothing owed now: sleep to the next window instead of polling every minute, which
             # would double an idle supervisor's wake-ups (8 GB machine).

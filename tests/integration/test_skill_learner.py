@@ -405,6 +405,18 @@ async def test_an_answer_that_is_not_the_typed_shape_is_a_failed_look(rig: ChatR
     assert calls_today(rig) == 1
 
 
+async def test_a_typed_refusal_from_the_model_is_a_failed_look_and_not_an_exception(
+    rig: ChatRig,
+) -> None:
+    """As for owner facts: the hosted model raises a `PaError` where the local one gives a bad
+    answer. The look is over and counted, and nothing is stored."""
+    say_all(rig)
+    refused = LearnerModel(PaError(ErrorCategory.VERIFIER_FAILED, "the hosted model refused"))
+    done = await look(rig, refused)
+    assert done.reason == "failed" and names(rig) == []
+    assert calls_today(rig) == 1
+
+
 def test_check_draft_accepts_a_clean_draft_and_names_a_taken_name() -> None:
     turns = {
         f"t{i}": Turn(i, "s", "owner", "x", NOW, event_id=EventId(f"evt_{i}")) for i in range(1, 4)

@@ -8,4 +8,5 @@ Proposed by John AI (1)
   #a41b77  Sat 7 Nov
     Return the borrowed drill
 
-  /accept #a41b77 keeps it, /dismiss #a41b77 drops it.
+  Keep it   /accept #a41b77
+  Drop it   /dismiss #a41b77

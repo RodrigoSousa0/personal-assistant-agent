@@ -28,7 +28,13 @@ from pa.connectors.google_auth import (
 )
 from pa.core.models import RuntimeMode
 from pa.core.results import PaError
-from pa.ops.config import Settings
+from pa.ops.config import (
+    HOSTED_KEY_NAME,
+    HOSTED_MODEL_HOST,
+    ModelProvider,
+    RetrievalProfile,
+    Settings,
+)
 from pa.ops.engine import owner_timezone_profile, sqlite_profile
 from pa.ops.install import (
     InstallHost,
@@ -145,8 +151,31 @@ def check_data_dir(settings: Settings, repo_root: Path | None) -> Check:
     return Check("data dir", Status.OK, str(data_dir))
 
 
+def display_url(url: str) -> str:
+    """The address as an owner may see it: scheme, host and port, never the userinfo a URL in the
+    settings may carry (the `user:password@` part before the host)."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"  # an IPv6 literal keeps its brackets
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    shown = f"{host}:{port}" if port is not None else host
+    return f"{parts.scheme}://{shown}{parts.path}" if host else "(no address)"
+
+
+def scrub_url(text: str, url: str) -> str:
+    """`text` with the userinfo of `url` removed, for an error text that quotes the address."""
+    userinfo = urlsplit(url).netloc.rpartition("@")[0]
+    return text.replace(f"{userinfo}@", "") if userinfo else text
+
+
 def check_ollama_host(settings: Settings) -> Check:
     host = urlsplit(settings.ollama_url).hostname or ""
+    shown = display_url(settings.ollama_url)
+    hosted = settings.model_provider is ModelProvider.ANTHROPIC
     if host == "localhost":
         loopback = True
     else:
@@ -155,12 +184,15 @@ def check_ollama_host(settings: Settings) -> Check:
         except ValueError:
             loopback = False
     if loopback:
-        return Check("ollama host", Status.OK, f"{settings.ollama_url} (loopback)")
-    return Check(
-        "ollama host",
-        Status.FAIL,
-        f"{settings.ollama_url} is not loopback; personal data must not leave the machine",
+        return Check("ollama host", Status.OK, f"{shown} (loopback)")
+    # With the Claude API the prompts already go to api.anthropic.com; what an Ollama on another
+    # machine would receive is the text of a search, so that is what the sentence names.
+    consequence = (
+        "search text must not leave this computer"
+        if hosted
+        else "personal data must not leave the machine"
     )
+    return Check("ollama host", Status.FAIL, f"{shown} is not loopback; {consequence}")
 
 
 # The lexical copies of the context database. Each is an external-content FTS5 table over a
@@ -533,14 +565,21 @@ def _loaded_checks(settings: Settings, client: httpx.Client) -> list[Check]:
     return checks
 
 
-def check_ollama(settings: Settings, client: httpx.Client, *, load: bool) -> list[Check]:
+def check_ollama_server(settings: Settings, client: httpx.Client) -> Check:
     try:
         version = client.get("/api/version").raise_for_status().json()["version"]
     except (httpx.HTTPError, KeyError, ValueError) as exc:
-        return [
-            Check("ollama server", Status.FAIL, f"not reachable at {settings.ollama_url}: {exc}")
-        ]
-    checks = [Check("ollama server", Status.OK, f"version {version}")]
+        shown = display_url(settings.ollama_url)
+        detail = scrub_url(str(exc), settings.ollama_url)
+        return Check("ollama server", Status.FAIL, f"not reachable at {shown}: {detail}")
+    return Check("ollama server", Status.OK, f"version {version}")
+
+
+def check_ollama(settings: Settings, client: httpx.Client, *, load: bool) -> list[Check]:
+    server = check_ollama_server(settings, client)
+    if server.status is Status.FAIL:
+        return [server]
+    checks = [server]
 
     try:
         response = client.post("/api/show", json={"model": settings.agent_model})
@@ -572,6 +611,140 @@ def check_ollama(settings: Settings, client: httpx.Client, *, load: bool) -> lis
         checks.extend(_loaded_checks(settings, client))
     except (httpx.HTTPError, ValueError) as exc:
         checks.append(Check("loaded model", Status.FAIL, f"loading failed: {exc}"))
+    return checks
+
+
+# --- the hosted provider (AD-34) ----------------------------------------------------------------
+
+NOT_APPLICABLE_HOSTED = "not applicable: the Claude API runs the model"
+# The checks about the local model. With the hosted provider they have nothing to look at.
+LOCAL_MODEL_CHECKS = (
+    "agent model",
+    "model num_ctx",
+    "model capabilities",
+    "loaded context",
+)
+
+# AD-34 section 3.4, in words for the owner. The rule itself is the installed model profile
+# (`unsupported_model_reason`); this only says what it comes to today.
+ADMITTED_MODELS = (
+    "Admitted: Haiku 5.5, Opus 5, Sonnet 5 and the 4.x models. "
+    "Not admitted: Opus 5.5, Sonnet 5.5 and the Fable models."
+)
+HOSTED_ONBOARD = owner_command("onboard", "claude")
+
+
+def format_usd_nano(nano: int) -> str:
+    """US dollars from nano-dollars: two decimals, and an amount under one cent in four decimals
+    (rounded up, like the estimate itself) so a few calls do not read as "$0.00"."""
+    from pa.agents.hosted_usage import NANO_PER_CENT
+
+    if nano <= 0:
+        return "$0.00"
+    if nano < NANO_PER_CENT:
+        ten_thousandths = -(-nano // (NANO_PER_CENT // 100))  # 1/10,000 dollar, rounded up
+        return f"$0.{ten_thousandths:04d}"
+    cents = -(-nano // NANO_PER_CENT)
+    return f"${cents // 100:,}.{cents % 100:02d}"
+
+
+def stored_hosted_key(secrets: SecretStore | None) -> bool | None:
+    """Is a key stored for the Claude API? None when the secret store cannot be read. The key
+    itself is only compared with None, never kept."""
+    if secrets is None:
+        return None
+    try:
+        return secrets.get(HOSTED_KEY_NAME) is not None
+    except PaError:
+        return None
+
+
+def hosted_model_problem(model: str) -> str | None:
+    """Why the hosted model class would refuse this model ID, or None. The class is imported
+    here, and only here, because importing it loads the provider's SDK."""
+    from pa.agents.hosted_llm import unsupported_model_reason
+
+    return unsupported_model_reason(model)
+
+
+def check_hosted_model(settings: Settings, secrets: SecretStore | None) -> Check:
+    """One check for the Claude API: the provider, the host and the model, and whether the key is
+    stored and the model is one the harness can run. It makes no request: a key is not tested
+    here, because a test would be a billable call (the first real call tells)."""
+    where = f"provider anthropic, host {HOSTED_MODEL_HOST}, model {settings.claude_model}"
+    problems: list[str] = []
+    fixes: list[str] = []
+    key = stored_hosted_key(secrets)
+    if key is None:
+        problems.append("the stored key could not be read")
+        fixes.append("`john doctor` checks the secret store.")
+    elif not key:
+        problems.append("no key is stored")
+        fixes.append(f"`{HOSTED_ONBOARD}` stores one.")
+    reason = hosted_model_problem(settings.claude_model)
+    if reason is not None:
+        problems.append(f"this model cannot be used: {reason}")
+        fixes.append(
+            "Set PA_CLAUDE_MODEL to an admitted model such as claude-haiku-5-5. " + ADMITTED_MODELS
+        )
+    if problems:
+        return Check(
+            "hosted model", Status.FAIL, f"{where}: {'; '.join(problems)}", "\n".join(fixes)
+        )
+    return Check(
+        "hosted model",
+        Status.OK,
+        f"{where}; key stored (not tested: this check sends nothing to the provider)",
+    )
+
+
+def check_hosted_usage(settings: Settings) -> Check | None:
+    """The usage file the hosted model keeps. None while it is fine (the numbers are on
+    `john status`); a damaged file is a failure because every call is refused until the owner
+    deletes it. Read-only."""
+    from pa.agents.hosted_usage import USAGE_FILE, month_summary
+    from pa.core.clock import SystemClock
+
+    summary = month_summary(
+        settings.data_dir, SystemClock(), settings.claude_monthly_budget_usd_cents
+    )
+    if not summary.damaged:
+        return None
+    return Check(
+        "hosted usage",
+        Status.FAIL,
+        f"{USAGE_FILE} in the data folder is unreadable, so every call is refused",
+        f"Delete {USAGE_FILE} in the data folder to start this month's count again.",
+    )
+
+
+def hosted_not_applicable() -> list[Check]:
+    return [Check(name, Status.SKIP, NOT_APPLICABLE_HOSTED) for name in LOCAL_MODEL_CHECKS]
+
+
+LEXICAL_SKIP = "not needed: search is lexical (PA_RETRIEVAL_PROFILE=lexical)"
+NOT_LOOPBACK_SKIP = "not asked: the Ollama address is not on this computer"
+
+
+def _hosted_checks(
+    settings: Settings,
+    secrets: SecretStore | None,
+    client: httpx.Client | None,
+    *,
+    skipped: str = LEXICAL_SKIP,
+) -> list[Check]:
+    """The model checks with the hosted provider: the Claude API check, the local-model checks as
+    not applicable, and the search model (Ollama) only where the owner chose hybrid search. A
+    lexical search needs no Ollama, so there is nothing to ask it and nothing to fail."""
+    checks = [check_hosted_model(settings, secrets)]
+    usage = check_hosted_usage(settings)
+    if usage is not None:
+        checks.append(usage)
+    checks.extend(hosted_not_applicable())
+    if client is None:
+        checks.append(Check("ollama server", Status.SKIP, skipped))
+    else:
+        checks.append(check_ollama_server(settings, client))
     return checks
 
 
@@ -622,12 +795,28 @@ def run_checks(
     checks.append(check_installed(install))
     host = check_ollama_host(settings)
     checks.append(host)
+    hosted = settings.model_provider is ModelProvider.ANTHROPIC
+    lexical = settings.retrieval_profile is not RetrievalProfile.HYBRID
+    if hosted and (host.status is Status.FAIL or lexical):
+        # A refused address is its own row above. With hybrid search it is also why the server
+        # was not asked, and saying "search is lexical" there would be false.
+        why = LEXICAL_SKIP if lexical else NOT_LOOPBACK_SKIP
+        checks.extend(_hosted_checks(settings, secrets, None, skipped=why))
+        return attach_fixes(checks, settings)
     if host.status is Status.FAIL:
         return attach_fixes(checks, settings)
+    # trust_env=False like every other client here: a proxy variable must not carry a request
+    # meant for the loopback Ollama to another host.
     with httpx.Client(
-        base_url=settings.ollama_url, timeout=REQUEST_TIMEOUT_S, transport=transport
+        base_url=settings.ollama_url,
+        timeout=REQUEST_TIMEOUT_S,
+        transport=transport,
+        trust_env=False,
     ) as client:
-        checks.extend(check_ollama(settings, client, load=load))
+        if hosted:
+            checks.extend(_hosted_checks(settings, secrets, client))
+        else:
+            checks.extend(check_ollama(settings, client, load=load))
     return attach_fixes(checks, settings)
 
 

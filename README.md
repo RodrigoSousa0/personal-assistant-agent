@@ -3,11 +3,14 @@
 John AI is a local, proactive personal assistant for the Howest Generative AI project
 (Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu). It reads the sources you select (Gmail,
 Calendar, chosen WhatsApp chats), notices obligations, prepares the next step and tells you on your
-own Telegram bot or in the `john` terminal. It acts only through approved, checkable actions. The
-model runs on your GPU through Ollama; personal data stays on your machine.
+own Telegram bot or in the `john` terminal. It acts only through approved, checkable actions. By
+default the model runs on your GPU through Ollama and personal data stays on your machine. If you
+opt in to the Claude API ([docs/setup.md](docs/setup.md), section 4.1), the prompts, which hold
+text from your sources, are sent to api.anthropic.com instead.
 
-**Status: v1.0.0 (9 November 2026).** Complete and runnable, not perfect. What works, what is new,
-the steps only the owner can run and the known limitations are in
+**Status: v1.1.0 (16 November 2026).** Complete and runnable, not perfect. What is new since
+v1.0.0 is in [docs/release-v1.1.md](docs/release-v1.1.md); what works, the steps only the
+owner can run and the known limitations are there and in
 [docs/release-v1.md](docs/release-v1.md); the dated evidence is in
 [docs/delivery/status.md](docs/delivery/status.md).
 

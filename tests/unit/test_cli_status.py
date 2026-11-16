@@ -82,7 +82,7 @@ Tasks
   ✓ Open               2
   ✓ Proposed tasks     none waiting
   ! Approvals          1 sent but never confirmed (John AI will not retry)
-      → Check the result yourself, then run john why obl_3f2a9c
+      → Check the result yourself, then run john why 3f2a9c
 """
 
 PROBLEMS_60 = """\
@@ -108,7 +108,7 @@ Tasks
   ✓ Open               2
   ✓ Proposed tasks     none waiting
   ! Approvals          1 sent, never confirmed
-      → Check it yourself: john why obl_3f2a9c
+      → Check it yourself: john why 3f2a9c
 """
 
 HEALTHY_ASCII = (

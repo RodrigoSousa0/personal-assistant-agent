@@ -3,11 +3,11 @@ MCP servers · tools from other programs John AI may use
 ! 1 thing needs attention. Start with: john mcp review weather
 
 Built in, part of John AI
-  ✓ John AI context      3 tools that only read; always on
+  ✓ John AI context  3 tools that only read; always on
 Added by you
-  ! weather        1 tool on, 1 changed since you turned it on
+  ! weather          1 tool on, 1 changed since you turned it on
       → john mcp review weather
-  – notes-search   off since Tue 27 Oct
+  – notes-search     off since Tue 27 Oct
       → john mcp on notes-search
 
 Add one: john mcp add <name> -- <program> [arguments]

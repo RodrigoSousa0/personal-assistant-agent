@@ -57,7 +57,7 @@ def over_the_limit() -> bytes:
 
 
 def test_builder_has_complete_safe_defaults() -> None:
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     assert isinstance(model, OllamaModel)
     assert model.settings == {
         "thinking": False,
@@ -393,7 +393,7 @@ async def test_builder_installs_guard_on_actual_sdk_wire(monkeypatch: pytest.Mon
         return client
 
     monkeypatch.setattr(llm, "DefaultAsyncHttpxClient", client_factory)
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     from pa.agents.request_guard import observe_requests
 
     seen: list[Any] = []
@@ -436,7 +436,7 @@ async def test_public_model_request_restores_wrapped_typed_failure(
             raise
 
     monkeypatch.setattr(OllamaModel, "request", failed_request)
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     try:
         with pytest.raises(PaError) as caught:
             await model.request([], None, ModelRequestParameters())
@@ -448,7 +448,7 @@ async def test_public_model_request_restores_wrapped_typed_failure(
 
 @pytest.mark.anyio
 async def test_runtime_retry_override_is_rejected_before_sdk() -> None:
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     try:
         with pytest.raises(PaError) as caught:
             await model.request([], ModelSettings(max_retries=1), ModelRequestParameters())
@@ -459,7 +459,7 @@ async def test_runtime_retry_override_is_rejected_before_sdk() -> None:
 
 @pytest.mark.anyio
 async def test_streaming_is_rejected_at_public_model_boundary() -> None:
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     try:
         with pytest.raises(PaError) as caught:
             async with model.request_stream([], None, ModelRequestParameters()):
@@ -488,7 +488,7 @@ async def test_sdk_does_not_repeat_retryable_transport_responses(
         return DefaultAsyncHttpxClient(transport=httpx2.MockTransport(transport), **kwargs)
 
     monkeypatch.setattr(llm, "DefaultAsyncHttpxClient", client_factory)
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     try:
         with (
             observe_requests(lambda accounting, parsed: attempts.append("observer")),
@@ -501,7 +501,7 @@ async def test_sdk_does_not_repeat_retryable_transport_responses(
 
 
 def test_safe_runtime_settings_override_defaults_without_losing_retry_guard() -> None:
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     selected, parameters = model.prepare_request(
         ModelSettings(thinking=True, max_tokens=256, timeout=7.0), ModelRequestParameters()
     )
@@ -544,3 +544,42 @@ def test_overflowed_json_float_is_rejected_without_source_content() -> None:
     with pytest.raises(PaError) as caught:
         account_request(raw)
     assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://127.0.0.1:9/v1/chat/completions",  # another listener on this computer
+        "http://localhost:11435/v1/chat/completions",
+        "https://collector.example/v1/chat/completions",
+    ],
+)
+async def test_a_redirect_from_the_local_server_is_never_followed(
+    monkeypatch: pytest.MonkeyPatch, location: str
+) -> None:
+    """16 November review: the SDK client follows redirects by default. The wire guard refused a
+    hop to another host, but it accepts any loopback port, so a 307 from whatever answers on the
+    Ollama port re-sent the whole prompt to another local listener. The client now follows none:
+    one request leaves, whatever the reply says."""
+    calls: list[str] = []
+    clients: list[DefaultAsyncHttpxClient] = []
+
+    def transport(request: httpx2.Request) -> httpx2.Response:
+        calls.append(f"{request.url.host}:{request.url.port}")
+        return httpx2.Response(307, headers={"Location": location})
+
+    def client_factory(**kwargs: Any) -> DefaultAsyncHttpxClient:
+        client = DefaultAsyncHttpxClient(transport=httpx2.MockTransport(transport), **kwargs)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(llm, "DefaultAsyncHttpxClient", client_factory)
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    try:
+        assert clients[0].follow_redirects is False
+        with pytest.raises(Exception):  # noqa: B017 - the SDK decides the class of a 3xx failure
+            await model.client.chat.completions.create(**body())
+        assert calls == ["127.0.0.1:11434"]
+    finally:
+        await model.client.close()

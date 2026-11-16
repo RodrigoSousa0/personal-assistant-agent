@@ -36,7 +36,7 @@ from pa.channel.pairing_requests import (
 from pa.cli import screens
 from pa.cli.render import Column, Marker, Ui, fmt_ago, fmt_in, mask_id, t
 from pa.cli.theme import Role
-from pa.cli.voice import ERROR_COPY
+from pa.cli.voice import error_copy
 from pa.core.results import PaError
 
 __all__ = [
@@ -188,7 +188,7 @@ def pairing_approve(
         if category == "source_unavailable":
             what, do = "John AI could not reach the secret store.", "`john doctor` checks it."
         else:
-            what, do = ERROR_COPY.get(category, ERROR_COPY["permission_denied"])
+            what, do = error_copy(category)
         ui.error(f"The pairing was not saved. {what}", None, ui.fix_copy(do), category=category)
         return 1
     ui.note(Marker.DONE, "Paired. ", (masked, Role.ID), " can now control John AI from Telegram.")

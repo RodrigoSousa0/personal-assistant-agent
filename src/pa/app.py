@@ -85,7 +85,7 @@ from pa.memory.dense import DenseIndex, Embedder, OllamaEmbedder
 from pa.memory.memory_index import MemoryIndex
 from pa.memory.retrieval import EvidenceRetriever
 from pa.obligations.service import ObligationService
-from pa.ops.config import RetrievalProfile, Settings
+from pa.ops.config import ModelProvider, RetrievalProfile, Settings
 from pa.ops.doctor import (
     REQUEST_TIMEOUT_S,
     Status,
@@ -137,7 +137,6 @@ from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
 
 if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pydantic_ai.models import Model
-    from pydantic_ai.models.ollama import OllamaModel
 
     from pa.agents.ask_memory import AskRetrieval
     from pa.agents.ask_reference import ReferenceReader
@@ -242,6 +241,9 @@ PROBES = (
 )
 LIVE_PROBES = ("gmail", "calendar")  # owner-present, read-only (D1.4); no model involved
 WHATSAPP_PROBE = "whatsapp"  # owner-present, read-only; runs the Neonize bridge (D1.4)
+# Owner-run, billable: one synthetic request per role to the real Claude API (D1.7d). Unlike the
+# other probes it runs on the hosted provider and refuses the default one.
+CLAUDE_PROBE = "claude"
 
 
 def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
@@ -276,8 +278,11 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
         help="forget what the token estimator learned and go back to its starting weights",
     )
 
-    probe = commands.add_parser("probe", help="measure the runtime or the local model")
-    probe.add_argument("name", choices=(*PROBES, *LIVE_PROBES, WHATSAPP_PROBE))
+    probe = commands.add_parser(
+        "probe",
+        help="measure the runtime or the local model; `claude` checks the Claude API (asks first)",
+    )
+    probe.add_argument("name", choices=(*PROBES, *LIVE_PROBES, WHATSAPP_PROBE, CLAUDE_PROBE))
     probe.add_argument("--out", type=Path, help="write the JSON report into this directory")
     probe.add_argument(
         "--apply-calibration",
@@ -512,16 +517,42 @@ def run_fixture(
                 print(f"triage job {job.job_id} {job.kind.value} {job.state.value}")
 
 
+def _build_model(settings: Settings, clock: Clock) -> Model:
+    """The agent model, built as the provider setting says. A hosted start with no usable key is
+    not a failed start (D1.7e): the model that comes back waits (`no_key`) and builds the real one
+    once a key is stored, looking at most once a minute. Any other refusal of the builder (a Claude
+    model the class cannot run) is the owner's configuration to fix and stops the start."""
+    try:
+        return build_agent_model(settings)
+    except PaError as exc:
+        if (
+            settings.model_provider is not ModelProvider.ANTHROPIC
+            or exc.category is not ErrorCategory.PERMISSION_DENIED
+        ):
+            raise
+    from pa.agents.hosted_wait import LateHostedModel
+
+    return LateHostedModel(lambda: build_agent_model(settings), clock, settings.claude_model)
+
+
+async def _close_model(model: Model) -> None:
+    """Close the client of the local or the hosted agent model (AD-34)."""
+    from pa.agents.llm import close_agent_model
+
+    await close_agent_model(model)
+
+
 async def _run_owned_fixture_triage(
     db_path: Path, settings: Settings, *, fixture_path: Path
 ) -> bool:
     _load_runtime()
-    model = build_agent_model(settings)
+    # A fixture run replays synthetic sources on the local model and never builds the hosted one,
+    # whatever `PA_MODEL_PROVIDER` says (AD-34 section 5).
+    model = build_agent_model(settings.model_copy(update={"model_provider": ModelProvider.OLLAMA}))
     try:
         return await run_fixture_triage(db_path, model, fixture_path=fixture_path)
     finally:
-        if isinstance(model, OllamaModel):
-            await model.client.close()
+        await _close_model(model)
 
 
 async def run_fixture_triage(
@@ -593,7 +624,11 @@ async def _run_fixture_triage(db_path: Path, model: Model, *, fixture_path: Path
 
 
 def _probe(settings: Settings, args: argparse.Namespace) -> dict[str, object]:
-    with httpx.Client(base_url=settings.ollama_url, timeout=REQUEST_TIMEOUT_S) as client:
+    # trust_env=False like every other client here: a proxy variable (or the Windows proxy
+    # setting) must not carry a request meant for the loopback Ollama to another host.
+    with httpx.Client(
+        base_url=settings.ollama_url, timeout=REQUEST_TIMEOUT_S, trust_env=False
+    ) as client:
         match args.name:
             case "workload":
                 return workload_probe(client, settings, minutes=args.minutes)
@@ -782,7 +817,9 @@ def _runtime_parts(
     def agent_model() -> Model:
         """The one local model, shared by triage and preparation (one GPU job at a time)."""
         if not models:
-            models.append(seams.model() if seams.model is not None else build_agent_model(settings))
+            models.append(
+                seams.model() if seams.model is not None else _build_model(settings, clock)
+            )
         return models[0]
 
     def triage(store: Store) -> TriageDeps:
@@ -962,8 +999,7 @@ def _runtime_parts(
 
     async def close() -> None:
         for model in models:
-            if isinstance(model, OllamaModel):
-                await model.client.close()
+            await _close_model(model)
         for embedder in embedders:
             if isinstance(embedder, OllamaEmbedder):
                 embedder.close()
@@ -1237,7 +1273,11 @@ def main(
             if args.triage:
                 # BaseSettings 2.16 accepts _env_file; Pyright's synthesized field signature
                 # omits it. Fixture commands must not open a developer's .env file.
-                settings = Settings(_env_file=None, mode=RuntimeMode.FIXTURE)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+                settings = Settings(
+                    _env_file=None,  # pyright: ignore[reportCallIssue] - runtime-only argument
+                    mode=RuntimeMode.FIXTURE,
+                    model_provider=ModelProvider.OLLAMA,
+                )
                 host = check_ollama_host(settings)
                 if host.status is Status.FAIL:
                     print(host.detail)
@@ -1323,6 +1363,10 @@ def main(
         from pa.ops.live_probes import run_whatsapp_probe_command
 
         return run_whatsapp_probe_command(args.minutes, args.out, settings.data_dir, print)
+    if args.command == "probe" and args.name == CLAUDE_PROBE:
+        from pa.ops.hosted_check import run_claude_probe_command
+
+        return run_claude_probe_command(settings, input, print)
     if args.command == "probe" and args.name in LIVE_PROBES:
         from pa.ops.live_probes import run_live_probe_command
 
@@ -1332,7 +1376,10 @@ def main(
         if host.status is Status.FAIL:
             print(host.detail)
             return 1
-        report = _probe(settings, args)
+        # These probes measure the local Ollama whatever `PA_MODEL_PROVIDER` says (AD-34 section
+        # 5), so they are handed settings pinned to it. Done per call here, not at the dispatcher
+        # for every `probe` name: a later `claude` probe must be able to run on the hosted model.
+        report = _probe(settings.model_copy(update={"model_provider": ModelProvider.OLLAMA}), args)
         if args.name == "tokens" and getattr(args, "apply_calibration", False):
             from pa.agents.tokens import Calibration, calibration_file
 

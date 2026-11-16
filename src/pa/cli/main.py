@@ -32,7 +32,7 @@ from pa.cli.views import (
     sections_to_json,
     status_to_json,
 )
-from pa.cli.voice import ERROR_COPY
+from pa.cli.voice import error_copy
 from pa.core.results import PaError
 from pa.ops.doctor import Check
 from pa.ops.install import owner_command
@@ -164,6 +164,7 @@ def run_doctor(
     out: Callable[[str], None] = _stdout,
     prefs_problem: str | None = None,
     terminal: bool = False,
+    hosted: bool = False,
 ) -> int:
     """`john doctor`: the checks as a list with the fix under each failure. Exit 1 when any
     check failed; warnings are listed but do not fail. `terminal` adds the informational group
@@ -178,7 +179,7 @@ def run_doctor(
         )
         screens.draw_doctor(
             ui,
-            build_doctor_view(checks, load=load, mode=mode),
+            build_doctor_view(checks, load=load, mode=mode, hosted=hosted),
             ollama_url=ollama_url,
             terminal=rows,
         )
@@ -317,7 +318,7 @@ def guarded(
         on_broken_pipe()
         return 0
     except PaError as exc:
-        what, do = ERROR_COPY.get(exc.category.value, ERROR_COPY["permission_denied"])
+        what, do = error_copy(exc.category.value)
         ui.error_card(what, None, ui.fix_copy(do), category=exc.category.value)
         return 1
     except Exception as exc:

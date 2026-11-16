@@ -84,6 +84,30 @@ def _finite_float(value: str) -> float:
     return number
 
 
+def strict_json_loads(text: str) -> Any:
+    """Parse JSON that must be unambiguous: no duplicate keys, no NaN or infinity. Raises
+    `ValueError` (`RecursionError` is left to the caller). Shared with the hosted guard so both
+    providers read a body the same way."""
+    return json.loads(
+        text,
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_constant,
+        parse_float=_finite_float,
+    )
+
+
+def emit_admission(
+    accounting: RequestAccounting, parsed: dict[str, Any], estimate: TokenEstimate
+) -> None:
+    """Hand an admitted request to the observer and the estimate sink bound in this task."""
+    callback = _observer.get()
+    if callback is not None:
+        callback(accounting, parsed)
+    sink = _estimates.get()
+    if sink is not None:
+        sink.append(estimate)
+
+
 def _account(body: bytes) -> tuple[RequestAccounting, dict[str, Any], TokenEstimate]:
     if not isinstance(body, bytes):
         raise _invalid()
@@ -93,12 +117,7 @@ def _account(body: bytes) -> tuple[RequestAccounting, dict[str, Any], TokenEstim
         )
     try:
         text = body.decode("utf-8")
-        parsed = json.loads(
-            text,
-            object_pairs_hook=_unique_object,
-            parse_constant=_reject_constant,
-            parse_float=_finite_float,
-        )
+        parsed = strict_json_loads(text)
     except (ValueError, UnicodeError, RecursionError):
         raise _invalid() from None
     if not isinstance(parsed, dict):
@@ -266,9 +285,4 @@ async def request_hook(request: httpx2.Request) -> None:
     ):
         raise _invalid()
     accounting, parsed, estimate = _account(await request.aread())
-    callback = _observer.get()
-    if callback is not None:
-        callback(accounting, parsed)
-    sink = _estimates.get()
-    if sink is not None:
-        sink.append(estimate)
+    emit_admission(accounting, parsed, estimate)

@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -52,6 +51,7 @@ from pathlib import Path
 
 from pa.core.clock import Clock, to_owner_local
 from pa.core.results import ErrorCategory, PaError
+from pa.ops.file_lock import LockBusy, LockDenied, exclusive_file_lock
 
 __all__ = [
     "NO_BULK_HEADERS",
@@ -229,39 +229,31 @@ def _atomic_write(path: Path, payload: object) -> None:
 
 
 LOCK_WAIT_S = 5.0
-LOCK_STALE_S = 30.0
+_LOCK_BUSY = "the excluded-senders list is being changed; try again in a moment"
+_LOCK_DENIED = "the excluded-senders list cannot be changed: its folder cannot be written"
 
 
 @contextmanager
 def _file_lock(path: Path) -> Iterator[None]:
-    """A lock file created exclusively, so the CLI and the running Telegram loop cannot both
-    read, change and write the list at once and lose one update. A lock older than
-    `LOCK_STALE_S` is a crashed holder's and is broken. Waiting is bounded."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock = path.with_name(path.name + ".lock")
-    deadline = time.monotonic() + LOCK_WAIT_S
-    while True:
-        try:
-            handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.close(handle)
-            break
-        except FileExistsError:
-            try:
-                if time.time() - lock.stat().st_mtime > LOCK_STALE_S:
-                    lock.unlink(missing_ok=True)
-                    continue
-            except OSError:
-                continue
-            if time.monotonic() >= deadline:
-                raise PaError(
-                    ErrorCategory.SOURCE_UNAVAILABLE,
-                    "the excluded-senders list is being changed; try again in a moment",
-                ) from None
-            time.sleep(0.02)
+    """One writer at a time, so the CLI and the running Telegram loop cannot both read, change
+    and write the list at once and lose one update. An operating-system lock on `<file>.lock`
+    (`pa.ops.file_lock`): the lock file stays in place and a holder that died holds nothing.
+
+    It replaced a lock file that was created and deleted. That one had two faults: Windows
+    answers "access denied" while a deleted file is still going away, which ended one of several
+    writers with an untyped error, and two writers that both judged an old lock stale could both
+    break it and both go in. Waiting is bounded by `LOCK_WAIT_S`."""
+    held = exclusive_file_lock(path.with_name(path.name + ".lock"), timeout_s=LOCK_WAIT_S)
+    try:
+        held.__enter__()
+    except LockDenied:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, _LOCK_DENIED) from None
+    except LockBusy:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, _LOCK_BUSY) from None
     try:
         yield
     finally:
-        lock.unlink(missing_ok=True)
+        held.__exit__(None, None, None)
 
 
 class SenderExclusions:

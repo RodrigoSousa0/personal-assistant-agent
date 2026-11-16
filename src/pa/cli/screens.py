@@ -8,7 +8,7 @@ line. Wording that differs from the mock-ups is listed in the slice report.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -126,8 +126,22 @@ def mode_fact(ui: Ui, mode: str, owner: str | None) -> Text:
     return t(shown, (sep, Role.MUTED), owner) if owner else t(shown)
 
 
+def tagline(*, hosted: bool | None) -> Text:
+    """The line under the product name. "local" is shown only when inference is known to stay
+    on this computer (AD-34 section 6): `False` says so, `True` says it does not, and `None`
+    says the caller cannot tell, which is treated like not local."""
+    return t(("your local assistant" if hosted is False else "your assistant", Role.MUTED))
+
+
 def banner_facts(
-    ui: Ui, title: str, *, mode: str | None, owner: str, now: datetime | None, version: str
+    ui: Ui,
+    title: str,
+    *,
+    mode: str | None,
+    owner: str,
+    now: datetime | None,
+    version: str,
+    hosted: bool = False,
 ) -> BannerFacts:
     """The facts beside the art (v2 section 1.1): product and version, the mode and owner, the
     local date and time. Facts only: nothing that changes between runs, nothing from the network."""
@@ -140,18 +154,25 @@ def banner_facts(
         facts.append(t((clock, Role.MUTED)))
     return BannerFacts(
         t((title, Role.BOLD), " ", (version, Role.MUTED)),
-        t(("your local assistant", Role.MUTED)),
+        tagline(hosted=hosted),
         tuple(facts),
     )
 
 
-def draw_john_help(ui: Ui, text: str, groups: Sequence[str], *, version: str = __version__) -> None:
+def draw_john_help(
+    ui: Ui,
+    text: str,
+    groups: Sequence[str],
+    *,
+    version: str = __version__,
+    hosted: bool | None = None,
+) -> None:
     """`john --help` on a terminal: the small banner, then the plain help text with its group
     headings in `accent` and each verb or flag in `cmd`. Nothing is added or reworded (P12): the
     plain text is `parser.john_help()`."""
     facts = BannerFacts(
         t(("John AI", Role.BOLD), " ", (version, Role.MUTED)),
-        facts=(t(("your local assistant", Role.MUTED)),),
+        facts=(tagline(hosted=hosted),),
     )
     if ui.banner(facts, small=True):
         ui.blank()
@@ -163,9 +184,27 @@ def draw_john_help(ui: Ui, text: str, groups: Sequence[str], *, version: str = _
             verb = line.split()[0]
             gap = len(line) - len(line.lstrip()) + len(verb)
             tail = line[gap:]
-            ui.line(t("  ", (verb, Role.CMD), tail))
+            # The indent is given to `ui.line`, not written into the text: a row too long for
+            # the screen (60 columns) is wrapped, and wrapping drops leading spaces, which put
+            # the row and its continuation at the left edge. The rest hangs under the
+            # description, or under the verb when that column leaves too little room.
+            ui.line(t((verb, Role.CMD), tail), indent=2, hang=_help_hang(ui, line))
+        elif line:
+            lead = len(line) - len(line.lstrip())
+            ui.line(t(line.lstrip()), indent=lead, hang=lead if lead < ui.width // 2 else 4)
         else:
-            ui.line(t(line)) if line else ui.blank()
+            ui.blank()
+
+
+_HELP_COLUMNS = re.compile(r"\S {2,}(?=\S)")
+
+
+def _help_hang(ui: Ui, line: str) -> int:
+    """Where the continuation of a wrapped help row starts: the column of its description,
+    which the plain help separates from the command by two spaces or more."""
+    found = _HELP_COLUMNS.search(line, 2)
+    column = found.end() if found else 4
+    return column if column < ui.width // 2 else 4
 
 
 def draw_banner(
@@ -178,7 +217,13 @@ def draw_banner(
 ) -> None:
     demo = view.mode == "fixture"
     facts = banner_facts(
-        ui, "John AI", mode=view.mode, owner=view.owner, now=view.now, version=version
+        ui,
+        "John AI",
+        mode=view.mode,
+        owner=view.owner,
+        now=view.now,
+        version=version,
+        hosted=view.hosted,
     )
     if not ui.banner(facts):
         ui.title(
@@ -254,13 +299,17 @@ def _help_examples(ui: Ui) -> None:
     everything; nothing here is the only place a command is named)."""
     ui.blank()
     ui.heading("Try")
-    for example, what, is_command in (
+    examples = (
         ("/tasks", "see what you have to do", True),
         ("/why <task>", "see where a task came from", True),
         ("what is on this week?", "or just ask, in your own words", False),
-    ):
+    )
+    column = max(len(example) for example, _, _ in examples) + 2  # two columns, like the list above
+    for example, what, is_command in examples:
         shown = t((example, Role.CMD)) if is_command else t(example)
-        ui.line(t(shown, "  ", (what, Role.MUTED)), indent=2)
+        ui.line(
+            t(shown, " " * (column - len(example)), (what, Role.MUTED)), indent=2, hang=2 + column
+        )
 
 
 def draw_unknown_command(ui: Ui, word: str, suggestion: str | None = None) -> None:
@@ -326,10 +375,7 @@ def draw_tasks(ui: Ui, view: TasksView) -> None:
         ui.heading("Your tasks", len(view.open) + view.more_open)
         _task_list(ui, view.open, shown, now, with_state=True, hidden=title)
         if view.more_open:
-            ui.line(
-                ui.copy_line(f"+{view.more_open} more. `john tasks --all` lists every task."),
-                indent=2,
-            )
+            ui.line(ui.copy_line(_more_line(view.more_open, explain=True)), indent=2)
     else:
         ui.line("No open tasks yet.")
     if view.proposed:
@@ -337,24 +383,32 @@ def draw_tasks(ui: Ui, view: TasksView) -> None:
         ui.heading(voice.PROPOSED_HEADING, len(view.proposed) + view.more_proposed)
         _task_list(ui, view.proposed, shown, now, with_state=False, hidden=title)
         if view.more_proposed:
+            # when the first group already said how to see them all, this one only counts
             ui.line(
-                ui.copy_line(f"+{view.more_proposed} more. `john tasks --all` lists every task."),
+                ui.copy_line(_more_line(view.more_proposed, explain=not view.more_open)),
                 indent=2,
             )
         first = shown[view.proposed[0].obligation_id]
         ui.blank()
-        if ui.profile.compact:
-            ui.line(
-                ui.copy_line(f"`/accept {first}` keeps it, `/dismiss {first}` drops it."), indent=2
-            )
-        else:
-            ui.line(
-                ui.copy_line(f"Keep it with `/accept {first}` or drop it with `/dismiss {first}`."),
-                indent=2,
-            )
+        ui.action_line("Keep it", f"`/accept {first}`", label_width=10)
+        ui.action_line("Drop it", f"`/dismiss {first}`", label_width=10)
     if view.titles_hidden:
         ui.blank()
         ui.para("Titles are hidden because minimal replies are on.", indent=2, muted=True)
+
+
+def task_due_label(ui: Ui, item: TaskItem, now: datetime) -> str:
+    """The due date as words: on a terminal a date already past reads `overdue 2d`. The list and
+    the pickers of `/tasks` all word it through this one function."""
+    return _due_cell(ui, item, now).plain
+
+
+def _more_line(count: int, *, explain: bool) -> str:
+    """`+3 more. john tasks --all lists every task.`; the second cut group of a screen says only
+    `+2 more`, so the way to the full list is named once."""
+    if not explain:
+        return f"+{count} more"
+    return f"+{count} more. `john tasks --all` lists every task."
 
 
 def _due_cell(ui: Ui, item: TaskItem, now: datetime) -> Text:
@@ -474,10 +528,8 @@ def draw_inbox(ui: Ui, view: InboxView) -> None:
         ui.line(f"+{view.hidden} more", indent=2)
     first = short_id(view.items[0].action_id, ids)
     ui.blank()
-    ui.line(
-        ui.copy_line(f"Look at it with `/approve {first}`, or refuse it with `/deny {first}`."),
-        indent=2,
-    )
+    ui.action_line("Look at it", f"`/approve {first}`", label_width=13)
+    ui.action_line("Refuse it", f"`/deny {first}`", label_width=13)
     if view.expired:
         ui.para(f"{view.expired} expired without an answer.", indent=2, muted=True)
 
@@ -560,7 +612,15 @@ def draw_status(ui: Ui, view: StatusView) -> None:
 # --- doctor ------------------------------------------------------------------------------------
 
 
-def _doctor_detail(name: str, status: Status, detail: str, ui: Ui, ollama_url: str) -> str:
+def _doctor_detail(
+    name: str,
+    status: Status,
+    detail: str,
+    ui: Ui,
+    ollama_url: str,
+    *,
+    hosted: bool = False,
+) -> str:
     detail = detail.replace("fixture", "demo")
     if name == "python":
         return detail.split(" ", 1)[0]
@@ -573,7 +633,10 @@ def _doctor_detail(name: str, status: Status, detail: str, ui: Ui, ollama_url: s
     if name == "storage" and status is Status.FAIL:
         return "Not verified for the data folder"
     if name == "ollama server" and status is Status.OK:
-        return f"{detail.removeprefix('version ')} at {ollama_url} (this computer only)"
+        shown = f"{detail.removeprefix('version ')} at {ollama_url}"
+        # "this computer only" is a claim about inference; with the Claude API prompts do
+        # not stay here, and Ollama is only the search model.
+        return shown if hosted else f"{shown} (this computer only)"
     if name == "agent model" and status is Status.FAIL:
         return detail.split(" not found")[0] + " is not installed"
     return detail[:1].upper() + detail[1:] if status is Status.FAIL else detail
@@ -603,7 +666,9 @@ def draw_doctor(
         for row in group:
             if row.name == "ollama host" and row.status is Status.OK:
                 continue
-            detail = _doctor_detail(row.name, row.status, row.detail, ui, ollama_url)
+            detail = _doctor_detail(
+                row.name, row.status, row.detail, ui, ollama_url, hosted=view.hosted
+            )
             lines = list(row.fix)
             fixes: list[str] = []
             for index, line in enumerate(lines):
@@ -634,7 +699,7 @@ def draw_doctor(
         )
     else:
         ui.verdict(Marker.DONE, "Everything checks out.")
-        if not view.loaded:
+        if not view.loaded and not view.hosted:
             ui.para(
                 ui.program(
                     "The model was not loaded. `john doctor --load` tests it (about 20 s)."
@@ -822,13 +887,52 @@ _TOOLS_MARKER = {
 _TOOLS_GROUPS = (("accounts", "Sources"), ("web", "The web"), ("control", "Control chat"))
 
 
-def _source_block(ui: Ui, ov: ToolsOverview, groups: Sequence[tuple[str, str]]) -> None:
+# A label longer than this (an MCP server name the owner chose) takes a line of its own. It
+# does not set the column: one long name would push every value on the screen to the right
+# and still be cut.
+_COLUMN_LABEL_CAP = 22
+_ROW_LEAD = 4  # what a row draws before its label: two spaces, the marker and one space
+
+
+def _value_column(ui: Ui, labels: Iterable[str]) -> int:
+    """The label column of a whole screen: its longest label plus one space, so every group on
+    the screen starts its values at the same column (at most half the width, to leave room).
+    A label over `_COLUMN_LABEL_CAP` is left out of the count; `_own_column` draws it."""
+    widths = [cell_len(label) for label in labels]
+    longest = max((width for width in widths if width <= _COLUMN_LABEL_CAP), default=0)
+    return min(longest + 1, max(ui.width // 2, 8))
+
+
+def _own_column(ui: Ui, label: str, column: int) -> int:
+    """The column for one row: the one of the screen, or, for a label that does not fit it,
+    the width of the label itself, so the name is drawn whole on a line of its own with its
+    value under it. Only a name wider than the screen is shortened."""
+    width = cell_len(label)
+    if width < column:
+        return column
+    return min(width + 1, ui.width - _ROW_LEAD)
+
+
+def _source_labels(ov: ToolsOverview, groups: Sequence[tuple[str, str]]) -> list[str]:
+    shown = {group for group, _ in groups}
+    return [tools_text.label_of(e) for e in ov.sources if e.group in shown]
+
+
+def _skill_labels(ov: ToolsOverview) -> list[str]:
+    labels = ["On"]  # always drawn, even as "none"
+    if any(s.origin == "by_john" for s in ov.skills):
+        labels.append("By John AI")
+    if any(not s.on for s in ov.skills):
+        labels.append("Off")
+    return labels
+
+
+def _source_block(ui: Ui, ov: ToolsOverview, groups: Sequence[tuple[str, str]], width: int) -> None:
     for group, heading in groups:
         entries = [e for e in ov.sources if e.group == group]
         if not entries:
             continue
         ui.heading(heading, len(entries) if ui.profile.decor else None)
-        width = max(cell_len(tools_text.label_of(e)) for e in entries) + 2
         for entry in entries:
             fix = [ui.fix_copy(f"`{entry.fix}`")] if entry.fix and entry.mark is not Mark.OK else []
             ui.row(
@@ -869,43 +973,51 @@ def draw_tools(ui: Ui, ov: ToolsOverview) -> None:
     ui.blank()
     _verdict(ui, ov)
     ui.blank()
-    _source_block(ui, ov, _TOOLS_GROUPS)
-    _skills_block(ui, ov)
-    _mcp_block(ui, ov)
+    width = _value_column(
+        ui,
+        [
+            *_source_labels(ov, _TOOLS_GROUPS),
+            *_skill_labels(ov),
+            *(m.name for m in ov.mcp),
+        ],
+    )
+    _source_block(ui, ov, _TOOLS_GROUPS, width)
+    _skills_block(ui, ov, width)
+    _mcp_block(ui, ov, width)
     ui.blank()
     ui.line(
         t(
             ("Details:", Role.MUTED),
             " ",
-            ui.slash("/sources"),
-            ", ",
-            ui.slash("/skills"),
-            ", ",
-            ui.slash("/mcp"),
-            ", ",
-            ui.slash("/sites"),
+            ui.copy_line("`/sources`, `/skills`, `/mcp`, `/sites`"),
         )
     )
 
 
-def _skills_block(ui: Ui, ov: ToolsOverview) -> None:
+def _skills_block(ui: Ui, ov: ToolsOverview, width: int) -> None:
     ui.heading("Skills", len(ov.skills) if ui.profile.decor else None)
     on = [s.name for s in ov.skills if s.on and s.origin == "built_in"]
     john = [s for s in ov.skills if s.origin == "by_john"]
     off = [s for s in ov.skills if not s.on]
-    ui.row(Marker.DONE, "On", ", ".join(on) or "none", label_width=14)
+    ui.row(Marker.DONE, "On", ", ".join(on) or "none", label_width=width)
     if john:
         ui.row(
-            Marker.DONE, "By John AI", plural(len(john), "text skill") + " it wrote", label_width=14
+            Marker.DONE,
+            "By John AI",
+            plural(len(john), "text skill") + " it wrote",
+            label_width=width,
         )
     for skill in off:
         note = tools_text.word(skill.note) if skill.note else ""
         ui.row(
-            Marker.SKIPPED, "Off", f"{skill.name} ({note})" if note else skill.name, label_width=14
+            Marker.SKIPPED,
+            "Off",
+            f"{skill.name} ({note})" if note else skill.name,
+            label_width=width,
         )
 
 
-def _mcp_block(ui: Ui, ov: ToolsOverview) -> None:
+def _mcp_block(ui: Ui, ov: ToolsOverview, width: int) -> None:
     ui.heading("MCP servers", len(ov.mcp) if ui.profile.decor else None)
     for server in ov.mcp:
         if server.builtin:
@@ -913,11 +1025,16 @@ def _mcp_block(ui: Ui, ov: ToolsOverview) -> None:
                 Marker.DONE,
                 server.name,
                 f"built in: {len(server.tools)} tools that only read",
-                label_width=18,
+                label_width=width,
             )
             continue
         marker, detail = _mcp_state(server)
-        ui.row(marker, server.name, f"added by you: {detail}", label_width=18)
+        ui.row(
+            marker,
+            server.name,
+            f"added by you: {detail}",
+            label_width=_own_column(ui, server.name, width),
+        )
 
 
 def _day(value: datetime, now: datetime) -> str:
@@ -969,24 +1086,30 @@ def draw_mcp(ui: Ui, ov: ToolsOverview, now: datetime | None = None) -> None:
     elif not owned:
         ui.note(Marker.DONE, ("Only the built-in server.", Role.BOLD), " You have not added one.")
     ui.blank()
+    width = _value_column(ui, [m.name for m in ov.mcp])
     ui.heading("Built in, part of John AI")
     for server in (m for m in ov.mcp if m.builtin):
         ui.row(
             Marker.DONE,
             server.name,
             f"{len(server.tools)} tools that only read; always on",
-            label_width=20,
+            label_width=width,
         )
     if owned:
         ui.heading("Added by you")
-        width = max(len(m.name) for m in owned) + 2
         for server in owned:
             marker, detail = _mcp_state(server, moment)
-            ui.row(marker, server.name, detail, fix=_mcp_fix(ui, server), label_width=width)
+            ui.row(
+                marker,
+                server.name,
+                detail,
+                fix=_mcp_fix(ui, server),
+                label_width=_own_column(ui, server.name, width),
+            )
     ui.blank()
     if owned:
         ui.line("Add one: john mcp add <name> -- <program> [arguments]")
-        ui.line("Details: john mcp <server>")
+        ui.line(ui.copy_line("Details: `/mcp <server>`"))
     else:
         ui.para(
             "An MCP server is a program on this computer that gives John AI extra tools that "
@@ -1102,9 +1225,11 @@ def draw_mcp_server(ui: Ui, ov: ToolsOverview, key: str, now: datetime) -> bool:
     pick = shown or (server.tool_entries[0] if server.tool_entries else None)
     commands = [
         (f"/mcp disable {server.key} {pick.name if pick else '<tool>'}", "turn one tool off"),
-        (f"john mcp off {server.key}", f"stop using every tool of {server.key}"),
+        (f"/mcp off {server.key}", f"stop using every tool of {server.key}"),
         (f"john mcp forget {server.key}", "remove it and everything John AI kept"),
     ]
+    # each command in the form of the place it is read in; `forget` exists in the shell only
+    commands = [(ui.program(f"`{c}`").strip("`"), what) for c, what in commands]
     width = max(len(c) for c, _ in commands) + 4
     for command, what in commands:
         ui.line(t((command.ljust(width), Role.CMD), what), indent=2, hang=2 + width)
@@ -1126,8 +1251,11 @@ def draw_sources(ui: Ui, ov: ToolsOverview) -> None:
             f"Not connected: {', '.join(label for label, _ in ov.unseen)}.", indent=2, muted=True
         )
     ui.blank()
-    _source_block(
-        ui, ov, (("accounts", "Your accounts"), ("web", "The web"), ("control", "Control chat"))
-    )
+    groups = (("accounts", "Your accounts"), ("web", "The web"), ("control", "Control chat"))
+    _source_block(ui, ov, groups, _value_column(ui, _source_labels(ov, groups)))
     ui.blank()
-    ui.para("/pause gmail stops reading one. /sources gmail shows one in detail.", muted=True)
+    # Muted, as it was before it went through `copy_line`: a closing aside, not an instruction.
+    ui.para(
+        ui.copy_line("`/pause gmail` stops reading one. `/sources gmail` shows one in detail."),
+        muted=True,
+    )

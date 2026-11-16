@@ -47,6 +47,7 @@ from pa.agents.chat_context import fenced, new_fence_marker, strip_special
 from pa.agents.chat_tools import Blocking
 from pa.agents.context_budget import CHAT_BUDGET
 from pa.agents.fact_keys import MANY_VALUED, FactKey
+from pa.agents.hosted_wait import HostedWait
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import OWNER_FACTS
 from pa.agents.tokens import estimate_chat_request
@@ -83,6 +84,9 @@ class FactsRead:
     items: tuple[OwnerFactItem, ...]
     model_calls: int
     error: ErrorCategory | None = None
+    # The hosted model refused before any inference (AD-34): nothing was asked, so this read
+    # is not one of the tries after which a message is given up.
+    waiting: bool = False
 
 
 def normalise(text: str) -> str:
@@ -130,8 +134,15 @@ async def read_owner_facts(
                 model_settings=OWNER_FACTS.settings(timeout_s=CALL_TIMEOUT_S),
                 usage_limits=OWNER_FACTS.usage_limits(),
             )
+    except PaError as exc:
+        # The hosted model answers a provider refusal, or a request it will not take, with a
+        # typed failure where the local one gives a bad answer (AD-34). It is this read's
+        # result, like the two below; uncaught it ended the pass and left the mark behind.
+        return FactsRead((), 1, exc.category)
     except UnexpectedModelBehavior:
         return FactsRead((), 1, ErrorCategory.VERIFIER_FAILED)
+    except HostedWait:
+        return FactsRead((), 0, ErrorCategory.SOURCE_UNAVAILABLE, waiting=True)
     except (ModelAPIError, OSError):  # a refused connection and a timeout are both OSError
         return FactsRead((), 1, ErrorCategory.SOURCE_UNAVAILABLE)
     return FactsRead(tuple(result.output.items), 1)
@@ -261,6 +272,11 @@ async def run_owner_facts_pass(
     await blocking(lambda: log.facts_mark(ctx, turn, state="attempting"))
     async with lock if lock is not None else _no_lock():
         read = await read_owner_facts(model, clock, turn.text)
+    if read.waiting:
+        # The supervisor asks before the pass, but the door can close between its look and
+        # the call (a chat turn took the last call of the day). The message stays to be read.
+        await blocking(lambda: log.facts_unmark(ctx, turn))
+        return FactsPass(False, unavailable=True)
     if read.error is ErrorCategory.SOURCE_UNAVAILABLE:
         tries = state.attempts.get(turn.seq, 0) + 1
         state.attempts[turn.seq] = tries

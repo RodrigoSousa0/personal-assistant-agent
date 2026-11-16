@@ -150,7 +150,7 @@ def test_a_numbered_step_shows_its_place_and_how_to_change_it_later() -> None:
 
     text = bare(run("strip80"))
     assert "You can change this later with john onboard telegram" in text
-    assert "━" in text and "/7" in text
+    assert "━" in text and "Step 4 of 7" in text and "4/7" not in text  # D11.10: one count
     assert "later with" not in run("plain80") and "/7" not in run("plain80")
     ascii_text = run("ascii79")
     assert "You can change this later with john onboard telegram" in bare(ascii_text)

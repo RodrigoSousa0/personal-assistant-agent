@@ -28,7 +28,7 @@ from tests.integration.test_run_prepares import (
 )
 from tests.integration.test_run_supervisor import running
 
-from pa.agents.llm import build_agent_model
+from pa.agents.llm import build_local_model
 from pa.app import FIXTURE_OWNER
 from pa.ops.config import Settings
 from pa.ops.prepare import PREPARE_PROMPT_VERSION
@@ -54,7 +54,7 @@ async def test_the_christmas_travel_obligation_prepares_on_the_real_model(
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", True)
     # BaseSettings supports _env_file; its synthesized signature omits that private option.
     settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
-    model = build_agent_model(settings)
+    model = build_local_model(settings)
     try:
         rig, channel = await christmas_world(tmp_path, model, model)
         (obligation,) = query(rig.db, "SELECT obligation_id, kind, state FROM obligations")

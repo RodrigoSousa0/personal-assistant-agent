@@ -390,10 +390,28 @@ def fmt_utc(value: datetime) -> str:
 # way; `Ui.program` names the one that fits where it is read.
 _OWNER_VERBS = (
     "status|tasks|why|inbox|accept|dismiss|done|approve|deny|reissue|pause|resume|correct|new"
-    "|forget|help"
+    "|forget|help|sources|skills|mcp|sites"
+)
+# Forms that exist in the shell only (`john mcp add`, `john skills delete`, the Gmail re-check):
+# the session has no such slash command, so copy that names them keeps `john` in both places.
+_SHELL_ONLY_FORMS = (
+    r"(?!mcp (?:add|enable|on|review|try|forget)\b|skills delete\b|sources recheck-mail\b"
+    r"|sites [^`]*--)"  # the session's `/sites` takes no options
 )
 _SLASH_COMMAND = re.compile(rf"`/({_OWNER_VERBS})((?: [^`]*)?)`")
-_SHELL_COMMAND = re.compile(rf"`john ({_OWNER_VERBS})((?: [^`]*)?)`")
+_SHELL_COMMAND = re.compile(rf"`john {_SHELL_ONLY_FORMS}({_OWNER_VERBS})((?: [^`]*)?)`")
+_JOHN_COMMAND = re.compile(r"`john [^`]*`")
+_HANDLE_ARGUMENT = re.compile(r" #(?=[0-9a-f]{6})")
+
+
+def shell_safe(text: str) -> str:
+    """Copy whose backticked `john ...` commands can be typed or pasted into a shell.
+
+    A task is shown by its handle (`#` and the start of its ID), and `#` starts a comment in
+    PowerShell and in a POSIX shell: `john why` followed by a handle runs `john why` with
+    nothing after it. The handle without `#` names the same task (`views.resolve_prefix`), so a
+    command printed for the shell drops it. Lists, and slash commands in the session, keep it."""
+    return _JOHN_COMMAND.sub(lambda m: _HANDLE_ARGUMENT.sub(" ", m.group(0)), text)
 
 
 _BOX_AND_BLOCK = range(0x2500, 0x25A0)  # box drawing and block elements
@@ -684,6 +702,7 @@ class Ui:
             # names the shell form here, so `/tasks lists yours` never reaches a shell prompt.
             text = text.replace("`/tasks all`", "`john tasks --all`")
             text = _SLASH_COMMAND.sub(lambda m: f"`john {m.group(1)}{m.group(2)}`", text)
+            text = shell_safe(text)
         return text
 
     def copy_line(self, text: str) -> Text:
@@ -1093,27 +1112,52 @@ class Ui:
                 bar = t(" " * INDENT, (self.glyphs.record_bar, role), " ")
                 self._emit(t(bar, piece) if index == 0 else t(bar, hang, piece))
 
-    def progress(self, done: int, total: int) -> None:
+    def progress(self, done: int, total: int, *, count: bool = True) -> None:
         """The setup progress bar: `ok` for done, `muted` for the rest. Decoration (P12): the
-        sentence above it says the same."""
+        sentence above it says the same. Under a step header, which already reads "Step 4 of 7",
+        `count=False` draws the bar alone across the full width."""
         glyphs = self.glyphs
-        count = f"{done}/{total}"
-        width = max(self.width - 2 - len(count), 4)
+        tail = f"{done}/{total}" if count else ""
+        width = max(self.width - (2 + len(tail) if count else 0), 4)
         filled = min(width, -(-width * done // total)) if total else 0
-        self._emit(
-            t(
-                (glyphs.bar_fill * filled, Role.OK),
-                (glyphs.bar_rest * (width - filled), Role.MUTED),
-                "  ",
-                (count, Role.BOLD),
-            )
+        bar = t(
+            (glyphs.bar_fill * filled, Role.OK),
+            (glyphs.bar_rest * (width - filled), Role.MUTED),
         )
+        self._emit(t(bar, "  ", (tail, Role.BOLD)) if count else bar)
 
-    def step_rule(self, text: str) -> None:
-        """A step header between rules in `accent` (v2 section 4.2)."""
+    def action_line(
+        self, label: str, command: str, *, label_width: int, indent: int = INDENT
+    ) -> None:
+        """One action per line: a muted label padded to `label_width`, then the command as copy
+        (`backticks` mark it). A command is never broken across lines: when label and command do
+        not fit together, the command takes the next line, and a command longer than the screen
+        keeps its own line whole."""
+        body = self.copy_line(command)
+        name = t((label.ljust(label_width), Role.MUTED))
+        first = t(" " * indent, name, body)
+        if _w(first) <= self.width:
+            self._emit(first)
+            return
+        self._emit(t(" " * indent, (label, Role.MUTED)))
+        self._emit(t(" " * (indent + 2), body))
+
+    def step_rule(self, text: str, done: int | None = None, total: int | None = None) -> None:
+        """A step header in `accent` (v2 section 4.2). A numbered step passes `done` and `total`:
+        the rule is then the progress bar, heavy as far as the bar would fill and never ending
+        inside the title, the rest in the bar's own "not yet" glyph (one line, not two)."""
         rule = self.glyphs.step_rule
         head = t((rule * 2 + " ", Role.ACCENT), (text, Role.ACCENT), " ")
-        self._emit(t(head, (rule * max(self.width - _w(head), 2), Role.ACCENT)))
+        room = max(self.width - _w(head), 2)
+        heavy = room
+        if done is not None and total:
+            filled = min(self.width, -(-self.width * done // total))
+            heavy = min(room, max(filled - _w(head), 0))
+        tail = t(
+            (rule * heavy, Role.ACCENT),
+            (self.glyphs.bar_rest * (room - heavy), Role.MUTED),
+        )
+        self._emit(t(head, tail))
 
     # --- feedback -----------------------------------------------------------------------------
 

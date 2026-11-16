@@ -147,3 +147,123 @@ def test_the_queue_does_not_block_and_stop_flushes(
     handle.stop()
     assert log_path(tmp_path).read_text(encoding="utf-8").count("entry ") == 200
     assert log_path(tmp_path).parent.name == "logs"
+
+
+def test_a_bare_provider_key_is_masked_without_a_label() -> None:
+    """AD-34: a library may log a header value on its own, with no `api_key=` in front of it."""
+    key = "sk-ant-" + "api03-" + "x" * 40  # built here: a key-shaped string, not a credential
+    masked = mask_secrets(f"request failed for {key} after 1 attempt")
+    assert key not in masked
+    assert "x" * 12 not in masked
+    assert masked.startswith("request failed for ") and masked.endswith(" after 1 attempt")
+    assert mask_secrets("the task-ant-farm note") == "the task-ant-farm note"
+
+
+# Key-shaped strings are assembled here, so no literal in this file looks like a credential.
+_FILL = "".join(chr(ord("a") + index % 26) for index in range(24))  # letters a to x
+_SHAPES = {
+    "google access": "ya29." + _FILL + _FILL,
+    "google refresh": "1//" + _FILL + _FILL,
+    "google client": "GOCSPX-" + _FILL,
+    "google authorisation code": "4/0A" + _FILL,
+    "web search": "tvly-" + _FILL,
+}
+
+
+@pytest.mark.parametrize("name", sorted(_SHAPES))
+def test_a_bare_credential_of_each_shape_in_use_is_masked(name: str) -> None:
+    """16 November review: only the Telegram token and the hosted key were masked on their own.
+    An exception text or a library line can carry any of the others without a label."""
+    value = _SHAPES[name]
+    masked = mask_secrets(f"refresh failed with {value} for the account")
+    assert value not in masked and _FILL not in masked
+    assert masked.startswith("refresh failed with ") and masked.endswith(" for the account")
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "access_token={v}",
+        "refresh_token={v}&grant_type=refresh_token",
+        "client_secret: {v}",
+        '{{"access_token": "{v}", "expires_in": 3599}}',
+        "'id_token': '{v}'",
+        "X-Api-Key={v}",
+    ],
+)
+def test_a_labelled_value_is_masked_whatever_surrounds_the_label(template: str) -> None:
+    """`access_token=` was not matched: the old rule wanted a word boundary before `token`,
+    and an underscore is a word character. A quoted JSON form was not matched either."""
+    masked = mask_secrets(template.format(v=_FILL))
+    assert _FILL not in masked
+    assert MASK in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "input_tokens=4098 output_tokens=120",
+        "prompt_tokens: 123456 of 6144 allowed",
+        "scale 1//2 and version ya29 are ordinary words",
+        "4/0 is not a code and tvly is a name",
+        "sync finished: 3 items at 12:34:56",
+    ],
+)
+def test_counts_and_ordinary_words_are_left_alone(text: str) -> None:
+    """A token count is a number the owner needs to read; only a value with a letter in it is
+    treated as a secret."""
+    assert mask_secrets(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "client_secret=" + "9834720193" + "84",
+        "db_password: " + "1234567890" + "1",
+        "session_token=" + "0" * 16,
+    ],
+)
+def test_an_all_digit_secret_under_a_compound_label_is_masked(text: str) -> None:
+    """A secret can be digits only. The rule keeps a count readable by excluding a short plain
+    number, not by requiring a letter in the value."""
+    value = text.split("=")[-1].split(": ")[-1]
+    masked = mask_secrets(text)
+    assert value not in masked and MASK in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "total_tokens=123456789",
+        "cache_read_input_tokens: 204800, output_tokens: 1024",
+        'usage {"input_tokens": 6144, "max_tokens": 1024}',
+    ],
+)
+def test_a_plain_count_of_up_to_nine_digits_stays_readable(text: str) -> None:
+    assert mask_secrets(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "client_secret=" + "123" + "456",
+        "db_password: " + "1234" + "567",
+        "session_token=" + "1234" + "5678",
+        "api_key=" + "12345" + "6789",
+        "refresh_token=" + "123456" + ")abcdef",
+        "(session_token=" + "654321" + ")",
+    ],
+)
+def test_only_a_count_label_is_exempt_never_a_short_number_under_a_credential_label(
+    text: str,
+) -> None:
+    """The exemption follows the label, not the value: `...tokens` is a count, while a short
+    all-digit value under any other label (a PIN, a numeric secret) is a credential."""
+    digits = "".join(ch for ch in text.split("=")[-1].split(": ")[-1] if ch.isdigit())
+    masked = mask_secrets(text)
+    assert digits not in masked and MASK in masked
+
+
+def test_a_count_next_to_a_closing_bracket_stays_readable() -> None:
+    text = 'usage (input_tokens=123456) {"output_tokens": 654321} [total_tokens=777777]'
+    assert mask_secrets(text) == text

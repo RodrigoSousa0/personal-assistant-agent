@@ -17,6 +17,7 @@ plan change can then see which decision it overturns. Status is one of `proposed
 | [AD-31](AD-31-whatsapp-process-then-forget.md) | adopted by Rodrigo 2 Nov 2026 | every chat is read and processed; raw text is dropped after a grace period and only the derived memory, facts and tasks stay; retention is not erasure |
 | [AD-32](AD-32-agent-templates-and-workflows.md) | adopted narrowed 2 Nov 2026 (Rodrigo: "only if necessary") | new model prompts (the AD-31 digest, the briefing) use the `*.agent.md` format; existing prompts stay put; no workflow runner and no librarian until measured |
 | [AD-33](AD-33-john-learns-skills-and-workflows.md) | adopted by Rodrigo 8 Nov 2026 | John learns text-only chat skills in the background from what the owner asks for repeatedly (3 or more turns), tells the owner with an Undo button, and no longer writes skills in a chat turn (supersedes the AD-30 §14 ask-before-writing); workflows that act still need one owner tap, and drafting them alone is a later slice |
+| [AD-34](AD-34-opt-in-hosted-inference.md) | adopted by Rodrigo 15 Nov 2026, in progress | the owner may run inference on the Claude API (`PA_MODEL_PROVIDER=anthropic`, key in the keyring, default `claude-haiku-5-5`) instead of the local model; local stays the default; no fallback in either direction; its own final-wire guard and the same input cap and episode budget; evaluation, probes and local-model tests refuse it |
 
 ## Slice ID note (2 November 2026)
 

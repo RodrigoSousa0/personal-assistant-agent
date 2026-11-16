@@ -337,19 +337,27 @@ class JobRepository:
         worker_id: str,
         run_at: datetime,
         now: datetime,
+        *,
+        uncounted: bool = False,
     ) -> Job:
         """Hand a leased job back as pending, due at `run_at`, for work that could not start (the
         local model was not reachable). Same compare-and-set as `complete`: only the unexpired
         lease holder may do it, otherwise STALE_REVISION. The attempt count stays, so the caller
         can scale its backoff by it. Runs in the caller's transaction so the job and the
-        budget it gives back move together."""
+        budget it gives back move together.
+
+        `uncounted` takes this lease out of the count again: the hosted model refused before
+        any inference (AD-34), which says nothing about this job, so it must not bring the
+        job nearer to the attempt limit that ends it."""
         cursor = conn.execute(
-            "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL, run_at = ?"
+            "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL, run_at = ?,"
+            " attempt = MAX(attempt - ?, 0)"
             " WHERE job_id = ? AND owner_id = ? AND state = ? AND lease_owner = ?"
             " AND lease_until > ?",
             (
                 JobState.PENDING.value,
                 to_text(run_at),
+                1 if uncounted else 0,
                 job_id,
                 ctx.owner_id,
                 JobState.LEASED.value,

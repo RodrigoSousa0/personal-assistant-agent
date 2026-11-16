@@ -15,8 +15,10 @@ import io
 import re
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -29,13 +31,16 @@ from tests.cli_support import (  # noqa: E402  # the path above makes `tests` im
     problem_inputs,
 )
 
+from pa import __version__  # noqa: E402  # after the path line above, like the imports below
+from pa.agents.hosted_usage import MonthSummary  # noqa: E402
 from pa.channel.owner_text import Mark as TextMark  # noqa: E402
 from pa.channel.owner_text import RecordLine, Span  # noqa: E402
 from pa.cli import parser, screens, voice, words  # noqa: E402
 from pa.cli.activity import activity_line  # noqa: E402
 from pa.cli.console import RichConsole  # noqa: E402
 from pa.cli.main import run_doctor, run_status  # noqa: E402
-from pa.cli.render import Ui, mask_id, short_id, shorten  # noqa: E402
+from pa.cli.render import Ui, mask_id, shorten  # noqa: E402
+from pa.cli.session import skill_picker_rows, task_picker_rows  # noqa: E402
 from pa.cli.theme import build_console  # noqa: E402
 from pa.cli.toolbar import ModelState, ToolbarFacts, build_toolbar, plain  # noqa: E402
 from pa.cli.views import (  # noqa: E402
@@ -44,7 +49,6 @@ from pa.cli.views import (  # noqa: E402
     TaskItem,
     TasksView,
     build_banner_view,
-    task_due_text,
 )
 from pa.ops.config import Settings  # noqa: E402
 from pa.ops.doctor import Check, Status, attach_fixes  # noqa: E402
@@ -68,7 +72,7 @@ PROFILES = (
     ("ember_light80", "Ember, light", "#fbf8f2", "#2a2824"),
     ("harbor80", "Harbor, dark", "#10181f", "#dfe7ec"),
 )
-VERSION = "0.1.0"
+VERSION = __version__  # the banner and `john --help` both read the package version
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
 ANSI16 = [
     "#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5",
@@ -290,6 +294,58 @@ def session_start(ui: Ui) -> None:
     ui.records((MOVED, WAITING))
 
 
+def hosted_inputs() -> Any:
+    """The same healthy fixture with the Claude API as the provider (AD-34): the model, a stored
+    key and this month's usage. Nothing here is a request to the provider."""
+    return replace(
+        healthy_inputs(),
+        hosted=True,
+        claude_model="claude-haiku-5-5",
+        hosted_key=True,
+        usage=MonthSummary("2026-10", 42, 61_200, 9_800, 3, 500, False, 2_400_000_000),
+    )
+
+
+def hosted_banner(ui: Ui) -> None:
+    screens.draw_banner(ui, build_banner_view(hosted_inputs()), tab_hint=True, version=VERSION)
+
+
+def hosted_status(ui: Ui) -> int:
+    return run_status(
+        ui, hosted_inputs(), mask=lambda uid: mask_id(uid, ui.glyphs), out=lambda text: None
+    )
+
+
+def hosted_doctor(ui: Ui) -> int:
+    """The checks a hosted run returns: the local-model checks are not applicable, and one row
+    covers the provider, the host and the model."""
+    checks = [
+        Check("python", Status.OK, "3.12.13 (project pins 3.12)"),
+        Check("time zone", Status.OK, "Europe/Brussels, 25 Oct 2026 DST change correct (tzdata)"),
+        Check("sqlite", Status.OK, "3.53.1, FTS5, WAL, foreign keys, WAL-reset fix"),
+        Check("data dir", Status.OK, r"C:\Users\demo\AppData\Local\personal-assistant-agent"),
+        Check("mode", Status.OK, "personal (admitted only if the checks below pass)"),
+        Check("secret store", Status.OK, "Windows Credential Manager works"),
+        Check("storage", Status.OK, "encrypted volume"),
+        Check(
+            "hosted model",
+            Status.OK,
+            "provider anthropic, host api.anthropic.com, model claude-haiku-5-5; key stored "
+            "(not tested: this check sends nothing to the provider)",
+        ),
+    ]
+    return run_doctor(
+        ui,
+        attach_fixes(checks, Settings(_env_file=None)),  # pyright: ignore[reportCallIssue] - runtime-only argument
+        load=False,
+        mode="personal",
+        ollama_url="http://127.0.0.1:11434",
+        out=lambda text: None,
+        terminal=True,
+        hosted=True,
+    )
+
+
 def slash_menu(ui: Ui) -> None:
     ui.rule()
     ui.line("/")
@@ -319,18 +375,15 @@ def picker(ui: Ui, title: str, rows: list[str]) -> None:
 def tasks_picker(ui: Ui) -> None:
     view = tasks_view()
     items = [*view.open, *view.proposed]
-    ids = [i.obligation_id for i in items]
-    rows = [
-        f"{short_id(i.obligation_id, ids)}  {voice.TASK_STATE_WORDS.get(i.state, i.state):<9}"
-        f"  {task_due_text(i, NOW):<12}  {shorten(i.title, 26, ui.glyphs)}"
-        for i in items
-    ]
+    # the session's own rows (handle, state, due as the list words it, title), clipped to the line
+    rows = [shorten(row, 72, ui.glyphs) for row in task_picker_rows(items, NOW, ui, minimal=False)]
     picker(ui, "Your tasks (3) · proposed (1)", rows)
 
 
 def skills_picker(ui: Ui) -> None:
-    rows = [f"{s.name:<12}  {'on' if s.on else 'off'}  {s.origin}" for s in overview().skills]
-    picker(ui, "Skills · 3 on", rows)
+    skills = overview().skills
+    rows = skill_picker_rows(skills, ui.glyphs)  # the session's own rows, words and columns
+    picker(ui, f"Skills {ui.glyphs.sep} {sum(1 for s in skills if s.on)} on", rows)
 
 
 def inbox(ui: Ui) -> None:
@@ -347,8 +400,19 @@ def screens_for(profile: str) -> list[tuple[str, str, str]]:
 
     checks = attach_fixes(
         [
-            Check("python", Status.OK, "3.12.13"),
+            # What a run without `--load` returns: every check before the model check runs.
+            Check("python", Status.OK, "3.12.13 (project pins 3.12)"),
+            Check(
+                "time zone",
+                Status.OK,
+                "Europe/Brussels, 25 Oct 2026 DST change correct (tzdata)",
+            ),
+            Check("sqlite", Status.OK, "3.53.1, FTS5, WAL, foreign keys, WAL-reset fix"),
+            Check("data dir", Status.OK, r"C:\Users\demo\AppData\Local\personal-assistant-agent"),
+            Check("mode", Status.OK, "personal (admitted only if the checks below pass)"),
+            Check("secret store", Status.OK, "Windows Credential Manager works"),
             Check("storage", Status.OK, "encrypted volume"),
+            Check("ollama host", Status.OK, "http://127.0.0.1:11434 (loopback)"),
             Check("ollama server", Status.OK, "version 0.40.6"),
             Check("agent model", Status.FAIL, "pa-qwen3.5-4b:8k not found"),
         ],
@@ -392,11 +456,14 @@ def screens_for(profile: str) -> list[tuple[str, str, str]]:
             lambda ui: ui.line(plain(build_toolbar(facts, 80, ui.glyphs))),
             True,
         ),
+        ("Session", "hosted: session banner", hosted_banner, True),
         ("Session", "the / menu", slash_menu, True),
         ("Session", "confirmation card", confirm_card, True),
         ("Commands", "john status", status(healthy_inputs()), False),
         ("Commands", "john status, with problems", status(problem_inputs()), False),
         ("Commands", "john doctor", doctor, False),
+        ("Commands", "hosted: john status", hosted_status, False),
+        ("Commands", "hosted: john doctor", hosted_doctor, False),
         ("Commands", "john tools", lambda ui: screens.draw_tools(ui, overview()), False),
         ("Commands", "john sources", lambda ui: screens.draw_sources(ui, overview()), False),
         ("Lists", "/tasks", lambda ui: screens.draw_tasks(ui, tasks_view()), False),

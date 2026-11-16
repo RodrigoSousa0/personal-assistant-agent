@@ -1037,11 +1037,11 @@ def test_the_json_list_has_sees_and_the_per_step_fields(tmp_path: Path) -> None:
     }
     rows = {row["name"]: row for row in doc["sections"]}
     sources = rows["sources"]
-    assert (sources["step"], sources["of"]) == (6, 9)  # advanced, no autostart off Windows
+    assert (sources["step"], sources["of"]) == (7, 10)  # advanced, no autostart off Windows
     assert sources["consequence"] == "John AI cannot see your mail, calendar or chats"
     assert sources["needs_keyboard"] is True
     assert rows["settings"]["consequence"] is None and rows["settings"]["needs_keyboard"] is False
-    assert rows["web"]["step"] == 7 and rows["skills"]["step"] == 8
+    assert rows["web"]["step"] == 8 and rows["skills"]["step"] == 9
 
 
 # --- D3.x: chat names in the picker, and a log linked before the own identity was recorded -----

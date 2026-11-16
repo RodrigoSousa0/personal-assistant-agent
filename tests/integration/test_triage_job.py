@@ -17,6 +17,7 @@ from pydantic_ai.models import override_allow_model_requests
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
+from pa.agents.hosted_wait import HostedWait, WaitReason
 from pa.core.canonical import content_hash
 from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, EventId, OwnerId, RunId, new_id
@@ -395,6 +396,48 @@ async def test_a_model_that_was_never_reached_defers_the_job_and_stops_the_drain
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("reason", list(WaitReason))
+async def test_a_hosted_wait_gives_the_job_back_and_does_not_count_the_try(
+    store: Store, reason: WaitReason
+) -> None:
+    """D1.7e item 3, second line of defence: a wait that slipped past the supervisor's look
+    spends nothing: the call is given back, the job is pending and due at once (the supervisor's
+    hold decides when to look again), the lease is not counted as a try, the rest of the backlog
+    is not tried, and the trace says the model was not reachable."""
+    add(store, "Sim Natal", handle="owner_handle")
+    add(store, "Vens cá no Natal?", 10, chat="chat_b")
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    jobs, linker, calls = await run(store, [HostedWait(reason)], clock=clock)
+    assert len(calls) == 1
+    assert [j.state for j in jobs] == [JobState.PENDING]
+    assert jobs[0].run_at == clock.now() and jobs[0].lease_owner is None
+    assert jobs[0].attempt == 0
+    assert not linker.commands
+    (trace,) = records(store)
+    assert trace.outcome.status == "unavailable" and trace.outcome.model_calls == 0
+    assert trace.outcome.failure_stage == "model_unreachable"
+    budget = EpisodeRepository(store.db).get(ctx(), episode_id_for_job(jobs[0].job_id))
+    assert budget is not None and budget.calls_used == 0
+    assert sorted(j.state.value for j in store.jobs.list_jobs(ctx())) == ["pending", "pending"]
+
+
+@pytest.mark.anyio
+async def test_a_night_of_hosted_waits_never_fails_the_window(store: Store) -> None:
+    """Review, 16 November: each knock at a provider that could not be reached cost the window
+    one of its twelve tries, so a night without a connection failed it. A refused local
+    connection still counts (the test below); a hosted wait does not, however often it comes,
+    and the window is read once the door opens."""
+    add(store, "Sim Natal", handle="owner_handle")
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    for _ in range(30):
+        jobs, _, _ = await run(store, [HostedWait(WaitReason.UNREACHABLE)], clock=clock)
+        assert [j.state for j in jobs] == [JobState.PENDING] and jobs[0].attempt == 0
+        clock.advance(timedelta(minutes=1))
+    done, _, calls = await run(store, [answer("none")], clock=clock)
+    assert [j.state for j in done] == [JobState.SUCCEEDED] and len(calls) == 1
+
+
+@pytest.mark.anyio
 async def test_the_backoff_grows_with_each_deferral_and_is_capped(store: Store) -> None:
     add(store, "Sim Natal", handle="owner_handle")
     clock = VirtualClock(T0 + timedelta(hours=1))
@@ -633,7 +676,7 @@ async def test_the_real_local_model_client_reports_a_closed_port_as_never_reache
         data_dir=tmp_path,
         ollama_url=f"http://127.0.0.1:{port}",
     )
-    model = llm.build_agent_model(settings)
+    model = llm.build_local_model(settings)
     add(store, "Sim Natal", handle="owner_handle")
     clock = VirtualClock(T0 + timedelta(hours=1))
     # The suite forbids model requests; this one is refused by the closed loopback port.
@@ -1445,7 +1488,7 @@ async def test_triage_on_the_real_model_class_never_uses_a_reply_the_tripwire_re
             transport=httpx2.MockTransport(transport), **kwargs
         ),
     )
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     add(store, "Sim, vejo voos no Natal.", handle="owner_handle")
     linker = Linker()
     try:

@@ -21,7 +21,9 @@ from pa.agents.chat_context import ChatContextReader
 from pa.agents.chat_state import TurnState
 from pa.agents.chat_tools import LOCAL_SCOPE_LINE, SITES_SCOPE_LINE
 from pa.agents.chat_web import capability_gaps, skills_view
+from pa.agents.hosted_wait import FALLBACK_KEY, HostedWait, WaitReason
 from pa.agents.shipped_skills import shipped_skills
+from pa.channel.fallback_text import FALLBACK
 from pa.core.ids import EpisodeId, new_id
 from pa.core.models import EpisodeBudget
 from pa.memory.conversation import CLI_CHAT_ID, Turn
@@ -353,6 +355,28 @@ async def test_a_model_error_records_its_class_and_not_its_text(
     assert result.plan["reason_detail"] == "ModelHTTPError"
     assert "SECRET-BODY-TEXT" not in str(result.plan) + "".join(activity(caplog))
     assert "area=chat code=model_error" in activity(caplog)
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("reason", list(WaitReason))
+async def test_a_hosted_wait_ends_the_turn_with_one_sentence_for_its_reason(
+    rig: ChatRig, reason: WaitReason, language: str
+) -> None:
+    """D1.7e item 6: the sentence of the reason, in the owner's language; never "took too long",
+    never "try again" at once, and the reason code (not the text) in the stored plan."""
+
+    def wait() -> ModelResponse:
+        raise HostedWait(reason)
+
+    result = await rig.turn(Respond(wait), "hello", language=language)
+    # The stored text is the plain form: the styled one marks a command with backticks.
+    sentence = FALLBACK[language][FALLBACK_KEY[reason]].replace("`", "")
+    assert result.outcome is ChatOutcome.MODEL_UNAVAILABLE
+    assert result.text == sentence
+    assert result.plan["reason"] == "model_waiting" and result.plan["reason_detail"] == reason.value
+    for stock in ("budget", "unavailable", "unreliable"):
+        assert result.text != FALLBACK[language][stock]
+    assert FALLBACK["en"]["budget"] not in result.text  # "That took too long"
 
 
 async def test_a_timeout_is_recorded(rig: ChatRig, caplog: pytest.LogCaptureFixture) -> None:

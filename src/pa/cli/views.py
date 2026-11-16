@@ -22,6 +22,7 @@ from typing import Literal, Protocol
 
 import httpx
 
+from pa.agents.hosted_usage import MonthSummary, month_summary
 from pa.channel.cli import Inbox, read_inbox
 from pa.channel.status import CLOSED_NOTE, TIDIED_NOTE, StatusSnapshot, pending_actions, read_status
 from pa.channel.telegram import TOKEN_KEY, TelegramFiles, load_binding
@@ -34,11 +35,13 @@ from pa.cli.render import (
     mask_id,
     plural,
     safe_text,
+    shell_safe,
+    short_id,
 )
 from pa.cli.theme import UNICODE
 from pa.connectors.gmail_filter import gmail_dir
 from pa.connectors.gmail_filter import summary as mail_filter_summary
-from pa.core.clock import SystemClock
+from pa.core.clock import SystemClock, VirtualClock
 from pa.core.ids import EventId
 from pa.core.models import (
     ActionState,
@@ -52,8 +55,17 @@ from pa.db.codec import from_text, to_text
 from pa.db.retention import dropped_text_notes
 from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
-from pa.ops.config import RetrievalProfile, Settings
-from pa.ops.doctor import BASE_MODEL, Check, Status, check_ollama_host, checks_to_json
+from pa.ops.config import HOSTED_MODEL_HOST, ModelProvider, RetrievalProfile, Settings
+from pa.ops.doctor import (
+    BASE_MODEL,
+    Check,
+    Status,
+    check_ollama_host,
+    checks_to_json,
+    display_url,
+    format_usd_nano,
+    hosted_model_problem,
+)
 from pa.ops.logging import ActivityRecord, log_path, read_activity
 from pa.ops.run_status import RuntimeView
 from pa.ops.secrets import SecretStore
@@ -433,6 +445,14 @@ class StatusInputs:
     heartbeat: bool = False
     # Web search (D5.8): None where the caller did not ask, so a bare status has no such row.
     web_search: WebSearchState | None = None
+    # The Claude API as the provider (AD-34): the model, whether a key is stored (None where the
+    # secret store could not be read), why the model is refused (None when admitted) and this
+    # month's usage. Nothing here comes from a request to the provider.
+    hosted: bool = False
+    claude_model: str = ""
+    hosted_key: bool | None = None
+    hosted_problem: str | None = None
+    usage: MonthSummary | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -511,11 +531,112 @@ def _last_seen(at: datetime, now: datetime, compact: bool) -> str:
     return when
 
 
+def usage_line(usage: MonthSummary) -> str:
+    """This month's calls, tokens and estimated spend against the budget. An estimate: it comes
+    from the tokens the provider reported and a price table, and can drift from the invoice."""
+    from pa.agents.hosted_usage import NANO_PER_CENT
+
+    tokens = f"{usage.input_tokens + usage.output_tokens:,}"
+    # The exact estimate when the summary carries it, so a few calls read as `$0.0005`, not `$0.01`.
+    spend = format_usd_nano(usage.spend_nano or usage.estimated_cents * NANO_PER_CENT)
+    budget = format_usd_nano(usage.budget_cents * NANO_PER_CENT)
+    return (
+        f"{usage.month}: {usage.calls:,} calls, {tokens} tokens, about {spend} of {budget} "
+        "(an estimate)"
+    )
+
+
+def _hosted_rows(i: StatusInputs) -> list[VRow]:
+    """The model block with the Claude API as the provider: one row for the provider and the
+    model, one for this month's usage. Never an Ollama row: the model is not there."""
+    label = "Claude API"
+    if i.hosted_key is False:
+        main = VRow(
+            Marker.FAILED,
+            label,
+            "no key is stored, so John AI cannot answer",
+            ("`john onboard claude`",),
+            area="model",
+            code="hosted_no_key",
+        )
+    elif i.hosted_key is None:
+        main = VRow(
+            Marker.ATTENTION,
+            label,
+            "the stored key could not be read",
+            ("`john doctor`",),
+            area="model",
+            code="hosted_key_unreadable",
+        )
+    elif i.hosted_problem is not None:
+        main = VRow(
+            Marker.FAILED,
+            label,
+            f"{i.claude_model} cannot be used: {i.hosted_problem}",
+            ("Set PA_CLAUDE_MODEL to an admitted model, then run `john status`",),
+            area="model",
+            code="hosted_model_refused",
+        )
+    else:
+        main = VRow(
+            Marker.DONE,
+            label,
+            f"{i.claude_model}; prompts are sent to {HOSTED_MODEL_HOST}",
+            detail_compact=i.claude_model,
+            area="model",
+            code="hosted",
+        )
+    rows = [main]
+    usage = i.usage
+    if usage is None:
+        return rows
+    if usage.damaged:
+        rows.append(
+            VRow(
+                Marker.FAILED,
+                "Usage",
+                "the usage file is unreadable, so every call is refused",
+                ("Delete hosted-usage.json in the data folder, then run `john status`",),
+                area="model",
+                code="hosted_usage_damaged",
+            )
+        )
+    elif usage.estimated_cents >= usage.budget_cents:
+        rows.append(
+            VRow(
+                Marker.ATTENTION,
+                "Usage",
+                usage_line(usage),
+                (
+                    "Nothing to do: messages wait and are processed when calls resume (next "
+                    "month, or after you raise PA_CLAUDE_MONTHLY_BUDGET_USD_CENTS).",
+                ),
+                area="model",
+                code="hosted_budget_reached",
+            )
+        )
+    else:
+        rows.append(
+            VRow(
+                Marker.DONE,
+                "Usage",
+                usage_line(usage),
+                detail_compact=f"{usage.calls:,} calls this month",
+                kind="info",
+                area="model",
+                code="hosted_usage",
+            )
+        )
+    return rows
+
+
 def _model_rows(i: StatusInputs, compact: bool) -> list[VRow]:
     rows: list[VRow] = []
     probe = i.ollama
     create = f"`ollama create {i.agent_model} -f models/Modelfile`"
-    if probe is None:
+    if i.hosted:
+        rows.extend(_hosted_rows(i))
+    elif probe is None:
         rows.append(VRow(Marker.SKIPPED, "Ollama", "not checked here", kind="info", area="model"))
     elif not probe.reachable:
         rows.append(
@@ -943,8 +1064,11 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
     else:
         rows.append(VRow(Marker.DONE, "Proposed tasks", "none waiting", kind="info", area="tasks"))
     if i.unconfirmed:
+        # the task by the handle the lists print (`why` resolves it like a full ID)
         where = (
-            f"`john why {i.unconfirmed_obligation}`" if i.unconfirmed_obligation else "`john tasks`"
+            f"`john why {short_id(i.unconfirmed_obligation)}`"
+            if i.unconfirmed_obligation
+            else "`john tasks`"
         )
         rows.append(
             VRow(
@@ -1107,7 +1231,9 @@ _COMMAND_WORDS = ("ollama ", "john ")
 
 def fix_to_json(line: str) -> dict[str, str | None]:
     """A fix line as data for a script: the command to run and the words around it, so nobody
-    has to pull a command out of a sentence. A line that is only a command has no note."""
+    has to pull a command out of a sentence. A line that is only a command has no note. The
+    command is for a shell, so a task handle in it carries no `#` (`render.shell_safe`)."""
+    line = shell_safe(line)
     command = command_of(line)
     if command is None:
         plain = plain_fix(line).strip()
@@ -1164,18 +1290,44 @@ def status_to_json(view: StatusView) -> dict[str, object]:
 # --- gathering --------------------------------------------------------------------------------
 
 
+def status_probe(
+    settings: Settings, *, probe: bool, transport: httpx.BaseTransport | None = None
+) -> OllamaProbe | None:
+    """What `john status` asks Ollama. With the Claude API the model is not there: a lexical
+    search needs no Ollama at all (no request), and a hybrid one only needs to know it answers."""
+    if not probe:
+        return None
+    if settings.model_provider is ModelProvider.ANTHROPIC:
+        if settings.retrieval_profile is not RetrievalProfile.HYBRID:
+            return None
+        return probe_ollama(settings, transport=transport, server_only=True)
+    return probe_ollama(settings, transport=transport)
+
+
 def probe_ollama(
-    settings: Settings, *, transport: httpx.BaseTransport | None = None
+    settings: Settings,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    server_only: bool = False,
 ) -> OllamaProbe:
-    """Ask the loopback Ollama three read-only questions with a 2 s timeout. A non-loopback
-    address is not contacted at all (the doctor reports it)."""
+    """Ask the loopback Ollama three read-only questions with a 2 s timeout (one, with
+    `server_only`). A non-loopback address is not contacted at all (the doctor reports it)."""
     if check_ollama_host(settings).status is Status.FAIL:
         return OllamaProbe(reachable=False)
     try:
+        # trust_env=False like every other client here: a proxy variable must not carry a request
+        # meant for the loopback Ollama to another host.
         with httpx.Client(
-            base_url=settings.ollama_url, timeout=OLLAMA_PROBE_TIMEOUT_S, transport=transport
+            base_url=settings.ollama_url,
+            timeout=OLLAMA_PROBE_TIMEOUT_S,
+            transport=transport,
+            trust_env=False,
         ) as client:
             version = client.get("/api/version").raise_for_status().json().get("version")
+            if server_only:
+                return OllamaProbe(
+                    reachable=True, version=None if version is None else str(version)
+                )
             shown = client.post("/api/show", json={"model": settings.agent_model})
             if shown.status_code == 404:
                 return OllamaProbe(reachable=True, version=str(version))
@@ -1238,6 +1390,20 @@ def _interval_s(registry: SourceRegistry, provider: str) -> int:
     return int(registry.interval(provider).total_seconds())
 
 
+def search_degraded(settings: Settings, health: Sequence[str], ollama: OllamaProbe | None) -> bool:
+    """Is the dense lane missing where the owner chose it? The worker says so in its health lines;
+    with the Claude API the search model is the only thing Ollama is for, so Ollama not answering
+    marks the search row too (and nothing else)."""
+    if any(line.startswith("index_missing_personal:") for line in health):
+        return True
+    return (
+        settings.model_provider is ModelProvider.ANTHROPIC
+        and settings.retrieval_profile is RetrievalProfile.HYBRID
+        and ollama is not None
+        and not ollama.reachable
+    )
+
+
 def gather_status_inputs(
     settings: Settings,
     store: Store,
@@ -1251,6 +1417,7 @@ def gather_status_inputs(
     env_path: Path | None = None,
     heartbeat: bool = False,
     web_search: WebSearchState | None = None,
+    hosted_key: bool | None = None,
 ) -> StatusInputs:
     snapshot: StatusSnapshot = read_status(store, ctx, now)
     obligations = [o for o in ObligationService(store).list_obligations(ctx) if is_open(o.state)]
@@ -1267,6 +1434,8 @@ def gather_status_inputs(
         ).fetchall()
     health = runtime.lines
     registry = SourceRegistry(settings)
+    hosted = settings.model_provider is ModelProvider.ANTHROPIC
+    hybrid = settings.retrieval_profile is RetrievalProfile.HYBRID
     mail_counts, mail_senders = mail_filter_summary(
         gmail_dir(settings.data_dir), SystemClock(), now
     )
@@ -1314,12 +1483,21 @@ def gather_status_inputs(
         telegram=telegram,
         agent_model=settings.agent_model,
         num_ctx=settings.agent_num_ctx,
-        ollama_url=settings.ollama_url,
-        hybrid_search=settings.retrieval_profile is RetrievalProfile.HYBRID,
-        search_degraded=any(line.startswith("index_missing_personal:") for line in health),
+        ollama_url=display_url(settings.ollama_url),
+        hybrid_search=hybrid,
+        search_degraded=search_degraded(settings, health, ollama),
         env_path=None if env_path is None else str(env_path),
         heartbeat=heartbeat,
         web_search=web_search,
+        hosted=hosted,
+        claude_model=settings.claude_model if hosted else "",
+        hosted_key=hosted_key if hosted else None,
+        hosted_problem=hosted_model_problem(settings.claude_model) if hosted else None,
+        usage=month_summary(
+            settings.data_dir, VirtualClock(now), settings.claude_monthly_budget_usd_cents
+        )
+        if hosted
+        else None,
     )
 
 
@@ -1341,6 +1519,7 @@ class BannerView:
     rows: tuple[BannerRow, ...]
     env_path: str | None
     now: datetime | None = None  # for the clock beside the banner art
+    hosted: bool = False  # the Claude API is the provider: the banner does not say "local"
 
 
 def build_banner_view(i: StatusInputs) -> BannerView:
@@ -1399,7 +1578,7 @@ def build_banner_view(i: StatusInputs) -> BannerView:
                 fix=fix_copy("google"),
             )
         )
-    return BannerView(i.mode, i.owner, tuple(rows), i.env_path, i.now)
+    return BannerView(i.mode, i.owner, tuple(rows), i.env_path, i.now, i.hosted)
 
 
 # --- doctor -----------------------------------------------------------------------------------
@@ -1414,6 +1593,8 @@ DOCTOR_NAMES = {
     "storage": "Disk encryption",
     "autostart": "Autostart",
     "installed command": "Command",
+    "hosted model": "Claude API",
+    "hosted usage": "Usage",
     "ollama host": "Ollama address",
     "ollama server": "Ollama",
     "agent model": "Model",
@@ -1427,6 +1608,7 @@ DOCTOR_NAMES = {
 DOCTOR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("This computer", ("python", "time zone", "sqlite", "installed command", "autostart")),
     ("Storage and secrets", ("data dir", "secret store", "storage")),
+    ("Claude API", ("hosted model", "hosted usage")),
     (
         "Local model",
         ("ollama host", "ollama server", "agent model", "model num_ctx", "model capabilities"),
@@ -1460,18 +1642,29 @@ class DoctorView:
     warnings: int
     loaded: bool
     mode: str
+    hosted: bool = False
 
 
-def build_doctor_view(checks: Sequence[Check], *, load: bool, mode: str) -> DoctorView:
+def build_doctor_view(
+    checks: Sequence[Check], *, load: bool, mode: str, hosted: bool = False
+) -> DoctorView:
     """The checks in four groups. A check that could not run because an earlier one failed shows
     as skipped with the reason, never as a pass."""
     by_name = {c.name: c for c in checks}
-    failed_early = next(
-        (reason for name, reason in _NOT_CHECKED_BECAUSE if _failed(by_name.get(name))), None
+    # With the Claude API nothing about the local model is asked, so nothing is "not checked
+    # because Ollama is down"; the checks are rows of their own or are not applicable.
+    failed_early = (
+        None
+        if hosted
+        else next(
+            (reason for name, reason in _NOT_CHECKED_BECAUSE if _failed(by_name.get(name))), None
+        )
     )
     groups: list[tuple[str, tuple[DoctorRow, ...]]] = []
     for title, names in DOCTOR_GROUPS:
-        if title == "Model in memory" and not load:
+        if title == "Model in memory" and (not load or hosted):
+            continue
+        if title == "Claude API" and not hosted:
             continue
         rows: list[DoctorRow] = []
         for name in names:
@@ -1504,13 +1697,16 @@ def build_doctor_view(checks: Sequence[Check], *, load: bool, mode: str) -> Doct
                 )
             )
         if rows:
-            groups.append((title, tuple(rows)))
+            groups.append(
+                ("Search model" if hosted and title == "Local model" else title, tuple(rows))
+            )
     return DoctorView(
         groups=tuple(groups),
         problems=sum(c.status is Status.FAIL for c in checks),
         warnings=sum(c.status is Status.WARN for c in checks),
         loaded=load,
         mode=mode,
+        hosted=hosted,
     )
 
 
@@ -1697,7 +1893,7 @@ _CONSEQUENCE = {
     "autostart": "John AI only notices things while it runs",
 }
 _NEEDS_KEYBOARD = frozenset(
-    {"telegram", "google", "sources", "whatsapp", "web", "autostart", "settings"}
+    {"telegram", "google", "sources", "whatsapp", "web", "claude", "autostart", "settings"}
 )
 
 
@@ -1721,6 +1917,8 @@ def build_sections_view(
                     if "reach" in status.detail or "running" in status.detail
                     else f"`john onboard {status.name}`",
                 )
+                if (status.next_action or "").startswith("john onboard claude"):
+                    fix = (f"`{status.next_action}`",)  # the Claude API is the provider
         rows.append(
             SectionRow(
                 status.name,

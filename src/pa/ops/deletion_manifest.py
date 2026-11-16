@@ -86,7 +86,6 @@ import logging
 import os
 import re
 import secrets
-import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -95,7 +94,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING
 
 from pa.core.canonical import canonical_json
 from pa.core.ids import ConnectionId, EventId, OwnerId
@@ -108,12 +107,9 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.retention import erase_event_body
+from pa.ops.file_lock import try_lock as _try_lock
+from pa.ops.file_lock import unlock as _unlock
 from pa.ops.secrets import SecretStore
-
-if sys.platform == "win32":
-    import msvcrt
-else:
-    import fcntl
 
 if TYPE_CHECKING:
     from pa.db.store import Store
@@ -246,26 +242,6 @@ def head_path_for(path: Path) -> Path:
     """`deletion-manifest.head` beside `deletion-manifest.jsonl`; a manifest under another name
     gets its own head, so two files in one folder never share one."""
     return path.with_suffix(".head")
-
-
-def _try_lock(stream: BinaryIO) -> None:
-    if sys.platform == "win32":
-        if stream.seek(0, os.SEEK_END) == 0:
-            stream.write(b"\0")
-            stream.flush()
-        stream.seek(0)
-        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-    else:
-        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-
-def _unlock(stream: BinaryIO) -> None:
-    with contextlib.suppress(OSError):
-        if sys.platform == "win32":
-            stream.seek(0)
-            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
 @contextmanager

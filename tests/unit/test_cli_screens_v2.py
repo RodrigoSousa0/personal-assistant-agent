@@ -476,7 +476,8 @@ def test_a_step_header_between_rules_on_a_terminal_and_the_bare_header_in_a_pipe
 
     decorated = bare(run("strip80"))
     header = next(line for line in decorated.splitlines() if line.startswith("━━ Step"))
-    assert header.endswith("━") and len(header) == 80
+    # one line: the rule is the progress bar, so step 1 of 7 ends in the not-yet glyph
+    assert header.endswith("╌") and len(header) == 80
     plain = run("plain80")
     assert "Step 1 of 7: Settings" in plain and "━" not in plain
 

@@ -7,4 +7,5 @@ Proposed by John AI (1)
   ID       Due        Task
   #a41b77  Sat 7 Nov  Return the borrowed drill
 
-  Keep it with /accept #a41b77 or drop it with /dismiss #a41b77.
+  Keep it   /accept #a41b77
+  Drop it   /dismiss #a41b77

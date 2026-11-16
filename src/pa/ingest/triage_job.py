@@ -19,6 +19,7 @@ from pydantic_ai.exceptions import (
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RunUsage
 
+from pa.agents.hosted_wait import HostedWait
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import TRIAGE
 from pa.core.clock import Clock
@@ -97,10 +98,14 @@ LOST_CALL_NO_ROOM_MESSAGE = (
 def never_reached_model(exc: BaseException) -> bool:
     """True when `exc` proves the prompt never left this machine, so the call is not a re-prompt.
 
-    Only a `ModelConnectionError` that the model library itself places in the `pool` (waiting for
-    a free local connection) or `connect` (opening the connection: refused, DNS) phase counts.
-    Every other stage (`write`, `read`), a transport error that names no stage, an HTTP status and
-    a timeout of the whole call may have reached the model, and stay failures."""
+    A `HostedWait` counts: the hosted model refused before any inference (budget, cap, pause, key,
+    credit, usage file), so nothing was generated and asking again later is not a re-prompt.
+    Otherwise only a `ModelConnectionError` that the model library itself places in the `pool`
+    (waiting for a free local connection) or `connect` (opening the connection: refused, DNS)
+    phase counts. Every other stage (`write`, `read`), a transport error that names no stage, an
+    HTTP status and a timeout of the whole call may have reached the model, and stay failures."""
+    if isinstance(exc, HostedWait):
+        return True
     if isinstance(exc, ModelHTTPError) or not isinstance(exc, ModelConnectionError):
         return False
     return exc.phase in ("pool", "connect")
@@ -203,6 +208,7 @@ async def _process(
     recovered = False
     lease_held = True
     unreachable = False
+    waited = False
     try:
         if job.attempt > MAX_JOB_ATTEMPTS:
             raise PaError(
@@ -292,9 +298,14 @@ async def _process(
                     # call would be recovered as a lost call and charged a full timeout for a
                     # prompt that never left, so it is a failure now. A job that has waited out
                     # `UNAVAILABLE_MAX_ATTEMPTS` leases fails instead of waiting for ever.
+                    # A hosted wait is not such a lease: the provider's door was closed (no
+                    # connection, a budget, a pause), which is no fault of this window, and
+                    # the supervisor holds the work until it opens. An outage of a night
+                    # used to fail a window for every twelve knocks.
+                    waited = isinstance(exc, HostedWait)
                     if (
                         before_call.calls_used > 0
-                        or job.attempt > UNAVAILABLE_MAX_ATTEMPTS
+                        or (job.attempt > UNAVAILABLE_MAX_ATTEMPTS and not waited)
                         or not never_reached_model(exc)
                     ):
                         raise
@@ -349,8 +360,10 @@ async def _process(
                             ctx,
                             job.job_id,
                             worker_id,
-                            now + _unavailable_wait(job.attempt),
+                            # After a wait the supervisor's hold decides when to look again.
+                            now if waited else now + _unavailable_wait(job.attempt),
                             now,
+                            uncounted=waited,
                         )
                 if budget.remaining_ms == 0:
                     stage = "budget"

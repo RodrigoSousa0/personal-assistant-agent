@@ -77,6 +77,10 @@ _SCALE_MARGIN = 1.0 + 1e-7
 # A raise is written to disk only when this many observations in a row asked for it.
 PERSIST_AFTER = 3
 CALIBRATION_FILE = "token_calibration.json"
+# The hosted provider counts in its own tokens, so its factors are kept in a file of their own
+# (AD-34 section 4.5). In memory there is one calibration: a hosted process binds it to this
+# file, so the builders and the wire guard count alike.
+HOSTED_CALIBRATION_FILE = "token_calibration_hosted.json"
 _CALIBRATION_VERSION = 1
 MAX_FILE_BYTES = 4096
 
@@ -427,6 +431,10 @@ def calibration_file(data_dir: Path) -> Path:
     return data_dir / CALIBRATION_FILE
 
 
+def hosted_calibration_file(data_dir: Path) -> Path:
+    return data_dir / HOSTED_CALIBRATION_FILE
+
+
 # The process-wide instance every estimate uses unless a test passes its own.
 calibration = Calibration()
 _DEFAULT = calibration  # the functions below take a `calibration` argument that shadows the name
@@ -564,6 +572,68 @@ def estimate_wire(
             # Not a field the SDK sends and not part of the prompt, but nothing else bounds what
             # the server might read from it: charge it a token per byte, as the old rule did.
             tally.bytes(len(_compact({key: value}).encode("utf-8", "surrogatepass")))
+    return tally.estimate((calibration or _DEFAULT).factors())
+
+
+def _messages_blocks(content: Any, tally: _Tally) -> None:
+    """Count the content of one Messages-API message or system value: a string or typed blocks.
+
+    A `tool_use` input is counted as its JSON text, keys included, because the local chat mapping
+    sends the same call as a JSON `arguments` string and the two estimates must stay comparable."""
+    if isinstance(content, str):
+        tally.text(content)
+        return
+    if not isinstance(content, list):
+        _strings(content, tally)
+        return
+    for block in content:
+        if not isinstance(block, Mapping):
+            _strings(block, tally)
+            continue
+        kind = block.get("type")
+        if kind == "tool_use":
+            tally.framing(TOOL_CALL_OVERHEAD)
+        for key, value in block.items():
+            if kind == "tool_result" and key == "content" and isinstance(value, list):
+                _messages_blocks(value, tally)  # nested blocks are counted as blocks
+            elif isinstance(value, Mapping | list | tuple):
+                # Compact JSON text, so object keys cost what they weigh: a nested object with
+                # long keys and tiny values is not free (the tool input, a citation, any field).
+                tally.text(_compact(value))
+            else:
+                # Every string counts, whatever its field: a signature or a field this code has
+                # never seen is text the provider reads.
+                _strings(value, tally)
+
+
+def estimate_messages_wire(
+    body: Mapping[str, Any], *, calibration: Calibration | None = None
+) -> TokenEstimate:
+    """The input tokens of an Anthropic Messages request body, decoded (not the escaped JSON).
+
+    The same rule as `estimate_wire`, for the other body shape: `system` (a string or blocks) is
+    one framed message, every message block is counted by its kind, `tools` and the output
+    `format` as JSON text. Controls (`max_tokens`, `stream`, `thinking`, `tool_choice`) are not
+    prompt. The default calibration is the process-wide one, which a hosted process binds to
+    the hosted file: the builders and the wire guard must count with the same factors."""
+    tally = _Tally()
+    tally.framing(REQUEST_OVERHEAD)
+    system = body.get("system")
+    if system:
+        tally.framing(MESSAGE_OVERHEAD)
+        _messages_blocks(system, tally)
+    messages = body.get("messages")
+    for message in messages if isinstance(messages, list) else []:
+        tally.framing(MESSAGE_OVERHEAD)
+        if isinstance(message, Mapping):
+            _messages_blocks(message.get("content"), tally)
+    tools = body.get("tools")
+    if tools:
+        tally.framing(TOOLS_OVERHEAD)
+        tally.text(_compact(tools))
+    output_config = body.get("output_config")
+    if isinstance(output_config, Mapping) and output_config.get("format"):
+        tally.text(_compact(output_config["format"]))
     return tally.estimate((calibration or _DEFAULT).factors())
 
 
@@ -734,6 +804,7 @@ __all__ = [
     "BASELINE",
     "CALIBRATION_FILE",
     "COMMON_WORDS",
+    "HOSTED_CALIBRATION_FILE",
     "LONG_RUN",
     "MAX_FACTOR",
     "MAX_FILE_BYTES",
@@ -757,10 +828,12 @@ __all__ = [
     "calibration_file",
     "class_cost",
     "estimate_chat_request",
+    "estimate_messages_wire",
     "estimate_request",
     "estimate_text",
     "estimate_tokens",
     "estimate_wire",
+    "hosted_calibration_file",
     "measure_text",
     "script_units",
     "weighted_tokens",
