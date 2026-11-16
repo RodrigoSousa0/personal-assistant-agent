@@ -13,6 +13,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from pa.agents.hosted_wait import HostedWait, WaitReason
 from pa.channel import briefing
 from pa.channel.briefing import (
     BriefingKind,
@@ -206,6 +207,26 @@ async def test_a_failing_model_falls_back_to_the_code_list(w: World) -> None:
     )
     assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, False)
     assert notices(w)[0].startswith("\U0001f4c5 Daily briefing")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reason", list(WaitReason))
+async def test_a_hosted_wait_sends_the_code_list_and_gives_the_call_back(
+    w: World, reason: WaitReason
+) -> None:
+    """D1.7e item 3: the briefing is composed by code and the episode is not charged for a call
+    that never left."""
+    due_today(w)
+
+    def wait(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise HostedWait(reason)
+
+    report = await deliver_briefing(
+        WORKER, w.store, w.channel, w.clock, quiet=NIGHT, model=FunctionModel(wait)
+    )
+    assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, False)
+    assert notices(w)[0].startswith("📅 Daily briefing")
+    assert rows(w.store, "SELECT MAX(calls_used) AS used FROM episodes")[0]["used"] == 0
 
 
 @pytest.mark.anyio

@@ -21,6 +21,7 @@ from pydantic_ai.models.ollama import OllamaModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers.ollama import OllamaProvider
 
+from pa.agents.hosted_wait import HostedWait, LateHostedModel, wait_of
 from pa.agents.request_guard import check_response_usage, request_hook, track_estimates
 from pa.agents.tokens import calibration, calibration_file
 from pa.core.results import ErrorCategory, PaError
@@ -83,14 +84,29 @@ def is_guarded_model(model: Model) -> bool:
         return True
     # A hosted model can only exist once its module is loaded, so the default provider never
     # imports it (or the SDK) just to answer this.
+    if isinstance(model, LateHostedModel):
+        return True  # it only ever builds the hosted class through the guarded builder
     hosted = sys.modules.get("pa.agents.hosted_llm")
     return hosted is not None and hosted.is_guarded_hosted_model(model)
+
+
+def model_wait(model: Model) -> HostedWait | None:
+    """Why this model would refuse a call now (`HostedWait`), or `None` when it takes calls.
+
+    Provider-neutral and read-only: nothing is sent. A model that can wait says so with a
+    `current_wait()` method (the hosted class and `LateHostedModel`); the local and the offline
+    test models have none and never wait. A worker asks before it leases work, so a closed door
+    spends no attempt."""
+    return wait_of(model)
 
 
 async def close_agent_model(model: Model) -> None:
     """Close the HTTP client of whichever admitted model `build_agent_model` returned."""
     if isinstance(model, OllamaModel):
         await model.client.close()
+        return
+    if isinstance(model, LateHostedModel):
+        await model.aclose()
         return
     hosted = sys.modules.get("pa.agents.hosted_llm")
     if hosted is not None and type(model) is hosted.HostedAnthropicModel:

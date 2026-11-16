@@ -23,7 +23,8 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 
 import httpx2
@@ -48,8 +49,9 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from pa.agents import tokens
 from pa.agents.hosted_guard import admit_request
-from pa.agents.hosted_usage import Reservation, UsageStore
-from pa.agents.request_guard import emit_admission, strict_json_loads
+from pa.agents.hosted_usage import NANO_PER_CENT, Reservation, UsageStore, month_summary
+from pa.agents.hosted_wait import HostedBuildRefused, HostedWait, WaitReason
+from pa.agents.request_guard import INPUT_LIMIT, emit_admission, strict_json_loads
 from pa.agents.tokens import Calibration, TokenEstimate, hosted_calibration_file
 from pa.core.clock import Clock, SystemClock
 from pa.core.results import ErrorCategory, PaError
@@ -59,6 +61,13 @@ from pa.ops.secrets import open_windows_secret_store
 logger = logging.getLogger("pa.hosted")
 
 MAX_PAUSE_SECONDS = 3600
+# A 429 with no usable `retry-after` header holds calls for this long (D1.7e), and a refusal for
+# lack of credit for this long: the provider names no time for either, and one call learns it.
+DEFAULT_PAUSE = timedelta(minutes=1)
+NO_CREDIT_WAIT = timedelta(minutes=15)
+# The dearest call the harness can make (input cap, output cap): the worst case a pass checks the
+# monthly budget against before it leases anything.
+_LARGEST_CALL = (INPUT_LIMIT, 1024)
 _RETRY_AFTER_DIGITS = 10
 DAY = timedelta(days=1)
 _MAX_REPLY_BYTES = 4 * 1024 * 1024
@@ -163,10 +172,10 @@ def _retry_after_seconds(value: str | None) -> int:
     return min(int(value), MAX_PAUSE_SECONDS)
 
 
-def _find_pa_error(exc: BaseException | None) -> PaError | None:
+def _find_pa_error(exc: BaseException | None) -> PaError | HostedWait | None:
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:
-        if isinstance(exc, PaError):
+        if isinstance(exc, PaError | HostedWait):
             return exc
         seen.add(id(exc))
         exc = exc.__cause__ or exc.__context__
@@ -210,14 +219,68 @@ class _Gate:
         calibration: Calibration,
         store: UsageStore,
         calls_per_day: int,
+        data_dir: Path,
+        budget_cents: int,
     ) -> None:
         self.model = model
         self.clock = clock
         self.calibration = calibration
         self.store = store
         self.calls_per_day = calls_per_day
+        self.data_dir = data_dir
+        self.budget_nano = budget_cents * NANO_PER_CENT
+        self.budget_cents = budget_cents
         self.pause_until: datetime | None = None
+        # What one call learned about the account. Both end with the model: a rejected key until
+        # the model is rebuilt with a new one, no credit after `NO_CREDIT_WAIT`.
+        self.key_rejected = False
+        self.credit_until: datetime | None = None
         self._window: deque[datetime] = deque()
+
+    def standing_wait(self, now: datetime) -> HostedWait | None:
+        """The refusals that hold whatever the call is: a refused key, no credit, a 429 pause."""
+        if self.key_rejected:
+            return HostedWait(WaitReason.KEY_REJECTED, model_name=self.model)
+        if self.credit_until is not None and now < self.credit_until:
+            return HostedWait(WaitReason.NO_CREDIT, until=self.credit_until, model_name=self.model)
+        if self.pause_until is not None and now < self.pause_until:
+            return HostedWait(WaitReason.RATE_PAUSE, until=self.pause_until, model_name=self.model)
+        return None
+
+    def daily_wait(self, now: datetime) -> HostedWait | None:
+        while self._window and self._window[0] <= now - DAY:
+            self._window.popleft()
+        if len(self._window) >= self.calls_per_day:
+            return HostedWait(
+                WaitReason.DAILY_CAP, until=self._window[0] + DAY, model_name=self.model
+            )
+        return None
+
+    def budget_wait(self, worst_nano: int) -> HostedWait | None:
+        """The usage file or the monthly budget as a refusal for a call of this worst case, from
+        a read-only look (`month_summary`), or `None` when the call fits.
+
+        The summary rounds the spend up to a cent, so this may call a budget spent up to a cent
+        before `reserve` would: the look only decides whether to lease work, and the last cent
+        stays unused. It is also how a refusal `reserve` already made is told from a file
+        fault, so a refused call is never mislabelled one."""
+        summary = month_summary(self.data_dir, self.clock, self.budget_cents)
+        if summary.damaged:
+            return HostedWait(WaitReason.USAGE_FILE, model_name=self.model)
+        if summary.estimated_cents * NANO_PER_CENT + worst_nano > self.budget_nano:
+            now = self.clock.now().astimezone(UTC)
+            first = datetime(now.year + (now.month == 12), now.month % 12 + 1, 1, tzinfo=UTC)
+            return HostedWait(WaitReason.MONTHLY_BUDGET, until=first, model_name=self.model)
+        return None
+
+    def current_wait(self) -> HostedWait | None:
+        """Whether a call would be refused now, from state alone: nothing is sent or written."""
+        now = self.clock.now()
+        found = self.standing_wait(now) or self.daily_wait(now)
+        if found is not None:
+            return found
+        worst = self.store.cost_nano(*_LARGEST_CALL)
+        return self.budget_wait(worst)
 
     async def request_hook(self, request: httpx2.Request) -> None:
         call = _call.get()
@@ -227,16 +290,27 @@ class _Gate:
         # No await from here to the end of the reservation: the daily check and the count, and the
         # budget check and the reservation, are each one step to every other call in the loop.
         now = self.clock.now()
-        if self.pause_until is not None and now < self.pause_until:
-            raise PaError(ErrorCategory.RATE_LIMITED, "the hosted model asked for a pause")
-        while self._window and self._window[0] <= now - DAY:
-            self._window.popleft()
-        if len(self._window) >= self.calls_per_day:
-            raise PaError(ErrorCategory.RATE_LIMITED, "the daily hosted call cap is reached")
-        call.reservation = self.store.reserve(
-            input_tokens=admission.estimate.total,
-            max_output_tokens=admission.accounting.requested_output_tokens,
-        )
+        refusal = self.standing_wait(now) or self.daily_wait(now)
+        if refusal is not None:
+            raise refusal
+        refused = False
+        try:
+            call.reservation = self.store.reserve(
+                input_tokens=admission.estimate.total,
+                max_output_tokens=admission.accounting.requested_output_tokens,
+            )
+        except PaError:
+            refused = True
+        if refused:
+            # Nothing was sent. Which refusal it is comes from the file and the numbers, never
+            # from the message: the budget would be passed, or the file cannot be trusted. Raised
+            # outside the handler, so the failure carries no chain.
+            worst = self.store.cost_nano(
+                admission.estimate.total, admission.accounting.requested_output_tokens
+            )
+            raise self.budget_wait(worst) or HostedWait(
+                WaitReason.USAGE_FILE, model_name=self.model
+            )
         call.estimate = admission.estimate
         self._window.append(now)  # a refused call above never reaches this line
         call.slot = now
@@ -258,9 +332,11 @@ class _Gate:
             return
         call.status = response.status_code
         if response.status_code == 429:
-            seconds = _retry_after_seconds(response.headers.get("retry-after"))
-            if seconds:
-                self.pause_until = self.clock.now() + timedelta(seconds=seconds)
+            header = response.headers.get("retry-after")
+            pause = (
+                DEFAULT_PAUSE if header is None else timedelta(seconds=_retry_after_seconds(header))
+            )
+            self.pause_until = self.clock.now() + pause
         body = await response.aread()  # may raise mid-body: the status above is already known
         if len(body) <= _MAX_REPLY_BYTES:
             try:
@@ -372,7 +448,8 @@ class HostedAnthropicModel(AnthropicModel):
         status = call.status
         if status is not None and not 200 <= status < 300:
             category = classify_status(status, _error_type(call.raw))
-            return PaError(category, _MESSAGES[category])
+            wait = self._wait_learned(category)
+            return wait if wait is not None else PaError(category, _MESSAGES[category])
         if status is not None:  # a 2xx the framework could not use
             return self._reply_failure(call) or PaError(
                 ErrorCategory.SOURCE_UNAVAILABLE, _MESSAGES[ErrorCategory.SOURCE_UNAVAILABLE]
@@ -402,6 +479,26 @@ class HostedAnthropicModel(AnthropicModel):
                 ErrorCategory.SOURCE_UNAVAILABLE, _MESSAGES[ErrorCategory.SOURCE_UNAVAILABLE]
             )
         return exc  # a bug in this code or a misuse: not for the failure taxonomy
+
+    def _wait_learned(self, category: ErrorCategory) -> HostedWait | None:
+        """What a reply that did no inference tells the model about the account: the key was
+        refused, there is no credit, or the provider asked for a pause. The one call that learned
+        it spent nothing more, and later calls are refused before the wire."""
+        gate, name = self._gate, self.model_name
+        if category is ErrorCategory.PERMISSION_DENIED:
+            gate.key_rejected = True
+            return HostedWait(WaitReason.KEY_REJECTED, model_name=name)
+        if category is ErrorCategory.BUDGET_EXHAUSTED:
+            gate.credit_until = gate.clock.now() + NO_CREDIT_WAIT
+            return HostedWait(WaitReason.NO_CREDIT, until=gate.credit_until, model_name=name)
+        if category is ErrorCategory.RATE_LIMITED:
+            return HostedWait(WaitReason.RATE_PAUSE, until=gate.pause_until, model_name=name)
+        return None
+
+    def current_wait(self) -> HostedWait | None:
+        """Why this model would refuse a call now, or `None`. Reads state only: it sends nothing
+        and writes nothing, so a worker can ask before it leases work."""
+        return self._gate.current_wait()
 
     @staticmethod
     def _reply_failure(call: _Call) -> PaError | None:
@@ -463,7 +560,7 @@ def _admit_profile(model: HostedAnthropicModel) -> None:
     specialist forces a tool call. Decided from the installed profile, not from a list of names."""
     profile = model.profile
     if profile.get("thinking_always_enabled") or not profile.get("supports_forced_tool_choice"):
-        raise PaError(
+        raise HostedBuildRefused(
             ErrorCategory.INVALID_INPUT,
             "this Claude model cannot run with thinking off and a forced tool call",
         )
@@ -483,12 +580,18 @@ def build_hosted_model(
     model. `key_source`, `transport`, `clock` and `calibration` are seams for tests."""
     key = (key_source or read_api_key)()
     if key is None or not key.strip():
-        raise PaError(
-            ErrorCategory.PERMISSION_DENIED, "no hosted model key is stored; run the setup step"
+        raise HostedBuildRefused(
+            ErrorCategory.PERMISSION_DENIED,
+            "no hosted model key is stored; run the setup step",
+            key="hosted_key",
         )
     key = key.strip()
     if not (key.isascii() and key.isprintable()) or " " in key:
-        raise PaError(ErrorCategory.PERMISSION_DENIED, "the stored hosted model key is not usable")
+        raise HostedBuildRefused(
+            ErrorCategory.PERMISSION_DENIED,
+            "the stored hosted model key is not usable",
+            key="hosted_key",
+        )
     # The SDK logs request options (the prompt) at DEBUG; the prompt is never logged here.
     logging.getLogger("anthropic").setLevel(logging.WARNING)
     clock = clock or SystemClock()
@@ -509,6 +612,8 @@ def build_hosted_model(
             budget_cents=settings.claude_monthly_budget_usd_cents,
         ),
         calls_per_day=settings.claude_calls_per_day,
+        data_dir=settings.data_dir,
+        budget_cents=settings.claude_monthly_budget_usd_cents,
     )
     http = httpx2.AsyncClient(
         transport=transport if transport is not None else _default_transport(),

@@ -85,7 +85,7 @@ from pa.memory.dense import DenseIndex, Embedder, OllamaEmbedder
 from pa.memory.memory_index import MemoryIndex
 from pa.memory.retrieval import EvidenceRetriever
 from pa.obligations.service import ObligationService
-from pa.ops.config import RetrievalProfile, Settings
+from pa.ops.config import ModelProvider, RetrievalProfile, Settings
 from pa.ops.doctor import (
     REQUEST_TIMEOUT_S,
     Status,
@@ -511,6 +511,24 @@ def run_fixture(
                 print(f"triage job {job.job_id} {job.kind.value} {job.state.value}")
 
 
+def _build_model(settings: Settings, clock: Clock) -> Model:
+    """The agent model, built as the provider setting says. A hosted start with no usable key is
+    not a failed start (D1.7e): the model that comes back waits (`no_key`) and builds the real one
+    once a key is stored, looking at most once a minute. Any other refusal of the builder (a Claude
+    model the class cannot run) is the owner's configuration to fix and stops the start."""
+    try:
+        return build_agent_model(settings)
+    except PaError as exc:
+        if (
+            settings.model_provider is not ModelProvider.ANTHROPIC
+            or exc.category is not ErrorCategory.PERMISSION_DENIED
+        ):
+            raise
+    from pa.agents.hosted_wait import LateHostedModel
+
+    return LateHostedModel(lambda: build_agent_model(settings), clock, settings.claude_model)
+
+
 async def _close_model(model: Model) -> None:
     """Close the client of the local or the hosted agent model (AD-34)."""
     from pa.agents.llm import close_agent_model
@@ -522,7 +540,9 @@ async def _run_owned_fixture_triage(
     db_path: Path, settings: Settings, *, fixture_path: Path
 ) -> bool:
     _load_runtime()
-    model = build_agent_model(settings)
+    # A fixture run replays synthetic sources on the local model and never builds the hosted one,
+    # whatever `PA_MODEL_PROVIDER` says (AD-34 section 5).
+    model = build_agent_model(settings.model_copy(update={"model_provider": ModelProvider.OLLAMA}))
     try:
         return await run_fixture_triage(db_path, model, fixture_path=fixture_path)
     finally:
@@ -787,7 +807,9 @@ def _runtime_parts(
     def agent_model() -> Model:
         """The one local model, shared by triage and preparation (one GPU job at a time)."""
         if not models:
-            models.append(seams.model() if seams.model is not None else build_agent_model(settings))
+            models.append(
+                seams.model() if seams.model is not None else _build_model(settings, clock)
+            )
         return models[0]
 
     def triage(store: Store) -> TriageDeps:
@@ -1241,7 +1263,11 @@ def main(
             if args.triage:
                 # BaseSettings 2.16 accepts _env_file; Pyright's synthesized field signature
                 # omits it. Fixture commands must not open a developer's .env file.
-                settings = Settings(_env_file=None, mode=RuntimeMode.FIXTURE)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+                settings = Settings(
+                    _env_file=None,  # pyright: ignore[reportCallIssue] - runtime-only argument
+                    mode=RuntimeMode.FIXTURE,
+                    model_provider=ModelProvider.OLLAMA,
+                )
                 host = check_ollama_host(settings)
                 if host.status is Status.FAIL:
                     print(host.detail)
@@ -1336,7 +1362,10 @@ def main(
         if host.status is Status.FAIL:
             print(host.detail)
             return 1
-        report = _probe(settings, args)
+        # These probes measure the local Ollama whatever `PA_MODEL_PROVIDER` says (AD-34 section
+        # 5), so they are handed settings pinned to it. Done per call here, not at the dispatcher
+        # for every `probe` name: a later `claude` probe must be able to run on the hosted model.
+        report = _probe(settings.model_copy(update={"model_provider": ModelProvider.OLLAMA}), args)
         if args.name == "tokens" and getattr(args, "apply_calibration", False):
             from pa.agents.tokens import Calibration, calibration_file
 

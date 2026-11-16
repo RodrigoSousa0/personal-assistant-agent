@@ -19,6 +19,7 @@ from pydantic_ai.exceptions import (
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RunUsage
 
+from pa.agents.hosted_wait import HostedWait
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import TRIAGE
 from pa.core.clock import Clock
@@ -95,10 +96,14 @@ LOST_CALL_NO_ROOM_MESSAGE = (
 def never_reached_model(exc: BaseException) -> bool:
     """True when `exc` proves the prompt never left this machine, so the call is not a re-prompt.
 
-    Only a `ModelConnectionError` that the model library itself places in the `pool` (waiting for
-    a free local connection) or `connect` (opening the connection: refused, DNS) phase counts.
-    Every other stage (`write`, `read`), a transport error that names no stage, an HTTP status and
-    a timeout of the whole call may have reached the model, and stay failures."""
+    A `HostedWait` counts: the hosted model refused before any inference (budget, cap, pause, key,
+    credit, usage file), so nothing was generated and asking again later is not a re-prompt.
+    Otherwise only a `ModelConnectionError` that the model library itself places in the `pool`
+    (waiting for a free local connection) or `connect` (opening the connection: refused, DNS)
+    phase counts. Every other stage (`write`, `read`), a transport error that names no stage, an
+    HTTP status and a timeout of the whole call may have reached the model, and stay failures."""
+    if isinstance(exc, HostedWait):
+        return True
     if isinstance(exc, ModelHTTPError) or not isinstance(exc, ModelConnectionError):
         return False
     return exc.phase in ("pool", "connect")

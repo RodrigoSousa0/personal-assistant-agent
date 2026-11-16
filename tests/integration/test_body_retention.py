@@ -22,6 +22,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
+from pa.agents.hosted_wait import HostedWait, WaitReason
 from pa.core.ids import EventId, ObligationId
 from pa.core.models import ConnectionState, FactQueryStatus, JobKind, JobState, RetentionState
 from pa.db.retention import (
@@ -336,6 +337,33 @@ async def test_an_unreachable_model_records_nothing_and_gives_the_call_back(w: M
     triage(w, T0 + timedelta(hours=1))
     down = Digester()
     down.model = FunctionModel(refuse, model_name="synthetic-digest")
+
+    first = await digest_next_window(
+        w.ctx, w.store, down.model, w.chat.clock, frozenset(), {"chat_fixture"}
+    )
+
+    assert first is DigestOutcome.UNAVAILABLE
+    with w.store.db.reader() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
+        assert conn.execute("SELECT MAX(calls_used) FROM episodes").fetchone()[0] == 0
+    assert len(await digest(w, Digester())) == 2  # the same windows are still waiting
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reason", list(WaitReason))
+async def test_a_hosted_wait_records_nothing_and_gives_the_digest_call_back(
+    w: MemWorld, reason: WaitReason
+) -> None:
+    """D1.7e item 3: the hosted model refusing before any inference is handled as an unreachable
+    local model is: the window is neither failed nor consumed."""
+    scenario(w)
+
+    def wait(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise HostedWait(reason)
+
+    triage(w, T0 + timedelta(hours=1))
+    down = Digester()
+    down.model = FunctionModel(wait, model_name="synthetic-digest")
 
     first = await digest_next_window(
         w.ctx, w.store, down.model, w.chat.clock, frozenset(), {"chat_fixture"}
