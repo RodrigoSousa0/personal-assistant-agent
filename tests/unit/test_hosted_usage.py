@@ -332,6 +332,8 @@ def test_the_summary_reports_the_month_rounds_cents_up_and_writes_nothing(tmp_pa
     assert summary.month == "2026-11"
     assert (summary.calls, summary.input_tokens, summary.output_tokens) == (1, 300, 200)
     assert summary.estimated_cents == -(-nano // NANO_PER_CENT)
+    assert summary.spend_nano == nano  # exact, so a status line can show less than a cent
+    assert 0 < summary.spend_nano < NANO_PER_CENT and summary.estimated_cents == 1
     assert summary.budget_cents == 10_000
     assert summary.damaged is False
     empty = month_summary(tmp_path / "missing", clock, 5)

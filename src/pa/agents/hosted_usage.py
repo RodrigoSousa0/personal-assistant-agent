@@ -109,6 +109,9 @@ class MonthSummary:
     input_tokens: int
     output_tokens: int
     estimated_cents: int
+    # The same estimate before rounding up to a cent: a month of a few calls on a cheap model is
+    # less than one cent, and a status line that said `$0.01` or `$0.00` would mislead.
+    spend_nano: int
     budget_cents: int
     damaged: bool
 
@@ -321,6 +324,7 @@ def month_summary(data_dir: Path, clock: Clock, budget_cents: int) -> MonthSumma
         input_tokens=state.input_tokens,
         output_tokens=state.output_tokens,
         estimated_cents=-(-state.spend_nano // NANO_PER_CENT),
+        spend_nano=state.spend_nano,
         budget_cents=budget_cents,
         damaged=damaged,
     )
