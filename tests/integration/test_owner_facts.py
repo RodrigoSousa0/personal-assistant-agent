@@ -17,6 +17,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from pa.agents.hosted_wait import HostedWait, WaitReason
 from pa.agents.owner_facts import (
     OWNER_FACTS_DAILY_CALLS,
     FactKey,
@@ -280,6 +281,21 @@ async def test_a_model_that_is_down_is_tried_again_and_then_given_up_on(rig: Cha
     assert second.worked  # the second failure marks it failed, so the queue moves on
     third = await run_pass(rig, down, state)
     assert not third.worked and not third.unavailable and down.calls == 2
+
+
+async def test_a_hosted_wait_inside_the_read_is_not_one_of_the_two_tries(rig: ChatRig) -> None:
+    """Second review: the supervisor asks before the pass, but a chat turn can take the last
+    call of the day between that look and the read. Twice, and the message was given up. A
+    wait asked nothing, so it counts nothing: the message is read when the door opens."""
+    await owner_turn(rig, "I am Sam.")
+    state = PassState()
+    closed = FactsModel(HostedWait(WaitReason.DAILY_CAP))
+    for _ in range(5):
+        held = await run_pass(rig, closed, state)
+        assert held.unavailable and not held.worked
+    opened = FactsModel(facts(("profile", "name", "The owner's name is Sam")))
+    done = await run_pass(rig, opened, state)
+    assert done.worked and done.saved == 1
 
 
 async def test_a_typed_refusal_from_the_model_is_a_failed_read_and_not_an_exception(

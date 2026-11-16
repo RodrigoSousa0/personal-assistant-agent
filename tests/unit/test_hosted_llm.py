@@ -41,7 +41,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 from pa.agents import hosted_llm, llm
 from pa.agents.hosted_llm import HostedAnthropicModel, HostedUnavailable, build_hosted_model
 from pa.agents.hosted_usage import USAGE_FILE, month_summary
-from pa.agents.hosted_wait import HostedWait
+from pa.agents.hosted_wait import HostedWait, WaitReason
 from pa.agents.llm import is_guarded_model, role_settings
 from pa.agents.request_guard import observe_requests
 from pa.agents.tokens import (
@@ -896,16 +896,50 @@ async def test_a_connection_that_never_opened_costs_nothing(
     tmp_path: Path, failure: Exception
 ) -> None:
     """Review, 16 November: an offline laptop charged the worst case and a daily slot on every
-    retry, and so closed its own budget. Nothing was sent, so nothing is held."""
-    api = Api(failure, failure, failure, ok())
-    model = make(tmp_path, api, claude_calls_per_day=1)
-    for _ in range(3):
-        with pytest.raises(ModelConnectionError):
+    retry, and so closed its own budget. Nothing was sent, so nothing is held. It is a wait
+    (second review): for a minute no call knocks again, then the next one goes out."""
+    api = Api(failure, failure, ok())
+    clock = VirtualClock(T0)
+    model = make(tmp_path, api, clock=clock, claude_calls_per_day=1)
+    for knocks in (1, 2):
+        with pytest.raises(HostedWait) as waited:
             await ask(model, max_tokens=256)
+        assert waited.value.reason is WaitReason.UNREACHABLE
+        assert waited.value.__context__ is None and waited.value.__cause__ is None
+        with pytest.raises(HostedWait):  # within the minute: refused before the wire
+            await ask(model, max_tokens=256)
+        assert len(api.requests) == knocks
+        clock.advance(hosted_llm.UNREACHABLE_WAIT + timedelta(seconds=1))
     held = usage_file(tmp_path)
     assert (held["calls"], held["output_tokens"], held["spend_nano"]) == (0, 0, 0)
     await ask(model, max_tokens=256)  # the one daily slot was never used up
     assert usage_file(tmp_path)["calls"] == 1
+
+
+@pytest.mark.anyio
+async def test_a_model_the_provider_does_not_know_is_a_wait_not_a_failed_item(
+    tmp_path: Path,
+) -> None:
+    """Second review: a retired model ID answers 404 to every request. As a failure it ended
+    every window of a backlog in seconds; the item that happened to be read is not at fault.
+    One call learns it, nothing is charged, and no call knocks again for a quarter of an hour."""
+    api = Api(err(404, "not_found_error"), ok())
+    clock = VirtualClock(T0)
+    model = make(tmp_path, api, clock=clock)
+    with pytest.raises(HostedWait) as waited:
+        await ask(model)
+    assert waited.value.reason is WaitReason.MODEL_NOT_FOUND
+    assert waited.value.category is ErrorCategory.INVALID_INPUT
+    with pytest.raises(HostedWait):
+        await ask(model)
+    assert len(api.requests) == 1
+    held = usage_file(tmp_path)
+    assert (held["calls"], held["spend_nano"]) == (0, 0)  # an error status did no work
+    found = model.current_wait()
+    assert found is not None and found.reason is WaitReason.MODEL_NOT_FOUND
+    clock.advance(hosted_llm.MODEL_MISSING_WAIT + timedelta(seconds=1))
+    await ask(model)  # the provider knows it now
+    assert len(api.requests) == 2 and model.current_wait() is None
 
 
 class Crash(BaseException):

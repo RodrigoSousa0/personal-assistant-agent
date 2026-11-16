@@ -41,6 +41,8 @@ class WaitReason(StrEnum):
     KEY_REJECTED = "key_rejected"
     NO_CREDIT = "no_credit"
     USAGE_FILE = "usage_file"
+    MODEL_NOT_FOUND = "model_not_found"
+    UNREACHABLE = "unreachable"
 
 
 # The sentence the owner reads for each reason: a key of `pa.channel.fallback_text.FALLBACK`.
@@ -52,6 +54,8 @@ FALLBACK_KEY: dict[WaitReason, str] = {
     WaitReason.KEY_REJECTED: "hosted_key",
     WaitReason.NO_CREDIT: "hosted_credit",
     WaitReason.USAGE_FILE: "hosted_usage",
+    WaitReason.MODEL_NOT_FOUND: "hosted_model",
+    WaitReason.UNREACHABLE: "hosted_unreachable",
 }
 
 # The category each reason had before it became a wait (D1.7a): kept so a caller that still
@@ -64,6 +68,8 @@ CATEGORY: dict[WaitReason, ErrorCategory] = {
     WaitReason.KEY_REJECTED: ErrorCategory.PERMISSION_DENIED,
     WaitReason.NO_CREDIT: ErrorCategory.BUDGET_EXHAUSTED,
     WaitReason.USAGE_FILE: ErrorCategory.BUDGET_EXHAUSTED,
+    WaitReason.MODEL_NOT_FOUND: ErrorCategory.INVALID_INPUT,
+    WaitReason.UNREACHABLE: ErrorCategory.SOURCE_UNAVAILABLE,
 }
 
 

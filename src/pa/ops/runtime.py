@@ -237,6 +237,19 @@ TRIAGE_UNAVAILABLE_WAIT_S = 60.0  # the look after a model that was not reachabl
 # A model that answers with an error costs the window that met it (a call that may have reached
 # the model is never repeated), so each further look waits twice as long, up to this.
 TRIAGE_FAILING_MAX_WAIT_S = 900.0
+# A window that failed inside the model call for one of these says something about the model,
+# not only about the window, so the drain stops and looks again later with a growing pause.
+# "Unavailable" is an error status, a dropped call or a timeout. "Invalid input" is a provider
+# that refused the request itself (a hosted 400, 413 or 422): it may be this one window, or it
+# may be every request (the provider changed what it accepts), and the two cannot be told
+# apart from one answer. Stopping costs a pause in the first case and saves the backlog in the
+# second. A bad answer (`verifier_failed`) is the window's own and does not stop anything.
+_MODEL_FAULTS = frozenset(
+    {
+        (ErrorCategory.SOURCE_UNAVAILABLE.value, MODEL_STAGE),
+        (ErrorCategory.INVALID_INPUT.value, MODEL_STAGE),
+    }
+)
 HONING_STEP_S = 6 * 3600.0  # how often honing looks; each workflow is honed at most once a day
 CURATOR_STEP_S = 24 * 3600.0  # the curator's sweep (D5.6c)
 BRIEFING_TICK_S = 60.0  # how often the briefing step asks whether a briefing is owed
@@ -1731,9 +1744,9 @@ class Supervisor:
             # takes hours, and a stop or a fault before the end of the loop dropped every line
             # of the jobs already finished (the cut counts never reached the log).
             self._log_triage_end(runs, taken[0])
-            if taken[0].state is JobState.FAILED and runs.last_failure(ctx, taken[0].job_id) == (
-                ErrorCategory.SOURCE_UNAVAILABLE.value,
-                MODEL_STAGE,
+            if (
+                taken[0].state is JobState.FAILED
+                and runs.last_failure(ctx, taken[0].job_id) in _MODEL_FAULTS
             ):
                 # The model answered with an error, dropped the call or timed out. That window
                 # is spent, and the next ones would meet the same fault: stop the drain here

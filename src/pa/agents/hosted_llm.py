@@ -66,6 +66,12 @@ MAX_PAUSE_SECONDS = 3600
 # lack of credit for this long: the provider names no time for either, and one call learns it.
 DEFAULT_PAUSE = timedelta(minutes=1)
 NO_CREDIT_WAIT = timedelta(minutes=15)
+# A model ID the provider does not know stays unknown until the setting changes, which needs a
+# restart; the look after this long only notices a model the provider added meanwhile.
+MODEL_MISSING_WAIT = timedelta(minutes=15)
+# A connection that could not be opened: short, because a network comes back by itself, and
+# long enough that a backlog does not knock on a closed door once per window.
+UNREACHABLE_WAIT = timedelta(minutes=1)
 # The dearest call the harness can make (input cap, output cap): the worst case a pass checks the
 # monthly budget against before it leases anything.
 _LARGEST_CALL = (INPUT_LIMIT, 1024)
@@ -291,14 +297,27 @@ class _Gate:
         # the model is rebuilt with a new one, no credit after `NO_CREDIT_WAIT`.
         self.key_rejected = False
         self.credit_until: datetime | None = None
+        # A 404 for the one endpoint means the model ID; a connection that never opened sent
+        # nothing. Neither says anything about the item that was being read, so neither may
+        # cost that item a try: both hold the work, as the account refusals above do.
+        self.model_missing_until: datetime | None = None
+        self.unreachable_until: datetime | None = None
         self._window: deque[datetime] = deque()
 
     def standing_wait(self, now: datetime) -> HostedWait | None:
         """The refusals that hold whatever the call is: a refused key, no credit, a 429 pause."""
         if self.key_rejected:
             return HostedWait(WaitReason.KEY_REJECTED, model_name=self.model)
+        if self.model_missing_until is not None and now < self.model_missing_until:
+            return HostedWait(
+                WaitReason.MODEL_NOT_FOUND, until=self.model_missing_until, model_name=self.model
+            )
         if self.credit_until is not None and now < self.credit_until:
             return HostedWait(WaitReason.NO_CREDIT, until=self.credit_until, model_name=self.model)
+        if self.unreachable_until is not None and now < self.unreachable_until:
+            return HostedWait(
+                WaitReason.UNREACHABLE, until=self.unreachable_until, model_name=self.model
+            )
         if self.pause_until is not None and now < self.pause_until:
             return HostedWait(WaitReason.RATE_PAUSE, until=self.pause_until, model_name=self.model)
         return None
@@ -451,7 +470,11 @@ class HostedAnthropicModel(AnthropicModel):
                 failure = self._failure(exc, call)
             else:
                 failure = self._reply_failure(call, self.model_name)
-            self._settle(call)
+            finally:
+                # Also when the call is cancelled (a role's time limit): a call that sent
+                # nothing gives its slot and its reservation back; one that may have reached
+                # the provider keeps the worst case, as a timeout does.
+                self._settle(call)
         finally:
             _call.reset(token)
         # Raised here, outside the handler, so the failure carries no `__context__`: the
@@ -505,6 +528,16 @@ class HostedAnthropicModel(AnthropicModel):
         status = call.status
         if status is not None and not 200 <= status < 300:
             category = classify_status(status, _error_type(call.raw))
+            if status == 404:
+                # The path is pinned and the request is built by code, so the one thing this
+                # endpoint can fail to find is the model.
+                gate = self._gate
+                gate.model_missing_until = gate.clock.now() + MODEL_MISSING_WAIT
+                return HostedWait(
+                    WaitReason.MODEL_NOT_FOUND,
+                    until=gate.model_missing_until,
+                    model_name=self.model_name,
+                )
             wait = self._wait_learned(category)
             return wait if wait is not None else _unavailable_or(self.model_name, category)
         if status is not None:  # a 2xx the framework could not use
@@ -519,8 +552,10 @@ class HostedAnthropicModel(AnthropicModel):
         # is open). A timeout while writing or reading may have reached the provider.
         if isinstance(exc, ModelConnectionError) and exc.phase in ("pool", "connect"):
             call.unsent = True
-            return ModelConnectionError(
-                self.model_name, "hosted model is unreachable", phase=exc.phase
+            gate = self._gate
+            gate.unreachable_until = gate.clock.now() + UNREACHABLE_WAIT
+            return HostedWait(
+                WaitReason.UNREACHABLE, until=gate.unreachable_until, model_name=self.model_name
             )
         if isinstance(
             exc,

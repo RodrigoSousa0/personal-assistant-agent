@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 
 from pa.agents import hosted_usage
 from pa.agents.hosted_usage import (
+    LOCK_SUFFIX,
     NANO_PER_CENT,
     USAGE_FILE,
     Reservation,
@@ -23,6 +25,7 @@ from pa.agents.hosted_usage import (
 )
 from pa.core.clock import VirtualClock
 from pa.core.results import ErrorCategory, PaError
+from pa.ops.file_lock import exclusive_file_lock
 
 MODEL = "claude-haiku-5-5"
 
@@ -39,6 +42,11 @@ def store_for(
 
 def read(folder: Path) -> dict[str, object]:
     return json.loads((folder / USAGE_FILE).read_text(encoding="utf-8"))
+
+
+def kept(folder: Path) -> list[str]:
+    """What is in the folder apart from the lock file, which stays there by design."""
+    return sorted(p.name for p in folder.iterdir() if p.name != USAGE_FILE + LOCK_SUFFIX)
 
 
 def write(folder: Path, **fields: object) -> None:
@@ -147,6 +155,61 @@ def test_a_second_process_sees_the_spend_of_the_first(tmp_path: Path) -> None:
     with pytest.raises(PaError) as exc:
         second.reserve(input_tokens=0, max_output_tokens=out)
     assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
+
+
+def test_two_processes_writing_at_once_lose_no_call_and_no_spend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`john run`, the `john` terminal and `john probe claude` each have a store on the one file.
+    Unlocked, two updates made at the same moment kept one of them, and the settle of the lost
+    one then subtracted its reservation from spend it was never added to. Eight writers, each
+    with a store of its own: every call is counted and the spend is the sum of what was used."""
+    # Eight writers in a tight loop queue for longer than two real processes ever would; the
+    # wait is not what this test is about.
+    monkeypatch.setattr(hosted_usage, "LOCK_WAIT_S", 60)
+    clock = clock_at(2026, 11, 15, 12)
+    errors: list[BaseException] = []
+    rounds, writers = 12, 8
+
+    def worker() -> None:
+        try:
+            store = store_for(tmp_path, clock)
+            for _ in range(rounds):
+                held = store.reserve(input_tokens=1000, max_output_tokens=500)
+                store.settle(held, input_tokens=900, output_tokens=100)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(writers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    calls = rounds * writers
+    one = store_for(tmp_path, clock).cost_nano(900, 100)
+    assert read(tmp_path) == {
+        "version": 1,
+        "month": "2026-11",
+        "calls": calls,
+        "input_tokens": 900 * calls,
+        "output_tokens": 100 * calls,
+        "spend_nano": one * calls,
+    }
+
+
+def test_a_usage_file_another_writer_holds_refuses_the_call_instead_of_guessing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hosted_usage, "LOCK_WAIT_S", 0)
+    store = store_for(tmp_path, clock_at(2026, 11, 15, 12))
+    with (
+        exclusive_file_lock(tmp_path / (USAGE_FILE + LOCK_SUFFIX), timeout_s=1),
+        pytest.raises(PaError) as refused,
+    ):
+        store.reserve(input_tokens=1, max_output_tokens=1)
+    assert refused.value.category is ErrorCategory.BUDGET_EXHAUSTED
+    assert not (tmp_path / USAGE_FILE).exists()  # nothing was recorded, so nothing is sent
 
 
 def test_budget_boundary_is_exact_to_one_nano_dollar(tmp_path: Path) -> None:
@@ -260,11 +323,11 @@ def test_a_damaged_file_fails_closed_and_is_left_in_place(
             store_for(tmp_path, clock).reserve(input_tokens=5, max_output_tokens=5)
         assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
         assert USAGE_FILE in str(exc.value)  # the message names the file
-    assert [p.name for p in tmp_path.iterdir()] == [USAGE_FILE]
+    assert kept(tmp_path) == [USAGE_FILE]
     assert path.is_dir() if before is None else path.read_bytes() == before
     summary = month_summary(tmp_path, clock, 10_000)
     assert summary.damaged is True and summary.calls == 0
-    assert [p.name for p in tmp_path.iterdir()] == [USAGE_FILE]  # the summary wrote nothing
+    assert kept(tmp_path) == [USAGE_FILE]  # the summary wrote nothing
     # Settling or releasing a held reservation cannot repair it either.
     if before is not None:
         stale = Reservation("2026-11", 1, 1, 1)

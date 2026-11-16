@@ -19,6 +19,8 @@ import json
 import logging
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -26,11 +28,14 @@ from pathlib import Path
 from pa.agents.request_guard import strict_json_loads
 from pa.core.clock import Clock
 from pa.core.results import ErrorCategory, PaError
+from pa.ops.file_lock import LockBusy, exclusive_file_lock
 
 logger = logging.getLogger("pa.hosted")
 
 USAGE_FILE = "hosted-usage.json"
 MAX_USAGE_BYTES = 4096
+LOCK_SUFFIX = ".lock"
+LOCK_WAIT_S = 2  # seconds; one update takes milliseconds, and after this the call is refused
 NANO_PER_CENT = 10_000_000  # one US cent in nano-dollars
 _VERSION = 1
 _MAX_COUNT = 10**18  # far past any real month; keeps a hand-edited file from becoming a bignum
@@ -248,6 +253,29 @@ class UsageStore:
             if name is not None:
                 Path(name).unlink(missing_ok=True)
 
+    @contextmanager
+    def _one_writer(self) -> Iterator[None]:
+        """Read, change and write as one step among every process that uses the file.
+
+        `john run`, the `john` terminal and `john probe claude` each have a store on the same
+        file. Unlocked, two updates made at the same moment kept one, and the reservation of
+        the other was later subtracted from spend it was never added to: the month read low
+        by a whole worst case. A lock that cannot be had in time refuses, like a write that
+        fails: an unrecorded call is not sent."""
+        try:
+            held = exclusive_file_lock(
+                self._path.with_name(self._path.name + LOCK_SUFFIX), timeout_s=LOCK_WAIT_S
+            )
+            held.__enter__()
+        except LockBusy:
+            raise PaError(
+                ErrorCategory.BUDGET_EXHAUSTED, "hosted usage could not be recorded"
+            ) from None
+        try:
+            yield
+        finally:
+            held.__exit__(None, None, None)
+
     def cost_nano(self, input_tokens: int, output_tokens: int) -> int:
         return input_tokens * self._price.input_nano + output_tokens * self._price.output_nano
 
@@ -256,19 +284,22 @@ class UsageStore:
 
         Month spend plus the worst case above the budget is `BUDGET_EXHAUSTED`; equal is allowed.
         A refusal writes nothing. A failed write refuses too: an unrecorded call is not sent."""
-        state = self._load()
         worst = self.cost_nano(input_tokens, max_output_tokens)
-        if state.spend_nano + worst > self._budget_nano:
-            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "hosted monthly budget would be passed")
-        self._write(
-            _State(
-                state.month,
-                state.calls + 1,
-                state.input_tokens + input_tokens,
-                state.output_tokens + max_output_tokens,
-                state.spend_nano + worst,
+        with self._one_writer():
+            state = self._load()
+            if state.spend_nano + worst > self._budget_nano:
+                raise PaError(
+                    ErrorCategory.BUDGET_EXHAUSTED, "hosted monthly budget would be passed"
+                )
+            self._write(
+                _State(
+                    state.month,
+                    state.calls + 1,
+                    state.input_tokens + input_tokens,
+                    state.output_tokens + max_output_tokens,
+                    state.spend_nano + worst,
+                )
             )
-        )
         return Reservation(state.month, input_tokens, max_output_tokens, worst)
 
     def settle(self, reservation: Reservation, *, input_tokens: int, output_tokens: int) -> None:
@@ -289,19 +320,20 @@ class UsageStore:
     def _replace(
         self, reservation: Reservation, input_tokens: int, output_tokens: int, *, calls: int
     ) -> None:
-        state = self._load()
-        if state.month != reservation.month:
-            return  # the month turned meanwhile: the new month does not inherit this call
         actual = self.cost_nano(input_tokens, output_tokens)
-        self._write(
-            _State(
-                state.month,
-                max(0, state.calls + calls),
-                max(0, state.input_tokens - reservation.input_tokens + input_tokens),
-                max(0, state.output_tokens - reservation.output_tokens + output_tokens),
-                max(0, state.spend_nano - reservation.spend_nano + actual),
+        with self._one_writer():
+            state = self._load()
+            if state.month != reservation.month:
+                return  # the month turned meanwhile: the new month does not inherit this call
+            self._write(
+                _State(
+                    state.month,
+                    max(0, state.calls + calls),
+                    max(0, state.input_tokens - reservation.input_tokens + input_tokens),
+                    max(0, state.output_tokens - reservation.output_tokens + output_tokens),
+                    max(0, state.spend_nano - reservation.spend_nano + actual),
+                )
             )
-        )
 
 
 def month_summary(data_dir: Path, clock: Clock, budget_cents: int) -> MonthSummary:

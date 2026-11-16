@@ -16,6 +16,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import pytest
 from pydantic_ai import models
 from pydantic_ai.models import Model
@@ -160,7 +161,10 @@ CASES: dict[WaitReason, Case] = {
     WaitReason.KEY_REJECTED: Case(WaitReason.KEY_REJECTED, build_pause, noop, True),
     WaitReason.NO_CREDIT: Case(WaitReason.NO_CREDIT, build_pause, end_pause, True),
     WaitReason.USAGE_FILE: Case(WaitReason.USAGE_FILE, build_damaged, delete_file),
+    WaitReason.MODEL_NOT_FOUND: Case(WaitReason.MODEL_NOT_FOUND, build_pause, end_pause, True),
 }
+# `unreachable` is not in the table: it ends by itself after a minute and the next call
+# knocks again, so "asked the provider nothing" does not hold for it. It has its own test.
 REPLIES: dict[WaitReason, Any] = {
     WaitReason.RATE_PAUSE: [
         err(429, "rate_limit_error", headers={"retry-after": "3600"}),
@@ -168,6 +172,7 @@ REPLIES: dict[WaitReason, Any] = {
     ],
     WaitReason.KEY_REJECTED: [err(401, "authentication_error"), ok(ANSWER)],
     WaitReason.NO_CREDIT: [err(402, "billing_error"), ok(ANSWER)],
+    WaitReason.MODEL_NOT_FOUND: [err(404, "not_found_error"), ok(ANSWER)],
 }
 
 
@@ -187,10 +192,10 @@ def api_for(reason: WaitReason) -> Api:
 async def test_every_reason_leases_nothing_spends_no_attempt_and_names_itself(
     tmp_path: Path,
 ) -> None:
-    """Item 1, triage: with each of the seven reasons in force, no window is leased, no attempt is
-    spent, no request is made, and the health line names the reason code."""
-    for reason in WaitReason:
-        case = CASES[reason]
+    """Item 1, triage: with each of the reasons that stand in force, no window is leased, no
+    attempt is spent, no request is made, and the health line names the reason code."""
+    assert set(WaitReason) - set(CASES) == {WaitReason.UNREACHABLE}
+    for reason, case in CASES.items():
         folder = tmp_path / reason.value
         folder.mkdir()
         api = api_for(reason)
@@ -220,6 +225,7 @@ async def test_every_reason_leases_nothing_spends_no_attempt_and_names_itself(
         WaitReason.NO_KEY,
         WaitReason.NO_CREDIT,
         WaitReason.USAGE_FILE,
+        WaitReason.MODEL_NOT_FOUND,
     ],
 )
 async def test_when_the_reason_ends_the_waiting_windows_are_read_and_the_line_clears(
@@ -276,8 +282,18 @@ def _with_model(rig: Any, model: Model) -> Any:
 # --- item 11: any other failure is a failing model ----------------------------------------
 
 
-@pytest.mark.parametrize("reply", [err(500, "api_error"), err(529, "overloaded_error")])
-async def test_a_hosted_500_or_529_spends_the_window_and_stops_the_drain(
+@pytest.mark.parametrize(
+    "reply",
+    [
+        err(500, "api_error"),
+        err(529, "overloaded_error"),
+        # Second review: a provider that refuses the request itself may refuse every one. As
+        # a failure of the window alone it ended a whole backlog in seconds.
+        err(400, "invalid_request_error"),
+    ],
+    ids=["500", "529", "400"],
+)
+async def test_a_hosted_error_status_spends_the_window_and_stops_the_drain(
     tmp_path: Path, reply: Any
 ) -> None:
     api = Api(reply)
@@ -291,6 +307,43 @@ async def test_a_hosted_500_or_529_spends_the_window_and_stops_the_drain(
     assert any(x.startswith("triage: failing (model unavailable") for x in lines), lines
     assert not any("waiting for the Claude API" in x for x in lines)
     assert len(api.requests) <= 2  # the drain stopped after the first spent window
+
+
+class Network:
+    """The provider behind a connection that is down until `up` is set."""
+
+    def __init__(self) -> None:
+        self.up = False
+
+    def __call__(self) -> Any:
+        if not self.up:
+            raise httpx2.ConnectError("refused")
+        return ok(ANSWER)
+
+
+async def test_a_night_without_a_connection_fails_no_window_and_they_are_read_when_it_returns(
+    tmp_path: Path,
+) -> None:
+    """Second review: a connection that could not be opened was the model library's connection
+    error, which a triage job counts as a try. Twelve knocks failed a window, so a laptop that
+    was offline overnight lost its backlog. It is a wait now: the provider is asked again once
+    a minute, no try is counted, and the health line says why."""
+    network = Network()
+    api = Api(network)
+    rig, vt, _ = hosted_rig(tmp_path, lambda vt: make(tmp_path, api, clock=vt.clock))
+    async with running(rig.supervisor()) as sup:
+        await vt.run_for(timedelta(hours=6))
+        jobs = [j for j in sup.store.jobs.list_jobs(sup.ctx) if j.kind.value == "triage_window"]
+        assert job_states(sup) == ["pending"] * 4
+        assert all(j.attempt == 0 and j.lease_owner is None for j in jobs)
+        knocks = len(api.requests)
+        assert 12 < knocks <= 6 * 60 + 5  # far more than twelve, and never faster than a minute
+        lines = sup.health.status_lines()
+        assert any("unreachable" in x or "model unavailable" in x for x in lines), lines
+        network.up = True
+        await vt.run_for(timedelta(minutes=10))
+        assert job_states(sup) == ["succeeded"] * 4
+    assert len(api.requests) == knocks + 4  # each window read once
 
 
 # --- the digest pass --------------------------------------------------------------------------

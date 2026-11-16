@@ -41,6 +41,13 @@ FALLBACK: dict[str, dict[str, str]] = {
             "The usage file of the Claude API cannot be used, so I stopped calling it. Run "
             "`john doctor` on your computer."
         ),
+        "hosted_model": (
+            "The Claude API does not know the model set in `PA_CLAUDE_MODEL`. Change it on "
+            "your computer, then restart `john run`."
+        ),
+        "hosted_unreachable": (
+            "I cannot reach the Claude API right now. Please ask again in a moment."
+        ),
     },
     "pt": {
         "unreliable": "Não consegui terminar isso. Tenta outra vez.",
@@ -71,6 +78,13 @@ FALLBACK: dict[str, dict[str, str]] = {
         "hosted_usage": (
             "O ficheiro de utilização da API do Claude não pode ser usado, por isso parei de a "
             "usar. Corre `john doctor` no teu computador."
+        ),
+        "hosted_model": (
+            "A API do Claude não conhece o modelo definido em `PA_CLAUDE_MODEL`. Muda-o no "
+            "teu computador e depois reinicia o `john run`."
+        ),
+        "hosted_unreachable": (
+            "Não consigo chegar à API do Claude agora. Pergunta outra vez daqui a pouco."
         ),
     },
 }

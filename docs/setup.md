@@ -4,8 +4,11 @@ This guide takes you from a fresh clone to a running assistant that reads **your
 Calendar and chosen WhatsApp chats, triages them on a local model and tells you what it
 found through **your** Telegram bot. Every account, token and ID below is yours: nothing personal
 is in this repository, and nothing leaves your machine except calls to Google, Telegram and (for
-WhatsApp) the linked-device connection. Placeholders look like `<your-...>`; replace them with your
-own values and never paste a real value into a file that is committed.
+WhatsApp) the linked-device connection. That holds for the default, the local model. If you
+switch on the optional Claude API (section 4.1), the prompts, which hold text from your sources,
+are sent to api.anthropic.com instead; that section says exactly what is sent before you decide.
+Placeholders look like `<your-...>`; replace them with your own values and never paste a real
+value into a file that is committed.
 
 Your mail and chats stay read-only: the Google consent asks for `gmail.readonly` and
 `calendar.readonly`, WhatsApp is linked as a device that never sends, and the assistant writes to

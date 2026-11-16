@@ -297,13 +297,17 @@ async def test_other_failures_are_not_waits_and_set_no_wait(tmp_path: Path, repl
     assert len(api.requests) == 2
 
 
-async def test_a_refused_connect_is_still_the_librarys_connection_error(tmp_path: Path) -> None:
+async def test_a_refused_connect_is_a_wait_that_names_itself(tmp_path: Path) -> None:
+    """It was the model library's connection error, which a triage job counts as a try: a night
+    without a connection failed a window for every twelve knocks."""
     api = Api(httpx2.ConnectError("refused"))
     model = make(tmp_path, api)
-    with pytest.raises(ModelConnectionError) as caught:
+    with pytest.raises(HostedWait) as caught:
         await ask(model)
-    assert not isinstance(caught.value, HostedWait) and caught.value.phase == "connect"
+    assert caught.value.reason is WaitReason.UNREACHABLE and caught.value.until is not None
     assert never_reached_model(caught.value)
+    found = model.current_wait()
+    assert found is not None and found.reason is WaitReason.UNREACHABLE
 
 
 async def test_a_request_refused_by_the_wire_guard_is_not_a_wait(tmp_path: Path) -> None:

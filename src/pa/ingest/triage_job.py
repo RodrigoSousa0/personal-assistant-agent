@@ -208,6 +208,7 @@ async def _process(
     recovered = False
     lease_held = True
     unreachable = False
+    waited = False
     try:
         if job.attempt > MAX_JOB_ATTEMPTS:
             raise PaError(
@@ -297,9 +298,14 @@ async def _process(
                     # call would be recovered as a lost call and charged a full timeout for a
                     # prompt that never left, so it is a failure now. A job that has waited out
                     # `UNAVAILABLE_MAX_ATTEMPTS` leases fails instead of waiting for ever.
+                    # A hosted wait is not such a lease: the provider's door was closed (no
+                    # connection, a budget, a pause), which is no fault of this window, and
+                    # the supervisor holds the work until it opens. An outage of a night
+                    # used to fail a window for every twelve knocks.
+                    waited = isinstance(exc, HostedWait)
                     if (
                         before_call.calls_used > 0
-                        or job.attempt > UNAVAILABLE_MAX_ATTEMPTS
+                        or (job.attempt > UNAVAILABLE_MAX_ATTEMPTS and not waited)
                         or not never_reached_model(exc)
                     ):
                         raise
@@ -354,8 +360,10 @@ async def _process(
                             ctx,
                             job.job_id,
                             worker_id,
-                            now + _unavailable_wait(job.attempt),
+                            # After a wait the supervisor's hold decides when to look again.
+                            now if waited else now + _unavailable_wait(job.attempt),
                             now,
+                            uncounted=waited,
                         )
                 if budget.remaining_ms == 0:
                     stage = "budget"

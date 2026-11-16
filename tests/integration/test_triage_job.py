@@ -397,19 +397,21 @@ async def test_a_model_that_was_never_reached_defers_the_job_and_stops_the_drain
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("reason", list(WaitReason))
-async def test_a_hosted_wait_defers_the_job_exactly_like_a_refused_connection(
+async def test_a_hosted_wait_gives_the_job_back_and_does_not_count_the_try(
     store: Store, reason: WaitReason
 ) -> None:
     """D1.7e item 3, second line of defence: a wait that slipped past the supervisor's look
-    spends nothing: the call is given back, the job is pending behind a backoff, the rest of the
-    backlog is not tried, and the trace says the model was not reachable."""
+    spends nothing: the call is given back, the job is pending and due at once (the supervisor's
+    hold decides when to look again), the lease is not counted as a try, the rest of the backlog
+    is not tried, and the trace says the model was not reachable."""
     add(store, "Sim Natal", handle="owner_handle")
     add(store, "Vens cá no Natal?", 10, chat="chat_b")
     clock = VirtualClock(T0 + timedelta(hours=1))
     jobs, linker, calls = await run(store, [HostedWait(reason)], clock=clock)
     assert len(calls) == 1
     assert [j.state for j in jobs] == [JobState.PENDING]
-    assert jobs[0].run_at > clock.now() and jobs[0].lease_owner is None
+    assert jobs[0].run_at == clock.now() and jobs[0].lease_owner is None
+    assert jobs[0].attempt == 0
     assert not linker.commands
     (trace,) = records(store)
     assert trace.outcome.status == "unavailable" and trace.outcome.model_calls == 0
@@ -417,6 +419,22 @@ async def test_a_hosted_wait_defers_the_job_exactly_like_a_refused_connection(
     budget = EpisodeRepository(store.db).get(ctx(), episode_id_for_job(jobs[0].job_id))
     assert budget is not None and budget.calls_used == 0
     assert sorted(j.state.value for j in store.jobs.list_jobs(ctx())) == ["pending", "pending"]
+
+
+@pytest.mark.anyio
+async def test_a_night_of_hosted_waits_never_fails_the_window(store: Store) -> None:
+    """Review, 16 November: each knock at a provider that could not be reached cost the window
+    one of its twelve tries, so a night without a connection failed it. A refused local
+    connection still counts (the test below); a hosted wait does not, however often it comes,
+    and the window is read once the door opens."""
+    add(store, "Sim Natal", handle="owner_handle")
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    for _ in range(30):
+        jobs, _, _ = await run(store, [HostedWait(WaitReason.UNREACHABLE)], clock=clock)
+        assert [j.state for j in jobs] == [JobState.PENDING] and jobs[0].attempt == 0
+        clock.advance(timedelta(minutes=1))
+    done, _, calls = await run(store, [answer("none")], clock=clock)
+    assert [j.state for j in done] == [JobState.SUCCEEDED] and len(calls) == 1
 
 
 @pytest.mark.anyio
