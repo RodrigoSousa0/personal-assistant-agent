@@ -70,6 +70,62 @@ def test_a_crashed_holders_old_lock_is_broken(tmp_path: Path) -> None:
     assert not lock.exists()  # released
 
 
+def _refuse_the_lock(monkeypatch: pytest.MonkeyPatch, times: int | None) -> list[int]:
+    """Make creating the lock file answer "access denied", `times` times or always (`None`).
+    Returns a one-item list that counts the refusals."""
+    real_open = os.open
+    refused = [0]
+
+    def opening(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        if str(path).endswith(".lock") and (times is None or refused[0] < times):
+            refused[0] += 1
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(gmail_filter.os, "open", opening)
+    return refused
+
+
+def test_a_lock_that_windows_is_still_deleting_counts_as_held_not_as_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows answers "access denied", not "exists", when a file is created while the deletion
+    of the last holder's lock has not finished. Eight writers met it in about half of the runs
+    and one of them failed with an untyped `PermissionError`."""
+    refused = _refuse_the_lock(monkeypatch, times=3)
+    assert SenderExclusions(tmp_path).add("@shop.example.test") == ("@shop.example.test", True)
+    assert refused == [3]
+    assert SenderExclusions(tmp_path).senders() == ("@shop.example.test",)
+    assert not (tmp_path / "excluded-senders.json.lock").exists()
+
+
+def test_a_folder_that_cannot_be_written_ends_typed_at_the_deadline_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same answer, every time, is a folder that cannot be written. It must not wait for
+    ever, and it must not tell the owner that somebody else is changing the list."""
+    monkeypatch.setattr(gmail_filter, "LOCK_WAIT_S", 0.15)
+    refused = _refuse_the_lock(monkeypatch, times=None)
+    started = time.monotonic()
+    with pytest.raises(PaError) as caught:
+        SenderExclusions(tmp_path).add("@shop.example.test")
+    assert time.monotonic() - started < 3
+    assert refused[0] > 1  # it tried again before giving up
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert "cannot be written" in str(caught.value)
+    assert not (tmp_path / "excluded-senders.json").exists()
+
+
+def test_a_held_lock_still_says_the_list_is_being_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gmail_filter, "LOCK_WAIT_S", 0.15)
+    (tmp_path / "excluded-senders.json.lock").write_bytes(b"")
+    with pytest.raises(PaError) as caught:
+        SenderExclusions(tmp_path).add("@shop.example.test")
+    assert "being changed" in str(caught.value)
+
+
 def test_concurrent_writers_lose_no_update(tmp_path: Path) -> None:
     errors: list[BaseException] = []
 

@@ -44,7 +44,7 @@ import time
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -230,6 +230,18 @@ def _atomic_write(path: Path, payload: object) -> None:
 
 LOCK_WAIT_S = 5.0
 LOCK_STALE_S = 30.0
+_LOCK_BUSY = "the excluded-senders list is being changed; try again in a moment"
+_LOCK_DENIED = "the excluded-senders list cannot be changed: its folder cannot be written"
+
+
+def _broke_stale_lock(lock: Path) -> bool:
+    """Remove a lock that a crashed holder left. A lock that is gone, or that cannot be looked
+    at because its deletion is in progress, is not stale: the next attempt decides."""
+    with suppress(OSError):
+        if time.time() - lock.stat().st_mtime > LOCK_STALE_S:
+            lock.unlink(missing_ok=True)
+            return True
+    return False
 
 
 @contextmanager
@@ -240,24 +252,25 @@ def _file_lock(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_name(path.name + ".lock")
     deadline = time.monotonic() + LOCK_WAIT_S
+    only_denied = True
     while True:
         try:
             handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.close(handle)
             break
-        except FileExistsError:
-            try:
-                if time.time() - lock.stat().st_mtime > LOCK_STALE_S:
-                    lock.unlink(missing_ok=True)
-                    continue
-            except OSError:
-                continue
-            if time.monotonic() >= deadline:
+        except (FileExistsError, PermissionError) as held:
+            # Windows answers "access denied", not "exists", while the deletion of the last
+            # holder's lock file is still in progress, so both mean "held: try again". A folder
+            # that cannot be written gives that answer every time; it ends at the deadline with
+            # its own sentence, because nobody else is changing the list.
+            only_denied = only_denied and isinstance(held, PermissionError)
+            broke = _broke_stale_lock(lock)
+            if time.monotonic() >= deadline:  # every retry passes here, so the wait is bounded
                 raise PaError(
-                    ErrorCategory.SOURCE_UNAVAILABLE,
-                    "the excluded-senders list is being changed; try again in a moment",
+                    ErrorCategory.SOURCE_UNAVAILABLE, _LOCK_DENIED if only_denied else _LOCK_BUSY
                 ) from None
-            time.sleep(0.02)
+            if not broke:
+                time.sleep(0.02)
     try:
         yield
     finally:
