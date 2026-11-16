@@ -1090,21 +1090,35 @@ class Ui:
                 bar = t(" " * INDENT, (self.glyphs.record_bar, role), " ")
                 self._emit(t(bar, piece) if index == 0 else t(bar, hang, piece))
 
-    def progress(self, done: int, total: int) -> None:
+    def progress(self, done: int, total: int, *, count: bool = True) -> None:
         """The setup progress bar: `ok` for done, `muted` for the rest. Decoration (P12): the
-        sentence above it says the same."""
+        sentence above it says the same. Under a step header, which already reads "Step 4 of 7",
+        `count=False` draws the bar alone across the full width."""
         glyphs = self.glyphs
-        count = f"{done}/{total}"
-        width = max(self.width - 2 - len(count), 4)
+        tail = f"{done}/{total}" if count else ""
+        width = max(self.width - (2 + len(tail) if count else 0), 4)
         filled = min(width, -(-width * done // total)) if total else 0
-        self._emit(
-            t(
-                (glyphs.bar_fill * filled, Role.OK),
-                (glyphs.bar_rest * (width - filled), Role.MUTED),
-                "  ",
-                (count, Role.BOLD),
-            )
+        bar = t(
+            (glyphs.bar_fill * filled, Role.OK),
+            (glyphs.bar_rest * (width - filled), Role.MUTED),
         )
+        self._emit(t(bar, "  ", (tail, Role.BOLD)) if count else bar)
+
+    def action_line(
+        self, label: str, command: str, *, label_width: int, indent: int = INDENT
+    ) -> None:
+        """One action per line: a muted label padded to `label_width`, then the command as copy
+        (`backticks` mark it). A command is never broken across lines: when label and command do
+        not fit together, the command takes the next line, and a command longer than the screen
+        keeps its own line whole."""
+        body = self.copy_line(command)
+        name = t((label.ljust(label_width), Role.MUTED))
+        first = t(" " * indent, name, body)
+        if _w(first) <= self.width:
+            self._emit(first)
+            return
+        self._emit(t(" " * indent, (label, Role.MUTED)))
+        self._emit(t(" " * (indent + 2), body))
 
     def step_rule(self, text: str) -> None:
         """A step header between rules in `accent` (v2 section 4.2)."""

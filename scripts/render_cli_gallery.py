@@ -29,6 +29,7 @@ from tests.cli_support import (  # noqa: E402  # the path above makes `tests` im
     problem_inputs,
 )
 
+from pa import __version__  # noqa: E402
 from pa.channel.owner_text import Mark as TextMark  # noqa: E402
 from pa.channel.owner_text import RecordLine, Span  # noqa: E402
 from pa.cli import parser, screens, voice, words  # noqa: E402
@@ -36,6 +37,7 @@ from pa.cli.activity import activity_line  # noqa: E402
 from pa.cli.console import RichConsole  # noqa: E402
 from pa.cli.main import run_doctor, run_status  # noqa: E402
 from pa.cli.render import Ui, mask_id, short_id, shorten  # noqa: E402
+from pa.cli.session import skill_picker_rows  # noqa: E402
 from pa.cli.theme import build_console  # noqa: E402
 from pa.cli.toolbar import ModelState, ToolbarFacts, build_toolbar, plain  # noqa: E402
 from pa.cli.views import (  # noqa: E402
@@ -68,7 +70,7 @@ PROFILES = (
     ("ember_light80", "Ember, light", "#fbf8f2", "#2a2824"),
     ("harbor80", "Harbor, dark", "#10181f", "#dfe7ec"),
 )
-VERSION = "0.1.0"
+VERSION = __version__  # the banner and `john --help` both read the package version
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
 ANSI16 = [
     "#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5",
@@ -329,8 +331,9 @@ def tasks_picker(ui: Ui) -> None:
 
 
 def skills_picker(ui: Ui) -> None:
-    rows = [f"{s.name:<12}  {'on' if s.on else 'off'}  {s.origin}" for s in overview().skills]
-    picker(ui, "Skills · 3 on", rows)
+    skills = overview().skills
+    rows = skill_picker_rows(skills, ui.glyphs)  # the session's own rows, words and columns
+    picker(ui, f"Skills {ui.glyphs.sep} {sum(1 for s in skills if s.on)} on", rows)
 
 
 def inbox(ui: Ui) -> None:
@@ -347,8 +350,19 @@ def screens_for(profile: str) -> list[tuple[str, str, str]]:
 
     checks = attach_fixes(
         [
-            Check("python", Status.OK, "3.12.13"),
+            # What a run without `--load` returns: every check before the model check runs.
+            Check("python", Status.OK, "3.12.13 (project pins 3.12)"),
+            Check(
+                "time zone",
+                Status.OK,
+                "Europe/Brussels, 25 Oct 2026 DST change correct (tzdata)",
+            ),
+            Check("sqlite", Status.OK, "3.53.1, FTS5, WAL, foreign keys, WAL-reset fix"),
+            Check("data dir", Status.OK, r"C:\Users\demo\AppData\Local\personal-assistant-agent"),
+            Check("mode", Status.OK, "personal (admitted only if the checks below pass)"),
+            Check("secret store", Status.OK, "Windows Credential Manager works"),
             Check("storage", Status.OK, "encrypted volume"),
+            Check("ollama host", Status.OK, "http://127.0.0.1:11434 (loopback)"),
             Check("ollama server", Status.OK, "version 0.40.6"),
             Check("agent model", Status.FAIL, "pa-qwen3.5-4b:8k not found"),
         ],

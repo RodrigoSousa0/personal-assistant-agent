@@ -118,6 +118,12 @@ def help_rows() -> list[tuple[str, list[tuple[str, str, str]]]]:
     return groups
 
 
+def _hosted_from_env() -> bool:
+    """Whether the process environment names the Claude API as the provider. The help is drawn
+    before any settings file is read, so a provider set only in `.env` is not seen here."""
+    return os.environ.get("PA_MODEL_PROVIDER", "").strip().lower() == "anthropic"
+
+
 def john_help() -> str:
     """The root help of `john`: the session's grouped `/help`, as shell commands. Plain ASCII so
     any console prints it."""
@@ -137,7 +143,8 @@ def john_help() -> str:
             lines.append(f"  {f'{verb} {arg}'.strip():<{column}}{first}")
             lines.extend(f"  {'':<{column}}{line}" for line in more)
     lines += ["", "Options (before or after the command)"]
-    lines.extend(f"  {flag:<14} {text}" for flag, text in _OPTIONS)
+    flag_column = max(len(flag) for flag, _ in _OPTIONS) + 2
+    lines.extend(f"  {flag:<{flag_column}}{text}" for flag, text in _OPTIONS)
     lines += ["", EXIT_CODES_LINE, ""]
     return "\n".join(lines)
 
@@ -195,7 +202,12 @@ class ProgramParser(argparse.ArgumentParser):
 
             ui = build_ui(cast(TextIO, stream), os.environ)
             if ui.profile.decor:
-                screens.draw_john_help(ui, john_help(), [name for name, _ in help_rows()])
+                screens.draw_john_help(
+                    ui,
+                    john_help(),
+                    [name for name, _ in help_rows()],
+                    hosted=_hosted_from_env(),
+                )
                 return
         super().print_help(file)
 

@@ -306,7 +306,8 @@ Proposed by John AI (1)
   ID          Due        Task
   obl_a41b77  Sat 7 Nov  Return the borrowed drill
 
-  Keep it with /accept obl_a41b77 or drop it with /dismiss obl_a41b77.
+  Keep it   /accept obl_a41b77
+  Drop it   /dismiss obl_a41b77
 """
 
 TASKS_60 = """\
@@ -320,7 +321,8 @@ Proposed by John AI (1)
   obl_a41b77  Sat 7 Nov
     Return the borrowed drill
 
-  /accept obl_a41b77 keeps it, /dismiss obl_a41b77 drops it.
+  Keep it   /accept obl_a41b77
+  Drop it   /dismiss obl_a41b77
 """
 
 
@@ -356,7 +358,7 @@ def test_tasks_screen_is_the_spec_mockup_at_80_and_60() -> None:
 
 def test_the_tasks_screen_names_shell_commands_when_it_is_not_in_the_session() -> None:
     out = draw_tasks(tasks_view(), in_session=False)
-    assert "Keep it with john accept obl_a41b77 or drop it with john dismiss obl_a41b77." in out
+    assert "  Keep it   john accept obl_a41b77\n  Drop it   john dismiss obl_a41b77\n" in out
     assert "/accept" not in out and "/dismiss" not in out
 
 
@@ -429,7 +431,8 @@ Waiting for your approval (1)
   act_5d19e0  Reply to the school office: confirm Thursday pickup
               valid until today 14:41 (in 9 min)
 
-  Look at it with /approve act_5d19e0, or refuse it with /deny act_5d19e0.
+  Look at it   /approve act_5d19e0
+  Refuse it    /deny act_5d19e0
 """
 
 
@@ -445,8 +448,8 @@ def test_inbox_is_the_spec_mockup() -> None:
     assert buffer.getvalue() == INBOX_80
     ui, buffer = make_ui()  # the same screen after `john inbox`: shell commands, not slash ones
     screens.draw_inbox(ui, InboxView((entry,), 0, 0, False, NOW))
-    words = " ".join(buffer.getvalue().split())
-    assert "john approve act_5d19e0, or refuse it with john deny act_5d19e0." in words
+    shell = "  Look at it   john approve act_5d19e0\n  Refuse it    john deny act_5d19e0\n"
+    assert shell in buffer.getvalue()
     ui, buffer = make_ui()
     screens.draw_inbox(ui, InboxView((), 0, 2, False, NOW))
     assert buffer.getvalue() == (

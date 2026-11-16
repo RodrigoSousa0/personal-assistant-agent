@@ -35,7 +35,7 @@ from pa.cli.local_channel import LocalOwnerChannel, LocalResult, ReplyKind
 from pa.cli.prefs import PrefsLoad
 from pa.cli.render import Marker, Ui, mask_id, short_id, shorten, strip_controls, t
 from pa.cli.reply import Reply
-from pa.cli.theme import ASCII, Role, ascii_safe
+from pa.cli.theme import ASCII, Glyphs, Role, ascii_safe
 from pa.cli.toolbar import ToolbarFacts, toolbar_facts
 from pa.cli.uiports import (
     CompletionItem,
@@ -1335,13 +1335,7 @@ class Session:
             self._simple("skills", "/skills", "")
             return
         glyphs = self._ui.glyphs
-        origin = {"built_in": "built in", "by_john": "by John AI", "installed": "installed"}
-        name_width = max(len(s.name) for s in skills)
-        rows = [
-            f"{glyphs.dot if s.on else glyphs.todo} {s.name:<{name_width}}  "
-            f"{origin.get(s.origin, s.origin)}" + ("  needs a key" if s.note == "no_key" else "")
-            for s in skills
-        ]
+        rows = skill_picker_rows(skills, glyphs)
         choice = self._pick_entry(
             f"Skills {glyphs.sep} {sum(1 for s in skills if s.on)} on",
             rows,
@@ -1515,6 +1509,20 @@ class Session:
         except PaError:
             return []
         return [short_id(i, ids) for i in ids]
+
+
+_SKILL_ORIGIN = {"built_in": "built in", "by_john": "by John AI", "installed": "installed"}
+
+
+def skill_picker_rows(skills: Sequence[SkillEntry], glyphs: Glyphs) -> list[str]:
+    """The rows of the skills picker: a one-cell state marker (so `on` and `off` rows keep the
+    origin in the same column), the name padded to the longest, then the origin in words."""
+    name_width = max((len(s.name) for s in skills), default=0)
+    return [
+        f"{glyphs.dot if s.on else glyphs.todo} {s.name:<{name_width}}  "
+        f"{_SKILL_ORIGIN.get(s.origin, s.origin)}" + ("  needs a key" if s.note == "no_key" else "")
+        for s in skills
+    ]
 
 
 def run_line(
