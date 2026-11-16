@@ -109,11 +109,12 @@ class MonthSummary:
     input_tokens: int
     output_tokens: int
     estimated_cents: int
-    # The same estimate before rounding up to a cent: a month of a few calls on a cheap model is
-    # less than one cent, and a status line that said `$0.01` or `$0.00` would mislead.
-    spend_nano: int
     budget_cents: int
     damaged: bool
+    # The same estimate before rounding up to a cent: a month of a few calls on a cheap model is
+    # less than one cent, and a status line that said `$0.01` or `$0.00` would mislead. Last and
+    # defaulted, so a summary built from whole cents alone is still valid.
+    spend_nano: int = 0
 
 
 def _month_of(clock: Clock) -> str:

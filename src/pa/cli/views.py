@@ -535,7 +535,8 @@ def usage_line(usage: MonthSummary) -> str:
     from pa.agents.hosted_usage import NANO_PER_CENT
 
     tokens = f"{usage.input_tokens + usage.output_tokens:,}"
-    spend = format_usd_nano(usage.estimated_cents * NANO_PER_CENT)
+    # The exact estimate when the summary carries it, so a few calls read as `$0.0005`, not `$0.01`.
+    spend = format_usd_nano(usage.spend_nano or usage.estimated_cents * NANO_PER_CENT)
     budget = format_usd_nano(usage.budget_cents * NANO_PER_CENT)
     return (
         f"{usage.month}: {usage.calls:,} calls, {tokens} tokens, about {spend} of {budget} "
