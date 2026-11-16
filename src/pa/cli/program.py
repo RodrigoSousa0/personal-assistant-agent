@@ -94,8 +94,8 @@ from pa.cli.views import (
     gather_status_inputs,
     gather_telegram_info,
     inbox_to_json,
-    probe_ollama,
     resolve_prefix,
+    status_probe,
     tasks_to_json,
     why_to_json,
 )
@@ -105,8 +105,8 @@ from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.core.results import PaError
 from pa.db.store import Store, open_store
 from pa.obligations.service import ObligationService
-from pa.ops.config import Settings
-from pa.ops.doctor import run_checks
+from pa.ops.config import ModelProvider, Settings
+from pa.ops.doctor import display_url, run_checks, stored_hosted_key
 from pa.ops.install import InstallHost
 from pa.ops.logging import log_path, read_activity
 from pa.ops.onboard import (
@@ -574,9 +574,10 @@ class World:
         runtime = read_run_view(self.db)
         data = read_run_status(self.db)
         heartbeat = data is not None and isinstance(data.get("heartbeat_s"), int)
-        ollama: OllamaProbe | None = (
-            probe_ollama(self.settings, transport=self.ollama_transport) if probe else None
+        ollama: OllamaProbe | None = status_probe(
+            self.settings, probe=probe, transport=self.ollama_transport
         )
+        hosted = self.settings.model_provider is ModelProvider.ANTHROPIC
         telegram: TelegramInfo = gather_telegram_info(
             self.settings.data_dir, self.secrets, runtime.lines
         )
@@ -592,6 +593,7 @@ class World:
             env_path=self.env_path if self.env_path.is_file() else None,
             heartbeat=heartbeat,
             web_search=web_search_state(self.settings.web_search, self.secrets),
+            hosted_key=stored_hosted_key(self.secrets) if hosted else None,
         )
 
     def close(self) -> None:
@@ -925,6 +927,8 @@ def _dispatch(
     seams: ProgramSeams,
     read: Callable[[str], str],
 ) -> int:
+    # Texts that say where a prompt goes depend on the provider (AD-34 section 6.2).
+    voice.use_hosted_provider(settings.model_provider is ModelProvider.ANTHROPIC)
     if name == "doctor":
         return _doctor(args, settings, ui, seams)
     if name in {"skin", "theme"}:
@@ -1280,7 +1284,10 @@ def _status(args: argparse.Namespace, world: World, ui: Ui, out: Callable[[str],
 
 
 def _doctor(args: argparse.Namespace, settings: Settings, ui: Ui, seams: ProgramSeams) -> int:
-    label = "Loading the model onto the GPU" if args.load else "Checking this computer"
+    hosted = settings.model_provider is ModelProvider.ANTHROPIC
+    label = (
+        "Loading the model onto the GPU" if args.load and not hosted else "Checking this computer"
+    )
     with ui.spinner(label):
         checks = run_checks(
             settings,
@@ -1298,11 +1305,12 @@ def _doctor(args: argparse.Namespace, settings: Settings, ui: Ui, seams: Program
         checks,
         load=bool(args.load),
         mode=settings.mode.value,
-        ollama_url=settings.ollama_url,
+        ollama_url=display_url(settings.ollama_url),
         as_json=bool(args.json),
         out=_writer(seams),
         prefs_problem=load_prefs(settings.data_dir).problem,
         terminal=True,
+        hosted=hosted,
     )
 
 

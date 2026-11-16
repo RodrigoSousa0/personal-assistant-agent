@@ -114,6 +114,7 @@ class RichConsole:
         self._last_minute: int | None = None
         self._spinner: AbstractContextManager[None] | None = None
         self._swallow_pair_command = False
+        self._hosted = False  # set by `opening`: the Claude API is the provider
         self._stop_open = False  # the "Stopped at ..." block was just drawn
         # One-line sections line up: the label column is as wide as the longest label.
         labels = [self._title(name) for name in self._sections] + ["Model"]
@@ -125,6 +126,7 @@ class RichConsole:
         """The first lines of a run: the title (with the mode and owner when `.env` exists), how
         long it takes and how to stop, or where a resumed run picks up."""
         ui = self._ui
+        self._hosted = opening.hosted
         facts: list[str | tuple[str, Role]] = []
         if opening.mode is not None:
             demo = opening.mode == "fixture"
@@ -157,8 +159,13 @@ class RichConsole:
                     ui.progress(done, opening.total)
         else:
             if opening.full:
+                # True only for the local model: with the Claude API the prompts leave.
                 ui.line(
-                    "Takes about 3 minutes. Nothing leaves this computer except calls to Telegram."
+                    "Takes about 3 minutes. Model prompts go to api.anthropic.com and bot "
+                    "calls to Telegram."
+                    if opening.hosted
+                    else "Takes about 3 minutes. Nothing leaves this computer except calls to "
+                    "Telegram."
                 )
             ui.line(
                 ui.copy_line(
@@ -695,7 +702,7 @@ class RichConsole:
     # --- spinner -------------------------------------------------------------------------------
 
     def _start_spinner(self, name: str) -> None:
-        text = voice.SPINNER_TEXT.get(name)
+        text = (voice.SPINNER_TEXT_HOSTED if self._hosted else voice.SPINNER_TEXT).get(name)
         if text is None or name == "telegram: pairing":
             return
         context = self._ui.spinner(text)

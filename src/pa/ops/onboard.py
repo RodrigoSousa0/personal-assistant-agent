@@ -119,8 +119,14 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.ops.config import Settings
+from pa.ops.config import (
+    HOSTED_KEY_NAME,
+    HOSTED_MODEL_HOST,
+    ModelProvider,
+    Settings,
+)
 from pa.ops.doctor import (
+    ADMITTED_MODELS,
     Check,
     Status,
     check_admission,
@@ -131,6 +137,11 @@ from pa.ops.doctor import (
     check_python,
     check_sqlite,
     check_timezone,
+    display_url,
+    format_usd_nano,
+    hosted_model_problem,
+    scrub_url,
+    stored_hosted_key,
 )
 from pa.ops.install import install_command, owner_command
 from pa.ops.onboarding import (
@@ -305,6 +316,7 @@ class Opening:
     done: int  # how many of the numbered steps are done (0 for a fresh or single-section run)
     total: int
     full: bool  # every section is selected; a single-section run has no introduction
+    hosted: bool = False  # the Claude API is the provider: the welcome line says where prompts go
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,6 +343,7 @@ class SetupSummary:
     bot: str
     model_pending: bool
     later: tuple[tuple[str, str], ...]  # (command, what it does)
+    provider: ModelProvider = ModelProvider.OLLAMA  # names the model step in the closing lines
     # P9: (what John AI cannot see, the command that connects it) for each account not connected
     cannot_see: tuple[tuple[str, str], ...] = ()
 
@@ -373,8 +386,11 @@ def plain_summary(say: Callable[..., None], summary: SetupSummary) -> None:
     say(f"Start John AI: {RUN_COMMAND}", kind="command")
     say(f"Then send /status to {summary.bot}.")
     if summary.model_pending:
+        model = (
+            "The Claude API is" if summary.provider is ModelProvider.ANTHROPIC else "The model is"
+        )
         say(
-            "The model is still to do: Telegram works without it, but John AI cannot read "
+            f"{model} still to do: Telegram works without it, but John AI cannot read "
             "your sources until it answers.",
             kind="warn",
         )
@@ -848,6 +864,13 @@ def _doctor_run(ctx: OnboardContext) -> str:
     if failed is not None:
         fix = _FIXES.get(failed.name, "fix it")
         raise OnboardStop(f"{failed.name}: {failed.detail}", f"{fix}, then run {ONBOARD} doctor")
+    if _hosted(ctx):
+        ctx.console.say(
+            f"The Claude API setup is checked separately: {owner_command('doctor')}, "
+            f"before {RUN_COMMAND}. It sends nothing to {HOSTED_MODEL_HOST}.",
+            kind="hint",
+        )
+        return CHECKS_FINE
     ctx.console.say(
         f"The local model is checked separately: {owner_command('doctor', '--load')}, "
         f"before {RUN_COMMAND}.",
@@ -1236,6 +1259,8 @@ def _model_state(ctx: OnboardContext) -> tuple[SectionStatus, bool]:
     """Is the local model usable? Also whether the server itself is unreachable (the one case
     where waiting for the owner to start it helps). Loopback only, never a model load."""
     settings = ctx.settings
+    if _hosted(ctx):
+        return _hosted_model_state(ctx), False  # never asks Ollama, never prompts about it
     host = check_ollama_host(settings)
     if host.status is Status.FAIL:
         return (
@@ -1262,7 +1287,7 @@ def _model_state(ctx: OnboardContext) -> tuple[SectionStatus, bool]:
             SectionStatus(
                 "model",
                 False,
-                f"Ollama is not reachable at {settings.ollama_url}",
+                f"Ollama is not reachable at {display_url(settings.ollama_url)}",
                 f"start the Ollama app, then run {ONBOARD} model",
             ),
             True,
@@ -1274,7 +1299,7 @@ def _model_state(ctx: OnboardContext) -> tuple[SectionStatus, bool]:
             False,
             f"{settings.agent_model} is not installed"
             if missing
-            else f"{failed.name}: {failed.detail}",
+            else f"{failed.name}: {scrub_url(failed.detail, settings.ollama_url)}",
             f"run: ollama pull qwen3.5:4b ; ollama create {settings.agent_model} -f "
             f"models/Modelfile ; then {ONBOARD} model",
         ),
@@ -2297,10 +2322,18 @@ def _web_search_part(ctx: OnboardContext) -> str:
         if not console.confirm("A Tavily key is already stored. Replace it?", default=False):
             return "web search is on"
     else:
+        # "Nothing else leaves your computer" is true only for the local model: with the Claude
+        # API every prompt goes to api.anthropic.com (AD-34 section 6.2).
+        others = (
+            f"and nothing else leaves your computer through web search. John AI's prompts to "
+            f"the model go to {HOSTED_MODEL_HOST}, as {CLAUDE_COMMAND} says"
+            if _hosted(ctx)
+            else "and nothing else leaves your computer"
+        )
         console.say(
             "John AI can look something up on the web when you ask. It sends the search words "
             "(with e-mail addresses, IBANs and long numbers removed) and your key to one "
-            "service, api.tavily.com, and nothing else leaves your computer. John AI shows you "
+            f"service, api.tavily.com, {others}. John AI shows you "
             "which words it searched. Get a key at tavily.com. Typing is hidden and the key is "
             "stored only in the Windows Credential Manager.",
             kind="hint",
@@ -2329,6 +2362,194 @@ def _web_search_part(ctx: OnboardContext) -> str:
         console.say("PA_WEB_SEARCH=off in your settings keeps web search off.", kind="warn")
         return "key stored; web search is off by setting"
     return "web search is on; the key is checked on the first search"
+
+
+# --- claude (the hosted model, AD-34) ---------------------------------------------------------
+
+CLAUDE_COMMAND = f"{ONBOARD} claude"
+PROVIDER_LINE = f"PA_MODEL_PROVIDER={ModelProvider.ANTHROPIC.value}"
+CLAUDE_QUESTION = "Send John AI's prompts to the Claude API? It needs an Anthropic API key."
+CLAUDE_KEY_PROMPT = "Anthropic API key"
+CLAUDE_REPLACE_QUESTION = "A Claude API key is already stored. Replace it?"
+CLAUDE_REMOVE_QUESTION = "Remove the stored Claude API key?"
+
+
+def _hosted(ctx: OnboardContext) -> bool:
+    return ctx.settings.model_provider is ModelProvider.ANTHROPIC
+
+
+def _hosted_key(ctx: OnboardContext) -> bool | None:
+    """Is a Claude API key stored? None when the secret store cannot be read."""
+    try:
+        store = ctx.secret_store()
+    except OnboardStop:
+        return None
+    return stored_hosted_key(store)
+
+
+def _hosted_model_state(ctx: OnboardContext) -> SectionStatus:
+    """The `model` section with the Claude API as the provider: done once a key is stored and the
+    model is one the harness can run. Reads the keyring and the installed model profile; sends
+    nothing to the provider."""
+    model = ctx.settings.claude_model
+    key = _hosted_key(ctx)
+    if key is None:
+        return SectionStatus(
+            "model", False, "the stored Claude API key could not be read", f"{ONBOARD} doctor"
+        )
+    if not key:
+        return SectionStatus("model", False, "the Claude API has no key stored", CLAUDE_COMMAND)
+    reason = hosted_model_problem(model)
+    if reason is not None:
+        return SectionStatus(
+            "model",
+            False,
+            f"{model} cannot be used: {reason}",
+            f"set PA_CLAUDE_MODEL in .env to an admitted model, then run {ONBOARD} model "
+            f"({ADMITTED_MODELS})",
+        )
+    return SectionStatus("model", True, f"{model} on the Claude API (a key is stored)")
+
+
+def _claude_check(ctx: OnboardContext) -> SectionStatus:
+    """Four states: not set up; a key stored while the provider is still local; on; and the
+    provider set to anthropic with no key, which cannot work."""
+    key = _hosted_key(ctx)
+    model = ctx.settings.claude_model
+    if _hosted(ctx):
+        if key is None:
+            return SectionStatus(
+                "claude",
+                False,
+                "the stored Claude API key could not be read",
+                f"{ONBOARD} doctor",
+                required=False,
+            )
+        if not key:
+            return SectionStatus(
+                "claude",
+                False,
+                f"{PROVIDER_LINE} is set but no key is stored, so no model call can be made",
+                CLAUDE_COMMAND,
+                required=False,
+            )
+        reason = hosted_model_problem(model)
+        if reason is not None:
+            return SectionStatus(
+                "claude",
+                False,
+                f"on, but {model} cannot be used: {reason}",
+                f"set PA_CLAUDE_MODEL in .env to an admitted model, then run {CLAUDE_COMMAND}",
+                required=False,
+            )
+        return SectionStatus("claude", True, f"on: {model} at {HOSTED_MODEL_HOST}", required=False)
+    if key:
+        return SectionStatus(
+            "claude",
+            True,
+            f"a key is stored; the provider is still the local model ({PROVIDER_LINE} turns the "
+            "Claude API on)",
+            required=False,
+        )
+    return SectionStatus("claude", False, "not set up (optional)", CLAUDE_COMMAND, required=False)
+
+
+def _claude_disclosure(ctx: OnboardContext) -> tuple[str, ...]:
+    """What leaves this computer, said before anything is asked (AD-34 section 6). Code-rendered:
+    the same words every time."""
+    settings = ctx.settings
+    budget = format_usd_nano(settings.claude_monthly_budget_usd_cents * 10_000_000)
+    return (
+        "The Claude API can run John AI's model instead of the one on this computer. Every "
+        f"prompt John AI builds is then sent to {HOSTED_MODEL_HOST}. A prompt holds text from "
+        "your chats, mail, calendar entries and notes, including text other people wrote.",
+        f"{owner_command('forget')} removes what John AI keeps on this computer. It does not "
+        "reach what Anthropic retains: that follows Anthropic's own terms.",
+        f"The model is {settings.claude_model}; PA_CLAUDE_MODEL changes it. {ADMITTED_MODELS}",
+        f"John AI makes at most {settings.claude_calls_per_day} calls a day "
+        f"(PA_CLAUDE_CALLS_PER_DAY) and stops at an estimated {budget} a month "
+        "(PA_CLAUDE_MONTHLY_BUDGET_USD_CENTS, in US cents). Both are guards in John AI. The "
+        "spend limit you set in the Anthropic Console is the limit that holds, so set one "
+        "there.",
+        "When the budget, the daily cap or a rate limit stops the calls, incoming messages wait "
+        "and are processed when calls resume. A wait is not a loss.",
+        "Typing is hidden. The key is stored only in the Windows Credential Manager, never in "
+        f"{ctx.seams.env_path.name}. Search stays on this computer, and without Ollama it "
+        "matches your words only.",
+    )
+
+
+def _claude_run(ctx: OnboardContext) -> str:
+    """Say what leaves the machine, ask yes or no (the default is no) and only after a yes read
+    the key at a hidden prompt into the keyring. The key is never echoed, logged, written to a
+    file or checked against the provider (a check would be a billable call). The provider is
+    switched by one line in `.env`, which the owner adds."""
+    console = ctx.console
+    if not ctx.interactive:
+        raise OnboardStop("the Claude API can only be set up at a prompt", CLAUDE_COMMAND)
+    secrets = ctx.secret_store()
+    for paragraph in _claude_disclosure(ctx):
+        console.say(paragraph, kind="hint")
+    if stored_hosted_key(secrets):
+        if console.confirm(CLAUDE_REMOVE_QUESTION, default=False):
+            secrets.delete(HOSTED_KEY_NAME)
+            console.step("claude: key", StepState.DONE, "removed from Windows Credential Manager")
+            _say_switch_back(ctx)
+            return "the stored key was removed"
+        if not console.confirm(CLAUDE_REPLACE_QUESTION, default=False):
+            _say_provider_line(ctx)
+            return _claude_check(ctx).detail
+    if not console.confirm(CLAUDE_QUESTION, default=False):
+        console.step("claude: key", StepState.SKIPPED, "nothing was stored")
+        return "not used; nothing was stored"
+    for attempt in range(1, MAX_TRIES + 1):
+        key = console.ask_secret(CLAUDE_KEY_PROMPT).strip()
+        if not key:
+            console.step("claude: key", StepState.SKIPPED, "no key was entered; nothing was stored")
+            return "no key entered; nothing was stored"
+        if _plausible_key(key):
+            secrets.set(HOSTED_KEY_NAME, key)
+            console.step(
+                "claude: key",
+                StepState.DONE,
+                "stored in Windows Credential Manager (not tested: that would be a billable call)",
+            )
+            break
+        console.say(
+            f"That does not look like an API key (one word of {MIN_KEY_CHARS} to "
+            f"{MAX_KEY_CHARS} characters). Copy all of it. Try {attempt} of {MAX_TRIES}.",
+            kind="warn",
+        )
+    else:
+        raise OnboardStop("Three keys in a row did not look right", CLAUDE_COMMAND)
+    reason = hosted_model_problem(ctx.settings.claude_model)
+    if reason is not None:
+        console.say(
+            f"{ctx.settings.claude_model} cannot be used: {reason}. Set PA_CLAUDE_MODEL to an "
+            f"admitted model. {ADMITTED_MODELS}",
+            kind="warn",
+        )
+    _say_provider_line(ctx)
+    return _claude_check(ctx).detail
+
+
+def _say_provider_line(ctx: OnboardContext) -> None:
+    """The one line that turns the Claude API on, and the way back."""
+    name = ctx.seams.env_path.name
+    if _hosted(ctx):
+        ctx.console.say(f"{PROVIDER_LINE} is already in your settings.", kind="hint")
+        return
+    ctx.console.say(f"To use the Claude API, add this line to {name}:", kind="hint")
+    ctx.console.say(PROVIDER_LINE, kind="command")
+    _say_switch_back(ctx)
+
+
+def _say_switch_back(ctx: OnboardContext) -> None:
+    ctx.console.say(
+        f"To go back to the local model, remove that line from {ctx.seams.env_path.name} (or "
+        f"set PA_MODEL_PROVIDER={ModelProvider.OLLAMA.value}). Nothing falls back by itself.",
+        kind="hint",
+    )
 
 
 # --- autostart --------------------------------------------------------------------------------
@@ -2410,6 +2631,7 @@ _LABELS = {
     "skills": "Skills",
     "travel": "Travel",
     "web": "Web",
+    "claude": "Claude",
     "autostart": "Autostart",
 }
 _TITLES = {
@@ -2424,6 +2646,7 @@ _TITLES = {
     "skills": "Skills",
     "travel": "Flights",
     "web": "Web",
+    "claude": "Claude",
     "autostart": "Autostart",
 }
 
@@ -2463,7 +2686,10 @@ def _next_run(ctx: OnboardContext) -> str:
         if section.name != "next" and (section.available is None or section.available(ctx))
     ]
     later.append((owner_command("telegram", "status"), "Check the bot and the pairing"))
-    later.append((owner_command("doctor", "--load"), "Check the local model"))
+    if _hosted(ctx):
+        later.append((owner_command("doctor"), "Check the Claude API setup (sends nothing)"))
+    else:
+        later.append((owner_command("doctor", "--load"), "Check the local model"))
     summary = SetupSummary(
         mode=ctx.settings.mode.value,
         owner=ctx.settings.run_owner or "",
@@ -2484,6 +2710,7 @@ def _next_run(ctx: OnboardContext) -> str:
         bot=_bot_name(ctx),
         model_pending=any(not s.done for s in statuses if s.name == "model"),
         later=tuple(later),
+        provider=ctx.settings.model_provider,
         cannot_see=_cannot_see(ctx),
     )
     draw = _hook(console, "summary")
@@ -2502,6 +2729,13 @@ _SECTIONS: list[Section] = [
     Section("instance", "Database and owner", _instance_check, _instance_run),
     Section("telegram", "Telegram control channel", _telegram_check, _telegram_run),
     Section("model", "Local model", _model_check, _model_run, required=False, live=True),
+    Section(
+        "claude",
+        "Claude API instead of the local model",
+        _claude_check,
+        _claude_run,
+        required=False,
+    ),
     Section(
         "google",
         "Gmail and Google Calendar",
@@ -2541,7 +2775,7 @@ _SECTIONS: list[Section] = [
 # Sections a full run leaves out unless `--flow advanced` asks for them: Telegram does not depend
 # on the local model check, and Google needs the owner's own Google Cloud client. Naming one
 # (`john onboard model`) always runs it.
-ADVANCED_ONLY = frozenset({"travel", "web"})
+ADVANCED_ONLY = frozenset({"travel", "web", "claude"})
 FLOWS = ("quickstart", "advanced")
 NO_TERMINAL = "No terminal, so nothing was asked."
 
@@ -2578,6 +2812,21 @@ def register_section(section: Section) -> None:
     _SECTIONS.insert(len(_SECTIONS) - 1, section)
 
 
+def _effective_required(ctx: OnboardContext, section: Section) -> bool:
+    """A section's own flag, except that with the Claude API chosen and no key stored the model
+    and the Claude section are required: nothing can answer until a key is stored."""
+    if section.required:
+        return True
+    return section.name in {"model", "claude"} and _hosted(ctx) and _hosted_key(ctx) is not True
+
+
+def _title_of(ctx: OnboardContext, section: Section) -> str:
+    """The step's title: the model step names the Claude API when that is the provider."""
+    if section.name == "model" and _hosted(ctx):
+        return "Model (Claude API)"
+    return section.title
+
+
 def _status_of(
     ctx: OnboardContext, only: Collection[str] | None = None, *, advanced: bool = False
 ) -> list[SectionStatus]:
@@ -2591,7 +2840,7 @@ def _status_of(
             continue  # the Google row appears only where the advanced flow asked for it
         if only is None and section.available is not None and not section.available(ctx):
             continue  # autostart is Windows only: no row on another computer
-        statuses.append(replace(section.check(ctx), required=section.required))
+        statuses.append(replace(section.check(ctx), required=_effective_required(ctx, section)))
     return statuses
 
 
@@ -2792,6 +3041,7 @@ def _open(ctx: OnboardContext, selected: Sequence[Section], *, full: bool, annou
         done=done,
         total=len(numbered),
         full=full,
+        hosted=_hosted(ctx),
     )
     draw = _hook(ctx.console, "opening")
     if draw is not None:
@@ -2852,11 +3102,11 @@ def run_onboard(
                     state = StepState.DONE if item.live else StepState.ALREADY
                     console.step(item.name, state, status.detail)
                     continue
-            console.step(item.name, StepState.START, item.title)
+            console.step(item.name, StepState.START, _title_of(ctx, item))
             try:
                 detail = item.run(ctx)
             except OnboardStop as stop:
-                if section is not None or item.required:
+                if section is not None or _effective_required(ctx, item):
                     raise
                 console.step(item.name, StepState.TODO, stop.message)
                 continue

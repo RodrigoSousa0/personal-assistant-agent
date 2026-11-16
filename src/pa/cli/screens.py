@@ -554,7 +554,15 @@ def draw_status(ui: Ui, view: StatusView) -> None:
 # --- doctor ------------------------------------------------------------------------------------
 
 
-def _doctor_detail(name: str, status: Status, detail: str, ui: Ui, ollama_url: str) -> str:
+def _doctor_detail(
+    name: str,
+    status: Status,
+    detail: str,
+    ui: Ui,
+    ollama_url: str,
+    *,
+    hosted: bool = False,
+) -> str:
     detail = detail.replace("fixture", "demo")
     if name == "python":
         return detail.split(" ", 1)[0]
@@ -567,7 +575,10 @@ def _doctor_detail(name: str, status: Status, detail: str, ui: Ui, ollama_url: s
     if name == "storage" and status is Status.FAIL:
         return "Not verified for the data folder"
     if name == "ollama server" and status is Status.OK:
-        return f"{detail.removeprefix('version ')} at {ollama_url} (this computer only)"
+        shown = f"{detail.removeprefix('version ')} at {ollama_url}"
+        # "this computer only" is a claim about inference; with the Claude API prompts do
+        # not stay here, and Ollama is only the search model.
+        return shown if hosted else f"{shown} (this computer only)"
     if name == "agent model" and status is Status.FAIL:
         return detail.split(" not found")[0] + " is not installed"
     return detail[:1].upper() + detail[1:] if status is Status.FAIL else detail
@@ -597,7 +608,9 @@ def draw_doctor(
         for row in group:
             if row.name == "ollama host" and row.status is Status.OK:
                 continue
-            detail = _doctor_detail(row.name, row.status, row.detail, ui, ollama_url)
+            detail = _doctor_detail(
+                row.name, row.status, row.detail, ui, ollama_url, hosted=view.hosted
+            )
             lines = list(row.fix)
             fixes: list[str] = []
             for index, line in enumerate(lines):
@@ -628,7 +641,7 @@ def draw_doctor(
         )
     else:
         ui.verdict(Marker.DONE, "Everything checks out.")
-        if not view.loaded:
+        if not view.loaded and not view.hosted:
             ui.para(
                 ui.program(
                     "The model was not loaded. `john doctor --load` tests it (about 20 s)."

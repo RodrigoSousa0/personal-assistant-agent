@@ -230,6 +230,52 @@ john doctor --load
 SQLite build, the data folder, that Ollama listens on this machine only, that the model exists with
 an 8192-token context and that it actually runs fully on the GPU.
 
+### 4.1 Optional: use the Claude API instead of the local model
+
+By default John AI runs on the model on this computer. If you have no GPU, or want a stronger
+model, you can run it on the Claude API instead. The choice is yours alone: nothing switches by
+itself, and the two never back each other up (a failed Claude call is reported, it never becomes a
+local call, and the other way round). No chat message can change it.
+
+1. **Read what is sent** (next list), then store a key. `john onboard claude` prints the same
+   list, asks yes or no (the default is no) and only after a yes asks for your Anthropic API key at
+   a hidden prompt. The key is stored in the Windows Credential Manager (entry `anthropic_api_key`
+   of `personal-assistant-agent`), never in `.env`. It is not tested: a test would be a billable
+   call.
+2. **Turn it on** by adding one line to `.env`: `PA_MODEL_PROVIDER=anthropic`.
+3. **Check it.** `john doctor` and `john status` show the provider, the model and this month's
+   estimated use; neither sends anything to the provider. `john probe claude` is the one live
+   check: it sends one synthetic request per role to the real API and prints pass or fail, tokens
+   and estimated cost. It needs the stored key, is a billable call and is run by you, on purpose.
+
+**What is sent.** Every prompt John AI builds goes to `api.anthropic.com`. A prompt holds text from
+your chats, mail, calendar entries and notes, including text other people wrote. Nothing else is
+sent: no files and no tools hosted by the provider. Search and the database stay on
+this computer.
+
+**What `john forget` cannot do.** It removes what John AI keeps here and what was derived from it.
+It does not reach what Anthropic retains; that follows Anthropic's own terms.
+
+**Which models.** The default is `claude-haiku-5-5` (`PA_CLAUDE_MODEL` changes it). A model is
+admitted only if it can run with thinking switched off and a forced tool call, because every role
+runs that way: Haiku 5.5, Opus 5, Sonnet 5 and the 4.x models are admitted; Opus 5.5, Sonnet 5.5 and
+the Fable models are not. `john doctor` fails, with the reason, for a model that is not admitted.
+
+**Cost.** John AI counts calls and reported tokens in `hosted-usage.json` in the data folder and
+estimates the spend from a price table. Two guards, both in code and both estimates:
+`PA_CLAUDE_CALLS_PER_DAY` (default 2000) and `PA_CLAUDE_MONTHLY_BUDGET_USD_CENTS` (default 10000,
+which is 100 US dollars; the provider bills in dollars). **The limit that holds is the spend limit
+you set in the Anthropic Console: set one there. That is a step only you can take.** When a guard or
+a rate limit stops the calls, incoming messages wait and are processed when calls resume; a wait
+is not a loss. If `hosted-usage.json` is damaged, every call is refused until you delete it.
+
+**Switch back.** Remove the `PA_MODEL_PROVIDER` line (or set `PA_MODEL_PROVIDER=ollama`). To remove
+the key too, run `john onboard claude` and answer yes to removing it.
+
+**Search without Ollama.** Search matches your words only (the lexical profile, which is the
+default). The hybrid profile needs the embedding model on Ollama (`ollama pull nomic-embed-text`);
+without Ollama a hybrid search is lexical and `john status` marks the search row.
+
 ## 5. Create your own accounts' keys
 
 ### 5.1 Google (Gmail and Calendar), your own OAuth client
@@ -726,7 +772,7 @@ john workflow seed flights --approve    # the same, and your yes to exactly that
   only a connected calendar that is fully synced lets John AI call the rest free.
 - Discovery of new workflows is off: John AI replays a workflow you approved, or says there is none.
 
-### 7.4 Web search when you ask (optional; one outbound host)
+### 7.4 Web search when you ask (optional; its own outbound host)
 
 John AI can look something up on the open web when you ask in the chat, and answer from the result
 with the site named (`[2] example.org`). **It is off until you store a Tavily API key**, and it never
@@ -737,7 +783,9 @@ john onboard web      # asks for your Tavily key at a hidden prompt; stored in t
 john status           # the "Web search" line says on, off or not set up
 ```
 
-- **One outbound host: `api.tavily.com`.** A search sends exactly two things there: the search
+- **Its own outbound host: `api.tavily.com`** (with the Claude API on, `api.anthropic.com`
+  also receives John AI's prompts, section 4.1; that is a separate choice). A search sends
+  exactly two things to Tavily: the search
   words and your key (as the `Authorization` header). Before sending, John AI removes e-mail
   addresses, IBANs and phone or card number runs from the words, cuts them at 200 characters, and
   shows you the result in the reply as `Searched: <words>`. It asks Tavily for no written answer
@@ -857,9 +905,14 @@ Data folder `%LOCALAPPDATA%\personal-assistant-agent` (outside the repository):
 Windows Credential Manager, service `personal-assistant-agent`: `google_client_id`,
 `google_client_secret`, `google_refresh_token`, `google_granted_scopes`, `telegram_bot_token`,
 `telegram_owner_binding`, `whatsapp_id_hash_key`, `deletion_manifest_key`, and, if you set up web
-search (section 7.4), `tavily_api_key`.
+search (section 7.4), `tavily_api_key`, and, if you opt in to the Claude API (section 4.1),
+`anthropic_api_key`.
 
-The local model runs on this machine through Ollama on `127.0.0.1`. No hosted model is used.
+By default the local model runs on this machine through Ollama on `127.0.0.1` and no hosted
+model is used. **If you opt in to the Claude API (section 4.1), that changes:** every prompt, with
+text from your chats, mail, calendar and notes in it, is sent to `api.anthropic.com`, and what
+Anthropic retains is outside `john forget`. `hosted-usage.json` in the data folder then holds the
+month's call and token counts (no text). Search and the database stay on this machine either way.
 
 ## 11. Stop, back up, forget
 

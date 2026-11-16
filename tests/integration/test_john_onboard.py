@@ -187,7 +187,7 @@ def test_the_advanced_flow_imports_the_client_consents_and_connects_both_sources
     world, calls = google_world(tmp_path, monkeypatch, RuntimeMode.PERSONAL)
     path = client_file(tmp_path)
     console = ScriptedRich(
-        answers=["owner_alice", "personal", "y", str(path)], secrets=[world_token()]
+        answers=["owner_alice", "personal", "", "y", str(path)], secrets=[world_token()]
     )
     assert run_advanced(world, console, None, "advanced") == 0, console.text
     assert calls == ["consent"]
@@ -219,7 +219,7 @@ def test_running_the_google_section_again_does_nothing_new(
 ) -> None:
     world, calls = google_world(tmp_path, monkeypatch, RuntimeMode.PERSONAL)
     first = ScriptedRich(
-        answers=["owner_alice", "personal", "y", str(client_file(tmp_path))],
+        answers=["owner_alice", "personal", "", "y", str(client_file(tmp_path))],
         secrets=[world_token()],
     )
     assert run_advanced(world, first, None, "advanced") == 0
@@ -253,7 +253,7 @@ def test_in_a_full_advanced_run_a_google_failure_is_a_to_do_and_the_run_goes_on(
     """Google is optional: it fails without ending the run, and the summary lists it as to do."""
     world, _ = google_world(tmp_path, monkeypatch, RuntimeMode.PERSONAL)
     console = ScriptedRich(
-        answers=["owner_alice", "personal", "y", str(tmp_path / "nope.json")],
+        answers=["owner_alice", "personal", "", "y", str(tmp_path / "nope.json")],
         secrets=[world_token()],
     )
     assert run_advanced(world, console, None, "advanced") == 0, console.text

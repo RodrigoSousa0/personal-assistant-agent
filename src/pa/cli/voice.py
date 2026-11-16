@@ -439,6 +439,32 @@ ERROR_COPY: dict[str, tuple[str, str]] = {
     "verifier_failed": ("John AI could not confirm the result.", "Check it by hand."),
 }
 
+# With the Claude API a message that was not sent still had its prompt sent to the provider, so
+# "Nothing left this computer" is not true there (AD-34 section 6.2). Only the categories whose
+# words depend on the provider are listed.
+HOSTED_ERROR_COPY: dict[str, tuple[str, str]] = {
+    "known_not_sent": (
+        "Not sent. The message did not go out, but the text John AI read to prepare it was "
+        "sent to api.anthropic.com.",
+        "Fix the cause, then approve again.",
+    ),
+}
+_hosted_provider = False
+
+
+def use_hosted_provider(on: bool) -> None:
+    """Set once per `john` run from the settings: which provider's words `error_copy` returns."""
+    global _hosted_provider
+    _hosted_provider = on
+
+
+def error_copy(category: str) -> tuple[str, str]:
+    """The default copy of a typed refusal for the provider in use; an unknown category gets the
+    `permission_denied` copy."""
+    if _hosted_provider and category in HOSTED_ERROR_COPY:
+        return HOSTED_ERROR_COPY[category]
+    return ERROR_COPY.get(category, ERROR_COPY["permission_denied"])
+
 
 @dataclass(frozen=True, slots=True)
 class Reply:
@@ -654,7 +680,7 @@ def _reword_refusal(
             category,
         )
     if category in ERROR_COPY:
-        what, do = ERROR_COPY[category]
+        what, do = error_copy(category)
         return Reply(Marker.FAILED, what, do, category)
     return Reply(Marker.FAILED, "John AI could not do that.", "`/help` lists the commands.")
 
@@ -671,6 +697,7 @@ STEP_TITLES = {
     "sources": "Sources",
     "whatsapp": "WhatsApp",
     "web": "Web",
+    "claude": "Claude",
     "skills": "Skills",
     "travel": "Flights",
     "autostart": "Start with Windows",
@@ -688,6 +715,7 @@ STEP_LABELS = {
     "whatsapp: test": "Test",
     "web: site": "Web site",
     "web: search": "Web search",
+    "claude: key": "Key",
     "skills: built in": "Built in",
     "skills: by john": "By John AI",
     "skills: by you": "By you",
@@ -705,6 +733,9 @@ SPINNER_TEXT = {
     "telegram: connection": "Registering Telegram",
     "telegram: setup message": "Sending a test message",
 }
+
+# The model step does not ask Ollama when the Claude API is the provider.
+SPINNER_TEXT_HOSTED = {**SPINNER_TEXT, "model": "Checking the Claude API setup"}
 
 # One line under the wait line, never a new error block (spec 4b "Pairing outcomes").
 PAIR_HINTS = {
