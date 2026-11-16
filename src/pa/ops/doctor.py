@@ -722,8 +722,16 @@ def hosted_not_applicable() -> list[Check]:
     return [Check(name, Status.SKIP, NOT_APPLICABLE_HOSTED) for name in LOCAL_MODEL_CHECKS]
 
 
+LEXICAL_SKIP = "not needed: search is lexical (PA_RETRIEVAL_PROFILE=lexical)"
+NOT_LOOPBACK_SKIP = "not asked: the Ollama address is not on this computer"
+
+
 def _hosted_checks(
-    settings: Settings, secrets: SecretStore | None, client: httpx.Client | None
+    settings: Settings,
+    secrets: SecretStore | None,
+    client: httpx.Client | None,
+    *,
+    skipped: str = LEXICAL_SKIP,
 ) -> list[Check]:
     """The model checks with the hosted provider: the Claude API check, the local-model checks as
     not applicable, and the search model (Ollama) only where the owner chose hybrid search. A
@@ -734,13 +742,7 @@ def _hosted_checks(
         checks.append(usage)
     checks.extend(hosted_not_applicable())
     if client is None:
-        checks.append(
-            Check(
-                "ollama server",
-                Status.SKIP,
-                "not needed: search is lexical (PA_RETRIEVAL_PROFILE=lexical)",
-            )
-        )
+        checks.append(Check("ollama server", Status.SKIP, skipped))
     else:
         checks.append(check_ollama_server(settings, client))
     return checks
@@ -796,7 +798,10 @@ def run_checks(
     hosted = settings.model_provider is ModelProvider.ANTHROPIC
     lexical = settings.retrieval_profile is not RetrievalProfile.HYBRID
     if hosted and (host.status is Status.FAIL or lexical):
-        checks.extend(_hosted_checks(settings, secrets, None))
+        # A refused address is its own row above. With hybrid search it is also why the server
+        # was not asked, and saying "search is lexical" there would be false.
+        why = LEXICAL_SKIP if lexical else NOT_LOOPBACK_SKIP
+        checks.extend(_hosted_checks(settings, secrets, None, skipped=why))
         return attach_fixes(checks, settings)
     if host.status is Status.FAIL:
         return attach_fixes(checks, settings)

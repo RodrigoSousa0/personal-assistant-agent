@@ -520,3 +520,34 @@ def test_an_address_is_printed_without_the_userinfo_it_may_carry(tmp_path: Path)
     far = settings_for(tmp_path, ollama_url="http://" + USERINFO + "@example.test:11434")
     assert "hunter2" not in check_ollama_host(far).detail
     assert check_ollama_host(far).status is Status.FAIL
+
+
+@pytest.mark.parametrize(
+    ("profile", "address", "expected"),
+    [
+        ("lexical", "http://127.0.0.1:11434", "lexical"),
+        ("lexical", "http://192.0.2.10:11434", "lexical"),
+        ("hybrid", "http://192.0.2.10:11434", "not on this computer"),
+    ],
+)
+def test_hosted_doctor_says_why_ollama_was_not_asked(
+    tmp_path: Path, profile: str, address: str, expected: str
+) -> None:
+    """Review: with hybrid search and an address that is refused, the row said search was
+    lexical. The row names the real reason, and no request is made in any of the three cases."""
+
+    def never(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("Ollama must not be asked")
+
+    checks = by_name(
+        run_checks(
+            hosted_settings(tmp_path, retrieval_profile=profile, ollama_url=address),
+            repo_root=tmp_path / "repo",
+            transport=httpx.MockTransport(never),
+            secrets=store(),
+        )
+    )
+    row = checks["ollama server"]
+    assert row.status is Status.SKIP
+    assert expected in row.detail
+    assert ("lexical" in row.detail) == (profile == "lexical")
