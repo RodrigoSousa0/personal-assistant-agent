@@ -118,12 +118,6 @@ def help_rows() -> list[tuple[str, list[tuple[str, str, str]]]]:
     return groups
 
 
-def _hosted_from_env() -> bool:
-    """Whether the process environment names the Claude API as the provider. The help is drawn
-    before any settings file is read, so a provider set only in `.env` is not seen here."""
-    return os.environ.get("PA_MODEL_PROVIDER", "").strip().lower() == "anthropic"
-
-
 def john_help() -> str:
     """The root help of `john`: the session's grouped `/help`, as shell commands. Plain ASCII so
     any console prints it."""
@@ -202,12 +196,9 @@ class ProgramParser(argparse.ArgumentParser):
 
             ui = build_ui(cast(TextIO, stream), os.environ)
             if ui.profile.decor:
-                screens.draw_john_help(
-                    ui,
-                    john_help(),
-                    [name for name, _ in help_rows()],
-                    hosted=_hosted_from_env(),
-                )
+                # No provider is passed: the help is drawn before any settings file is read,
+                # so it cannot tell where inference runs and does not say.
+                screens.draw_john_help(ui, john_help(), [name for name, _ in help_rows()])
                 return
         super().print_help(file)
 

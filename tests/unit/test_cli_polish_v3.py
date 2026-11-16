@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tests.cli_support import NOW, healthy_inputs
@@ -116,7 +117,7 @@ def test_the_command_in_the_hint_is_drawn_as_a_command() -> None:
     assert len(sgr) >= 4  # a muted label, then a command in its own colour
 
 
-def _ui(profile: str, width: int, *, session: bool = True):  # type: ignore[no-untyped-def]
+def _ui(profile: str, width: int, *, session: bool = True) -> Any:
     from tests.cli_support import make_ui
 
     return make_ui(profile, width, in_session=session)
@@ -189,6 +190,30 @@ def test_the_tools_value_column_is_the_longest_label_on_the_screen_plus_one() ->
     )  # indent, marker, label, gap
 
 
+LONG_NAME = "a-very-long-mcp-server-name-that-exceeds-what-any-column-can-hold"
+
+
+def _with_long_name() -> ToolsOverview:
+    ov = _overview()
+    return replace(ov, mcp=(*ov.mcp, McpServerEntry(LONG_NAME, False, (), key="long")))
+
+
+@pytest.mark.parametrize(("profile", "width"), [("plain80", 80), ("plain60", 60)])
+def test_one_long_name_does_not_move_the_column_of_the_whole_screen(
+    profile: str, width: int
+) -> None:
+    """Review: the column was the longest label on the screen, so one 62-character server name
+    pushed every value to the middle of the screen and was cut anyway. Now it takes a line of
+    its own and the other rows stay where they were."""
+    for draw in (screens.draw_tools, screens.draw_mcp):
+        plain = bare(drawn(profile, lambda ui, draw=draw: draw(ui, _overview())))
+        long = bare(drawn(profile, lambda ui, draw=draw: draw(ui, _with_long_name())))
+        assert _value_columns(long) == _value_columns(plain), draw.__name__
+        assert all(len(line) <= width for line in long.splitlines()), draw.__name__
+        if len(LONG_NAME) + 5 <= width:
+            assert LONG_NAME in long, draw.__name__  # whole, not shortened
+
+
 # --- 4. one progress line under a step ----------------------------------------------------------
 
 
@@ -218,7 +243,7 @@ def test_the_welcome_screen_keeps_its_count(profile: str) -> None:
 
 
 def test_the_banner_line_is_local_for_the_local_provider_and_not_for_the_hosted_one() -> None:
-    def banner(inputs):  # type: ignore[no-untyped-def]
+    def banner(inputs: Any) -> str:
         def draw(ui: Ui) -> None:
             screens.draw_banner(ui, build_banner_view(inputs), tab_hint=False)
 
@@ -229,34 +254,27 @@ def test_the_banner_line_is_local_for_the_local_provider_and_not_for_the_hosted_
     assert "your assistant" in hosted and "local" not in hosted
 
 
-def test_the_help_banner_follows_the_provider_too() -> None:
-    def helped(*, hosted: bool = False) -> str:
-        text, groups = parser.john_help(), [n for n, _ in parser.help_rows()]
-        return bare(
-            drawn("strip80", lambda ui: screens.draw_john_help(ui, text, groups, hosted=hosted))
-        )
-
-    assert "your local assistant" in helped()
-    hosted = helped(hosted=True)
-    assert "your assistant" in hosted and "your local assistant" not in hosted
-
-
-def test_the_help_on_a_terminal_reads_the_provider_from_the_environment(
+def test_the_help_banner_never_says_local_because_it_cannot_know(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PA_MODEL_PROVIDER", "anthropic")
-    assert parser._hosted_from_env() is True
-    monkeypatch.setenv("PA_MODEL_PROVIDER", "ollama")
-    assert parser._hosted_from_env() is False
-    monkeypatch.delenv("PA_MODEL_PROVIDER")
-    assert parser._hosted_from_env() is False
+    """`john --help` is drawn before any settings file is read, so a provider the owner set in
+    `.env` is invisible to it. It does not say where inference runs, whatever the environment
+    holds; the session banner, which has the settings, does."""
+    text, groups = parser.john_help(), [n for n, _ in parser.help_rows()]
+    for value in ("anthropic", "ollama", None):
+        if value is None:
+            monkeypatch.delenv("PA_MODEL_PROVIDER", raising=False)
+        else:
+            monkeypatch.setenv("PA_MODEL_PROVIDER", value)
+        out = bare(drawn("strip80", lambda ui: screens.draw_john_help(ui, text, groups)))
+        assert "your assistant" in out and "your local assistant" not in out, value
 
 
 # --- 6. the skills picker columns line up -------------------------------------------------------
 
 
 @pytest.mark.parametrize("glyphs", [UNICODE, ASCII])
-def test_the_skills_picker_origin_starts_in_one_column_on_and_off(glyphs) -> None:  # type: ignore[no-untyped-def]
+def test_the_skills_picker_origin_starts_in_one_column_on_and_off(glyphs: Any) -> None:
     skills = [
         SkillEntry("travel", "built_in", True),
         SkillEntry("web search", "built_in", False, "no_key"),
@@ -284,7 +302,7 @@ def test_plain_profiles_keep_the_other_screens_as_they_were(profile: str) -> Non
 
 
 @pytest.fixture
-def gallery():  # type: ignore[no-untyped-def]
+def gallery() -> Any:
     root = Path(__file__).resolve().parents[2] / "scripts"
     sys.path.insert(0, str(root))
     try:
@@ -294,14 +312,14 @@ def gallery():  # type: ignore[no-untyped-def]
         sys.modules.pop("render_cli_gallery", None)
 
 
-def _screen(gallery, title: str) -> str:  # type: ignore[no-untyped-def]
+def _screen(gallery: Any, title: str) -> str:
     for _, name, text in gallery.screens_for("ember80"):
         if name == title:
             return bare(text)
     raise AssertionError(title)
 
 
-def test_the_gallery_doctor_runs_the_checks_a_real_run_returns(gallery) -> None:  # type: ignore[no-untyped-def]
+def test_the_gallery_doctor_runs_the_checks_a_real_run_returns(gallery: Any) -> None:
     out = _screen(gallery, "john doctor")
     for label in ("Time zones", "SQLite", "Data folder", "Secret store", "Ollama"):
         row = next(line for line in out.splitlines() if label in line)
@@ -310,13 +328,13 @@ def test_the_gallery_doctor_runs_the_checks_a_real_run_returns(gallery) -> None:
     assert len(unchecked) == 2  # only the two checks that need the model
 
 
-def test_the_gallery_banner_and_help_share_the_package_version(gallery) -> None:  # type: ignore[no-untyped-def]
+def test_the_gallery_banner_and_help_share_the_package_version(gallery: Any) -> None:
     assert __version__ == gallery.VERSION
     assert f"John AI {__version__}" in _screen(gallery, "john: start, one turn")
     assert f"John AI {__version__}" in _screen(gallery, "john --help")
 
 
-def test_the_gallery_skills_picker_uses_the_sessions_own_rows(gallery) -> None:  # type: ignore[no-untyped-def]
+def test_the_gallery_skills_picker_uses_the_sessions_own_rows(gallery: Any) -> None:
     out = _screen(gallery, "/skills picker")
     assert "built in" in out and "by John AI" in out
     assert "built_in" not in out and "by_john" not in out
@@ -327,7 +345,7 @@ def test_the_gallery_skills_picker_uses_the_sessions_own_rows(gallery) -> None: 
     )
 
 
-def test_the_gallery_builder_still_writes_the_page(gallery, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+def test_the_gallery_builder_still_writes_the_page(gallery: Any, tmp_path: Path) -> None:
     out = tmp_path / "g.html"
     gallery.build(out)
     page = out.read_text(encoding="utf-8")

@@ -29,7 +29,7 @@ from tests.cli_support import (  # noqa: E402  # the path above makes `tests` im
     problem_inputs,
 )
 
-from pa import __version__  # noqa: E402
+from pa import __version__  # noqa: E402  # after the path line above, like the imports below
 from pa.channel.owner_text import Mark as TextMark  # noqa: E402
 from pa.channel.owner_text import RecordLine, Span  # noqa: E402
 from pa.cli import parser, screens, voice, words  # noqa: E402

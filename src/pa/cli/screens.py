@@ -126,10 +126,11 @@ def mode_fact(ui: Ui, mode: str, owner: str | None) -> Text:
     return t(shown, (sep, Role.MUTED), owner) if owner else t(shown)
 
 
-def tagline(*, hosted: bool) -> Text:
-    """The line under the product name. "local" is shown only when inference stays on this
-    computer (AD-34 section 6)."""
-    return t(("your assistant" if hosted else "your local assistant", Role.MUTED))
+def tagline(*, hosted: bool | None) -> Text:
+    """The line under the product name. "local" is shown only when inference is known to stay
+    on this computer (AD-34 section 6): `False` says so, `True` says it does not, and `None`
+    says the caller cannot tell, which is treated like not local."""
+    return t(("your local assistant" if hosted is False else "your assistant", Role.MUTED))
 
 
 def banner_facts(
@@ -159,7 +160,12 @@ def banner_facts(
 
 
 def draw_john_help(
-    ui: Ui, text: str, groups: Sequence[str], *, version: str = __version__, hosted: bool = False
+    ui: Ui,
+    text: str,
+    groups: Sequence[str],
+    *,
+    version: str = __version__,
+    hosted: bool | None = None,
 ) -> None:
     """`john --help` on a terminal: the small banner, then the plain help text with its group
     headings in `accent` and each verb or flag in `cmd`. Nothing is added or reworded (P12): the
@@ -841,11 +847,30 @@ _TOOLS_MARKER = {
 _TOOLS_GROUPS = (("accounts", "Sources"), ("web", "The web"), ("control", "Control chat"))
 
 
+# A label longer than this (an MCP server name the owner chose) takes a line of its own. It
+# does not set the column: one long name would push every value on the screen to the right
+# and still be cut.
+_COLUMN_LABEL_CAP = 22
+_ROW_LEAD = 4  # what a row draws before its label: two spaces, the marker and one space
+
+
 def _value_column(ui: Ui, labels: Iterable[str]) -> int:
     """The label column of a whole screen: its longest label plus one space, so every group on
-    the screen starts its values at the same column (at most half the width, to leave room)."""
-    longest = max((cell_len(label) for label in labels), default=0)
+    the screen starts its values at the same column (at most half the width, to leave room).
+    A label over `_COLUMN_LABEL_CAP` is left out of the count; `_own_column` draws it."""
+    widths = [cell_len(label) for label in labels]
+    longest = max((width for width in widths if width <= _COLUMN_LABEL_CAP), default=0)
     return min(longest + 1, max(ui.width // 2, 8))
+
+
+def _own_column(ui: Ui, label: str, column: int) -> int:
+    """The column for one row: the one of the screen, or, for a label that does not fit it,
+    the width of the label itself, so the name is drawn whole on a line of its own with its
+    value under it. Only a name wider than the screen is shortened."""
+    width = cell_len(label)
+    if width < column:
+        return column
+    return min(width + 1, ui.width - _ROW_LEAD)
 
 
 def _source_labels(ov: ToolsOverview, groups: Sequence[tuple[str, str]]) -> list[str]:
@@ -970,7 +995,12 @@ def _mcp_block(ui: Ui, ov: ToolsOverview, width: int) -> None:
             )
             continue
         marker, detail = _mcp_state(server)
-        ui.row(marker, server.name, f"added by you: {detail}", label_width=width)
+        ui.row(
+            marker,
+            server.name,
+            f"added by you: {detail}",
+            label_width=_own_column(ui, server.name, width),
+        )
 
 
 def _day(value: datetime, now: datetime) -> str:
@@ -1035,7 +1065,13 @@ def draw_mcp(ui: Ui, ov: ToolsOverview, now: datetime | None = None) -> None:
         ui.heading("Added by you")
         for server in owned:
             marker, detail = _mcp_state(server, moment)
-            ui.row(marker, server.name, detail, fix=_mcp_fix(ui, server), label_width=width)
+            ui.row(
+                marker,
+                server.name,
+                detail,
+                fix=_mcp_fix(ui, server),
+                label_width=_own_column(ui, server.name, width),
+            )
     ui.blank()
     if owned:
         ui.line("Add one: john mcp add <name> -- <program> [arguments]")
