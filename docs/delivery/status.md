@@ -24,6 +24,74 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D10 | Training route probe | Rodrigo | in_progress | fixture_only | Separate `finetune/` project (not in the runtime lock): deterministic 20/8 synthetic dataset, leakage and label-permutation tests, train/export/evaluate scripts, stage-report template (all `not_run`). `f483046`, `8097b66`; CI 40232829217. [Slice](../slices/D10-finetune-route.md) | Rodrigo's GPU: lock, train, export, Ollama import, post-restart checks; Andrei: label review |
 | D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below. v1.0.0 notes: [release-v1.md](../release-v1.md) | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
 
+## v1.1.0 — 16 November 2026 (branch `slice/d1.7-hosted-inference`, merged into `main` locally)
+
+Owner instructions (Rodrigo): 15 Nov "Add the option for the user to use a claude api instead of
+the local llm" and "Everything should work perfectly with the api like it does with the local
+llm"; 16 Nov "improve the cli's design" and "Review everything, solve all issues and merge
+everything in main for a new checkpoint, version 1.1.0". Offline only: no call to the real Claude
+API, no real-model or GPU run, no live account. No Status or Mode in the package table changes.
+Release notes: [../release-v1.1.md](../release-v1.1.md).
+
+- **What it contains.** `main` as it stood on 10 November (v1.0.0, the no-outdated-tasks and
+  short-handle slices of 9 November, the audit of 10 November), merged into the branch as
+  `794dde4`, plus:
+  - **AD-34, opt-in hosted inference**, in five slices (briefs `docs/slices/D1.7a` to `D1.7e`,
+    each with its review and integration record; decision
+    `docs/decisions/AD-34-opt-in-hosted-inference.md`). Default off.
+  - **Two terminal slices**: `docs/slices/D11.10-cli-polish.md` (alignment) and
+    `docs/slices/D11.11-cli-consistency.md` (one name, one form, one line).
+- **Review of the integrated branch** (after the merge with `main`, head `794dde4`): one security
+  review of hosted inference end to end and one review of the runtime paths and of the files git
+  merged automatically. No blocking finding; the automatic merge composes correctly. Fixed in
+  `07ad31f`, each with a test that fails without the fix:
+  - A model ID the provider does not know (404) ended every window of a triage backlog in
+    seconds: it is a wait now.
+  - A connection that could not be opened cost a window one of its twelve tries per knock, so a
+    night offline failed it: it is a wait now, and a wait met inside the first triage call gives
+    the window back with the lease taken out of the count (six hours without a connection: no
+    window fails, all are read when it returns).
+  - A provider that refuses the request itself (400) failed window after window: the drain
+    stops, as after a 5xx.
+  - The hosted usage file had no lock between `john run`, the `john` terminal and the probe; two
+    updates at once kept one and later under-counted the month by a whole worst case. It is
+    changed under an operating-system lock (`src/pa/ops/file_lock.py`).
+  - The excluded-senders list used a lock file that was created and deleted. On Windows that
+    ended one of several writers with an untyped `PermissionError` (21 of 40 rounds of eight
+    writers), and two writers that both judged an old lock stale could both go in. It uses the
+    same operating-system lock; 0 failures in 150 rounds.
+  - A hosted wait that began between the supervisor's look and the owner-facts read counted as
+    one of the message's two tries.
+  - `docs/setup.md` opened by saying nothing leaves the machine, with no word of the Claude option.
+- **Found on the way and fixed:**
+  - During a hosted wait the owner-facts pass gave a message up after two refused tries, so it
+    was never read (`7148237`); the D1.7e review had recorded this as harmless.
+  - A typed refusal from the hosted model ended the owner-facts and skill-learner passes with an
+    exception (`5141c0f`).
+  - `john probe claude` said "at most" for two chat calls where the role card allows eight
+    (`e47bad4`). On the default model it now says 11 calls, never more than 21, about $0.0045,
+    at most $0.0194, and reports what the usage file counted.
+  - A command printed for the shell with a task handle (`john why #3f2a9c`) lost its argument,
+    because a shell reads `#` as a comment; at 60 columns every wrapped row of `john --help`
+    started at the left edge (`7971fdb`).
+- **Gate on `7971fdb`** (the last commit that changes code), Rodrigo's Windows laptop: `ruff
+  check` clean, `ruff format --check` 963 files, `pyright` 0 errors, `uv run pytest` **13,241
+  passed, 163 skipped, 0 failed** (2 h 05 min, with other work on the machine). These numbers are
+  for `7971fdb`; the commit that adds this section changes documents and one list in a document
+  test, after which the document and traceability tests were run again (66 passed, 1 skipped).
+  Hosted CI was not available. One keyboard-timing test,
+  `tests/unit/test_cli_prompt.py::test_accepting_a_completion_never_runs_a_mutating_command`,
+  failed once in a loaded partial run earlier in the day and passed alone three times and in
+  this gate.
+- **Recorded as limits, not built:** the daily call cap restarts with the process; the cap and
+  the budget are shared by everything; the input cap rests on an estimator tuned on the local
+  model; a hosted wait during the second model call of one triage window still fails it; a
+  replaced key needs a restart. They are in the release notes and in AD-34.
+- **Owner-run steps, none done:** `john probe claude` with a stored key (the live proof that
+  every role works on the Claude API; at most a few cents on the default model); a spend limit
+  in the Anthropic Console; the real-model chat cases after the 10 November agenda change; and
+  the v1 steps (WhatsApp pairing, the Tavily key, a real calendar write, the public site check).
+
 ## Audit after v1.0.0 — 10 November 2026 (branch `audit/2026-11-improvements`, local only)
 
 Owner instruction (Rodrigo, 10 Nov): audit, fix and improve before the defence. Offline only: no

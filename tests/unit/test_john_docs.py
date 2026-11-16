@@ -85,6 +85,7 @@ def test_every_john_verb_named_in_the_guides_exists() -> None:
 
 RELEASE_DOCS = (
     ROOT / "docs" / "release-v1.md",
+    ROOT / "docs" / "release-v1.1.md",
     ROOT / "docs" / "agents" / "HANDOFF-2026-11-09.md",
 )
 
