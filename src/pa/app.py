@@ -241,6 +241,9 @@ PROBES = (
 )
 LIVE_PROBES = ("gmail", "calendar")  # owner-present, read-only (D1.4); no model involved
 WHATSAPP_PROBE = "whatsapp"  # owner-present, read-only; runs the Neonize bridge (D1.4)
+# Owner-run, billable: one synthetic request per role to the real Claude API (D1.7d). Unlike the
+# other probes it runs on the hosted provider and refuses the default one.
+CLAUDE_PROBE = "claude"
 
 
 def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
@@ -276,7 +279,7 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
     )
 
     probe = commands.add_parser("probe", help="measure the runtime or the local model")
-    probe.add_argument("name", choices=(*PROBES, *LIVE_PROBES, WHATSAPP_PROBE))
+    probe.add_argument("name", choices=(*PROBES, *LIVE_PROBES, WHATSAPP_PROBE, CLAUDE_PROBE))
     probe.add_argument("--out", type=Path, help="write the JSON report into this directory")
     probe.add_argument(
         "--apply-calibration",
@@ -1357,6 +1360,10 @@ def main(
         from pa.ops.live_probes import run_whatsapp_probe_command
 
         return run_whatsapp_probe_command(args.minutes, args.out, settings.data_dir, print)
+    if args.command == "probe" and args.name == CLAUDE_PROBE:
+        from pa.ops.hosted_check import run_claude_probe_command
+
+        return run_claude_probe_command(settings, input, print)
     if args.command == "probe" and args.name in LIVE_PROBES:
         from pa.ops.live_probes import run_live_probe_command
 
