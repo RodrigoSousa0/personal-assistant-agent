@@ -57,7 +57,7 @@ def over_the_limit() -> bytes:
 
 
 def test_builder_has_complete_safe_defaults() -> None:
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     assert isinstance(model, OllamaModel)
     assert model.settings == {
         "thinking": False,
@@ -393,7 +393,7 @@ async def test_builder_installs_guard_on_actual_sdk_wire(monkeypatch: pytest.Mon
         return client
 
     monkeypatch.setattr(llm, "DefaultAsyncHttpxClient", client_factory)
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     from pa.agents.request_guard import observe_requests
 
     seen: list[Any] = []
@@ -436,7 +436,7 @@ async def test_public_model_request_restores_wrapped_typed_failure(
             raise
 
     monkeypatch.setattr(OllamaModel, "request", failed_request)
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     try:
         with pytest.raises(PaError) as caught:
             await model.request([], None, ModelRequestParameters())
@@ -448,7 +448,7 @@ async def test_public_model_request_restores_wrapped_typed_failure(
 
 @pytest.mark.anyio
 async def test_runtime_retry_override_is_rejected_before_sdk() -> None:
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     try:
         with pytest.raises(PaError) as caught:
             await model.request([], ModelSettings(max_retries=1), ModelRequestParameters())
@@ -459,7 +459,7 @@ async def test_runtime_retry_override_is_rejected_before_sdk() -> None:
 
 @pytest.mark.anyio
 async def test_streaming_is_rejected_at_public_model_boundary() -> None:
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     try:
         with pytest.raises(PaError) as caught:
             async with model.request_stream([], None, ModelRequestParameters()):
@@ -488,7 +488,7 @@ async def test_sdk_does_not_repeat_retryable_transport_responses(
         return DefaultAsyncHttpxClient(transport=httpx2.MockTransport(transport), **kwargs)
 
     monkeypatch.setattr(llm, "DefaultAsyncHttpxClient", client_factory)
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     try:
         with (
             observe_requests(lambda accounting, parsed: attempts.append("observer")),
@@ -501,7 +501,7 @@ async def test_sdk_does_not_repeat_retryable_transport_responses(
 
 
 def test_safe_runtime_settings_override_defaults_without_losing_retry_guard() -> None:
-    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    model = llm.build_local_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     selected, parameters = model.prepare_request(
         ModelSettings(thinking=True, max_tokens=256, timeout=7.0), ModelRequestParameters()
     )

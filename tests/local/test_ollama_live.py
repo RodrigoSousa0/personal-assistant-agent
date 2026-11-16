@@ -17,7 +17,7 @@ from pydantic_ai.models.ollama import OllamaModel
 from pydantic_ai.output import NativeOutput
 from pydantic_ai.settings import ModelSettings
 
-from pa.agents.llm import build_agent_model
+from pa.agents.llm import build_local_model
 from pa.ops.config import Settings
 from pa.ops.doctor import Status, run_checks
 
@@ -42,7 +42,7 @@ def test_doctor_passes_with_model_loaded() -> None:
 
 @pytest.fixture
 async def owned_model() -> AsyncIterator[OllamaModel]:
-    model = build_agent_model(Settings())
+    model = build_local_model(Settings())
     try:
         yield model
     finally:
