@@ -12,6 +12,7 @@ import subprocess
 import sys
 import warnings
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,8 @@ from pydantic_ai.messages import (
     ImageUrl,
     ModelMessage,
     ModelRequest,
+    ModelResponse,
+    ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
@@ -1169,3 +1172,97 @@ def test_the_default_model_is_admitted_and_the_models_that_cannot_stop_thinking_
     assert hosted_llm.unsupported_model_reason("claude-haiku-5-5") is None
     assert hosted_llm.unsupported_model_reason("claude-opus-5-5") is not None
     assert hosted_llm.unsupported_model_reason("claude-sonnet-5-5") is not None
+
+
+@dataclass
+class _Attachment:
+    label: str
+    source: object
+
+
+class _Holder:
+    """Hashable by identity, with the file in an ordinary attribute."""
+
+    def __init__(self, inner: object) -> None:
+        self.inner = inner
+
+
+class _Envelope(BaseModel):
+    model_config = {"arbitrary_types_allowed": True}
+
+    title: str
+    payload: object
+
+
+def _hidden_files() -> dict[str, object]:
+    link = DocumentUrl("https://files.example/statement.txt")
+    return {
+        # A file part is not hashable, so a set can only hold it inside something that is.
+        "in a set": {"note", _Holder(ImageUrl("https://files.example/a.png"))},
+        "in a frozenset": frozenset({_Holder(ImageUrl("https://files.example/b.png"))}),
+        "in a dataclass field": _Attachment("statement", link),
+        "in a pydantic model field": _Envelope(title="t", payload=link),
+        "in a tuple inside a dataclass": _Attachment("pair", ("x", (link,))),
+        "in a plain object attribute": type("Holder", (), {})(),
+        "deep in mixed containers": {"a": [{"b": (_Attachment("c", {"d": [link]}),)}]},
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name", sorted(_hidden_files()))
+async def test_a_file_hidden_in_any_container_of_a_tool_result_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The first check looked inside dicts, lists and tuples only. It must fail closed: whatever
+    holds the file, nothing is fetched and nothing is sent."""
+    fetched: list[object] = []
+
+    async def record(item: object, **_kwargs: object) -> object:
+        fetched.append(item)
+        raise AssertionError("a file part must never be downloaded")
+
+    monkeypatch.setattr(anthropic_models, "download_item", record)
+    content = _hidden_files()[name]
+    if name == "in a plain object attribute":
+        content.inner = BinaryContent(b"%PDF-", media_type="application/pdf")  # type: ignore[attr-defined]  # a test object built on the spot
+    api = Api()
+    model = make(tmp_path, api)
+    request = ModelRequest(
+        parts=[ToolReturnPart(tool_name="fetch", content=content, tool_call_id="call_1")]
+    )
+    with pytest.raises(PaError) as caught:
+        await model.request(
+            [request],
+            role_settings(thinking=False, max_tokens=64, timeout_s=30.0),
+            ModelRequestParameters(),
+        )
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert fetched == [] and api.requests == []
+
+
+@pytest.mark.anyio
+async def test_ordinary_data_in_a_tool_result_is_still_sent(tmp_path: Path) -> None:
+    """The refusal is about files, not about structure: nested data, a dataclass and a model
+    with no file in them go out as before."""
+    api = Api()
+    model = make(tmp_path, api)
+    content = {
+        "rows": [{"n": 1, "tags": ("a", "b")}],
+        "extra": _Attachment("plain", {"k": [1, 2.5, None, True]}),
+        "model": _Envelope(title="t", payload=["x"]),
+    }
+    history: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart(content="look it up")]),
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="fetch", args={"q": "x"}, tool_call_id="call_1")]
+        ),
+        ModelRequest(
+            parts=[ToolReturnPart(tool_name="fetch", content=content, tool_call_id="call_1")]
+        ),
+    ]
+    await model.request(
+        history,
+        role_settings(thinking=False, max_tokens=64, timeout_s=30.0),
+        ModelRequestParameters(),
+    )
+    assert len(api.requests) == 1

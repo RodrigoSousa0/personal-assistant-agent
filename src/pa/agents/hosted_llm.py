@@ -19,11 +19,12 @@ from __future__ import annotations
 import logging
 import os
 from collections import deque
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Collection, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from types import BuiltinFunctionType, FunctionType, MethodType, ModuleType
 from typing import Any, cast
 
 import httpx2
@@ -173,29 +174,60 @@ def _find_pa_error(exc: BaseException | None) -> PaError | None:
     return None
 
 
+# A value this large is not a prompt part this project builds; refusing is the safe answer.
+_MAX_WALKED_OBJECTS = 100_000
+_PLAIN = (str, bytes, bytearray, int, float, complex)
+_NOT_DATA = (type, ModuleType, FunctionType, BuiltinFunctionType, MethodType)
+# Nothing inside these can be a file part: text, numbers, and things that are not data at all.
+_OPAQUE = (*_PLAIN, *_NOT_DATA)
+
+
 def _holds_a_file(value: object) -> bool:
-    """True when a prompt or tool-result value holds a file: a URL, raw bytes or an uploaded
-    file. A check on types only."""
+    """True when a file is anywhere inside `value`: a URL, raw bytes or an uploaded file.
+
+    Fail closed: every container kind and every attribute is walked, so the answer does not
+    depend on guessing how the model library would serialise the value. A check on types only."""
     stack: list[object] = [value]
+    seen: set[int] = set()
     while stack:
         item = stack.pop()
         if isinstance(item, FileUrl | BinaryContent | UploadedFile):
             return True
+        if item is None or isinstance(item, _OPAQUE):
+            continue
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if len(seen) > _MAX_WALKED_OBJECTS:
+            return True
         if isinstance(item, Mapping):
-            stack.extend(cast("Mapping[object, object]", item).values())
-        elif isinstance(item, list | tuple):
-            stack.extend(cast("list[object]", item))
+            mapping = cast("Mapping[object, object]", item)
+            stack.extend(mapping.keys())
+            stack.extend(mapping.values())
+            continue
+        if isinstance(item, Collection):
+            stack.extend(cast("Collection[object]", item))
+        # A dataclass, a pydantic model or any other object: its attributes, in `__dict__` and
+        # in slots, whatever the class is.
+        attributes: object = getattr(item, "__dict__", None)
+        if isinstance(attributes, Mapping):
+            stack.extend(cast("Mapping[str, object]", attributes).values())
+        for owner in type(item).__mro__:
+            slots: object = owner.__dict__.get("__slots__", ())
+            for name in (slots,) if isinstance(slots, str) else cast("tuple[str, ...]", slots):
+                if name != "__dict__" and name != "__weakref__":
+                    stack.append(getattr(item, name, None))
     return False
 
 
 def _refuse_files(messages: list[ModelMessage]) -> None:
     """Only text and data may go to the hosted model. A file part makes the library download
     it with an HTTP client of its own, before the wire guard has seen a request, so the
-    destination would not be pinned. Refused here, before anything is built or fetched."""
+    destination would not be pinned. Refused here, before anything is built or fetched. The
+    whole part is walked, not one field of it."""
     for message in messages:
         for part in message.parts:
-            content: object = getattr(part, "content", None)
-            if content is not None and not isinstance(content, str) and _holds_a_file(content):
+            if _holds_a_file(part):
                 raise PaError(ErrorCategory.INVALID_INPUT, "the hosted model takes text only")
 
 
