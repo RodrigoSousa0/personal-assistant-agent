@@ -559,11 +559,14 @@ class RichConsole:
         current.heading_open = True
         label = f"{current.number} {current.title}".strip()
         if self._ui.profile.decor:
-            self._ui.step_rule(label)
-            if current.name in self._sections:  # a numbered step: where it is, how to redo it
-                self._ui.progress(
-                    self._sections.index(current.name) + 1, len(self._sections), count=False
-                )
+            numbered = current.name in self._sections
+            # a numbered step: the rule is the progress bar; how to redo it follows
+            self._ui.step_rule(
+                label,
+                self._sections.index(current.name) + 1 if numbered else None,
+                len(self._sections) if numbered else None,
+            )
+            if numbered:
                 self._ui.line(
                     t(
                         ("You can change this later with ", Role.MUTED),

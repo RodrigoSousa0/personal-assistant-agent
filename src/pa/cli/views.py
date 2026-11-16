@@ -35,6 +35,7 @@ from pa.cli.render import (
     mask_id,
     plural,
     safe_text,
+    short_id,
 )
 from pa.cli.theme import UNICODE
 from pa.connectors.gmail_filter import gmail_dir
@@ -1062,8 +1063,11 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
     else:
         rows.append(VRow(Marker.DONE, "Proposed tasks", "none waiting", kind="info", area="tasks"))
     if i.unconfirmed:
+        # the task by the handle the lists print (`why` resolves it like a full ID)
         where = (
-            f"`john why {i.unconfirmed_obligation}`" if i.unconfirmed_obligation else "`john tasks`"
+            f"`john why {short_id(i.unconfirmed_obligation)}`"
+            if i.unconfirmed_obligation
+            else "`john tasks`"
         )
         rows.append(
             VRow(

@@ -390,10 +390,15 @@ def fmt_utc(value: datetime) -> str:
 # way; `Ui.program` names the one that fits where it is read.
 _OWNER_VERBS = (
     "status|tasks|why|inbox|accept|dismiss|done|approve|deny|reissue|pause|resume|correct|new"
-    "|forget|help"
+    "|forget|help|sources|skills|mcp|sites"
+)
+# Forms that exist in the shell only (`john mcp add`, `john skills delete`, the Gmail re-check):
+# the session has no such slash command, so copy that names them keeps `john` in both places.
+_SHELL_ONLY_FORMS = (
+    r"(?!mcp (?:add|enable|on|review|try|forget)\b|skills delete\b|sources recheck-mail\b)"
 )
 _SLASH_COMMAND = re.compile(rf"`/({_OWNER_VERBS})((?: [^`]*)?)`")
-_SHELL_COMMAND = re.compile(rf"`john ({_OWNER_VERBS})((?: [^`]*)?)`")
+_SHELL_COMMAND = re.compile(rf"`john {_SHELL_ONLY_FORMS}({_OWNER_VERBS})((?: [^`]*)?)`")
 
 
 _BOX_AND_BLOCK = range(0x2500, 0x25A0)  # box drawing and block elements
@@ -1123,11 +1128,22 @@ class Ui:
         self._emit(t(" " * indent, (label, Role.MUTED)))
         self._emit(t(" " * (indent + 2), body))
 
-    def step_rule(self, text: str) -> None:
-        """A step header between rules in `accent` (v2 section 4.2)."""
+    def step_rule(self, text: str, done: int | None = None, total: int | None = None) -> None:
+        """A step header in `accent` (v2 section 4.2). A numbered step passes `done` and `total`:
+        the rule is then the progress bar, heavy as far as the bar would fill and never ending
+        inside the title, the rest in the bar's own "not yet" glyph (one line, not two)."""
         rule = self.glyphs.step_rule
         head = t((rule * 2 + " ", Role.ACCENT), (text, Role.ACCENT), " ")
-        self._emit(t(head, (rule * max(self.width - _w(head), 2), Role.ACCENT)))
+        room = max(self.width - _w(head), 2)
+        heavy = room
+        if done is not None and total:
+            filled = min(self.width, -(-self.width * done // total))
+            heavy = min(room, max(filled - _w(head), 0))
+        tail = t(
+            (rule * heavy, Role.ACCENT),
+            (self.glyphs.bar_rest * (room - heavy), Role.MUTED),
+        )
+        self._emit(t(head, tail))
 
     # --- feedback -----------------------------------------------------------------------------
 

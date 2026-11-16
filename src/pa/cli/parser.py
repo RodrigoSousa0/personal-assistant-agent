@@ -14,17 +14,18 @@ import difflib
 import os
 import re
 import sys
+import textwrap
 from typing import TYPE_CHECKING, NoReturn, TextIO, cast
 
 if TYPE_CHECKING:  # annotation only
     from _typeshed import SupportsWrite
 
 __all__ = [
-    "DEVELOPER",
     "EXIT_CODES_LINE",
     "HIDDEN_VERBS",
     "SHELL_ONLY",
     "ProgramParser",
+    "developer_rows",
     "help_rows",
     "john_help",
 ]
@@ -73,16 +74,31 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
 SESSION_ONLY = frozenset({"clear", "quit", "skin", "theme"})
 SET_UP_GROUP = "Set up, run and help"
 DEVELOPER_GROUP = "Developer"
-# Measuring the local model and running the evaluation harness: for whoever builds John AI. A
-# summary may continue on a second line (after a newline).
-DEVELOPER: tuple[tuple[str, str, str], ...] = (
-    (
-        "probe",
-        "<name>",
-        "Measure the local model and runtime\ntokens, tools, runtime, context, thinking",
-    ),
-    ("eval", "<command>", "Run the evaluation harness\nvalidate, dev-report, run, freeze-sut ..."),
-)
+# Measuring the local model, checking the Claude API and the owner's accounts, and running the
+# evaluation harness: for whoever builds John AI. A summary may continue on further lines (after a
+# newline). The probe names come from `pa.app`, so the help cannot drift from what exists.
+MAX_HELP_WIDTH = 80
+_FIRST_PROBES = ("tokens", "tools", "runtime", "context", "thinking")  # the order people know
+
+
+def developer_rows() -> list[tuple[str, str, str]]:
+    from pa import app
+
+    model = [p for p in _FIRST_PROBES if p in app.PROBES]
+    model += [p for p in app.PROBES if p not in model]
+    accounts = [*app.LIVE_PROBES, app.WHATSAPP_PROBE]
+    lines = textwrap.wrap(", ".join(model), 52)
+    lines.append(f"{app.CLAUDE_PROBE}: checks the Claude API; it costs money and asks first")
+    lines.append(f"{', '.join(accounts)}: read your own accounts once")
+    return [
+        ("probe", "<name>", "\n".join(["Measure the local model and runtime", *lines])),
+        (
+            "eval",
+            "<command>",
+            "Run the evaluation harness\nvalidate, dev-report, run, freeze-sut ...",
+        ),
+    ]
+
 
 _OPTIONS = (
     ("--json", "One JSON document, for scripts"),
@@ -114,7 +130,7 @@ def help_rows() -> list[tuple[str, list[tuple[str, str, str]]]]:
         elif rows:
             groups.append((group, rows))
     groups.append((SET_UP_GROUP, [*SHELL_ONLY, *session_rows]))
-    groups.append((DEVELOPER_GROUP, list(DEVELOPER)))
+    groups.append((DEVELOPER_GROUP, developer_rows()))
     return groups
 
 
@@ -135,7 +151,10 @@ def john_help() -> str:
         for verb, arg, summary in group:
             first, *more = summary.split("\n")
             lines.append(f"  {f'{verb} {arg}'.strip():<{column}}{first}")
-            lines.extend(f"  {'':<{column}}{line}" for line in more)
+            for line in more:  # a continuation wraps under the summary, never past 80 columns
+                room = max(MAX_HELP_WIDTH - 2 - column, 20)
+                for piece in textwrap.wrap(line, room, subsequent_indent="  ") or [""]:
+                    lines.append(f"  {'':<{column}}{piece}")
     lines += ["", "Options (before or after the command)"]
     flag_column = max(len(flag) for flag, _ in _OPTIONS) + 2
     lines.extend(f"  {flag:<{flag_column}}{text}" for flag, text in _OPTIONS)

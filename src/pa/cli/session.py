@@ -722,23 +722,7 @@ class Session:
             self._task_actions(items[choice], ids)
 
     def _task_menu_rows(self, items: Sequence[TaskItem], now: Any) -> list[str]:
-        """`obl_3f2a9c  needs you  Thu 24 Dec  Book flights`: short ID, state in words, due date and
-        (unless minimal replies are on) the title, in aligned columns."""
-        ids = [i.obligation_id for i in items]
-        cells = [
-            (
-                short_id(i.obligation_id, ids),
-                voice.TASK_STATE_WORDS.get(i.state, i.state),
-                task_due_text(i, now),
-                "" if self._s.minimal else i.title,
-            )
-            for i in items
-        ]
-        widths = [max(len(row[col]) for row in cells) for col in range(3)]
-        return [
-            "  ".join(row[col].ljust(widths[col]) for col in range(3)) + f"  {row[3]}".rstrip()
-            for row in cells
-        ]
+        return task_picker_rows(items, now, self._ui, minimal=self._s.minimal)
 
     def _task_actions(self, item: TaskItem, ids: Sequence[str]) -> None:
         """The action bar of one task. Every word is a typed command: it is echoed and run by the
@@ -1513,6 +1497,27 @@ class Session:
         except PaError:
             return []
         return [short_id(i, ids) for i in ids]
+
+
+def task_picker_rows(items: Sequence[TaskItem], now: Any, ui: Ui, *, minimal: bool) -> list[str]:
+    """One row per task: the handle the list prints, the state in
+    words, the due date and (unless minimal replies are on) the title, in aligned columns. The
+    due date is worded by the list's own function, so a late task reads `overdue 1d` in both."""
+    ids = [i.obligation_id for i in items]
+    cells = [
+        (
+            short_id(i.obligation_id, ids),
+            voice.TASK_STATE_WORDS.get(i.state, i.state),
+            screens.task_due_label(ui, i, now),
+            "" if minimal else i.title,
+        )
+        for i in items
+    ]
+    widths = [max(len(row[col]) for row in cells) for col in range(3)]
+    return [
+        "  ".join(row[col].ljust(widths[col]) for col in range(3)) + f"  {row[3]}".rstrip()
+        for row in cells
+    ]
 
 
 _SKILL_ORIGIN = {"built_in": "built in", "by_john": "by John AI", "installed": "installed"}

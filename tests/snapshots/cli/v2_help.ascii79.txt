@@ -33,6 +33,6 @@
   <ESC>[1m/quit<ESC>[0m                  Leave (Ctrl-D works too)
 
 <ESC>[1;36mTry<ESC>[0m
-  <ESC>[1m/tasks<ESC>[0m  see what you have to do
-  <ESC>[1m/why <task><ESC>[0m  see where a task came from
+  <ESC>[1m/tasks<ESC>[0m                 see what you have to do
+  <ESC>[1m/why <task><ESC>[0m            see where a task came from
   what is on this week?  or just ask, in your own words

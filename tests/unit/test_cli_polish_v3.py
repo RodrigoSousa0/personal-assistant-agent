@@ -231,7 +231,8 @@ def test_a_step_header_prints_the_fraction_once_and_the_bar_spans_the_width(prof
     width = {"strip80": 80, "ember80": 80, "narrow60": 60, "ascii79": 79}[profile]
     lines = out.splitlines()
     header = next(i for i, line in enumerate(lines) if "Step 4 of 7: Telegram" in line)
-    assert len(lines[header + 1]) == width, out  # the one bar, full width, no count
+    assert len(lines[header]) == width, out  # D11.11: the rule is the bar, one line
+    assert not set(lines[header + 1]) <= set("━╌#. "), out  # no second bar under it
 
 
 @pytest.mark.parametrize("profile", ["strip80", "ember80", "narrow60", "ascii79"])
@@ -296,7 +297,8 @@ def test_plain_profiles_keep_the_other_screens_as_they_were(profile: str) -> Non
     tools = bare(drawn(profile, lambda ui: screens.draw_tools(ui, ov)))
     assert "Everything you set up works." in tools
     assert "\x1b" not in drawn(profile, lambda ui: screens.draw_tools(ui, ov))
-    assert "Details: /sources, /skills, /mcp, /sites" in tools
+    # drawn from the shell, so the hint names the shell form (D11.11 item 2)
+    assert "Details: john sources, john skills, john mcp, john sites" in tools
 
 
 # --- 8. the gallery shows the product -----------------------------------------------------------

@@ -34,6 +34,6 @@
   <ESC>[1m/quit<ESC>[0m                  Leave (Ctrl-D works too)
 
 <ESC>[1;38;2;249;199;79mTry<ESC>[0m
-  <ESC>[1m/tasks<ESC>[0m  <ESC>[38;2;163;158;147msee what you have to do<ESC>[0m
-  <ESC>[1m/why <task><ESC>[0m  <ESC>[38;2;163;158;147msee where a task came from<ESC>[0m
+  <ESC>[1m/tasks<ESC>[0m                 <ESC>[38;2;163;158;147msee what you have to do<ESC>[0m
+  <ESC>[1m/why <task><ESC>[0m            <ESC>[38;2;163;158;147msee where a task came from<ESC>[0m
   what is on this week?  <ESC>[38;2;163;158;147mor just ask, in your own words<ESC>[0m
