@@ -50,6 +50,7 @@ from pa.core.models import (
     TemporalPrecision,
     TimeWindow,
     TransitionCommand,
+    TrustedChannel,
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
@@ -137,9 +138,12 @@ def decide(
     command: ObligationLinkCommand,
     same_key: Obligation | None,
     open_candidates: Sequence[Obligation],
+    system_closed: bool = False,
 ) -> Decision:
     """Pick what a command does, from the obligation sharing its creation key (any state) and
-    the owner's open obligations of the same kind in the same chat."""
+    the owner's open obligations of the same kind in the same chat. `system_closed` says the
+    same-key obligation was closed by the system as stale, not by the owner: a later live message
+    with the same key then brings it back, because the owner never said no."""
     if command.intent is LinkIntent.CANCEL:
         if same_key is not None and is_open(same_key.state):
             return Decision(Action.CANCEL, same_key)
@@ -151,6 +155,8 @@ def decide(
     if same_key is not None:
         if is_open(same_key.state):
             return Decision(Action.LINK, same_key)
+        if system_closed:
+            return Decision(Action.REOPEN, same_key)
         # A proposed extraction may be a contact's invitation, not renewed owner commitment.
         return Decision(
             Action.REOPEN if command.state is ObligationState.ACTIVE else Action.UNCHANGED,
@@ -162,6 +168,53 @@ def decide(
         if open_candidates:
             return Decision(Action.AMBIGUOUS, None)
     return Decision(Action.CREATE, None)
+
+
+def _owner_engaged(conn: sqlite3.Connection, obligation: Obligation) -> bool:
+    """Any sign the owner dealt with this obligation: a snooze job of any state, an event the
+    owner caused (their reasons start with `owner_`), or an approval or confirmation on an action
+    tied to it. The tidy and the sweep never take such a task away from them."""
+    owner, ident = obligation.owner_id, obligation.obligation_id
+    snooze_prefix = "snooze:" + ident + ":"
+    checks = (
+        (
+            "SELECT 1 FROM jobs WHERE owner_id = ? AND obligation_id = ?"
+            " AND substr(dedupe_key, 1, ?) = ? LIMIT 1",
+            (owner, ident, len(snooze_prefix), snooze_prefix),
+        ),
+        (
+            "SELECT 1 FROM obligation_events WHERE owner_id = ? AND obligation_id = ?"
+            " AND substr(reason, 1, 6) = 'owner_' LIMIT 1",
+            (owner, ident),
+        ),
+        (
+            "SELECT 1 FROM approval_decisions d JOIN actions a ON a.owner_id = d.owner_id"
+            " AND a.action_id = d.action_id WHERE a.owner_id = ? AND a.obligation_id = ? LIMIT 1",
+            (owner, ident),
+        ),
+        (
+            "SELECT 1 FROM confirmation_tokens t JOIN actions a ON a.owner_id = t.owner_id"
+            " AND a.action_id = t.action_id WHERE a.owner_id = ? AND a.obligation_id = ? LIMIT 1",
+            (owner, ident),
+        ),
+    )
+    return any(conn.execute(sql, args).fetchone() is not None for sql, args in checks)
+
+
+SYSTEM_CLOSE_REASONS = frozenset({"expired_unanswered", "stale_on_arrival"})
+
+
+def _closed_by_system(conn: sqlite3.Connection, obligation: Obligation) -> bool:
+    """Whether the obligation's latest event is the stale-suggestion sweep or tidy cancelling it
+    (not the owner dismissing it, and not a cancellation read from a message)."""
+    if obligation.state is not ObligationState.CANCELLED:
+        return False
+    row = conn.execute(
+        "SELECT reason FROM obligation_events WHERE owner_id = ? AND obligation_id = ?"
+        " ORDER BY revision DESC LIMIT 1",
+        (obligation.owner_id, obligation.obligation_id),
+    ).fetchone()
+    return row is not None and row["reason"] in SYSTEM_CLOSE_REASONS
 
 
 def _span(ref: EvidenceRef) -> tuple[str, str, int, int]:
@@ -267,12 +320,14 @@ class ObligationService:
                 "window is unknown or belongs to another chat than the command",
             )
         repo.require_evidence(conn, command, command.evidence)
+        same_key = repo.by_creation_key(conn, ctx.owner_id, command.creation_key)
         decision = decide(
             command,
-            repo.by_creation_key(conn, ctx.owner_id, command.creation_key),
+            same_key,
             repo.open_candidates(
                 conn, ctx.owner_id, command.connection_id, command.resource_id, command.kind
             ),
+            system_closed=same_key is not None and _closed_by_system(conn, same_key),
         )
         if decision.target is not None:
             # Cancelling may rest on support that was since erased: it removes work and cannot
@@ -345,7 +400,21 @@ class ObligationService:
                     if decision.action is Action.REOPEN
                     else LinkOutcome.CANCELLED
                 )
-                current = _move(before, command, state, outcome.value)
+                if decision.action is Action.REOPEN and command.state is not state:
+                    # A system-closed suggestion comes back as what the new message is (it may
+                    # be only invited again); the transition table has no cancelled to proposed.
+                    evidence = merge_evidence(before.evidence, command.evidence)
+                    current = before.model_copy(
+                        update={
+                            "state": command.state,
+                            "revision": before.revision + 1,
+                            "evidence": evidence,
+                            "receipt_id": None,
+                            "updated_at": max(command.requested_at, before.updated_at),
+                        }
+                    )
+                else:
+                    current = _move(before, command, state, outcome.value)
                 if decision.action is Action.REOPEN:
                     current = current.model_copy(update={"tentative": command.tentative})
             changed = current is not None
@@ -814,6 +883,53 @@ class ObligationService:
             self._repo.insert_event(conn, cancelled, current.state, "owner_dismissed", None, ())
             self._repo.cancel_reminders(conn, ctx.owner_id, cancelled.obligation_id, None)
             return cancelled
+
+    def cancel_unattended(
+        self,
+        ctx: TrustedContext,
+        obligation_id: str,
+        *,
+        expected_revision: int,
+        reason: str,
+        now: datetime,
+    ) -> bool:
+        """Cancel a suggestion nobody decided (the stale-suggestion sweep and the one-time tidy).
+
+        Only the worker does this, and only to an extracted obligation that is still proposed or
+        active: never to one the owner wrote. Returns False, changing nothing, when the
+        obligation is gone, not eligible or changed since it was read (`stale_revision`): the
+        sweep skips it and never forces."""
+        if ctx.channel is not TrustedChannel.WORKER:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "only the worker expires suggestions")
+        if reason not in {"expired_unanswered", "stale_on_arrival"}:
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown expiry reason")
+        with self._store.writer.transaction() as conn:
+            current = self._repo.get(conn, ctx.owner_id, obligation_id)
+            if (
+                current is None
+                or current.state not in {ObligationState.PROPOSED, ObligationState.ACTIVE}
+                or is_owner_authored(current)
+                or _owner_engaged(conn, current)
+            ):
+                return False
+            try:
+                cancelled = current.transitioned(
+                    TransitionCommand(
+                        obligation_id=current.obligation_id,
+                        expected_revision=expected_revision,
+                        to_state=ObligationState.CANCELLED,
+                        reason=reason,
+                        requested_at=max(now, current.updated_at),
+                    )
+                )
+            except PaError as exc:
+                if exc.category is ErrorCategory.STALE_REVISION:
+                    return False
+                raise
+            self._repo.update(conn, cancelled, current.revision)
+            self._repo.insert_event(conn, cancelled, current.state, reason, None, ())
+            self._repo.cancel_reminders(conn, ctx.owner_id, cancelled.obligation_id, None)
+            return True
 
     # --- receipt-driven closure (D6.4) ------------------------------------------------------
 

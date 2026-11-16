@@ -81,6 +81,7 @@ from pa.memory.agenda import AgendaEvent, AgendaReader
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Exchange
 from pa.memory.notes import NoteKind, OwnerNotes
+from pa.memory.temporal import last_day
 from pa.obligations.service import is_owner_authored
 from pa.ops.setup_steps import SETUP_STEPS, STEP_OF_SOURCE
 from pa.skills.registry import SkillRegistry
@@ -288,7 +289,7 @@ def due_text(due: TimeWindow) -> str:
     moment = due.end or due.start
     if moment is not None:
         return local_text(moment)
-    day = due.end_day or due.start_day
+    day = last_day(due)  # `end_day` is exclusive: printing it showed every day task a day late
     if day is not None:
         return f"{day:%Y-%m-%d} (date only)"
     return "no date"

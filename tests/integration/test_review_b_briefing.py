@@ -15,6 +15,7 @@ from pa.channel.briefing import (
     digest_prompt,
     foreign_content,
 )
+from pa.channel.owner_text import task_handle
 from pa.core.ids import EventId
 from pa.db.retention import erase_event_body
 from tests.integration.d6_support import World, rows
@@ -64,7 +65,7 @@ async def test_a_reply_with_a_link_a_command_or_something_foreign_falls_back(
 
 async def test_a_reply_that_names_only_what_the_digest_holds_is_sent(w: World) -> None:
     due_today(w)
-    reply = f"Good morning. {w.obligation_id} is due today."
+    reply = f"Good morning. {task_handle(w.obligation_id)} is due today."
     model = Scripted(reply)
     model.faithful = False  # the reply already holds the ID; the helper must not append it again
     report = await deliver(w, model)

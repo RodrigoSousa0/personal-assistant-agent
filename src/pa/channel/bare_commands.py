@@ -30,7 +30,7 @@ import sqlite3
 from datetime import datetime
 
 from pa.channel.commands import MAX_PROPOSED_SHOWN, MAX_TASKS_SHOWN, due_text
-from pa.channel.owner_text import GLYPHS, Marker
+from pa.channel.owner_text import GLYPHS, Marker, task_handle
 from pa.cli.voice import source_name
 from pa.core.models import ConnectionState, Obligation, ObligationState, TrustedContext
 from pa.core.results import PaError
@@ -48,7 +48,7 @@ BARE_COMMANDS = frozenset(
 )
 _BARE = re.compile(r"/([a-z]+)")
 # `/snooze <id>` with no time: the ID is a charset-bound token and is never echoed.
-_SNOOZE_WITHOUT_TIME = re.compile(r"/snooze [A-Za-z0-9_.-]{1,128}")
+_SNOOZE_WITHOUT_TIME = re.compile(r"/snooze #?[A-Za-z0-9_.-]{1,128}")
 _SITES_WITHOUT_ARGUMENT = re.compile(r"/sites (add|remove|confirm)")
 MAX_SITES_SHOWN = 10
 MAX_ACTIONS_SHOWN = 5
@@ -56,12 +56,14 @@ MAX_CONNECTIONS_SHOWN = 10
 
 
 def _line(word: str, obligation: Obligation) -> str:
-    """`/done obl_seed_1 \u00b7 2026-10-27 10:00`: the command the owner can copy as it stands, the
+    """`/done #seed_1 \u00b7 2026-10-27 10:00`: the command the owner can copy as it stands, the
     due date, and a marker for a task that waits for the owner. No title."""
     marker = (
         " " + GLYPHS[Marker.WAITING][0] if obligation.state is ObligationState.WAITING_USER else ""
     )
-    return f"/{word} {obligation.obligation_id} \u00b7 {due_text(obligation.due)}{marker}"
+    return (
+        f"/{word} {task_handle(obligation.obligation_id)} \u00b7 {due_text(obligation.due)}{marker}"
+    )
 
 
 def _tasks(

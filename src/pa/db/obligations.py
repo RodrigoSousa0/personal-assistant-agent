@@ -433,3 +433,28 @@ class ObligationRepository:
             )
             for r in rows
         )
+
+
+def find_ids_by_prefix(
+    conn: sqlite3.Connection,
+    owner_id: OwnerId,
+    prefix: str,
+    states: Sequence[ObligationState] | None = None,
+    limit: int = 3,
+) -> list[str]:
+    """IDs of this owner's obligations whose ID starts with `obl_` and `prefix` (D11.10), in ID
+    order, at most `limit`, optionally only in `states`. Read-only; the owner is part of the
+    query, so another owner's obligation never matches. `%`, `_` and the escape character in
+    `prefix` are escaped, so the caller's text is only ever literal."""
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    sql = (
+        "SELECT obligation_id FROM obligations WHERE owner_id = ?"
+        " AND obligation_id LIKE ? ESCAPE '\\'"
+    )
+    args: list[object] = [owner_id, f"obl\\_{escaped}%"]
+    if states is not None:
+        sql += f" AND state IN ({','.join('?' for _ in states)})"
+        args.extend(state.value for state in states)
+    sql += " ORDER BY obligation_id LIMIT ?"
+    args.append(limit)
+    return [row["obligation_id"] for row in conn.execute(sql, args).fetchall()]

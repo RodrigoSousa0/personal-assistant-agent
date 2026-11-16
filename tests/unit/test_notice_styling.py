@@ -97,22 +97,20 @@ DAY = TimeWindow(start_day=date(2026, 12, 20), end_day=date(2026, 12, 21), uncer
 # --- new task ---------------------------------------------------------------------------------
 
 
-def test_an_invitation_has_a_code_only_first_line_the_title_and_the_id_once_last() -> None:
+def test_an_invitation_has_a_code_only_first_line_and_the_title_and_no_id() -> None:
     notice = render_new_task_notice(task(DAY))
 
-    assert notice.text == (
-        "\U0001f195 ✈️ Invitation · due 2026-12-20\n"
-        "Christmas in Lisbon\n"
-        "\n"
-        "obl_859af54122b84437ae1ba0872ae7dbbd"
-    )
+    assert notice.text == "✈️ Suggested task · due 2026-12-20\nChristmas in Lisbon"
     assert spans(notice) == [
-        ("strong", "Invitation"),
+        ("strong", "Suggested task"),
         ("date", "2026-12-20"),
         ("strong", "Christmas in Lisbon"),
-        ("code", "obl_859af54122b84437ae1ba0872ae7dbbd"),
     ]
-    assert notice.text.count("obl_859af54122b84437ae1ba0872ae7dbbd") == 1
+    assert (
+        "obl_" not in notice.text
+        and "#859af5" not in notice.text
+        and "\U0001f195" not in notice.text
+    )
     assert "/accept" not in notice.text and "/dismiss" not in notice.text  # the buttons do that
 
 
@@ -121,14 +119,14 @@ def test_an_active_task_reads_new_task_and_an_unresolved_date_says_so() -> None:
         task(TimeWindow(label="sometime", uncertain=True), state=ObligationState.ACTIVE)
     )
 
-    assert notice.text.split("\n")[0] == "\U0001f195 ✈️ New task · date unclear"
+    assert notice.text.split("\n")[0] == "✈️ New task · date unclear"
     assert not any(mark == "date" for mark, _ in spans(notice))
 
 
 def test_the_kind_other_gets_a_pin_and_no_word() -> None:
     notice = render_new_task_notice(task(DAY, kind=ObligationKind.OTHER))
 
-    assert notice.text.startswith("\U0001f195 \U0001f4cc Invitation")
+    assert notice.text.startswith("\U0001f4cc Suggested task")
 
 
 @pytest.mark.parametrize(
@@ -144,10 +142,9 @@ def test_a_title_from_a_source_is_text_and_never_an_entity(title: str) -> None:
     notice = render_new_task_notice(task(DAY, title=title))
     marks = spans(notice)
 
-    # Exactly the spans code drew: the headline, the date, the title as a whole, the ID.
-    assert [mark for mark, _ in marks] == ["strong", "date", "strong", "code"]
+    # Exactly the spans code drew: the headline, the date, the title as a whole.
+    assert [mark for mark, _ in marks] == ["strong", "date", "strong"]
     assert marks[2][1] == title
-    assert marks[3][1] == "obl_859af54122b84437ae1ba0872ae7dbbd"
 
 
 def test_a_title_with_line_breaks_stays_one_line() -> None:
@@ -156,13 +153,12 @@ def test_a_title_with_line_breaks_stays_one_line() -> None:
     assert notice.text.split("\n")[1] == "Line one Line two"
 
 
-def test_minimal_mode_keeps_the_first_and_the_last_line_only() -> None:
+def test_a_new_task_notice_has_two_lines_and_no_handle() -> None:
     notice = render_new_task_notice(task(DAY, title="A secret title"))
 
-    sent = _first_and_last(notice.text)
-    assert "secret" not in sent
-    assert sent.split("\n")[0] == notice.text.split("\n")[0]
-    assert sent.endswith("obl_859af54122b84437ae1ba0872ae7dbbd")
+    lines = notice.text.split("\n")
+    assert len(lines) == 2 and lines[1] == "A secret title"
+    assert "#859af5" not in notice.text
 
 
 def test_the_overflow_is_a_count_and_one_command() -> None:
@@ -236,12 +232,12 @@ def test_the_digest_lists_one_task_per_line_with_the_id_last_and_no_titles() -> 
     assert text.text == (
         "⏰ 2 reminders came due together\n"
         "\n"
-        "✈️ Due 2026-10-27 · obl_seed_1\n"
-        "\U0001f4cc Date unclear · obl_seed_2\n"
+        "✈️ Due 2026-10-27 · #seed_1\n"
+        "\U0001f4cc Date unclear · #seed_2\n"
         "\n"
         "/tasks"
     )
-    assert [t for m, t in spans(text) if m == "code"] == ["obl_seed_1", "obl_seed_2", "/tasks"]
+    assert [t for m, t in spans(text) if m == "code"] == ["#seed_1", "#seed_2", "/tasks"]
 
 
 # --- approval ---------------------------------------------------------------------------------
@@ -332,16 +328,16 @@ TASKS_REPLY = (
     "Open tasks · 2\n"
     "\n"
     "1. Call the plumber about the kitchen tap\n"
-    "   2026-10-27 10:00 · obl_seed_1\n"
+    "   2026-10-27 10:00 · #seed_1\n"
     "2. \U0001f449 Renew the car insurance\n"
-    "   2026-10-31 17:30 · obl_seed_4\n"
+    "   2026-10-31 17:30 · #seed_4\n"
     "\n"
     "Proposed · 1\n"
     "\n"
     "3. Team offsite\n"
-    "   no date · obl_seed_6\n"
+    "   no date · #seed_6\n"
     "\n"
-    "/accept <id>  /dismiss <id>  /done <id>"
+    "/done #seed_1  /accept #seed_6  /dismiss #seed_6"
 )
 
 
@@ -352,14 +348,14 @@ def test_minimal_mode_keeps_numbers_dates_and_ids_and_drops_the_titles() -> None
     assert sent.splitlines() == [
         "Open tasks · 2",
         "",
-        "1. 2026-10-27 10:00 · obl_seed_1",
-        "2. 2026-10-31 17:30 · obl_seed_4",
+        "1. 2026-10-27 10:00 · #seed_1",
+        "2. 2026-10-31 17:30 · #seed_4",
         "",
         "Proposed · 1",
         "",
-        "3. no date · obl_seed_6",
+        "3. no date · #seed_6",
         "",
-        "/accept <id>  /dismiss <id>  /done <id>",
+        "/done #seed_1  /accept #seed_6  /dismiss #seed_6",
     ]
 
 
@@ -370,9 +366,7 @@ def test_minimal_mode_drops_a_line_that_is_not_a_recognised_shape() -> None:
 
 
 def test_a_title_that_imitates_a_detail_line_leaks_nothing_in_minimal_mode() -> None:
-    reply = (
-        "Open tasks · 1\n\n1. secret\n   2026-10-27 10:00 · obl_seed_1\n2. x\n   evil · words here"
-    )
+    reply = "Open tasks · 1\n\n1. secret\n   2026-10-27 10:00 · #seed_1\n2. x\n   evil · words here"
 
     sent = minimal_reply(reply)
 
@@ -408,15 +402,15 @@ def test_the_briefing_fallback_is_grouped_with_each_id_last_as_code() -> None:
         "all day Holiday\n"
         "\n"
         "Due today\n"
-        "✈️ Call the plumber · 2026-11-02 · obl_seed_1\n"
+        "✈️ Call the plumber · 2026-11-02 · #seed_1\n"
         "\n"
         "Waiting for you\n"
-        "\U0001f449 Team offsite · obl_seed_2\n"
+        "\U0001f449 Team offsite · #seed_2\n"
         "\n"
         "Sources\n"
         "⚠️ Gmail: sync failing"
     )
-    assert [t for m, t in spans(text) if m == "code"] == ["obl_seed_1", "obl_seed_2"]
+    assert [t for m, t in spans(text) if m == "code"] == ["#seed_1", "#seed_2"]
 
 
 def test_the_briefing_fallback_in_portuguese_uses_the_catalogue() -> None:
@@ -444,8 +438,8 @@ def test_the_prepared_notice_first_and_last_line_are_the_minimal_form() -> None:
 
     lines = notice.text.split("\n")
     assert lines[0] == "✈️ Task prepared · more context needed"
-    assert lines[-1] == "/why obl_859af54122b84437ae1ba0872ae7dbbd"
-    assert notice.text.count("obl_859af54122b84437ae1ba0872ae7dbbd") == 1
-    assert spans(notice)[-1] == ("code", "/why obl_859af54122b84437ae1ba0872ae7dbbd")
+    assert lines[-1] == "/why #859af5"
+    assert "obl_" not in notice.text
+    assert spans(notice)[-1] == ("code", "/why #859af5")
     sent = _first_and_last(notice.text)
     assert sent.split("\n")[0] == lines[0] and sent.endswith(lines[-1])

@@ -119,11 +119,13 @@ def test_mask_id_keeps_at_most_forty_percent(value: int, expected: str) -> None:
 def test_short_ids_grow_until_unique() -> None:
     a = "obl_3f2a9c1111111111"
     b = "obl_3f2a9c2222222222"
-    assert short_id(a) == "obl_3f2a9c"
-    assert short_id(a, [a, b]) == "obl_3f2a9c1"
-    assert short_id(b, [a, b]) == "obl_3f2a9c2"
+    assert short_id(a) == "#3f2a9c"  # a task shows as its handle (D11.10)
+    assert short_id(a, [a, b]) == "#3f2a9c1"
+    assert short_id(b, [a, b]) == "#3f2a9c2"
+    act = "act_3f2a9c1111111111"
+    assert short_id(act) == "act_3f2a9c"  # other IDs keep their prefix
     assert short_id("plain") == "plain"[:6]
-    assert short_id("obl_ab") == "obl_ab"
+    assert short_id("obl_ab") == "#ab"
 
 
 def test_plural() -> None:

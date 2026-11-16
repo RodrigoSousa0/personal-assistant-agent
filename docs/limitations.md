@@ -38,3 +38,13 @@ state in `docs/delivery/status.md` and the v1 limitations in [release-v1.md](rel
   reviewed or signed off by him.
 - No hidden gold exists in the repository; the four `sim/development/` cases are development
   cases visible to both partners by design.
+- A mail from history about something still coming but with no date John AI can read is skipped
+  when John first saw it, if it was already older than `PA_TRIAGE_UNDATED_MAX_AGE_DAYS` (14 days).
+  A message about a date that is already over when John reads it never becomes a task, even a
+  fresh one (an overdue bill included), and it does not update a task John already has; the
+  owner can still ask for the task in the chat.
+- A day and month with no year that fell within the last 90 days means that past day, so it
+  makes no task: "Mum's birthday on 5 November" read on the 9th is skipped (after 90 days the
+  same words mean next year's date), and an ambiguous "05/11" read after 5 November is taken as
+  the 5th. In the chat, "remind me on 5 November" said on the 9th is refused as unclear rather
+  than set for next year; name the year.

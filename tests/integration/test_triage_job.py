@@ -130,6 +130,7 @@ def add(
     handle: str = "contact",
     chat: str = "chat_a",
     zone: str | None = "Europe/Brussels",
+    seen_after: timedelta = timedelta(0),
 ) -> Any:
     count = len(store.events.list_events(ctx(owner)))
     at = T0 + timedelta(minutes=minute, seconds=count)
@@ -145,7 +146,7 @@ def add(
         provider_principal="synthetic",
         resource_id=chat,
         author_handle=handle,
-        observed_at=at,
+        observed_at=at + seen_after,  # when John first saw it: late for a first mailbox read
         content_hash=content_hash(text),
         anchor=TemporalAnchor(
             precision=TemporalPrecision.INSTANT,
@@ -157,7 +158,7 @@ def add(
     store.events.record_source_event(ctx(owner), event, text)
     windows = WindowRepository(store.db)
     window = windows.admit_event(ctx(owner), event.event_id).window
-    windows.close_due_windows(ctx(owner), at + timedelta(seconds=60))
+    windows.close_due_windows(ctx(owner), at + seen_after + timedelta(seconds=60))
     return windows.get_window(ctx(owner), window.window_id)
 
 
@@ -1733,3 +1734,101 @@ async def test_a_failure_under_the_new_recovery_rule_is_not_requeued_again(store
     add(store, "Outra", handle="owner_handle", chat="chat_b")
     fail_like_before_the_fix(store, stage="recovery", message=LOST_CALL_NO_ROOM_MESSAGE)
     assert requeue_recovery(store) == 0
+
+
+# --- D3.x: old mail makes no task ------------------------------------------------------------
+
+
+def future_answer(when: str) -> str:
+    return answer("tentative", when)
+
+
+@pytest.mark.anyio
+async def test_old_mail_about_a_past_date_links_nothing_records_the_reason_and_completes(
+    store: Store,
+) -> None:
+    add(store, "Entrego amanhã, prometo.", handle="owner_handle", seen_after=timedelta(days=60))
+    sixty_days_on = VirtualClock(T0 + timedelta(days=60, hours=1))
+    jobs, linker, calls = await run(store, [future_answer("amanhã")], clock=sixty_days_on)
+    assert len(calls) == 1  # one call: the model is asked once and never again
+    assert not linker.commands
+    assert jobs[0].state is JobState.SUCCEEDED
+    record = records(store)[0]
+    assert record.outcome.status == "completed" and record.outcome.failure is None
+    assert record.outcome.failure_stage == "skipped:stale_past_due"
+    # A second pass over the same window does not prompt again.
+    _, _, again = await run(store, [future_answer("amanhã")], clock=sixty_days_on)
+    assert again == []
+
+
+@pytest.mark.anyio
+async def test_old_mail_about_a_future_date_is_linked(store: Store) -> None:
+    add(store, "Voo a 25 December 2026, sim.", handle="owner_handle", seen_after=timedelta(days=60))
+    sixty_days_on = VirtualClock(T0 + timedelta(days=60, hours=1))
+    _, linker, calls = await run(store, [future_answer("25 December 2026")], clock=sixty_days_on)
+    assert len(calls) == 1 and len(linker.commands) == 1
+    assert records(store)[0].outcome.failure_stage is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("days", "linked"), [(20, 0), (10, 1)])
+async def test_old_undated_mail_is_skipped_after_fourteen_days(
+    store: Store, days: int, linked: int
+) -> None:
+    add(store, "Sim, no Natal.", handle="owner_handle", seen_after=timedelta(days=days))
+    _, linker, _ = await run(
+        store, [answer()], clock=VirtualClock(T0 + timedelta(days=days, hours=1))
+    )
+    assert len(linker.commands) == linked
+    assert records(store)[0].outcome.failure_stage == (
+        None if linked else "skipped:stale_old_undated"
+    )
+
+
+@pytest.mark.anyio
+async def test_live_mail_about_a_date_just_gone_makes_no_task(store: Store) -> None:
+    """9 Nov: no outdated tasks, however fresh the message."""
+    add(store, "Pagar 2026-10-22, ups.", handle="owner_handle")
+    jobs, linker, calls = await run(store, [future_answer("2026-10-22")])
+    assert len(calls) == 1 and not linker.commands
+    assert jobs[0].state is JobState.SUCCEEDED
+    assert records(store)[0].outcome.failure_stage == "skipped:stale_past_due"
+
+
+@pytest.mark.anyio
+async def test_a_cancellation_from_old_mail_is_still_linked(store: Store) -> None:
+    add(store, "Cancelado, o Natal.", handle="owner_handle", seen_after=timedelta(days=60))
+    _, linker, _ = await run(
+        store, [answer("cancelled")], clock=VirtualClock(T0 + timedelta(days=60, hours=1))
+    )
+    assert [c.intent for c in linker.commands] == ["cancel"]
+
+
+@pytest.mark.anyio
+async def test_mail_seen_live_but_processed_days_later_is_still_linked_when_the_due_is_ahead(
+    store: Store,
+) -> None:
+    """The model was down for ten days: the due resolves against the message's own time and is
+    still ahead at processing, so the task is made."""
+    add(store, "Voo a 25 December 2026.", handle="owner_handle", seen_after=timedelta(hours=1))
+    _, linker, _ = await run(
+        store,
+        [future_answer("25 December 2026")],
+        clock=VirtualClock(T0 + timedelta(days=10, hours=1)),
+    )
+    assert len(linker.commands) == 1
+
+
+@pytest.mark.anyio
+async def test_mail_seen_live_but_processed_days_later_is_skipped_when_the_due_is_over(
+    store: Store,
+) -> None:
+    """Same backlog, but "amanhã" (25 Oct) is over by processing: no task, one model call, and
+    the job completes (9 Nov: the age at first sight no longer excuses a dated past due)."""
+    add(store, "Entrego amanhã.", handle="owner_handle", seen_after=timedelta(hours=1))
+    jobs, linker, calls = await run(
+        store, [future_answer("amanhã")], clock=VirtualClock(T0 + timedelta(days=10, hours=1))
+    )
+    assert len(calls) == 1 and not linker.commands
+    assert jobs[0].state is JobState.SUCCEEDED
+    assert records(store)[0].outcome.failure_stage == "skipped:stale_past_due"

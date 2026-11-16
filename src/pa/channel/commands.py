@@ -48,6 +48,7 @@ from pa.channel.owner_router import (
 )
 from pa.channel.owner_text import (
     GLYPHS,
+    LONG_HANDLE_CHARS,
     WHY_MARK,
     Mark,
     Marker,
@@ -55,6 +56,8 @@ from pa.channel.owner_text import (
     StyledBuilder,
     due_plain,
     label,
+    task_handle,
+    task_handles,
     when_plain,
 )
 from pa.channel.result_lines import one_line
@@ -67,6 +70,7 @@ from pa.channel.status import (
     recorded_feedback,
     stored_event_identity,
 )
+from pa.channel.task_refs import task_ref_start
 from pa.cli.voice import source_name
 from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE
@@ -104,6 +108,7 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.jobs import JobRepository
+from pa.db.obligations import find_ids_by_prefix
 from pa.db.retention import dropped_text_notes
 from pa.db.store import Store
 from pa.memory.conversation import ConversationLog
@@ -552,6 +557,7 @@ class OwnerCommandHandler:
         )
         builder = StyledBuilder()
         number = 0
+        handles = task_handles(o.obligation_id for o in (*shown_open, *shown_proposed))
         groups = (
             (label("open_tasks"), open_ones, shown_open),
             (label("proposed"), proposed, shown_proposed),
@@ -564,11 +570,20 @@ class OwnerCommandHandler:
             builder.add(heading, Mark.STRONG).add(f" \u00b7 {len(everyone)}")
             for obligation in shown:
                 number += 1
-                _task_entry(builder, number, obligation)
+                _task_entry(builder, number, obligation, handles[obligation.obligation_id])
             if len(everyone) > len(shown):
                 builder.add(f"\n+{len(everyone) - len(shown)} {label('more')}")
+        # The footer shows each command with a real handle from the list, so the owner can see
+        # the shape and copy it: `/done` for the first open task, `/accept` and `/dismiss` for
+        # the first invited one. Commands are code, so the line is the same in every language.
+        footer: list[str] = []
+        if shown_open:
+            footer.append(f"/done {handles[shown_open[0].obligation_id]}")
+        if shown_proposed:
+            handle = handles[shown_proposed[0].obligation_id]
+            footer.extend((f"/accept {handle}", f"/dismiss {handle}"))
         builder.add("\n\n")
-        for index, command in enumerate(("/accept <id>", "/dismiss <id>", "/done <id>")):
+        for index, command in enumerate(footer):
             builder.add("  " if index else "").add(command, Mark.CODE)
         return builder.build()
 
@@ -587,7 +602,9 @@ class OwnerCommandHandler:
         if services is None:
             return CommandResult(executed=False, reply="Command recognised; not available yet.")
         service = ObligationService(services.store)
-        obligation = service.get_obligation(ctx, decision.obligation_id)
+        obligation = _find_task(services.store, service, ctx, decision.obligation_id)
+        if isinstance(obligation, CommandResult):
+            return obligation  # two tasks start the same: the reply lists their longer handles
         if obligation is None:
             # The same reply for an unknown ID and another owner's: it does not echo the ID.
             return CommandResult(executed=False, reply=NOT_FOUND_TEXT)
@@ -606,7 +623,7 @@ class OwnerCommandHandler:
         if obligation.state is not ObligationState.PROPOSED:
             return _warning(
                 f"{label('not_waiting')} \u2014 {label('it_is')} {_state_word(obligation.state)}.",
-                obligation.obligation_id,
+                task_handle(obligation.obligation_id),
             )
         accept = decision.kind is ObligationDecisionKind.ACCEPT
         try:
@@ -629,13 +646,13 @@ class OwnerCommandHandler:
             styled = _short_reply(
                 "\U0001f44d",
                 f"{label('accepted')} \u2014 {label('now_open_task')}",
-                decided.obligation_id,
+                task_handle(decided.obligation_id),
             )
         else:
             styled = _short_reply(
                 "\U0001f5d1\ufe0f",
                 f"{label('dismissed')} \u2014 {label('not_tracked')}",
-                decided.obligation_id,
+                task_handle(decided.obligation_id),
             )
         return CommandResult(executed=True, reply=styled.text, styled=styled)
 
@@ -657,7 +674,7 @@ class OwnerCommandHandler:
         if obligation.state not in COMPLETABLE_STATES:
             return _warning(
                 f"{label('it_is')} {_state_word(obligation.state)}, {label('not_active_task')}.",
-                oid,
+                task_handle(oid),
             )
         digest = hashlib.sha256(decision.provider_message_id.encode("utf-8")).hexdigest()[:32]
         try:
@@ -674,7 +691,7 @@ class OwnerCommandHandler:
             raise PaError(
                 ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
             ) from exc
-        styled = _short_reply(Marker.DONE, label("done"), done.obligation_id)
+        styled = _short_reply(Marker.DONE, label("done"), task_handle(done.obligation_id))
         return CommandResult(executed=True, reply=styled.text, styled=styled)
 
     @staticmethod
@@ -698,7 +715,7 @@ class OwnerCommandHandler:
             return _warning(
                 f"{label('it_is')} {_state_word(obligation.state)}, "
                 f"{label('no_reminder_to_move')}.",
-                oid,
+                task_handle(oid),
             )
         if decision.when is None or decision.sent_at is None:  # the decision's own invariant
             raise PaError(ErrorCategory.INVALID_INPUT, "a snooze names when")
@@ -724,7 +741,7 @@ class OwnerCommandHandler:
                 ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
             ) from exc
         builder = StyledBuilder().add(f"{GLYPHS[Marker.REMINDER][0]} {label('snoozed_until')} ")
-        builder.moment(moved.run_at).add("\n").add(oid, Mark.CODE)
+        builder.moment(moved.run_at).add("\n").add(task_handle(oid), Mark.CODE)
         styled = builder.build()
         return CommandResult(executed=True, reply=styled.text, styled=styled)
 
@@ -745,7 +762,7 @@ class OwnerCommandHandler:
         styled = _short_reply(
             "\U0001f5d1\ufe0f",
             f"{label('dismissed')} \u2014 {label('not_tracked')}",
-            gone.obligation_id,
+            task_handle(gone.obligation_id),
         )
         return CommandResult(executed=True, reply=styled.text, styled=styled)
 
@@ -757,8 +774,10 @@ class OwnerCommandHandler:
         obligation = (
             None
             if not argument
-            else ObligationService(services.store).get_obligation(ctx, argument)
+            else _find_task(services.store, ObligationService(services.store), ctx, argument)
         )
+        if isinstance(obligation, CommandResult):
+            return obligation
         if obligation is None:
             # The same reply for an unknown ID and another owner's: it does not echo the ID.
             return CommandResult(True, NOT_FOUND_TEXT)
@@ -797,7 +816,7 @@ class OwnerCommandHandler:
                 builder.add(str(action_id), Mark.CODE)
             if len(found) > MAX_ACTIONS_SHOWN:
                 builder.add(f"\n\u2022 +{len(found) - MAX_ACTIONS_SHOWN} {label('more')}")
-        builder.add("\n\n").add(obligation.obligation_id, Mark.CODE)
+        builder.add("\n\n").add(task_handle(obligation.obligation_id), Mark.CODE)
         return _styled_result(builder.build())
 
     # --- connection state --------------------------------------------------------------------
@@ -1001,6 +1020,47 @@ def _styled_result(styled: Styled) -> CommandResult:
     return CommandResult(True, styled.text, styled=styled)
 
 
+_DECIDABLE = (
+    ObligationState.PROPOSED,
+    ObligationState.ACTIVE,
+    ObligationState.WAITING_USER,
+    ObligationState.WAITING_EXTERNAL,
+    ObligationState.BLOCKED,
+)
+MAX_AMBIGUOUS_SHOWN = 3
+
+
+def _find_task(
+    store: Store, service: ObligationService, ctx: TrustedContext, typed: str
+) -> Obligation | CommandResult | None:
+    """The owner's obligation that `typed` names: the full ID, `#859af5` or a longer start of it
+    (D11.10). Only this owner's obligations are read, so another owner's never matches.
+
+    A full ID is read directly. A start is looked up by prefix, among the tasks that can still be
+    decided first: closed ones count only when no open one matches, so a finished task does not
+    shadow a live one. Nothing found is None (the reply does not echo what was typed); two or
+    more is a reply that lists their longer handles, so the owner has something to type."""
+    exact = service.get_obligation(ctx, typed)
+    if exact is not None:
+        return exact
+    start = task_ref_start(typed)
+    if start is None:
+        return None
+    with store.db.reader() as conn:
+        found = find_ids_by_prefix(
+            conn, ctx.owner_id, start, _DECIDABLE, limit=MAX_AMBIGUOUS_SHOWN
+        ) or find_ids_by_prefix(conn, ctx.owner_id, start, None, limit=MAX_AMBIGUOUS_SHOWN)
+    if not found:
+        return None
+    if len(found) == 1:
+        return service.get_obligation(ctx, found[0])
+    builder = StyledBuilder().add(f"{GLYPHS[Marker.UNKNOWN][0]} {label('ambiguous_task')}\n")
+    for index, oid in enumerate(found):
+        builder.add("  " if index else "").add(f"#{oid[4:][:LONG_HANDLE_CHARS]}", Mark.CODE)
+    styled = builder.build()
+    return CommandResult(executed=False, reply=styled.text, styled=styled)
+
+
 def _short_reply(marker: Marker | str, text: str, ident: str) -> Styled:
     """`<marker> <text>`, then the ID once, last, as code."""
     glyph = GLYPHS[marker][0] if isinstance(marker, Marker) else marker
@@ -1018,7 +1078,7 @@ def _only_proposed(oid: str) -> CommandResult:
     styled = (
         StyledBuilder()
         .add(f"{GLYPHS[Marker.UNKNOWN][0]} {label('only_proposed')} {label('nothing_changed')}.\n")
-        .add(f"/accept {oid}", Mark.CODE)
+        .add(f"/accept {task_handle(oid)}", Mark.CODE)
         .build()
     )
     return CommandResult(executed=False, reply=styled.text, styled=styled)
@@ -1081,7 +1141,7 @@ def _source_line(
     return f"{name} \u00b7 {label('last_read')} {when_plain(connection.last_published_at)}"
 
 
-def _task_entry(builder: StyledBuilder, number: int, obligation: Obligation) -> None:
+def _task_entry(builder: StyledBuilder, number: int, obligation: Obligation, handle: str) -> None:
     """`1. <title>` and, indented, `<due> \u00b7 <id>`. The title is one cleaned line of at most
     `MAX_TITLE_LIST_CHARS`; a marker stands for a task that needs the owner."""
     title = one_line(obligation.title) or label("untitled")
@@ -1090,7 +1150,7 @@ def _task_entry(builder: StyledBuilder, number: int, obligation: Obligation) -> 
     marker = _STATE_MARKERS.get(obligation.state)
     glyph = "" if marker is None else f"{GLYPHS[marker][0]} "
     builder.add(f"\n{number}. {glyph}{title}\n   ")
-    builder.due(obligation.due).add(" \u00b7 ").add(obligation.obligation_id, Mark.CODE)
+    builder.due(obligation.due).add(" \u00b7 ").add(handle, Mark.CODE)
 
 
 def _correction_reply(fact: FactReceipt, *, repeat: bool) -> str:

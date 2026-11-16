@@ -41,6 +41,8 @@ from pa.db.store import Store
 from pa.db.windows import WindowRepository
 from pa.ingest.chat_gate import ChatAccess, ChatGate
 from pa.ingest.triage import (
+    DEFAULT_UNDATED_MAX_AGE,
+    SKIPPED_PREFIX,
     TriageContext,
     build_triage_context,
     derive_command,
@@ -181,6 +183,7 @@ async def _process(
     clock: Clock,
     worker_id: str,
     job: Job,
+    undated_max_age: timedelta,
 ) -> Job:
     episodes = EpisodeRepository(store.db)
     runs = RunRepository(store.db)
@@ -224,7 +227,9 @@ async def _process(
             context, _, _ = fit_context(context, repair=budget.repairs_used > 0)
             with store.writer.transaction() as conn:
                 runs.validate_in(conn, ctx, job.job_id, worker_id, clock.now(), _sources(context))
-            command, _ = derive_command(context, cached.output, cached.outcome.started_at)
+            command, _ = derive_command(
+                context, cached.output, cached.outcome.started_at, undated_max_age
+            )
             raise _Reused
         stage = "recovery"
         if budget.calls_used > 0 and context.new:
@@ -360,8 +365,10 @@ async def _process(
                 if output is not None:
                     break
             if output is not None:
-                command, notes = derive_command(context, output, started_at)
+                command, notes = derive_command(context, output, started_at, undated_max_age)
         stage = "publish"
+        dropped = [n for n in notes if not n.startswith(SKIPPED_PREFIX)]
+        skipped = [n for n in notes if n.startswith(SKIPPED_PREFIX)]
         outcome = RunOutcome(
             run_id=RunId(new_id("run")),
             episode_id=budget.episode_id,
@@ -381,7 +388,8 @@ async def _process(
                 for part in (
                     None if context is None else fit_stage(context.cut, context.left_out),
                     RECOVERED_AFTER_LOST_CALL if recovered else None,
-                    "quotes_dropped:" + ",".join(notes) if notes else None,
+                    "quotes_dropped:" + ",".join(dropped) if dropped else None,
+                    *skipped,
                 )
                 if part
             )
@@ -519,6 +527,7 @@ async def process_triage_jobs(
     *,
     limit: int | None = None,
     chat_gate: ChatGate | None = None,
+    undated_max_age: timedelta = DEFAULT_UNDATED_MAX_AGE,
 ) -> tuple[Job, ...]:
     """Drain only this owner's due triage-window jobs, serially; no tool/provider dispatch.
 
@@ -543,7 +552,9 @@ async def process_triage_jobs(
             if held.state is JobState.PENDING:
                 break  # the exclusions cannot be read: the rest would wait for the same file
             continue
-        done = await _process(ctx, store, model, linker, owner_handles, clock, worker_id, job)
+        done = await _process(
+            ctx, store, model, linker, owner_handles, clock, worker_id, job, undated_max_age
+        )
         completed.append(done)
         if done.state is JobState.PENDING:
             break

@@ -22,6 +22,7 @@ from pa.channel.briefing import (
     build_digest,
     deliver_briefing,
 )
+from pa.channel.owner_text import task_handle
 from pa.channel.quiet_hours import QuietHours
 from pa.core.models import RuntimeMode, TimeWindow, TrustedChannel, issue_trusted_context
 from pa.db.codec import to_text
@@ -52,7 +53,7 @@ class Scripted:
         self.prompts.append(repr(messages))
         if self.faithful and self.reply.strip():
             # A faithful model repeats the IDs and times of the digest it was given.
-            facts = re.findall(r"obl_\w+|act_\w+|\b\d\d:\d\d\b", self.prompts[-1])
+            facts = re.findall(r"#[0-9a-f]{6,8}\b|act_\w+|\b\d\d:\d\d\b", self.prompts[-1])
             self.reply = " ".join([self.reply, *dict.fromkeys(facts)])
             self.faithful = False
         return ModelResponse(parts=[TextPart(self.reply)])
@@ -98,7 +99,7 @@ async def test_the_briefing_is_one_message_in_the_models_words_and_goes_out_once
 
     assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, True)
     assert notices(w) == [model.reply]
-    assert "Due today:" in model.prompts[0] and w.obligation_id in model.prompts[0]
+    assert "Due today:" in model.prompts[0] and task_handle(w.obligation_id) in model.prompts[0]
     (action,) = rows(w.store, "SELECT state, logical_effect_key FROM actions")
     assert action["state"] == "confirmed"
     # Later passes the same day, and a restart (a new call with nothing remembered), do nothing.
@@ -143,7 +144,7 @@ async def test_a_useless_model_answer_is_replaced_by_the_code_list(w: World, rep
     report = await deliver(w, Scripted(reply))
     assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, False)
     (text,) = notices(w)
-    assert text.startswith("\U0001f4c5 Daily briefing") and w.obligation_id in text
+    assert text.startswith("\U0001f4c5 Daily briefing") and task_handle(w.obligation_id) in text
 
 
 @pytest.mark.anyio
@@ -160,7 +161,7 @@ async def test_a_message_that_leaves_the_digest_is_replaced_by_the_code_list(
     model.faithful = False
     report = await deliver(w, model)
     assert (report.outcome, report.used_model) == (BriefingOutcome.SENT, False)
-    assert w.obligation_id in notices(w)[0] and "14:30" not in notices(w)[0]
+    assert task_handle(w.obligation_id) in notices(w)[0] and "14:30" not in notices(w)[0]
 
 
 @pytest.mark.anyio
@@ -282,7 +283,10 @@ async def test_a_proposal_waits_with_its_own_notice_and_buttons(w: World) -> Non
 
     assert (report.outcome, report.follow_ups) == (BriefingOutcome.SENT, 1)
     assert len(notices(w)) == 2 and notices(w)[0] == model.reply
-    assert w.obligation_id in notices(w)[1]
+    # The follow-up has no handle line (9 Nov): it is the title, tied to the task by its action.
+    assert notices(w)[1].split("\n")[1] == "Travel home for Christmas"
+    assert "#" not in notices(w)[1] and "obl_" not in notices(w)[1]
+    assert count(w.store, "actions", "obligation_id = ?", w.obligation_id) >= 1
     payloads = [r["payload_json"] for r in rows(w.store, "SELECT payload_json FROM actions")]
     buttons = [p for p in payloads if p is not None and "buttons" in p]
     assert len(buttons) == 1

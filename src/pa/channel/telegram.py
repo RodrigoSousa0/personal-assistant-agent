@@ -123,6 +123,7 @@ from pa.channel.commands import (
 )
 from pa.channel.inbound import DEFAULT_ASK_PER_HOUR, LoopResult, OwnerChannelLoop
 from pa.channel.new_task_notices import NEW_TASK_TEMPLATE
+from pa.channel.notifications import FOLLOW_UP_TEMPLATE
 from pa.channel.owner_router import (
     DurableSeenMessages,
     OwnerChannelConfig,
@@ -1543,8 +1544,11 @@ class ReachableSeenMessages:
 
 _TASK_HEADER = re.compile(r"(?:Open tasks|Proposed) \u00b7 \d+|No open tasks\.")
 _TASK_TITLE = re.compile(r"(?P<number>\d+)\. .*")
-_TASK_DETAIL = re.compile(r"   (?P<due>.+) \u00b7 (?P<id>[A-Za-z0-9_.-]+)")
-_TASK_FOOTER = re.compile(r"/accept <id>  /dismiss <id>  /done <id>")
+_TASK_DETAIL = re.compile(r"   (?P<due>.+) \u00b7 (?P<id>#?[A-Za-z0-9_.-]+)")
+# The footer names each decision command with a real handle from the list (D11.10).
+_TASK_FOOTER = re.compile(
+    r"/(?:done|accept|dismiss) #[A-Za-z0-9_.-]*(?:  /(?:done|accept|dismiss) #[A-Za-z0-9_.-]*)*"
+)
 
 
 # The "+N more" marker `/tasks` writes, and the clip marker of `inbound.clip_reply` (D11.3b): both
@@ -1692,11 +1696,14 @@ class TelegramOwnerChannel:
             # questions, options and site between them are dropped (the buttons, where the
             # notice has them, are not part of the text and stay).
             outgoing = _first_and_last(text)
-        elif self._minimal and payload.arguments.get("template") == NEW_TASK_TEMPLATE:
-            # The first line of a new-task notice is the code-only sentence (kind, due day) and
-            # the last is the ID; the task title, which comes from the source's words, sits
-            # between them and is dropped.
-            outgoing = _first_and_last(text)
+        elif self._minimal and payload.arguments.get("template") in {
+            NEW_TASK_TEMPLATE,
+            FOLLOW_UP_TEMPLATE,
+        }:
+            # The first line of a new-task notice (also the briefing's follow-up, which reuses
+            # it) is the code-only sentence (kind, due day); the rest is the task title, which
+            # comes from the source's words, and is dropped.
+            outgoing = text.split("\n", 1)[0]
         outgoing = fit_message(outgoing)
         if not outgoing.strip():
             raise KnownNotSent("the notice has no text to send")

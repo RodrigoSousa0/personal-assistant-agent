@@ -122,9 +122,9 @@ def test_a_new_obligation_is_announced_once_with_its_kind_id_and_title_and_none_
 
     assert report.delivered == 1
     (text,) = sent(w)
-    assert text == (
-        f"\U0001f195 \u2708\ufe0f New task \u00b7 date unclear\n{TITLE}\n\n{w.obligation_id}"
-    )
+    # Two lines, the title second, and no handle or ID line (9 Nov).
+    assert text == f"\u2708\ufe0f New task \u00b7 date unclear\n{TITLE}"
+    assert "obl_" not in text and "#" not in text
     assert "Natal" not in text  # the title is shown, the source's due wording is not
     (action,) = rows(w.store, "SELECT state, capability, obligation_id FROM actions")
     assert (action["state"], action["capability"]) == ("confirmed", "notify_owner")
@@ -176,9 +176,10 @@ def test_an_invited_obligation_names_both_commands(w: World) -> None:
     send(w)
 
     text = sent(w)[-1]
-    assert text == (
-        f"\U0001f195 \U0001f465 Invitation \u00b7 due 2026-10-30\n{INVITED_TITLE}\n\n{invited_id}"
-    )
+    assert text == f"\U0001f465 Suggested task \u00b7 due 2026-10-30\n{INVITED_TITLE}"
+    # The notice is tied to its obligation by the action row, not by any ID text.
+    ids = [r["obligation_id"] for r in rows(w.store, "SELECT obligation_id FROM actions")]
+    assert invited_id in ids
     assert not text.startswith("/")  # a notice can never be mistaken for a command
 
 
@@ -312,12 +313,12 @@ async def test_the_supervisor_announces_a_new_obligation_once_across_ticks_and_r
 
     notices = [r.text for r in channel.adapter.log if is_notice(r.text)]
     reminders = [r.text for r in channel.adapter.log if r.text.startswith("\u23f0 Possible task")]
-    assert len(notices) == 1 and notices[0].startswith(
-        "\U0001f195 \u2708\ufe0f New task \u00b7 date unclear\n"
-    )
+    assert notices == [f"\u2708\ufe0f New task \u00b7 date unclear\n{TITLE}"]
     assert len(reminders) == 1  # the 08:00 digest reminder is a different message
-    assert TITLE in notices[0].split("\n")[1]
-    assert world.obligation_id in notices[0]
+    notify = rows(
+        world.store, "SELECT obligation_id FROM actions WHERE capability = 'notify_owner'"
+    )
+    assert world.obligation_id in [r["obligation_id"] for r in notify]
 
 
 @pytest.mark.anyio
@@ -347,8 +348,10 @@ OVERFLOW_LINE = re.compile("\U0001f195 \\+(\\d+) more new tasks?\n\n/tasks")
 
 
 def is_notice(text: str) -> bool:
-    """A new-task notice, not the overflow line: both start with the new marker."""
-    return text.startswith("\U0001f195") and not text.startswith("\U0001f195 +")
+    """A new-task notice, not the overflow line (which keeps the new marker) or a reminder: the
+    headline of a notice is `Suggested task` or `New task`."""
+    first = text.split("\n")[0]
+    return "Suggested task" in first or "New task" in first
 
 
 def flood(w: World, count: int, *, first: int = 0) -> list[str]:
@@ -454,7 +457,11 @@ def test_a_new_obligation_after_the_line_is_announced_once_the_hour_has_passed(w
     w.clock.advance(timedelta(minutes=61))
     run_passes(w, 5, per_hour=3)
     announced = [text for text in sent(w)[4:] if is_notice(text)]
-    assert len(announced) == 2 and all(any(i in text for i in late) for text in announced)
+    assert len(announced) == 2 and len(late) == 2
+    assert {text.split("\n")[1] for text in announced} == {
+        "Synthetic invitation 100",
+        "Synthetic invitation 101",
+    }
     assert len(overflow_lines(w)) == 1
 
 

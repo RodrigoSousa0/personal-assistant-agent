@@ -51,6 +51,9 @@ from pa.db.store import Store
 
 _ID = r"[A-Za-z0-9_.-]{1,128}"
 _NONCE = r"[A-Za-z0-9_-]{8,128}"
+# A task is named by its ID or its short handle, `#` and six characters (D11.10); the handler
+# (`commands._find_task`) resolves it among the owner's own tasks.
+_TASK_REF = rf"#?{_ID}"
 _HASH = r"sha256:[0-9a-f]{64}"
 MAX_CORRECTION_CHARS = 1000
 _BREAKS = r"\r\n\u2028\u2029\x85"  # any line break makes the message more than one line
@@ -62,7 +65,7 @@ _FREE_TEXT = rf"[^{_BREAKS} ][^{_BREAKS}]{{0,{MAX_CORRECTION_CHARS - 1}}}"
 _GRAMMAR: tuple[tuple[OwnerCommandKind, re.Pattern[str]], ...] = (
     (OwnerCommandKind.STATUS, re.compile(r"/status")),
     (OwnerCommandKind.TASKS, re.compile(r"/tasks")),
-    (OwnerCommandKind.WHY, re.compile(rf"/why (?P<argument>{_ID})")),
+    (OwnerCommandKind.WHY, re.compile(rf"/why (?P<argument>{_TASK_REF})")),
     (OwnerCommandKind.CORRECT, re.compile(rf"/correct (?P<argument>{_FREE_TEXT})")),
     (OwnerCommandKind.PAUSE, re.compile(rf"/pause (?P<argument>{_ID})")),
     (OwnerCommandKind.RESUME, re.compile(rf"/resume (?P<argument>{_ID})")),
@@ -88,12 +91,12 @@ class ObligationDecisionKind(StrEnum):
 # them is matched. The words after the ID of a snooze are one line of the owner's own text: the
 # router only bounds them, and the handler reads them with the D4.10 resolver.
 _DECISION_GRAMMAR: tuple[tuple[ObligationDecisionKind, re.Pattern[str]], ...] = (
-    (ObligationDecisionKind.ACCEPT, re.compile(rf"/accept (?P<obligation_id>{_ID})")),
-    (ObligationDecisionKind.DISMISS, re.compile(rf"/dismiss (?P<obligation_id>{_ID})")),
-    (ObligationDecisionKind.COMPLETE, re.compile(rf"/done (?P<obligation_id>{_ID})")),
+    (ObligationDecisionKind.ACCEPT, re.compile(rf"/accept (?P<obligation_id>{_TASK_REF})")),
+    (ObligationDecisionKind.DISMISS, re.compile(rf"/dismiss (?P<obligation_id>{_TASK_REF})")),
+    (ObligationDecisionKind.COMPLETE, re.compile(rf"/done (?P<obligation_id>{_TASK_REF})")),
     (
         ObligationDecisionKind.SNOOZE,
-        re.compile(rf"/snooze (?P<obligation_id>{_ID}) (?P<when>{_FREE_TEXT})"),
+        re.compile(rf"/snooze (?P<obligation_id>{_TASK_REF}) (?P<when>{_FREE_TEXT})"),
     ),
 )
 

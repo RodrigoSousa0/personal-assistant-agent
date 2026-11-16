@@ -20,6 +20,7 @@ import pytest
 
 from pa.channel.bare_commands import BARE_COMMANDS
 from pa.channel.inbound import REFUSAL_TEXT, LoopOutcome
+from pa.channel.owner_text import task_handle
 from pa.core.results import ErrorCategory
 from tests.integration.d6_support import cancel_obligation, propose_move
 from tests.integration.telegram_support import OTHER_USER_ID, user
@@ -54,8 +55,8 @@ def test_the_ten_commands_that_need_an_argument_are_exactly_the_bare_ones() -> N
 def test_bare_done_lists_the_open_tasks_and_names_the_next_command(rig: Rig) -> None:
     reply = ask(rig, "/done")
 
-    assert "/done <id>" in reply and rig.w.obligation_id in reply
-    assert f"/done {rig.w.obligation_id} \u00b7 " in reply and TITLE not in reply
+    assert "/done <id>" in reply and task_handle(rig.w.obligation_id) in reply
+    assert f"/done {task_handle(rig.w.obligation_id)} \u00b7 " in reply and TITLE not in reply
     assert reply != GENERIC and rig.poller.results[0].outcome is LoopOutcome.REPLIED
     assert not reply.startswith("/")  # not something a tap could send back as a command
 
@@ -66,7 +67,11 @@ def test_bare_done_with_nothing_to_finish_says_so_and_points_at_tasks(rig: Rig) 
 
     reply = ask(rig, "/done")
 
-    assert "/tasks" in reply and "/done <id>" in reply and rig.w.obligation_id not in reply
+    assert (
+        "/tasks" in reply
+        and "/done <id>" in reply
+        and task_handle(rig.w.obligation_id) not in reply
+    )
 
 
 def test_bare_accept_and_dismiss_list_the_proposed_tasks_only(rig: Rig) -> None:
@@ -76,20 +81,28 @@ def test_bare_accept_and_dismiss_list_the_proposed_tasks_only(rig: Rig) -> None:
     dismiss = ask(rig, "/dismiss", 2)
 
     for reply, command in ((accept, "/accept <id>"), (dismiss, "/dismiss <id>")):
-        assert command in reply and f"{command[:-5]} {proposed} \u00b7 " in reply
-        assert rig.w.obligation_id not in reply  # an active task cannot be accepted
+        assert command in reply and f"{command[:-5]} {task_handle(proposed)} \u00b7 " in reply
+        assert task_handle(rig.w.obligation_id) not in reply  # an active task cannot be accepted
         assert "Dana" not in reply  # the invitation's title is source text
 
 
 def test_bare_accept_with_nothing_proposed_says_so(rig: Rig) -> None:
     reply = ask(rig, "/accept")
-    assert "/accept <id>" in reply and "/tasks" in reply and rig.w.obligation_id not in reply
+    assert (
+        "/accept <id>" in reply
+        and "/tasks" in reply
+        and task_handle(rig.w.obligation_id) not in reply
+    )
 
 
 def test_bare_why_lists_open_and_proposed_tasks(rig: Rig) -> None:
     proposed = invite(rig.w)
     reply = ask(rig, "/why")
-    assert "/why <id>" in reply and rig.w.obligation_id in reply and proposed in reply
+    assert (
+        "/why <id>" in reply
+        and task_handle(rig.w.obligation_id) in reply
+        and task_handle(proposed) in reply
+    )
     assert TITLE not in reply
 
 
@@ -160,7 +173,7 @@ def test_a_forwarded_quoted_edited_or_repeated_bare_command_gets_no_list(rig: Ri
     assert forwarded == quoted == REFUSAL_TEXT[ErrorCategory.PERMISSION_DENIED]
 
     first = ask(rig, "/done", 3)
-    assert rig.w.obligation_id in first
+    assert task_handle(rig.w.obligation_id) in first
     (rig.files._dir / "offset").unlink()  # pyright: ignore[reportPrivateUsage] - lose the offset
     sent_before = len(rig.fake.sent)
     rig.poller.poll_once(0)  # Telegram hands the same message over again
@@ -184,8 +197,8 @@ def test_nothing_else_is_sent_for_a_bare_command_and_the_reply_has_no_secret_or_
 def test_bare_snooze_says_how_to_snooze_and_lists_the_tasks_with_a_reminder(rig: Rig) -> None:
     reply = ask(rig, "/snooze")
 
-    assert "/snooze <id> <when>" in reply and rig.w.obligation_id in reply
-    assert "tomorrow 9am" in reply and "/snooze " + rig.w.obligation_id in reply
+    assert "/snooze <id> <when>" in reply and task_handle(rig.w.obligation_id) in reply
+    assert "tomorrow 9am" in reply and "/snooze " + task_handle(rig.w.obligation_id) in reply
     assert TITLE not in reply
     assert reply != GENERIC and not reply.startswith("/")
 
@@ -194,7 +207,9 @@ def test_snooze_with_an_id_and_no_time_asks_for_the_time_without_echoing_the_id(
     reply = ask(rig, f"/snooze {rig.w.obligation_id}")
 
     assert "/snooze <id> <when>" in reply and reply != GENERIC
-    assert reply.count(rig.w.obligation_id) == 1  # once, in the list of tasks, not as an echo
+    assert (
+        reply.count(task_handle(rig.w.obligation_id)) == 1
+    )  # once, in the list of tasks, not as an echo
     assert rig.poller.results[-1].outcome is LoopOutcome.REPLIED
 
 
@@ -203,4 +218,4 @@ def test_snooze_with_nothing_to_move_points_at_tasks(rig: Rig) -> None:
 
     reply = ask(rig, "/snooze")
 
-    assert "/tasks" in reply and rig.w.obligation_id not in reply
+    assert "/tasks" in reply and task_handle(rig.w.obligation_id) not in reply
