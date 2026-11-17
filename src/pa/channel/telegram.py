@@ -113,7 +113,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pa.actions.adapters import AdapterAck, EffectAdapter, KnownNotSent, effect_content_hash
 from pa.actions.approvals import ApprovalService
-from pa.actions.notice_buttons import ButtonKind, NoticeButton, buttons_of
+from pa.actions.notice_buttons import (
+    CONFIRMATION_TEMPLATE,
+    ButtonKind,
+    NoticeButton,
+    buttons_of,
+)
 from pa.channel.button_tap import ButtonTap, TapAnswer
 from pa.channel.commands import (
     NEXT_STEP_MARK,
@@ -255,6 +260,14 @@ COOLDOWN_DEFAULT_S = 5  # when a 429 names no wait
 BLOCKED_NOTE = "John AI's bot is blocked in Telegram; unblock it there, then send any message"
 HOLD_COOLING = "Telegram asked John AI to slow down; nothing is sent until the wait is over"
 HOLD_BLOCKED = "the owner chat blocked the bot; nothing is sent until the owner writes again"
+HOLD_VOICE = "the model that writes John AI's messages is not answering; the notice waits"
+# Notices the voice never rewrites (D4.18): the chat agent's own answer, and the requests whose
+# codes and wording are the security record of what the owner approves.
+VOICE_EXEMPT = frozenset(
+    {"owner_answer", APPROVAL_TEMPLATE, CONFIRMATION_TEMPLATE, "sites_proposal", "briefing"}
+)
+# `(text, unavailable)` for a notice and its template: the checked rewrite, or None.
+Voice = Callable[[str, str], tuple[str | None, bool]]
 TYPING_TIMEOUT_S = 5.0  # a typing bubble is not worth a long wait
 TYPING_MAX_REJECTIONS = 3  # consecutive 4xx answers (token, block, chat) before typing stops
 MAX_KEPT_RESULTS = 100
@@ -1631,6 +1644,9 @@ class TelegramOwnerChannel:
         self._lock = threading.Lock()
         self._cooldown_until = 0.0  # on `clock.monotonic()`: a wall-clock jump cannot stretch it
         self._blocked = False
+        self._voice: Voice | None = None
+        self.voice_written = 0
+        self.voice_fallbacks = 0  # notices sent as code wrote them after every draft failed
 
     @property
     def connection_id(self) -> str:
@@ -1675,6 +1691,28 @@ class TelegramOwnerChannel:
             with self._lock:
                 self._cooldown_until = max(self._cooldown_until, self._clock.monotonic() + seconds)
 
+    def set_voice(self, voice: Voice | None) -> None:
+        """Have notices said in the model's own words before they are sent (D4.18). `pa run`
+        sets it when `PA_VOICE=model`; without it every notice goes out as code wrote it."""
+        self._voice = voice
+
+    def _spoken(self, outgoing: str, template: object) -> str | None:
+        """The notice in the model's words, or None to send it as it is (no voice, an exempt
+        template, or the counted last resort after every draft failed the check). While the model
+        cannot be reached nothing is sent: the notice waits, as it does for a flood wait."""
+        voice = self._voice
+        if voice is None or template in VOICE_EXEMPT:
+            return None
+        spoken, unavailable = voice(outgoing, template if isinstance(template, str) else "notice")
+        if spoken is not None and spoken.strip():
+            self.voice_written += 1
+            return fit_message(spoken)
+        if unavailable:
+            raise KnownNotSent(HOLD_VOICE)
+        self.voice_fallbacks += 1
+        _LOG.warning("owner channel: a notice was sent as code wrote it (no usable draft)")
+        return None
+
     def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
         text = payload.arguments.get("text")
         if (
@@ -1717,6 +1755,10 @@ class TelegramOwnerChannel:
             buttons = buttons_of(payload)
         except PaError:
             raise KnownNotSent("the notice buttons are not well formed") from None
+        spoken = self._spoken(outgoing, payload.arguments.get("template"))
+        if spoken is not None:
+            # The spans were made for the text code wrote; a rewrite is sent plain.
+            outgoing, entities = spoken, None
         try:
             sent = self._client.send_message(
                 self._binding.chat_id, outgoing, entities=entities, buttons=buttons

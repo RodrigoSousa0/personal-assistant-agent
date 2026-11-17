@@ -29,6 +29,7 @@ class RoleName(StrEnum):
     SKILL_LEARNER = "skill_learner"
     DIGEST = "digest"
     BRIEFER = "briefer"
+    VOICE = "voice"
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +163,18 @@ BRIEFER = RoleCard(
     tool_calls_limit=0,
 )
 
+VOICE = RoleCard(
+    role=RoleName.VOICE,
+    purpose="Tool-free rewrite of a notice code wrote into John AI's own words, checked by "
+    "structure before it is sent (D4.18). Its guidance is `voice.agent.md`.",
+    # Pinned against the template's content hash by tests/unit/test_voice.py.
+    prompt_version="voice-agent-db1ec3ce3833",
+    thinking=False,  # thinking on spent the output budget before any answer (docs/probes)
+    max_output_tokens=1024,  # a long list (tasks, status) said again in full
+    request_limit=1,  # one call per draft; the writer counts its own drafts
+    tool_calls_limit=0,
+)
+
 ROLE_CARDS: dict[RoleName, RoleCard] = {
     card.role: card
     for card in (
@@ -175,5 +188,6 @@ ROLE_CARDS: dict[RoleName, RoleCard] = {
         SKILL_LEARNER,
         DIGEST,
         BRIEFER,
+        VOICE,
     )
 }

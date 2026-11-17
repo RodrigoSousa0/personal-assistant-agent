@@ -10,7 +10,7 @@ import os
 import sys
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import (
     Field,
@@ -230,6 +230,12 @@ class Settings(BaseSettings):
     )
     weekly_review: bool = Field(
         default=True, description="Send a short weekly review on Sunday evening (D6.9)."
+    )
+    voice: Literal["model", "off"] = Field(
+        default="model",
+        description="`model` (default): the notices and command replies code wrote are said in "
+        "the model's own words, checked by structure, and a chat question the model could not "
+        "take is asked again instead of getting a fixed line (D4.18). `off`: code text is sent.",
     )
 
     ask_rate_per_hour: PositiveInt = Field(

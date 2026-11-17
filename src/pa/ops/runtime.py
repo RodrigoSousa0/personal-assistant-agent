@@ -74,6 +74,7 @@ from pa.agents.owner_facts import PassState, run_owner_facts_pass
 from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.agents.skill_learner import LearnerState, run_skill_learner_pass
+from pa.agents.voice import VoiceWriter
 from pa.channel.briefing import BriefingOutcome, deliver_briefing, seconds_until_window
 from pa.channel.confirmations import (
     ConfirmationPort,
@@ -282,6 +283,12 @@ WORKFLOW_OFFER_CHECK_S = 300.0  # how often tested workflows are looked for (AD-
 ASK_YIELD_S = 0.5  # background model work re-checks for a waiting question this often...
 ASK_YIELD_MAX_S = 20.0  # ...for at most this long, so a stuck ask step cannot starve triage
 ASK_MAX_ATTEMPTS = 2  # unexpected failures of one question before it gets the fixed reply
+# With the voice on (D4.18) a question the model did not take is asked again, never answered
+# by a fixed line: this long between looks while the model is down, and this many fresh tries
+# when the model answered but its output could not be used.
+ASK_MODEL_RETRY_S = 5.0
+ASK_UNRELIABLE_TRIES = 3
+VOICE_LOCK_WAIT_S = 90.0  # a notice waits this long for the model before it is tried later
 ASK_RETRY_DELAY = timedelta(seconds=15)  # before the first retry; it grows with each try
 ASK_DELIVERY_TRIES = 3  # passes that retry an answer the gateway provably did not send
 TYPING_PERIOD_S = 4.0  # Telegram shows "typing..." for about five seconds per action
@@ -302,6 +309,13 @@ async def run_in_thread[T](fn: Callable[[], T]) -> T:
     # Not abandoned on cancel: the thread may be inside a provider call or a backup, and
     # leaving it running while the store closes would be worse than waiting for it.
     return await anyio.to_thread.run_sync(fn)
+
+
+@runtime_checkable
+class VoicePort(Protocol):
+    """An owner channel adapter whose notices can be said by the voice (D4.18)."""
+
+    def set_voice(self, voice: Callable[[str, str], tuple[str | None, bool]] | None) -> None: ...
 
 
 class OwnerChannelPort(Protocol):
@@ -894,6 +908,9 @@ class Supervisor:
         self._confirmations: ConfirmationPort | None = None
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
+        self._ask_unreliable: dict[int, int] = {}
+        self._voice: VoiceWriter | None = None
+        self._voice_failed = False
         self._ask_wake = anyio.Event()
         self._facts_wake = anyio.Event()
         self._facts_state = PassState()
@@ -1071,6 +1088,7 @@ class Supervisor:
             self._channel = channel
             self._owned_channels.append(channel)
             self._bind_language(channel)
+            self._bind_voice(channel)
             self.channel_state = ChannelState.OPEN
             self._channel_failure = None
             self._channel_failing_logged = False
@@ -1188,6 +1206,7 @@ class Supervisor:
         old = self._channel
         self._channel = opened
         self._bind_language(opened)
+        self._bind_voice(opened)
         if opened is not old:
             self._owned_channels.append(opened)
             self._bind_language(opened)
@@ -2073,8 +2092,14 @@ class Supervisor:
             await self._retry_undelivered(channel)
             await self._answer_expired(deps, channel)
             pending = await self._parts.blocking(lambda: self._fresh_questions(deps, 1))
+            answered = True
             if pending:
-                await self._answer(deps, channel, pending[0])
+                answered = await self._answer(deps, channel, pending[0])
+        if not answered:
+            # The model did not take the question and nothing was done for it: it stays stored
+            # and is asked again, so the owner gets the model's answer and never a fixed line.
+            self.health.note("ask", "a question is waiting for the model")
+            return ASK_MODEL_RETRY_S
         self.health.ok("ask")
         if pending:
             return 0.0
@@ -2255,7 +2280,9 @@ class Supervisor:
         if any(reply is not None for reply in sent):
             await self._deliver(channel, expired[-1].provider_message_id or "", text)
 
-    async def _answer(self, deps: AskDeps, channel: OwnerChannelPort, turn: Turn) -> None:
+    async def _answer(self, deps: AskDeps, channel: OwnerChannelPort, turn: Turn) -> bool:
+        """Answer one stored question. False when the model did not take it and nothing was
+        done for it (voice on): no reply is stored, so the next look asks again."""
         blocking = self._parts.blocking
         typing = channel if isinstance(channel, TypingPort) else None
         composed: _Composed | None = None
@@ -2286,10 +2313,15 @@ class Supervisor:
             reason = {"reason": "compose_failed", "reason_detail": type(failure).__name__}
             log_activity("chat", "compose_failed")
             composed = _Composed(
-                fallback("unreliable", self.language_for(turn)),
+                await self._in_own_words(
+                    fallback("unreliable", self.language_for(turn)), "failure"
+                ),
                 (),
                 {"outcome": "unreliable", **reason},
             )
+        elif self._asks_again(turn, composed):
+            return False
+        self._ask_unreliable.pop(turn.seq, None)
         final = composed
         # Record first, then send: a crash between the two loses one answer (the owner asks
         # again) but can never ask the model the same question a second time.
@@ -2300,13 +2332,13 @@ class Supervisor:
         )
         self._ask_attempts.pop(turn.seq, None)
         if stored is None:
-            return  # the question was erased (/forget chat) or answered meanwhile: send nothing
+            return True  # the question was erased (/forget chat) or answered meanwhile
         if not await blocking(lambda: deps.log.live_cited(self._ask_ctx, final.cited)):
             # A source the answer rests on was erased or retracted while the model worked: the
             # stored text goes (the triggers only see sources that go after the reply exists)
             # and nothing is sent.
             await blocking(lambda: deps.log.erase_reply(self._ask_ctx, turn))
-            return
+            return True
         await self._deliver(
             channel,
             turn.provider_message_id or "",
@@ -2326,6 +2358,95 @@ class Supervisor:
             )
         await self._show_confirmations(channel, turn, final.confirmations)
         self._facts_wake.set()  # the reply is out: the owner's message may now be read for facts
+        return True
+
+    # --- the voice (D4.18) --------------------------------------------------------------------
+
+    def _voice_on(self) -> bool:
+        return self._settings.voice == "model"
+
+    def _asks_again(self, turn: Turn, composed: _Composed) -> bool:
+        """True when this turn's result must not be sent and the question is asked again: the
+        voice is on, no tool ran and no result line exists (so nothing can happen twice), and
+        the model either could not be reached or gave output that could not be used a few
+        times. A turn that did anything keeps the old rule: it is never run a second time."""
+        if self._voice_writer() is None:
+            return False
+        plan = composed.plan
+        if plan.get("tools") or plan.get("record_lines"):
+            return False
+        outcome = plan.get("outcome")
+        if outcome == ChatOutcome.MODEL_UNAVAILABLE.value:
+            log_activity("chat", "asked_again")
+            return True
+        if outcome == ChatOutcome.UNRELIABLE.value:
+            tries = self._ask_unreliable.get(turn.seq, 0) + 1
+            self._ask_unreliable[turn.seq] = tries
+            if tries < ASK_UNRELIABLE_TRIES:
+                log_activity("chat", "asked_again")
+                return True
+        return False
+
+    def _voice_writer(self) -> VoiceWriter | None:
+        if not self._voice_on() or self._voice_failed:
+            return None
+        if self._voice is None:
+            model = next(
+                (
+                    deps.model
+                    for deps in (self._ask, self._briefing, self._triage, self._prepare)
+                    if deps is not None and deps.model is not None
+                ),
+                None,
+            )
+            if model is None:
+                return None
+            try:
+                self._voice = VoiceWriter(model, sleep=self._sleep)
+            except PaError:
+                self._voice_failed = True  # an unguarded model: notices stay as code wrote them
+                return None
+        return self._voice
+
+    async def _speak(self, text: str, kind: str) -> tuple[str | None, bool]:
+        """`(rewrite, unavailable)` for one notice: one writer run under the model lock.
+        `unavailable` also covers a model that stayed busy for the whole wait and a hosted
+        model that is not taking calls."""
+        writer = self._voice_writer()
+        if writer is None:
+            return None, False
+        if self._hold_for_model("voice", writer.model) is not None:
+            return None, True
+        self._model_open("voice")
+        with anyio.move_on_after(VOICE_LOCK_WAIT_S):
+            async with self.model_lock:
+                result = await writer.write(text, kind)
+            if result.text is not None:
+                log_activity("voice", "written", count=result.calls)
+                self.health.ok("voice")
+            elif result.unavailable:
+                self.health.note("voice", "waiting for the model to write a notice")
+            else:
+                log_activity("voice", "not_used", count=result.calls)
+            return result.text, result.unavailable
+        return None, True
+
+    def _speak_from_thread(self, text: str, kind: str) -> tuple[str | None, bool]:
+        """`_speak` for the channel adapter, which sends from a worker thread."""
+        try:
+            return anyio.from_thread.run(self._speak, text, kind)
+        except RuntimeError:
+            return None, False  # not one of the supervisor's worker threads: send it as it is
+
+    async def _in_own_words(self, text: str, kind: str) -> str:
+        """A fixed line said by the voice when it is on and the model answers, else the line."""
+        spoken, _ = await self._speak(text, kind)
+        return spoken or text
+
+    def _bind_voice(self, channel: OwnerChannelPort) -> None:
+        adapter = channel.adapter
+        if self._voice_on() and isinstance(adapter, VoicePort):
+            adapter.set_voice(self._speak_from_thread)
 
     async def _show_confirmations(
         self,

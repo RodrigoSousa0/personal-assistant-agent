@@ -92,6 +92,13 @@ def is_guarded_model(model: Model) -> bool:
     return hosted is not None and hosted.is_guarded_hosted_model(model)
 
 
+def is_real_model(model: Model) -> bool:
+    """True for a guarded model that reaches a real model (the local Ollama model or the hosted
+    one), False for an offline test model. Behaviour that only makes sense with a real model
+    (the voice, D4.18) asks this, so a scripted test keeps the text code wrote."""
+    return is_guarded_model(model) and not isinstance(model, (FunctionModel, TestModel))
+
+
 def model_wait(model: Model) -> HostedWait | None:
     """Why this model would refuse a call now (`HostedWait`), or `None` when it takes calls.
 
