@@ -373,20 +373,24 @@ class ObligationRepository:
             return self.get(conn, ctx.owner_id, obligation_id)
 
     def list_obligations(
-        self, ctx: TrustedContext, state: ObligationState | None = None
+        self,
+        ctx: TrustedContext,
+        state: ObligationState | None = None,
+        *,
+        updated_before: datetime | None = None,
     ) -> tuple[Obligation, ...]:
-        """The owner's obligations in creation order, optionally only those in one state."""
+        """The owner's obligations in creation order, optionally only those in one state and
+        only those last changed before `updated_before` (stored times compare as text)."""
+        sql = "SELECT * FROM obligations WHERE owner_id = ?"
+        params: list[str] = [ctx.owner_id]
+        if state is not None:
+            sql += " AND state = ?"
+            params.append(state.value)
+        if updated_before is not None:
+            sql += " AND updated_at < ?"
+            params.append(to_text(updated_before))
         with self._db.reader() as conn:
-            if state is None:
-                rows = conn.execute(
-                    "SELECT * FROM obligations WHERE owner_id = ? ORDER BY rowid",
-                    (ctx.owner_id,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM obligations WHERE owner_id = ? AND state = ? ORDER BY rowid",
-                    (ctx.owner_id, state.value),
-                ).fetchall()
+            rows = conn.execute(sql + " ORDER BY rowid", params).fetchall()
         return tuple(obligation_from_row(r) for r in rows)
 
     def history(self, ctx: TrustedContext, obligation_id: str) -> tuple[ObligationEvent, ...]:
