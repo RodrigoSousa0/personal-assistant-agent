@@ -34,6 +34,7 @@ from tests.integration.test_end_to_end import (
 from tests.integration.test_run_supervisor import running
 
 from pa.app import build_parser
+from pa.channel.owner_text import task_handle
 from pa.core.clock import ModelReplayClock
 from pa.db.codec import from_text
 from pa.ops.onboarding import run_onboarding_command
@@ -100,27 +101,31 @@ async def test_an_email_becomes_a_task_with_a_fact_a_why_and_a_reminder_on_the_r
         facts = world.query("SELECT predicate FROM fact_slots")
         assert [row[0] for row in facts] == ["obligation.deadline.when"], facts
 
-        # 3.3 /tasks lists it (an invitation is listed apart, still by ID).
+        # 3.3 /tasks lists it by its short handle (D11.10).
         world.say("/tasks")
         await until(
             world,
-            lambda: any(obligation_id in text for text in world.replies()),
+            lambda: any(task_handle(obligation_id) in text for text in world.replies()),
             "the /tasks reply",
         )
 
-        # 3.4 /why cites the email by event ID.
+        # 3.4 /why explains it by its handle and cites the evidence by date, never an event ID.
         world.say(f"/why {obligation_id}")
-        await until(
-            world,
-            lambda: any(t.startswith(f"Obligation {obligation_id}") for t in world.replies()),
-            "the /why reply",
-        )
-        why = next(t for t in world.replies() if t.startswith(f"Obligation {obligation_id}"))
-        assert str(m1[0]) in why
+
+        def why_reply(text: str) -> bool:
+            return (
+                text.startswith("\u2139\ufe0f Why this task") and task_handle(obligation_id) in text
+            )
+
+        await until(world, lambda: any(why_reply(t) for t in world.replies()), "the /why reply")
+        why = next(t for t in world.replies() if why_reply(t))
+        assert "evt_" not in why and str(m1[0]) not in why
 
         # The owner was told once, content-minimally, when it became a task.
-        notices = [t for t in world.replies() if t.startswith("New task")]
-        assert len(notices) == 1 and obligation_id in notices[0]
+        # Its first line is code only, with no ID or handle (9 Nov).
+        notices = [t for t in world.replies() if "New task" in t.splitlines()[0]]
+        assert len(notices) == 1
+        assert obligation_id not in notices[0] and task_handle(obligation_id) not in notices[0]
 
         # 3.2 An active task is reminded at the digest time and not before.
         if state == "active":
@@ -133,9 +138,9 @@ async def test_an_email_becomes_a_task_with_a_fact_a_why_and_a_reminder_on_the_r
             lead = run_at - vt.clock.now() - timedelta(minutes=1)
             await vt.fast_forward(lead - timedelta(minutes=30))  # days of quiet, half-hourly
             await vt.run_for(timedelta(minutes=30))
-            assert not [t for t in world.replies()[before:] if t.startswith(("Possible", "Remind"))]
+            assert not [t for t in world.replies()[before:] if t.startswith("\u23f0 ")]
             await vt.run_for(timedelta(minutes=3))
-            assert [t for t in world.replies()[before:] if t.startswith(("Possible", "Remind"))]
+            assert [t for t in world.replies()[before:] if t.startswith("\u23f0 ")]
 
     assert world.fake.violations == []
     await world.close()
