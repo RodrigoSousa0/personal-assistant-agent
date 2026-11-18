@@ -123,6 +123,7 @@ from pa.db.windows import WindowRepository
 from pa.ingest.chat_gate import ChatGate
 from pa.ingest.digest import DigestOutcome, digest_next_window
 from pa.ingest.retraction import reapply_retractions
+from pa.ingest.triage import SKIPPED_PREFIX
 from pa.ingest.triage_fit import parse_fit_stage
 from pa.ingest.triage_job import (
     MODEL_STAGE,
@@ -1826,13 +1827,19 @@ class Supervisor:
         log_activity(
             "job", "finished" if job.state is JobState.SUCCEEDED else "failed", ref=job.job_id
         )
-        fit = parse_fit_stage(runs.last_stage(self._ctx, job.job_id))
+        stage = runs.last_stage(self._ctx, job.job_id)
+        fit = parse_fit_stage(stage)
         if fit is not None and job.state is JobState.SUCCEEDED:
             cut, left_out = fit
             if left_out:
                 log_activity("triage", "read_in_part", ref=job.job_id, count=left_out)
             if cut:
                 log_activity("triage", "cut_messages", ref=job.job_id, count=cut)
+        # A suggestion the staleness gate dropped leaves only its stage part; count it here so a
+        # backlog read after downtime shows how many tasks were skipped as already over.
+        skipped = sum(1 for part in (stage or "").split(";") if part.startswith(SKIPPED_PREFIX))
+        if skipped and job.state is JobState.SUCCEEDED:
+            log_activity("triage", "skipped_stale", ref=job.job_id, count=skipped)
 
     # --- digest and retention (D3.21) --------------------------------------------------------
 

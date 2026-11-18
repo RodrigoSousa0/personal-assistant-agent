@@ -208,9 +208,13 @@ def test_a_proposal_changed_since_it_was_read_is_skipped_never_forced(
     real = ObligationRepository.list_obligations
 
     def read_then_change(
-        self: ObligationRepository, ctx: TrustedContext, state: ObligationState | None = None
+        self: ObligationRepository,
+        ctx: TrustedContext,
+        state: ObligationState | None = None,
+        *,
+        updated_before: datetime | None = None,
     ) -> tuple[Obligation, ...]:
-        found = real(self, ctx, state)
+        found = real(self, ctx, state, updated_before=updated_before)
         with w.store.writer.transaction() as conn:
             conn.execute("UPDATE obligations SET revision = revision + 1 WHERE state = 'proposed'")
         return found
