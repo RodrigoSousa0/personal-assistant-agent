@@ -168,7 +168,7 @@ VOICE = RoleCard(
     purpose="Tool-free rewrite of a notice code wrote into John AI's own words, checked by "
     "structure before it is sent (D4.18). Its guidance is `voice.agent.md`.",
     # Pinned against the template's content hash by tests/unit/test_voice.py.
-    prompt_version="voice-agent-db1ec3ce3833",
+    prompt_version="voice-agent-c7e252764f11",
     thinking=False,  # thinking on spent the output budget before any answer (docs/probes)
     max_output_tokens=1024,  # a long list (tasks, status) said again in full
     request_limit=1,  # one call per draft; the writer counts its own drafts

@@ -24,6 +24,7 @@
   <ESC>[1m/pause<ESC>[0m <ESC>[38;2;163;158;147m<source><ESC>[0m        Stop reading a source, for example gmail
   <ESC>[1m/resume<ESC>[0m <ESC>[38;2;163;158;147m<source><ESC>[0m       Start reading it again
   <ESC>[1m/skills<ESC>[0m <ESC>[38;2;163;158;147m[skill]<ESC>[0m        The skills John AI has; turn one on or off
+  <ESC>[1m/memory<ESC>[0m <ESC>[38;2;163;158;147m[forget <id>]<ESC>[0m  What John AI remembers; forget, pin or unpin one
   <ESC>[1m/sites<ESC>[0m                 Web sites John AI may read: list, add, remove
 <ESC>[1;38;2;249;199;79mThis session<ESC>[0m
   <ESC>[1m/help<ESC>[0m <ESC>[38;2;163;158;147m[command]<ESC>[0m        This list, or details for one command

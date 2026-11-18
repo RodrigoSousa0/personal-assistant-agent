@@ -213,6 +213,7 @@ def test_the_command_table_is_consistent() -> None:
         "resume",
         "sites",
         "skills",
+        "memory",
         "sources",
         "new",
         "forget",

@@ -154,6 +154,26 @@ _SKILLS_GRAMMAR: tuple[tuple[SkillsAction, re.Pattern[str]], ...] = (
 )
 
 
+class MemoryAction(StrEnum):
+    SHOW = "show"  # /memory
+    FORGET = "forget"  # /memory forget <id>
+    PIN = "pin"  # /memory pin <id>
+    UNPIN = "unpin"  # /memory unpin <id>
+
+
+# `/memory` (D11.12): the owner's saved memories, and forget, pin and unpin by ID. The ID is one
+# space-free token (the short form the view shows, or the stored one); the handler resolves it
+# among the owner's own notes, so it is never a command. Exporting is `john memory export`, on the
+# owner's computer only.
+_MEMORY_REF = r"#?[A-Za-z0-9_]{1,64}"
+_MEMORY_GRAMMAR: tuple[tuple[MemoryAction, re.Pattern[str]], ...] = (
+    (MemoryAction.SHOW, re.compile(r"/memory")),
+    (MemoryAction.FORGET, re.compile(rf"/memory forget (?P<argument>{_MEMORY_REF})")),
+    (MemoryAction.PIN, re.compile(rf"/memory pin (?P<argument>{_MEMORY_REF})")),
+    (MemoryAction.UNPIN, re.compile(rf"/memory unpin (?P<argument>{_MEMORY_REF})")),
+)
+
+
 class ToolsAction(StrEnum):
     """The Tools area (D11.7a/b): the hub, the source pages and the source actions."""
 
@@ -315,6 +335,16 @@ class SkillsRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class MemoryRequest:
+    """The owner sent `/memory`, `/memory forget <id>`, `/memory pin <id>` or `/memory unpin <id>`.
+    `argument` is one space-free token naming a memory, or empty for the view."""
+
+    action: MemoryAction
+    argument: str
+    message: InboundMessage
+
+
+@dataclass(frozen=True, slots=True)
 class ToolsRequest:
     """The owner sent `/tools`, `/sources ...` or `/mcp ...` in the control chat. `argument` is
     one space-free token (a source name, a server name or a confirmation code), or empty; for
@@ -465,6 +495,7 @@ class OwnerRouter:
         | HelpRequest
         | ConversationRequest
         | SkillsRequest
+        | MemoryRequest
         | SitesRequest
         | ToolsRequest
         | OwnerQuestion
@@ -567,6 +598,13 @@ class OwnerRouter:
             if matched is not None:
                 return SkillsRequest(
                     message, skills_action, matched.groupdict().get("argument") or ""
+                )
+
+        for memory_action, memory_pattern in _MEMORY_GRAMMAR:
+            matched = memory_pattern.fullmatch(message.text)
+            if matched is not None:
+                return MemoryRequest(
+                    memory_action, matched.groupdict().get("argument") or "", message
                 )
 
         for tools_action, tools_pattern in _TOOLS_GRAMMAR:

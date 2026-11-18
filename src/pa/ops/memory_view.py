@@ -1,0 +1,345 @@
+"""The owner's memory, as the owner sees it: `john memory` and `/memory` (D11.12, OD-5, OD-6).
+
+Everything John AI remembers about the owner is one list the owner can read, pin, unpin and
+forget, including the notes that do not fit in the context pack. The code here is a pure renderer
+over `OwnerNotes` (the store), plus the four owner acts that go through it, so the D4.19e manifest
+records a forget and D4.19d refuses to unpin a note that has no source message.
+
+What the owner reads is said by the voice (D4.18), not sent as a code listing (OD-6): this module
+renders the full listing as the notice, whole entries only, one line per entry with its short ID.
+The ID is a handle and the usage figure a number, both exact pieces the voice's structural check
+keeps, so a draft that drops or invents an entry is refused and the listing is sent as code
+wrote it. `say_listing` does that per chunk. Data stays code-written: `--counts`, the export, the
+history and the one-line results of forget, pin and unpin.
+
+Short IDs: the first `SHORT_ID_CHARS` characters of the stored `note_` ID's suffix. The chat
+`memory` tool resolves the same form (`resolve_note_ref`), so "forget 3fa2c1d0" works in chat.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from pa.core.clock import OWNER_TIMEZONE, Clock
+from pa.core.models import RuntimeMode, TrustedContext
+from pa.core.results import ErrorCategory, PaError
+from pa.db.store import Store
+from pa.memory.digest import digest_items
+from pa.memory.evidence import require_owner_channel
+from pa.memory.note_refs import ENTRY_SEPARATOR, resolve_note_ref, short_id
+from pa.memory.notes import CAPS, Note, NoteKind, NoteSource, OwnerNotes
+from pa.ops.backup import ensure_outside_repository
+from pa.ops.deletion_manifest import DeletionManifest
+from pa.skills.registry import SkillRegistry
+
+__all__ = [
+    "CHUNK_CHARS",
+    "MEMORY_TEMPLATE",
+    "MemoryReply",
+    "MemoryView",
+    "escape_markdown",
+    "split_listing",
+]
+
+MEMORY_TEMPLATE = "memory"  # the notice kind the voice is asked for
+CHUNK_CHARS = 1400  # one message: under the 2,000-character notice payload and the voice's room
+_BRUSSELS = ZoneInfo(OWNER_TIMEZONE)
+_NOT_FOUND = "Not done: no memory has that ID. /memory lists them."
+_EXPORT_FAILED = "the file could not be written; check that the folder exists and can be written to"
+_NO_MANIFEST = (
+    "Not done: the erasure record could not be opened, so nothing was forgotten. "
+    "Run john doctor to see why."
+)
+_AMBIGUOUS = "Not done: that ID starts more than one memory; write more of it."
+_WAY_OUT = (
+    "To forget one, send /memory forget <id> (or tell me in chat); /memory pin <id> keeps "
+    "it for good and /memory unpin <id> lets it go again."
+)
+_EMPTY = (
+    "I am not remembering anything about you yet. What you tell me to keep will be listed here."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryReply:
+    """What a memory command answers. `listing` marks the full view, which the voice says;
+    every other reply is a record line or data and stays as code wrote it."""
+
+    text: str
+    refused: bool = False
+    listing: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _Entry:
+    note: Note
+    from_message: bool  # at least one source message
+
+
+def _day(value: datetime) -> str:
+    return value.astimezone(_BRUSSELS).date().isoformat()
+
+
+def _usage(chars: int, kind: NoteKind) -> str:
+    cap = CAPS[kind]
+    return f"[{round(100 * chars / cap)}% — {chars:,}/{cap:,} chars]"
+
+
+def _label(entry: _Entry) -> str:
+    note = entry.note
+    if note.source is NoteSource.OWNER_STATED:
+        return "pinned"
+    when = _day(note.created_at)
+    return (
+        f"from your message {when}, evictable" if entry.from_message else f"saved {when}, evictable"
+    )
+
+
+def escape_markdown(text: str) -> str:
+    """`text` as one line of inert Markdown: it cannot start a heading, list, quote, link, image,
+    code span, table or HTML, and a bare URL is not linkified. Used for every entry of an export."""
+    flat = " ".join(text.split())
+    out = re.sub(r"([\\`*_\[\]()<>#!|~&{}])", r"\\\1", flat)
+    return out.replace("://", ":\\/\\/")
+
+
+def split_listing(text: str, limit: int = CHUNK_CHARS) -> list[str]:
+    """`text` in pieces of at most `limit` characters, cut only between lines. A line longer than
+    `limit` (an entry is at most 300 characters, so none is) would be a piece of its own."""
+    pieces: list[str] = []
+    current: list[str] = []
+    size = 0
+    for line in text.split("\n"):
+        if current and size + 1 + len(line) > limit:
+            pieces.append("\n".join(current))
+            current, size = [], 0
+        size += len(line) + (1 if current else 0)
+        current.append(line)
+    if current:
+        pieces.append("\n".join(current))
+    return pieces
+
+
+Speak = Callable[[str, str], Awaitable[str | None]]
+
+
+class MemoryView:
+    """Reads and changes the owner's memory for the owner's own channels (CLI and owner chat)."""
+
+    def __init__(
+        self,
+        store: Store,
+        clock: Clock,
+        manifest: Callable[[], DeletionManifest | None] | None = None,
+    ) -> None:
+        self._store = store
+        self._clock = clock
+        self._notes = OwnerNotes(store, clock)
+        # The terminal opens its store without the deletion manifest; `manifest` opens it when a
+        # forget needs it (and only then), so a forget is always recorded (D4.19e).
+        self._manifest = manifest
+
+    # --- commands -------------------------------------------------------------------------
+
+    def handle(self, ctx: TrustedContext, action: str, argument: str) -> MemoryReply:
+        """Answer one parsed `/memory` command (`action` is the router's `MemoryAction` value)."""
+        require_owner_channel(ctx)
+        match action:
+            case "show":
+                return MemoryReply(self.render(ctx), listing=True)
+            case "forget" | "pin" | "unpin":
+                return self._act(ctx, action, argument)
+        raise PaError(ErrorCategory.INVALID_INPUT, "not a memory command")
+
+    def _act(self, ctx: TrustedContext, action: str, ref: str) -> MemoryReply:
+        turn = f"memory_view:{ctx.channel.value}"
+        try:
+            note_id = resolve_note_ref([n.note_id for n in self._notes.list(ctx)], ref)
+            if action == "forget":
+                if not self._manifest_ready(ctx):
+                    return MemoryReply(_NO_MANIFEST, refused=True)
+                self._notes.forget(ctx, note_id, turn_id=turn)
+                return MemoryReply(f"Forgotten: #{short_id(note_id)}.")
+            if action == "pin":
+                changed = self._notes.pin(ctx, note_id, turn_id=turn)
+                word = "Already pinned" if changed.unchanged else "Pinned"
+            else:
+                changed = self._notes.unpin(ctx, note_id, turn_id=turn)
+                word = "Already not pinned" if changed.unchanged else "Unpinned"
+            return MemoryReply(f"{word}: #{short_id(note_id)}.")
+        except PaError as exc:
+            if exc.category is ErrorCategory.AMBIGUOUS:
+                return MemoryReply(_AMBIGUOUS, refused=True)
+            if (
+                exc.category is ErrorCategory.INVALID_INPUT
+                and exc.failure.message == "unknown note"
+            ):
+                return MemoryReply(_NOT_FOUND, refused=True)
+            if exc.category in (ErrorCategory.INVALID_INPUT, ErrorCategory.PERMISSION_DENIED):
+                # The sentences of `OwnerNotes` are fixed text that never holds a note.
+                return MemoryReply(f"Not done: {exc.failure.message}.", refused=True)
+            raise
+
+    def _manifest_ready(self, ctx: TrustedContext) -> bool:
+        """True when a forget will be recorded in the deletion manifest. Personal data is never
+        forgotten without that record: a restored backup would bring the note back."""
+        if self._store.deletion_manifest is None and self._manifest is not None:
+            self._store.deletion_manifest = self._manifest()
+        return self._store.deletion_manifest is not None or ctx.mode is not RuntimeMode.PERSONAL
+
+    # --- reads ----------------------------------------------------------------------------
+
+    def _entries(self, ctx: TrustedContext) -> list[_Entry]:
+        return [
+            _Entry(n, bool(self._notes.sources_of(ctx, n.note_id))) for n in self._notes.list(ctx)
+        ]
+
+    def render(self, ctx: TrustedContext) -> str:
+        """The full listing, code-written: both lists with usage, then what lives beside them."""
+        require_owner_channel(ctx)
+        entries = self._entries(ctx)
+        if not entries:
+            return _EMPTY
+        lines: list[str] = []
+        for kind, title in ((NoteKind.PROFILE, "About you"), (NoteKind.NOTE, "Notes")):
+            chosen = [e for e in entries if e.note.kind is kind]
+            if not chosen:
+                continue
+            used = sum(len(e.note.text) for e in chosen)
+            lines.append(f"{title} {_usage(used, kind)}")
+            lines += [
+                ENTRY_SEPARATOR.join((f"#{short_id(e.note.note_id)}", _label(e), e.note.text))
+                for e in chosen
+            ]
+        lines += self._beside(ctx)
+        lines.append(_WAY_OUT)
+        return "\n".join(lines)
+
+    def _beside(self, ctx: TrustedContext) -> list[str]:
+        """The digest, the skills and the history, as counts and names (never digest text)."""
+        lines: list[str] = []
+        digest = Counter(d.kind.value for d in digest_items(self._store, ctx, limit=500))
+        if digest:
+            parts = ", ".join(f"{kind} {count}" for kind, count in sorted(digest.items()))
+            lines.append(f"Read from your chats: {sum(digest.values())} lines ({parts}).")
+        skills = SkillRegistry(self._store, self._clock).chat_skills(ctx)
+        if skills:
+            named = ", ".join(f"{s.name} {'on' if s.enabled else 'off'}" for s in skills)
+            lines.append(f"Skills I wrote: {named}.")
+        history = self._notes.history(ctx)
+        if history:
+            lines.append(f"History: {len(history)} changes kept.")
+        return lines
+
+    def counts(self, ctx: TrustedContext) -> str:
+        """Numbers only: no note, key, skill name or digest text."""
+        require_owner_channel(ctx)
+        entries = self._entries(ctx)
+        rows = {
+            kind: [e for e in entries if e.note.kind is kind]
+            for kind in (NoteKind.PROFILE, NoteKind.NOTE)
+        }
+        digest = len(digest_items(self._store, ctx, limit=500))
+        skills = len(SkillRegistry(self._store, self._clock).chat_skills(ctx))
+        history = Counter(r.op for r in self._notes.history(ctx))
+        lines = []
+        for kind, chosen in rows.items():
+            pinned = sum(e.note.source is NoteSource.OWNER_STATED for e in chosen)
+            used = sum(len(e.note.text) for e in chosen)
+            lines.append(
+                f"{kind.value}: {len(chosen)} entries, {pinned} pinned, {used}/{CAPS[kind]} chars"
+            )
+        lines.append(f"digest lines: {digest}")
+        lines.append(f"chat skills: {skills}")
+        lines.append(
+            "history rows: " + (", ".join(f"{op} {n}" for op, n in sorted(history.items())) or "0")
+        )
+        return "\n".join(lines)
+
+    def history(self, ctx: TrustedContext) -> str:
+        """The change log by ID, operation and day: never the text (a forget scrubs it)."""
+        require_owner_channel(ctx)
+        rows = self._notes.history(ctx)
+        if not rows:
+            return "No changes recorded yet."
+        return "\n".join(
+            f"{_day(r.at)} · {r.op} · {r.kind.value} · #{short_id(r.note_id)}" for r in rows
+        )
+
+    # --- export ---------------------------------------------------------------------------
+
+    def export(self, ctx: TrustedContext, out: Path) -> str:
+        """Write the memory as Markdown to `out` (terminal only). Refused inside a git working
+        tree and over an existing file. The file is a personal copy outside erasure."""
+        require_owner_channel(ctx)
+        target = ensure_outside_repository(out.expanduser().parent) / out.name
+        text = self._markdown(ctx)
+        # Created owner-only and exclusively (never over a file that appeared meanwhile); mode is
+        # a no-op on Windows, where the folder's ACL applies. A failed write leaves no part of
+        # the file behind, and no error text from the system (it names paths) reaches the owner.
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "that file exists; choose a new name"
+            ) from None
+        except OSError:
+            raise PaError(ErrorCategory.INVALID_INPUT, _EXPORT_FAILED) from None
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+        except OSError:
+            with contextlib.suppress(OSError):
+                target.unlink()
+            raise PaError(ErrorCategory.INVALID_INPUT, _EXPORT_FAILED) from None
+        return f"Exported {len(self._entries(ctx))} memories to {target}"
+
+    def _markdown(self, ctx: TrustedContext) -> str:
+        entries = self._entries(ctx)
+        out = [
+            "# John AI memory export",
+            "",
+            f"> A personal copy of what John AI remembered on {_day(self._clock.now())}. It is "
+            "outside John AI's erasure: forgetting or erasing something in John AI does not "
+            "change this file. Keep it private and delete it when you no longer need it.",
+            "",
+        ]
+        for kind, title in ((NoteKind.PROFILE, "Profile"), (NoteKind.NOTE, "Notes")):
+            out += [f"## {title}", ""]
+            chosen = [e for e in entries if e.note.kind is kind]
+            out += [
+                f"- `{short_id(e.note.note_id)}` ({_label(e)}) {escape_markdown(e.note.text)}"
+                for e in chosen
+            ] or ["_none_"]
+            out.append("")
+        # A heading the john.md importer (`## Remember`, `## About me`) never reads: what other
+        # people's chats said is not the owner's own statement.
+        out += ["## Read from your chats (never imported)", ""]
+        digest = digest_items(self._store, ctx, limit=500)
+        out += [f"- {d.kind.value}: {escape_markdown(d.text)}" for d in digest] or ["_none_"]
+        out.append("")
+        return "\n".join(out)
+
+
+async def say_listing(listing: str, speak: Speak) -> tuple[str, int]:
+    """The listing said chunk by chunk through `speak(chunk, kind)`, which returns the voice's
+    checked text or None. Returns `(text, fallbacks)`: a chunk the voice could not say is the
+    code listing as it was (counted), so no entry is ever lost to a draft."""
+    said: list[str] = []
+    fallbacks = 0
+    for chunk in split_listing(listing):
+        spoken = await speak(chunk, MEMORY_TEMPLATE)
+        if spoken is None or not spoken.strip():
+            fallbacks += 1
+            said.append(chunk)
+        else:
+            said.append(spoken)
+    return "\n".join(said), fallbacks

@@ -123,6 +123,10 @@ class QuietHoursAdapter:
     def chat_id(self) -> str:
         return self._inner.chat_id
 
+    @property
+    def minimal_replies(self) -> bool:
+        return self._inner.minimal_replies
+
     def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
         return self._inner.execute(payload, correlation)
 

@@ -416,6 +416,8 @@ class Session:
                 self._pause_resume(name, argument)
             case "skills":
                 self._skills(argument)
+            case "memory":
+                self._simple("memory", f"/memory {argument}".strip(), argument)
             case "sites":
                 self._sites(argument)
             case "tools":
