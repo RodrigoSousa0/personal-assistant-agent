@@ -43,6 +43,7 @@ from pa.agents.role_tools import ChatBudget
 from pa.channel.confirmations import CliConfirmations, ConfirmationPort, ConfirmationRequest
 from pa.channel.edit_confirm import HeldEdit
 from pa.channel.inbound import ASK_WINDOW
+from pa.channel.result_lines import not_done
 from pa.channel.transport_language import cli_language
 from pa.cli.lazy_ask import MODEL_LOCK_NAME, RUNNING_LINE, SESSION_BUSY_LINE, LazyCliAsk
 from pa.cli.reply import Reply, split_reply
@@ -153,11 +154,14 @@ class CliAsk:
         requests, self.pending = self.pending, ()
         edits, self.pending_edits = self.pending_edits, ()
         port = self._confirmations
-        if port is None:
-            return []
-        lines = [port.present(request).line for request in requests]
+        lines: list[str] = [] if port is None else [port.present(req).line for req in requests]
         if isinstance(port, CliConfirmations):
             lines.extend(port.present_edit(edit).line for edit in edits)
+        else:
+            # The reply already said a tap is needed. With no terminal prompt to ask on, each held
+            # change ends with the typed `Not done` line, as on Telegram without a book (D4.20).
+            missing = not_done(ErrorCategory.SOURCE_UNAVAILABLE.value, self._language)
+            lines.extend(missing for _ in edits)
         return lines
 
     # --- the chat agent ---------------------------------------------------------------------

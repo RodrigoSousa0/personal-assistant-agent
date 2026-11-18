@@ -398,6 +398,150 @@ async def test_a_held_edit_that_was_altered_is_refused(rig: ChatRig) -> None:
     assert state_of(rig, rig.world.obligation_id) is ObligationState.ACTIVE
 
 
+async def test_a_tainted_turn_holds_at_most_three_changes_so_the_owners_own_survives(
+    rig: ChatRig,
+) -> None:
+    """An injected message could make the model queue a notice per call. Past three a turn the
+    change is refused, typed, so the chat is not flooded and the owner's own pending change is
+    not pushed out of the book (five per chat, oldest evicted)."""
+    from pa.channel.edit_confirm import ChatEdits
+
+    edits = ChatEdits(rig.clock)
+    rig.message("ana", "Ana: lunch on Friday?")
+    source = rig.message("owner_msg", "change my tea note")
+    rig.seed_note("Owner likes tea", source)
+    earlier = await rig.turn(
+        Script(
+            [
+                Call("search", {"q": "lunch Ana"}),
+                Call("memory", {"action": "update", "note": "N1", "text": "Owner likes mint tea"}),
+                "ok",
+            ]
+        ),
+        "I like mint tea now",
+        message_event=source,
+    )
+    (own,) = earlier.edits
+    own_code = edits.hold(rig.binding(), own)  # the owner's change, still waiting for a tap
+
+    rig.message("mallory", INJECTED)
+    creates = [
+        Call("task_create", {"title": f"Pay invoice {n}", "due": "2026-10-30"}) for n in range(5)
+    ]
+    script = Script([READ_MESSAGES, *creates, "ok"])
+    result = await rig.turn(script, "anything new in my messages?")
+    assert [e.text for e in result.edits] == ["Pay invoice 0", "Pay invoice 1", "Pay invoice 2"]
+    assert "error: rate_limited" not in script.shown[4]
+    assert "error: rate_limited" in script.shown[5]  # the fourth
+    assert script.shown[6].count("error: rate_limited") == 2  # and the fifth
+    for edit in result.edits:
+        edits.hold(rig.binding(), edit)
+    done = edits.confirm(owner_ctx(), rig.world.store, rig.clock, rig.binding(), own_code)
+    assert done.applied  # four pending in this chat: nothing was evicted
+    assert [n.text for n in rig.notes.list(owner_ctx())] == ["Owner likes mint tea"]
+
+
+async def test_a_tap_after_the_ten_minute_window_is_approval_expired(rig: ChatRig) -> None:
+    from pa.channel.edit_confirm import ChatEdits
+    from pa.channel.result_lines import not_done
+    from pa.web.confirm import CODE_TTL
+
+    script = Script(
+        [
+            READ_TASKS,
+            lambda shown: Call(
+                "task_update", {"task": alias_of(shown, FROM_MESSAGES), "action": "done"}
+            ),
+            "ok",
+        ]
+    )
+    (edit,) = (await rig.turn(script, "mark the Christmas trip as done")).edits
+    edits = ChatEdits(rig.clock)
+    code = edits.hold(rig.binding(), edit)
+    rig.clock.advance(CODE_TTL + timedelta(seconds=1))
+    late = edits.confirm(owner_ctx(), rig.world.store, rig.clock, rig.binding(), code)
+    assert not late.applied
+    assert late.line == not_done("approval_expired")
+    assert state_of(rig, rig.world.obligation_id) is ObligationState.ACTIVE
+
+
+async def test_a_note_that_changed_after_the_ask_is_stale_revision(rig: ChatRig) -> None:
+    from pa.channel.edit_confirm import ChatEdits
+    from pa.channel.result_lines import not_done
+    from pa.memory.notes import NoteSource
+
+    rig.message("ana", "Ana: lunch on Friday?")
+    source = rig.message("owner_msg", "change my tea note")
+    note_id = rig.seed_note("Owner likes tea", source)
+    script = Script(
+        [
+            Call("search", {"q": "lunch Ana"}),
+            Call("memory", {"action": "update", "note": "N1", "text": "Owner likes green tea"}),
+            "ok",
+        ]
+    )
+    (edit,) = (await rig.turn(script, "I like green tea now", message_event=source)).edits
+    edits = ChatEdits(rig.clock)
+    code = edits.hold(rig.binding(), edit)
+    rig.clock.advance(timedelta(minutes=1))
+    rig.notes.update(  # the note changed while the owner had not tapped yet
+        owner_ctx(),
+        note_id,
+        text="Owner likes black tea",
+        turn_id="turn_other",
+        source=NoteSource.MODEL_FROM_MESSAGE,
+        derived_from=(f"event:{source}",),
+    )
+    stale = edits.confirm(owner_ctx(), rig.world.store, rig.clock, rig.binding(), code)
+    assert not stale.applied
+    assert stale.line == not_done("stale_revision")
+    assert [n.text for n in rig.notes.list(owner_ctx())] == ["Owner likes black tea"]
+
+
+async def test_a_tap_after_forget_chat_fails_closed(rig: ChatRig) -> None:
+    """`/forget chat confirm` erases the owner's messages and what rests on them. A change held
+    from one of those messages is not made afterwards, whether its target went with the erasure
+    (a note derived from the message) or there is no target to re-read (a new task)."""
+    from pa.channel.edit_confirm import ChatEdits
+    from pa.channel.result_lines import not_done
+    from pa.memory.owner_profile import OwnerProfile
+
+    rig.message("ana", "Ana: lunch on Friday?")
+    asked = owner_turn(rig, 1, "I like green tea now, and remind me to book lunch with Ana")
+    assert asked.event_id is not None
+    rig.seed_note("Owner likes tea", asked.event_id)
+    script = Script(
+        [
+            Call("search", {"q": "lunch Ana"}),
+            Call("memory", {"action": "update", "note": "N1", "text": "Owner likes green tea"}),
+            Call("task_create", {"title": "Book lunch with Ana", "due": "2026-10-30"}),
+            "ok",
+        ]
+    )
+    result = await answer(rig, script, asked)
+    assert [e.kind.value for e in result.edits] == ["note_update", "task_create"]
+    edits = ChatEdits(rig.clock)
+    codes = [edits.hold(rig.binding(), edit) for edit in result.edits]
+    titles = lambda: [o.title for o in rig.env.obligations.list_obligations(owner_ctx())]  # noqa: E731  (a short reader for the before and after)
+    tasks_before = titles()
+
+    profile = OwnerProfile(
+        rig.world.store,
+        rig.clock,
+        rig.log,
+        control_connection_id=CONTROL_CONN,
+        owner_entity=rig.env.owner_entity,
+    )
+    assert profile.forget_chat(owner_ctx()) >= 1
+
+    for code in codes:
+        late = edits.confirm(owner_ctx(), rig.world.store, rig.clock, rig.binding(), code)
+        assert not late.applied
+        assert late.line == not_done("stale_revision")
+    assert rig.notes.list(owner_ctx()) == ()  # the note went with the message and stays gone
+    assert titles() == tasks_before  # and no task is made from the erased message
+
+
 # --- what the model is told ---------------------------------------------------------------------
 
 

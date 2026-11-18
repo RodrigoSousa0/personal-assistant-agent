@@ -75,6 +75,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text, to_text
 from pa.db.store import Store
+from pa.memory.conversation import ConversationLog
 from pa.memory.notes import Note, NoteSource, OwnerNotes
 from pa.obligations.reminders import snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
@@ -243,7 +244,13 @@ def apply_edit(
 ) -> list[str]:
     """Make the held change through the same services the chat tools use, after reading its
     target again. Returns the code-written result lines; raises a typed `PaError` and changes
-    nothing when the target is gone or changed, or the change no longer fits its state."""
+    nothing when the target is gone or changed, or the change no longer fits its state.
+
+    `derived_from` is the owner's message the change was asked in. A change whose message was
+    erased since (`/forget chat`, an erased source) is not made: it rests on text that is gone,
+    the same rule that stops a reply built on it from being replayed (`live_cited`)."""
+    if not ConversationLog(store, clock).live_cited(ctx, edit.derived_from):
+        raise PaError(ErrorCategory.STALE_REVISION, "the message this change came from was erased")
     now = clock.now()
     if edit.kind in TASK_KINDS:
         return _apply_task(ctx, store, edit, now, language)

@@ -22,7 +22,14 @@ import pytest
 import pa.ops.runtime as runtime_module
 from pa.actions.adapters import FakeCalendar
 from pa.app import RuntimeSeams, _runtime_parts
-from pa.channel.confirmations import CliConfirmations, calendar_writers
+from pa.channel.confirmations import (
+    CliConfirmations,
+    ConfirmationPort,
+    ConfirmationRequest,
+    ConfirmationResult,
+    ConfirmationStatus,
+    calendar_writers,
+)
 from pa.channel.result_lines import EN_DASH
 from pa.channel.telegram import BUTTON_LABELS, TelegramEnvironment, telegram_connection_id
 from pa.cli.ask import CliAsk
@@ -272,7 +279,14 @@ class Terminal:
     """`CliAsk` over the wiring of `pa run`, with the `CliConfirmations` the `john` session
     builds. `answers` are what the owner types at each prompt."""
 
-    def __init__(self, world: World, answers: list[str], *, interactive: bool = True) -> None:
+    def __init__(
+        self,
+        world: World,
+        answers: list[str],
+        *,
+        interactive: bool = True,
+        port: Callable[[], ConfirmationPort | None] | None = None,
+    ) -> None:
         self.prompts: list[str] = []
         self.store = open_store(database_path(world.settings))
         ask = world.parts.ask
@@ -302,7 +316,9 @@ class Terminal:
                 calendar_writers(deps.chat_agent.calendar),
                 prompt=prompt,
                 interactive=interactive,
-            ),
+            )
+            if port is None
+            else port(),
         )
 
     def close(self) -> None:
@@ -360,3 +376,88 @@ async def test_in_the_terminal_without_a_tty_nothing_is_asked(prepared: Prepared
 
 def test_the_helpers_stay_importable() -> None:
     assert Callable and Path
+
+
+# --- D4.20: a task change of a tainted turn waits for the owner's tap -----------------------------
+
+HELD = [TAINT, Call("task_create", {"title": "Book the lunch", "due": FRIDAY}), "Tap to confirm."]
+BOOKED = "SELECT COUNT(*) FROM obligations WHERE title = 'Book the lunch'"
+
+
+def _yes_no() -> tuple[Any, Any]:
+    from pa.actions.notice_buttons import ButtonKind
+
+    return ButtonKind.EDIT_YES, ButtonKind.EDIT_NO
+
+
+async def test_a_held_change_walks_the_supervisor_to_buttons_and_one_tap_makes_it(
+    prepared: Prepared,
+) -> None:
+    """The production path: the tainted turn's held change goes through `Supervisor._show_edits`
+    to one notice with Yes and No buttons, on the book `app.py` shares with the tap handler; the
+    yes tap makes the change once and a second tap does nothing."""
+    world = confirm_world(prepared, Script(HELD))
+    yes, no = _yes_no()
+    async with running(world.supervisor):
+        reply, notice = await say_and_wait(
+            world, "remind me to book the lunch Ana proposed", replies=2
+        )
+        assert "Needs confirmation" in reply
+        assert "Book the lunch" in notice
+        assert [b["text"] for b in keyboard(world, 1)] == [BUTTON_LABELS[yes], BUTTON_LABELS[no]]
+        assert world.query(BOOKED) == [(0,)]  # nothing yet
+        data = data_of(world, 1, BUTTON_LABELS[yes])
+
+        tap(world, data, 9002)
+        await settle(world, lambda: len(world.replies()) >= 3)
+        assert "Book the lunch" in world.replies()[2]
+        assert world.query(BOOKED) == [(1,)]
+
+        answered = len(world.fake.answers)
+        tap(world, data, 9002)  # the same button again
+        await settle(world, lambda: len(world.fake.answers) > answered)
+    assert world.query(BOOKED) == [(1,)]
+    assert len(world.replies()) == 3  # no second result line
+    assert data not in notice  # the notice shows the change, never the code
+    await world.close()
+
+
+async def test_in_the_terminal_y_makes_a_held_change(prepared: Prepared) -> None:
+    world = confirm_world(prepared, Script(HELD))
+    cli, reply, lines = await terminal_turn(world, ["y"])
+    try:
+        assert "Needs confirmation" in reply
+        assert len(lines) == 1 and "Book the lunch" in lines[0]
+        assert world.query(BOOKED) == [(1,)]
+        assert cli.ask.confirm_pending() == []  # asked once
+    finally:
+        await anyio.to_thread.run_sync(cli.close)
+    await world.close()
+
+
+class _CalendarOnlyPort:
+    """A confirmation port that can put a calendar request but has no y/N prompt for a held
+    task or note change."""
+
+    def present(self, request: ConfirmationRequest) -> ConfirmationResult:
+        return ConfirmationResult(ConfirmationStatus.DECLINED, "\u274c Not done: declined")
+
+
+@pytest.mark.parametrize("port", [lambda: None, _CalendarOnlyPort], ids=["no_port", "other_port"])
+async def test_in_the_terminal_a_held_change_with_no_prompt_ends_not_done(
+    prepared: Prepared, port: Callable[[], ConfirmationPort | None]
+) -> None:
+    """The reply already said a tap is needed, so the change never just disappears: with no
+    y/N prompt to ask on it ends with the typed `Not done` line, and nothing changes."""
+    from pa.channel.result_lines import not_done
+
+    world = confirm_world(prepared, Script(HELD))
+    cli, reply, lines = await terminal_turn(world, [], port=port)
+    try:
+        assert "Needs confirmation" in reply
+        assert lines == [not_done("source_unavailable", "en")]
+        assert world.query(BOOKED) == [(0,)]
+        assert cli.ask.confirm_pending() == []
+    finally:
+        await anyio.to_thread.run_sync(cli.close)
+    await world.close()
