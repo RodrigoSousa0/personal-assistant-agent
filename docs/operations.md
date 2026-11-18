@@ -635,6 +635,11 @@ own forget or erase; the assistant just never uses them again.
 will sync on its own" for the last). It reads its owner from `PA_RUN_OWNER` (or `--owner`) and its
 database from `PA_DATA_DIR` and `PA_MODE` (or `--db`); `PA_RUN_*` settings tune the intervals.
 
+With the Claude API (`PA_MODEL_PROVIDER=anthropic`) the terminal and Telegram can both be used while
+`john run` runs: there is no GPU or resident model to share, so the terminal answers free text beside
+`john run`, and `john run`'s owner-facts pass reads what you say in the terminal. Two terminal sessions still
+take turns. On the local model, stop `john run` to ask in the terminal (D11.13).
+
 Start-up order: settings; in personal mode a `--db` outside the data directory is refused (the
 storage gate and the manifest key belong to that directory), then personal mode is refused unless
 `john doctor`'s storage checks pass (both before anything is touched; fixture mode leaves `--db`

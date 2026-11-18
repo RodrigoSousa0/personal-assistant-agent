@@ -677,6 +677,7 @@ def open_world(
             ),
             available=control is not None,
             db_path=db,
+            beside_run=_hosted(settings),
         )
         minimal = minimal_replies_setting(
             TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode, secrets=secrets)
@@ -889,9 +890,17 @@ def _ask_builder(
             owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
             sites=sites,
             confirmations=confirmations,
+            beside_run=_hosted(settings),
         )
 
     return build
+
+
+def _hosted(settings: Settings) -> bool:
+    """Does the owner run the hosted Claude model (AD-34)? Then a terminal question is answered
+    while `john run` runs: no GPU or resident model is shared, and the provider takes concurrent
+    requests. The terminal sessions still serialize on the `john-model` lock."""
+    return settings.model_provider is ModelProvider.ANTHROPIC
 
 
 # --- the program -------------------------------------------------------------------------------

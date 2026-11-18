@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 __all__ = ["MODEL_LOCK_NAME", "RUNNING_LINE", "SESSION_BUSY_LINE", "LazyCliAsk"]
 
-# Shown instead of an answer while `pa run` is up: the model is that process's.
+# Shown instead of an answer while `pa run` is up on the local model: it is that process's.
 RUNNING_LINE = "John AI is running, so ask on Telegram, or stop `john run` to ask here."
 SESSION_BUSY_LINE = "Another John AI session is thinking right now. Ask again in a moment."
 MODEL_LOCK_NAME = "john-model"  # `<data dir>/john-model.instance.lock`
@@ -33,7 +33,10 @@ class LazyCliAsk:
     """The ask path built on the first question, so a session that never asks never builds a model
     client. `available` says whether there is anything to ask against (a paired control
     connection); without it a question gets the help text, as in the Telegram loop without a
-    conversation. While `pa run` is up it answers with `RUNNING_LINE` without building anything."""
+    conversation. While `pa run` is up it answers with `RUNNING_LINE` without building anything,
+    unless `beside_run` (D11.13): the hosted Claude model has no GPU or resident model to share, so
+    the caller that built the session from the settings says a terminal question may be answered
+    beside `john run`. This class never reads settings or the environment itself."""
 
     reports_activity = True  # `answer` takes `on_activity` (the session's activity lines)
 
@@ -43,10 +46,12 @@ class LazyCliAsk:
         *,
         available: bool,
         db_path: Path | None = None,
+        beside_run: bool = False,
     ) -> None:
         self._build = build
         self._available = available
         self._db = db_path
+        self._beside_run = beside_run
         self._real: CliAsk | None = None
 
     @property
@@ -56,7 +61,7 @@ class LazyCliAsk:
     def answer(
         self, text: str, *, on_activity: Callable[[str, str | None], None] | None = None
     ) -> str:
-        if self._db is not None and lock_is_held(self._db):
+        if self._db is not None and not self._beside_run and lock_is_held(self._db):
             return RUNNING_LINE
         if self._real is None:
             try:
