@@ -516,8 +516,8 @@ class OwnerNotes:
         file, a manifest that does not verify) raises its typed error and nothing changes, and the
         owner can retry. If the transaction fails after the append, the manifest lists a note that
         still exists: the owner asked to forget it, so a restore removes it, and a retry records
-        nothing twice. (A text edited between the read and the transaction is listed under its old
-        text only.)"""
+        nothing twice. The transaction compares the text and the sources with what was listed; a
+        note edited in between raises `stale_revision` and nothing changes."""
         require_owner_channel(ctx)
         _check_turn(turn_id)
         now = ensure_utc(self._clock.now())
@@ -538,6 +538,19 @@ class OwnerNotes:
             )
         with self._store.writer.transaction() as conn:
             row = _row(conn, ctx.owner_id, note_id)
+            now_refs = tuple(
+                r["source_ref"].removeprefix(EVENT_REF_PREFIX)
+                for r in conn.execute(
+                    "SELECT source_ref FROM owner_note_derivations WHERE owner_id = ?"
+                    " AND note_id = ? AND substr(source_ref, 1, ?) = ? ORDER BY source_ref",
+                    (ctx.owner_id, note_id, len(EVENT_REF_PREFIX), EVENT_REF_PREFIX),
+                )
+            )
+            if row["text"] != seen["text"] or now_refs != event_ids:
+                # Edited (or given a source) while the manifest was being written: the lines
+                # listed the old text, so deleting now would leave the new text unlisted. The
+                # old lines are harmless; a retry lists the new ones.
+                raise PaError(ErrorCategory.STALE_REVISION, "the note changed; try again")
             conn.execute(
                 "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
                 (ctx.owner_id, note_id),
