@@ -639,136 +639,152 @@ def test_forget_twice_recorded_once(
     assert _kinds(manifest_path).count("note_forgotten") == 1
 
 
-def test_crash_between_commit_and_append_reconciled(
-    store: Store, manifest: DeletionManifest, manifest_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    note_id, skill_id, name = _memory_world(store)
+class ProcessDied(BaseException):  # not an error: the process is gone
+    pass
 
-    class ProcessDied(BaseException):  # not an error: the process is gone
-        pass
 
-    def crash(*_args: object, **_kwargs: object) -> bool:
+def _die_in_transaction(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process dies after the manifest append and before the database transaction commits."""
+
+    def dies(*_args: object, **_kwargs: object) -> object:
         raise ProcessDied
 
-    monkeypatch.setattr(manifest, "record_note_forgotten", crash)
-    monkeypatch.setattr(manifest, "record_chat_skill_removed", crash)
-    with pytest.raises(ProcessDied):
-        _notes(store).forget(ctx(), note_id, turn_id="t1")
-    with pytest.raises(ProcessDied):
-        SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
-    monkeypatch.undo()
+    monkeypatch.setattr(store.writer, "transaction", dies)
 
-    # The database erase committed; the file does not know yet.
-    assert _notes(store).list(ctx()) == ()
+
+def test_a_busy_manifest_stops_the_forget_before_anything_changes(
+    store: Store, manifest: DeletionManifest, manifest_path: Path
+) -> None:
+    """Write-ahead: the lines are appended first, so a busy file raises `source_unavailable`, the
+    note and the skill still exist with their text and history, and a retry succeeds."""
+    note_id, skill_id, name = _memory_world(store)
+    notes, registry = _notes(store), SkillRegistry(store, VirtualClock(NOW))
+    manifest._lock_timeout_s = 0.3  # pyright: ignore[reportPrivateUsage]
+    with manifest_file_lock(manifest_path, timeout_s=5.0):
+        with pytest.raises(PaError) as caught:
+            notes.forget(ctx(), note_id, turn_id="t1")
+        assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+        with pytest.raises(PaError) as caught:
+            registry.remove_chat_skill(ctx(), name, turn_id="t2")
+        assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+    assert [n.text for n in notes.list(ctx())] == ["Likes window seats"]
+    assert [h.op for h in notes.history(ctx(), note_id)] == ["save"]
+    assert notes.history(ctx(), note_id)[0].after_text == "Likes window seats"
+    assert [k.name for k in registry.chat_skills(ctx())] == [name]
+    assert [h.op for h in registry.chat_skill_history(ctx())] == ["create"]
     assert not manifest.is_note_forgotten(OWNER, note_id)
-    assert not manifest.is_chat_skill_removed(OWNER, skill_id)
+    assert not manifest_path.exists() or manifest_path.read_bytes() == b""
 
-    assert reconcile_manifest(store, manifest, NOW) > 0
-    assert _kinds(manifest_path).count("note_forgotten") == 1
-    assert _kinds(manifest_path).count("chat_skill_removed") == 1
+    notes.forget(ctx(), note_id, turn_id="t3")  # the retry after release
+    registry.remove_chat_skill(ctx(), name, turn_id="t4")
+    assert notes.list(ctx()) == () and registry.chat_skills(ctx()) == ()
     assert manifest.is_note_forgotten(OWNER, note_id)
     assert manifest.is_chat_skill_removed(OWNER, skill_id)
-    # Only the id lines can be rebuilt: the text was scrubbed. Reconcile is idempotent.
-    assert not manifest.is_note_text_forgotten(OWNER, "x", "likes window seats")
-    assert reconcile_manifest(store, manifest, NOW) == 0
 
 
-def _pending(manifest_path: Path) -> list[Path]:
-    return sorted(manifest_path.parent.glob(manifest_path.name + ".pending-*.json"))
-
-
-def test_manifest_lock_held_by_other_process_does_not_fail_a_committed_forget(
+def test_a_manifest_that_does_not_verify_fails_the_forget_and_changes_nothing(
     store: Store, manifest: DeletionManifest, manifest_path: Path
 ) -> None:
-    """A busy file is the one failure that is not reported: the erase committed, a retry would
-    answer "unknown note", and the lines (made from text that is now scrubbed) are parked in a
-    pending file, keyed digests only, until the next append or reconcile drains them."""
-    note_id, skill_id, name = _memory_world(store)
-    manifest._lock_timeout_s = 0.3  # pyright: ignore[reportPrivateUsage]
-    with manifest_file_lock(manifest_path, timeout_s=5.0):
-        forgotten = _notes(store).forget(ctx(), note_id, turn_id="t1")
-        SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
-    assert forgotten.note_id == note_id
-    assert _notes(store).list(ctx()) == ()
-
-    parked = _pending(manifest_path)
-    assert len(parked) == 2
-    blob = " ".join(path.read_text(encoding="utf-8") for path in parked)
-    assert "window" not in blob and "seat" not in blob
-    assert note_id not in blob and skill_id not in blob and "msg-note-source" not in blob
-    assert not manifest_path.exists() or _kinds(manifest_path).count("note_forgotten") == 0
-    # The same process already answers from what it parked.
-    assert manifest.is_note_forgotten(OWNER, note_id)
-
-    assert reconcile_manifest(store, manifest, NOW) > 0
-
-    assert _pending(manifest_path) == []
-    assert _kinds(manifest_path).count("note_forgotten") == 1
-    assert _kinds(manifest_path).count("note_text_forgotten") == 1  # the one reconcile cannot make
-    assert _kinds(manifest_path).count("chat_skill_removed") == 1
-    reopened = DeletionManifest(manifest_path, manifest._key)  # pyright: ignore[reportPrivateUsage]
-    assert reopened.is_note_forgotten(OWNER, note_id)
-    assert reopened.is_chat_skill_removed(OWNER, skill_id)
-    assert reconcile_manifest(store, manifest, NOW) == 0
-
-
-def test_the_next_append_drains_the_parked_lines_once(
-    store: Store, manifest: DeletionManifest, manifest_path: Path
-) -> None:
-    note_id, _, _ = _memory_world(store)
-    manifest._lock_timeout_s = 0.3  # pyright: ignore[reportPrivateUsage]
-    with manifest_file_lock(manifest_path, timeout_s=5.0):
-        _notes(store).forget(ctx(), note_id, turn_id="t1")
-    assert len(_pending(manifest_path)) == 1
-
-    other = _notes(store).save(
-        ctx(), kind=NoteKind.NOTE, text="Another line", source=NoteSource.OWNER_STATED, turn_id="t3"
-    ).note  # fmt: skip
-    _notes(store).forget(ctx(), other.note_id, turn_id="t4")  # a free lock: this append drains
-
-    assert _pending(manifest_path) == []
-    assert _kinds(manifest_path).count("note_forgotten") == 2
-    assert _kinds(manifest_path).count("note_text_forgotten") == 1
-    assert manifest.is_note_text_forgotten(OWNER, "x", "y") is False
-
-
-def test_a_manifest_that_does_not_verify_fails_the_forget_but_the_note_is_still_gone(
-    store: Store, manifest: DeletionManifest, manifest_path: Path
-) -> None:
-    """`verifier_failed` is never parked: the caller is told, and the commit already happened."""
     note_id, _, name = _memory_world(store)
     manifest.record_event_erased(OWNER, CONN, "msg-x", "1", NOW)  # a file with lines to damage
     with manifest_path.open("ab") as handle:
-        handle.write(b"this is not a manifest line\n")
+        handle.write(b"this is not a manifest line" + bytes([10]))
 
     with pytest.raises(PaError) as caught:
         _notes(store).forget(ctx(), note_id, turn_id="t1")
     assert caught.value.category is ErrorCategory.VERIFIER_FAILED
-    assert _notes(store).list(ctx()) == ()  # the commit came first
-    assert _pending(manifest_path) == []
+    assert [n.note_id for n in _notes(store).list(ctx())] == [note_id]
+    assert [h.op for h in _notes(store).history(ctx(), note_id)] == ["save"]
 
     with pytest.raises(PaError) as caught:
         SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
     assert caught.value.category is ErrorCategory.VERIFIER_FAILED
-    assert SkillRegistry(store, VirtualClock(NOW)).chat_skills(ctx()) == ()
-    assert _pending(manifest_path) == []
+    assert [k.name for k in SkillRegistry(store, VirtualClock(NOW)).chat_skills(ctx())] == [name]
 
 
-def test_a_pending_record_that_does_not_verify_is_refused(
-    store: Store, manifest: DeletionManifest, manifest_path: Path
+def test_a_crash_after_the_append_leaves_the_lines_and_a_restore_removes_the_note(
+    store: Store, manifest: DeletionManifest, manifest_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    note_id, _, _ = _memory_world(store)
-    manifest._lock_timeout_s = 0.3  # pyright: ignore[reportPrivateUsage]
-    with manifest_file_lock(manifest_path, timeout_s=5.0):
-        _notes(store).forget(ctx(), note_id, turn_id="t1")
-    (parked,) = _pending(manifest_path)
-    body = json.loads(parked.read_text(encoding="utf-8"))
-    body["items"][0][1] = "0" * 64
-    parked.write_text(json.dumps(body), encoding="utf-8")
+    note_id, skill_id, name = _memory_world(store)
+    with monkeypatch.context() as patch:
+        _die_in_transaction(store, patch)
+        with pytest.raises(ProcessDied):
+            _notes(store).forget(ctx(), note_id, turn_id="t1")
+        with pytest.raises(ProcessDied):
+            SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
 
-    with pytest.raises(PaError) as caught:
-        reconcile_manifest(store, manifest, NOW)
-    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+    # The database is unchanged, the manifest already lists both (the owner asked to forget).
+    assert [n.note_id for n in _notes(store).list(ctx())] == [note_id]
+    assert _kinds(manifest_path).count("note_forgotten") == 1
+    assert _kinds(manifest_path).count("note_text_forgotten") == 1
+    assert manifest.is_chat_skill_removed(OWNER, skill_id)
+
+    result = reapply_deletions(store, manifest, RuntimeMode.FIXTURE, NOW)  # what a restore runs
+
+    assert (result.notes_forgotten, result.skills_removed) == (1, 1)
+    assert _notes(store).list(ctx()) == ()
+    assert SkillRegistry(store, VirtualClock(NOW)).chat_skills(ctx()) == ()
+
+
+def test_a_retried_forget_after_a_crash_succeeds_and_records_nothing_twice(
+    store: Store, manifest: DeletionManifest, manifest_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note_id, skill_id, name = _memory_world(store)
+    with monkeypatch.context() as patch:
+        _die_in_transaction(store, patch)
+        with pytest.raises(ProcessDied):
+            _notes(store).forget(ctx(), note_id, turn_id="t1")
+        with pytest.raises(ProcessDied):
+            SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
+    before = lines(manifest_path)
+
+    _notes(store).forget(ctx(), note_id, turn_id="t3")
+    SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t4")
+
+    assert _notes(store).list(ctx()) == ()
+    assert lines(manifest_path) == before  # the retry appended nothing
+    assert manifest.is_chat_skill_removed(OWNER, skill_id)
+
+
+def test_reconcile_rebuilds_the_id_lines_from_history_as_a_safety_net(
+    tmp_path: Path, manifest: DeletionManifest, manifest_path: Path
+) -> None:
+    """A database that forgot a note and removed a skill without a manifest (an older build)."""
+    with open_store(tmp_path / "plain.db", now=NOW) as plain:
+        register(plain, CONN)
+        note_id, skill_id, name = _memory_world(plain)
+        _notes(plain).forget(ctx(), note_id, turn_id="t1")
+        SkillRegistry(plain, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
+        assert reconcile_manifest(plain, manifest, NOW) > 0
+    assert manifest.is_note_forgotten(OWNER, note_id)
+    assert manifest.is_chat_skill_removed(OWNER, skill_id)
+    assert _kinds(manifest_path).count("note_forgotten") == 1
+
+
+def test_after_a_reopen_the_same_message_cannot_save_the_forgotten_fact_again(
+    tmp_path: Path, manifest_path: Path, keyring: MemoryBackend
+) -> None:
+    """A normal reopen (not only reconcile): the guard reads the manifest file, so the lines the
+    forget appended first are there."""
+    path = tmp_path / "reopen.db"
+    item = _fact("Likes window seats")
+    with open_store(
+        path, now=NOW, deletion_manifest=open_deletion_manifest(manifest_path, SecretStore(keyring))
+    ) as first:
+        register(first, CONN)
+        message = add(first, "msg-fact-1", "synthetic: I like window seats")
+        notes = _notes(first)
+        save_owner_facts(notes, ctx(), [item], event_id=message.event_id, turn_id="facts_1")
+        (note,) = notes.list(ctx())
+        notes.forget(ctx(), note.note_id, turn_id="t_forget")
+
+    reopened = open_deletion_manifest(manifest_path, SecretStore(keyring))
+    with open_store(path, now=NOW, deletion_manifest=reopened) as second:
+        notes = _notes(second)
+        again = save_owner_facts(notes, ctx(), [item], event_id=message.event_id, turn_id="facts_2")
+        assert (again.saved, again.skipped) == (0, 1)
+        assert notes.list(ctx()) == ()
 
 
 def _fact(text: str) -> OwnerFactItem:

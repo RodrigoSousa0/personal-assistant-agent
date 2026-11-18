@@ -29,7 +29,6 @@ restart such an episode would read the catalog again. A pin-marker table or colu
 from __future__ import annotations
 
 import hashlib
-import logging
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
@@ -1100,10 +1099,23 @@ class SkillRegistry:
 
     def remove_chat_skill(self, ctx: TrustedContext, name: str, *, turn_id: str) -> ChatSkill:
         """Remove a chat skill on the owner's say-so. The history keeps who, when and the
-        operation, never the text (OD-3), and the removal is listed in the deletion manifest, so a
-        restored backup loses the skill again."""
+        operation, never the text (OD-3), and the removal is listed in the deletion manifest first,
+        so a restored backup loses the skill again."""
         require_owner_channel(ctx)
         stamp = ensure_utc(self.clock.now())
+        with self.store.db.reader() as conn:
+            seen = conn.execute(
+                "SELECT skill_id FROM chat_skills WHERE owner_id = ? AND name = ?",
+                (ctx.owner_id, name),
+            ).fetchone()
+        if seen is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
+        # Write-ahead: the line is appended before the transaction, so an append that fails for
+        # any reason raises and nothing changes; a transaction that fails after it leaves a
+        # listed skill that still exists, which a restore removes and a retry records once.
+        manifest = self.store.deletion_manifest
+        if manifest is not None:
+            manifest.record_chat_skill_removed(ctx.owner_id, seen["skill_id"], stamp)
         with self.store.writer.transaction() as conn:
             held = conn.execute(
                 "SELECT * FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
@@ -1134,18 +1146,6 @@ class SkillRegistry:
                 ),
             )
             _prune_chat_history(conn, ctx.owner_id)
-        # After the commit, outside the transaction; `reconcile_manifest` repairs a crash between.
-        manifest = self.store.deletion_manifest
-        if manifest is not None:
-            try:
-                # A busy file parks the line in a pending file; anything else raises here, after
-                # the commit, so the caller is told the skill is gone but not listed.
-                manifest.record_chat_skill_removed(ctx.owner_id, held["skill_id"], stamp)
-            except PaError as exc:
-                logging.getLogger(__name__).error(
-                    "the removed skill could not be listed in the manifest (%s)", exc.category
-                )
-                raise
         return _chat_skill(held)
 
     def chat_skill_index(self, ctx: TrustedContext) -> ChatSkillIndex:

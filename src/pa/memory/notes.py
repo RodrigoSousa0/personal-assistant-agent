@@ -28,7 +28,6 @@ Entries are data, never instructions: the context builder fences them, and the t
 
 from __future__ import annotations
 
-import logging
 import sqlite3
 import unicodedata
 from collections.abc import Callable, Sequence
@@ -60,7 +59,6 @@ MAX_SOURCES = 5
 # the newest rows of an owner survive, older rows (and with them the text they held) are deleted.
 HISTORY_PER_NOTE = 20
 HISTORY_PER_OWNER = 1_000
-_LOG = logging.getLogger(__name__)
 EVENT_REF_PREFIX = "event:"
 _BAD_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
@@ -509,14 +507,22 @@ class OwnerNotes:
     def forget(self, ctx: TrustedContext, note_id: str, *, turn_id: str) -> Note:
         """Remove an entry, on the owner's say-so ("forget that"). Its history keeps who and
         when and the kind of change, but not the text: every row of the note is scrubbed, as
-        erasure does, so "forgotten" is true. A reply that cited it is no longer replayed."""
+        erasure does, so "forgotten" is true. A reply that cited it is no longer replayed.
+
+        Write-ahead, unlike the event erasure path: the deletion manifest lines are appended
+        first, then the delete-and-scrub transaction runs. The lines (the ID, and a keyed digest
+        of each source event with the normalised text) need the text, which the transaction
+        scrubs, so they cannot be rebuilt after it; an append that fails for any reason (a busy
+        file, a manifest that does not verify) raises its typed error and nothing changes, and the
+        owner can retry. If the transaction fails after the append, the manifest lists a note that
+        still exists: the owner asked to forget it, so a restore removes it, and a retry records
+        nothing twice. (A text edited between the read and the transaction is listed under its old
+        text only.)"""
         require_owner_channel(ctx)
         _check_turn(turn_id)
         now = ensure_utc(self._clock.now())
-        with self._store.writer.transaction() as conn:
-            row = _row(conn, ctx.owner_id, note_id)
-            # Read before the delete: the manifest line needs the sources and the text, and the
-            # file holds only keyed digests of them (D4.19e).
+        with self._store.db.reader() as conn:
+            seen = _row(conn, ctx.owner_id, note_id)
             event_ids = tuple(
                 r["source_ref"].removeprefix(EVENT_REF_PREFIX)
                 for r in conn.execute(
@@ -525,6 +531,13 @@ class OwnerNotes:
                     (ctx.owner_id, note_id, len(EVENT_REF_PREFIX), EVENT_REF_PREFIX),
                 )
             )
+        manifest = self._store.deletion_manifest
+        if manifest is not None:
+            manifest.record_note_forgotten(
+                ctx.owner_id, note_id, event_ids, normalise_text(seen["text"]), now
+            )
+        with self._store.writer.transaction() as conn:
+            row = _row(conn, ctx.owner_id, note_id)
             conn.execute(
                 "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
                 (ctx.owner_id, note_id),
@@ -542,22 +555,6 @@ class OwnerNotes:
                 turn_id,
             )
             _prune_history(conn, ctx.owner_id)
-        # After the commit, outside the transaction: a crash between the two is repaired by
-        # `reconcile_manifest` (it rebuilds the ID line from the `forget` history row).
-        manifest = self._store.deletion_manifest
-        if manifest is not None:
-            try:
-                # A busy file parks the lines in a pending file (they need the text, which is
-                # scrubbed above); anything else, a manifest that does not verify, raises here,
-                # after the commit, so the caller is told the note is gone but not listed.
-                manifest.record_note_forgotten(
-                    ctx.owner_id, note_id, event_ids, normalise_text(row["text"]), now
-                )
-            except PaError as exc:
-                _LOG.error(
-                    "the forgotten note could not be listed in the manifest (%s)", exc.category
-                )
-                raise
         return _note(row)
 
     def text_forgotten(self, ctx: TrustedContext, event_id: str, text: str) -> bool:
