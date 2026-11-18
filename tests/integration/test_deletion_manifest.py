@@ -787,6 +787,87 @@ def test_after_a_reopen_the_same_message_cannot_save_the_forgotten_fact_again(
         assert notes.list(ctx()) == ()
 
 
+def test_a_note_edited_while_its_lines_are_written_is_refused_and_a_retry_blocks_the_new_text(
+    store: Store, manifest: DeletionManifest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note_id, _, _ = _memory_world(store)
+    notes = _notes(store)
+    (event_ref,) = notes.sources_of(ctx(), note_id)
+    event_id = event_ref.removeprefix("event:")
+    real = manifest.record_note_forgotten
+
+    def edit_then_record(*args: object, **kwargs: object) -> bool:
+        # The owner edits the note while the forget waits for the manifest.
+        notes.update(
+            ctx(),
+            note_id,
+            text="Likes aisle seats",
+            turn_id="t_edit",
+            source=NoteSource.OWNER_STATED,
+        )
+        return real(*args, **kwargs)  # type: ignore[arg-type]  # forwards the caller's arguments
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manifest, "record_note_forgotten", edit_then_record)
+        with pytest.raises(PaError) as caught:
+            notes.forget(ctx(), note_id, turn_id="t1")
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+    assert [n.text for n in notes.list(ctx())] == ["Likes aisle seats"]  # nothing was deleted
+    assert notes.history(ctx(), note_id)[-1].op != "forget"
+
+    notes.forget(ctx(), note_id, turn_id="t2")  # the retry lists the new text
+
+    assert notes.list(ctx()) == ()
+    again = save_owner_facts(
+        notes, ctx(), [_fact("Likes aisle seats")], event_id=EventId(event_id), turn_id="facts_9"
+    )
+    assert (again.saved, again.skipped) == (0, 1)
+
+
+def test_a_skill_removed_and_written_again_between_the_read_and_the_transaction_survives(
+    store: Store, manifest: DeletionManifest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, old_id, name = _memory_world(store)
+    registry = SkillRegistry(store, VirtualClock(NOW))
+    real = manifest.record_chat_skill_removed
+
+    def swap_then_record(*args: object, **kwargs: object) -> bool:
+        with store.writer.transaction() as conn:
+            conn.execute("DELETE FROM chat_skills WHERE skill_id = ?", (old_id,))
+        registry.write_chat_skill(ctx(), SKILL_MD, turn_id="t_new", tainted=False)
+        return real(*args, **kwargs)  # type: ignore[arg-type]  # forwards the caller's arguments
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manifest, "record_chat_skill_removed", swap_then_record)
+        with pytest.raises(PaError) as caught:
+            registry.remove_chat_skill(ctx(), name, turn_id="t1")
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+    (survivor,) = registry.chat_skills(ctx())
+    assert survivor.name == name and survivor.skill_id != old_id
+
+
+def test_listed_live_note_erased_on_open(
+    tmp_path: Path, manifest_path: Path, keyring: MemoryBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The transaction fails after the append: the manifest lists a note that still exists, and
+    the real `open_store` removes it on the next start."""
+    path = tmp_path / "open.db"
+    with open_store(
+        path, now=NOW, deletion_manifest=open_deletion_manifest(manifest_path, SecretStore(keyring))
+    ) as first:
+        register(first, CONN)
+        note_id, _, _ = _memory_world(first)
+        with monkeypatch.context() as patch:
+            _die_in_transaction(first, patch)
+            with pytest.raises(ProcessDied):
+                _notes(first).forget(ctx(), note_id, turn_id="t1")
+        assert [n.note_id for n in _notes(first).list(ctx())] == [note_id]
+
+    reopened = open_deletion_manifest(manifest_path, SecretStore(keyring))
+    with open_store(path, now=NOW, deletion_manifest=reopened) as second:
+        assert _notes(second).list(ctx()) == ()
+
+
 def _fact(text: str) -> OwnerFactItem:
     return OwnerFactItem(kind="note", key=FactKey.OTHER, text=text)
 

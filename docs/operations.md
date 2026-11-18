@@ -252,11 +252,24 @@ john backup restore <backup>.db --db <pa.db>
 - **Deletion manifest.** `<data_dir>\deletion-manifest.jsonl` is append-only JSON lines: a sequence,
   a kind (`event_erased`, `connection_forgotten`, or `key` for a key epoch), an HMAC-SHA256 of the
   identity and a time. No plaintext identifier is written. The HMAC key is random per install and
-  lives in the Credential Manager (`deletion_manifest_key`). An entry is appended after the
-  database erase commits and the WAL is checkpointed; a crash in between is repaired on the next
-  open (a store opened with the manifest records the missing lines once). A store opened with it
+  lives in the Credential Manager (`deletion_manifest_key`). For an erased event an entry is
+  appended after the database erase commits and the WAL is checkpointed; a crash in between is
+  repaired on the next open (a store opened with the manifest records the missing lines once).
+  Forgetting a note or removing a chat skill (D4.19e) is the other way round: the lines are
+  written to the manifest **before** the database change, because a note's lines need its text,
+  which the change scrubs. A busy lock (`source_unavailable`) or a manifest that cannot be
+  trusted (`verifier_failed`) therefore refuses the forget with nothing changed, and the owner
+  retries. A failure after the append leaves a listed note that still exists; the next open or
+  restore removes it, and a retry records nothing twice. A note edited while the lines were being
+  written is refused with `stale_revision` and nothing changes (retry). A store opened with it
   also erases whatever the manifest lists that the database still holds, and refuses to store a
   listed revision or any event of a listed connection (`permission_denied`, "forgotten source").
+- **A manifest that "cannot be trusted"** (`verifier_failed`: a line does not parse, the chain,
+  head or keyring mark disagree) stops every append, restore and open that needs it; nothing is
+  treated as empty and nothing is repaired in place. What the code supports: `john backup verify`
+  on the last backup and `john backup restore` of that backup together with the manifest file
+  (and its `.head`) copied off-machine with it. For a lost or replaced key see the next item. The
+  code has no command that rewrites or truncates a damaged manifest.
 - **Losing the key** (the keyring entry is deleted or the machine changes) fails closed. With
   entries in the file and no key in the keyring, opening the manifest raises instead of making a
   new key. If a different key is in the keyring, old lines stay but match nothing: `open_store`

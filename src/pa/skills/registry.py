@@ -1117,13 +1117,17 @@ class SkillRegistry:
         if manifest is not None:
             manifest.record_chat_skill_removed(ctx.owner_id, seen["skill_id"], stamp)
         with self.store.writer.transaction() as conn:
+            # By ID, not by name: the line listed this skill, and a skill removed and written
+            # again under the same name is another skill that must survive.
             held = conn.execute(
-                "SELECT * FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
+                "SELECT * FROM chat_skills WHERE owner_id = ? AND skill_id = ?",
+                (ctx.owner_id, seen["skill_id"]),
             ).fetchone()
             if held is None:
-                raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
+                raise PaError(ErrorCategory.STALE_REVISION, "the skill changed; try again")
             conn.execute(
-                "DELETE FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
+                "DELETE FROM chat_skills WHERE owner_id = ? AND skill_id = ?",
+                (ctx.owner_id, held["skill_id"]),
             )
             # Scrub (OD-3): history keeps who, when and the operation, not the text, in the new
             # row and in every older row of this skill.
@@ -1138,7 +1142,7 @@ class SkillRegistry:
                 (
                     ctx.owner_id,
                     held["skill_id"],
-                    name,
+                    held["name"],
                     held["version"],
                     held["content_hash"],
                     to_text(stamp),
