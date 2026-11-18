@@ -138,6 +138,10 @@ MAX_READ_DAYS = 31
 MAX_RESULT_TOKENS = 600  # a tool result is clipped to whole lines within this
 MAX_LIST_TASKS = 20
 MAX_MEMORY_WRITES = 3
+# Held edits a turn may put to the owner (D4.20). An injected message could otherwise make the
+# model queue many notices, flood the chat and push the owner's real pending edit out of the
+# confirmation book, which keeps only five per chat and evicts the oldest.
+MAX_HELD_EDITS = 3
 MAX_SEARCH_ITEMS = 6
 _ZONE = ZoneInfo(OWNER_TIMEZONE)
 EARLIEST_YEAR = 2000
@@ -492,7 +496,13 @@ def refuse_if_tainted(deps: ToolDeps, what: str, fix: str) -> None:
 def hold_for_owner(deps: ToolDeps, edit: HeldEdit) -> str:
     """Put a task or note change from a tainted turn to the owner for one tap (D4.20). The
     transport shows `edit.preview` with Yes and No buttons; the model never sees the code and the
-    change happens only on the owner's tap (`pa.channel.edit_confirm`)."""
+    change happens only on the owner's tap (`pa.channel.edit_confirm`). At most
+    `MAX_HELD_EDITS` a turn, across tasks and notes; past that the change is refused, typed."""
+    if len(deps.state.edits) >= MAX_HELD_EDITS:
+        raise PaError(
+            ErrorCategory.RATE_LIMITED,
+            f"at most {MAX_HELD_EDITS} changes a turn wait for the owner's tap",
+        )
     deps.state.edits.append(edit)
     deps.state.add_effect(needs_confirmation_line(edit.preview, deps.state.language))
     return NEEDS_CONFIRMATION_RESULT
@@ -1005,6 +1015,7 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
                     preview=preview_of(task_added_line(clean, window, deps.state.language)),
                     turn_id=deps.state.turn_id,
                     message_id=f"{deps.state.message_id}:task{seq}",
+                    derived_from=_derived(deps),
                     connection_id=str(deps.env.control_connection_id),
                     chat_id=deps.env.control_chat_id,
                     at=to_text(deps.state.sent_at),
@@ -1167,6 +1178,7 @@ def _held_task(deps: ToolDeps, obligation: Obligation, action: str, until: str) 
         preview=preview_of(line),
         turn_id=deps.state.turn_id,
         message_id=deps.state.message_id,
+        derived_from=_derived(deps),  # erasing the owner's message ends the held change
     )
 
 
