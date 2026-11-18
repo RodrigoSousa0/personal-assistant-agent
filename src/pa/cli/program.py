@@ -739,8 +739,9 @@ def _memory_voice(
 ) -> Callable[[str], str | None] | None:
     """Says the `/memory` listing in the voice's words (D4.18, OD-6), or None when the voice is off
     or there is no way to reach a model here. The model is the same one the terminal's questions
-    use, under the same lock, and never beside `john run`, which owns it. A chunk the voice cannot
-    say faithfully is sent as code wrote it, so no entry is ever lost (counted in the log)."""
+    use, under the same lock; beside `john run` only with the hosted model (D11.13). A chunk the
+    voice cannot say faithfully is sent as code wrote it, so no entry is ever lost (counted in the
+    log)."""
     factory = seams.ask_deps
     if settings.voice != "model" or factory is None:
         return None
@@ -755,8 +756,8 @@ def _memory_voice(
         from pa.ops.logging import log_activity
         from pa.ops.memory_view import say_listing
 
-        if lock_is_held(db):
-            return None  # `john run` owns the model
+        if not _hosted(settings) and lock_is_held(db):
+            return None  # `john run` owns the local model; the hosted one is shared (D11.13)
         try:
             with instance_lock(model_lock_base(db)):
                 deps, closer = factory(settings, owner, store, secrets)
