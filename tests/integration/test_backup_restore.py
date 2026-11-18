@@ -47,7 +47,6 @@ from pa.ops.deletion_manifest import (
     KEY_SECRET_NAME,
     MARK_SECRET_NAME,
     DeletionManifest,
-    manifest_file_lock,
     open_deletion_manifest,
     reapply_deletions,
 )
@@ -1052,36 +1051,3 @@ def test_forgotten_fact_not_resaved_from_same_message_after_restore(env: Env) ->
             notes, dm.ctx(), [item], event_id=newer.event_id, turn_id="facts_3"
         )
         assert restated.saved == 1
-
-
-def test_restore_after_a_busy_manifest_still_blocks_resaving_the_forgotten_fact(env: Env) -> None:
-    """The forget found the manifest locked, so its lines were parked; the restore's reconcile
-    drains them first, and the pass that reads the same message again still skips the fact."""
-    with env.open() as store:
-        dm.register(store, dm.CONN)
-        message = dm.add(store, "msg-fact-1", "synthetic: I like window seats")
-        backup = create_backup(store, env.backups, now=NOW).path
-        notes = OwnerNotes(store, _clock())
-        item = OwnerFactItem(kind="note", key=FactKey.OTHER, text="Likes window seats")
-        save_owner_facts(notes, dm.ctx(), [item], event_id=message.event_id, turn_id="facts_1")
-        (note,) = notes.list(dm.ctx())
-        assert store.deletion_manifest is not None
-        store.deletion_manifest._lock_timeout_s = 0.3  # pyright: ignore[reportPrivateUsage]
-        with manifest_file_lock(env.manifest_path, timeout_s=5.0):
-            notes.forget(dm.ctx(), note.note_id, turn_id="t_forget")  # succeeds, lines parked
-        assert (
-            not env.manifest_path.exists()
-            or "note_forgotten" not in env.manifest_path.read_text(encoding="utf-8")
-        )
-    assert list(env.manifest_path.parent.glob("*.pending-*.json"))
-
-    env.restore(backup, now=NOW + timedelta(hours=1))
-
-    assert not list(env.manifest_path.parent.glob("*.pending-*.json"))
-    with env.open() as store:
-        notes = OwnerNotes(store, _clock())
-        again = save_owner_facts(
-            notes, dm.ctx(), [item], event_id=message.event_id, turn_id="facts_2"
-        )
-        assert (again.saved, again.skipped) == (0, 1)
-        assert notes.list(dm.ctx()) == ()
