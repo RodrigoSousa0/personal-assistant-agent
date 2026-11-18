@@ -21,7 +21,7 @@ from pa.agents.chat import ChatOutcome, ChatResult
 from pa.agents.owner_facts import PassState, run_owner_facts_pass
 from pa.memory.conversation import Turn
 from pa.memory.notes import NoteKind, NoteSource
-from tests.integration.chat_support import ChatRig, Script, make_rig, owner_ctx
+from tests.integration.chat_support import Call, ChatRig, Script, make_rig, owner_ctx
 from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN
 
 pytestmark = pytest.mark.anyio
@@ -343,20 +343,62 @@ async def test_duplicate_delivery_of_owner_message_reports_once(rig: ChatRig) ->
 
 
 async def test_a_held_edit_line_stays_before_the_saved_lines(rig: ChatRig) -> None:
-    """A turn's own lines come first; the facts lines are counted apart from the cap of three."""
+    """A held edit (a tainted turn that changes a note) and a saved line in one reply: the
+    turn's own needs-confirmation line first, then `Saved`. The footer half of the order, with a
+    real program footer, is in `test_mcp_in_chat.py`."""
     await saved_by_pass(rig, ("note", "preference", AISLE))
-    stored = store_message(rig, "ok")
-    script = Script(["Fine."])
-    result = await rig.turn(
-        script,
-        stored.text,
-        message_id=stored.provider_message_id,
-        message_event=stored.event_id,
-        session_id=stored.session_id,
-        before_seq=stored.seq,
+    rig.message("ana", "Ana: lunch on Friday?", rig.clock.now())
+    stored = store_message(rig, "I prefer window seats now")
+    script = Script(
+        [
+            Call("search", {"q": "lunch Ana"}),
+            Call("memory", {"action": "update", "note": "N1", "text": "Prefers window seats"}),
+            "ok",
+        ]
     )
-    assert result.state is not None
-    assert result.state.effects[-1] == f"✅ Saved: {AISLE}"
+    result = await run_turn(rig, stored, script)
+    assert result.state is not None and result.state.tainted and len(result.edits) == 1
+    effects = result.state.effects
+    held = next(i for i, line in enumerate(effects) if "Needs confirmation" in line)
+    assert held < effects.index(f"✅ Saved: {AISLE}")
+    assert [n.text for n in rig.notes.list(owner_ctx())] == [AISLE]  # nothing changed yet
+
+
+async def test_the_saved_line_shows_the_live_text_after_a_chat_edit(rig: ChatRig) -> None:
+    """The line cites the note, so it quotes the note as it is now, not the pass's first text."""
+    await saved_by_pass(rig, ("note", "preference", AISLE))
+    note = rig.notes.list(owner_ctx())[0]
+    rig.notes.update(
+        owner_ctx(),
+        note.note_id,
+        text="The owner prefers window seats",
+        turn_id="turn_chat_edit",
+        source=NoteSource.OWNER_STATED,
+    )
+    _, reply = await owner_turn(rig, "What is on Friday?")
+    assert record_lines(reply) == ["✅ Saved: The owner prefers window seats"]
+    assert AISLE not in reply.text
+
+
+async def test_the_first_reply_reports_nothing_and_sets_the_position(rig: ChatRig) -> None:
+    """With no earlier reply that stored a position, nothing is reported and the position is set
+    to the newest pass row: an old store is not dumped on one reply, and saves from before this
+    feature existed are not replayed as if they were new."""
+    event = rig.message("owner_src", "I like tea", rig.clock.now())
+    change = rig.notes.save(
+        rig.ctx,
+        kind=NoteKind.NOTE,
+        text="Likes tea",
+        source=NoteSource.MODEL_FROM_MESSAGE,
+        turn_id="facts_turn_old",
+        derived_from=(f"event:{event}",),
+    )
+    newest = rig.notes.history(owner_ctx(), change.note.note_id)[-1].seq
+    _, first = await owner_turn(rig, "What is on Friday?")
+    assert record_lines(first) == [] and "Likes tea" not in first.text
+    assert first.plan["facts_reported_seq"] == newest
+    _, second = await owner_turn(rig, "And on Saturday?")
+    assert record_lines(second) == []
 
 
 async def test_a_seeded_owner_note_is_not_a_pass_save(rig: ChatRig) -> None:

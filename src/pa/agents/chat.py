@@ -361,10 +361,12 @@ def read_facts_report(
                 (ctx.owner_id, previous["at"], now),
             ).fetchall()
         )
+        # The text is the live row's, not the pass's history row: the owner may have edited the
+        # note since, and the line cites the note.
         live = {
-            r["note_id"]
+            r["note_id"]: r["text"]
             for r in conn.execute(
-                "SELECT note_id FROM owner_notes WHERE owner_id = ?", (ctx.owner_id,)
+                "SELECT note_id, text FROM owner_notes WHERE owner_id = ?", (ctx.owner_id,)
             )
         }
         top = conn.execute(
@@ -375,12 +377,13 @@ def read_facts_report(
     if previous is None:
         return FactsReport((), (), int(top), now)
     seq = max([int(previous["seq"])] + [int(r["seq"]) for r in rows])
-    # The last text of each note, in the order the notes were first written; a row whose text is
-    # NULL (erased source, forgotten note) or whose note is gone says nothing.
+    # One line per note, in the order the notes were first written. A note whose history text is
+    # NULL (erased source, forgotten note) or that is no longer live says nothing; the words
+    # shown are the live note's.
     latest: dict[str, str | None] = {}
     for row in rows:
         latest[row["note_id"]] = row["after_text"]
-    shown = [(nid, text) for nid, text in latest.items() if text is not None and nid in live]
+    shown = [(nid, live[nid]) for nid, text in latest.items() if text is not None and nid in live]
     lines = [object_line("saved", text, language) for _, text in shown[:MAX_SAVED_LINES]]
     if len(shown) > MAX_SAVED_LINES:
         more = label("more_saved", language).format(n=len(shown) - MAX_SAVED_LINES)
