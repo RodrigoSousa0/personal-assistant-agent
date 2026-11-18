@@ -50,6 +50,12 @@ and kept in the keyring, so the file alone cannot be used to test guesses agains
   lose only those). The notes service registers its erase (`register_note_eraser`) because the
   evaluation package reaches this module and must not import the chat modules; a listed note with
   no eraser registered is an error, not a skipped line.
+  A busy file (`source_unavailable`, the one "try later" category) does not lose a forgotten
+  note's lines: they need the text, which is scrubbed in the same transaction, so they are parked
+  in `<manifest>.pending-<id>.json` (keyed digests only, MACed, written by temporary file and
+  replace). The next append and `reconcile_manifest` drain them with dedupe and remove the files;
+  the process that parked them answers from them at once. Any other failure, such as a manifest
+  that does not verify, is raised to the caller after the commit.
 * **One writer at a time.** An append holds an OS file lock (`<file>.lock`, `msvcrt` or `fcntl`)
   for its read-tail, append and fsync, so two processes cannot both claim one sequence number. A
   lock still held after `lock_timeout_s` ends in `source_unavailable`.
@@ -133,6 +139,7 @@ DEFAULT_LOCK_TIMEOUT_S = 10.0
 KEY_SECRET_NAME = "deletion_manifest_key"  # noqa: S105  # pragma: allowlist secret - the keyring entry name, not a secret
 MARK_SECRET_NAME = "deletion_manifest_mark"  # noqa: S105  # pragma: allowlist secret - the keyring entry name, not a secret
 REAPPLY_TURN_ID = "manifest-reapply"
+PENDING_INFIX = ".pending-"
 APPLIED_SUFFIX = ".manifest-applied"
 APPLIED_PURPOSE = "applied-watermark"
 _LOG = logging.getLogger(__name__)
@@ -346,6 +353,7 @@ class DeletionManifest:
         self._tip_chain = ""
         self._ours_chained = False
         self._holding_lock = False
+        self._deferred: set[tuple[EntryKind, str]] = set()
         self._chained_any = False
         self._torn_bytes = b""
         self._chained_connections: set[str] = set()
@@ -639,11 +647,11 @@ class DeletionManifest:
             )
             for event_id in dict.fromkeys(event_ids)
         )
-        return self._append(items, now) > 0
+        return self._append_or_defer(items, now)
 
     def record_chat_skill_removed(self, owner_id: str, skill_id: str, now: datetime) -> bool:
         items = [(EntryKind.CHAT_SKILL_REMOVED, self.chat_skill_digest(owner_id, skill_id))]
-        return self._append(items, now) > 0
+        return self._append_or_defer(items, now)
 
     # Internals ---------------------------------------------------------------------------
 
@@ -687,7 +695,7 @@ class DeletionManifest:
         with self._lock:
             if not self._batching:
                 self._refresh()
-            return digest in self._usable.get(kind, ())
+            return digest in self._usable.get(kind, ()) or (kind, digest) in self._deferred
 
     def _stat_size(self) -> int:
         try:
@@ -955,6 +963,100 @@ class DeletionManifest:
         self._tip_chain = scan.tip_chain
         self._ours_chained = scan.ours_chained
 
+    def _append_or_defer(self, items: list[tuple[EntryKind, str]], now: datetime) -> bool:
+        """`_append`, except that a busy or unreadable file (`source_unavailable`, the one category
+        that means "try later") parks the lines in a pending file instead of losing them: the
+        text they were made from is already scrubbed, so they cannot be made again. Every other
+        failure (a manifest that does not verify, a bad call) propagates, fail closed."""
+        try:
+            return self._append(items, now) > 0
+        except PaError as exc:
+            if exc.category is not ErrorCategory.SOURCE_UNAVAILABLE:
+                raise
+            self._defer(items)
+            return True
+
+    def drain_pending(self, now: datetime) -> int:
+        """Move parked lines into the manifest (deduplicated) and remove the pending files.
+        Returns the number of lines written."""
+        if self.read_only or not self._pending_paths():
+            return 0
+        with self._lock:
+            self._refresh()
+            with manifest_file_lock(self.path, timeout_s=self._lock_timeout_s):
+                self._holding_lock = True
+                try:
+                    return self._append_locked([], now)
+                finally:
+                    self._holding_lock = False
+
+    def _pending_paths(self) -> list[Path]:
+        try:
+            return sorted(self.path.parent.glob(self.path.name + PENDING_INFIX + "*.json"))
+        except OSError:
+            raise _unavailable("pending records cannot be listed") from None
+
+    def _pending_mac(self, items: list[list[str]]) -> str:
+        return self.mac("pending", canonical_json(items))
+
+    def _defer(self, items: list[tuple[EntryKind, str]]) -> None:
+        """One small file per parked batch, written atomically (temporary file, then replace), so
+        two processes never share one. It holds keyed digests only, never a text or an ID."""
+        rows = [[kind.value, digest] for kind, digest in items]
+        body = json.dumps(
+            {"items": rows, "key_check": self._key_check, "mac": self._pending_mac(rows)},
+            sort_keys=True,
+        )
+        target = self.path.with_name(
+            self.path.name + PENDING_INFIX + secrets.token_hex(8) + ".json"
+        )
+        temporary = target.with_name(target.name + ".partial")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with temporary.open("wb") as handle:
+                handle.write(body.encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            _retry_sharing(lambda: temporary.replace(target))
+        except OSError:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            raise _unavailable("is busy and its pending record cannot be written") from None
+        self._deferred.update(items)
+
+    def _read_pending(self) -> tuple[list[Path], list[tuple[EntryKind, str]]]:
+        """The usable parked lines. A file that does not verify raises (nothing is skipped); one
+        made under another key is left alone, as that key's manifest lines are."""
+        paths: list[Path] = []
+        entries: list[tuple[EntryKind, str]] = []
+        for path in self._pending_paths():
+            try:
+                obj = json.loads(_retry_sharing(path.read_bytes).decode("utf-8"))
+                rows = obj["items"]
+                if (
+                    set(obj) != {"items", "key_check", "mac"}
+                    or not isinstance(rows, list)
+                    or not all(
+                        isinstance(r, list)
+                        and len(r) == 2
+                        and all(isinstance(v, str) for v in r)
+                        and _DIGEST.fullmatch(r[1])
+                        for r in rows
+                    )
+                    or not isinstance(obj["key_check"], str)
+                ):
+                    raise ValueError("shape")
+                kinds = [(EntryKind(r[0]), r[1]) for r in rows]
+            except (OSError, ValueError, KeyError, TypeError):
+                raise _unreadable("a pending record is unreadable") from None
+            if obj["key_check"] != self._key_check:
+                continue
+            if not hmac.compare_digest(str(obj["mac"]), self._pending_mac(rows)):
+                raise _unreadable("a pending record does not verify")
+            paths.append(path)
+            entries.extend(kinds)
+        return paths, entries
+
     def _append(self, items: list[tuple[EntryKind, str]], now: datetime) -> int:
         """Append the lines for `items` not yet recorded, as one locked batch; returns how many
         (not counting a key epoch line)."""
@@ -982,11 +1084,14 @@ class DeletionManifest:
             self._refresh()
         fresh: list[tuple[EntryKind, str]] = []
         seen: set[tuple[EntryKind, str]] = set()
-        for kind, digest in items:
+        # Lines parked while the file was busy go in with this batch (D4.19e).
+        parked_paths, parked = self._read_pending()
+        for kind, digest in [*items, *parked]:
             if digest not in self._usable.get(kind, ()) and (kind, digest) not in seen:
                 seen.add((kind, digest))
                 fresh.append((kind, digest))
         if not fresh:
+            self._drop_pending(parked_paths)
             return 0
         stamp = to_text(now)
         pending = list(fresh)
@@ -1022,7 +1127,16 @@ class DeletionManifest:
         self._torn_at = None
         self._torn_bytes = b""
         self._write_mark(seq, previous)
+        self._drop_pending(parked_paths)
         return len(fresh)
+
+    def _drop_pending(self, paths: list[Path]) -> None:
+        """After the lines are durable. A crash before this leaves the files, and the next drain
+        finds every line already recorded and only removes them."""
+        for path in paths:
+            with contextlib.suppress(OSError):
+                path.unlink()
+        self._deferred.clear()
 
     def _write_mark(self, seq: int, chain: str) -> None:
         """Last of the three writes. A keyring that cannot be written leaves the mark behind the
@@ -1176,6 +1290,7 @@ def reconcile_manifest(store: Store, manifest: DeletionManifest, now: datetime) 
     Returns the number of lines written; a second call writes none.
     """
     _attach(store, manifest)
+    drained = manifest.drain_pending(now)
     with store.db.reader() as conn:
         forgotten = [
             row
@@ -1225,7 +1340,7 @@ def reconcile_manifest(store: Store, manifest: DeletionManifest, now: datetime) 
     for row in skills_removed:
         if not manifest.is_chat_skill_removed(row["owner_id"], row["skill_id"]):
             manifest.record_chat_skill_removed(row["owner_id"], row["skill_id"], now)
-    return manifest.highest_sequence - before
+    return manifest.highest_sequence - before + drained
 
 
 @dataclass(frozen=True, slots=True)
