@@ -11,11 +11,22 @@ from collections.abc import Sequence
 
 from pa.core.results import ErrorCategory, PaError
 
-__all__ = ["MIN_REF_CHARS", "SHORT_ID_CHARS", "resolve_note_ref", "short_id"]
+__all__ = [
+    "ENTRY_SEPARATOR",
+    "MIN_REF_CHARS",
+    "SHORT_ID_CHARS",
+    "entry_texts",
+    "resolve_note_ref",
+    "short_id",
+]
 
 SHORT_ID_CHARS = 8
 MIN_REF_CHARS = 4  # a shorter prefix is too likely to name two notes
 _REF = re.compile(r"#?(?:note_)?(?P<ref>[0-9a-f]{4,64})")
+# One entry line of the `/memory` listing: `#<id> · <source> · <text>`. The text is whatever
+# follows the second separator, so a note that holds the separator itself is read whole.
+ENTRY_SEPARATOR = " \u00b7 "
+_ENTRY = re.compile(rf"#[0-9a-f]{{{SHORT_ID_CHARS}}} \u00b7 [^\n]*?\u00b7 (?P<text>[^\n]*)")
 
 
 def short_id(note_id: str) -> str:
@@ -23,7 +34,13 @@ def short_id(note_id: str) -> str:
     return note_id.partition("_")[2][:SHORT_ID_CHARS]
 
 
-def resolve_note_ref(note_ids: Sequence[str], ref: str) -> str:
+def entry_texts(listing: str) -> tuple[str, ...]:
+    """The note text of each entry line of a code-written `/memory` listing, in order. Read by
+    structure (the ID, then two separators), so the voice can require each text verbatim."""
+    return tuple(m["text"] for m in map(_ENTRY.fullmatch, listing.split(chr(10))) if m)
+
+
+def resolve_note_ref(note_ids: Sequence[str], ref: str, *, min_chars: int = MIN_REF_CHARS) -> str:
     """The stored ID that `ref` names among `note_ids` (the owner's own, so a foreign or made-up
     ID gets the same answer as an unknown one): the full ID, or a prefix of at least
     `MIN_REF_CHARS` characters of its suffix, with an optional `#`. Raises `INVALID_INPUT` when
@@ -34,6 +51,8 @@ def resolve_note_ref(note_ids: Sequence[str], ref: str) -> str:
     matched = _REF.fullmatch(text.lower())
     if matched is not None:
         wanted = matched["ref"]
+        if len(wanted) < min_chars:
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown note")
         found = [n for n in note_ids if n.partition("_")[2].startswith(wanted)]
         if len(found) == 1:
             return found[0]

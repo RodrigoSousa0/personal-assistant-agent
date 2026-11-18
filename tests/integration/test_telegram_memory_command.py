@@ -13,7 +13,12 @@ import pytest
 
 import pa.agents.voice as voice
 from pa.agents.voice import VoiceWriter
-from pa.channel.inbound import MEMORY_POINTER, REFUSAL_TEXT
+from pa.channel.inbound import (
+    MEMORY_CUT_SHORT,
+    MEMORY_POINTER,
+    MEMORY_TOO_LONG,
+    REFUSAL_TEXT,
+)
 from pa.core.results import ErrorCategory
 from pa.memory.note_refs import short_id
 from pa.memory.notes import Note, NoteKind, NoteSource, OwnerNotes
@@ -216,3 +221,119 @@ def test_an_invented_entry_is_refused(rig: Rig, monkeypatch: pytest.MonkeyPatch)
     rig.adapter.set_voice(speak_with(VoiceWriter(model), []))
     (sent,) = ask(rig, 1, "/memory")
     assert "deadbeef" not in sent and "boat" not in sent and "Likes tea" in sent
+
+
+# --- held and cut pieces keep no note text; a list is never silently short ---------------------
+
+SECRET_TEXT = "Allergic to synthetic walnuts"
+
+
+def stored_text_rows(r: Rig, needle: str) -> int:
+    with r.w.store.db.reader() as conn:
+        return int(
+            conn.execute(
+                "SELECT count(*) FROM actions WHERE payload_json LIKE ? OR preview LIKE ?",
+                (f"%{needle}%", f"%{needle}%"),
+            ).fetchone()[0]
+        )
+
+
+def cancelled_redacted(r: Rig) -> int:
+    with r.w.store.db.reader() as conn:
+        return int(
+            conn.execute(
+                "SELECT count(*) FROM actions WHERE capability = 'notify_owner'"
+                " AND state = 'cancelled' AND redacted = 1 AND payload_json IS NULL"
+                " AND preview IS NULL"
+            ).fetchone()[0]
+        )
+
+
+@pytest.mark.parametrize("hold", ["voice", "flood_wait"])
+def test_a_held_piece_keeps_no_note_text_and_a_later_forget_leaves_no_trace(
+    rig: Rig, tmp_path: Path, hold: str
+) -> None:
+    rig.w.store.deletion_manifest = open_deletion_manifest(tmp_path / "m.jsonl", memory_secrets())
+    note = stated(rig, SECRET_TEXT)
+    if hold == "voice":
+        rig.adapter.set_voice(lambda text, kind: (None, True))  # the model cannot be reached
+    else:
+        # A flood wait: the channel holds every send until it is over.
+        rig.adapter._cooldown_until = rig.w.clock.monotonic() + 10_000  # pyright: ignore[reportPrivateUsage]
+    assert ask(rig, 1, "/memory") == []  # nothing was sent
+    assert stored_text_rows(rig, SECRET_TEXT) == 0  # the held piece was cancelled and redacted
+    assert cancelled_redacted(rig) >= 1
+    # The owner forgets the note later: no copy of it is left in the action ledger.
+    rig.adapter.set_voice(None)
+    rig.adapter._cooldown_until = 0.0  # pyright: ignore[reportPrivateUsage]
+    ask(rig, 2, f"/memory forget {short_id(note.note_id)}")
+    assert notes_of(rig).list(owner_ctx()) == ()
+    assert stored_text_rows(rig, SECRET_TEXT) == 0
+
+
+def long_world(rig: Rig) -> list[Note]:
+    return [
+        stated(rig, f"{i:02d} " + "p" * 267, NoteKind.NOTE if i < 8 else NoteKind.PROFILE)
+        for i in range(12)
+    ]
+
+
+def test_the_pieces_are_counted_against_the_cap_before_the_first_is_sent(rig: Rig) -> None:
+    long_world(rig)
+    loop = rig.poller._loop  # pyright: ignore[reportPrivateUsage]
+    loop._max_replies = 3  # pyright: ignore[reportPrivateUsage]  # three pieces and one to spare
+    assert ask(rig, 1, "/memory") == [MEMORY_TOO_LONG]  # never a list that stops midway
+
+
+def test_a_list_that_stops_midway_says_so_in_one_fixed_line(rig: Rig) -> None:
+    notes = long_world(rig)
+    calls: list[str] = []
+
+    def voice_for(text: str, kind: str) -> tuple[str | None, bool]:
+        calls.append(kind)
+        held = kind == "memory" and calls.count("memory") == 2  # the second piece is held
+        return (None, held)
+
+    rig.adapter.set_voice(voice_for)
+    texts = ask(rig, 1, "/memory")
+    assert texts[-1] == MEMORY_CUT_SHORT and len(texts) == 2  # the first piece, then the line
+    assert f"#{short_id(notes[8].note_id)}" in texts[0]  # the profile comes first
+    last = notes[7]
+    assert last.text not in "\n".join(texts) and stored_text_rows(rig, last.text) == 0
+
+
+def test_minimal_mode_does_not_render_the_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.ops.memory_view import MemoryView
+
+    def refuse(*_a: object, **_k: object) -> None:
+        raise AssertionError("the listing must not be rendered in minimal mode")
+
+    monkeypatch.setattr(MemoryView, "handle", refuse)
+    built = build_rig(tmp_path, minimal=True)
+    try:
+        assert ask(built, 1, "/memory") == [MEMORY_POINTER]
+    finally:
+        built.client.close()
+        built.w.store.close()
+
+
+def test_a_draft_that_rewords_an_entry_is_refused_and_the_exact_text_is_listed(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(voice, "is_real_model", lambda model: True)
+    keep, change = stated(rig, "Likes tea"), stated(rig, "Lives near the coast")
+    ids = [f"#{short_id(n.note_id)}" for n in (keep, change)]
+    # Every ID and figure is kept; one note's words are changed.
+    reworded = (
+        "Here is what I keep.\n"
+        f"{ids[0]} \u00b7 pinned \u00b7 Likes tea\n"
+        f"{ids[1]} \u00b7 pinned \u00b7 Resides by the seaside"
+    )
+    model, asked = scripted(reworded, reworded, reworded, "Here is what I keep about you.")
+    rig.adapter.set_voice(speak_with(VoiceWriter(model), []))
+    (said,) = ask(rig, 1, "/memory")
+    assert "Resides by the seaside" not in said
+    assert "Likes tea" in said and "Lives near the coast" in said  # the exact text
+    assert len(asked) == voice.MAX_DRAFTS + 1

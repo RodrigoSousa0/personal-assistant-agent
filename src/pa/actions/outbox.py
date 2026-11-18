@@ -101,6 +101,33 @@ class Outbox:
         `DispatchResult` with `known_not_sent` or `unknown`, never an exception."""
         return self._run(ctx, action_id, adapter, now, retry=False)
 
+    def discard_unsent_memory(
+        self, ctx: TrustedContext, action_id: ActionId, now: datetime
+    ) -> None:
+        """Cancel a `/memory` piece that was not sent (a held channel stops it before any attempt)
+        and drop its payload and preview: the owner asks again, and a note forgotten later must
+        not live on in a view nobody will send. A piece that was sent or may have been is left
+        to its own settle. Nothing here sends."""
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "UPDATE actions SET state = ?, updated_at = ?, payload_json = NULL, preview = NULL,"
+                " redacted = 1 WHERE owner_id = ? AND action_id = ? AND capability = ?"
+                " AND json_extract(payload_json, '$.arguments.template') = ?"
+                " AND state IN (?, ?, ?, ?)",
+                (
+                    ActionState.CANCELLED.value,
+                    to_text(now),
+                    ctx.owner_id,
+                    action_id,
+                    CapabilityId.NOTIFY_OWNER.value,
+                    MEMORY_TEMPLATE,
+                    ActionState.PROPOSED.value,
+                    ActionState.AWAITING_APPROVAL.value,
+                    ActionState.READY.value,
+                    ActionState.KNOWN_NOT_SENT.value,
+                ),
+            )
+
     def retry_known_not_sent(
         self, ctx: TrustedContext, action_id: ActionId, adapter: EffectAdapter, now: datetime
     ) -> DispatchResult:
@@ -308,9 +335,20 @@ class Outbox:
             message = "the provider refused the request; nothing was sent"
         with self._store.writer.transaction() as conn:
             _finish_attempt(conn, claim, outcome.value, None, category.value, now)
-            set_state(conn, claim.action, ActionState.DISPATCHING, _FAILED_STATE[outcome], now)
+            memory_piece = claim.payload.arguments.get("template") == MEMORY_TEMPLATE
+            # A `/memory` piece is never retried (the owner asks again) and keeps no text.
+            set_state(
+                conn,
+                claim.action,
+                ActionState.DISPATCHING,
+                ActionState.CANCELLED
+                if memory_piece and outcome is DispatchOutcome.KNOWN_NOT_SENT
+                else _FAILED_STATE[outcome],
+                now,
+            )
             if (
                 outcome is DispatchOutcome.UNKNOWN
+                or memory_piece
                 or claim.payload.capability is CapabilityId.CALENDAR_DELETE_EVENT
             ):
                 # A delete is never retried, so a refused one keeps no text either.
@@ -548,8 +586,9 @@ _OWNER_ANSWER_TEMPLATE = "owner_answer"
 # A digest of reminders names tasks by ID, kind and due day (D11.3b review): no copy once settled.
 # The `/memory` view (D11.12) holds the owner's saved notes: a forgotten note must not live on in
 # the stored copy of a view that listed it.
+MEMORY_TEMPLATE = "memory"
 _REDACT_WHEN_SETTLED = frozenset(
-    {_APPROVAL_REQUEST_TEMPLATE, _OWNER_ANSWER_TEMPLATE, "reminder_digest", "memory"}
+    {_APPROVAL_REQUEST_TEMPLATE, _OWNER_ANSWER_TEMPLATE, "reminder_digest", MEMORY_TEMPLATE}
 )
 
 

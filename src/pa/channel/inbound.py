@@ -73,6 +73,7 @@ from pa.channel.owner_router import (
     AssistantEcho,
     ConversationRequest,
     HelpRequest,
+    MemoryAction,
     MemoryRequest,
     OwnerChannelConfig,
     OwnerQuestion,
@@ -118,6 +119,11 @@ MAX_REPLY_CHARS = 1500
 REPLY_TEMPLATE = "owner_reply"
 # What a minimal-reply channel gets for `/memory`: the memories are never put in the chat there.
 MEMORY_POINTER = "Your saved memories are listed on your computer: run john memory."
+MEMORY_TOO_LONG = (
+    "Your memory list is too long to send in one go right now. Send /memory again in a "
+    "minute, or run john memory on your computer."
+)
+MEMORY_CUT_SHORT = "That list was cut short. Send /memory again to see all of it."
 ANSWER_TEMPLATE = "owner_answer"  # John's answer to a question: rendered by code, never minimised
 DEFAULT_ASK_PER_HOUR = 20
 # A question the transport says was sent longer ago than this is not answered (the bot was off):
@@ -434,10 +440,15 @@ class OwnerChannelLoop:
 
     def _memory_request(self, request: MemoryRequest, now: datetime) -> LoopResult:
         """`/memory ...` from the owner's control chat (D11.12). The view goes out as plain text in
-        whole-entry pieces, each its own notice that the voice says and checks (OD-6); a minimal
-        reply channel gets a pointer instead. Forget, pin and unpin answer with one record line
-        that holds an ID and never a note. No entity is built from a note's text."""
+        whole-entry pieces, each its own notice that the voice says and checks (OD-6). A minimal
+        reply channel gets a pointer and the listing is not even rendered. The pieces are counted
+        against the reply cap before the first is sent, and a list that stops midway (a held
+        voice, a flood wait) says so in one fixed line, so a list is never silently short. A piece
+        that was not sent keeps no text. Forget, pin and unpin answer with one record line that
+        holds an ID and never a note. No entity is built from a note's text."""
         message = request.message
+        if request.action is MemoryAction.SHOW and self._adapter.minimal_replies:
+            return self._reply(message, MEMORY_POINTER, now, refused=False)
         try:
             reply = self._memory.handle(self._ctx, request.action.value, request.argument)
         except PaError as exc:
@@ -446,15 +457,24 @@ class OwnerChannelLoop:
             return self._reply(
                 message, reply.text, now, refused=reply.refused, commands=reply.refused
             )
-        if getattr(self._adapter, "minimal_replies", False) is True:
-            return self._reply(message, MEMORY_POINTER, now, refused=False)
+        pieces = split_listing(reply.text)
+        # One reply stays in hand for the line that says the list was cut short.
+        if len(pieces) + 1 > self._reply_room(now):
+            return self._reply(message, MEMORY_TOO_LONG, now, refused=False, commands=True)
         result = LoopResult(LoopOutcome.REPLIED)
-        for part, piece in enumerate(split_listing(reply.text)):
+        for part, piece in enumerate(pieces):
             result = self._reply(
                 message, piece, now, refused=False, template=MEMORY_TEMPLATE, part=part
             )
-            if result.outcome is not LoopOutcome.REPLIED:
-                break
+            if result.outcome is LoopOutcome.REPLIED:
+                continue
+            if result.action_id is not None:
+                self._outbox.discard_unsent_memory(self._ctx, result.action_id, now)
+            if result.outcome is not LoopOutcome.DUPLICATE:  # a replay has its answer already
+                self._reply(
+                    message, MEMORY_CUT_SHORT, now, refused=False, commands=True, part=len(pieces)
+                )
+            break
         return result
 
     def _sites_request(self, request: SitesRequest, now: datetime) -> LoopResult:
@@ -665,6 +685,13 @@ class OwnerChannelLoop:
             return LoopResult(LoopOutcome.REPLY_NOT_CONFIRMED, action_id, refused)
         self._bump("replied")
         return LoopResult(LoopOutcome.REPLIED, action_id, refused)
+
+    def _reply_room(self, now: datetime) -> int:
+        """How many more replies the cap allows right now."""
+        with self._lock:
+            while self._recent and now - self._recent[0] >= self._window:
+                self._recent.popleft()
+            return self._max_replies - len(self._recent)
 
     def _capped(self, now: datetime) -> bool:
         with self._lock:

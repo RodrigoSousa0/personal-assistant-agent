@@ -24,7 +24,7 @@ from pa.connectors.base import InboundMessage
 from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.results import ErrorCategory, PaError
-from pa.memory.note_refs import resolve_note_ref, short_id
+from pa.memory.note_refs import entry_texts, resolve_note_ref, short_id
 from pa.ops.memory_view import CHUNK_CHARS, escape_markdown, say_listing, split_listing
 
 pytestmark = pytest.mark.anyio
@@ -208,3 +208,36 @@ async def test_say_listing_keeps_every_chunk_and_counts_the_fallbacks() -> None:
     for entry in entries:  # said or not, no entry is lost and none twice
         assert text.count(entry) == 1
     assert text.startswith(split_listing(listing)[0])  # the first chunk is code's, as it was
+
+
+REWORDED = LISTING.replace("Lives near the coast", "Resides by the seaside")
+
+
+def test_entry_texts_are_read_from_the_listing_by_structure() -> None:
+    assert entry_texts(LISTING) == ("Lives near the coast", "Likes tea")
+    assert entry_texts("#3fa2c1d0 \u00b7 pinned \u00b7 a \u00b7 b") == ("a \u00b7 b",)
+
+
+def test_a_draft_that_keeps_every_id_and_figure_but_rewords_a_text_is_refused() -> None:
+    draft = "Here is what I keep about you.\n" + REWORDED
+    assert usable(LISTING, draft) == draft  # by pieces alone it would pass
+    assert usable(LISTING, draft, entry_texts(LISTING)) is None
+    spaced = "Here is what I keep about you.\n" + LISTING.replace(" \u00b7 ", "  \u00b7  ")
+    assert usable(LISTING, spaced, entry_texts(LISTING)) is not None  # spacing is not wording
+
+
+async def test_a_reworded_entry_falls_back_to_the_exact_listing(allow_scripted: None) -> None:
+    draft = "Here is what I keep about you.\n" + REWORDED
+    model, asked = scripted(draft, draft, draft, "Here is what I keep about you.")
+    result = await VoiceWriter(model).write(LISTING, "memory")
+    assert result.reason == "introduced" and result.text is not None
+    assert result.text.endswith(LISTING) and "Resides by the seaside" not in result.text
+    assert len(asked) == voice.MAX_DRAFTS + 1
+
+
+def test_a_typed_ref_may_be_short_but_the_chat_needs_the_length_the_view_shows() -> None:
+    assert resolve_note_ref(IDS, "9e8d") == IDS[2]
+    assert resolve_note_ref(IDS, "9e8d7c6b", min_chars=8) == IDS[2]
+    with pytest.raises(PaError) as caught:
+        resolve_note_ref(IDS, "9e8d", min_chars=8)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT

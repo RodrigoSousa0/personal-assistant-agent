@@ -4,6 +4,7 @@ terminal, with the short IDs the chat `memory` tool also accepts. The view is sa
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -316,3 +317,40 @@ def test_voice_off_shows_the_code_listing(
         world, tmp_path, monkeypatch, memory_secrets(), "memory", ask_deps=_deps(model), voice="off"
     )
     assert code == 0 and f"#{short_id(note.note_id)}" in out and asked == []
+
+
+def test_export_into_a_missing_folder_is_a_fixed_line_and_leaves_no_file(
+    world: MemoryWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.stated(PINNED)
+    target = tmp_path / "no" / "such" / "folder" / "out.md"
+    code, out = john(
+        world, tmp_path, monkeypatch, memory_secrets(), "memory", "export", "--out", str(target)
+    )
+    assert code == 1 and "could not be written" in out and str(tmp_path) not in out
+    assert not target.parent.exists()
+
+
+def test_a_failed_write_removes_the_partial_file(
+    world: MemoryWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.stated(PINNED)
+    real = os.fdopen
+
+    def failing(fd: int, *args: Any, **kwargs: Any) -> Any:
+        handle = real(fd, *args, **kwargs)
+        handle.close()
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "fdopen", failing)
+    code, out, target = _export(world, tmp_path, monkeypatch)
+    assert code == 1 and "could not be written" in out and not target.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_the_export_is_created_owner_only(
+    world: MemoryWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.stated(PINNED)
+    code, _, target = _export(world, tmp_path, monkeypatch)
+    assert code == 0 and target.stat().st_mode & 0o077 == 0

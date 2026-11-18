@@ -102,6 +102,11 @@ class OwnerChannelAdapter(EffectAdapter, Protocol):
     @property
     def chat_id(self) -> str: ...
 
+    @property
+    def minimal_replies(self) -> bool:
+        """Whether this chat gets pointers instead of content (`/memory`, D11.12)."""
+        ...
+
 
 @runtime_checkable
 class SendHold(Protocol):
@@ -194,8 +199,10 @@ class FakeOwnerChannel(_FaultInjection):
         clock: Clock,
         *,
         owner_handle: str = "+00 000 000 002",
+        minimal_replies: bool = False,
     ) -> None:
         super().__init__()
+        self._minimal = minimal_replies
         self._connection_id = connection_id
         self._chat_id = chat_id
         self._clock = clock
@@ -209,6 +216,10 @@ class FakeOwnerChannel(_FaultInjection):
     @property
     def chat_id(self) -> str:
         return self._chat_id
+
+    @property
+    def minimal_replies(self) -> bool:
+        return self._minimal
 
     def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
         fault = self._take()

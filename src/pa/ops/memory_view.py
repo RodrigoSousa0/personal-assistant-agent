@@ -19,6 +19,7 @@ Short IDs: the first `SHORT_ID_CHARS` characters of the stored `note_` ID's suff
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -33,7 +34,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.memory.digest import digest_items
 from pa.memory.evidence import require_owner_channel
-from pa.memory.note_refs import resolve_note_ref, short_id
+from pa.memory.note_refs import ENTRY_SEPARATOR, resolve_note_ref, short_id
 from pa.memory.notes import CAPS, Note, NoteKind, NoteSource, OwnerNotes
 from pa.ops.backup import ensure_outside_repository
 from pa.ops.deletion_manifest import DeletionManifest
@@ -52,6 +53,7 @@ MEMORY_TEMPLATE = "memory"  # the notice kind the voice is asked for
 CHUNK_CHARS = 1400  # one message: under the 2,000-character notice payload and the voice's room
 _BRUSSELS = ZoneInfo(OWNER_TIMEZONE)
 _NOT_FOUND = "Not done: no memory has that ID. /memory lists them."
+_EXPORT_FAILED = "the file could not be written; check that the folder exists and can be written to"
 _NO_MANIFEST = (
     "Not done: the erasure record could not be opened, so nothing was forgotten. "
     "Run john doctor to see why."
@@ -213,7 +215,10 @@ class MemoryView:
                 continue
             used = sum(len(e.note.text) for e in chosen)
             lines.append(f"{title} {_usage(used, kind)}")
-            lines += [f"#{short_id(e.note.note_id)} · {_label(e)} · {e.note.text}" for e in chosen]
+            lines += [
+                ENTRY_SEPARATOR.join((f"#{short_id(e.note.note_id)}", _label(e), e.note.text))
+                for e in chosen
+            ]
         lines += self._beside(ctx)
         lines.append(_WAY_OUT)
         return "\n".join(lines)
@@ -276,14 +281,25 @@ class MemoryView:
         tree and over an existing file. The file is a personal copy outside erasure."""
         require_owner_channel(ctx)
         target = ensure_outside_repository(out.expanduser().parent) / out.name
-        if target.exists():
-            raise PaError(ErrorCategory.INVALID_INPUT, "that file exists; choose a new name")
         text = self._markdown(ctx)
-        # "x": never over a file that appeared meanwhile.
-        with target.open("x", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-        with contextlib.suppress(OSError):
-            target.chmod(0o600)  # a no-op on Windows, where the folder's ACL applies
+        # Created owner-only and exclusively (never over a file that appeared meanwhile); mode is
+        # a no-op on Windows, where the folder's ACL applies. A failed write leaves no part of
+        # the file behind, and no error text from the system (it names paths) reaches the owner.
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "that file exists; choose a new name"
+            ) from None
+        except OSError:
+            raise PaError(ErrorCategory.INVALID_INPUT, _EXPORT_FAILED) from None
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+        except OSError:
+            with contextlib.suppress(OSError):
+                target.unlink()
+            raise PaError(ErrorCategory.INVALID_INPUT, _EXPORT_FAILED) from None
         return f"Exported {len(self._entries(ctx))} memories to {target}"
 
     def _markdown(self, ctx: TrustedContext) -> str:

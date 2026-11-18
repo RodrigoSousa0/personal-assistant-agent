@@ -33,6 +33,7 @@ from pa.agents.llm import is_real_model
 from pa.agents.roles import VOICE
 from pa.agents.tokens import estimate_tokens
 from pa.core.results import ErrorCategory, PaError
+from pa.memory.note_refs import entry_texts
 
 _LOG = logging.getLogger(__name__)
 
@@ -206,10 +207,23 @@ def echoes_request(notice: str, draft: str) -> bool:
     return _piece_runs(draft) > _piece_runs(notice)
 
 
-def usable(notice: str, draft: str) -> str | None:
+def _spaced(text: str) -> str:
+    return " ".join(text.split())
+
+
+def reworded(texts: tuple[str, ...], draft: str) -> tuple[str, ...]:
+    """The `texts` the draft does not hold word for word (spacing aside)."""
+    held = _spaced(draft)
+    return tuple(t for t in texts if _spaced(t) not in held)
+
+
+def usable(notice: str, draft: str, verbatim: tuple[str, ...] = ()) -> str | None:
     """The cleaned draft when it keeps every exact piece of the notice, adds none and stays
-    about its size; else None."""
+    about its size, and holds each of `verbatim` (the memory view's note texts) unchanged; else
+    None."""
     text = clean(draft)
+    if reworded(verbatim, text):
+        return None
     if not text or len(text) > min(MAX_OUTPUT_CHARS, max(2 * len(notice), len(notice) + 240)):
         return None
     if text.count("\n") > 2 * notice.count("\n") + 4:
@@ -257,6 +271,10 @@ def _rewrite_note(missing: tuple[str, ...], added: tuple[str, ...]) -> str:
     return " ".join(parts)
 
 
+_VERBATIM_NOTE = (
+    "An earlier draft of this message was not used; the owner never saw it, so never mention "
+    "it. It changed the words of an entry. Copy the text of every entry word for word."
+)
 _COPIED_NOTE = (
     "An earlier draft of this message repeated the notice word for word and was not used; the "
     "owner never saw it, so never mention it. Say it as yourself, in a sentence of your own, and "
@@ -290,6 +308,9 @@ class VoiceWriter:
 
     async def write(self, notice: str, kind: str, language: str | None = None) -> VoiceResult:
         prompt = request(notice, kind, language)
+        # The memory view's note texts are the owner's own record: a draft keeps each one as it
+        # is, read from the code-written listing by its structure.
+        verbatim = entry_texts(notice) if kind == "memory" else ()
         # Counted before the call: Ollama truncates silently above the context.
         if estimate_tokens(self._template.body + prompt) > TRIAGE_BUDGET.input_limit - 256:
             return VoiceResult(None, reason="too_large")
@@ -328,13 +349,16 @@ class VoiceWriter:
                 _LOG.info("voice: unusable model output (%s)", type(exc).__name__)
                 note = _rewrite_note((), ())
                 continue
-            text = usable(notice, result.output)
+            text = usable(notice, result.output, verbatim)
             if text is not None:
                 return VoiceResult(text, reason="written", calls=calls)
             if copied(notice, clean(result.output)):
                 note = _COPIED_NOTE
                 continue
             missing, added = differences(notice, clean(result.output))
+            if not missing and not added and reworded(verbatim, clean(result.output)):
+                note = _VERBATIM_NOTE
+                continue
             note = _rewrite_note(missing, added)
         if shape(notice) == "list":
             # Every full rewrite of a list failed the check: the model writes one sentence that

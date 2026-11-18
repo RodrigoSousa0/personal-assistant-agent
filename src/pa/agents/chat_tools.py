@@ -121,7 +121,7 @@ from pa.mcp_client.service import McpService
 from pa.memory.agenda import AgendaReader, split_text
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.feedback import FeedbackService
-from pa.memory.note_refs import resolve_note_ref
+from pa.memory.note_refs import SHORT_ID_CHARS, resolve_note_ref
 from pa.memory.notes import NoteSource, OwnerNotes
 from pa.memory.notes import clean_text as clean_note_text
 from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, resolve_time
@@ -1340,7 +1340,11 @@ def _note_id(deps: ToolDeps, note: str) -> str:
         # The stored ID, or the short form `/memory` shows (D11.12): resolved among this owner's
         # notes only, so a foreign or made-up ID is refused like any unknown alias.
         try:
-            full = resolve_note_ref([n.note_id for n in deps.env.notes.list(deps.ctx)], note)
+            full = resolve_note_ref(
+                [n.note_id for n in deps.env.notes.list(deps.ctx)],
+                note,
+                min_chars=SHORT_ID_CHARS,  # the length the view shows: no guessing a prefix
+            )
         except PaError as exc:
             raise unknown if exc.category is ErrorCategory.INVALID_INPUT else exc from None
         deps.state.supply(f"note:{full}")

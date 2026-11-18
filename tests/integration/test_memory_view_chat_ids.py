@@ -55,3 +55,14 @@ async def test_a_foreign_or_ambiguous_short_id_is_refused(rig: ChatRig) -> None:
     assert "error: invalid_input" in script.shown[1]
     assert [n.text for n in rig.notes.list(other)] == ["Not yours"]
     assert len(rig.notes.list(owner_ctx())) == 1
+
+
+async def test_the_chat_tool_does_not_accept_a_shorter_prefix_than_the_view_shows(
+    rig: ChatRig,
+) -> None:
+    note = seed(rig, "Prefers aisle seats", "owner_short")
+    asked = rig.message("owner_z", "forget it")
+    script = Script([Call("memory", {"action": "forget", "note": short_id(note)[:4]}), "ok"])
+    await rig.turn(script, "forget it", message_event=asked)
+    assert "error: invalid_input" in script.shown[1]
+    assert [n.note_id for n in rig.notes.list(owner_ctx())] == [note]
