@@ -736,6 +736,8 @@ LABELS: dict[str, dict[str, str]] = {
         "read_page": "Read",
         "program_footer": "From {name}, a program you added, {time}. John AI did not check it.",
         "saved": "Saved",
+        "not_kept": "Not kept",
+        "more_saved": "+{n} more (john memory)",
         "updated": "Updated",
         "skill_removed": "Skill removed",
         "skill_learned": "I learned a skill",
@@ -908,6 +910,8 @@ LABELS: dict[str, dict[str, str]] = {
             "De {name}, um programa que adicionou, {time}. O John AI não o verificou."
         ),
         "saved": "Guardado",
+        "not_kept": "Não guardado",
+        "more_saved": "+{n} mais (john memory)",
         "updated": "Atualizado",
         "skill_removed": "Skill removida",
         "skill_learned": "Aprendi uma skill",
@@ -1081,6 +1085,13 @@ REASON: dict[str, dict[str, str]] = {
         "verifier_failed": "I could not confirm the result — check it",
         "needs_confirmation": "needs your confirmation",
         "declined": "declined",
+        # Why the owner-facts pass could not keep something (D4.19c); never the item's text.
+        "facts_invalid": "too long or not valid",
+        "facts_budget_exhausted": "memory is full of lines you set",
+        "facts_verifier_failed": "I could not read it",
+        "facts_given_up": "the model was not available",
+        "facts_permission_denied": "I am not allowed to keep it",
+        "facts_rate_limited": "too many at once",
     },
     "pt": {
         "invalid_input": "isso não era válido",
@@ -1098,6 +1109,12 @@ REASON: dict[str, dict[str, str]] = {
         "verifier_failed": "não consegui confirmar o resultado — confirma",
         "needs_confirmation": "precisa da tua confirmação",
         "declined": "recusado",
+        "facts_invalid": "demasiado longo ou inválido",
+        "facts_budget_exhausted": "a memória está cheia de linhas definidas por ti",
+        "facts_verifier_failed": "não consegui ler",
+        "facts_given_up": "o modelo não estava disponível",
+        "facts_permission_denied": "não tenho permissão para guardar",
+        "facts_rate_limited": "demasiadas de uma vez",
     },
 }
 FALLBACK_REASON = {"en": "it could not be done", "pt": "não foi possível"}
