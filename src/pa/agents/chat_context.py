@@ -564,9 +564,9 @@ class ChatContextReader:
 
     def _notes_section(self, ctx: TrustedContext, state: TurnState) -> _Draft:
         """The owner's own file first, then the profile and notes John saved, each entry with an
-        alias (`N1`) so `memory_update` and `memory_forget` can name it. Whole entries only, with
-        a coverage line. A model-written entry does not taint the turn: a turn that read
-        third-party text changes a note only on the owner's tap on the exact new text
+        alias (`N1`) so the `memory` tool can name it (saving is the owner-facts pass's job). Whole
+        entries only, with a coverage line. A model-written entry does not taint the turn: a
+        turn that read third-party text changes a note only on the owner's tap on the exact new text
         (`chat_tools.memory`, D4.20), so every such entry was written from the owner's own message
         in a clean turn or approved word for word by the owner. (S0b's `render_notes` taints on
         any model-written entry; with that rule one saved preference would make every later

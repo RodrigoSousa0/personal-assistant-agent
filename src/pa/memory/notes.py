@@ -411,8 +411,9 @@ class OwnerNotes:
         return _note(row)
 
     def touch(self, ctx: TrustedContext, note_ids: Sequence[str]) -> None:
-        """Mark entries as used (the context builder calls it for the ones it put in a prompt),
-        which is what keeps them from being the next to be evicted."""
+        """Mark entries as used, which keeps them from being the next to be evicted. The chat agent
+        calls it once per turn for the notes its final pack rendered (D4.19a); the context
+        builder only reads. Ids of another owner or of no entry change nothing."""
         require_owner_channel(ctx)
         stamp = to_text(ensure_utc(self._clock.now()))
         with self._store.writer.transaction() as conn:
