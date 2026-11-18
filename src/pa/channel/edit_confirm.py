@@ -115,6 +115,8 @@ class EditKind(StrEnum):
     TASK_DISMISS = "task_dismiss"
     NOTE_UPDATE = "note_update"
     NOTE_FORGET = "note_forget"
+    NOTE_PIN = "note_pin"
+    NOTE_UNPIN = "note_unpin"
 
 
 TASK_KINDS = frozenset(
@@ -288,6 +290,11 @@ def apply_edit(
     if edit.kind is EditKind.NOTE_FORGET:
         gone = notes.forget(ctx, note.note_id, turn_id=edit.turn_id)
         return [object_line("forgot", gone.text, language)]
+    if edit.kind in (EditKind.NOTE_PIN, EditKind.NOTE_UNPIN):
+        pin = notes.pin if edit.kind is EditKind.NOTE_PIN else notes.unpin
+        moved = pin(ctx, note.note_id, turn_id=edit.turn_id)
+        label_key = "pinned" if edit.kind is EditKind.NOTE_PIN else "unpinned"
+        return [object_line(label_key, moved.note.text, language)]
     raise PaError(ErrorCategory.INVALID_INPUT, "unknown kind of change")
 
 

@@ -429,7 +429,7 @@ async def test_a_stray_chat_save_is_a_quiet_refusal_and_stores_nothing(
     script = Script([Call("memory", {"action": action, "text": "Owner likes tea"}), "Ha."])
     result = await rig.turn(script, "tell me a joke", message_event=source)
     assert result.outcome is ChatOutcome.ANSWERED
-    assert "error: invalid_input - memory only corrects or forgets" in script.shown[1]
+    assert "error: invalid_input - memory only corrects, forgets, pins" in script.shown[1]
     assert result.text == "Ha."  # no result line
     assert result.state is not None and result.state.effects == []
     assert [n.text for n in rig.notes.list(owner_ctx())] == ["Owner likes coffee"]
@@ -437,7 +437,7 @@ async def test_a_stray_chat_save_is_a_quiet_refusal_and_stores_nothing(
 
 async def test_memory_is_offered_only_when_a_note_is_shown(rig: ChatRig) -> None:
     """D4.17h, 8 Nov GPU run: with no note in front of it, the model invented N# references for
-    "remember X". `memory` only corrects or forgets a shown note, so with none it is not offered
+    "remember X". `memory` only changes a note, so with none it is not offered
     and a stray call stores nothing; the background pass keeps the owner's words."""
     source = message_event(rig, "owner_pref", "remember I prefer aisle seats")
     script = Script([Call("memory", {"action": "update", "note": "N1", "text": "x"}), "Kept."])

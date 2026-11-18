@@ -40,6 +40,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
 from typing import Annotated, Literal, Protocol
 from zoneinfo import ZoneInfo
 
@@ -1325,13 +1326,30 @@ def _derived(deps: ToolDeps) -> tuple[str, ...]:
     return () if deps.message_event is None else (f"event:{deps.message_event}",)
 
 
+def _note_id(deps: ToolDeps, note: str) -> str:
+    """The ID of the owner's note the model named: an alias (`N1`) of this turn or of a live
+    earlier reply, or the stored note ID itself (D4.19d: any memory can be changed, not only the
+    ones the pack had room to show). An ID is looked up among this owner's notes, so a foreign or
+    made-up one gets the same answer as an unknown alias. Blocking."""
+    try:
+        return deps.state.resolve(note, "note").partition(":")[2]
+    except PaError:
+        known = isinstance(note, str) and any(
+            n.note_id == note for n in deps.env.notes.list(deps.ctx)
+        )
+        if not known:
+            raise
+        deps.state.supply(f"note:{note}")
+        return note
+
+
 async def _update_note(deps: ToolDeps, note: str, text: str) -> str:
     env, state = deps.env, deps.state
-    ref = state.resolve(note, "note")
+    note_id = await env.blocking(lambda: _note_id(deps, note))
     change = await env.blocking(
         lambda: env.notes.update(
             deps.ctx,
-            ref.partition(":")[2],
+            note_id,
             text=text,
             turn_id=state.turn_id,
             source=NoteSource.MODEL_FROM_MESSAGE,
@@ -1351,10 +1369,9 @@ async def _update_note(deps: ToolDeps, note: str, text: str) -> str:
 
 async def _forget_note(deps: ToolDeps, note: str) -> str:
     env, state = deps.env, deps.state
-    ref = state.resolve(note, "note")
-    gone = await env.blocking(
-        lambda: env.notes.forget(deps.ctx, ref.partition(":")[2], turn_id=state.turn_id)
-    )
+    note_id = await env.blocking(lambda: _note_id(deps, note))
+    ref = f"note:{note_id}"
+    gone = await env.blocking(lambda: env.notes.forget(deps.ctx, note_id, turn_id=state.turn_id))
     state.add_effect(object_line("forgot", gone.text, state.language))
     state.forgot = True
     # The note is gone, so this reply must not cite it: a reply that cites a note that no longer
@@ -1363,18 +1380,38 @@ async def _forget_note(deps: ToolDeps, note: str) -> str:
     return "ok: forgotten"
 
 
+async def _pin_note(deps: ToolDeps, action: str, note: str) -> str:
+    """Make a note permanent, or ordinary again, because the owner asked in this turn."""
+    env, state = deps.env, deps.state
+    note_id = await env.blocking(lambda: _note_id(deps, note))
+    change = await env.blocking(
+        lambda: (env.notes.pin if action == "pin" else env.notes.unpin)(
+            deps.ctx, note_id, turn_id=state.turn_id
+        )
+    )
+    moved_label = "pinned" if action == "pin" else "unpinned"
+    label_key = "already_saved" if change.unchanged else moved_label
+    state.add_effect(object_line(label_key, change.note.text, state.language))
+    word = "pinned" if action == "pin" else "unpinned"
+    return f"ok: already {word}" if change.unchanged else f"ok: {word}"
+
+
 def _held_note(deps: ToolDeps, action: str, note: str, text: str) -> HeldEdit:
     """The note change of a tainted turn: the note behind the alias, pinned to its current text,
     and the new text as the owner will see it on the button."""
     env, state = deps.env, deps.state
-    ref = state.resolve(note, "note")
-    note_id = ref.partition(":")[2]
+    note_id = _note_id(deps, note)
     found = next((n for n in env.notes.list(deps.ctx) if n.note_id == note_id), None)
     if found is None:
         raise PaError(ErrorCategory.STALE_REVISION, "that note no longer exists")
     if action == "forget":
         kind, new_text = EditKind.NOTE_FORGET, ""
         line = object_line("forgot", found.text, state.language)
+    elif action in ("pin", "unpin"):
+        if (found.source is NoteSource.OWNER_STATED) is (action == "pin"):
+            raise PaError(ErrorCategory.INVALID_INPUT, f"the note is already {action}ned")
+        kind, new_text = (EditKind.NOTE_PIN if action == "pin" else EditKind.NOTE_UNPIN), ""
+        line = object_line("pinned" if action == "pin" else "unpinned", found.text, state.language)
     else:
         new_text = clean_note_text(text)
         if not new_text:
@@ -1395,24 +1432,36 @@ def _held_note(deps: ToolDeps, action: str, note: str, text: str) -> HeldEdit:
     )
 
 
+class MemoryAction(StrEnum):
+    """The closed set of `memory` actions: code vocabulary, not a word list."""
+
+    UPDATE = "update"
+    FORGET = "forget"
+    PIN = "pin"
+    UNPIN = "unpin"
+
+
+MEMORY_ACTIONS = tuple(MemoryAction)
 MEMORY_REFUSAL = (
-    "error: invalid_input - memory only corrects or forgets a note N#; what the owner states is"
-    " kept after your reply"
+    "error: invalid_input - memory only corrects, forgets, pins or unpins a note; what the owner"
+    " states is kept after your reply"
 )
 
 
 async def memory(
     ctx: RunContext[ToolDeps],
-    action: Annotated[str, Field(json_schema_extra={"enum": ["update", "forget"]})],
+    action: Annotated[str, Field(json_schema_extra={"enum": list(MEMORY_ACTIONS)})],
     text: str = "",
     note: str = "",
 ) -> str:
-    """Correct or forget a note. Saving is not a chat tool: what the owner states is kept by the
-    background owner-facts pass (D4.17h), which reads only the owner's own message. The schema
-    offers two actions but accepts any string, so a stray `save` is a quiet refusal, not a
-    validation failure that would end the turn as unreliable."""
+    """Correct, forget, pin or unpin a note, on the owner's word. Any note can be named, by its
+    N# or its ID, a pinned one included; a correction keeps the pin and `pin` is what makes a note
+    permanent. Saving is not a chat tool: what the owner states is kept by the background
+    owner-facts pass (D4.17h), which reads only the owner's own message. The schema offers four
+    actions but accepts any string, so a stray `save` is a quiet refusal, not a validation failure
+    that would end the turn as unreliable."""
     deps = ctx.deps
-    if action not in ("update", "forget"):
+    if action not in MEMORY_ACTIONS:
         # Nothing was attempted: no effect line, no state change, nothing to record.
         return MEMORY_REFUSAL
 
@@ -1424,14 +1473,14 @@ async def memory(
             raise PaError(
                 ErrorCategory.RATE_LIMITED, f"at most {MAX_MEMORY_WRITES} memory changes in a turn"
             )
-        if deps.state.tainted and action in ("update", "forget"):
+        if deps.state.tainted:
             held = await deps.env.blocking(lambda: _held_note(deps, action, note, text))
             return hold_for_owner(deps, held)
         if action == "update":
             return await _update_note(deps, note, text)
         if action == "forget":
             return await _forget_note(deps, note)
-        raise PaError(ErrorCategory.INVALID_INPUT, "action is update or forget")
+        return await _pin_note(deps, action, note)
 
     return await guarded(ctx, "memory", {"a": action, "t": text, "n": note}, body, effect=True)
 
@@ -1628,7 +1677,7 @@ _SPEC: tuple[tuple[str, Callable[..., Awaitable[str]], str, int], ...] = (
     ("task_create", task_create, "Add untimed to-do (due).", _EDIT),
     ("task_update", task_update, "Act on task T#.", _EDIT),
     ("search", search, "Search messages, memory, tasks.", _READ),
-    ("memory", memory, "Correct or forget note N# on request only.", _EDIT),
+    ("memory", memory, "Correct, forget, pin or unpin note N# or its ID on request.", _EDIT),
     ("source_set", source_set, "Pause or resume a source.", _EDIT),
     ("skill", skill, "View a skill.", _EDIT),
     ("site_add", site_add, "Add message address.", _EDIT),
@@ -1657,9 +1706,9 @@ async def slim_schema(ctx: RunContext[ToolDeps], definition: ToolDefinition) -> 
 async def memory_schema(
     ctx: RunContext[ToolDeps], definition: ToolDefinition
 ) -> ToolDefinition | None:
-    """`memory` only corrects or forgets a note the turn shows (N#). With no note in front of the
-    model it has no valid use, so it is not offered: a "remember X" turn then has no tool to
-    reach for, and the background pass keeps the owner's words (AD-30 section 13)."""
+    """`memory` changes notes the model can name: from the pack (N#), or by ID. With no note in
+    front of the model it has no valid use, so it is not offered: a "remember X" turn then has no
+    tool to reach for, and the background pass keeps the owner's words (AD-30 section 13)."""
     if not any(entry.ref.startswith("note:") for entry in ctx.deps.state.aliases.values()):
         return None
     return await slim_schema(ctx, definition)

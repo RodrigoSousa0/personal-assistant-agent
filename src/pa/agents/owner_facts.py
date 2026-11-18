@@ -18,7 +18,8 @@ the message erases them.
   is a comparison of two stored strings, not a reading of the owner's intent.
 - **Dedup.** The same normalised text is skipped. A single-valued key (`name`, `age`, `language`,
   `study`, `home_city`, `nationality`) that is already saved is updated, so a new value replaces
-  the old one; `preference` and `other` are many-valued and always add a line.
+  the old one; `preference` and `other` are many-valued and always add a line. A pinned line is
+  updated the same way and stays pinned: the owner's own later message states the opposite.
 - **Once.** The reply row carries a mark (`owner_facts`) when its message was read, so an
   unchanged message is never asked twice, a message with no facts included. A model that is down
   is tried twice and then given up on, so the queue moves on.
@@ -245,9 +246,9 @@ def save_owner_facts(
         try:
             current = next((n for n in existing if key and n.kind is kind and n.key == key), None)
             if current is not None:
-                if current.source is NoteSource.OWNER_STATED:
-                    skipped += 1  # the owner's own words are never rewritten from a background read
-                    continue
+                # A pinned line is updated too: this read is of the owner's own later message,
+                # which states the opposite, and `update` keeps the pin (D4.19d). Making room
+                # never evicts a pinned line, so a full list refuses (budget_exhausted).
                 change = notes.update(
                     ctx,
                     current.note_id,

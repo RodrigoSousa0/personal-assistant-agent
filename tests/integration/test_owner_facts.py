@@ -374,23 +374,47 @@ def plan_of(rig: ChatRig) -> dict[str, object]:
     return json.loads(row[0])
 
 
-async def test_a_pass_never_updates_a_line_the_owner_stated(rig: ChatRig) -> None:
-    """M1: a profile line written by the owner survives a pass that read a different name."""
+async def test_a_pass_updates_a_pinned_line_when_the_owner_states_the_opposite(
+    rig: ChatRig,
+) -> None:
+    """D4.19d: the owner's own later message wins over an older line, pinned or not; the pin
+    stays and the history keeps the old text."""
     ctx = owner_ctx()
-    rig.notes.save(
+    pinned = rig.notes.save(
         ctx,
         kind=NoteKind.PROFILE,
         text="The owner's name is Robin Stated",
         source=NoteSource.OWNER_STATED,
         turn_id="turn_stated",
         key="name",
-    )
+    ).note
     await owner_turn(rig, "People call me Sam.")
     done = await run_pass(rig, FactsModel(facts(("profile", "name", "The owner's name is Sam"))))
-    assert done.worked and done.updated == 0 and done.skipped == 1
+    assert done.worked and done.updated == 1
     (note,) = rig.notes.list(ctx, NoteKind.PROFILE)
-    assert note.text == "The owner's name is Robin Stated"
+    assert note.text == "The owner's name is Sam"
     assert note.source is NoteSource.OWNER_STATED
+    rows = rig.notes.history(ctx, pinned.note_id)
+    assert rows[-1].before_text == "The owner's name is Robin Stated"
+
+
+async def test_a_pass_never_evicts_a_pinned_line_to_make_room(rig: ChatRig) -> None:
+    ctx = owner_ctx()
+    await owner_turn(rig, "I am Sam.")
+    for i in range(5):  # a profile full of pinned lines
+        rig.notes.save(
+            ctx,
+            kind=NoteKind.PROFILE,
+            text=f"Pinned line {i} " + "x" * (285 if i < 4 else 155),
+            source=NoteSource.OWNER_STATED,
+            turn_id=f"turn_pin{i}",
+            key=f"pinned{i}",
+        )
+    long_name = "The owner's name is Sam Example, a long form " + "y" * 60
+    done = await run_pass(rig, FactsModel(facts(("profile", "name", long_name))))
+    assert done.saved == 0 and done.skipped == 1
+    assert len(rig.notes.list(ctx, NoteKind.PROFILE)) == 5  # nothing was evicted
+    assert mark_of(rig)["reason"] == "budget_exhausted"
 
 
 async def test_the_mark_counts_what_the_pass_evicted_and_keeps_no_text(rig: ChatRig) -> None:
