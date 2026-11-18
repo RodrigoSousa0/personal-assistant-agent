@@ -649,10 +649,9 @@ def test_crash_between_commit_and_append_reconciled(
 
     monkeypatch.setattr(manifest, "record_note_forgotten", crash)
     monkeypatch.setattr(manifest, "record_chat_skill_removed", crash)
-    with pytest.raises(PaError):
-        _notes(store).forget(ctx(), note_id, turn_id="t1")
-    with pytest.raises(PaError):
-        SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
+    # The erase committed, so both calls succeed although the append failed.
+    _notes(store).forget(ctx(), note_id, turn_id="t1")
+    SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
     monkeypatch.undo()
 
     # The database erase committed; the file does not know yet.
@@ -670,14 +669,17 @@ def test_crash_between_commit_and_append_reconciled(
     assert reconcile_manifest(store, manifest, NOW) == 0
 
 
-def test_manifest_lock_held_by_other_process_is_source_unavailable(
+def test_manifest_lock_held_by_other_process_does_not_fail_a_committed_forget(
     store: Store, manifest: DeletionManifest, manifest_path: Path
 ) -> None:
-    note_id, _, _ = _memory_world(store)
+    note_id, skill_id, name = _memory_world(store)
     manifest._lock_timeout_s = 0.3  # pyright: ignore[reportPrivateUsage]
-    with manifest_file_lock(manifest_path, timeout_s=5.0), pytest.raises(PaError) as caught:
-        _notes(store).forget(ctx(), note_id, turn_id="t1")
-    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    with manifest_file_lock(manifest_path, timeout_s=5.0):
+        # Both succeed: the erase committed, and a retry would answer "unknown", so a failure
+        # report here would be false. The append failing is logged, not raised.
+        forgotten = _notes(store).forget(ctx(), note_id, turn_id="t1")
+        SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
+    assert forgotten.note_id == note_id
     # The erase committed (erase-then-append) and nothing was half written; the next open's
     # reconcile writes the line once the lock is free.
     assert _notes(store).list(ctx()) == ()
@@ -685,6 +687,7 @@ def test_manifest_lock_held_by_other_process_is_source_unavailable(
     assert reconcile_manifest(store, manifest, NOW) > 0
     assert _kinds(manifest_path).count("note_forgotten") == 1
     assert manifest.is_note_forgotten(OWNER, note_id)
+    assert manifest.is_chat_skill_removed(OWNER, skill_id)
 
 
 def _fact(text: str) -> OwnerFactItem:
@@ -794,3 +797,27 @@ def test_a_listed_note_with_no_registered_eraser_fails_closed_and_changes_nothin
 
     assert caught.value.category is ErrorCategory.VERIFIER_FAILED
     assert [n.note_id for n in _notes(store).list(ctx())] == [note_id]
+
+
+def test_importing_the_john_entry_point_registers_the_note_eraser() -> None:
+    """A clean interpreter, so no other test's imports can satisfy it. If the entry point stopped
+    reaching `pa.memory.notes`, every restore or start with a listed note would fail closed."""
+    import subprocess
+    import sys
+
+    code = chr(10).join(
+        [
+            "import pa.app as app",
+            "from pa.ops import deletion_manifest as d",
+            "try:",
+            "    app.main(['--help'])",
+            "except SystemExit:",
+            "    pass",
+            "assert d._NOTE_ERASER is not None",
+            "print('registered')",
+        ]
+    )
+    done = subprocess.run(  # noqa: S603  # the test interpreter and a fixed script
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert done.returncode == 0 and "registered" in done.stdout, done.stderr

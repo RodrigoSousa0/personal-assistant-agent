@@ -1222,6 +1222,10 @@ def main(
         from pa.cli.developer import run_evaluation
 
         return run_evaluation(words[1:], prog)
+    # Registers the note eraser the deletion manifest's reapply needs (restore, start): without
+    # it a listed note would fail closed. Explicit here, not left to a lazy import elsewhere.
+    import pa.memory.notes  # noqa: F401  # imported for its registration
+
     args = build_parser(prog).parse_args(words)
     if args.command in SCREEN_OWNER_VERBS and args.db is None and args.owner is None:
         # The designed screens. With an explicit database or owner the old plain text stays.

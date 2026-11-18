@@ -29,6 +29,7 @@ restart such an episode would read the catalog again. A pin-marker table or colu
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
@@ -1136,7 +1137,13 @@ class SkillRegistry:
         # After the commit, outside the transaction; `reconcile_manifest` repairs a crash between.
         manifest = self.store.deletion_manifest
         if manifest is not None:
-            manifest.record_chat_skill_removed(ctx.owner_id, held["skill_id"], stamp)
+            try:
+                manifest.record_chat_skill_removed(ctx.owner_id, held["skill_id"], stamp)
+            except PaError as exc:
+                # Already removed: succeed; the next reconcile writes the line from history.
+                logging.getLogger(__name__).warning(
+                    "the removed skill was not listed in the manifest (%s)", exc.category
+                )
         return _chat_skill(held)
 
     def chat_skill_index(self, ctx: TrustedContext) -> ChatSkillIndex:

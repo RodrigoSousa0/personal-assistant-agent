@@ -28,6 +28,7 @@ Entries are data, never instructions: the context builder fences them, and the t
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import unicodedata
 from collections.abc import Callable, Sequence
@@ -59,6 +60,7 @@ MAX_SOURCES = 5
 # the newest rows of an owner survive, older rows (and with them the text they held) are deleted.
 HISTORY_PER_NOTE = 20
 HISTORY_PER_OWNER = 1_000
+_LOG = logging.getLogger(__name__)
 EVENT_REF_PREFIX = "event:"
 _BAD_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
@@ -544,9 +546,14 @@ class OwnerNotes:
         # `reconcile_manifest` (it rebuilds the ID line from the `forget` history row).
         manifest = self._store.deletion_manifest
         if manifest is not None:
-            manifest.record_note_forgotten(
-                ctx.owner_id, note_id, event_ids, normalise_text(row["text"]), now
-            )
+            try:
+                manifest.record_note_forgotten(
+                    ctx.owner_id, note_id, event_ids, normalise_text(row["text"]), now
+                )
+            except PaError as exc:
+                # The note is already gone: report success, never a failure a retry would answer
+                # with "unknown note". The next reconcile writes the ID line from history.
+                _LOG.warning("the forgotten note was not listed in the manifest (%s)", exc.category)
         return _note(row)
 
     def text_forgotten(self, ctx: TrustedContext, event_id: str, text: str) -> bool:
