@@ -41,6 +41,7 @@ from pa.ops.deletion_manifest import (
     DeletionManifest,
     EntryKind,
     open_deletion_manifest,
+    reapply_deletions,
     reconcile_manifest,
 )
 from pa.ops.secrets import SERVICE_NAME, SecretStore
@@ -508,3 +509,74 @@ async def test_an_item_erased_while_its_batch_waits_is_skipped_at_publication(
     assert [e.provider_id for e in store.events.list_events(ctx_)] == ["m2", "m3"]
     assert store.sync.suppressed_count(batch.batch_id) == 1
     assert scalar(store, "SELECT COUNT(*) FROM sync_staged_events") == 0
+
+
+# --- D4.19e: the manifest kinds for owner memory (reader part) ---------------------------------
+
+
+SKILL_MD = "\n".join(
+    ["---", "name: seat-help", "description: Use when seats come up", "---", "Ask which seat.", ""]
+)
+
+
+def _memory_world(store: Store) -> tuple[str, str, str]:
+    """A note derived from a stored message, and a chat skill; returns (note id, skill id, name)."""
+    from pa.core.clock import VirtualClock
+    from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+    from pa.skills.registry import SkillRegistry
+
+    source = add(store, "msg-note-source", "synthetic: I like window seats")
+    clock = VirtualClock(NOW)
+    saved = OwnerNotes(store, clock).save(
+        ctx(),
+        kind=NoteKind.NOTE,
+        text="Likes window seats",
+        source=NoteSource.MODEL_FROM_MESSAGE,
+        turn_id="t1",
+        derived_from=(f"event:{source.event_id}",),
+    )
+    skill = SkillRegistry(store, clock).write_chat_skill(
+        ctx(),
+        SKILL_MD,
+        turn_id="t2",
+        tainted=False,
+    )
+    return saved.note.note_id, skill.skill.skill_id, skill.skill.name
+
+
+def test_a_manifest_with_the_memory_kinds_opens_and_reapplies(
+    store: Store, manifest: DeletionManifest, manifest_path: Path, keyring: MemoryBackend
+) -> None:
+    note_id, skill_id, name = _memory_world(store)
+    # Nothing writes these kinds yet in this commit: put the lines in by the manifest's own
+    # append, as a later writer will.
+    manifest._append(  # pyright: ignore[reportPrivateUsage]
+        [
+            (EntryKind.NOTE_FORGOTTEN, manifest.note_digest(OWNER, note_id)),
+            (EntryKind.CHAT_SKILL_REMOVED, manifest.chat_skill_digest(OWNER, skill_id)),
+            (
+                EntryKind.NOTE_TEXT_FORGOTTEN,
+                manifest.note_text_digest(OWNER, "evt_x", "likes window seats"),
+            ),
+        ],
+        NOW,
+    )
+    raw = manifest_path.read_text(encoding="utf-8")
+    assert "window" not in raw and note_id not in raw and skill_id not in raw
+
+    reopened = open_deletion_manifest(manifest_path, SecretStore(keyring))
+    assert reopened.is_note_forgotten(OWNER, note_id)
+    assert reopened.is_chat_skill_removed(OWNER, skill_id)
+    assert reopened.is_note_text_forgotten(OWNER, "evt_x", "likes window seats")
+    assert not reopened.is_note_text_forgotten(OWNER, "evt_y", "likes window seats")
+    assert reopened.unusable_entries == 0
+
+    result = reapply_deletions(store, reopened, RuntimeMode.FIXTURE, NOW)
+
+    assert (result.notes_forgotten, result.skills_removed) == (1, 1)
+    with store.db.reader() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM owner_notes").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM chat_skills").fetchone()[0] == 0
+    assert name == "seat-help"
+    again = reapply_deletions(store, reopened, RuntimeMode.FIXTURE, NOW)
+    assert (again.notes_forgotten, again.skills_removed) == (0, 0)

@@ -38,6 +38,13 @@ and kept in the keyring, so the file alone cannot be used to test guesses agains
   `is_forgotten`, so a re-added revision of an erased object is refused at intake with
   `permission_denied`, even on a database that never held the erased row. An empty delete of the
   object is not refused.
+* **Owner memory (D4.19e).** A note the owner forgot and a chat skill the owner removed are listed
+  by keyed digest of (owner, note or skill ID), so a restored backup that still holds them loses
+  them again (`reapply_deletions` goes through `OwnerNotes.forget` and `remove_chat_skill`). A
+  forgotten note also lists a digest of (owner, source event, normalised text) per source event,
+  which the owner-facts pass asks before it saves a statement (OD-10): the same message read again
+  after a restore cannot bring the statement back, a new message that repeats it can. The file
+  never holds a note's text. A v1.1.0 reader refuses these kinds, so the reader shipped first.
 * **One writer at a time.** An append holds an OS file lock (`<file>.lock`, `msvcrt` or `fcntl`)
   for its read-tail, append and fsync, so two processes cannot both claim one sequence number. A
   lock still held after `lock_timeout_s` ends in `source_unavailable`.
@@ -120,6 +127,7 @@ LOCK_SUFFIX = ".lock"
 DEFAULT_LOCK_TIMEOUT_S = 10.0
 KEY_SECRET_NAME = "deletion_manifest_key"  # noqa: S105  # pragma: allowlist secret - the keyring entry name, not a secret
 MARK_SECRET_NAME = "deletion_manifest_mark"  # noqa: S105  # pragma: allowlist secret - the keyring entry name, not a secret
+REAPPLY_TURN_ID = "manifest-reapply"
 APPLIED_SUFFIX = ".manifest-applied"
 APPLIED_PURPOSE = "applied-watermark"
 _LOG = logging.getLogger(__name__)
@@ -148,6 +156,13 @@ class EntryKind(StrEnum):
     # re-add a message as a new revision (Gmail `readded:<historyId>`).
     OBJECT_ERASED = "object_erased"
     PRINCIPAL_OBJECT_ERASED = "principal_object_erased"
+    # Owner memory (D4.19e): a note the owner forgot, a chat skill the owner removed, and the
+    # (source event, normalised text) of a forgotten note, so a restored backup that predates the
+    # owner-facts mark cannot save the same statement again from the same message. Identity only,
+    # keyed: never the text.
+    NOTE_FORGOTTEN = "note_forgotten"
+    CHAT_SKILL_REMOVED = "chat_skill_removed"
+    NOTE_TEXT_FORGOTTEN = "note_text_forgotten"
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,6 +438,29 @@ class DeletionManifest:
             provider,
             _normal_principal(principal),
             provider_id,
+        )
+
+    def note_digest(self, owner_id: str, note_id: str) -> str:
+        return self._mac(EntryKind.NOTE_FORGOTTEN, owner_id, note_id)
+
+    def chat_skill_digest(self, owner_id: str, skill_id: str) -> str:
+        return self._mac(EntryKind.CHAT_SKILL_REMOVED, owner_id, skill_id)
+
+    def note_text_digest(self, owner_id: str, event_id: str, normalised_text: str) -> str:
+        return self._mac(EntryKind.NOTE_TEXT_FORGOTTEN, owner_id, event_id, normalised_text)
+
+    def is_note_forgotten(self, owner_id: str, note_id: str) -> bool:
+        return self._has(EntryKind.NOTE_FORGOTTEN, self.note_digest(owner_id, note_id))
+
+    def is_chat_skill_removed(self, owner_id: str, skill_id: str) -> bool:
+        return self._has(EntryKind.CHAT_SKILL_REMOVED, self.chat_skill_digest(owner_id, skill_id))
+
+    def is_note_text_forgotten(self, owner_id: str, event_id: str, normalised_text: str) -> bool:
+        """Was a note with this text, written from this source event, forgotten? Per event and
+        text (OD-10): a new message that states the fact again is a new statement."""
+        return self._has(
+            EntryKind.NOTE_TEXT_FORGOTTEN,
+            self.note_text_digest(owner_id, event_id, normalised_text),
         )
 
     def has_event(self, owner_id: str, connection_id: str, provider_id: str, revision: str) -> bool:
@@ -1150,6 +1188,8 @@ def reconcile_manifest(store: Store, manifest: DeletionManifest, now: datetime) 
 class ReapplyResult:
     connections_forgotten: int
     events_erased: int
+    notes_forgotten: int = 0
+    skills_removed: int = 0
 
 
 def reapply_deletions(
@@ -1217,7 +1257,40 @@ def reapply_deletions(
             ctx = issue_trusted_context(OwnerId(row["owner_id"]), TrustedChannel.CLI, mode)
             erase_event_body(store, ctx, EventId(row["event_id"]))
             events_erased += 1
-    return ReapplyResult(connections_forgotten, events_erased)
+        notes_forgotten, skills_removed = _reapply_memory(store, manifest, mode, now)
+    return ReapplyResult(connections_forgotten, events_erased, notes_forgotten, skills_removed)
+
+
+def _reapply_memory(
+    store: Store, manifest: DeletionManifest, mode: RuntimeMode, now: datetime
+) -> tuple[int, int]:
+    """Forget the notes and remove the chat skills the manifest lists, through the ordinary
+    `OwnerNotes.forget` and `remove_chat_skill`, so their history is scrubbed the same way. Runs
+    after the event pass: an erased event has already taken its derived notes along."""
+    # Imported here: both modules import the store, which imports this one lazily.
+    from pa.core.clock import VirtualClock
+    from pa.memory.notes import OwnerNotes
+    from pa.skills.registry import SkillRegistry
+
+    clock = VirtualClock(now)
+    with store.db.reader() as conn:
+        notes = conn.execute("SELECT owner_id, note_id FROM owner_notes").fetchall()
+        skills = conn.execute("SELECT owner_id, name, skill_id FROM chat_skills").fetchall()
+    forgotten = removed = 0
+    owner_notes = OwnerNotes(store, clock)
+    for row in notes:
+        if manifest.is_note_forgotten(row["owner_id"], row["note_id"]):
+            ctx = issue_trusted_context(OwnerId(row["owner_id"]), TrustedChannel.CLI, mode)
+            owner_notes.forget(ctx, row["note_id"], turn_id=REAPPLY_TURN_ID)
+            forgotten += 1
+    if skills:
+        registry = SkillRegistry(store, clock)
+        for row in skills:
+            if manifest.is_chat_skill_removed(row["owner_id"], row["skill_id"]):
+                ctx = issue_trusted_context(OwnerId(row["owner_id"]), TrustedChannel.CLI, mode)
+                registry.remove_chat_skill(ctx, row["name"], turn_id=REAPPLY_TURN_ID)
+                removed += 1
+    return forgotten, removed
 
 
 # --- the applied watermark -------------------------------------------------------------------
