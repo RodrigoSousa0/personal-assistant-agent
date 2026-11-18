@@ -350,8 +350,14 @@ def draw_free_text(ui: Ui) -> None:
 
 
 def draw_reply(ui: Ui, reply: voice.Reply, taken: Sequence[str] = ()) -> None:
-    """A reworded command reply: one marker line, then its fix at indent 2."""
-    ui.line(ui.marker(reply.marker), " ", with_ids(ui, reply.text, taken), hang=2)
+    """A reworded command reply: one marker line, then its fix at indent 2. A reply of several
+    lines (the `/memory` listing) keeps them: the first carries the marker, the rest are drawn at
+    indent 2, so a list is never wrapped into one paragraph."""
+    first, *rest = reply.text.splitlines() or [""]
+    ui.line(ui.marker(reply.marker), " ", with_ids(ui, first, taken), hang=2)
+    for piece in rest:
+        if piece.strip():
+            ui.line("  ", with_ids(ui, piece, taken), hang=4)
     if reply.fix:
         ui.fix(ui.fix_copy(reply.fix), indent=2)
     if ui.verbose and reply.category:
