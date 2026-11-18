@@ -86,7 +86,7 @@ EDIT_YES_PREFIX = "ey"  # button token = prefix + code; the two buttons need dis
 EDIT_NO_PREFIX = "en"
 EDIT_CHANNEL = "telegram"
 NEEDS_CONFIRMATION_RESULT = (
-    "needs_confirmation: the owner is asked with a button; nothing has changed yet."
+    "needs_confirmation: the owner is asked to confirm; nothing has changed yet."
     " Do not call this tool again."
 )
 

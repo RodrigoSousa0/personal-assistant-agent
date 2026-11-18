@@ -98,7 +98,7 @@ async def test_a_task_from_a_message_can_be_finished_from_chat_with_one_tap(rig:
         script.shown[2]
         .rstrip()
         .endswith(
-            "needs_confirmation: the owner is asked with a button; nothing has changed yet."
+            "needs_confirmation: the owner is asked to confirm; nothing has changed yet."
             " Do not call this tool again."
         )
     )

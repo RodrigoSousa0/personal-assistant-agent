@@ -357,7 +357,7 @@ def draw_reply(ui: Ui, reply: voice.Reply, taken: Sequence[str] = ()) -> None:
     ui.line(ui.marker(reply.marker), " ", with_ids(ui, first, taken), hang=2)
     for piece in rest:
         if piece.strip():
-            ui.line("  ", with_ids(ui, piece, taken), hang=4)
+            ui.line(with_ids(ui, piece.strip(), taken), indent=2, hang=4)
     if reply.fix:
         ui.fix(ui.fix_copy(reply.fix), indent=2)
     if ui.verbose and reply.category:

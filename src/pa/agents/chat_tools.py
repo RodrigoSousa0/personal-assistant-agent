@@ -698,7 +698,7 @@ async def settle_calendar_action(
         state.confirmations.append(ConfirmationRequest(str(action_id)))
         state.add_effect(needs_confirmation_line(proposed.proposal.preview, state.language))
         return (
-            "needs_confirmation: the owner is asked with a button; nothing has changed yet."
+            "needs_confirmation: the owner is asked to confirm; nothing has changed yet."
             " Do not call this tool again."
         )
     if current is ActionState.CONFIRMED:
