@@ -404,6 +404,24 @@ class ChatAgent:
     def template(self) -> AgentTemplate:
         return self._template
 
+    async def _touch_rendered_notes(self, ctx: TrustedContext, state: TurnState) -> None:
+        """Mark the notes the final pack shows as used, so eviction drops the least recently
+        used line and not the oldest written one (D4.19a). Its own short write, after the pack
+        and before the model call, never inside a transaction or a model call. Only where edits
+        are on: promotion and evaluation runs write nothing. A held edit still reads the notes it
+        rendered, so a turn that only proposes one touches them too. A failure is logged by class
+        name and the turn goes on; the cost is one stale timestamp."""
+        env = self._env
+        if not env.edits_enabled:
+            return
+        ids = [ref.removeprefix("note:") for ref in state.supplied if ref.startswith("note:")]
+        if not ids:
+            return
+        try:
+            await env.blocking(lambda: env.notes.touch(ctx, ids))
+        except Exception as exc:
+            logger.warning("note touch failed: %s", type(exc).__name__)
+
     async def run(
         self,
         ctx: TrustedContext,
@@ -446,6 +464,7 @@ class ChatAgent:
             )
         )
         state.see(pack.text)
+        await self._touch_rendered_notes(ctx, state)
         prompt = (
             f"{pack.text}\n\n"
             f"Message from the owner (sent {local_text(sent_at)} {OWNER_TIMEZONE}):\n"
