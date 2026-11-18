@@ -175,18 +175,18 @@ def test_the_template_keeps_memory_and_skills_for_a_request_that_needs_them() ->
     memory_rule = next(line for line in body.splitlines() if "Asked to remember something" in line)
     assert memory_rule == (
         "- Asked to remember something: call no tool; a Saved line confirms it. Never say it is"
-        " saved. memory only"
-        " corrects or forgets a note N# shown here."
+        " saved. memory: any note by N# or ID, pinned too; change or forget it when the owner"
+        " asks or contradicts it; pin it if asked to keep it."
     )
     assert "noted without you" not in body
     described = {d.name: d.description for d in tool_definitions()}
-    assert described["memory"] == "Correct or forget note N# on request only."
+    assert described["memory"] == "Correct, forget, pin or unpin note N# or its ID on request."
 
 
 def test_the_memory_tool_cannot_save() -> None:
-    """D4.17h: saving is the background pass's job, so the schema offers only update and forget
-    and a model cannot even name a save."""
+    """D4.17h: saving is the background pass's job, so the schema offers update, forget, pin
+    and unpin, and a model cannot even name a save."""
     memory = next(d for d in tool_definitions() if d.name == "memory")
     props = memory.parameters_json_schema["properties"]
-    assert props["action"]["enum"] == ["update", "forget"]
+    assert props["action"]["enum"] == ["update", "forget", "pin", "unpin"]
     assert "key" not in props

@@ -816,9 +816,10 @@ def test_history_is_bounded_per_owner_and_orphan_derivations_go_with_it(
     assert notes.sources_of(cw.ctx, first.note_id) == ()  # nothing left to scrub: row gone too
 
 
-def test_a_model_update_demotes_an_owner_stated_note_and_needs_its_source(
+def test_a_model_update_keeps_an_owner_stated_note_pinned_and_needs_its_source(
     cw: ChatWorld, notes: OwnerNotes
 ) -> None:
+    """D4.19d: John may correct a pinned note when the owner says so; the pin stays."""
     stated = notes.save(
         cw.ctx, kind=NoteKind.NOTE, text="Owner wrote this", source=STATED, turn_id="t"
     ).note
@@ -831,13 +832,13 @@ def test_a_model_update_demotes_an_owner_stated_note_and_needs_its_source(
         cw.ctx, stated.note_id, text="Model wrote this", turn_id="t2", source=MODEL,
         derived_from=(source_of(cw, "change it"),),
     )  # fmt: skip
-    demoted = notes.list(cw.ctx)[0]
-    assert demoted.source is MODEL and demoted.text == "Model wrote this"
+    kept = notes.list(cw.ctx)[0]
+    assert kept.source is STATED and kept.text == "Model wrote this"
 
-    for i in range(1, 12):  # the demoted entry is now evictable like any model entry
+    for i in range(1, 12):  # still never evicted
         cw.clock.advance(timedelta(seconds=1))
         save_model(notes, cw, statement(i))
-    assert stated.note_id not in {n.note_id for n in notes.list(cw.ctx)}
+    assert stated.note_id in {n.note_id for n in notes.list(cw.ctx)}
 
 
 def test_an_owner_update_promotes_a_note_so_eviction_spares_it(

@@ -18,9 +18,10 @@ nothing here calls a model, parses wording or knows a tool. Code checks structur
   retracting the source deletes the note and scrubs its history (migration 029), so nothing the
   owner took back survives in a derived copy. That holds for a note the owner already forgot or
   one that was evicted: the derivation rows outlive the note while its history holds text.
-- `update` says who wrote the new text. A rewrite by the model (`model_from_message`) makes the
-  entry the model's again and so evictable, and needs its source like `save`; an entry the
-  owner stated cannot be turned into a model's by anything but that, nor the reverse by a model.
+- `update` says who wrote the new text and, for a model's rewrite, needs its source like `save`.
+  A rewrite of an entry the owner made permanent keeps it permanent: the new text comes from the
+  owner's own turn, and the history records both texts (D4.19d). A model never makes an entry
+  permanent or ordinary by itself: `pin` and `unpin` are the owner's act, asked in an owner turn.
 
 Entries are data, never instructions: the context builder fences them, and the template says so.
 """
@@ -41,6 +42,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.core.tokens import estimate_tokens
 from pa.db.codec import from_text, to_text
 from pa.db.store import Store
+from pa.memory.conversation import CHAT_PROVIDER_PREFIX
 from pa.memory.evidence import require_owner_channel
 
 MAX_ENTRY_CHARS = 300
@@ -77,6 +79,7 @@ CAPS: dict[NoteKind, int] = {
 }
 # Sources whose entries make room for newer ones when a list is full. An owner-stated entry
 # never does.
+MODEL = NoteSource.MODEL_FROM_MESSAGE
 EVICTABLE = (NoteSource.MODEL_FROM_MESSAGE, NoteSource.CHAT_DIGEST)
 
 
@@ -278,11 +281,12 @@ class OwnerNotes:
         source: NoteSource,
         derived_from: Sequence[str] = (),
     ) -> NoteChange:
-        """Replace the text of an entry. `source` says who wrote the new text and is stored: a
-        `model_from_message` update demotes the entry to the model's (evictable again) and, like
-        `save`, must name the message it comes from, so a model can never edit an entry the owner
-        stated and leave it protected. `derived_from` adds sources; it never removes one, so an
-        entry stays tied to everything it was ever built from."""
+        """Replace the text of an entry. `source` says who wrote the new text. A
+        `model_from_message` update, like `save`, must name the message it comes from. An entry the
+        owner stated (pinned) stays `owner_stated` through a model's correction: the owner asked
+        for it or contradicted the old text in their own turn, and the pin is theirs to remove
+        (`unpin`). `derived_from` adds sources; it never removes one, so an entry stays tied to
+        everything it was ever built from."""
         if source is NoteSource.CHAT_DIGEST:
             require_digest_writer(ctx)
         else:
@@ -293,6 +297,8 @@ class OwnerNotes:
         now = ensure_utc(self._clock.now())
         with self._store.writer.transaction() as conn:
             row = _row(conn, ctx.owner_id, note_id)
+            if row["source"] == NoteSource.OWNER_STATED.value and source is MODEL:
+                source = NoteSource.OWNER_STATED  # the pin stays
             if row["text"] == entry and row["source"] == source.value:
                 return NoteChange(_note(row), unchanged=True)
             clash = conn.execute(
@@ -317,6 +323,101 @@ class OwnerNotes:
             _prune_history(conn, ctx.owner_id)
             changed = _row(conn, ctx.owner_id, note_id)
         return NoteChange(_note(changed), tuple(evicted))
+
+    def pin(
+        self,
+        ctx: TrustedContext,
+        note_id: str,
+        *,
+        turn_id: str,
+        derived_from: Sequence[str] = (),
+    ) -> NoteChange:
+        """Make an entry permanent (`owner_stated`): it is never evicted to make room. Only for
+        the owner's own act: the CLI, `/memory`, or an owner chat turn that asks John to keep it.
+        The text and every derivation stay, so erasing the message it came from still removes it.
+        The history gets an `update` row whose before and after text are equal."""
+        return self._set_pin(ctx, note_id, NoteSource.OWNER_STATED, turn_id, derived_from)
+
+    def unpin(
+        self,
+        ctx: TrustedContext,
+        note_id: str,
+        *,
+        turn_id: str,
+        derived_from: Sequence[str] = (),
+    ) -> NoteChange:
+        """Make a permanent entry ordinary again (`model_from_message`, evictable)."""
+        return self._set_pin(ctx, note_id, NoteSource.MODEL_FROM_MESSAGE, turn_id, derived_from)
+
+    def _set_pin(
+        self,
+        ctx: TrustedContext,
+        note_id: str,
+        target: NoteSource,
+        turn_id: str,
+        derived_from: Sequence[str],
+    ) -> NoteChange:
+        require_owner_channel(ctx)
+        _check_turn(turn_id)
+        sources = _check_sources(NoteSource.OWNER_STATED, derived_from)
+        now = ensure_utc(self._clock.now())
+        with self._store.writer.transaction() as conn:
+            row = _row(conn, ctx.owner_id, note_id)
+            if row["kind"] == NoteKind.INFO.value or row["source"] == NoteSource.CHAT_DIGEST.value:
+                raise PaError(ErrorCategory.PERMISSION_DENIED, "a digest line cannot be pinned")
+            if row["source"] == target.value:
+                return NoteChange(_note(row), unchanged=True)
+            _require_sources_live(conn, ctx.owner_id, sources)
+            conn.execute(
+                "UPDATE owner_notes SET source = ?, updated_at = ?, turn_id = ?"
+                " WHERE owner_id = ? AND note_id = ?",
+                (target.value, to_text(now), turn_id, ctx.owner_id, note_id),
+            )
+            _add_sources(conn, ctx.owner_id, note_id, sources)
+            _history(
+                conn,
+                ctx.owner_id,
+                note_id,
+                "update",
+                NoteKind(row["kind"]),
+                row["text"],
+                row["text"],
+                now,
+                turn_id,
+            )
+            _prune_history(conn, ctx.owner_id)
+            changed = _row(conn, ctx.owner_id, note_id)
+        return NoteChange(_note(changed))
+
+    def owner_message_only(self, ctx: TrustedContext, note_id: str) -> bool:
+        """True when the note has sources and every one is a retained, un-retracted message the
+        owner wrote in chat (the reserved chat provider prefix and an owner turn, which only
+        `ConversationLog` stores). A third party's message, a digest or a reply never qualifies.
+        The travel feed uses it: such a note is the owner's own statement."""
+        require_owner_channel(ctx)
+        refs = self.sources_of(ctx, note_id)
+        if not refs:
+            return False
+        events = [ref.removeprefix(EVENT_REF_PREFIX) for ref in refs]
+        if any(not ref.startswith(EVENT_REF_PREFIX) for ref in refs):
+            return False
+        with self._store.db.reader() as conn:
+            found = conn.execute(
+                "SELECT COUNT(DISTINCT e.event_id) FROM source_events e JOIN conversation_turns t"  # noqa: S608 - placeholders only
+                " ON t.owner_id = e.owner_id AND t.event_id = e.event_id AND t.role = 'owner'"
+                " WHERE e.owner_id = ? AND e.retention = ? AND substr(e.provider_id, 1, ?) = ?"
+                " AND NOT EXISTS (SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
+                " AND r.event_id = e.event_id)"
+                f" AND e.event_id IN ({','.join('?' for _ in events)})",
+                (
+                    ctx.owner_id,
+                    RetentionState.RETAINED.value,
+                    len(CHAT_PROVIDER_PREFIX),
+                    CHAT_PROVIDER_PREFIX,
+                    *events,
+                ),
+            ).fetchone()[0]
+        return found == len(set(events))
 
     def add_sources(self, ctx: TrustedContext, note_id: str, derived_from: Sequence[str]) -> None:
         """Add sources to a digest line (never remove one): the line now also rests on them, so
