@@ -47,3 +47,7 @@ async def test_hosted_one_bad_item_among_three_saves_two_with_one_request(
     assert done.worked and done.saved == 2 and done.skipped == 1
     assert len(wire.requests) == 1  # no retry after the bad item
     assert lines(rig, NoteKind.PROFILE) == ["The owner's name is Sam", "The owner studies design"]
+    schema = wire.bodies()[0]["output_config"]["format"]["schema"]
+    assert "items" in schema["properties"]  # the request carries the typed `items` schema
+    item = next(iter(schema["$defs"].values()))
+    assert set(item["properties"]) == {"kind", "key", "text"}

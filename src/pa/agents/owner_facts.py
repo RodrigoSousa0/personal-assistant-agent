@@ -38,7 +38,7 @@ from datetime import timedelta
 from typing import Annotated, Literal
 
 from anyio import fail_after
-from pydantic import Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
@@ -80,7 +80,14 @@ class OwnerFactItem(Record):
     text: Annotated[str, Field(min_length=1, max_length=MAX_FACT_CHARS)]
 
 
-class RawFactItem(Record):
+class _Lenient(BaseModel):
+    """Wire models ignore extra keys; a bad value is repaired to "" by `_strings`, which the
+    strict item then rejects, so the damage stays with that one item."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+
+class RawFactItem(_Lenient):
     # The wire shape: plain strings. The limits are stated in the descriptions and enforced per
     # item by `validate_items`, so an over-long text or an unknown key costs that item only. A
     # comment, not a docstring: a docstring is sent to the model as the schema description.
@@ -89,8 +96,19 @@ class RawFactItem(Record):
     key: Annotated[str, Field(description=", ".join(key.value for key in FactKey))]
     text: Annotated[str, Field(description=f"at most {MAX_FACT_CHARS} characters")]
 
+    @model_validator(mode="before")
+    @classmethod
+    def _strings(cls, data: object) -> object:
+        """A missing, null or non-string value becomes "": one skipped item, not a lost message.
+        The JSON schema the model sees is unchanged (all three stay required strings)."""
+        fields = data if isinstance(data, dict) else {}
+        return {
+            name: fields[name] if isinstance(fields.get(name), str) else ""
+            for name in ("kind", "key", "text")
+        }
 
-class OwnerFactsOutput(Record):
+
+class OwnerFactsOutput(_Lenient):
     items: Annotated[
         list[RawFactItem],
         Field(description=f"at most {MAX_FACTS_PER_MESSAGE}"),
@@ -361,7 +379,7 @@ def _reason(error: ErrorCategory) -> str:
         return "budget_exhausted"
     if error is ErrorCategory.SOURCE_UNAVAILABLE:
         return "given_up"
-    return "verifier_failed"
+    return error.value  # permission_denied, rate_limited, verifier_failed: its own code
 
 
 __all__ = [

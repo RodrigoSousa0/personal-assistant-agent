@@ -715,3 +715,43 @@ async def test_a_model_given_up_on_is_marked_with_the_reason(rig: ChatRig) -> No
     await run_pass(rig, down, state)
     mark = mark_of(rig)
     assert mark["state"] == "failed" and mark["reason"] == "given_up"
+
+
+async def test_structurally_bad_items_are_skipped_and_the_siblings_saved(rig: ChatRig) -> None:
+    """An extra field, a null text and a missing key each cost that item only (the local model
+    may not enforce the schema)."""
+    await owner_turn(rig, "I am Sam and I study design.")
+    good = {"kind": "profile", "key": "name", "text": "The owner's name is Sam"}
+    model = FactsModel(
+        {
+            "items": [
+                {**good, "text": "The owner is 31", "key": "age", "confidence": 0.9},
+                {"kind": "note", "key": "other", "text": None},
+                {"kind": "note", "text": "no key at all"},
+                "not even an object",
+                good,
+            ],
+            "note": "an extra key on the outer object",
+        }
+    )
+    done = await run_pass(rig, model)
+    assert done.saved == 2 and done.skipped == 3
+    assert sorted(lines(rig, NoteKind.PROFILE)) == ["The owner is 31", "The owner's name is Sam"]
+    assert mark_of(rig)["state"] == "done" and mark_of(rig)["skipped"] == 3
+
+
+@pytest.mark.parametrize(
+    ("category", "reason"),
+    [
+        (ErrorCategory.PERMISSION_DENIED, "permission_denied"),
+        (ErrorCategory.RATE_LIMITED, "rate_limited"),
+        (ErrorCategory.VERIFIER_FAILED, "verifier_failed"),
+        (ErrorCategory.BUDGET_EXHAUSTED, "budget_exhausted"),
+    ],
+)
+async def test_a_typed_refusal_leaves_its_own_reason(
+    rig: ChatRig, category: ErrorCategory, reason: str
+) -> None:
+    await owner_turn(rig, "I am Sam.")
+    await run_pass(rig, FactsModel(PaError(category, "refused")))
+    assert mark_of(rig)["state"] == "failed" and mark_of(rig)["reason"] == reason
