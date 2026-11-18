@@ -36,6 +36,7 @@ from pa.channel.owner_router import (
     ConversationRequest,
     HelpRequest,
     InMemorySeenMessages,
+    MemoryRequest,
     ObligationDecision,
     OwnerChannelConfig,
     OwnerQuestion,
@@ -60,6 +61,8 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.memory.conversation import CLI_CHAT_ID
 from pa.memory.feedback import FeedbackService
+from pa.ops.deletion_manifest import DeletionManifest
+from pa.ops.memory_view import MemoryView
 from pa.ops.source_admin import SourceActions
 from pa.skills.listing import SkillListing
 from pa.web.commands import ReplyKind as SitesReplyKind
@@ -77,6 +80,7 @@ class ReplyKind(StrEnum):
     HELP = "help"  # /help, /start or a greeting: the fixed help text
     CONVERSATION = "conversation"  # /new, /forget chat [confirm]
     SITES = "sites"  # /sites, /sites add|remove|confirm|refresh
+    MEMORY = "memory"  # /memory, /memory forget|pin|unpin <id> (D11.12)
     TOOLS = "tools"  # /tools, /sources ..., /mcp ... (D11.7)
     QUESTION = "question"  # free text, answered by the ask path
 
@@ -144,6 +148,8 @@ class LocalOwnerChannel:
         ask: AskPort | None = None,
         sites: SitesService | None = None,
         tools: ToolsService | None = None,
+        memory_voice: Callable[[str], str | None] | None = None,
+        manifest: Callable[[], DeletionManifest | None] | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
@@ -163,6 +169,10 @@ class LocalOwnerChannel:
         # Every line is a fresh message, so replay protection has nothing to protect.
         self._router = OwnerRouter(self._config, InMemorySeenMessages(), clock)
         self._skills = SkillListing(store, clock)
+        self.memory = MemoryView(store, clock, manifest)
+        # Says the `/memory` listing in the voice's words (OD-6): the listing, or None to show
+        # it as code wrote it (the voice is off, no real model, or every draft was refused).
+        self._memory_voice = memory_voice
         # The same service the Telegram loop uses; its disconnect codes live in it.
         self.tools = (
             tools
@@ -214,6 +224,8 @@ class LocalOwnerChannel:
                 return LocalResult(
                     answer.text, ErrorCategory.INVALID_INPUT.value if answer.refused else None
                 )
+            if isinstance(routed, MemoryRequest):
+                return self._memory_request(routed)
             if isinstance(routed, SitesRequest):
                 return self._sites_request(routed)
             if isinstance(routed, ToolsRequest):
@@ -236,6 +248,16 @@ class LocalOwnerChannel:
                 if usage is not None:
                     return LocalResult(usage)
             return LocalResult(str(exc), exc.category.value)
+
+    def _memory_request(self, request: MemoryRequest) -> LocalResult:
+        """The same service as Telegram, on the CLI channel. The listing is said by the voice when
+        it is on; a record line (forget, pin, unpin) and a refusal are code's."""
+        reply = self.memory.handle(self.ctx, request.action.value, request.argument)
+        text = reply.text
+        if reply.listing and self._memory_voice is not None:
+            text = self._memory_voice(text) or text
+        refused = ErrorCategory.INVALID_INPUT.value if reply.refused else None
+        return LocalResult(text, refused, kind=ReplyKind.MEMORY)
 
     def _tools_request(self, request: ToolsRequest) -> LocalResult:
         """The same service as Telegram, on the CLI channel. A disconnect answers with its code so

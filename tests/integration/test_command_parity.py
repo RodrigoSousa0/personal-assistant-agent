@@ -99,6 +99,7 @@ SAMPLES: dict[str, str] = {
     "new": "/new",
     "forget": "/forget chat",
     "skills": "/skills",
+    "memory": "/memory",
     "sites": "/sites",
     "tools": "/tools",
     "sources": "/sources",
@@ -122,6 +123,7 @@ VERB_ARGS: dict[str, list[str]] = {
     "resume": ["conn_family_chat"],
     "forget": ["chat"],
     "skills": [],
+    "memory": [],
     "tools": [],
     "sources": ["show"],
     "mcp": [],
@@ -150,6 +152,7 @@ def router_commands() -> set[str]:
         owner_router._CONVERSATION_GRAMMAR,
         owner_router._SITES_GRAMMAR,
         owner_router._TOOLS_GRAMMAR,
+        owner_router._MEMORY_GRAMMAR,
     ):
         for _, pattern in table:
             words |= command_words(pattern)

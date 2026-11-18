@@ -1655,6 +1655,11 @@ class TelegramOwnerChannel:
         return str(self._connection_id)
 
     @property
+    def minimal_replies(self) -> bool:
+        """Whether this chat gets pointers instead of content (`/memory` asks, D11.12)."""
+        return self._minimal
+
+    @property
     def chat_id(self) -> str:
         return str(self._binding.chat_id)
 

@@ -546,8 +546,10 @@ _APPROVAL_REQUEST_TEMPLATE = "approval_request"
 # private data, so once the send has settled for good the action keeps no copy of it.
 _OWNER_ANSWER_TEMPLATE = "owner_answer"
 # A digest of reminders names tasks by ID, kind and due day (D11.3b review): no copy once settled.
+# The `/memory` view (D11.12) holds the owner's saved notes: a forgotten note must not live on in
+# the stored copy of a view that listed it.
 _REDACT_WHEN_SETTLED = frozenset(
-    {_APPROVAL_REQUEST_TEMPLATE, _OWNER_ANSWER_TEMPLATE, "reminder_digest"}
+    {_APPROVAL_REQUEST_TEMPLATE, _OWNER_ANSWER_TEMPLATE, "reminder_digest", "memory"}
 )
 
 

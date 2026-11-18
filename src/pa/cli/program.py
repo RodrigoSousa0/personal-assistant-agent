@@ -106,6 +106,7 @@ from pa.core.results import PaError
 from pa.db.store import Store, open_store
 from pa.obligations.service import ObligationService
 from pa.ops.config import ModelProvider, Settings
+from pa.ops.deletion_manifest import MANIFEST_FILE_NAME, DeletionManifest, open_deletion_manifest
 from pa.ops.doctor import display_url, run_checks, stored_hosted_key
 from pa.ops.install import InstallHost
 from pa.ops.logging import log_path, read_activity
@@ -167,6 +168,7 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "pause": "pause",
     "resume": "resume",
     "skills": "skills",
+    "memory": "memory",
     "sites": "sites",
     "tools": "tools",
     "sources": "sources",
@@ -235,6 +237,13 @@ def _skills_line(a: argparse.Namespace) -> str:
     return "/skills" + "".join(f" {word}" for word in getattr(a, "words", None) or ())
 
 
+def _memory_line(a: argparse.Namespace) -> str:
+    """`/memory`, or `/memory forget|pin|unpin <id>`: the chat's own grammar. Export, history and
+    `--counts` are data for this computer and never reach the router."""
+    action = getattr(a, "action", None) or "show"
+    return "/memory" if action == "show" else f"/memory {action} {getattr(a, 'target', '') or ''}"
+
+
 def _mcp_line(a: argparse.Namespace) -> str:
     """`/mcp`, `/mcp <server>`, `/mcp disable <server> <tool>` and `/mcp off <server>`: the chat's
     own grammar. The verbs that exist on the shell only (`add`, `enable`, ...) never reach it."""
@@ -258,6 +267,7 @@ _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "resume": lambda a: f"/resume {a.source}",
     "correct": lambda a: "/correct " + " ".join(a.text),
     "skills": _skills_line,
+    "memory": _memory_line,
     "sites": _sites_line,
     "new": lambda _a: "/new",
     "forget": lambda a: "/forget chat" + (" confirm" if a.confirm else ""),
@@ -387,6 +397,23 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     )
     skills.add_argument("words", nargs="*", metavar="skill-or-verb", help="see the description")
     skills.add_argument("--yes", action="store_true", help="skip the question (delete only)")
+    memory = commands.add_parser(
+        "memory",
+        help="what John AI remembers about you: show, forget, pin, export",
+        description="Without a word it shows everything John AI remembers about you. Verbs: "
+        "forget <id>, pin <id> (keep it for good), unpin <id>, history, and export --out <file> "
+        "(a Markdown copy on this computer; it stays outside erasure). --counts prints numbers "
+        "only.",
+    )
+    memory.add_argument(
+        "action",
+        nargs="?",
+        default="show",
+        choices=("show", "forget", "pin", "unpin", "history", "export"),
+    )
+    memory.add_argument("target", nargs="?", help="the memory's ID, from `john memory`")
+    memory.add_argument("--counts", action="store_true", help="numbers only, no text")
+    memory.add_argument("--out", type=Path, help="where export writes the Markdown file")
     tools = commands.add_parser("tools", help="everything John AI uses, on one screen")
     mcp = commands.add_parser(
         "mcp",
@@ -444,6 +471,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         snooze,
         correct,
         skills,
+        memory,
         sites,
         new,
         forget,
@@ -666,6 +694,8 @@ def open_world(
             tools=_tools_service(
                 settings, owner, store, secrets, clock, paired=control is not None
             ),
+            memory_voice=_memory_voice(settings, owner, store, secrets, seams, db),
+            manifest=lambda: _deletion_manifest(settings, secrets),
         )
         return World(
             settings,
@@ -684,6 +714,77 @@ def open_world(
     except BaseException:
         store.close()
         raise
+
+
+def _deletion_manifest(settings: Settings, secrets: SecretStore | None) -> DeletionManifest | None:
+    """The deletion manifest of this installation, opened when a forget needs to record itself
+    (the terminal's store is opened without it). None in fixture mode, without a keyring, or when
+    the manifest cannot be read: the caller then refuses the forget rather than skip the record."""
+    if secrets is None or settings.mode is not RuntimeMode.PERSONAL:
+        return None
+    try:
+        return open_deletion_manifest(settings.data_dir / MANIFEST_FILE_NAME, secrets)
+    except PaError:
+        return None
+
+
+def _memory_voice(
+    settings: Settings,
+    owner: OwnerId,
+    store: Store,
+    secrets: SecretStore | None,
+    seams: ProgramSeams,
+    db: Path,
+) -> Callable[[str], str | None] | None:
+    """Says the `/memory` listing in the voice's words (D4.18, OD-6), or None when the voice is off
+    or there is no way to reach a model here. The model is the same one the terminal's questions
+    use, under the same lock, and never beside `john run`, which owns it. A chunk the voice cannot
+    say faithfully is sent as code wrote it, so no entry is ever lost (counted in the log)."""
+    factory = seams.ask_deps
+    if settings.voice != "model" or factory is None:
+        return None
+
+    def say(listing: str) -> str | None:
+        import asyncio
+        import inspect
+
+        from pa.agents.voice import VoiceWriter
+        from pa.cli.ask import model_lock_base
+        from pa.ops.backup import instance_lock
+        from pa.ops.logging import log_activity
+        from pa.ops.memory_view import say_listing
+
+        if lock_is_held(db):
+            return None  # `john run` owns the model
+        try:
+            with instance_lock(model_lock_base(db)):
+                deps, closer = factory(settings, owner, store, secrets)
+                if deps is None:
+                    return None
+                writer = VoiceWriter(deps.model)
+
+                async def speak(chunk: str, kind: str) -> str | None:
+                    return (await writer.write(chunk, kind)).text
+
+                async def run() -> tuple[str, int]:
+                    try:
+                        return await say_listing(listing, speak)
+                    finally:
+                        closed = closer()
+                        if inspect.isawaitable(closed):
+                            await closed
+
+                text, fallbacks = asyncio.run(run())
+        except Exception:
+            # No real model, a busy lock, no key or a model that failed: the listing as code wrote
+            # it, so the owner always sees every entry.
+            log_activity("memory", "voice_unavailable")
+            return None
+        if fallbacks:
+            log_activity("memory", "voice_fallback", count=fallbacks)
+        return text
+
+    return say
 
 
 def _tools_service(
@@ -954,6 +1055,8 @@ def _dispatch(
             return _skills_delete(args, world, ui, seams, read)
         if name == "mcp" and _mcp_shell_verb(args):
             return _mcp_shell(args, world, ui, seams, read)
+        if name == "memory" and _memory_data_verb(args):
+            return _memory_data(args, world, ui)
         if name == "status":
             return _status(args, world, ui, _writer(seams))
         if name in _JSON_VERBS and getattr(args, "json", False):
@@ -985,6 +1088,35 @@ def _dispatch(
         )
     finally:
         world.close()
+
+
+def _memory_data_verb(args: argparse.Namespace) -> bool:
+    """`john memory export|history` and `--counts`: data for this computer, code-written."""
+    return bool(args.counts) or args.action in {"export", "history"}
+
+
+def _memory_data(args: argparse.Namespace, world: World, ui: Ui) -> int:
+    """The memory as data: numbers (`--counts`), the change log, or a Markdown export. Terminal
+    only (OD-5): a chat message can never write a file. The export is refused inside a git working
+    tree; its header says the copy is outside erasure."""
+    ctx = world.channel.ctx
+    view = world.channel.memory
+    try:
+        if args.counts:
+            text = view.counts(ctx)
+        elif args.action == "history":
+            text = view.history(ctx)
+        else:
+            if args.out is None:
+                ui.error("john memory export needs a file.", None, ui.fix_copy("`--out <file.md>`"))
+                return 2
+            text = view.export(ctx, args.out)
+    except PaError as exc:
+        ui.error(exc.failure.message, None, None)
+        return 1
+    for line in text.splitlines():
+        ui.line(line)
+    return 0
 
 
 def _recheck_mail(world: World, ui: Ui, seams: ProgramSeams) -> int:

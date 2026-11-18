@@ -330,6 +330,20 @@ COMMANDS: tuple[CommandSpec, ...] = (
         ),
     ),
     CommandSpec(
+        "memory",
+        "[forget <id>]",
+        "What John AI remembers; forget, pin or unpin one",
+        GROUPS[3],
+        mutating=True,
+        optional_arg=True,
+        short="What John AI remembers about you",
+        detail=(
+            "Lists everything John AI remembers about you, each with a short ID. /memory forget "
+            "<id> removes one, /memory pin <id> keeps it for good and /memory unpin <id> lets it "
+            "go again. `john memory export --out <file.md>` writes a copy on this computer."
+        ),
+    ),
+    CommandSpec(
         "sites",
         "",
         "Web sites John AI may read: list, add, remove",
@@ -630,6 +644,9 @@ def _reword_refusal(
         return Reply(
             Marker.FAILED, "John AI does not understand that.", "`/help sites` shows how.", category
         )
+    if command == "memory" and message.startswith("Not done: "):
+        # The memory view words its own refusals (fixed sentences that never hold a note).
+        return Reply(Marker.FAILED, message.removeprefix("Not done: "), None, category)
     if command == "skills" and message.startswith("\u2717 "):
         # The skills view words its own refusals (a fixed sentence plus a skill name the router
         # already limited to one plain token).

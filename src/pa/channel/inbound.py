@@ -73,6 +73,7 @@ from pa.channel.owner_router import (
     AssistantEcho,
     ConversationRequest,
     HelpRequest,
+    MemoryRequest,
     OwnerChannelConfig,
     OwnerQuestion,
     OwnerRouter,
@@ -103,6 +104,7 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.memory.conversation import MAX_TURN_CHARS, ConversationLog
 from pa.memory.owner_profile import OwnerProfile
+from pa.ops.memory_view import MEMORY_TEMPLATE, MemoryView, split_listing
 from pa.ops.source_admin import SourceActions
 from pa.skills.listing import SkillListing
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, ReplyKind, SitesCaller, SitesService
@@ -114,6 +116,8 @@ REPLY_WINDOW = timedelta(minutes=1)
 MAX_REPLIES_PER_WINDOW = 10
 MAX_REPLY_CHARS = 1500
 REPLY_TEMPLATE = "owner_reply"
+# What a minimal-reply channel gets for `/memory`: the memories are never put in the chat there.
+MEMORY_POINTER = "Your saved memories are listed on your computer: run john memory."
 ANSWER_TEMPLATE = "owner_answer"  # John's answer to a question: rendered by code, never minimised
 DEFAULT_ASK_PER_HOUR = 20
 # A question the transport says was sent longer ago than this is not answered (the bot was off):
@@ -187,6 +191,7 @@ HELP_TEXT = (
     "/done <id> \u00b7 finish a task\n"
     "/snooze <id> <when> \u00b7 move a reminder\n"
     "/skills \u00b7 the skills I have; /skills disable <skill> turns one off\n"
+    "/memory \u00b7 what I remember about you; /memory forget <id> removes one\n"
     "/sites \u00b7 the web sites I may read\n"
     "/new \u00b7 start a new conversation\n"
     "/forget chat \u00b7 erase our conversation\n"
@@ -281,6 +286,7 @@ class OwnerChannelLoop:
         self._window = window
         self._actions = ActionService(store)
         self._skills = SkillListing(store, clock)
+        self._memory = MemoryView(store, clock)
         self._language_of = language_of
         # The Tools commands (D11.7). A loop built without one gets a service of its own, whose
         # pending disconnect codes then live only here; `build_telegram_channel` passes the one
@@ -349,6 +355,8 @@ class OwnerChannelLoop:
             return self._conversation_request(routed, now)
         if isinstance(routed, SkillsRequest):
             return self._skills_request(routed, now)
+        if isinstance(routed, MemoryRequest):
+            return self._memory_request(routed, now)
         if isinstance(routed, SitesRequest):
             return self._sites_request(routed, now)
         if isinstance(routed, ToolsRequest):
@@ -423,6 +431,31 @@ class OwnerChannelLoop:
         except PaError as exc:
             return self._reply(request.message, _refusal_for(exc), now, refused=True)
         return self._reply(request.message, reply.text, now, refused=reply.refused)
+
+    def _memory_request(self, request: MemoryRequest, now: datetime) -> LoopResult:
+        """`/memory ...` from the owner's control chat (D11.12). The view goes out as plain text in
+        whole-entry pieces, each its own notice that the voice says and checks (OD-6); a minimal
+        reply channel gets a pointer instead. Forget, pin and unpin answer with one record line
+        that holds an ID and never a note. No entity is built from a note's text."""
+        message = request.message
+        try:
+            reply = self._memory.handle(self._ctx, request.action.value, request.argument)
+        except PaError as exc:
+            return self._reply(message, _refusal_for(exc), now, refused=True)
+        if not reply.listing:
+            return self._reply(
+                message, reply.text, now, refused=reply.refused, commands=reply.refused
+            )
+        if getattr(self._adapter, "minimal_replies", False) is True:
+            return self._reply(message, MEMORY_POINTER, now, refused=False)
+        result = LoopResult(LoopOutcome.REPLIED)
+        for part, piece in enumerate(split_listing(reply.text)):
+            result = self._reply(
+                message, piece, now, refused=False, template=MEMORY_TEMPLATE, part=part
+            )
+            if result.outcome is not LoopOutcome.REPLIED:
+                break
+        return result
 
     def _sites_request(self, request: SitesRequest, now: datetime) -> LoopResult:
         """`/sites ...` from the owner's control chat. Who is asking comes from this loop's
@@ -564,6 +597,7 @@ class OwnerChannelLoop:
         styled: Styled | None = None,
         commands: bool = False,
         buttons: tuple[NoticeButton, ...] = (),
+        part: int = 0,
     ) -> LoopResult:
         """`styled` carries the spans of a reply code built (a list, a status). `commands` marks
         the commands named in fixed text as code; a refusal is always fixed text, so it is marked
@@ -586,6 +620,8 @@ class OwnerChannelLoop:
         # Transport IDs only, never text. The revision is part of the key: an edit of a message
         # is a different message and gets its own (refusing) reply.
         intent_key = self._reply_intent(message)
+        if part:
+            intent_key = f"{intent_key}:part{part}"  # a view sent in pieces: one intent each
         try:
             proposed = self._actions.propose(
                 self._ctx,

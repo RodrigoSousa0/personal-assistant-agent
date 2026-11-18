@@ -127,6 +127,30 @@ Two different acts, tested separately and in both orders (`tests/integration/tes
   wal_checkpoint_pending` is set (`Writer.checkpoint_pending()`); the next successful checkpoint or
   a clean close clears it. Until then pre-erasure bytes may remain in the `-wal` file.
 
+### What John AI remembers: `john memory` and `/memory` (D11.12)
+
+- `john memory` (and `/memory` in Telegram or the session) lists every saved note and profile line,
+  each with a short ID (the first 8 characters after `note_`), where it came from (`pinned`, or
+  `from your message <date>` and `evictable`), and each list's use of its cap
+  (`[42% - 924/2,200 chars]`). Notes that do not fit in the context pack are listed too.
+  `john memory forget|pin|unpin <id>` and `/memory forget|pin|unpin <id>` change one. The same
+  short ID works in chat ("forget 3fa2c1d0"). A forget is written to the deletion manifest, so a
+  restored backup does not bring the note back; where the manifest cannot be opened the forget is
+  refused rather than done without that record.
+- The listing is said by the voice (`PA_VOICE=model`), in pieces. Every entry's ID and each
+  usage figure are checked as exact pieces: a draft that drops or invents an entry is refused,
+  and after the last try the listing goes out as code wrote it (counted as a voice fallback).
+  With `PA_VOICE=off` or no real model, the code listing is shown. `--counts`, `history`, the
+  export and the one-line result of forget, pin and unpin are always code-written.
+- In a minimal-reply Telegram chat `/memory` answers with a pointer to `john memory`; the notes are
+  never put in that chat. Telegram messages are plain text with no entities taken from note text.
+- `john memory export --out <file.md>` writes a Markdown copy, from the terminal only. Every entry
+  is escaped (no heading, list, link, code or HTML can come from a note), chat-digest lines sit
+  under `## Read from your chats (never imported)`, and the file is refused inside a git working
+  tree or over an existing file. **An export is a personal copy outside erasure**: forgetting or
+  erasing something in John AI does not change a file you already exported. Keep it private and
+  delete it yourself.
+
 ### One-time VACUUM after upgrading an older database
 
 `secure_delete` only scrubs pages freed **after** it was switched on (migration 010). A database
