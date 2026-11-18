@@ -2376,6 +2376,11 @@ class Supervisor:
         if plan.get("tools") or plan.get("record_lines"):
             return False
         outcome = plan.get("outcome")
+        if plan.get("reason") == "model_waiting":
+            # A hosted wait (no key, a cap, the budget, a pause) ends only with time or the
+            # owner, and the voice cannot speak meanwhile either: the owner gets the one sentence
+            # for the reason now, and the background passes see the turn answered.
+            return False
         if outcome == ChatOutcome.MODEL_UNAVAILABLE.value:
             log_activity("chat", "asked_again")
             return True
