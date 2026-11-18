@@ -406,7 +406,7 @@ async def test_the_answer_is_fenced_with_a_random_marker_and_taints_the_turn(rig
     assert result.state.tainted and result.state.taint_reasons
 
 
-async def test_after_the_answer_memory_and_task_changes_are_refused_and_a_create_asks(
+async def test_after_the_answer_memory_and_task_changes_wait_for_a_tap_and_a_create_asks(
     rig: McpRig,
 ) -> None:
     source = rig.chat.message("owner_msg", "Rain in Ghent?")
@@ -423,12 +423,13 @@ async def test_after_the_answer_memory_and_task_changes_are_refused_and_a_create
     )
     tasks = rig.rows("SELECT COUNT(*) AS n FROM obligations")[0]["n"]
     result = await rig.turn(script, message_event=source)
-    assert "error: permission_denied" in result_of(script.shown[3])
-    assert "error: permission_denied" in result_of(script.shown[4])
+    assert result_of(script.shown[3]).startswith("needs_confirmation")
+    assert result_of(script.shown[4]).startswith("needs_confirmation")
     assert [n.text for n in rig.chat.notes.list(owner_ctx())] == ["Owner likes sun"]
     assert rig.rows("SELECT COUNT(*) AS n FROM obligations")[0]["n"] == tasks
     assert rig.chat.world.calendar.creates == 0
     assert len(result.confirmations) == 1  # one-use buttons instead of running
+    assert [e.kind for e in result.edits] == ["note_update", "task_create"]  # held for a tap
 
 
 # --- 7. injection -------------------------------------------------------------------------------

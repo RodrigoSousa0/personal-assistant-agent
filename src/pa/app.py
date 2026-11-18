@@ -995,6 +995,9 @@ def _runtime_parts(
             # Skills John AI learns from what the owner asks repeatedly (AD-33, D4.17j). Personal
             # mode only, like the facts pass: a fixture or evaluation run learns nothing.
             skill_undos=skill_undos if personal else None,
+            # A tainted chat turn's task or note change waits for a tap in every mode (D4.20):
+            # the same book the Telegram tap handler redeems from.
+            chat_edits=skill_undos.edits,
         )
 
     async def close() -> None:

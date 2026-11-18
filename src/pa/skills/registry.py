@@ -208,6 +208,8 @@ class ChatSkillIndex:
 
     lines: tuple[str, ...]
     any_tainted: bool
+    # The lines of the skills not written in a tainted turn: what the chat prompt lists (D4.20).
+    clean_lines: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1136,6 +1138,11 @@ class SkillRegistry:
         return ChatSkillIndex(
             lines=tuple(f"{skill.name}: {skill.description}" for skill in skills),
             any_tainted=any(skill.written_in_tainted_turn for skill in skills),
+            clean_lines=tuple(
+                f"{skill.name}: {skill.description}"
+                for skill in skills
+                if not skill.written_in_tainted_turn
+            ),
         )
 
     def chat_skills(self, ctx: TrustedContext) -> tuple[ChatSkill, ...]:

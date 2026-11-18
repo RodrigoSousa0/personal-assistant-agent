@@ -83,10 +83,12 @@ from pa.channel.confirmations import (
     TelegramConfirmations,
 )
 from pa.channel.consent_notice import deliver_consent_notice
+from pa.channel.edit_confirm import ChatEdits, HeldEdit, present_edit
 from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.quiet_hours import QuietHours, QuietHoursAdapter
+from pa.channel.result_lines import not_done
 from pa.channel.skill_confirm import LearnedSkill, SkillUndos
 from pa.channel.skill_notices import TelegramSkillNotices
 from pa.channel.status import CLOSED_NOTE, TIDIED_NOTE, closed_text, tidied_text
@@ -404,6 +406,9 @@ class AskDeps:
     # Where the Undo of a skill John AI learned waits for the owner's tap (AD-33). The same book
     # the Telegram tap handler holds. None: the learner is off (a fixture or evaluation run).
     skill_undos: SkillUndos | None = None
+    # Where a task or note change of a tainted chat turn waits for the owner's tap (D4.20): the
+    # book the Telegram tap handler holds (`SkillUndos.edits`), in every mode. None: not wired.
+    chat_edits: ChatEdits | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -838,6 +843,8 @@ class _Composed:
     private_template: str | None = None
     # The compact span list of `text` when it is sent as it is (`owner_text.encode_format`).
     format: str | None = None
+    # Task and note changes of a tainted chat turn, held for the owner's tap (D4.20).
+    edits: tuple[HeldEdit, ...] = ()
 
 
 class Supervisor:
@@ -2364,6 +2371,7 @@ class Supervisor:
                 final.private_template,
             )
         await self._show_confirmations(channel, turn, final.confirmations)
+        await self._show_edits(channel, turn, final.edits)
         self._facts_wake.set()  # the reply is out: the owner's message may now be read for facts
         return True
 
@@ -2485,6 +2493,39 @@ class Supervisor:
                     channel, f"{turn.provider_message_id or ''}:confirm{index}", result.line
                 )
 
+    async def _show_edits(
+        self, channel: OwnerChannelPort, turn: Turn, edits: tuple[HeldEdit, ...]
+    ) -> None:
+        """Put each task or note change a tainted chat turn asked for in front of the owner as one
+        notice with Yes and No buttons (D4.20, `pa.channel.edit_confirm`). The one-use code is
+        held in the book the tap handler shares (`SkillUndos.edits`). When no book is wired or the
+        notice could not be shown, the owner is told with the typed `Not done` line."""
+        if not edits:
+            return
+        deps = self._ask
+        book = None if deps is None else deps.chat_edits
+        language = self.language_for(turn)
+        for index, edit in enumerate(edits):
+            if book is None:
+                line = not_done(ErrorCategory.SOURCE_UNAVAILABLE.value, language)
+            else:
+                result = await self._parts.blocking(
+                    partial(
+                        present_edit,
+                        self._ask_ctx,
+                        self.store,
+                        channel.adapter,
+                        self._clock,
+                        book,
+                        edit,
+                        language,
+                    )
+                )
+                if result.status is not ConfirmationStatus.NOT_DONE:
+                    continue
+                line = result.line
+            await self._deliver(channel, f"{turn.provider_message_id or ''}:edit{index}", line)
+
     async def _deliver(
         self,
         channel: OwnerChannelPort,
@@ -2578,6 +2619,7 @@ class Supervisor:
             result.private_text,
             result.template,
             result.format,
+            result.edits,
         )
 
     def _chat_agent_for(self, deps: AskDeps, parts: ChatParts) -> ChatAgent:

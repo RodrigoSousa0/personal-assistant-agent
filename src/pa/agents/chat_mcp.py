@@ -23,8 +23,8 @@ strings would otherwise carry a third party's text to the model.
 **A call.** At most one per turn (`budget_exhausted` as a tool result for the second; a call that
 was refused before the program started does not use it), no retries. The string arguments are
 checked in code against the personal text of the turn (`pa.mcp_client.args_check`). The answer is
-untrusted data: it taints the turn, which stops memory writes, task changes and skill writes and
-makes a calendar write ask for a tap (AD-30 11.1), it goes to the model inside a random-marker
+untrusted data: it taints the turn, which makes a memory or task change and a calendar write ask
+for a tap (AD-30 11.1, D4.20), it goes to the model inside a random-marker
 fence with the ingestion scan's flags, and it is never staged, extracted, indexed or stored apart
 from the stored reply, which cites `mcp_call:<server>:<call>`. The reply ends with a footer that
 code writes. Nothing here reads the owner's words.

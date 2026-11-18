@@ -25,9 +25,10 @@ IDs, the per-turn and per-day limits, the token budget).
   `model_unavailable`) with the lines of whatever was done; it is never run a second time. An
   exception before any model call propagates, and the caller may retry it.
 
-Confirmations. A tainted write, or a delete of an event with guests, comes back as
-`ConfirmationRequest`s for the transport to show as buttons (Telegram) or a y/N prompt (CLI). The
-model never sees the token.
+Confirmations. A tainted calendar write, or a delete of an event with guests, comes back as
+`ConfirmationRequest`s for the transport to show as buttons (Telegram) or a y/N prompt (CLI). A
+task or note change of a tainted turn comes back as a `HeldEdit` the transport holds under a
+one-use code and shows the same way (D4.20). The model never sees the token or the code.
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ from pa.agents.llm import is_guarded_model
 from pa.agents.role_tools import ChargedChatModel, ChatBudget
 from pa.agents.roles import CHAT
 from pa.channel.confirmations import ConfirmationRequest
+from pa.channel.edit_confirm import HeldEdit
 from pa.channel.fallback_text import FALLBACK, fallback
 from pa.channel.owner_text import Styled, compose_blocks, markdown_to_styled
 from pa.core.clock import OWNER_TIMEZONE, Clock
@@ -167,6 +169,8 @@ class ChatResult:
     model_calls: int
     episode: EpisodeBudget
     confirmations: tuple[ConfirmationRequest, ...] = ()
+    # Task and note changes of a tainted turn, for the transport to hold and show (D4.20).
+    edits: tuple[HeldEdit, ...] = ()
     send_text: str | None = None
     private_text: str | None = None
     template: str | None = None
@@ -230,7 +234,8 @@ def diagnostics(
         "forgot": state.forgot,
         "language": tag if tag.isalpha() and 2 <= len(tag) <= MAX_LANGUAGE_CHARS else None,
         "tainted": state.tainted,
-        "confirmation_offered": bool(state.confirmations),
+        "tainted_direct": state.tainted_direct,
+        "confirmation_offered": bool(state.confirmations or state.edits),
         "text_call_reasks": state.text_call_reasks,
         "text_call_fallbacks": state.text_call_fallbacks,
         "repeat_reask": state.repeat_reasks,
@@ -555,6 +560,7 @@ class ChatAgent:
             model_calls=calls,
             episode=final,
             confirmations=tuple(state.confirmations),
+            edits=tuple(state.edits),
             send_text=send_text,
             private_text=private_text,
             template=state.private_template if private_text else None,

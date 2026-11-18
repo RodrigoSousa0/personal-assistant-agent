@@ -40,7 +40,8 @@ from pathlib import Path
 from pa.agents.chat import ChatAgent, compose_text, fallback
 from pa.agents.hosted_wait import FALLBACK_KEY, HostedWait
 from pa.agents.role_tools import ChatBudget
-from pa.channel.confirmations import ConfirmationPort, ConfirmationRequest
+from pa.channel.confirmations import CliConfirmations, ConfirmationPort, ConfirmationRequest
+from pa.channel.edit_confirm import HeldEdit
 from pa.channel.inbound import ASK_WINDOW
 from pa.channel.transport_language import cli_language
 from pa.cli.lazy_ask import MODEL_LOCK_NAME, RUNNING_LINE, SESSION_BUSY_LINE, LazyCliAsk
@@ -104,6 +105,8 @@ class CliAsk:
         # Confirmations the last reply asked for. The session puts them to the owner as a y/N
         # prompt after it has shown the reply (`confirm_pending`); the model never sees them.
         self.pending: tuple[ConfirmationRequest, ...] = ()
+        # Task and note changes of a tainted turn (D4.20), asked the same way after the reply.
+        self.pending_edits: tuple[HeldEdit, ...] = ()
 
     def close(self) -> None:
         try:
@@ -148,10 +151,14 @@ class CliAsk:
         after it has printed the reply, so the owner reads what is asked before the prompt. Each
         request is put once: `pending` is cleared first."""
         requests, self.pending = self.pending, ()
+        edits, self.pending_edits = self.pending_edits, ()
         port = self._confirmations
         if port is None:
             return []
-        return [port.present(request).line for request in requests]
+        lines = [port.present(request).line for request in requests]
+        if isinstance(port, CliConfirmations):
+            lines.extend(port.present_edit(edit).line for edit in edits)
+        return lines
 
     # --- the chat agent ---------------------------------------------------------------------
 
@@ -181,6 +188,7 @@ class CliAsk:
     ) -> str:
         deps = self._deps
         self.pending = ()
+        self.pending_edits = ()
         turn = deps.log.record_owner_message(
             self._ctx,
             connection_id=self._connection,
@@ -228,6 +236,7 @@ class CliAsk:
                 deps.log.erase_reply(self._ctx, turn)
         except Exception:  # a store fault after the effects: show what was done
             self.pending = result.confirmations
+            self.pending_edits = result.edits
             lines = "\n".join(result.state.effects) if result.state is not None else ""
             return compose_text(
                 fallback("unreliable", self._language), [lines] if lines else [], ""
@@ -237,6 +246,7 @@ class CliAsk:
         if not live:
             return fallback("empty", self._language)
         self.pending = result.confirmations
+        self.pending_edits = result.edits
         return reply
 
     def _admit(self, now: datetime) -> bool:

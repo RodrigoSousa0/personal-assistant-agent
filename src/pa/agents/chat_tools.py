@@ -17,6 +17,12 @@ prompt (`pa.channel.confirmations` mints the one-use token there), and returns "
 confirmation" to the model. The model never confirms, never sees the token, and a delete of
 an event with guests asks first (the live read, `prepare_calendar_delete`, fails closed).
 
+Task and note changes. In a clean turn `task_create`, `task_update` and `memory` change the store
+at once. In a turn that read other people's text (a message, a task extracted from one, a page)
+they do not: the exact change is held as a `HeldEdit` and put to the owner for one tap
+(`hold_for_owner`, `pa.channel.edit_confirm`, D4.20), so an injected text can make the model ask
+but never make the change. They never refuse with "start a new chat".
+
 Result lines. After every effect or edit the tool records one language-neutral line on the turn
 state (`Added: ...`, `Saved: ...`, `Not done: <reason>`). The agent appends them under the model's
 text, so the record does not depend on what the model says.
@@ -77,8 +83,9 @@ from pa.channel.commands import (
     OwnerCommandServices,
 )
 from pa.channel.confirmations import ConfirmationRequest
+from pa.channel.edit_confirm import NEEDS_CONFIRMATION_RESULT, EditKind, HeldEdit, note_revision
 from pa.channel.owner_router import OwnerChannelConfig
-from pa.channel.owner_text import Marker, RecordLine
+from pa.channel.owner_text import GLYPHS, Marker, RecordLine
 from pa.channel.result_lines import (
     delete_line,
     needs_confirmation_line,
@@ -114,6 +121,7 @@ from pa.memory.agenda import AgendaReader, split_text
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.feedback import FeedbackService
 from pa.memory.notes import NoteSource, OwnerNotes
+from pa.memory.notes import clean_text as clean_note_text
 from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, resolve_time
 from pa.obligations.reminders import snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
@@ -468,16 +476,32 @@ def end_for_owner_start(
     return last + (owner_start - model_start)
 
 
-def refuse_if_tainted(deps: ToolDeps, what: str) -> None:
-    """A turn that read other people's text changes nothing that outlasts it: no memory, no
-    pause, no task decision, no skill. What an injected message could steer is then only a
-    calendar write, and that one asks for a tap (AD-30 5.2)."""
+def refuse_if_tainted(deps: ToolDeps, what: str, fix: str) -> None:
+    """A turn that read other people's text changes nothing that outlasts it on its own. Task and
+    note changes are held for the owner's tap instead (`hold_for_owner`, D4.20) and calendar
+    writes ask through the gateway (AD-30 5.2); what is left refuses here, and the text says the
+    owner's own way to do it (`fix`). It never sends the owner to a new chat: a new chat that
+    reads the same text is refused the same way, which was the D4.20 dead end."""
     if deps.state.tainted:
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
-            f"this turn read other people's text, so it cannot {what}; the owner can start a"
-            " new chat with /new and say it again",
+            f"this turn read other people's text, so it cannot {what} on its own; {fix}",
         )
+
+
+def hold_for_owner(deps: ToolDeps, edit: HeldEdit) -> str:
+    """Put a task or note change from a tainted turn to the owner for one tap (D4.20). The
+    transport shows `edit.preview` with Yes and No buttons; the model never sees the code and the
+    change happens only on the owner's tap (`pa.channel.edit_confirm`)."""
+    deps.state.edits.append(edit)
+    deps.state.add_effect(needs_confirmation_line(edit.preview, deps.state.language))
+    return NEEDS_CONFIRMATION_RESULT
+
+
+def preview_of(line: str) -> str:
+    """A done line (`✅ Task done: <title>`) as the preview of a change that has not happened yet:
+    the same code-written words without the done marker."""
+    return line.removeprefix(GLYPHS[Marker.DONE][0]).strip()
 
 
 def data_block(deps: ToolDeps, name: str, text: str) -> str:
@@ -954,8 +978,8 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
     async def body() -> str:
         edits_required(deps)
         # A task is listed later as the owner's own and surfaces in reminders and briefings, so a
-        # turn that read other people's text cannot add one (review B, M2).
-        refuse_if_tainted(deps, "add a task")
+        # turn that read other people's text adds one only on the owner's tap (review B, M2;
+        # D4.20: held, not refused).
         if due and not _is_iso(due):
             with owner_time_claim(deps, "due") as owner_due:
                 window = (
@@ -971,6 +995,21 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
         if not clean or len(clean) > 200:
             raise PaError(ErrorCategory.INVALID_INPUT, "a task title is 1 to 200 characters")
         seq = deps.state.next_seq("task_create")
+        if deps.state.tainted:
+            return hold_for_owner(
+                deps,
+                HeldEdit(
+                    kind=EditKind.TASK_CREATE,
+                    text=clean,
+                    when=window.model_dump_json(),
+                    preview=preview_of(task_added_line(clean, window, deps.state.language)),
+                    turn_id=deps.state.turn_id,
+                    message_id=f"{deps.state.message_id}:task{seq}",
+                    connection_id=str(deps.env.control_connection_id),
+                    chat_id=deps.env.control_chat_id,
+                    at=to_text(deps.state.sent_at),
+                ),
+            )
         now = deps.env.clock.now()
         created = await deps.env.blocking(
             lambda: deps.env.obligations.create_owner_authored(
@@ -1086,6 +1125,51 @@ async def _decide(deps: ToolDeps, obligation: Obligation, accept: bool) -> str:
     )
 
 
+def _held_task(deps: ToolDeps, obligation: Obligation, action: str, until: str) -> HeldEdit:
+    """The task change of a tainted turn, checked as the direct path checks it, so the owner is
+    never asked to confirm something that cannot happen."""
+    language = deps.state.language
+    title = obligation.title
+    when = ""
+    if action == "done":
+        if obligation.state not in COMPLETABLE_STATES:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                f"that task is {obligation.state.value}; only an accepted task can be finished",
+            )
+        kind, line = EditKind.TASK_DONE, object_line("task_done", title, language)
+    elif action == "snooze":
+        run_at = parse_when(until, label="until")
+        if run_at <= ensure_utc(deps.env.clock.now()):
+            raise PaError(ErrorCategory.INVALID_INPUT, "until must be in the future")
+        if obligation.state is not ObligationState.ACTIVE:
+            raise PaError(ErrorCategory.INVALID_INPUT, "only an active task has a reminder to move")
+        when = to_text(run_at)
+        kind = EditKind.TASK_SNOOZE
+        line = object_line("task_snoozed", title, language, when=run_at)
+    elif action in ("accept", "dismiss"):
+        accept = action == "accept"
+        proposed = obligation.state is ObligationState.PROPOSED
+        if not proposed and (accept or not is_owner_authored(obligation)):
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                f"that task is {obligation.state.value}; nothing to decide",
+            )
+        kind = EditKind.TASK_ACCEPT if accept else EditKind.TASK_DISMISS
+        line = object_line("task_accepted" if accept else "task_dismissed", title, language)
+    else:
+        raise PaError(ErrorCategory.INVALID_INPUT, "action is done, snooze, accept or dismiss")
+    return HeldEdit(
+        kind=kind,
+        target=str(obligation.obligation_id),
+        revision=str(obligation.revision),
+        when=when,
+        preview=preview_of(line),
+        turn_id=deps.state.turn_id,
+        message_id=deps.state.message_id,
+    )
+
+
 async def task_update(
     ctx: RunContext[ToolDeps],
     task: str,
@@ -1096,8 +1180,14 @@ async def task_update(
 
     async def body() -> str:
         edits_required(deps)
-        refuse_if_tainted(deps, "change a task")
         obligation = await _task_target(deps, task)
+        if not is_owner_authored(obligation):
+            # Its title is other people's words, and from here on it is in what code writes for
+            # this turn (the record line, the button), so the turn read it itself (D4.20, as
+            # `read_event_to_change` does for a shared event).
+            deps.state.taint("a task from a message is changed")
+        if deps.state.tainted:
+            return hold_for_owner(deps, _held_task(deps, obligation, action, until))
         if action == "done":
             return await _complete(deps, obligation)
         if action == "snooze":
@@ -1261,6 +1351,38 @@ async def _forget_note(deps: ToolDeps, note: str) -> str:
     return "ok: forgotten"
 
 
+def _held_note(deps: ToolDeps, action: str, note: str, text: str) -> HeldEdit:
+    """The note change of a tainted turn: the note behind the alias, pinned to its current text,
+    and the new text as the owner will see it on the button."""
+    env, state = deps.env, deps.state
+    ref = state.resolve(note, "note")
+    note_id = ref.partition(":")[2]
+    found = next((n for n in env.notes.list(deps.ctx) if n.note_id == note_id), None)
+    if found is None:
+        raise PaError(ErrorCategory.STALE_REVISION, "that note no longer exists")
+    if action == "forget":
+        kind, new_text = EditKind.NOTE_FORGET, ""
+        line = object_line("forgot", found.text, state.language)
+    else:
+        new_text = clean_note_text(text)
+        if not new_text:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the note's new text is empty")
+        if new_text == found.text:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the note already says that")
+        kind = EditKind.NOTE_UPDATE
+        line = object_line("saved", new_text, state.language)
+    return HeldEdit(
+        kind=kind,
+        target=note_id,
+        revision=note_revision(found),
+        text=new_text,
+        preview=preview_of(line),
+        turn_id=state.turn_id,
+        message_id=state.message_id,
+        derived_from=_derived(deps),
+    )
+
+
 MEMORY_REFUSAL = (
     "error: invalid_input - memory only corrects or forgets a note N#; what the owner states is"
     " kept after your reply"
@@ -1284,13 +1406,15 @@ async def memory(
 
     async def body() -> str:
         edits_required(deps)
-        # Only a clean turn changes memory, so an injected message cannot rewrite a note; and at
-        # most three changes a turn (AD-30 5.1).
-        refuse_if_tainted(deps, "change memory")
+        # At most three changes a turn (AD-30 5.1). In a turn that read other people's text the
+        # change waits for the owner's tap, so an injected message cannot rewrite a note (D4.20).
         if deps.state.next_seq("memory") > MAX_MEMORY_WRITES:
             raise PaError(
                 ErrorCategory.RATE_LIMITED, f"at most {MAX_MEMORY_WRITES} memory changes in a turn"
             )
+        if deps.state.tainted and action in ("update", "forget"):
+            held = await deps.env.blocking(lambda: _held_note(deps, action, note, text))
+            return hold_for_owner(deps, held)
         if action == "update":
             return await _update_note(deps, note, text)
         if action == "forget":
@@ -1397,7 +1521,9 @@ async def _set_source(ctx: RunContext[ToolDeps], source: str, pause: bool) -> st
 
     async def body() -> str:
         edits_required(deps)
-        refuse_if_tainted(deps, "pause or resume a source")
+        refuse_if_tainted(
+            deps, "pause or resume a source", "the owner can send /pause or /resume themself"
+        )
         env = deps.env
         try:
             kind = SourceKind(source)

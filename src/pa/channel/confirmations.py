@@ -39,7 +39,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter, send_hold
 from pa.actions.approvals import ApprovalService
@@ -81,6 +81,9 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.ops.install import owner_command
 from pa.ops.logging import log_activity
+
+if TYPE_CHECKING:
+    from pa.channel.edit_confirm import HeldEdit
 
 DECLINED_REASON = "declined"
 
@@ -463,7 +466,23 @@ class CliConfirmations:
         self._prompt = prompt
         self._interactive = interactive
         self._yes = yes_answers(language)
+        self._language = language
         self._approvals = ApprovalService(store)
+
+    def present_edit(self, edit: HeldEdit) -> ConfirmationResult:
+        """The same y/N for a task or note change of a tainted turn (D4.20): the owner's answer
+        at their own terminal confirms it, and the target is read again before it changes."""
+        from pa.channel.edit_confirm import prompt_edit  # local: it builds on this module
+
+        return prompt_edit(
+            self._ctx,
+            self._store,
+            self._clock,
+            edit,
+            prompt=self._prompt,
+            interactive=self._interactive,
+            language=self._language,
+        )
 
     def present(self, request: ConfirmationRequest) -> ConfirmationResult:
         if not self._interactive:
