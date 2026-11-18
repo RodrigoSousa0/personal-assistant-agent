@@ -45,6 +45,11 @@ and kept in the keyring, so the file alone cannot be used to test guesses agains
   which the owner-facts pass asks before it saves a statement (OD-10): the same message read again
   after a restore cannot bring the statement back, a new message that repeats it can. The file
   never holds a note's text. A v1.1.0 reader refuses these kinds, so the reader shipped first.
+  `reconcile_manifest` rebuilds the ID lines from the `forget` and `remove` history rows (the text
+  lines cannot be rebuilt: the text is scrubbed, so a crash between the commit and the append can
+  lose only those). The notes service registers its erase (`register_note_eraser`) because the
+  evaluation package reaches this module and must not import the chat modules; a listed note with
+  no eraser registered is an error, not a skipped line.
 * **One writer at a time.** An append holds an OS file lock (`<file>.lock`, `msvcrt` or `fcntl`)
   for its read-tail, append and fsync, so two processes cannot both claim one sequence number. A
   lock still held after `lock_timeout_s` ends in `source_unavailable`.
@@ -616,6 +621,30 @@ class DeletionManifest:
         )
         return self._append(items, now) > 0
 
+    def record_note_forgotten(
+        self,
+        owner_id: str,
+        note_id: str,
+        event_ids: Sequence[str],
+        normalised_text: str,
+        now: datetime,
+    ) -> bool:
+        """Record a forgotten note: its ID line, and one (source event, normalised text) line per
+        source event (OD-10). One batch, one fsync; a note forgotten twice adds nothing."""
+        items = [(EntryKind.NOTE_FORGOTTEN, self.note_digest(owner_id, note_id))]
+        items.extend(
+            (
+                EntryKind.NOTE_TEXT_FORGOTTEN,
+                self.note_text_digest(owner_id, event_id, normalised_text),
+            )
+            for event_id in dict.fromkeys(event_ids)
+        )
+        return self._append(items, now) > 0
+
+    def record_chat_skill_removed(self, owner_id: str, skill_id: str, now: datetime) -> bool:
+        items = [(EntryKind.CHAT_SKILL_REMOVED, self.chat_skill_digest(owner_id, skill_id))]
+        return self._append(items, now) > 0
+
     # Internals ---------------------------------------------------------------------------
 
     def _identity(self, owner_id: str, connection_id: str) -> tuple[str, str] | None:
@@ -1173,6 +1202,15 @@ def reconcile_manifest(store: Store, manifest: DeletionManifest, now: datetime) 
             " WHERE e.retention = 'erased' AND c.state <> ? ORDER BY e.seq",
             (ConnectionState.FORGOTTEN.value,),
         ).fetchall()
+        # Owner memory (D4.19e): the history keeps the ID of what the owner forgot or removed.
+        # The (event, text) lines cannot be rebuilt (the text is scrubbed), so a crash between
+        # the commit and the append can lose only those.
+        notes_forgotten = conn.execute(
+            "SELECT DISTINCT owner_id, note_id FROM owner_note_history WHERE op = 'forget'"
+        ).fetchall()
+        skills_removed = conn.execute(
+            "SELECT DISTINCT owner_id, skill_id FROM chat_skill_history WHERE op = 'remove'"
+        ).fetchall()
     before = manifest.highest_sequence
     for row in forgotten:
         key = (row["owner_id"], row["connection_id"])
@@ -1181,6 +1219,12 @@ def reconcile_manifest(store: Store, manifest: DeletionManifest, now: datetime) 
         manifest.record_event_erased(
             row["owner_id"], row["connection_id"], row["provider_id"], row["revision"], now
         )
+    for row in notes_forgotten:
+        if not manifest.is_note_forgotten(row["owner_id"], row["note_id"]):
+            manifest.record_note_forgotten(row["owner_id"], row["note_id"], (), "", now)
+    for row in skills_removed:
+        if not manifest.is_chat_skill_removed(row["owner_id"], row["skill_id"]):
+            manifest.record_chat_skill_removed(row["owner_id"], row["skill_id"], now)
     return manifest.highest_sequence - before
 
 
@@ -1261,30 +1305,46 @@ def reapply_deletions(
     return ReapplyResult(connections_forgotten, events_erased, notes_forgotten, skills_removed)
 
 
+# Set by `pa.memory.notes` when it is imported. The owner-notes tables are written by the notes
+# service only (tests/policy/test_skill_boundaries.py) and the evaluation package reaches this
+# module without importing the chat modules (tests/policy/test_evaluation_closure.py), so the
+# reapply cannot import the service: the service registers its erase here. A listed note that
+# cannot be erased because nothing registered is an error, never a skipped line.
+type NoteEraser = Callable[[Store, str, str, RuntimeMode, datetime], bool]
+_NOTE_ERASER: NoteEraser | None = None
+
+
+def register_note_eraser(eraser: NoteEraser | None) -> None:
+    global _NOTE_ERASER  # one process-wide registration, set at import
+    _NOTE_ERASER = eraser
+
+
 def _reapply_memory(
     store: Store, manifest: DeletionManifest, mode: RuntimeMode, now: datetime
 ) -> tuple[int, int]:
     """Forget the notes and remove the chat skills the manifest lists, through the ordinary
-    `OwnerNotes.forget` and `remove_chat_skill`, so their history is scrubbed the same way. Runs
-    after the event pass: an erased event has already taken its derived notes along."""
-    # Imported here: both modules import the store, which imports this one lazily.
+    `OwnerNotes.forget` (the registered eraser) and `SkillRegistry.remove_chat_skill`, so their
+    history is scrubbed the same way. Runs after the event pass: an erased event has already
+    taken its derived notes along."""
     from pa.core.clock import VirtualClock
-    from pa.memory.notes import OwnerNotes
     from pa.skills.registry import SkillRegistry
 
-    clock = VirtualClock(now)
     with store.db.reader() as conn:
         notes = conn.execute("SELECT owner_id, note_id FROM owner_notes").fetchall()
         skills = conn.execute("SELECT owner_id, name, skill_id FROM chat_skills").fetchall()
     forgotten = removed = 0
-    owner_notes = OwnerNotes(store, clock)
     for row in notes:
-        if manifest.is_note_forgotten(row["owner_id"], row["note_id"]):
-            ctx = issue_trusted_context(OwnerId(row["owner_id"]), TrustedChannel.CLI, mode)
-            owner_notes.forget(ctx, row["note_id"], turn_id=REAPPLY_TURN_ID)
-            forgotten += 1
+        if not manifest.is_note_forgotten(row["owner_id"], row["note_id"]):
+            continue
+        if _NOTE_ERASER is None:
+            raise PaError(
+                ErrorCategory.VERIFIER_FAILED,
+                "the deletion manifest lists a note this database still holds, but the notes "
+                "service is not loaded to forget it; nothing was changed",
+            )
+        forgotten += _NOTE_ERASER(store, row["owner_id"], row["note_id"], mode, now)
     if skills:
-        registry = SkillRegistry(store, clock)
+        registry = SkillRegistry(store, VirtualClock(now))
         for row in skills:
             if manifest.is_chat_skill_removed(row["owner_id"], row["skill_id"]):
                 ctx = issue_trusted_context(OwnerId(row["owner_id"]), TrustedChannel.CLI, mode)

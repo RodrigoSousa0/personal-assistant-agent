@@ -1098,8 +1098,9 @@ class SkillRegistry:
         return ChatSkillWrite(_chat_skill(row), created=held is None)
 
     def remove_chat_skill(self, ctx: TrustedContext, name: str, *, turn_id: str) -> ChatSkill:
-        """Remove a chat skill on the owner's say-so. The history keeps the text it had until
-        the skill's source is erased or the history is pruned."""
+        """Remove a chat skill on the owner's say-so. The history keeps who, when and the
+        operation, never the text (OD-3), and the removal is listed in the deletion manifest, so a
+        restored backup loses the skill again."""
         require_owner_channel(ctx)
         stamp = ensure_utc(self.clock.now())
         with self.store.writer.transaction() as conn:
@@ -1111,23 +1112,31 @@ class SkillRegistry:
             conn.execute(
                 "DELETE FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
             )
+            # Scrub (OD-3): history keeps who, when and the operation, not the text, in the new
+            # row and in every older row of this skill.
+            conn.execute(
+                "UPDATE chat_skill_history SET before_description = NULL, before_body = NULL,"
+                " after_description = NULL, after_body = NULL WHERE owner_id = ? AND skill_id = ?",
+                (ctx.owner_id, held["skill_id"]),
+            )
             conn.execute(
                 "INSERT INTO chat_skill_history (owner_id, skill_id, name, op, version,"
-                " before_hash, before_description, before_body, at, turn_id)"
-                " VALUES (?, ?, ?, 'remove', ?, ?, ?, ?, ?, ?)",
+                " before_hash, at, turn_id) VALUES (?, ?, ?, 'remove', ?, ?, ?, ?)",
                 (
                     ctx.owner_id,
                     held["skill_id"],
                     name,
                     held["version"],
                     held["content_hash"],
-                    held["description"],
-                    held["body"],
                     to_text(stamp),
                     turn_id,
                 ),
             )
             _prune_chat_history(conn, ctx.owner_id)
+        # After the commit, outside the transaction; `reconcile_manifest` repairs a crash between.
+        manifest = self.store.deletion_manifest
+        if manifest is not None:
+            manifest.record_chat_skill_removed(ctx.owner_id, held["skill_id"], stamp)
         return _chat_skill(held)
 
     def chat_skill_index(self, ctx: TrustedContext) -> ChatSkillIndex:

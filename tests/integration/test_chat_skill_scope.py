@@ -166,7 +166,15 @@ def test_a_chat_skill_is_created_updated_and_each_write_is_a_history_row(world: 
     removed = world.registry.remove_chat_skill(ctx, "aisle-seats", turn_id="turn_4")
     assert removed.version == 2 and world.registry.chat_skills(ctx) == ()
     last = world.registry.chat_skill_history(ctx, "aisle-seats")[-1]
-    assert (last.op, last.before_body) == ("remove", "Always offer the aisle first.")
+    assert (last.op, last.before_body, last.before_hash) == (
+        "remove",
+        None,
+        updated.skill.content_hash,
+    )
+    assert all(
+        h.before_body is None and h.after_body is None
+        for h in world.registry.chat_skill_history(ctx, "aisle-seats")
+    )  # older rows of the removed skill are scrubbed too
 
 
 def test_a_refused_write_leaves_no_row_and_no_history(world: World) -> None:
@@ -399,7 +407,7 @@ def test_erasing_the_source_of_a_removed_chat_skill_scrubs_the_text_its_history_
         turn_id="t1", derived_from=(ref,),
     )  # fmt: skip
     world.registry.remove_chat_skill(ctx, "short-lived", turn_id="t2")
-    assert world.registry.chat_skill_history(ctx)[-1].before_body == "Removedword procedure."
+    assert world.registry.chat_skill_history(ctx)[-1].before_body is None  # scrubbed at removal
 
     with world.store.writer.transaction() as conn:
         conn.execute(

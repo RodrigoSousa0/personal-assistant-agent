@@ -236,6 +236,9 @@ def save_owner_facts(
         except PaError:
             skipped += 1
             continue
+        if notes.text_forgotten(ctx, str(event_id), text):
+            skipped += 1  # the owner forgot this statement from this message (OD-10)
+            continue
         many = item.key in MANY_VALUED
         kind = NoteKind(item.kind) if many else NoteKind.PROFILE
         key = None if many else item.key.value

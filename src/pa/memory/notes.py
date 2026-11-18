@@ -35,15 +35,22 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from pa.core.clock import Clock, ensure_utc
+from pa.core.clock import Clock, VirtualClock, ensure_utc
 from pa.core.ids import OwnerId, new_id
-from pa.core.models import RetentionState, TrustedChannel, TrustedContext
+from pa.core.models import (
+    RetentionState,
+    RuntimeMode,
+    TrustedChannel,
+    TrustedContext,
+    issue_trusted_context,
+)
 from pa.core.results import ErrorCategory, PaError
 from pa.core.tokens import estimate_tokens
 from pa.db.codec import from_text, to_text
 from pa.db.store import Store
 from pa.memory.conversation import CHAT_PROVIDER_PREFIX
 from pa.memory.evidence import require_owner_channel
+from pa.ops.deletion_manifest import REAPPLY_TURN_ID, register_note_eraser
 
 MAX_ENTRY_CHARS = 300
 MAX_KEY_CHARS = 64
@@ -137,6 +144,14 @@ class RenderedNotes:
     @property
     def complete(self) -> bool:
         return self.shown_profile == self.total_profile and self.shown_notes == self.total_notes
+
+
+def normalise_text(text: str) -> str:
+    """A statement folded for the deletion manifest and the guard that reads it: compatibility
+    form, case, whitespace and end punctuation. Structure only, nothing is read for meaning; the
+    same folding on both sides is what makes a forgotten statement match when it comes again."""
+    folded = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    return folded.rstrip(" .!;,")
 
 
 def clean_text(text: str) -> str:
@@ -463,13 +478,14 @@ class OwnerNotes:
                     "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
                     (ctx.owner_id, note_id),
                 )
+                _scrub_history(conn, ctx.owner_id, note_id)
                 _history(
                     conn,
                     ctx.owner_id,
                     note_id,
                     "evict",
                     NoteKind.INFO,
-                    row["text"],
+                    None,
                     None,
                     now,
                     turn_id,
@@ -497,15 +513,21 @@ class OwnerNotes:
         now = ensure_utc(self._clock.now())
         with self._store.writer.transaction() as conn:
             row = _row(conn, ctx.owner_id, note_id)
+            # Read before the delete: the manifest line needs the sources and the text, and the
+            # file holds only keyed digests of them (D4.19e).
+            event_ids = tuple(
+                r["source_ref"].removeprefix(EVENT_REF_PREFIX)
+                for r in conn.execute(
+                    "SELECT source_ref FROM owner_note_derivations WHERE owner_id = ?"
+                    " AND note_id = ? AND substr(source_ref, 1, ?) = ? ORDER BY source_ref",
+                    (ctx.owner_id, note_id, len(EVENT_REF_PREFIX), EVENT_REF_PREFIX),
+                )
+            )
             conn.execute(
                 "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
                 (ctx.owner_id, note_id),
             )
-            conn.execute(
-                "UPDATE owner_note_history SET before_text = NULL, after_text = NULL"
-                " WHERE owner_id = ? AND note_id = ?",
-                (ctx.owner_id, note_id),
-            )
+            _scrub_history(conn, ctx.owner_id, note_id)
             _history(
                 conn,
                 ctx.owner_id,
@@ -518,7 +540,24 @@ class OwnerNotes:
                 turn_id,
             )
             _prune_history(conn, ctx.owner_id)
+        # After the commit, outside the transaction: a crash between the two is repaired by
+        # `reconcile_manifest` (it rebuilds the ID line from the `forget` history row).
+        manifest = self._store.deletion_manifest
+        if manifest is not None:
+            manifest.record_note_forgotten(
+                ctx.owner_id, note_id, event_ids, normalise_text(row["text"]), now
+            )
         return _note(row)
+
+    def text_forgotten(self, ctx: TrustedContext, event_id: str, text: str) -> bool:
+        """Was a note with this text, written from this message, forgotten? The owner-facts pass
+        asks before it saves (OD-10): the same message read again after a restore cannot bring
+        the statement back, while a new message that states it again is a new statement."""
+        require_owner_channel(ctx)
+        manifest = self._store.deletion_manifest
+        return manifest is not None and manifest.is_note_text_forgotten(
+            ctx.owner_id, event_id, normalise_text(text)
+        )
 
     def touch(self, ctx: TrustedContext, note_ids: Sequence[str]) -> None:
         """Mark entries as used, which keeps them from being the next to be evicted. The chat agent
@@ -742,6 +781,16 @@ def _history(
     )
 
 
+def _scrub_history(conn: sqlite3.Connection, owner_id: OwnerId, note_id: str) -> None:
+    """Blank the text in every history row of a note that leaves the list. Eviction and forgetting
+    both keep who, when and the operation, never the text (OD-3)."""
+    conn.execute(
+        "UPDATE owner_note_history SET before_text = NULL, after_text = NULL"
+        " WHERE owner_id = ? AND note_id = ?",
+        (owner_id, note_id),
+    )
+
+
 def _prune_history(conn: sqlite3.Connection, owner_id: OwnerId) -> None:
     """Keep the last `HISTORY_PER_NOTE` rows of each note and the newest `HISTORY_PER_OWNER` of
     the owner, delete the rest, and drop the derivation rows of a note that no longer exists and
@@ -816,5 +865,19 @@ def _make_room(
             "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
             (owner_id, row["note_id"]),
         )
-        _history(conn, owner_id, row["note_id"], "evict", kind, row["text"], None, now, turn_id)
+        _scrub_history(conn, owner_id, row["note_id"])
+        _history(conn, owner_id, row["note_id"], "evict", kind, None, None, now, turn_id)
     return [_note(row) for row in victims]
+
+
+def _erase_listed_note(
+    store: Store, owner_id: str, note_id: str, mode: RuntimeMode, now: datetime
+) -> bool:
+    """What `reapply_deletions` calls for a note the deletion manifest lists: the ordinary forget,
+    so a restored backup loses it with the same scrubbed history (D4.19e)."""
+    ctx = issue_trusted_context(OwnerId(owner_id), TrustedChannel.CLI, mode)
+    OwnerNotes(store, VirtualClock(now)).forget(ctx, note_id, turn_id=REAPPLY_TURN_ID)
+    return True
+
+
+register_note_eraser(_erase_listed_note)

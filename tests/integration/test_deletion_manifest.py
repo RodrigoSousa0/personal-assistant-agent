@@ -13,8 +13,11 @@ from pathlib import Path
 
 import pytest
 
+from pa.agents.fact_keys import FactKey
+from pa.agents.owner_facts import OwnerFactItem, save_owner_facts
 from pa.connectors.fake_provider import FakeItem, FakePage, FakeProvider
 from pa.core.canonical import content_hash
+from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
     AnchorProvenance,
@@ -36,15 +39,19 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
+from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+from pa.ops import deletion_manifest
 from pa.ops.deletion_manifest import (
     KEY_SECRET_NAME,
     DeletionManifest,
     EntryKind,
+    manifest_file_lock,
     open_deletion_manifest,
     reapply_deletions,
     reconcile_manifest,
 )
 from pa.ops.secrets import SERVICE_NAME, SecretStore
+from pa.skills.registry import SkillRegistry
 
 OWNER = OwnerId("owner_a")
 CONN = ConnectionId("conn_chat")
@@ -521,10 +528,6 @@ SKILL_MD = "\n".join(
 
 def _memory_world(store: Store) -> tuple[str, str, str]:
     """A note derived from a stored message, and a chat skill; returns (note id, skill id, name)."""
-    from pa.core.clock import VirtualClock
-    from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
-    from pa.skills.registry import SkillRegistry
-
     source = add(store, "msg-note-source", "synthetic: I like window seats")
     clock = VirtualClock(NOW)
     saved = OwnerNotes(store, clock).save(
@@ -580,3 +583,214 @@ def test_a_manifest_with_the_memory_kinds_opens_and_reapplies(
     assert name == "seat-help"
     again = reapply_deletions(store, reopened, RuntimeMode.FIXTURE, NOW)
     assert (again.notes_forgotten, again.skills_removed) == (0, 0)
+
+
+# --- D4.19e: recording what the owner forgot or removed ----------------------------------------
+
+
+def _notes(store: Store) -> OwnerNotes:
+    return OwnerNotes(store, VirtualClock(NOW))
+
+
+def _kinds(path: Path) -> list[str]:
+    return [str(row["kind"]) for row in lines(path)]
+
+
+def test_forgetting_a_note_records_its_id_and_one_text_line_per_source_without_the_text(
+    store: Store, manifest: DeletionManifest, manifest_path: Path
+) -> None:
+    note_id, _, _ = _memory_world(store)
+    _notes(store).forget(ctx(), note_id, turn_id="t_forget")
+
+    assert _kinds(manifest_path).count("note_forgotten") == 1
+    assert _kinds(manifest_path).count("note_text_forgotten") == 1
+    raw = manifest_path.read_text(encoding="utf-8")
+    assert "window" not in raw and note_id not in raw and "msg-note-source" not in raw
+    assert manifest.is_note_forgotten(OWNER, note_id)
+    assert not manifest.is_note_forgotten(OwnerId("owner_b"), note_id)  # keyed per owner
+
+
+def test_removing_a_chat_skill_records_its_id_and_scrubs_the_text(
+    store: Store, manifest: DeletionManifest, manifest_path: Path
+) -> None:
+    _, skill_id, name = _memory_world(store)
+    SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t_rm")
+
+    assert _kinds(manifest_path).count("chat_skill_removed") == 1
+    assert manifest.is_chat_skill_removed(OWNER, skill_id)
+    assert "seat" not in manifest_path.read_text(encoding="utf-8")
+
+
+def test_forget_twice_recorded_once(
+    store: Store, manifest: DeletionManifest, manifest_path: Path
+) -> None:
+    note_id, _, _ = _memory_world(store)
+    notes = _notes(store)
+    notes.forget(ctx(), note_id, turn_id="t1")
+    before = lines(manifest_path)
+
+    with pytest.raises(PaError) as caught:
+        notes.forget(ctx(), note_id, turn_id="t2")  # already gone
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert manifest.record_note_forgotten(OWNER, note_id, ["evt_x"], "likes", NOW) is True
+    assert manifest.record_note_forgotten(OWNER, note_id, ["evt_x"], "likes", NOW) is False
+
+    assert lines(manifest_path)[: len(before)] == before
+    assert _kinds(manifest_path).count("note_forgotten") == 1
+
+
+def test_crash_between_commit_and_append_reconciled(
+    store: Store, manifest: DeletionManifest, manifest_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note_id, skill_id, name = _memory_world(store)
+
+    def crash(*_args: object, **_kwargs: object) -> bool:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "simulated crash after the commit")
+
+    monkeypatch.setattr(manifest, "record_note_forgotten", crash)
+    monkeypatch.setattr(manifest, "record_chat_skill_removed", crash)
+    with pytest.raises(PaError):
+        _notes(store).forget(ctx(), note_id, turn_id="t1")
+    with pytest.raises(PaError):
+        SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
+    monkeypatch.undo()
+
+    # The database erase committed; the file does not know yet.
+    assert _notes(store).list(ctx()) == ()
+    assert not manifest.is_note_forgotten(OWNER, note_id)
+    assert not manifest.is_chat_skill_removed(OWNER, skill_id)
+
+    assert reconcile_manifest(store, manifest, NOW) > 0
+    assert _kinds(manifest_path).count("note_forgotten") == 1
+    assert _kinds(manifest_path).count("chat_skill_removed") == 1
+    assert manifest.is_note_forgotten(OWNER, note_id)
+    assert manifest.is_chat_skill_removed(OWNER, skill_id)
+    # Only the id lines can be rebuilt: the text was scrubbed. Reconcile is idempotent.
+    assert not manifest.is_note_text_forgotten(OWNER, "x", "likes window seats")
+    assert reconcile_manifest(store, manifest, NOW) == 0
+
+
+def test_manifest_lock_held_by_other_process_is_source_unavailable(
+    store: Store, manifest: DeletionManifest, manifest_path: Path
+) -> None:
+    note_id, _, _ = _memory_world(store)
+    manifest._lock_timeout_s = 0.3  # pyright: ignore[reportPrivateUsage]
+    with manifest_file_lock(manifest_path, timeout_s=5.0), pytest.raises(PaError) as caught:
+        _notes(store).forget(ctx(), note_id, turn_id="t1")
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    # The erase committed (erase-then-append) and nothing was half written; the next open's
+    # reconcile writes the line once the lock is free.
+    assert _notes(store).list(ctx()) == ()
+    assert not manifest.is_note_forgotten(OWNER, note_id)
+    assert reconcile_manifest(store, manifest, NOW) > 0
+    assert _kinds(manifest_path).count("note_forgotten") == 1
+    assert manifest.is_note_forgotten(OWNER, note_id)
+
+
+def _fact(text: str) -> OwnerFactItem:
+    return OwnerFactItem(kind="note", key=FactKey.OTHER, text=text)
+
+
+def test_a_forgotten_fact_is_not_saved_again_from_the_same_message(
+    store: Store, manifest: DeletionManifest, manifest_path: Path
+) -> None:
+    notes = _notes(store)
+    source = add(store, "msg-fact-1", "synthetic: I like window seats")
+    saved = save_owner_facts(
+        notes, ctx(), [_fact("Likes window seats")], event_id=source.event_id, turn_id="facts_1"
+    )
+    assert saved.saved == 1
+    (note,) = notes.list(ctx())
+    notes.forget(ctx(), note.note_id, turn_id="t_forget")
+
+    again = save_owner_facts(
+        notes, ctx(), [_fact("Likes window seats")], event_id=source.event_id, turn_id="facts_2"
+    )
+    # Folding is structural: case, Unicode form, spacing and end punctuation, never wording.
+    reworded = save_owner_facts(
+        notes, ctx(), [_fact("  LIKES window   seats. ")], event_id=source.event_id, turn_id="f3"
+    )
+
+    assert (again.saved, again.skipped) == (0, 1)
+    assert (reworded.saved, reworded.skipped) == (0, 1)
+    assert notes.list(ctx()) == ()
+    assert "window" not in manifest_path.read_text(encoding="utf-8")
+
+
+def test_restating_forgotten_fact_in_new_message_saves_it(store: Store) -> None:
+    notes = _notes(store)
+    first = add(store, "msg-fact-1", "synthetic: I like window seats")
+    save_owner_facts(
+        notes, ctx(), [_fact("Likes window seats")], event_id=first.event_id, turn_id="facts_1"
+    )
+    (note,) = notes.list(ctx())
+    notes.forget(ctx(), note.note_id, turn_id="t_forget")
+
+    second = add(store, "msg-fact-2", "synthetic: I like window seats again")
+    out = save_owner_facts(
+        notes, ctx(), [_fact("Likes window seats")], event_id=second.event_id, turn_id="facts_2"
+    )
+
+    assert (out.saved, out.skipped) == (1, 0)
+    assert [n.text for n in notes.list(ctx())] == ["Likes window seats"]
+
+
+def test_reapplying_a_note_line_leaves_the_same_history_as_forgetting_it(
+    store: Store, manifest: DeletionManifest
+) -> None:
+    """The reapply path goes through the registered eraser, which is `OwnerNotes.forget`."""
+    notes = _notes(store)
+    first = add(store, "msg-parity-1", "synthetic one")
+    second = add(store, "msg-parity-2", "synthetic two")
+    served, restored = (
+        notes.save(
+            ctx(),
+            kind=NoteKind.NOTE,
+            text=text,
+            source=NoteSource.MODEL_FROM_MESSAGE,
+            turn_id="t0",
+            derived_from=(f"event:{event.event_id}",),
+        ).note
+        for text, event in (("Parityword one", first), ("Parityword two", second))
+    )
+    notes.update(
+        ctx(), restored.note_id, text="Parityword three", turn_id="t1",
+        source=NoteSource.OWNER_STATED,
+    )  # fmt: skip
+    notes.forget(ctx(), served.note_id, turn_id="t_forget")
+    manifest.record_note_forgotten(OWNER, restored.note_id, (), "", NOW)
+
+    result = reapply_deletions(store, manifest, RuntimeMode.FIXTURE, NOW)
+
+    assert result.notes_forgotten == 1
+    assert notes.list(ctx()) == ()
+    last = notes.history(ctx(), restored.note_id)[-1]
+    reference = notes.history(ctx(), served.note_id)[-1]
+    assert (
+        (last.op, last.kind, last.before_text, last.after_text)
+        == (
+            reference.op,
+            reference.kind,
+            reference.before_text,
+            reference.after_text,
+        )
+        == ("forget", NoteKind.NOTE, None, None)
+    )
+    for note_id in (served.note_id, restored.note_id):
+        assert all(
+            h.before_text is None and h.after_text is None for h in notes.history(ctx(), note_id)
+        )
+
+
+def test_a_listed_note_with_no_registered_eraser_fails_closed_and_changes_nothing(
+    store: Store, manifest: DeletionManifest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note_id, _, _ = _memory_world(store)
+    manifest.record_note_forgotten(OWNER, note_id, (), "", NOW)
+    monkeypatch.setattr(deletion_manifest, "_NOTE_ERASER", None)
+
+    with pytest.raises(PaError) as caught:
+        reapply_deletions(store, manifest, RuntimeMode.FIXTURE, NOW)
+
+    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+    assert [n.note_id for n in _notes(store).list(ctx())] == [note_id]
