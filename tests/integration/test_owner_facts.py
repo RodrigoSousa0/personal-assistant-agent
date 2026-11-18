@@ -603,3 +603,115 @@ async def test_an_explicit_remember_request_is_kept_by_the_pass_as_a_note(rig: C
     assert lines(rig, NoteKind.NOTE) == ["The owner prefers aisle seats"]
     (note,) = rig.notes.list(owner_ctx())
     assert note.source is NoteSource.MODEL_FROM_MESSAGE
+
+
+# --- D4.19b: one bad item no longer loses the others ----------------------------------------
+
+
+def mark_of(rig: ChatRig) -> dict[str, object]:
+    mark = plan_of(rig)["owner_facts"]
+    assert isinstance(mark, dict)
+    return mark  # type: ignore[return-value]  # a JSON object
+
+
+async def test_one_overlong_item_keeps_the_others(rig: ChatRig) -> None:
+    await owner_turn(rig, "I am Sam, I study design and I like tea.")
+    model = FactsModel(
+        facts(
+            ("profile", "name", "The owner's name is Sam"),
+            ("note", "preference", "Likes tea " + "x" * 400),
+            ("profile", "study", "The owner studies design"),
+        )
+    )
+    done = await run_pass(rig, model)
+    assert done.worked and done.saved == 2 and done.skipped == 1
+    assert lines(rig, NoteKind.PROFILE) == ["The owner's name is Sam", "The owner studies design"]
+    mark = mark_of(rig)
+    assert mark["state"] == "done" and mark["skipped"] == 1 and mark["saved"] == 2
+    assert mark["reason"] is None
+
+
+async def test_unknown_key_or_kind_is_skipped_not_fatal(rig: ChatRig) -> None:
+    await owner_turn(rig, "I am Sam and I am tall.")
+    model = FactsModel(
+        facts(
+            ("profile", "height", "The owner is tall"),  # a key outside the closed set
+            ("memo", "other", "A kind that does not exist"),
+            ("profile", "name", "The owner's name is Sam"),
+        )
+    )
+    done = await run_pass(rig, model)
+    assert done.saved == 1 and done.skipped == 2
+    assert lines(rig, NoteKind.PROFILE) == ["The owner's name is Sam"]
+    assert mark_of(rig)["state"] == "done" and mark_of(rig)["skipped"] == 2
+
+
+async def test_more_than_six_items_keeps_the_first_six(rig: ChatRig) -> None:
+    await owner_turn(rig, "Eight things about me, all different.")
+    model = FactsModel(
+        facts(*[("note", "other", f"Fact number {n} about the owner") for n in range(8)])
+    )
+    done = await run_pass(rig, model)
+    assert done.saved == 6
+    assert sorted(lines(rig, NoteKind.NOTE)) == [
+        f"Fact number {n} about the owner" for n in range(6)
+    ]
+    assert mark_of(rig)["state"] == "done"
+
+
+async def test_empty_or_control_char_text_skipped(rig: ChatRig) -> None:
+    await owner_turn(rig, "I am Sam, and some other things.")
+    model = FactsModel(
+        facts(
+            ("note", "other", ""),
+            ("note", "other", "   "),
+            ("note", "other", "bad\x00text"),
+            ("note", "other", "two\nlines"),
+            ("profile", "name", "The owner's name is Sam"),
+        )
+    )
+    done = await run_pass(rig, model)
+    assert done.saved == 1 and done.skipped == 4
+    assert lines(rig, NoteKind.NOTE) == []
+    assert mark_of(rig)["state"] == "done" and mark_of(rig)["skipped"] == 4
+
+
+async def test_full_profile_of_pinned_lines_skips_with_reason(rig: ChatRig) -> None:
+    ctx = owner_ctx()
+    for i, size in enumerate((300, 300, 300, 300, 170)):  # 1,370 of the 1,375-character profile
+        label = f"Pinned line {i} "
+        rig.notes.save(
+            ctx,
+            kind=NoteKind.PROFILE,
+            text=label + "p" * (size - len(label)),
+            source=NoteSource.OWNER_STATED,
+            turn_id=f"turn_pin{i}",
+            key=f"pinned{i}",
+        )
+    await owner_turn(rig, "My name is Sam, nice to meet you.")
+    done = await run_pass(rig, FactsModel(facts(("profile", "name", "The owner's name is Sam"))))
+    assert done.worked and done.saved == 0 and done.skipped == 1
+    mark = mark_of(rig)
+    assert mark["state"] == "done" and mark["reason"] == "budget_exhausted"
+    assert mark["skipped"] == 1
+
+
+async def test_no_retry_after_bad_output(rig: ChatRig) -> None:
+    await owner_turn(rig, "I am Sam, with a very long remark.")
+    model = FactsModel("this is not json at all")
+    done = await run_pass(rig, model)
+    assert done.worked and model.calls == 1
+    mark = mark_of(rig)
+    assert mark["state"] == "failed" and mark["reason"] == "verifier_failed"
+    again = await run_pass(rig, model)
+    assert not again.worked and model.calls == 1
+
+
+async def test_a_model_given_up_on_is_marked_with_the_reason(rig: ChatRig) -> None:
+    await owner_turn(rig, "I am Sam.")
+    state = PassState()
+    down = FactsModel(ConnectionError("no model"))
+    await run_pass(rig, down, state)
+    await run_pass(rig, down, state)
+    mark = mark_of(rig)
+    assert mark["state"] == "failed" and mark["reason"] == "given_up"

@@ -571,9 +571,12 @@ class ConversationLog:
         saved: int = 0,
         updated: int = 0,
         evicted: int = 0,
+        skipped: int = 0,
+        reason: str | None = None,
     ) -> bool:
-        """Mark the reply to `owner_turn` as read by the pass (`done` or `failed`), with counts and
-        the time, never any text. False when the turn has no reply any more."""
+        """Mark the reply to `owner_turn` as read by the pass (`done` or `failed`), with counts, a
+        fixed `reason` code (`budget_exhausted`, `verifier_failed`, `given_up`) and the time, never
+        any text. False when the turn has no reply any more."""
         require_owner_channel(ctx)
         mark = json.dumps(
             {
@@ -581,6 +584,8 @@ class ConversationLog:
                 "saved": saved,
                 "updated": updated,
                 "evicted": evicted,
+                "skipped": skipped,
+                "reason": reason,
                 "at": to_text(ensure_utc(self._clock.now())),
             },
             sort_keys=True,

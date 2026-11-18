@@ -174,7 +174,8 @@ def test_the_template_keeps_memory_and_skills_for_a_request_that_needs_them() ->
     assert "- Jokes, sums, general questions: just answer; never call skill.\n" in body
     memory_rule = next(line for line in body.splitlines() if "Asked to remember something" in line)
     assert memory_rule == (
-        "- Asked to remember something: just say you will keep it; call no tool. memory only"
+        "- Asked to remember something: call no tool; a Saved line confirms it. Never say it is"
+        " saved. memory only"
         " corrects or forgets a note N# shown here."
     )
     assert "noted without you" not in body
