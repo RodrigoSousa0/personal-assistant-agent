@@ -644,14 +644,18 @@ def test_crash_between_commit_and_append_reconciled(
 ) -> None:
     note_id, skill_id, name = _memory_world(store)
 
+    class ProcessDied(BaseException):  # not an error: the process is gone
+        pass
+
     def crash(*_args: object, **_kwargs: object) -> bool:
-        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "simulated crash after the commit")
+        raise ProcessDied
 
     monkeypatch.setattr(manifest, "record_note_forgotten", crash)
     monkeypatch.setattr(manifest, "record_chat_skill_removed", crash)
-    # The erase committed, so both calls succeed although the append failed.
-    _notes(store).forget(ctx(), note_id, turn_id="t1")
-    SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
+    with pytest.raises(ProcessDied):
+        _notes(store).forget(ctx(), note_id, turn_id="t1")
+    with pytest.raises(ProcessDied):
+        SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
     monkeypatch.undo()
 
     # The database erase committed; the file does not know yet.
@@ -669,25 +673,102 @@ def test_crash_between_commit_and_append_reconciled(
     assert reconcile_manifest(store, manifest, NOW) == 0
 
 
+def _pending(manifest_path: Path) -> list[Path]:
+    return sorted(manifest_path.parent.glob(manifest_path.name + ".pending-*.json"))
+
+
 def test_manifest_lock_held_by_other_process_does_not_fail_a_committed_forget(
     store: Store, manifest: DeletionManifest, manifest_path: Path
 ) -> None:
+    """A busy file is the one failure that is not reported: the erase committed, a retry would
+    answer "unknown note", and the lines (made from text that is now scrubbed) are parked in a
+    pending file, keyed digests only, until the next append or reconcile drains them."""
     note_id, skill_id, name = _memory_world(store)
     manifest._lock_timeout_s = 0.3  # pyright: ignore[reportPrivateUsage]
     with manifest_file_lock(manifest_path, timeout_s=5.0):
-        # Both succeed: the erase committed, and a retry would answer "unknown", so a failure
-        # report here would be false. The append failing is logged, not raised.
         forgotten = _notes(store).forget(ctx(), note_id, turn_id="t1")
         SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
     assert forgotten.note_id == note_id
-    # The erase committed (erase-then-append) and nothing was half written; the next open's
-    # reconcile writes the line once the lock is free.
     assert _notes(store).list(ctx()) == ()
-    assert not manifest.is_note_forgotten(OWNER, note_id)
-    assert reconcile_manifest(store, manifest, NOW) > 0
-    assert _kinds(manifest_path).count("note_forgotten") == 1
+
+    parked = _pending(manifest_path)
+    assert len(parked) == 2
+    blob = " ".join(path.read_text(encoding="utf-8") for path in parked)
+    assert "window" not in blob and "seat" not in blob
+    assert note_id not in blob and skill_id not in blob and "msg-note-source" not in blob
+    assert not manifest_path.exists() or _kinds(manifest_path).count("note_forgotten") == 0
+    # The same process already answers from what it parked.
     assert manifest.is_note_forgotten(OWNER, note_id)
-    assert manifest.is_chat_skill_removed(OWNER, skill_id)
+
+    assert reconcile_manifest(store, manifest, NOW) > 0
+
+    assert _pending(manifest_path) == []
+    assert _kinds(manifest_path).count("note_forgotten") == 1
+    assert _kinds(manifest_path).count("note_text_forgotten") == 1  # the one reconcile cannot make
+    assert _kinds(manifest_path).count("chat_skill_removed") == 1
+    reopened = DeletionManifest(manifest_path, manifest._key)  # pyright: ignore[reportPrivateUsage]
+    assert reopened.is_note_forgotten(OWNER, note_id)
+    assert reopened.is_chat_skill_removed(OWNER, skill_id)
+    assert reconcile_manifest(store, manifest, NOW) == 0
+
+
+def test_the_next_append_drains_the_parked_lines_once(
+    store: Store, manifest: DeletionManifest, manifest_path: Path
+) -> None:
+    note_id, _, _ = _memory_world(store)
+    manifest._lock_timeout_s = 0.3  # pyright: ignore[reportPrivateUsage]
+    with manifest_file_lock(manifest_path, timeout_s=5.0):
+        _notes(store).forget(ctx(), note_id, turn_id="t1")
+    assert len(_pending(manifest_path)) == 1
+
+    other = _notes(store).save(
+        ctx(), kind=NoteKind.NOTE, text="Another line", source=NoteSource.OWNER_STATED, turn_id="t3"
+    ).note  # fmt: skip
+    _notes(store).forget(ctx(), other.note_id, turn_id="t4")  # a free lock: this append drains
+
+    assert _pending(manifest_path) == []
+    assert _kinds(manifest_path).count("note_forgotten") == 2
+    assert _kinds(manifest_path).count("note_text_forgotten") == 1
+    assert manifest.is_note_text_forgotten(OWNER, "x", "y") is False
+
+
+def test_a_manifest_that_does_not_verify_fails_the_forget_but_the_note_is_still_gone(
+    store: Store, manifest: DeletionManifest, manifest_path: Path
+) -> None:
+    """`verifier_failed` is never parked: the caller is told, and the commit already happened."""
+    note_id, _, name = _memory_world(store)
+    manifest.record_event_erased(OWNER, CONN, "msg-x", "1", NOW)  # a file with lines to damage
+    with manifest_path.open("ab") as handle:
+        handle.write(b"this is not a manifest line\n")
+
+    with pytest.raises(PaError) as caught:
+        _notes(store).forget(ctx(), note_id, turn_id="t1")
+    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+    assert _notes(store).list(ctx()) == ()  # the commit came first
+    assert _pending(manifest_path) == []
+
+    with pytest.raises(PaError) as caught:
+        SkillRegistry(store, VirtualClock(NOW)).remove_chat_skill(ctx(), name, turn_id="t2")
+    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+    assert SkillRegistry(store, VirtualClock(NOW)).chat_skills(ctx()) == ()
+    assert _pending(manifest_path) == []
+
+
+def test_a_pending_record_that_does_not_verify_is_refused(
+    store: Store, manifest: DeletionManifest, manifest_path: Path
+) -> None:
+    note_id, _, _ = _memory_world(store)
+    manifest._lock_timeout_s = 0.3  # pyright: ignore[reportPrivateUsage]
+    with manifest_file_lock(manifest_path, timeout_s=5.0):
+        _notes(store).forget(ctx(), note_id, turn_id="t1")
+    (parked,) = _pending(manifest_path)
+    body = json.loads(parked.read_text(encoding="utf-8"))
+    body["items"][0][1] = "0" * 64
+    parked.write_text(json.dumps(body), encoding="utf-8")
+
+    with pytest.raises(PaError) as caught:
+        reconcile_manifest(store, manifest, NOW)
+    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
 
 
 def _fact(text: str) -> OwnerFactItem:

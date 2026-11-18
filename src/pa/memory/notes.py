@@ -547,13 +547,17 @@ class OwnerNotes:
         manifest = self._store.deletion_manifest
         if manifest is not None:
             try:
+                # A busy file parks the lines in a pending file (they need the text, which is
+                # scrubbed above); anything else, a manifest that does not verify, raises here,
+                # after the commit, so the caller is told the note is gone but not listed.
                 manifest.record_note_forgotten(
                     ctx.owner_id, note_id, event_ids, normalise_text(row["text"]), now
                 )
             except PaError as exc:
-                # The note is already gone: report success, never a failure a retry would answer
-                # with "unknown note". The next reconcile writes the ID line from history.
-                _LOG.warning("the forgotten note was not listed in the manifest (%s)", exc.category)
+                _LOG.error(
+                    "the forgotten note could not be listed in the manifest (%s)", exc.category
+                )
+                raise
         return _note(row)
 
     def text_forgotten(self, ctx: TrustedContext, event_id: str, text: str) -> bool:

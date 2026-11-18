@@ -1138,12 +1138,14 @@ class SkillRegistry:
         manifest = self.store.deletion_manifest
         if manifest is not None:
             try:
+                # A busy file parks the line in a pending file; anything else raises here, after
+                # the commit, so the caller is told the skill is gone but not listed.
                 manifest.record_chat_skill_removed(ctx.owner_id, held["skill_id"], stamp)
             except PaError as exc:
-                # Already removed: succeed; the next reconcile writes the line from history.
-                logging.getLogger(__name__).warning(
-                    "the removed skill was not listed in the manifest (%s)", exc.category
+                logging.getLogger(__name__).error(
+                    "the removed skill could not be listed in the manifest (%s)", exc.category
                 )
+                raise
         return _chat_skill(held)
 
     def chat_skill_index(self, ctx: TrustedContext) -> ChatSkillIndex:
