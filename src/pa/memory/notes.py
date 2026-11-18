@@ -330,13 +330,13 @@ class OwnerNotes:
         note_id: str,
         *,
         turn_id: str,
-        derived_from: Sequence[str] = (),
     ) -> NoteChange:
         """Make an entry permanent (`owner_stated`): it is never evicted to make room. Only for
         the owner's own act: the CLI, `/memory`, or an owner chat turn that asks John to keep it.
-        The text and every derivation stay, so erasing the message it came from still removes it.
-        The history gets an `update` row whose before and after text are equal."""
-        return self._set_pin(ctx, note_id, NoteSource.OWNER_STATED, turn_id, derived_from)
+        The text and every derivation stay as they were and none is added: erasing the message
+        that asked for the pin must not delete a note whose text never came from it. The history
+        gets an `update` row (who, when, the turn) whose before and after text are equal."""
+        return self._set_pin(ctx, note_id, NoteSource.OWNER_STATED, turn_id)
 
     def unpin(
         self,
@@ -344,10 +344,11 @@ class OwnerNotes:
         note_id: str,
         *,
         turn_id: str,
-        derived_from: Sequence[str] = (),
     ) -> NoteChange:
-        """Make a permanent entry ordinary again (`model_from_message`, evictable)."""
-        return self._set_pin(ctx, note_id, NoteSource.MODEL_FROM_MESSAGE, turn_id, derived_from)
+        """Make a permanent entry ordinary again (`model_from_message`, evictable). A note with
+        no source message (saved from the terminal) is refused: a model note must name its source
+        so erasure can always remove it; forget it instead."""
+        return self._set_pin(ctx, note_id, NoteSource.MODEL_FROM_MESSAGE, turn_id)
 
     def _set_pin(
         self,
@@ -355,11 +356,9 @@ class OwnerNotes:
         note_id: str,
         target: NoteSource,
         turn_id: str,
-        derived_from: Sequence[str],
     ) -> NoteChange:
         require_owner_channel(ctx)
         _check_turn(turn_id)
-        sources = _check_sources(NoteSource.OWNER_STATED, derived_from)
         now = ensure_utc(self._clock.now())
         with self._store.writer.transaction() as conn:
             row = _row(conn, ctx.owner_id, note_id)
@@ -367,13 +366,23 @@ class OwnerNotes:
                 raise PaError(ErrorCategory.PERMISSION_DENIED, "a digest line cannot be pinned")
             if row["source"] == target.value:
                 return NoteChange(_note(row), unchanged=True)
-            _require_sources_live(conn, ctx.owner_id, sources)
+            if (
+                target is NoteSource.MODEL_FROM_MESSAGE
+                and conn.execute(
+                    "SELECT 1 FROM owner_note_derivations WHERE owner_id = ? AND note_id = ?",
+                    (ctx.owner_id, note_id),
+                ).fetchone()
+                is None
+            ):
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    "this note has no source message, so it cannot be unpinned: forget it instead",
+                )
             conn.execute(
                 "UPDATE owner_notes SET source = ?, updated_at = ?, turn_id = ?"
                 " WHERE owner_id = ? AND note_id = ?",
                 (target.value, to_text(now), turn_id, ctx.owner_id, note_id),
             )
-            _add_sources(conn, ctx.owner_id, note_id, sources)
             _history(
                 conn,
                 ctx.owner_id,

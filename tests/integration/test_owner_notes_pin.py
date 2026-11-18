@@ -170,7 +170,7 @@ async def test_owner_turn_pins_a_note(rig: ChatRig) -> None:
     assert note.note_id == note_id and note.source is STATED
     assert "ok: pinned" in script.shown[1]
     assert "Prefers aisle seats" in result.text  # the code-written record line
-    assert f"event:{asked}" in rig.notes.sources_of(owner_ctx(), note_id)
+    assert f"event:{asked}" not in rig.notes.sources_of(owner_ctx(), note_id)  # no new source
 
     undo = Script(
         [lambda shown: Call("memory", {"action": "unpin", "note": alias_of(shown, "aisle")}), "ok"]
@@ -310,6 +310,92 @@ async def test_wrong_owner_note_id_unknown(rig: ChatRig) -> None:
     await rig.turn(made_up, "forget it", message_event=asked)
     assert "error: invalid_input" in made_up.shown[1]
     assert len(rig.notes.list(owner_ctx())) == 1
+
+
+def erase_event(rig: ChatRig, event: object) -> None:
+    with rig.world.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE source_events SET retention = 'erased' WHERE owner_id = ? AND event_id = ?",
+            (owner_ctx().owner_id, str(event)),
+        )
+
+
+@pytest.mark.parametrize(
+    ("language", "pin_word", "unpin_word"),
+    [(None, "Pinned", "Unpinned"), ("pt", "Fixado", "Desafixado")],
+)
+async def test_direct_and_held_pin_lines_say_what_they_do(
+    rig: ChatRig, language: str | None, pin_word: str, unpin_word: str
+) -> None:
+    seed(rig, "Prefers aisle seats")
+    asked = rig.message("owner_keep", "keep that")
+    pin = Script([Call("memory", {"action": "pin", "note": "N1"}), "ok"])
+    result = await rig.turn(pin, "keep that", message_event=asked, language=language)
+    assert result.text.endswith(f"{pin_word}: Prefers aisle seats")
+    unpin = Script([Call("memory", {"action": "unpin", "note": "N1"}), "ok"])
+    result = await rig.turn(unpin, "no need", message_event=asked, language=language)
+    assert result.text.endswith(f"{unpin_word}: Prefers aisle seats")
+
+    rig.message("ana", "Ana: lunch on Friday?")
+    held_pin = Script(
+        [Call("search", {"q": "lunch Ana"}), Call("memory", {"action": "pin", "note": "N1"}), "ok"]
+    )
+    (edit,) = (await rig.turn(held_pin, "keep", message_event=asked, language=language)).edits
+    assert edit.preview.startswith(f"{pin_word}: ") and edit.kind is EditKind.NOTE_PIN
+    rig.notes.pin(owner_ctx(), rig.notes.list(owner_ctx())[0].note_id, turn_id="t")
+    held_unpin = Script(
+        [
+            Call("search", {"q": "lunch Ana"}),
+            Call("memory", {"action": "unpin", "note": "N1"}),
+            "ok",
+        ]
+    )
+    (edit,) = (await rig.turn(held_unpin, "stop", message_event=asked, language=language)).edits
+    assert edit.preview.startswith(f"{unpin_word}: ") and edit.kind is EditKind.NOTE_UNPIN
+    edits = ChatEdits(rig.clock)
+    done = edits.confirm(
+        owner_ctx(),
+        rig.world.store,
+        rig.clock,
+        rig.binding(),
+        edits.hold(rig.binding(), edit),
+        language=language,
+    )
+    assert done.applied and unpin_word in done.line
+
+
+async def test_erasing_the_pinning_message_keeps_the_pinned_note(rig: ChatRig) -> None:
+    note_id = seed(rig, "Prefers aisle seats")
+    asked = rig.message("owner_keep", "keep that for good")
+    script = Script([Call("memory", {"action": "pin", "note": "N1"}), "ok"])
+    await rig.turn(script, "keep that for good", message_event=asked)
+    erase_event(rig, asked)
+    (note,) = rig.notes.list(owner_ctx())
+    assert note.note_id == note_id and note.source is STATED
+
+
+def test_unpin_of_a_note_with_no_source_message_is_refused(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    saved = notes.save(
+        cw.ctx, kind=NoteKind.NOTE, text="Typed in the terminal", source=STATED, turn_id="t"
+    ).note
+    with pytest.raises(PaError) as caught:
+        notes.unpin(cw.ctx, saved.note_id, turn_id="t2")
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert "forget it instead" in str(caught.value)
+    assert notes.list(cw.ctx)[0].source is STATED
+
+
+async def test_chat_unpin_of_a_note_with_no_source_message_is_refused(rig: ChatRig) -> None:
+    rig.notes.save(
+        owner_ctx(), kind=NoteKind.NOTE, text="Typed in the terminal", source=STATED, turn_id="t"
+    )
+    asked = rig.message("owner_x", "unpin it")
+    script = Script([Call("memory", {"action": "unpin", "note": "N1"}), "ok"])
+    await rig.turn(script, "unpin it", message_event=asked)
+    assert "error: invalid_input" in script.shown[1]
+    assert rig.notes.list(owner_ctx())[0].source is STATED
 
 
 def issue_other():

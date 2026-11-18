@@ -1386,10 +1386,11 @@ async def _pin_note(deps: ToolDeps, action: str, note: str) -> str:
     note_id = await env.blocking(lambda: _note_id(deps, note))
     change = await env.blocking(
         lambda: (env.notes.pin if action == "pin" else env.notes.unpin)(
-            deps.ctx, note_id, turn_id=state.turn_id, derived_from=_derived(deps)
+            deps.ctx, note_id, turn_id=state.turn_id
         )
     )
-    label_key = "already_saved" if change.unchanged else "updated"
+    moved_label = "pinned" if action == "pin" else "unpinned"
+    label_key = "already_saved" if change.unchanged else moved_label
     state.add_effect(object_line(label_key, change.note.text, state.language))
     word = "pinned" if action == "pin" else "unpinned"
     return f"ok: already {word}" if change.unchanged else f"ok: {word}"
@@ -1410,7 +1411,7 @@ def _held_note(deps: ToolDeps, action: str, note: str, text: str) -> HeldEdit:
         if (found.source is NoteSource.OWNER_STATED) is (action == "pin"):
             raise PaError(ErrorCategory.INVALID_INPUT, f"the note is already {action}ned")
         kind, new_text = (EditKind.NOTE_PIN if action == "pin" else EditKind.NOTE_UNPIN), ""
-        line = object_line("updated", found.text, state.language)
+        line = object_line("pinned" if action == "pin" else "unpinned", found.text, state.language)
     else:
         new_text = clean_note_text(text)
         if not new_text:

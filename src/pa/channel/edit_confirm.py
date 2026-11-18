@@ -292,8 +292,9 @@ def apply_edit(
         return [object_line("forgot", gone.text, language)]
     if edit.kind in (EditKind.NOTE_PIN, EditKind.NOTE_UNPIN):
         pin = notes.pin if edit.kind is EditKind.NOTE_PIN else notes.unpin
-        moved = pin(ctx, note.note_id, turn_id=edit.turn_id, derived_from=edit.derived_from)
-        return [object_line("updated", moved.note.text, language)]
+        moved = pin(ctx, note.note_id, turn_id=edit.turn_id)
+        label_key = "pinned" if edit.kind is EditKind.NOTE_PIN else "unpinned"
+        return [object_line(label_key, moved.note.text, language)]
     raise PaError(ErrorCategory.INVALID_INPUT, "unknown kind of change")
 
 
