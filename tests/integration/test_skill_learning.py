@@ -647,3 +647,37 @@ async def test_erasing_the_parents_source_erases_the_learned_child_too(world: Wo
     stored = world.registry.get_version(ctx, SKILL, outcome.version)
     assert stored is not None and stored.state is SkillVersionState.ERASED
     assert world.registry.active(ctx) == ()
+
+
+def _skill_md(name: str, body: str) -> str:
+    return "\n".join(
+        ["---", f"name: {name}", "description: Use when seats come up", "---", body, ""]
+    )
+
+
+def test_removed_chat_skill_history_scrubbed(world: World) -> None:
+    """OD-3: a removed skill's history keeps who, when and the operation, never the text, in the
+    row the removal writes and in the older rows of that skill; another skill is untouched."""
+    ctx = fixture_ctx(OWNER_A)
+    registry = world.registry
+    registry.write_chat_skill(
+        ctx, _skill_md("gone", "Oldbody paragraph."), turn_id="t1", tainted=False
+    )
+    registry.write_chat_skill(
+        ctx, _skill_md("gone", "Newbody paragraph."), turn_id="t2", tainted=False
+    )
+    registry.write_chat_skill(
+        ctx, _skill_md("stays", "Keptbody paragraph."), turn_id="t3", tainted=False
+    )
+
+    registry.remove_chat_skill(ctx, "gone", turn_id="t4")
+
+    gone = registry.chat_skill_history(ctx, "gone")
+    assert [row.op for row in gone] == ["create", "update", "remove"]
+    assert [row.version for row in gone] == [1, 2, 2]
+    for row in gone:
+        assert (row.before_description, row.before_body) == (None, None)
+        assert (row.after_description, row.after_body) == (None, None)
+    assert gone[-1].before_hash is not None and gone[-1].turn_id == "t4"
+    (stays,) = registry.chat_skill_history(ctx, "stays")
+    assert stays.after_body == "Keptbody paragraph."
