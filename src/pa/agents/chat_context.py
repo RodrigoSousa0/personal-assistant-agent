@@ -31,8 +31,11 @@ What is and is not rendered. Text that other people wrote is a count here, never
 What is rendered and does not taint: titles of events the owner organized and nobody else is on,
 and the notes John saved, which only a clean turn can write. The title of any other event (an
 invite from someone else, or an event with other attendees) is shown and taints the turn (review
-B, H1), because a stranger can word it. A chat skill written in a tainted turn, or a reply from a
-tainted turn that the recent chat replays, taints this turn.
+B, H1), because a stranger can word it. A reply that the recent chat replays taints this turn when
+its own turn read third-party text (`tainted_direct` in its plan). A reply that was tainted only by
+such a replay is shown as a fixed note, without its words, and taints nothing; a chat skill written
+in a tainted turn is not listed (a count stands in). So one read taints the window after it, not
+the whole session, and nothing survives `/new` (D4.20).
 
 Untrusted text is quoted as a JSON string, stripped of Qwen special tokens and fence tags, and the
 whole pack sits in one fence whose marker is random per turn, so text cannot close it.
@@ -100,6 +103,14 @@ MAX_TITLE_CHARS = 80
 # that has other guests. Code's own words, so the line carries no third-party text.
 SHARED_EVENT_NOTE = "(shared event: calendar_read shows its title)"
 MAX_RECENT_EXCHANGES = 3
+# What the recent chat shows in place of a reply written after other people's text was read, in a
+# turn that read nothing itself (D4.20). Code's own words.
+WITHHELD_REPLY = "(reply not shown: it was written after other people's text was read)"
+# What the skill index shows in place of chat skills written in a tainted turn (D4.20).
+WITHHELD_SKILLS = (
+    "{n} chat skill(s) not listed here: written after other people's text was read; the owner"
+    " sees them in /skills"
+)
 RECENT_TEXT_CHARS = 280
 RECORD_LINE_CHARS = 240
 MAX_QUERY_CHARS = 256
@@ -440,7 +451,8 @@ class ChatContextReader:
                 for ref in draft.refs:
                     state.supply(ref)
                 for reason in draft.taints:
-                    state.taint(reason)
+                    # A replayed reply taints by inheritance: this turn read nothing itself.
+                    state.taint(reason, inherited=draft.name == "recent")
                 if draft.personal:
                     state.mark_personal()
         body = [s.text for s in keep]
@@ -553,10 +565,12 @@ class ChatContextReader:
     def _notes_section(self, ctx: TrustedContext, state: TurnState) -> _Draft:
         """The owner's own file first, then the profile and notes John saved, each entry with an
         alias (`N1`) so `memory_update` and `memory_forget` can name it. Whole entries only, with
-        a coverage line. A model-written entry does not taint the turn: the model cannot save in a
-        turn that read third-party text (`chat_tools.memory`), so every such entry was written from
-        the owner's own message in a clean turn. (S0b's `render_notes` taints on any model-written
-        entry; with that rule one saved preference would make every later calendar write ask.)"""
+        a coverage line. A model-written entry does not taint the turn: a turn that read
+        third-party text changes a note only on the owner's tap on the exact new text
+        (`chat_tools.memory`, D4.20), so every such entry was written from the owner's own message
+        in a clean turn or approved word for word by the owner. (S0b's `render_notes` taints on
+        any model-written entry; with that rule one saved preference would make every later
+        calendar write ask.)"""
         draft = _Draft("notes")
         budget = SHARES["notes"]
         own = self._john_md_lines()
@@ -908,7 +922,11 @@ class ChatContextReader:
         """The index of the skills: the ones that ship with John AI (code-owned, so not fenced),
         then the owner's chat skills, each as name and when to use it. The text of one is read with
         the `skill` tool (action view), and a shipped one adds its tools for the rest of the turn.
-        A chat skill written in a tainted turn taints the turn that lists it."""
+
+        A chat skill written in a tainted turn is not listed (D4.20): its name and description
+        could be a stranger's words, and listing them tainted every turn of every session, which
+        `/new` could not clear. A code-written count stands in its place, so the index carries no
+        third-party text and taints nothing. Viewing such a skill by name still taints."""
         draft = _Draft("skills")
         listed = self._shipped() if callable(self._shipped) else self._shipped
         shipped = [f"- {skill.index_line}" for skill in listed]
@@ -917,22 +935,22 @@ class ChatContextReader:
             with contextlib.suppress(PaError, sqlite3.Error):
                 shipped.extend(f"- {line}" for line in self._program_skills(ctx))
         written: list[str] = []
-        tainted = False
+        withheld = 0
         if self._skills is not None:
             try:
                 index = self._skills.chat_skill_index(ctx)
             except (PaError, sqlite3.Error):
                 index = None
             if index is not None:
-                written = [f"- {untrusted(line, 160)}" for line in index.lines[:12]]
-                tainted = bool(written) and index.any_tainted
-        if not shipped and not written:
+                written = [f"- {untrusted(line, 160)}" for line in index.clean_lines[:12]]
+                withheld = len(index.lines) - len(index.clean_lines)
+        if not shipped and not written and not withheld:
             return draft
         draft.lines.append("Skills (only for a request about one of these):")
         draft.lines.extend(shipped)
         draft.lines.extend(written)
-        if tainted:
-            draft.taints.append("a chat skill written in a tainted turn is listed")
+        if withheld:
+            draft.lines.append(f"- {WITHHELD_SKILLS.format(n=withheld)}")
         return draft
 
     def _recent_section(self, recent: Sequence[Exchange]) -> tuple[_Draft, dict[str, AliasEntry]]:
@@ -948,9 +966,20 @@ class ChatContextReader:
             tainted = False
             aliases: dict[str, AliasEntry] = {}
             if reply is not None:
-                tainted = bool((reply.plan or {}).get("tainted"))
-                lines.extend(_reply_lines(reply.text, reply.plan))
-                aliases = aliases_from_plan(reply.plan, reply.cited)
+                plan = reply.plan or {}
+                tainted = bool(plan.get("tainted"))
+                # D4.20: a reply whose turn was tainted only by replaying another (it read nothing
+                # itself) is not replayed: its words may still carry the earlier text, so it shows
+                # as a fixed code note, without its words, records or aliases, and taints nothing.
+                # Only a reply from a turn that read third-party text itself taints by replay, so a
+                # read taints at most the window after it, not the rest of the session. A reply
+                # stored before the flag existed counts as a direct read (the safe side).
+                if tainted and plan.get("tainted_direct", True) is False:
+                    lines.append(f"John: {WITHHELD_REPLY}")
+                    tainted = False
+                else:
+                    lines.extend(_reply_lines(reply.text, reply.plan))
+                    aliases = aliases_from_plan(reply.plan, reply.cited)
             blocks.append((lines, tainted, aliases))
         # The newest exchanges that fit the share; an older one goes whole, never cut.
         kept: list[tuple[list[str], bool, dict[str, AliasEntry]]] = []

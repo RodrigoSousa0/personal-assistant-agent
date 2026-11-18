@@ -33,6 +33,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.memory import conversation
 
 if TYPE_CHECKING:
+    from pa.channel.edit_confirm import HeldEdit
     from pa.web.search import WebHit
 
 # `ConversationLog` caps a reply's reference list. One number, owned there: `cited` reads it when
@@ -59,6 +60,11 @@ class TurnState:
     message_id: str
     sent_at: datetime
     tainted: bool = False
+    # True when this turn itself brought third-party text in (a tool read, a shown title), not
+    # only by replaying an earlier tainted reply (D4.20). Stored in the plan: only a reply from a
+    # directly tainted turn taints the turns that replay it, so one read does not taint a whole
+    # session.
+    tainted_direct: bool = False
     # The transport's language code (Telegram's `language_code`, the terminal's locale), for the
     # words code writes in result lines (`pa.channel.owner_text`). English when None or unknown.
     language: str | None = None
@@ -75,6 +81,9 @@ class TurnState:
     private: list[str] = field(default_factory=list)
     private_template: str | None = None
     confirmations: list[ConfirmationRequest] = field(default_factory=list)
+    # Task and note changes of a tainted turn, held for the owner's tap (D4.20,
+    # `pa.channel.edit_confirm`). The transport holds each under a one-use code and shows it.
+    edits: list[HeldEdit] = field(default_factory=list)
     errors: dict[tuple[str, str, str], int] = field(default_factory=dict)
     blocked: set[str] = field(default_factory=set)
     text_call_reasks: int = 0
@@ -130,10 +139,14 @@ class TurnState:
 
     # --- taint -----------------------------------------------------------------------------
 
-    def taint(self, reason: str, *, web_search: bool = False) -> None:
+    def taint(self, reason: str, *, web_search: bool = False, inherited: bool = False) -> None:
         """Third-party text entered this turn. Code calls this; a model cannot. `web_search` marks
-        the one source that does not stop a later web search: Tavily hits and pages."""
+        the one source that does not stop a later web search: Tavily hits and pages. `inherited`
+        marks the replay of an earlier reply that read such text (D4.20): the turn is tainted, but
+        it read nothing itself, so its own reply does not taint the turns that replay it."""
         self.tainted = True
+        if not inherited:
+            self.tainted_direct = True
         if not web_search:
             self.tainted_beyond_web = True
         if reason not in self.taint_reasons:

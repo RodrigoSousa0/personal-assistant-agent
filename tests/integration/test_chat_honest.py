@@ -414,12 +414,14 @@ async def test_an_answered_turn_has_no_reason(rig: ChatRig) -> None:
 # --- item 6: how long a replayed taint lasts (AD-30 11; measured, the rule is unchanged) ------
 
 
-async def test_a_replayed_tainted_reply_taints_every_later_turn_until_a_new_session(
+async def test_a_replayed_tainted_reply_taints_only_the_window_after_the_read(
     rig: ChatRig,
 ) -> None:
-    """By design and not changed here. A tainted reply inside the recent window taints the next
-    turn, and that turn's own reply is stored tainted, so the window of three exchanges does not
-    end it: it lasts for the rest of the session. `/new` starts a clean window."""
+    """Changed in D4.20. A reply from a turn that read other people's text taints the turns that
+    replay it, inside the window of three exchanges. Their own replies are stored tainted but not
+    `tainted_direct`, and such a reply is replayed as a fixed note that taints nothing, so the
+    taint ends when the read leaves the window. Before, it lasted for the rest of the session. A
+    stored reply without the flag (the first one here) counts as a direct read."""
 
     def owner(n: int) -> Turn:
         return rig.log.record_owner_message(
@@ -439,7 +441,7 @@ async def test_a_replayed_tainted_reply_taints_every_later_turn_until_a_new_sess
         assert result.state is not None and result.state.tool_calls == 0
         taints.append(bool(result.plan["tainted"]))
         rig.log.record_reply(rig.ctx, turn, result.text, cited=result.cited, plan=result.plan)
-    assert taints == [True] * 5
+    assert taints == [True, True, True, False, False]
     rig.log.start_session(rig.ctx)
     fresh = owner(6)
     clean = await ask_again(rig, Script(["Clean."]), fresh)
