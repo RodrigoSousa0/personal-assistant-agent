@@ -248,7 +248,11 @@ def apply_edit(
 
     `derived_from` is the owner's message the change was asked in. A change whose message was
     erased since (`/forget chat`, an erased source) is not made: it rests on text that is gone,
-    the same rule that stops a reply built on it from being replayed (`live_cited`)."""
+    the same rule that stops a reply built on it from being replayed (`live_cited`). A change
+    with no message at all fails closed too: every chat turn stores the owner's message first, so
+    an empty `derived_from` cannot be shown to rest on anything that still exists."""
+    if not edit.derived_from:
+        raise PaError(ErrorCategory.STALE_REVISION, "this change has no message it came from")
     if not ConversationLog(store, clock).live_cited(ctx, edit.derived_from):
         raise PaError(ErrorCategory.STALE_REVISION, "the message this change came from was erased")
     now = clock.now()

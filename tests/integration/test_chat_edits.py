@@ -90,7 +90,8 @@ async def test_a_task_from_a_message_can_be_finished_from_chat_with_one_tap(rig:
             "ok",
         ]
     )
-    result = await rig.turn(script, "mark the Christmas trip as done")
+    asked = rig.message("owner_msg", "mark the Christmas trip as done")
+    result = await rig.turn(script, "mark the Christmas trip as done", message_event=asked)
     assert result.state is not None and result.state.tainted  # the read is still a taint
     assert "error: permission_denied" not in script.shown[2]
     assert (
@@ -184,7 +185,10 @@ async def test_a_task_added_after_reading_messages_is_held_for_a_tap(rig: ChatRi
             "ok",
         ]
     )
-    result = await rig.turn(script, "remind me to book lunch with Ana on Friday")
+    asked = rig.message("owner_msg", "remind me to book lunch with Ana on Friday")
+    result = await rig.turn(
+        script, "remind me to book lunch with Ana on Friday", message_event=asked
+    )
     assert "needs_confirmation" in script.shown[2]
     assert no_new_chat_hint(script, result.text)
     titles = lambda: [o.title for o in rig.env.obligations.list_obligations(owner_ctx())]  # noqa: E731  (a short reader for the before and after)
@@ -542,6 +546,31 @@ async def test_a_tap_after_forget_chat_fails_closed(rig: ChatRig) -> None:
     assert titles() == tasks_before  # and no task is made from the erased message
 
 
+def test_a_held_edit_with_no_message_behind_it_fails_closed(rig: ChatRig) -> None:
+    """Every chat turn stores the owner's message first. A held change that cites none cannot be
+    shown to rest on anything that still exists, so it is not made."""
+    from pa.channel.edit_confirm import ChatEdits, EditKind, HeldEdit
+    from pa.channel.result_lines import not_done
+
+    task = own_task(rig)
+    found = rig.env.obligations.get_obligation(owner_ctx(), task)
+    assert found is not None
+    edit = HeldEdit(
+        kind=EditKind.TASK_DONE,
+        target=task,
+        revision=str(found.revision),
+        preview="Task done: Call the dentist",
+        turn_id="turn_none",
+        message_id="msg_none",
+    )
+    edits = ChatEdits(rig.clock)
+    late = edits.confirm(
+        owner_ctx(), rig.world.store, rig.clock, rig.binding(), edits.hold(rig.binding(), edit)
+    )
+    assert not late.applied and late.line == not_done("stale_revision")
+    assert state_of(rig, task) is ObligationState.ACTIVE
+
+
 # --- what the model is told ---------------------------------------------------------------------
 
 
@@ -591,7 +620,8 @@ async def test_the_terminal_asks_y_n_for_a_held_edit_and_never_without_a_termina
             "ok",
         ]
     )
-    (edit,) = (await rig.turn(script, "mark the Christmas trip as done")).edits
+    asked = rig.message("owner_msg", "mark the Christmas trip as done")
+    (edit,) = (await rig.turn(script, "mark the Christmas trip as done", message_event=asked)).edits
 
     def port(answer: str, *, interactive: bool = True) -> CliConfirmations:
         return CliConfirmations(
@@ -629,6 +659,13 @@ def _held_done(taps: TapRig) -> HeldEdit:
 
     found = taps.w.obligations.get_obligation(taps.ctx, taps.w.obligation_id)
     assert found is not None
+    asked = taps.log.record_owner_message(  # the owner's message the change was asked in
+        taps.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="msg_tap",
+        text="mark the Christmas trip as done",
+    )
     return HeldEdit(
         kind=EditKind.TASK_DONE,
         target=str(found.obligation_id),
@@ -636,6 +673,7 @@ def _held_done(taps: TapRig) -> HeldEdit:
         preview=f"Task done: {found.title}",
         turn_id="turn_tap",
         message_id="msg_tap",
+        derived_from=(f"event:{asked.event_id}",),
     )
 
 
