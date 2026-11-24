@@ -554,3 +554,102 @@ def test_forget_chat_keeps_the_owners_task_and_redacts_an_extracted_one(tmp_path
         assert tuple(extracted_action) == ("cancelled", 1, None)
     finally:
         world.store.close()
+
+
+def test_erasing_a_chat_message_keeps_the_staged_research_of_an_owner_task(
+    tmp_path: Path,
+) -> None:
+    """`_staged_research_of` copied the chat-wide selection of the old triggers (DR1a): erasing a
+    chat message also erased the flight research staged for the owner's task while the task, its
+    title and its reminder stayed. It now skips an owner-authored task like migration 037 does and
+    still takes the research of an extracted obligation of the same chat."""
+    from pa.db.retention import erase_event_body
+    from pa.db.staged_research import research_event_ids
+
+    world = build_world(tmp_path)
+    try:
+        store = world.store
+        owner = ctx(WORLD_OWNER, TrustedChannel.OWNER_CHAT)
+        now = world.clock.now()
+        log = ConversationLog(store, world.clock)
+        log.record_owner_message(
+            owner,
+            connection_id=CONTROL_CONN,
+            chat_id=CONTROL_CHAT,
+            provider_message_id="m1",
+            text="remind me to call the dentist Friday at ten",
+            sent_at=now,
+        )
+        task = world.obligations.create_owner_authored(
+            owner,
+            connection_id=CONTROL_CONN,
+            chat_id=CONTROL_CHAT,
+            message_id="m1",
+            title="Call the dentist",
+            due=TimeWindow(
+                end=now + timedelta(days=2), zone="Europe/Brussels", label=LABEL, uncertain=False
+            ),
+            at=now,
+            now=now,
+        ).obligation
+        with store.writer.transaction() as conn:
+            conn.execute(
+                "INSERT INTO obligations (obligation_id, owner_id, creation_key, connection_id,"
+                " resource_id, kind, title, state, tentative, due_json, evidence_json, revision,"
+                " next_action, closure, receipt_id, created_at, updated_at)"
+                " VALUES ('obl_extracted', ?, ?, ?, ?, 'other', ?, 'active', 0, ?, ?, 1, NULL,"
+                " 'owner_verified', NULL, ?, ?)",
+                (
+                    WORLD_OWNER,
+                    "sha256:" + "f" * 64,
+                    CONTROL_CONN,
+                    CONTROL_CHAT,
+                    TITLE,
+                    json.dumps({"label": LABEL, "uncertain": True}),
+                    json.dumps([_reference("tg:5551") | {"source_event_id": "evt_not_a_chat_one"}]),
+                    STAMP,
+                    STAMP,
+                ),
+            )
+            staged = {
+                name: research_event_ids(WORLD_OWNER, oid, 1)[1:]
+                for name, oid in (("task", task.obligation_id), ("extracted", "obl_extracted"))
+            }
+            for pair in staged.values():
+                for event_id in pair:
+                    conn.execute(
+                        "INSERT INTO source_events (event_id, owner_id, connection_id,"
+                        " connection_generation, provider_id, revision, revision_authority,"
+                        " event_kind, provider_principal, resource_id, anchor_json, observed_at,"
+                        " content_hash, retention) VALUES (?, ?, ?, 1, ?, '1', 'provider_ordered',"
+                        " 'message', 'principal_1', ?, '{}', ?, ?, 'retained')",
+                        (
+                            event_id,
+                            WORLD_OWNER,
+                            CONTROL_CONN,
+                            f"pa_research:read:{event_id}",
+                            CONTROL_CHAT,
+                            STAMP,
+                            content_hash(event_id),
+                        ),
+                    )
+            message = conn.execute(
+                "SELECT event_id FROM source_events WHERE owner_id = ?"
+                " AND provider_id GLOB 'owner_command:chat:*'",
+                (WORLD_OWNER,),
+            ).fetchone()[0]
+
+        erase_event_body(store, owner, message)
+
+        with store.db.reader() as conn:
+            retention = {
+                r[0]: r[1]
+                for r in conn.execute(
+                    "SELECT event_id, retention FROM source_events WHERE event_id LIKE"
+                    " 'evt_research_%'"
+                )
+            }
+        assert {retention[e] for e in staged["task"]} == {"retained"}
+        assert {retention[e] for e in staged["extracted"]} == {"erased"}
+    finally:
+        world.store.close()
