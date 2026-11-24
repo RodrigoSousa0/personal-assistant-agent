@@ -26,7 +26,7 @@ from pa.core.models import (
     TrustedChannel,
     issue_trusted_context,
 )
-from pa.db.connection import SUPPORTED_SCHEMA_VERSION, schema_version
+from pa.db.connection import SUPPORTED_SCHEMA_VERSION, Database, schema_version
 from pa.db.store import Store, open_store
 from pa.memory.chunk_index import ChunkIndex, ChunkQuery
 from pa.memory.chunks import CHUNKER_VERSION, Corpus
@@ -269,7 +269,7 @@ def test_a_database_that_holds_events_migrates_and_then_indexes(
                 "SELECT 1 FROM sqlite_master WHERE name = 'retrieval_chunks'"
             ).fetchone()
     monkeypatch.undo()
-    with open_store(path) as store:
+    with Store(Database(path)) as store:
         with store.db.reader() as conn:
             assert schema_version(conn) == SUPPORTED_SCHEMA_VERSION
             assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

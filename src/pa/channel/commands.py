@@ -107,6 +107,7 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.connection import UPDATE_BACKUP_TEXT, UPDATE_RESTART_TEXT
 from pa.db.jobs import JobRepository
 from pa.db.obligations import find_ids_by_prefix
 from pa.db.retention import dropped_text_notes
@@ -195,6 +196,8 @@ OWNER_SENTENCES = frozenset(
         EXPIRED_APPROVE_TEXT,
         EXPIRED_DENY_TEXT,
         STALE_APPROVAL_TEXT,
+        UPDATE_RESTART_TEXT,
+        UPDATE_BACKUP_TEXT,
     }
 )
 _SNOOZE_EXAMPLE = (

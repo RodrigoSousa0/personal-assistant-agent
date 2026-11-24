@@ -257,7 +257,7 @@ def test_the_flag_alone_shows_nothing_a_sentence_must_be_registered(w: World) ->
 
     assert last_reply(w) == REFUSAL_TEXT[ErrorCategory.RATE_LIMITED]
     assert MARKER not in last_reply(w)
-    assert STALE_TASK_TEXT in OWNER_SENTENCES and len(OWNER_SENTENCES) == 6
+    assert STALE_TASK_TEXT in OWNER_SENTENCES and len(OWNER_SENTENCES) == 8  # DR1c added two
 
 
 def test_an_exception_from_a_library_is_never_shown_to_the_owner(rig: Rig) -> None:

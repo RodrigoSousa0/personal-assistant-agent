@@ -22,6 +22,37 @@ from pa.db.writer import Writer
 
 BUSY_TIMEOUT_MS = 5_000
 
+# The two sentences of the update path (DR1c). The openers raise them as `owner_visible` errors, so
+# the English text is a constant that `pa.channel.commands.OWNER_SENTENCES` registers; the
+# Portuguese text sits beside it, keyed by language. They live here, with the pending-migration
+# check, so the database layer needs nothing from the chat side. Neither names a path, an
+# account or a version.
+UPDATE_RESTART_TEXT = (
+    "John AI was updated and needs one restart to finish. Close the running John AI (or sign out "
+    "of Windows and back in), then start it with `john run`. Your data is backed up first."
+)
+UPDATE_BACKUP_TEXT = (
+    "John AI could not back up your data before updating it, so nothing was changed. Run "
+    "`john doctor`."
+)
+UPDATE_SENTENCES: dict[str, dict[str, str]] = {
+    "restart": {
+        "en": UPDATE_RESTART_TEXT,
+        "pt": (
+            "O John AI foi atualizado e precisa de ser reiniciado uma vez para terminar. Fecha o "
+            "John AI que está a correr (ou termina a sessão do Windows e volta a entrar) e "
+            "inicia-o com `john run`. Os teus dados são guardados primeiro."
+        ),
+    },
+    "backup": {
+        "en": UPDATE_BACKUP_TEXT,
+        "pt": (
+            "O John AI não conseguiu fazer cópia de segurança dos teus dados antes de os "
+            "atualizar, por isso nada foi alterado. Corre `john doctor`."
+        ),
+    },
+}
+
 
 @dataclass(frozen=True, slots=True)
 class Migration:
@@ -139,17 +170,34 @@ def migrate(conn: sqlite3.Connection) -> None:
 
 
 class Database:
-    """A migrated database file: the one writer plus short-lived read-only connections."""
+    """A migrated database file: the one writer plus short-lived read-only connections.
 
-    def __init__(self, path: Path) -> None:
+    `migrate=False` is for the openers that must not upgrade an existing database on their own
+    (DR1c): a new or empty file is still migrated, but one that sits at an older schema is left
+    as it is and reported in `pending` as `(found, supported)`. The opener then either refuses,
+    or (only `open_runtime_store`, which holds the instance lock) backs up and calls `upgrade`.
+    """
+
+    def __init__(self, path: Path, *, migrate: bool = True) -> None:
         self.path = path
         write_conn = connect(path)
+        self._write_conn = write_conn
+        self.pending: tuple[int, int] | None = None
         try:
-            migrate(write_conn)
+            found = schema_version(write_conn)
+            if not migrate and 0 < found < SUPPORTED_SCHEMA_VERSION:
+                self.pending = (found, SUPPORTED_SCHEMA_VERSION)
+            elif migrate or found == 0:
+                self.upgrade()
         except BaseException:
             write_conn.close()
             raise
         self.writer = Writer(write_conn)
+
+    def upgrade(self) -> None:
+        """Apply every pending migration in one transaction (a no-op when current)."""
+        migrate(self._write_conn)
+        self.pending = None
 
     @contextmanager
     def reader(self) -> Iterator[sqlite3.Connection]:

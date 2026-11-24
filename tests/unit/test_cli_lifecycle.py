@@ -36,6 +36,12 @@ def posix(tmp_path: Path) -> Rig:
     return Rig(tmp_path, windows=False)
 
 
+@pytest.fixture
+def win(tmp_path: Path) -> Rig:
+    """The Windows layout, which runs on every host (the POSIX one needs symlinks)."""
+    return Rig(tmp_path, windows=True)
+
+
 def context(
     rig: Rig,
     data: Path,
@@ -99,11 +105,30 @@ def test_update_when_nothing_is_new_says_so(posix: Rig, tmp_path: Path) -> None:
     assert code == 0 and out == f"✓ John AI is up to date. ({NEW[:7]})\n"
 
 
-def test_update_warns_that_a_running_john_keeps_the_old_version(posix: Rig, tmp_path: Path) -> None:
-    posix.installed(commit=OLD)
-    git_state(posix, behind=1, heads=(OLD, NEW))
-    _, out = update_screen(posix, tmp_path, running=True)
-    assert "keeps running the old version until you restart it" in out
+def test_update_tells_a_running_john_to_restart_and_never_opens_the_database(
+    win: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    win.installed(commit=OLD)
+    git_state(win, behind=1, heads=(OLD, NEW))
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("john update must not open the database")
+
+    monkeypatch.setattr("pa.db.store.open_store", forbidden)
+    monkeypatch.setattr("pa.db.connection.Database", forbidden)
+    monkeypatch.setattr("pa.db.store.Database", forbidden)
+    _, out = update_screen(win, tmp_path, running=True)
+    text = flat(out)
+    assert "John AI is running and must be restarted to finish the update." in text
+    assert "Your data is backed up and upgraded at the next start." in text
+    assert "keeps running the old version" not in text
+
+
+def test_update_when_john_is_not_running_adds_no_restart_line(win: Rig, tmp_path: Path) -> None:
+    win.installed(commit=OLD)
+    git_state(win, behind=1, heads=(OLD, NEW))
+    _, out = update_screen(win, tmp_path, running=False)
+    assert "restarted" not in out and "running" not in out
 
 
 def test_update_check_reports_without_changing_anything(posix: Rig, tmp_path: Path) -> None:

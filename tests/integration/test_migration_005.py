@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from pa.db.connection import _statements, connect, load_migrations
-from pa.db.store import open_store
+from pa.db.connection import Database, _statements, connect, load_migrations
+from pa.db.store import Store, open_store
 
 STAMP = "2026-10-23T00:00:00.000000Z"
 HASH = "sha256:" + "c" * 64
@@ -57,7 +57,7 @@ def test_upgrade_backfills_existing_source_and_is_idempotent(tmp_path: Path) -> 
     seed(conn)
     conn.close()
     for _ in range(2):
-        with open_store(path) as store, store.db.reader() as reader:
+        with Store(Database(path)) as store, store.db.reader() as reader:
             assert matches(reader, "searchable") == 1
             assert reader.execute("SELECT count(*) FROM retrieval_documents").fetchone()[0] == 1
 

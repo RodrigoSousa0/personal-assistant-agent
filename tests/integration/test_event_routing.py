@@ -41,7 +41,7 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.db import connection as db_connection
-from pa.db.connection import _statements, connect, load_migrations
+from pa.db.connection import Database, _statements, connect, load_migrations
 from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
 from pa.ingest.retraction import reapply_retractions
@@ -372,7 +372,7 @@ def legacy_store(path: Path) -> None:
 def test_events_stored_before_019_keep_their_flags_heads_and_retractions(tmp_path: Path) -> None:
     path = tmp_path / "legacy.db"
     legacy_store(path)
-    with open_store(path) as store:  # applies migration 019
+    with Store(Database(path)) as store:  # applies migration 019
         by_id = {e.event_id: e for e in store.events.list_events(ctx())}
 
         def flags(event_id: str) -> tuple[bool, bool, str | None]:
@@ -452,7 +452,7 @@ def test_the_migration_applies_to_an_empty_schema_18_and_leaves_no_foreign_key_v
             conn.execute(statement)
         conn.execute("INSERT INTO schema_version VALUES (?, ?)", (migration.version, STAMP))
     conn.close()
-    with open_store(path) as store, store.db.reader() as reader:
+    with Store(Database(path)) as store, store.db.reader() as reader:  # an old schema: migrate it
         assert reader.execute("PRAGMA foreign_key_check").fetchall() == []
         version = reader.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
         assert version == len(db_connection.load_migrations())

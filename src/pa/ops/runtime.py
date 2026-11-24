@@ -143,7 +143,7 @@ from pa.memory.notes import OwnerNotes
 from pa.memory.owner_profile import OwnerProfile
 from pa.obligations.staleness import expire_unanswered, tidy_stale_on_arrival
 from pa.ops.ask_compose import ChatParts, answer_chat
-from pa.ops.backup import create_backup, instance_lock, list_backups
+from pa.ops.backup import backup_before_upgrade, create_backup, instance_lock, list_backups
 from pa.ops.config import Settings
 from pa.ops.deletion_manifest import (
     MANIFEST_FILE_NAME,
@@ -728,8 +728,19 @@ def open_runtime_store(
     secrets = parts.secrets if parts.secrets is not None else open_windows_secret_store()
     manifest = open_deletion_manifest(settings.data_dir / MANIFEST_FILE_NAME, secrets)
     existing = db_path.exists() and db_path.stat().st_size > 0
-    store = Store(Database(db_path), manifest)
+    database = Database(db_path, migrate=False)
+    store = Store(database, manifest)
     stack.callback(store.close)
+    if database.pending is not None:
+        # The one place an existing database is upgraded (DR1c): the lock is held, so no other
+        # John AI process has it open, and the restorable copy comes first. A failed backup
+        # raises before the migration, so nothing has changed.
+        found, supported = database.pending
+        backup_before_upgrade(
+            store, settings.data_dir / "backups", now=now, keep=settings.run_backup_keep
+        )
+        _LOG.info("database schema upgrade: version %d to %d, backup taken first", found, supported)
+        database.upgrade()
     if manifest.unusable_entries:
         _LOG.warning(
             "the deletion manifest key was replaced: %d earlier entries no longer match, so "

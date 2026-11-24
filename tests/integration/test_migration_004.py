@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from pa.db.connection import _statements, connect, load_migrations
-from pa.db.store import open_store
+from pa.db.connection import Database, _statements, connect, load_migrations
+from pa.db.store import Store, open_store
 
 STAMP = "2026-10-23T00:00:00.000000Z"
 HASH = "sha256:" + "c" * 64
@@ -91,7 +91,7 @@ def test_upgrade_from_populated_v3_preserves_source_and_durable_job(tmp_path: Pa
         (STAMP, STAMP),
     )
     conn.close()
-    with open_store(path) as store, store.db.reader() as conn:
+    with Store(Database(path)) as store, store.db.reader() as conn:
         assert conn.execute("SELECT body FROM source_bodies").fetchone()[0] == (
             "synthetic private evidence"
         )

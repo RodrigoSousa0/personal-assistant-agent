@@ -201,7 +201,8 @@ def run_update(ui: Ui, ctx: LifecycleContext, *, check: bool = False) -> int:
         if ctx.running():
             ui.note(
                 Marker.ATTENTION,
-                "John AI is running, and keeps running the old version until you restart it.",
+                "John AI is running and must be restarted to finish the update. Your data is "
+                "backed up and upgraded at the next start.",
             )
     else:
         ui.note(Marker.DONE, "John AI is up to date.", f" ({after})")
