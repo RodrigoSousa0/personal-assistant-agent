@@ -169,13 +169,43 @@ backup file name pattern, the versions before and after, and the restore result.
 
 ## Implementer report
 
-- Slice / branch / base → head commit:
+- Slice / branch / base → head commit: DR1c / `slice/dr1c-update-safety` / `c5b81e0` (integration/teacher-improvements) → see `git log` (implementation commit `90297cf`, plus a report commit).
 - Files changed:
-- Contracts consumed / changes requested:
-- Commands run (real output tails):
-- Acceptance evidence (item → test):
-- Failure cases covered / not covered:
+  - `src/pa/db/connection.py`: `Database(path, *, migrate=True)`, `pending`, `upgrade()`; the sentences `UPDATE_RESTART_TEXT`, `UPDATE_BACKUP_TEXT` and the EN/PT dict `UPDATE_SENTENCES`.
+  - `src/pa/db/store.py`: `open_store` never migrates an existing database; refuses a pending one.
+  - `src/pa/ops/backup.py`: `backup_before_upgrade` (wraps `create_backup`, any failure becomes the backup sentence); restore's live open uses `migrate=False`.
+  - `src/pa/ops/runtime.py`: `open_runtime_store` only: backup, one log line, then `upgrade()`.
+  - `src/pa/channel/commands.py`: the two sentences registered in `OWNER_SENTENCES`.
+  - `src/pa/cli/lifecycle.py`: `john update` restart wording.
+  - `tests/unit/test_owner_visible_errors.py`: the literal-or-constant guard accepts a name that `commands` also holds as a string (the sentences are imported, not local).
+  - Tests: `tests/integration/test_update_safety.py` (new, 15 tests), `tests/policy/test_database_constructors.py` (new, 3), `tests/unit/test_cli_lifecycle.py`, `tests/integration/test_owner_replies.py` (sentence count 6 → 8), and ten migration tests (`test_event_routing`, `test_migration_002/004/005/006/007/008/009/016`) that upgrade an old schema now use `Store(Database(path))` instead of `open_store`.
+  - `docs/delivery/traceability.toml`: D2.3 and D11.6 test lists.
+- Contracts consumed / changes requested: none to core, schema, migrations, `pyproject.toml` or policy. No new `ErrorCategory` (`source_unavailable`). The sentences sit in `pa.db.connection` rather than `pa.channel`, because `tests/policy/test_evaluation_closure.py` forbids a module reachable from `pa.evaluation` importing a chat module.
+- Commands run (real output tails): see the orchestrator summary; ruff check "All checks passed!", ruff format --check "1001 files already formatted", pyright "0 errors, 0 warnings, 0 informations" (exit 0), `test_update_safety.py` 15 passed; `uv run pytest tests/unit tests/policy tests/contract -q` ran once in full: 7809 passed, 152 skipped, 1 failed (`test_owner_visible_errors.py::test_there_are_owner_visible_errors_and_each_message_is_a_literal`, my sentence constant is imported not local), fixed by letting the guard accept a name that `commands` also holds as a string; after the fix `test_owner_visible_errors.py`, `tests/policy` and `test_update_safety.py` re-ran: 389 passed, exit 0. The brief integration `-k` subset ran once: 754 passed, 10 failed (the nine old-schema migration tests above, all fixed and re-run: 269 passed); the whole integration directory was not run.
+- Acceptance evidence (item → test, all in `tests/integration/test_update_safety.py` unless noted):
+  1. `test_open_store_refuses_a_pending_upgrade_while_another_process_holds_the_lock` (real subprocess holder, sha256 of db and -wal, holder reads 35 before and after)
+  2. `test_open_store_still_refuses_with_no_holder_only_the_runtime_store_upgrades`
+  3. `test_the_runtime_store_backs_up_first_then_migrates_and_logs_only_the_versions` (backup `<UTC stamp>Z.db` plus `.sidecar` seen at the moment `migrate` starts; sidecar schema 35; live 36; one log line "database schema upgrade: version 35 to 36, backup taken first")
+  4. `test_that_backup_restores_with_the_same_rows_and_reopening_migrates_once` (non-empty manifest: sidecar sequence is above 0 and at most the live one)
+  5. `test_a_backup_folder_that_cannot_be_made_...`, `test_a_timestamp_collision_...`, `test_a_backup_folder_inside_the_repository_...`, `test_a_store_without_its_manifest_...` (sha256 of db and -wal unchanged)
+  6. `test_a_new_empty_database_is_migrated_by_both_openers_with_no_backup`
+  7. `test_a_current_database_opens_beside_a_holder_with_no_lock_call_and_no_backup` (lock spy patched into every module that imported `instance_lock`: zero calls)
+  8. `test_a_newer_database_is_refused_as_before_with_no_lock_and_no_backup`
+  9. `test_two_john_run_starts_at_once_exactly_one_backs_up_and_migrates` (two real processes, file barrier)
+  10. `test_a_migration_that_raises_rolls_back_keeps_the_backup_and_a_retry_succeeds`
+  11. `test_restore_migrates_its_building_copy_but_never_the_live_file` (live behind: refused with the restart sentence, db and -wal unchanged) and, for the building copy, item 4's restore ending at version 36
+  12. `tests/unit/test_cli_lifecycle.py::test_update_tells_a_running_john_to_restart_and_never_opens_the_database` and `test_update_when_john_is_not_running_adds_no_restart_line` (Windows layout, so it runs on this host)
+  13. `test_both_sentences_exist_in_english_and_portuguese_and_name_no_path_or_account`
+  14. `tests/policy/test_database_constructors.py` (three tests, one proving a new `Database(` by name or attribute is seen)
+- Failure cases covered / not covered: all named cases are covered. Not seen failing on the old code: the tests of `test_update_safety.py` were written before the code but first ran as a collection `ImportError` (`backup_before_upgrade`), so I did not watch each fail on its own assertion; the lifecycle and policy tests were each seen failing for their own reason first (old wording; `migrate=False` missing).
 - Limitations, assumptions, open questions:
+  - Item 4 vs item 11 conflict in the brief: the building copy migrates, so `restore_backup` of the version-35 backup installs a database at the supported version, not 35. I tested that the backup file is at 35, that rows are identical after restore, that version rows are one per version, and that a later `open_runtime_store` changes nothing. "Restored to 35, then migrated once" cannot hold unless the building copy stops migrating (a change to item 11); not done.
+  - Item 8: `open_runtime_store` takes the instance lock before it opens the database (and `take_instance_lock` is frozen), so a newer database there is refused with `invalid_input` and no backup, but the lock was taken; "no lock" is proven for `open_store` only.
+  - Item 7: `john status`, `john doctor` and the session do their own existing lock probe (`run_status`, `doctor`, `program.py`), unchanged. The test proves the shared funnel (`open_store` and `Database(migrate=False)`) takes no lock and works beside a holder; it does not drive each CLI command.
+  - A backup that fails after `create_backup`'s own `checkpoint()` (a disk error in the copy) has checkpointed the live files; none of the named causes does (they fail before it). The test for an unwritable folder uses a path whose parent is a file, not a read-only folder (not reliable on Windows).
+  - The backup goes to `settings.data_dir / "backups"` with `settings.run_backup_keep`, like the scheduled one; with `keep` low the pre-migration backup can be pruned by later backups (as the brief says).
+  - Existing tests changed on purpose: nine migration tests and the `OWNER_SENTENCES` count. `test_run_supervisor`, `test_backup_restore`, `test_deletion_manifest`, `test_manifest_hardening`, `test_store` and `test_sources_command` passed unchanged.
+  - Not verified: a real two-process `john update` over a live `john run` (owner step on the laptop); the full integration directory (only the brief's `-k` subset plus the migration, store, restore and owner-reply files were run).
 
 ## Review
 
