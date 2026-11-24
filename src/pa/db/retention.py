@@ -431,7 +431,15 @@ def _staged_research_of(
     this event or belongs to its chat. Only the IDs: whether they exist is checked by the caller."""
     obligations = conn.execute(
         "SELECT obligation_id, revision FROM obligations WHERE owner_id = ? AND ("
-        " (connection_id = ? AND resource_id = ?) OR EXISTS ("
+        " (connection_id = ? AND resource_id = ?"
+        # Not a task the owner created (migration 037, `is_owner_authored`): its evidence is only
+        # owner-task events, and a reference with no provider ID is not the owner's. GLOB, not
+        # LIKE, because `_` is a LIKE wildcard.
+        "  AND NOT (json_array_length(obligations.evidence_json) > 0 AND NOT EXISTS ("
+        "   SELECT 1 FROM json_each(obligations.evidence_json) AS owned"
+        "   WHERE NOT (coalesce(json_extract(owned.value, '$.provider_id'), '')"
+        "    GLOB 'owner_command:task:*'))))"
+        " OR EXISTS ("
         "  SELECT 1 FROM json_each(obligations.evidence_json) AS evidence"
         "  WHERE json_extract(evidence.value, '$.source_event_id') = ?))",
         (ctx.owner_id, row["connection_id"], row["resource_id"], event_id),

@@ -78,7 +78,7 @@ from pa.db.store import Store
 from pa.memory.conversation import ConversationLog
 from pa.memory.notes import Note, NoteSource, OwnerNotes
 from pa.obligations.reminders import snooze_reminder
-from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
+from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_open
 from pa.ops.logging import log_activity
 from pa.web.confirm import Binding, ConfirmationBook
 
@@ -229,8 +229,8 @@ def _apply_task(
         )
         word = "accepted" if accept else "dismissed"
         return [object_line(f"task_{word}", decided.title, language)]
-    if not accept and is_owner_authored(task):
-        cancelled = service.cancel_owner_authored(
+    if not accept and is_open(task.state):
+        cancelled = service.dismiss_open_task(
             ctx, task.obligation_id, expected_revision=task.revision, now=now
         )
         return [object_line("task_dismissed", cancelled.title, language)]

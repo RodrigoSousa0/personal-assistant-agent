@@ -120,7 +120,6 @@ from pa.obligations.service import (
     COMPLETABLE_STATES,
     ObligationService,
     is_open,
-    is_owner_authored,
 )
 from pa.ops.run_status import RuntimeView, read_run_view
 
@@ -615,10 +614,10 @@ class OwnerCommandHandler:
         if (
             decision.kind is ObligationDecisionKind.DISMISS
             and obligation.state is not ObligationState.PROPOSED
-            and is_owner_authored(obligation)
             and is_open(obligation.state)
         ):
-            # The undo of "remind me to ...": a task the owner asked for is taken back.
+            # An open task the owner no longer wants, whether they asked for it ("remind me
+            # to ...") or it was read from a message: it is taken back and stays closed.
             return self._take_back(ctx, service, obligation, now)
         if obligation.state is not ObligationState.PROPOSED:
             return _warning(
@@ -750,7 +749,7 @@ class OwnerCommandHandler:
         ctx: TrustedContext, service: ObligationService, obligation: Obligation, now: datetime
     ) -> CommandResult:
         try:
-            gone = service.cancel_owner_authored(
+            gone = service.dismiss_open_task(
                 ctx, obligation.obligation_id, expected_revision=obligation.revision, now=now
             )
         except PaError as exc:

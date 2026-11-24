@@ -728,3 +728,36 @@ def test_the_owners_no_tap_changes_nothing(taps: TapRig) -> None:
     taps.tap(buttons[ButtonKind.EDIT_YES])  # the request is over: the yes does nothing now
     taps.poll()
     assert state_of_tap(taps) is ObligationState.ACTIVE
+
+
+async def test_a_task_from_a_message_can_be_dismissed_from_chat_with_one_tap(rig: ChatRig) -> None:
+    """DR1a (deep review F6): the dismissal was refused before it was ever held ("nothing to
+    decide"), so an extracted task could only be finished with `/done`. It is now held for one tap
+    and the tap cancels it through the same service as `/dismiss`, which makes the closure stick."""
+    script = Script(
+        [
+            READ_TASKS,
+            lambda shown: Call(
+                "task_update", {"task": alias_of(shown, FROM_MESSAGES), "action": "dismiss"}
+            ),
+            "ok",
+        ]
+    )
+    asked = rig.message("owner_msg", "drop the Christmas trip")
+    result = await rig.turn(script, "drop the Christmas trip", message_event=asked)
+    assert "error: invalid_input" not in script.shown[2]
+    assert "needs_confirmation" in script.shown[2]
+    assert state_of(rig, rig.world.obligation_id) is ObligationState.ACTIVE  # nothing yet
+    (edit,) = result.edits
+
+    from pa.channel.edit_confirm import ChatEdits
+
+    edits = ChatEdits(rig.clock)
+    code = edits.hold(rig.binding(), edit)
+    dismissed = edits.confirm(owner_ctx(), rig.world.store, rig.clock, rig.binding(), code)
+    assert dismissed.applied
+    assert state_of(rig, rig.world.obligation_id) is ObligationState.CANCELLED
+    history = rig.env.obligations.history(owner_ctx(), rig.world.obligation_id)
+    assert history[-1].reason == "owner_dismissed"
+    again = edits.confirm(owner_ctx(), rig.world.store, rig.clock, rig.binding(), code)
+    assert not again.applied  # one use
