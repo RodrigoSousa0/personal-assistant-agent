@@ -21,9 +21,9 @@ from pa.appserver.auth import (
     LOGIN_TTL,
     LoginCodes,
     Sessions,
+    bearer_token,
     host_allowed,
     origin_allowed,
-    session_cookie,
 )
 from pa.core.clock import VirtualClock
 
@@ -94,30 +94,13 @@ def test_a_wrong_code_is_refused_and_does_not_burn_the_real_one(tmp_path: Path) 
     assert store.redeem(code) is True  # the positive twin: the real code still works
 
 
-def test_five_wrong_attempts_lock_sign_in_for_fifteen_minutes_then_it_opens(
+def test_nothing_counts_wrong_attempts_so_a_flood_never_locks_the_real_code(
     tmp_path: Path,
 ) -> None:
-    store, clock = codes(tmp_path)
+    store, _ = codes(tmp_path)
     code = store.mint()
-    for n in range(auth.FAILURE_LIMIT):
+    for n in range(50):
         assert store.redeem(f"wrong-{n}") is False
-
-    assert store.redeem(code) is False  # locked: even the real code is refused
-    clock.advance(auth.LOCKOUT - timedelta(seconds=1))
-    assert store.redeem(code) is False
-
-    fresh = store.mint()  # the first code expired during the lock; a new one works after it
-    clock.advance(timedelta(seconds=2))
-    assert store.redeem(fresh) is True
-
-
-def test_attempts_spread_over_more_than_ten_minutes_do_not_lock(tmp_path: Path) -> None:
-    store, clock = codes(tmp_path)
-    for n in range(auth.FAILURE_LIMIT - 1):
-        store.redeem(f"wrong-{n}")
-        clock.advance(timedelta(minutes=3))
-    code = store.mint()
-    store.redeem("one-more")  # the oldest attempts are out of the window by now
 
     assert store.redeem(code) is True
 
@@ -237,7 +220,7 @@ def test_a_session_is_random_and_only_its_hash_is_kept() -> None:
     assert first not in repr(vars(sessions)) and second not in repr(vars(sessions))
 
 
-def test_a_session_slides_with_use_and_ends_after_thirty_idle_days() -> None:
+def test_a_session_slides_with_use_ends_after_thirty_idle_days_and_after_ninety_in_all() -> None:
     clock = VirtualClock(T0)
     sessions = Sessions(clock)
     token = sessions.open()
@@ -245,9 +228,15 @@ def test_a_session_slides_with_use_and_ends_after_thirty_idle_days() -> None:
     clock.advance(timedelta(days=29))
     assert sessions.valid(token)  # used on day 29: the idle clock restarts
     clock.advance(timedelta(days=29))
-    assert sessions.valid(token)
+    assert sessions.valid(token)  # day 58
+    clock.advance(timedelta(days=29))
+    assert sessions.valid(token)  # day 87
+    clock.advance(timedelta(days=4))
+    assert not sessions.valid(token)  # day 91: used every time, but 90 days is the end
+
+    idle = sessions.open()
     clock.advance(auth.SESSION_IDLE + timedelta(seconds=1))
-    assert not sessions.valid(token)
+    assert not sessions.valid(idle)
 
 
 def test_closing_a_session_ends_it_and_a_stranger_token_is_never_valid() -> None:
@@ -316,13 +305,14 @@ def test_a_missing_or_doubled_host_header_is_refused() -> None:
 def test_origin_must_be_the_apps_own_and_null_is_refused() -> None:
     own = f"http://127.0.0.1:{PORT}".encode()
     assert origin_allowed([own], [], PORT)
-    assert origin_allowed([f"http://localhost:{PORT}".encode()], [b"cross-site"], PORT)
+    assert origin_allowed([f"http://localhost:{PORT}".encode()], [b"same-origin"], PORT)
+    assert not origin_allowed([own], [b"same-site"], PORT)  # a good Origin cannot excuse the fetch
     for bad in (b"null", b"http://evil.example", f"https://127.0.0.1:{PORT}".encode(), b""):
         assert not origin_allowed([bad], [], PORT)
     assert not origin_allowed([own, own], [], PORT)
 
 
-def test_without_an_origin_only_a_not_cross_site_request_passes() -> None:
+def test_without_an_origin_only_a_same_origin_or_unmarked_request_passes() -> None:
     assert origin_allowed([], [], PORT)
     assert origin_allowed([], [b"same-origin"], PORT)
     assert origin_allowed([], [b"none"], PORT)
@@ -330,15 +320,24 @@ def test_without_an_origin_only_a_not_cross_site_request_passes() -> None:
     assert not origin_allowed([], [b"same-site"], PORT)
 
 
-def test_exactly_one_session_cookie_is_read() -> None:
-    assert session_cookie([b"john_session=abc"]) == "abc"
-    assert session_cookie([b"x=1; john_session=abc; y=2"]) == "abc"
-    assert session_cookie([]) is None
-    assert session_cookie([b"other=1"]) is None
-    assert session_cookie([b"john_session=a; john_session=b"]) is None
-    assert session_cookie([b"john_session=a", b"john_session=b"]) is None
-    assert session_cookie([b"john_session=\xc3\xa9"]) is None  # not ASCII
-    assert session_cookie([b'john_session="abc"']) == '"abc"'  # quotes are part of the value
+def test_exactly_one_bearer_token_is_read() -> None:
+    assert bearer_token([b"Bearer abc"]) == "abc"
+    assert bearer_token([b"bearer abc"]) == "abc"
+    assert bearer_token([]) is None
+    assert bearer_token([b"Basic abc"]) is None
+    assert bearer_token([b"Bearer"]) is None
+    assert bearer_token([b"Bearer "]) is None
+    assert bearer_token([b"Bearer a b"]) is None
+    assert (
+        bearer_token(
+            [
+                b"Bearer abc ",
+            ]
+        )
+        is None
+    )
+    assert bearer_token([b"Bearer a", b"Bearer b"]) is None
+    assert bearer_token(["Bearer é".encode()]) is None  # not ASCII
 
 
 def test_the_error_bodies_are_fixed_and_the_contracts_own() -> None:

@@ -142,10 +142,11 @@ H1–H4, P1–P5, F1, R1–R2, L1–L4, J1, Y1, B1, X1, M1–M3), and respect it
 **Decisions after test design** (they settle each point the test design left open):
 1. **Wrong codes (S1, S2).**
    - A wrong code is 401 and does not burn a valid one.
-   - Five wrong attempts within 10 minutes lock sign-in for 15 minutes (injected clock), with the
-     same 401 body.
+   - There is no lockout and nothing counts wrong codes (changed after the security review: a
+     lockout only let a local program deny the owner a sign-in, and the code is 256 bits). Test:
+     `test_wrong_codes_are_401_and_nothing_locks_sign_in`.
    - Verify and delete take the same OS lock as minting, so two posts of one valid code give one
-     204 and one 401.
+     200 and one 401.
 2. **Expiry (S3).** A code is valid while `now < expires_at`, so the boundary is exclusive.
 3. **Origin and CSRF (H2).** On `POST` and `DELETE /api/v1/session`:
    - an `Origin` other than `http://127.0.0.1:<port>` or `http://localhost:<port>`, including
@@ -300,3 +301,37 @@ J1 (`john app`, Edge discovery), Y1 (logs), B1 (build), X1 (policy file), M1 to 
    message beyond a dropped body, the document-example contract test, real DNS rebinding.
 6. The unit, contract and policy suites were run in alphabetical chunks of the test folder (a whole
    background run did not finish in 40 minutes here); every chunk passed, but not as one command.
+
+### Fixes after review
+
+Merged `integration/john-app` (724312f, APP-2 and the bearer-token contract) first. Each new test
+below was run against the pre-fix code and failed (19 of the 20 new server tests; the 20th, the
+static shell needs no origin rule, was a regression guard). The client token test was written after
+the client change and was not seen failing.
+1. Bearer tokens: `test_sign_in_answers_a_bearer_token_and_never_sets_a_cookie`,
+   `test_every_api_route_but_sign_in_needs_the_bearer_token_and_a_cookie_is_ignored`,
+   `test_sign_out_revokes_the_token`, `test_a_token_lives_thirty_days_from_last_use_and_ninety_in_all`
+   (and the unit session test). Client: `app/src/api/client.ts` stores the token in `localStorage`
+   (try/catch), sends it on every call, clears it on any 401 and on sign-out; `app/src/token.test.ts`.
+   Static build and `build_info.py` regenerated.
+2. Origin rule on every `/api` call: `test_the_origin_rule_covers_every_api_call_even_a_read_with_a_good_token`
+   (`Origin http://127.0.0.1:3000` with `Sec-Fetch-Site: same-site` on a GET is 403).
+3. No lockout: `test_wrong_codes_are_401_and_nothing_locks_sign_in`, unit
+   `test_nothing_counts_wrong_attempts_so_a_flood_never_locks_the_real_code`; decision 1 above updated.
+4. Guarded setup: `test_setup_that_raises_is_a_health_line_and_the_supervisor_runs_on`
+   (`app: could not start`).
+5. Limits: `test_the_server_limits_concurrency_and_header_size` (`limit_concurrency=64`,
+   `h11_max_incomplete_event_size=16384`; both are `uvicorn.Config` options in 0.54, and the second
+   only applies to the h11 parser, so `http="h11"` is set), and
+   `test_an_unfinished_header_over_the_cap_is_refused_on_the_wire` (400). h11 checks the cap only on
+   an incomplete head, so a complete oversized head in one packet is accepted; stated in
+   `docs/operations.md`.
+6. `test_sixteen_kib_of_open_brackets_is_the_same_401_as_any_bad_body` (RecursionError caught).
+7. `john app`: `test_the_listening_file_is_written_when_bound_and_removed_on_stop`,
+   `test_the_supervisor_records_and_removes_the_listening_file`,
+   `test_john_app_refuses_unless_the_listening_file_names_a_live_pid_and_the_port`,
+   `test_john_app_never_asks_the_default_browser` (no `webbrowser` import; no Edge prints the link,
+   exit 0). The pid check uses `OpenProcess` on Windows, never `os.kill(pid, 0)`, which would end
+   the process there.
+8. `tests/conftest.py` sets `PA_APP_ENABLED=false` for every test; the app tests turn it on, on an
+   ephemeral port.

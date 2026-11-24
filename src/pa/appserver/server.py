@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import json
 import logging
+import os
 import socket
 import sys
 from collections.abc import Callable, Generator, Mapping
+from datetime import datetime
 from pathlib import Path
 
 import anyio
@@ -45,15 +48,42 @@ from pa.appserver.auth import (
     SECURITY_HEADERS,
     LoginCodes,
     Sessions,
+    bearer_token,
     host_allowed,
-    session_cookie,
+    origin_allowed,
 )
 from pa.appserver.views import ViewDeps
+from pa.connectors.whatsapp import write_private
 
 _LOG = logging.getLogger(__name__)
 
+MAX_CONNECTIONS = 64
+MAX_HEADER_BYTES = 16384
 HOST = "127.0.0.1"  # a literal: no setting can name another address (APP-4 adds the LAN listener)
 STATIC_DIR = Path(__file__).with_name("static")
+
+
+def listening_file(data_dir: Path) -> Path:
+    """Written by `john run` once the socket is bound, removed when it stops: what `john app`
+    reads to know that the app is really there, and on which port."""
+    return data_dir / "app" / "listening.json"
+
+
+def write_listening(data_dir: Path, port: int, now: datetime) -> None:
+    document = {"port": port, "pid": os.getpid(), "bound_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    write_private(listening_file(data_dir), json.dumps(document))
+
+
+def read_listening(data_dir: Path) -> tuple[int, int] | None:
+    """`(port, pid)` from the file, or None for no file or anything damaged."""
+    try:
+        data = json.loads(listening_file(data_dir).read_text(encoding="utf-8"))
+        port, pid = data["port"], data["pid"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(port, int) or not isinstance(pid, int) or isinstance(port, bool):
+        return None
+    return port, pid
 
 
 def login_file(data_dir: Path) -> Path:
@@ -148,12 +178,15 @@ class _Guard:
             return error_response(413, "large")
         if not is_api:
             return None
+        if not origin_allowed(
+            header_values(scope, b"origin"), header_values(scope, b"sec-fetch-site"), self.port
+        ):
+            return error_response(403, "origin")
         if not self.ready():
             return error_response(503, "starting")
-        method: str = scope["method"]
-        if path == SESSION_PATH and method in {"POST", "DELETE"}:
-            return None  # the session routes check the origin and the code themselves
-        if not self.sessions.valid(session_cookie(header_values(scope, b"cookie"))):
+        if path == SESSION_PATH and scope["method"] == "POST":
+            return None  # signing in needs a code, not a token
+        if not self.sessions.valid(bearer_token(header_values(scope, b"authorization"))):
             return error_response(401, "signin")
         return None
 
@@ -270,6 +303,7 @@ def server_config(app: ASGIApp, port: int, shutdown_grace_s: float) -> uvicorn.C
         host=HOST,
         port=port,
         loop="none",
+        http="h11",  # the only parser whose header-size cap below applies
         ws="none",
         lifespan="off",
         interface="asgi3",
@@ -278,6 +312,8 @@ def server_config(app: ASGIApp, port: int, shutdown_grace_s: float) -> uvicorn.C
         proxy_headers=False,
         server_header=False,
         timeout_keep_alive=5,
+        limit_concurrency=MAX_CONNECTIONS,
+        h11_max_incomplete_event_size=MAX_HEADER_BYTES,
         timeout_graceful_shutdown=max(1, int(shutdown_grace_s // 2)),
     )
 
@@ -351,4 +387,14 @@ async def serve_app(
             sock.close()
 
 
-__all__ = ["HOST", "STATIC_DIR", "create_app", "login_file", "serve_app", "server_config"]
+__all__ = [
+    "HOST",
+    "STATIC_DIR",
+    "create_app",
+    "listening_file",
+    "login_file",
+    "read_listening",
+    "serve_app",
+    "server_config",
+    "write_listening",
+]

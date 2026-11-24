@@ -13,7 +13,7 @@ import hashlib
 import hmac
 import json
 import secrets
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,16 +22,13 @@ from pa.connectors.whatsapp import write_private
 from pa.core.clock import Clock
 from pa.ops.file_lock import LockBusy, exclusive_file_lock
 
-COOKIE_NAME = "john_session"
 LOGIN_TTL = timedelta(minutes=2)
 # A stored expiry further ahead than the lifetime plus this is a tampered file, not a code.
 LOGIN_SKEW = timedelta(seconds=30)
 SESSION_IDLE = timedelta(days=30)
+SESSION_MAX = timedelta(days=90)
 MAX_SESSIONS = 10_000
 MAX_CODE_CHARS = 256
-FAILURE_LIMIT = 5
-FAILURE_WINDOW = timedelta(minutes=10)
-LOCKOUT = timedelta(minutes=15)
 LOCK_WAIT_S = 5.0
 MAX_BODY_BYTES = 16 * 1024
 
@@ -81,15 +78,13 @@ class LoginCodes:
     """The one live login code of `<data dir>/app/login.json`.
 
     Minting and redeeming take the same operating-system lock, so two posts of one valid code give
-    one success. A wrong code never burns a valid one; five wrong attempts in ten minutes lock
-    redeeming for fifteen (the lock answers like any other wrong code)."""
+    one success. A wrong code never burns a valid one, and nothing counts wrong attempts: the code
+    is 256 bits, and a lockout would only let a local program deny the owner a sign-in."""
 
     def __init__(self, path: Path, clock: Clock) -> None:
         self._path = path
         self._lock_file = path.with_name(path.name + ".lock")
         self._clock = clock
-        self._failures: deque[datetime] = deque()
-        self._locked_until: datetime | None = None
 
     def mint(self) -> str:
         """A new code, replacing any older one. Raises `OSError` when the file cannot be
@@ -104,7 +99,7 @@ class LoginCodes:
     def redeem(self, code: str) -> bool:
         """True once for the live code; the code is spent with the answer."""
         now = self._clock.now()
-        if self._locked(now) or not code or len(code) > MAX_CODE_CHARS:
+        if not code or len(code) > MAX_CODE_CHARS:
             return False
         try:
             with exclusive_file_lock(self._lock_file, timeout_s=LOCK_WAIT_S):
@@ -114,8 +109,6 @@ class LoginCodes:
                     self._path.unlink(missing_ok=True)
         except (LockBusy, OSError):
             return False
-        if not matched:
-            self._fail(now)
         return matched
 
     def _read_live(self, now: datetime) -> str | None:
@@ -136,50 +129,37 @@ class LoginCodes:
             return None
         return digest
 
-    def _locked(self, now: datetime) -> bool:
-        if self._locked_until is None:
-            return False
-        if now < self._locked_until:
-            return True
-        self._locked_until = None
-        self._failures.clear()
-        return False
-
-    def _fail(self, now: datetime) -> None:
-        self._failures.append(now)
-        while self._failures and now - self._failures[0] > FAILURE_WINDOW:
-            self._failures.popleft()
-        if len(self._failures) >= FAILURE_LIMIT:
-            self._locked_until = now + LOCKOUT
-
 
 class Sessions:
-    """Signed-in browsers: the hash of each cookie value and when it was last used."""
+    """Signed-in browsers, by the hash of their bearer token. A token lives 30 days from its last
+    use and 90 days in all, whatever its use."""
 
     def __init__(self, clock: Clock) -> None:
         self._clock = clock
-        self._seen: OrderedDict[str, datetime] = OrderedDict()
+        self._seen: OrderedDict[str, tuple[datetime, datetime]] = OrderedDict()  # (made, last use)
 
     def open(self) -> str:
         token = secrets.token_urlsafe(32)
-        self._seen[_sha256(token)] = self._clock.now()
+        now = self._clock.now()
+        self._seen[_sha256(token)] = (now, now)
         while len(self._seen) > MAX_SESSIONS:
             self._seen.popitem(last=False)  # the one idle the longest
         return token
 
     def valid(self, token: str | None) -> bool:
-        """True while the session was used within the idle limit; using it renews it."""
+        """True while the token is inside both limits; using it renews the idle one."""
         if not token or len(token) > MAX_CODE_CHARS:
             return False
         key = _sha256(token)
-        last = self._seen.get(key)
-        if last is None:
+        found = self._seen.get(key)
+        if found is None:
             return False
+        made, last = found
         now = self._clock.now()
-        if now - last >= SESSION_IDLE:
+        if now - last >= SESSION_IDLE or now - made >= SESSION_MAX:
             del self._seen[key]
             return False
-        self._seen[key] = now
+        self._seen[key] = (made, now)
         self._seen.move_to_end(key)
         return True
 
@@ -209,9 +189,9 @@ def host_allowed(values: Iterable[bytes], port: int) -> bool:
 
 
 def origin_allowed(origins: list[bytes], fetch_site: list[bytes], port: int) -> bool:
-    """The rule for the two session writes. An `Origin` must be the app's own, `null` included
-    in what is refused. Without one (curl, a same-origin fetch that omits it), the request is
-    allowed only when the browser did not mark it cross-site."""
+    """The rule for every `/api` request. An `Origin` must be the app's own (`null` is refused).
+    `Sec-Fetch-Site`, when present, must be `same-origin` or `none`. A request with neither (curl, a
+    same-origin fetch that omits them) passes."""
     if len(origins) > 1 or len(fetch_site) > 1:
         return False
     if origins:
@@ -219,26 +199,25 @@ def origin_allowed(origins: list[bytes], fetch_site: list[bytes], port: int) -> 
             text = origins[0].decode("ascii")
         except UnicodeDecodeError:
             return False
-        return text.lower() in {f"http://{host}" for host in _allowed_hosts(port)}
-    if not fetch_site:
-        return True
+        if text.lower() not in {f"http://{host}" for host in _allowed_hosts(port)}:
+            return False
+    return not fetch_site or fetch_site[0].decode("ascii", "replace").lower() in {
+        "same-origin",
+        "none",
+    }
+
+
+def bearer_token(header_values: Iterable[bytes]) -> str | None:
+    """The token of the one `Authorization: Bearer <token>` header; None for none, several or
+    another scheme."""
+    found = list(header_values)
+    if len(found) != 1:
+        return None
     try:
-        return fetch_site[0].decode("ascii").lower() in {"same-origin", "none"}
+        text = found[0].decode("ascii")
     except UnicodeDecodeError:
-        return False
-
-
-def session_cookie(header_values: Iterable[bytes]) -> str | None:
-    """The one `john_session` value of the `Cookie` headers; None for none or for several (a
-    request that carries two cannot be told apart from an injected one)."""
-    values: list[str] = []
-    for raw in header_values:
-        try:
-            text = raw.decode("ascii")
-        except UnicodeDecodeError:
-            return None
-        for part in text.split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == COOKIE_NAME:
-                values.append(value)
-    return values[0] if len(values) == 1 else None
+        return None
+    scheme, _, token = text.partition(" ")
+    if scheme.lower() != "bearer" or not token or any(c.isspace() for c in token):
+        return None
+    return token

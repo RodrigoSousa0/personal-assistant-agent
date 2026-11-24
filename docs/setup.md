@@ -836,8 +836,8 @@ Open it from another window:
 john app
 ```
 
-`john app` opens an app window (Microsoft Edge when it is installed in its standard folder, else your
-default browser) signed in with a one-time link that works once, for two minutes. If `john run` is
+`john app` opens an app window (Microsoft Edge in its standard folder; otherwise it prints the link
+for you to open) signed in with a one-time link that works once, for two minutes. If `john run` is
 not running it says so and does nothing else; with `--no-open` it prints the link instead. The
 app only reads for now: tasks, memory, sources and what John AI's agents did. Nothing else on your
 network can reach it, and a browser tab on another site cannot either.

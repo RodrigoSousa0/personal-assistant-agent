@@ -14,7 +14,6 @@ import platform
 import subprocess
 import sys
 import tempfile
-import webbrowser
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -1209,29 +1208,50 @@ def _find_edge() -> Path | None:
 
 
 def open_app_window(url: str) -> bool:
-    """An Edge app window on Windows (no tabs, no address bar), else the default browser. True
-    when something was started. The URL is one argument of an argument list, never a shell line.
-    The window uses the owner's default Edge profile, which is acceptable: the cookie is HttpOnly,
-    SameSite=Strict and kept for 127.0.0.1 alone."""
-    if sys.platform == "win32":
-        edge = _find_edge()
-        if edge is not None:
-            try:
-                subprocess.Popen(  # noqa: S603 - a fixed program path and one argument, no shell
-                    [str(edge), f"--app={url}"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    close_fds=True,
-                )
-            except OSError:
-                pass
-            else:
-                return True
-    try:
-        return bool(webbrowser.open(url))
-    except webbrowser.Error:
+    """An Edge app window on Windows (no tabs, no address bar). True when one was started; False
+    when Edge is not in its standard folder, and the caller prints the link instead. There is no
+    fallback to the default browser: `BROWSER` or the registry would choose the program. The URL
+    is one argument of an argument list, never a shell line. The window uses the owner's default
+    Edge profile, which is acceptable: the session is a token kept for this origin alone."""
+    if sys.platform != "win32":
         return False
+    edge = _find_edge()
+    if edge is None:
+        return False
+    try:
+        subprocess.Popen(  # noqa: S603 - a fixed program path and one argument, no shell
+            [str(edge), f"--app={url}"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+    except OSError:
+        return False
+    return True
+
+
+def pid_alive(pid: int) -> bool:
+    """Is there a live process with this ID? (`os.kill(pid, 0)` would end it on Windows.)"""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel = getattr(ctypes, "windll").kernel32  # noqa: B009 - absent off Windows
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except (OSError, OverflowError):
+        return False
+    return True
 
 
 def run_app_command(
@@ -1241,6 +1261,7 @@ def run_app_command(
     say: Callable[[str], None] = print,
     open_window: Callable[[str], bool] = open_app_window,
     held: Callable[[Path], bool] | None = None,
+    alive: Callable[[int], bool] | None = None,
     clock: Clock | None = None,
 ) -> int:
     """`john app`: mint a one-time sign-in link for the running app and open it.
@@ -1256,7 +1277,16 @@ def run_app_command(
         say("The John AI app is off. Set PA_APP_ENABLED=true and restart john run to turn it on.")
         return 1
     db = getattr(args, "db", None) or database_path(settings)
-    if not (held or lock_is_held)(db):
+    from pa.appserver.server import read_listening
+
+    listening = read_listening(settings.data_dir)
+    running = (
+        (held or lock_is_held)(db)
+        and listening is not None
+        and listening[0] == settings.app_port
+        and (alive or pid_alive)(listening[1])
+    )
+    if not running:
         say(
             "John AI is not running, so there is no app to open. "
             f"Start it with {owner_command('run')}."

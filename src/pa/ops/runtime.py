@@ -44,6 +44,7 @@ tests drive it with a virtual clock.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import random
@@ -58,7 +59,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 import anyio
 from anyio.abc import TaskGroup
@@ -1346,6 +1347,7 @@ class Supervisor:
         if detail is None:
             self.health.clear("app")
             log_activity("app", "listening")
+            self._record_listening()
         else:
             self.health.note("app", detail)
             log_activity("app", "not_listening")
@@ -1358,12 +1360,44 @@ class Supervisor:
             TelegramEnvironment(data_dir=self._settings.data_dir, mode=self._settings.mode)
         )
 
+    def _record_listening(self) -> None:
+        from pa.appserver.server import write_listening
+
+        try:
+            write_listening(self._settings.data_dir, self._settings.app_port, self._clock.now())
+        except OSError:
+            _LOG.warning("the app's listening file could not be written")
+
     async def _app_server(self) -> None:
+        from pa.appserver.server import listening_file, serve_app
+
+        s = self._settings
+        try:
+            app = self._build_app()
+        except Exception as exc:  # the app is optional: a faulty setup never stops john run
+            _LOG.warning("the app could not be set up (%s)", type(exc).__name__)
+            self.health.note("app", "could not start")
+            return
+        marker = listening_file(s.data_dir)
+        try:
+            marker.unlink(missing_ok=True)  # a file from a run that died names nobody
+            await serve_app(
+                app,
+                port=s.app_port,
+                shutdown_grace_s=s.run_shutdown_grace_s,
+                stop=self._stop,
+                report=self._app_report,
+            )
+        finally:
+            with contextlib.suppress(OSError):
+                marker.unlink(missing_ok=True)
+
+    def _build_app(self) -> Any:
         # Imported here: the app's views pull in the terminal's view models, which the other loops
         # do not need, and a module-level import would make a cycle through `pa.cli`.
         from pa.agents.roles import ROLE_CARDS
         from pa.appserver.auth import LoginCodes, Sessions
-        from pa.appserver.server import create_app, login_file, serve_app
+        from pa.appserver.server import create_app, login_file
         from pa.appserver.views import ViewDeps
         from pa.ops.run_status import read_run_view
 
@@ -1378,19 +1412,12 @@ class Supervisor:
             minimal=self._app_minimal,
             roles={card.prompt_version: card.role.value for card in ROLE_CARDS.values()},
         )
-        app = create_app(
+        return create_app(
             deps=deps,
             logins=LoginCodes(login_file(s.data_dir), self._clock),
             sessions=Sessions(self._clock),
             port=s.app_port,
             ready=lambda: not self._stopping,
-        )
-        await serve_app(
-            app,
-            port=s.app_port,
-            shutdown_grace_s=s.run_shutdown_grace_s,
-            stop=self._stop,
-            report=self._app_report,
         )
 
     async def _heartbeat_step(self) -> float:

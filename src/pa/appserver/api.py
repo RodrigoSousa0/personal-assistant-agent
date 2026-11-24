@@ -19,14 +19,11 @@ from starlette.types import Scope
 
 from pa.appserver import views
 from pa.appserver.auth import (
-    COOKIE_NAME,
     MAX_BODY_BYTES,
-    SESSION_IDLE,
     LoginCodes,
     Sessions,
+    bearer_token,
     error_body,
-    origin_allowed,
-    session_cookie,
 )
 from pa.appserver.views import ViewDeps
 
@@ -69,12 +66,6 @@ def _document(body: dict[str, object]) -> bytes:
     return json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
-def _cookie(token: str, max_age: int) -> str:
-    # Not `Secure`: the page is plain HTTP on loopback, and a Secure cookie would never be sent.
-    # No `Domain`, so the cookie stays on 127.0.0.1 alone.
-    return f"{COOKIE_NAME}={token}; HttpOnly; Max-Age={max_age}; Path=/; SameSite=Strict"
-
-
 def api_routes(
     *, deps: ViewDeps, logins: LoginCodes, sessions: Sessions, port: int, blocking: BlockingRunner
 ) -> list[Route]:
@@ -103,11 +94,6 @@ def api_routes(
         return await answer(lambda: views.task_detail(deps, task_id))
 
     async def sign_in(request: Request) -> Response:
-        scope = request.scope
-        if not origin_allowed(
-            header_values(scope, b"origin"), header_values(scope, b"sec-fetch-site"), port
-        ):
-            return error_response(403, "origin")
         kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if kind != "application/json":
             return error_response(415, "type")
@@ -120,29 +106,17 @@ def api_routes(
             chunks.append(chunk)
         try:
             document = json.loads(b"".join(chunks).decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):  # a deeply nested body is a bad body like any other
             return error_response(401, "signin")
         code = document.get("code") if isinstance(document, dict) else None
         if not isinstance(code, str) or not await blocking(lambda: logins.redeem(code)):
             return error_response(401, "signin")
-        response = Response(status_code=204)
-        response.headers.append(
-            "set-cookie", _cookie(sessions.open(), int(SESSION_IDLE.total_seconds()))
-        )
-        return response
+        # The token is in the body only: no cookie, so nothing is sent by the browser on its own.
+        return json_response(200, _document({"schema": 1, "token": sessions.open()}))
 
     async def sign_out(request: Request) -> Response:
-        scope = request.scope
-        if not origin_allowed(
-            header_values(scope, b"origin"), header_values(scope, b"sec-fetch-site"), port
-        ):
-            return error_response(403, "origin")
-        sessions.close(session_cookie(header_values(scope, b"cookie")))
-        response = Response(status_code=204)
-        response.headers.append(
-            "set-cookie", _cookie("", 0) + "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
-        )
-        return response
+        sessions.close(bearer_token(header_values(request.scope, b"authorization")))
+        return Response(status_code=204)
 
     routes = [Route(f"/api/v1/{name}", reader(name), methods=["GET"]) for name in READ_VIEWS]
     routes += [

@@ -3195,18 +3195,31 @@ process, so it reads the same store; it calls no model and writes nothing except
   is taken, `john status` shows `app: port 8765 in use` and the other loops keep running; pick another
   port with `PA_APP_PORT` and restart. A stop (Ctrl-C, SIGTERM, Ctrl-Break) closes it within the
   shutdown grace.
-- **Signing in.** `john app` writes the SHA-256 of a fresh code and its expiry (two minutes) to
-  `app/login.json` in the data folder, owner-only, under the OS lock, and opens
-  `http://127.0.0.1:<port>/#login=<code>`. The code sits after the `#`, which a browser never sends,
-  so it is in no request line and no log. The page posts it once to `POST /api/v1/session`; the
-  server compares hashes in constant time, deletes the code and sets an HttpOnly,
-  SameSite=Strict `john_session` cookie for 127.0.0.1. A wrong code never spends the real one, but
-  five wrong ones in ten minutes stop sign-in for fifteen. Sessions live in memory (a restart of
-  `john run` signs the browser out) and end after 30 idle days.
-- **Every request** must name the loopback address in `Host` (else 421), carry the session cookie for
-  `/api` (else 401), and gets no CORS. Responses carry a strict Content-Security-Policy,
-  `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer`; `/api` responses are
-  `no-store`. Nothing logs a code, a cookie, a title or a request.
+- **Signing in.** `john run` writes `app/listening.json` (port, pid, time) in the data folder once its
+  socket is bound and removes it on stop. `john app` refuses unless that file names a live process
+  that holds the instance lock and the configured port; then it writes the SHA-256 of a fresh code
+  and its expiry (two minutes) to `app/login.json`, owner-only, under the OS lock, and opens
+  `http://127.0.0.1:<port>/#login=<code>` in an Edge app window. The code sits after the `#`, which a
+  browser never sends, so it is in no request line and no log. When Edge is not in its standard
+  folder, `john app` prints the link and exits 0; it never asks the default browser (the `BROWSER`
+  variable would choose the program). The page posts the code once to `POST /api/v1/session`; the
+  server compares hashes in constant time, deletes the code and answers
+  `200 {"schema": 1, "token": ...}`. There is no cookie: a browser sends a cookie to every port on
+  `127.0.0.1`, so another local server could receive it. The app keeps the token in `localStorage`
+  (scoped to its own origin) and sends it as `Authorization: Bearer` on every call. A wrong code
+  never spends the real one; nothing counts wrong codes (a lockout would only let a local program
+  deny you the sign-in, and the code is 256 bits). Tokens live in memory (a restart of `john run`
+  signs the browser out) for 30 days from last use and 90 days in all.
+- **Every request** must name the loopback address in `Host` (else 421), pass the origin rule (an
+  `Origin` of this app's own address and a `Sec-Fetch-Site` of `same-origin` or `none`, else 403),
+  carry the bearer token for `/api` (else 401), and gets no CORS. Responses carry a strict
+  Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer`;
+  `/api` responses are `no-store`. Nothing logs a code, a token, a title or a request.
+- **Limits.** The server accepts at most 64 connections at once (`limit_concurrency`) and caps an
+  unfinished request head at 16,384 bytes (`h11_max_incomplete_event_size`, so uvicorn runs its h11
+  parser). A half-open connection is bounded only by these two limits and by uvicorn's 5-second
+  keep-alive; there is no per-client limit, because every client is this computer.
 - **Known and accepted.** While the link is open, the code is visible in the Windows process list
   (the Edge command line) for at most two minutes and works once. The Edge app window uses your
-  default Edge profile.
+  default Edge profile. A complete request head larger than 16 KiB sent in one packet is not
+  refused by the parser; only an unfinished one is.

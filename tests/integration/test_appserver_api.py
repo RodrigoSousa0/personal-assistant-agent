@@ -14,6 +14,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 import signal
 import socket
 import sqlite3
@@ -224,10 +225,11 @@ class Rig:
         return TestClient(self.app, **kwargs)
 
     def sign_in(self, client: TestClient | None = None) -> TestClient:
+        """A client that sends its bearer token on every call, as the app does."""
         client = client or self.client()
-        code = self.logins.mint()
-        response = client.post("/api/v1/session", json={"code": code})
-        assert response.status_code == 204, response.text
+        response = client.post("/api/v1/session", json={"code": self.logins.mint()})
+        assert response.status_code == 200, response.text
+        client.headers["Authorization"] = f"Bearer {response.json()['token']}"
         return client
 
     @property
@@ -236,7 +238,11 @@ class Rig:
 
 
 def settings_for(tmp: Path, **overrides: Any) -> Settings:
-    values: dict[str, Any] = {"mode": RuntimeMode.FIXTURE, "data_dir": tmp / "data"}
+    values: dict[str, Any] = {
+        "mode": RuntimeMode.FIXTURE,
+        "data_dir": tmp / "data",
+        "app_enabled": True,
+    }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue] - runtime-only argument
 
@@ -792,25 +798,13 @@ def test_every_api_path_without_a_cookie_is_the_same_401_and_with_one_it_is_not(
         assert signed.status_code == 200
 
 
-@pytest.mark.parametrize("cookie", ["", "john_session=", "john_session=" + "A" * 10_000, "other=1"])
-def test_a_malformed_cookie_is_the_same_401(rig: Rig, cookie: str) -> None:
-    response = rig.client().get("/api/v1/me", headers={"Cookie": cookie})
+@pytest.mark.parametrize(
+    "header", ["", "Bearer", "Bearer ", "Bearer " + "A" * 10_000, "Token abc", "Bearer a b"]
+)
+def test_a_malformed_authorization_header_is_the_same_401(rig: Rig, header: str) -> None:
+    response = rig.client().get("/api/v1/me", headers={"Authorization": header})
 
     assert response.status_code == 401 and response.json() == UNAUTH
-
-
-def test_two_session_cookies_or_a_quoted_one_are_refused(rig: Rig) -> None:
-    client = rig.sign_in()
-    token = client.cookies["john_session"]
-    alone = rig.client().get("/api/v1/me", headers={"Cookie": f"john_session={token}"})
-    twice = rig.client().get(
-        "/api/v1/me", headers={"Cookie": f"john_session={token}; john_session=other"}
-    )
-    quoted = rig.client().get("/api/v1/me", headers={"Cookie": f'john_session="{token}"'})
-    spaced = rig.client().get("/api/v1/me", headers={"Cookie": f"john_session={token} x"})
-
-    assert alone.status_code == 200
-    assert twice.status_code == quoted.status_code == spaced.status_code == 401
 
 
 BAD_HOSTS = [
@@ -851,7 +845,7 @@ def test_a_code_works_once_and_a_reused_code_is_401(rig: Rig) -> None:
     first = rig.client().post("/api/v1/session", json={"code": code})
     again = rig.client().post("/api/v1/session", json={"code": code})
 
-    assert first.status_code == 204 and again.status_code == 401 and again.json() == UNAUTH
+    assert first.status_code == 200 and again.status_code == 401 and again.json() == UNAUTH
     assert not rig.login_path.exists()
 
 
@@ -861,20 +855,14 @@ def test_an_expired_code_is_401_with_the_injected_clock(rig: Rig) -> None:
 
     assert rig.client().post("/api/v1/session", json={"code": code}).status_code == 401
     fresh = rig.logins.mint()
-    assert rig.client().post("/api/v1/session", json={"code": fresh}).status_code == 204
+    assert rig.client().post("/api/v1/session", json={"code": fresh}).status_code == 200
 
 
-def test_a_wrong_code_does_not_burn_the_real_one_and_five_lock_sign_in(rig: Rig) -> None:
+def test_a_wrong_code_does_not_burn_the_real_one(rig: Rig) -> None:
     code = rig.logins.mint()
     client = rig.client()
     assert client.post("/api/v1/session", json={"code": "nope"}).status_code == 401
-    assert client.post("/api/v1/session", json={"code": code}).status_code == 204
-
-    fresh = rig.logins.mint()
-    for _ in range(5):
-        assert client.post("/api/v1/session", json={"code": "nope"}).status_code == 401
-    locked = client.post("/api/v1/session", json={"code": fresh})
-    assert locked.status_code == 401 and locked.json() == UNAUTH  # the lock answers as any code
+    assert client.post("/api/v1/session", json={"code": code}).status_code == 200
 
 
 JSON_HEADERS = {"content-type": "application/json"}
@@ -903,7 +891,7 @@ def test_a_code_anywhere_but_the_json_body_is_401_and_never_spent(rig: Rig, send
 
     assert response.status_code == 401 and response.json() == UNAUTH
     assert code not in response.text and "location" not in response.headers
-    assert client.post("/api/v1/session", json={"code": code}).status_code == 204  # still good
+    assert client.post("/api/v1/session", json={"code": code}).status_code == 200  # still good
 
 
 def test_a_code_in_the_query_of_a_page_signs_nobody_in(rig: Rig) -> None:
@@ -911,49 +899,20 @@ def test_a_code_in_the_query_of_a_page_signs_nobody_in(rig: Rig) -> None:
     client = rig.client()
 
     assert client.get(f"/?code={code}").status_code == 200  # the public shell, no cookie
-    assert "john_session" not in client.cookies
+    assert not client.cookies
     assert client.get(f"/api/v1/me?code={code}").status_code == 401
 
 
 def test_a_session_from_before_a_restart_is_401(rig: Rig) -> None:
     client = rig.sign_in()
-    token = client.cookies["john_session"]
+    token = client.headers["Authorization"]
     restarted = create_app(
         deps=rig.deps, logins=rig.logins, sessions=Sessions(rig.w.clock), port=PORT
     )
     fresh = TestClient(restarted, base_url=BASE, raise_server_exceptions=False)
 
     assert client.get("/api/v1/me").status_code == 200
-    assert fresh.get("/api/v1/me", headers={"Cookie": f"john_session={token}"}).status_code == 401
-
-
-def test_the_cookie_is_httponly_strict_host_only_and_fresh_each_time(rig: Rig) -> None:
-    response = rig.client().post(
-        "/api/v1/session",
-        json={"code": rig.logins.mint()},
-        headers={"Cookie": "john_session=attacker"},
-    )
-    cookie = response.headers["set-cookie"]
-    parts = [p.strip() for p in cookie.split(";")]
-    second = rig.client().post("/api/v1/session", json={"code": rig.logins.mint()})
-
-    assert parts[0].startswith("john_session=") and parts[0] != "john_session=attacker"
-    assert set(parts[1:]) == {"HttpOnly", "Max-Age=2592000", "Path=/", "SameSite=Strict"}
-    assert "Domain" not in cookie and "Secure" not in cookie  # plain HTTP on loopback
-    assert response.headers["set-cookie"] != second.headers["set-cookie"]
-    stranger = rig.client().get("/api/v1/me", headers={"Cookie": "john_session=attacker"})
-    assert stranger.status_code == 401
-
-
-def test_logging_out_ends_the_session_and_without_one_is_harmless(rig: Rig) -> None:
-    client = rig.sign_in()
-    token = client.cookies["john_session"]
-    out = client.delete("/api/v1/session")
-
-    assert out.status_code == 204 and "Max-Age=0" in out.headers["set-cookie"]
-    after = rig.client().get("/api/v1/me", headers={"Cookie": f"john_session={token}"})
-    assert after.status_code == 401
-    assert rig.client().delete("/api/v1/session").status_code == 204
+    assert fresh.get("/api/v1/me", headers={"Authorization": token}).status_code == 401
 
 
 def test_a_session_idles_out_after_thirty_days_on_the_injected_clock(rig: Rig) -> None:
@@ -966,7 +925,7 @@ def test_a_session_idles_out_after_thirty_days_on_the_injected_clock(rig: Rig) -
 
 def test_the_order_is_host_then_auth_for_every_combination(rig: Rig) -> None:
     good = rig.sign_in()
-    token = good.cookies["john_session"]
+    token = good.headers["Authorization"]
     expected = {
         ("good", "none", "session"): 401,
         ("good", "none", "api"): 401,
@@ -980,18 +939,18 @@ def test_the_order_is_host_then_auth_for_every_combination(rig: Rig) -> None:
         ("bad", "good", "api"): 421,
         ("bad", "good", "static"): 421,
     }
-    for (host, cookie, target), status in expected.items():
+    for (host, credential, target), status in expected.items():
         headers = {"Host": f"127.0.0.1:{PORT}" if host == "good" else "evil.example"}
-        if cookie == "good":
-            headers["Cookie"] = f"john_session={token}"
-        elif cookie == "bad":
-            headers["Cookie"] = "john_session=zzz"
+        if credential == "good":
+            headers["Authorization"] = token
+        elif credential == "bad":
+            headers["Authorization"] = "Bearer zzz"
         client = rig.client()
         if target == "session":
             response = client.post("/api/v1/session", json={"code": "x"}, headers=headers)
         else:
             response = client.get("/api/v1/me" if target == "api" else "/", headers=headers)
-        assert response.status_code == status, (host, cookie, target)
+        assert response.status_code == status, (host, credential, target)
 
 
 # --- owner identity comes from the transport, never the request ----------------------------------
@@ -1024,19 +983,16 @@ def test_no_request_field_can_name_the_owner_or_the_channel(
 def test_a_foreign_origin_on_the_session_writes_is_403_and_changes_nothing(
     rig: Rig, origin: str
 ) -> None:
+    signed = rig.sign_in()
     code = rig.logins.mint()
     client = rig.client()
     refused = client.post("/api/v1/session", json={"code": code}, headers={"Origin": origin})
-    signed = rig.sign_in()
-    token = signed.cookies["john_session"]
-    out = client.delete(
-        "/api/v1/session", headers={"Origin": origin, "Cookie": f"john_session={token}"}
-    )
+    out = client.delete("/api/v1/session", headers={"Origin": origin, **signed.headers})
 
     assert refused.status_code == 403 and out.status_code == 403
     assert signed.get("/api/v1/me").status_code == 200  # nothing was signed out
     own = client.post("/api/v1/session", json={"code": code}, headers={"Origin": BASE})
-    assert own.status_code == 401 or own.status_code == 204  # the refusal did not spend it
+    assert own.status_code == 200  # the refusal did not spend the code
 
 
 def test_a_refused_origin_leaves_the_code_unspent(rig: Rig) -> None:
@@ -1045,7 +1001,7 @@ def test_a_refused_origin_leaves_the_code_unspent(rig: Rig) -> None:
     bad = client.post("/api/v1/session", json={"code": code}, headers={"Origin": "null"})
     good = client.post("/api/v1/session", json={"code": code}, headers={"Origin": BASE})
 
-    assert bad.status_code == 403 and good.status_code == 204
+    assert bad.status_code == 403 and good.status_code == 200
 
 
 def test_without_an_origin_a_cross_site_fetch_is_refused_and_same_origin_passes(
@@ -1059,7 +1015,7 @@ def test_without_an_origin_a_cross_site_fetch_is_refused_and_same_origin_passes(
     ok = client.post(
         "/api/v1/session", json={"code": code}, headers={"Sec-Fetch-Site": "same-origin"}
     )
-    assert ok.status_code == 204
+    assert ok.status_code == 200
 
 
 @pytest.mark.parametrize("kind", ["text/plain", "application/x-www-form-urlencoded", ""])
@@ -1070,7 +1026,7 @@ def test_the_session_post_needs_json(rig: Rig, kind: str) -> None:
     got = client.post("/api/v1/session", content=json.dumps({"code": code}), headers=headers)
 
     assert got.status_code == 415
-    assert client.post("/api/v1/session", json={"code": code}).status_code == 204
+    assert client.post("/api/v1/session", json={"code": code}).status_code == 200
 
 
 # --- no CORS, methods, headers on every response -------------------------------------------------
@@ -1445,7 +1401,7 @@ def test_many_readers_beside_a_writer_never_fail_with_a_locked_database(
 
     def read() -> None:
         client = rig.client()
-        client.cookies.set("john_session", api_client.cookies["john_session"])
+        client.headers["Authorization"] = api_client.headers["Authorization"]
         for _ in range(15):
             code = client.get("/api/v1/tasks").status_code
             if code not in (200, 503):
@@ -1490,7 +1446,7 @@ def secret_needles(rig: Rig, client: TestClient, code: str) -> dict[str, str]:
         "nonce tail": NONCE_TAIL,
         "approve line": "Approve:",
         "approve command": "/approve",
-        "cookie": client.cookies["john_session"],
+        "token": client.headers["Authorization"].removeprefix("Bearer "),
         "login code": code,
     }
 
@@ -1502,9 +1458,10 @@ def test_no_response_body_or_header_holds_a_nonce_a_line_a_cookie_or_a_code(
     code = rig.logins.mint()
     client = rig.client()
     login = client.post("/api/v1/session", json={"code": code})
+    client.headers["Authorization"] = f"Bearer {login.json()['token']}"
     needles = secret_needles(rig, client, code)
     rig.state["minimal"] = minimal
-    assert login.status_code == 204
+    assert login.status_code == 200
     fixture_text = json.dumps([rig.task_ids, rig.action_id]) + str(rig.w.obligation_id)
     assert NONCE_TAIL not in fixture_text  # the tail cannot collide with an ID by chance
     for kind in ("confirmed", "known_not_sent", "unknown"):
@@ -1518,15 +1475,16 @@ def test_no_response_body_or_header_holds_a_nonce_a_line_a_cookie_or_a_code(
     blobs = every_response_blob(rig, client)
     body_blob = b"\n".join(blobs)
 
-    assert leaks(blobs, {k: v for k, v in needles.items() if k != "cookie"}) == []
-    assert needles["cookie"].encode() not in body_blob  # the cookie is only ever a request header
+    assert leaks(blobs, {k: v for k, v in needles.items() if k != "token"}) == []
+    assert needles["token"].encode() not in body_blob  # the token is only ever a request header
     assert b"line_available" in body_blob  # the boolean is there; the line itself is not
 
 
 def test_the_scanner_catches_a_leak_so_the_check_is_not_vacuous(rig: Rig) -> None:
     code = rig.logins.mint()
     client = rig.client()
-    client.post("/api/v1/session", json={"code": code})
+    token = client.post("/api/v1/session", json={"code": code}).json()["token"]
+    client.headers["Authorization"] = f"Bearer {token}"
     needles = secret_needles(rig, client, code)
     leaking = [b"preview: " + rig.approve_text.encode()]
 
@@ -1586,8 +1544,8 @@ def test_no_code_cookie_title_quote_or_body_reaches_a_log_record(
     caplog.set_level(logging.DEBUG)
     code = rig.logins.mint()
     client = rig.client()
-    client.post("/api/v1/session", json={"code": code})
-    token = client.cookies["john_session"]
+    token = client.post("/api/v1/session", json={"code": code}).json()["token"]
+    client.headers["Authorization"] = f"Bearer {token}"
     client.post("/api/v1/session", json={"code": "zqbody" + code[:4]})
     client.post("/api/v1/session", content=b"zqbody not json", headers=JSON_HEADERS)
     client.post(
@@ -1611,7 +1569,7 @@ def test_no_code_cookie_title_quote_or_body_reaches_a_log_record(
     assert "zqcontrol-line" in text
     for name, secret in {
         "code": code,
-        "cookie": token,
+        "token": token,
         **MARK,
         "body": "zqbody",
         "origin": "zqorigin",
@@ -1853,13 +1811,13 @@ async def test_a_slow_read_and_an_idle_connection_do_not_hold_the_stop_or_the_lo
 
     monkeypatch.setattr(views, "me", slow)
     ticks = 0
-    cookie = rig.sign_in().cookies["john_session"]
+    cookie = rig.sign_in().headers["Authorization"]
     box: dict[str, float] = {}
 
     async def scenario(live: Live) -> None:
         nonlocal ticks
         base = f"http://127.0.0.1:{live.port}"
-        async with httpx.AsyncClient(headers={"Cookie": f"john_session={cookie}"}) as http:
+        async with httpx.AsyncClient(headers={"Authorization": cookie}) as http:
             quick = await http.get(base + "/api/v1/sources")  # keep-alive stays open afterwards
             assert quick.status_code == 200
             async with anyio.create_task_group() as inner:
@@ -1893,11 +1851,11 @@ async def test_a_request_in_flight_when_stop_comes_is_finished_or_cut_inside_the
         return {"schema": 1}
 
     monkeypatch.setattr(views, "me", slow)
-    cookie = rig.sign_in().cookies["john_session"]
+    cookie = rig.sign_in().headers["Authorization"]
     outcome: dict[str, Any] = {}
 
     async def scenario(live: Live) -> None:
-        async with httpx.AsyncClient(headers={"Cookie": f"john_session={cookie}"}) as http:
+        async with httpx.AsyncClient(headers={"Authorization": cookie}) as http:
 
             async def call() -> None:
                 try:
@@ -2005,6 +1963,7 @@ def supervisor_rig(tmp: Path, **overrides: Any) -> Any:
     from tests.integration.test_run_supervisor import make_rig, seed
 
     seed(tmp / "pa.db")
+    overrides.setdefault("app_enabled", True)  # the suite default is off (tests/conftest.py)
     return make_rig(tmp, **overrides)
 
 
@@ -2109,6 +2068,8 @@ def run_command(tmp: Path, clock: Any, **kwargs: Any) -> tuple[int, list[str]]:
     lines: list[str] = []
     args = kwargs.pop("args", app_args())
     settings = kwargs.pop("settings", app_settings(tmp))
+    if kwargs.pop("listening", True):  # `john run` has bound its socket and said so
+        write_listening(tmp, port=settings.app_port)
     code = run_app_command(
         args,
         settings,
@@ -2123,7 +2084,7 @@ def run_command(tmp: Path, clock: Any, **kwargs: Any) -> tuple[int, list[str]]:
 def test_john_app_without_a_running_instance_says_so_and_mints_nothing(
     tmp_path: Path, rig: Rig
 ) -> None:
-    code, lines = run_command(tmp_path, rig.w.clock, held=lambda _: False)
+    code, lines = run_command(tmp_path, rig.w.clock, held=lambda _: False, listening=False)
 
     assert code == 1 and len(lines) == 1 and "john run" in lines[0]
     assert not rig.login_path.exists() and not (tmp_path / "data" / "app").exists()
@@ -2133,7 +2094,7 @@ def test_john_app_with_the_app_switched_off_says_how_to_turn_it_on(
     tmp_path: Path, rig: Rig
 ) -> None:
     code, lines = run_command(
-        tmp_path, rig.w.clock, settings=app_settings(tmp_path, app_enabled=False)
+        tmp_path, rig.w.clock, settings=app_settings(tmp_path, app_enabled=False), listening=False
     )
 
     assert code == 1 and len(lines) == 1 and "PA_APP_ENABLED=true" in lines[0]
@@ -2160,7 +2121,7 @@ def test_the_printed_link_holds_a_code_the_server_accepts_once(tmp_path: Path, r
     client = TestClient(app, base_url=f"http://127.0.0.1:{port}", raise_server_exceptions=False)
     first = client.post("/api/v1/session", json={"code": secret})
     second = client.post("/api/v1/session", json={"code": secret})
-    assert (first.status_code, second.status_code) == (204, 401)
+    assert (first.status_code, second.status_code) == (200, 401)
     assert not list((tmp_path / "data").rglob("*.db"))  # no database was opened or created
 
 
@@ -2246,10 +2207,7 @@ def test_edge_comes_from_its_standard_folder_only_and_gets_the_link_as_one_argum
     assert argv == [str(edge), f"--app={url}"] and not kwargs.get("shell")
 
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "nowhere"))
-    monkeypatch.setattr(app_module.webbrowser, "open", lambda u: u == url)
-    assert (
-        app_module.open_app_window(url) is True
-    )  # no Edge: the default browser, not the planted file
+    assert app_module.open_app_window(url) is False  # no Edge: no browser, not the planted file
     assert len(calls) == 1
 
 
@@ -2261,8 +2219,10 @@ def test_john_app_through_main_prints_the_link_for_a_running_instance(
     monkeypatch.setenv("PA_MODE", "fixture")
     monkeypatch.setenv("PA_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("PA_APP_PORT", "52001")
+    monkeypatch.setenv("PA_APP_ENABLED", "true")
     monkeypatch.setattr(app_module, "lock_is_held", lambda _: True)
     monkeypatch.chdir(tmp_path)
+    write_listening(tmp_path, port=52001, folder="")
 
     assert app_module.main(["app", "--no-open"]) == 0
     out = capsys.readouterr().out
@@ -2294,11 +2254,247 @@ def test_today_uses_the_brussels_date_across_the_clocks_going_back(
     assert get_json(api_client, "/api/v1/tasks")["tasks"]  # an ambiguous hour never breaks a read
 
 
-def test_a_retrying_client_gets_one_cookie_and_the_first_stays_valid(rig: Rig) -> None:
+def test_a_retrying_client_gets_one_token_and_the_first_stays_valid(rig: Rig) -> None:
     code = rig.logins.mint()
-    first = rig.client()
-    assert first.post("/api/v1/session", json={"code": code}).status_code == 204
+    first = rig.client().post("/api/v1/session", json={"code": code})
     retry = rig.client().post("/api/v1/session", json={"code": code})
 
-    assert retry.status_code == 401 and "set-cookie" not in retry.headers
-    assert first.get("/api/v1/me").status_code == 200
+    assert first.status_code == 200 and retry.status_code == 401 and "token" not in retry.text
+    assert rig.client().get("/api/v1/me", headers=bearer(first.json()["token"])).status_code == 200
+
+
+# --- fixes after review: bearer tokens, the origin rule on every call, no lockout ----------------
+
+
+def token_of(rig: Rig, client: TestClient | None = None) -> tuple[TestClient, str]:
+    client = client or rig.client()
+    response = client.post("/api/v1/session", json={"code": rig.logins.mint()})
+    assert response.status_code == 200, response.text
+    return client, response.json()["token"]
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_sign_in_answers_a_bearer_token_and_never_sets_a_cookie(rig: Rig) -> None:
+    client, token = token_of(rig)
+    response = client.post("/api/v1/session", json={"code": rig.logins.mint()})
+
+    assert response.json().keys() == {"schema", "token"} and response.json()["schema"] == 1
+    assert len(token) >= 43 and token != response.json()["token"]
+    for answer in (response, client.get("/api/v1/me", headers=bearer(token))):
+        assert "set-cookie" not in answer.headers
+    assert not client.cookies
+
+
+def test_every_api_route_but_sign_in_needs_the_bearer_token_and_a_cookie_is_ignored(
+    rig: Rig,
+) -> None:
+    client, token = token_of(rig)
+    for name in ROUTES:
+        path = f"/api/v1/{name}"
+        assert client.get(path, headers=bearer(token)).status_code == 200
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers={"Authorization": f"Basic {token}"}).status_code == 401
+        assert client.get(path, headers={"Authorization": f"Bearer {token}x"}).status_code == 401
+        assert client.get(path, headers={"Cookie": f"john_session={token}"}).status_code == 401
+    assert client.delete("/api/v1/session").status_code == 401
+
+
+def test_sign_out_revokes_the_token(rig: Rig) -> None:
+    client, token = token_of(rig)
+    other = token_of(rig)[1]
+    out = client.delete("/api/v1/session", headers=bearer(token))
+
+    assert out.status_code == 204 and "set-cookie" not in out.headers
+    assert client.get("/api/v1/me", headers=bearer(token)).status_code == 401
+    assert client.get("/api/v1/me", headers=bearer(other)).status_code == 200  # only that one
+
+
+def test_a_token_lives_thirty_days_from_last_use_and_ninety_in_all(rig: Rig) -> None:
+    client, token = token_of(rig)
+    for _ in range(4):  # used every 29 days: the idle clock keeps sliding
+        rig.w.clock.advance(timedelta(days=29))
+        if rig.w.clock.now() - T0 > timedelta(days=89):
+            break
+        assert client.get("/api/v1/me", headers=bearer(token)).status_code == 200
+    rig.w.clock.advance(timedelta(days=5))  # past 90 days since sign-in, though just used
+
+    assert client.get("/api/v1/me", headers=bearer(token)).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"Origin": "http://127.0.0.1:3000", "Sec-Fetch-Site": "same-site"},
+        {"Origin": "http://127.0.0.1:3000"},
+        {"Origin": "null"},
+        {"Origin": "http://evil.example"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Site": "same-site"},
+    ],
+)
+def test_the_origin_rule_covers_every_api_call_even_a_read_with_a_good_token(
+    rig: Rig, extra: dict[str, str]
+) -> None:
+    client, token = token_of(rig)
+    refused = client.get("/api/v1/me", headers={**bearer(token), **extra})
+    anonymous = client.get("/api/v1/me", headers=extra)
+
+    assert refused.status_code == 403 and anonymous.status_code == 403  # before authentication
+    assert refused.json()["error"]["category"] == "permission_denied"
+    assert refused.headers["content-security-policy"] == CSP
+    allowed = {"Origin": BASE, "Sec-Fetch-Site": "same-origin"}
+    assert client.get("/api/v1/me", headers={**bearer(token), **allowed}).status_code == 200
+    assert (
+        client.get("/api/v1/me", headers={**bearer(token), "Sec-Fetch-Site": "none"}).status_code
+        == 200
+    )
+
+
+def test_the_static_shell_needs_no_origin_rule(rig: Rig) -> None:
+    assert rig.client().get("/", headers={"Origin": "http://evil.example"}).status_code == 200
+
+
+def test_wrong_codes_are_401_and_nothing_locks_sign_in(rig: Rig) -> None:
+    code = rig.logins.mint()
+    client = rig.client()
+    for _ in range(12):
+        assert client.post("/api/v1/session", json={"code": "nope"}).status_code == 401
+
+    assert client.post("/api/v1/session", json={"code": code}).status_code == 200
+
+
+def test_sixteen_kib_of_open_brackets_is_the_same_401_as_any_bad_body(rig: Rig) -> None:
+    code = rig.logins.mint()
+    client = rig.client()
+    deep = client.post("/api/v1/session", content=b"[" * 16_000, headers=JSON_HEADERS)
+
+    assert deep.status_code == 401 and deep.json() == UNAUTH
+    assert client.post("/api/v1/session", json={"code": code}).status_code == 200
+
+
+def test_setup_that_raises_is_a_health_line_and_the_supervisor_runs_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("anyio")
+
+    async def scenario() -> None:
+        from tests.integration.test_run_supervisor import running
+
+        def broken(*_: Any, **__: Any) -> Any:
+            raise RuntimeError("zqsetup")
+
+        monkeypatch.setattr("pa.appserver.server.create_app", broken)
+        rig = supervisor_rig(tmp_path, app_port=free_port(), app_enabled=True)
+        sup = rig.supervisor()
+        async with running(sup):
+            await sup.started.wait()
+            for _ in range(100):
+                if "app: could not start" in sup.health.status_lines():
+                    break
+                await anyio.sleep(0.05)
+            assert "app: could not start" in sup.health.status_lines()
+            assert not [line for line in sup.health.status_lines() if "zqsetup" in line]
+
+    anyio.run(scenario)
+
+
+def test_the_server_limits_concurrency_and_header_size() -> None:
+    config = server.server_config(lambda *a: None, 51111, 10.0)  # type: ignore[arg-type,return-value]
+
+    assert config.limit_concurrency == 64
+    assert config.h11_max_incomplete_event_size == 16384
+
+
+@pytest.mark.anyio
+async def test_an_unfinished_header_over_the_cap_is_refused_on_the_wire(rig: Rig) -> None:
+    async def scenario(live: Live) -> None:
+        async with await anyio.connect_tcp("127.0.0.1", live.port) as stream:
+            await stream.send(
+                f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{live.port}\r\nX-Big: ".encode() + b"a" * 40_000
+            )
+            with anyio.fail_after(5):
+                answer = await stream.receive(65536)
+        assert answer.startswith(b"HTTP/1.1 400")
+
+    await run_live(rig, scenario)
+
+
+def test_the_listening_file_is_written_when_bound_and_removed_on_stop(tmp_path: Path) -> None:
+    from pa.appserver.server import listening_file, read_listening
+
+    path = listening_file(tmp_path)
+    assert read_listening(tmp_path) is None
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"port": 1, "pid": os.getpid(), "bound_at": "x"}), encoding="utf-8")
+    assert read_listening(tmp_path) == (1, os.getpid())
+    path.write_text("not json", encoding="utf-8")
+    assert read_listening(tmp_path) is None
+
+
+@pytest.mark.anyio
+async def test_the_supervisor_records_and_removes_the_listening_file(tmp_path: Path) -> None:
+    from pa.appserver.server import listening_file, read_listening
+    from tests.integration.test_run_supervisor import running
+
+    port = free_port()
+    rig = supervisor_rig(tmp_path, app_port=port, app_enabled=True)
+    sup = rig.supervisor()
+    data_dir = rig.settings.data_dir
+    async with running(sup):
+        await started(sup, port)
+        for _ in range(100):
+            if read_listening(data_dir) is not None:
+                break
+            await anyio.sleep(0.05)
+        assert read_listening(data_dir) == (port, os.getpid())
+    assert not listening_file(data_dir).exists()
+
+
+def write_listening(
+    tmp: Path, *, port: int = 51999, pid: int | None = None, folder: str = "data"
+) -> None:
+    from pa.appserver.server import listening_file
+
+    path = listening_file(tmp / folder)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"port": port, "pid": os.getpid() if pid is None else pid, "bound_at": "t"}),
+        encoding="utf-8",
+    )
+
+
+def test_john_app_refuses_unless_the_listening_file_names_a_live_pid_and_the_port(
+    tmp_path: Path, rig: Rig
+) -> None:
+    code, lines = run_command(
+        tmp_path, rig.w.clock, listening=False
+    )  # the lock is held, but nothing is listening
+    assert code == 1 and len(lines) == 1 and "john run" in lines[0]
+    assert not rig.login_path.exists()
+
+    write_listening(tmp_path, port=51998)  # another port than the configured one
+    assert run_command(tmp_path, rig.w.clock, listening=False)[0] == 1
+    write_listening(tmp_path, pid=2_000_000_000)  # a pid that is not alive
+    assert run_command(tmp_path, rig.w.clock, listening=False)[0] == 1
+    assert not (tmp_path / "data" / "app" / "login.json").exists()
+
+    write_listening(tmp_path)  # the twin: port and pid right, lock held
+    assert run_command(tmp_path, rig.w.clock, listening=False)[0] == 0
+    assert (
+        run_command(tmp_path, rig.w.clock, listening=False, held=lambda _: False)[0] == 1
+    )  # no lock, no link
+
+
+def test_john_app_never_asks_the_default_browser(
+    tmp_path: Path, rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pa.app as app_module
+
+    monkeypatch.setattr(app_module.sys, "platform", "win32")
+    monkeypatch.delenv("ProgramFiles", raising=False)
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    assert not hasattr(app_module, "webbrowser")  # the BROWSER variable would pick the program
+    assert app_module.open_app_window("http://127.0.0.1:1/#login=x") is False
