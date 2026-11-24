@@ -263,6 +263,8 @@ BLOCKED_NOTE = "John AI's bot is blocked in Telegram; unblock it there, then sen
 HOLD_COOLING = "Telegram asked John AI to slow down; nothing is sent until the wait is over"
 HOLD_BLOCKED = "the owner chat blocked the bot; nothing is sent until the owner writes again"
 HOLD_VOICE = "the model that writes John AI's messages is not answering; the notice waits"
+HOLD_OFFLINE = "Telegram cannot be reached; messages wait until the connection is back"
+HOLD_STOPPED = "Telegram rejected the bot token; messages wait until it is replaced"
 # Notices the voice never rewrites (D4.18): the chat agent's own answer, and the requests whose
 # codes and wording are the security record of what the owner approves.
 VOICE_EXEMPT = frozenset(
@@ -311,6 +313,10 @@ class TelegramApiError(PaError):
     HTTP 409: a webhook is set or another process is polling this bot, which the runtime shows
     to the owner instead of retrying silently. `blocked` is True for HTTP 403 "bot was blocked by
     the user": the owner chat cannot be reached until the owner unblocks the bot.
+    `not_connected` is True when the request never left this machine (`_SEND_NOT_STARTED`), and
+    `token_rejected` when Telegram's own answer says the token is revoked or malformed (401, or
+    a 404 with Telegram's error body). Both are set from the transport result, never by reading
+    the message: `PERMISSION_DENIED` alone also means "method not allowed" and "wrong chat".
     """
 
     def __init__(
@@ -322,12 +328,16 @@ class TelegramApiError(PaError):
         retry_after: int | None = None,
         conflict: bool = False,
         blocked: bool = False,
+        not_connected: bool = False,
+        token_rejected: bool = False,
     ) -> None:
         super().__init__(category, message)
         self.maybe_sent = maybe_sent
         self.retry_after = retry_after
         self.conflict = conflict
         self.blocked = blocked
+        self.not_connected = not_connected
+        self.token_rejected = token_rejected
 
 
 # --- the one HTTP client shape -----------------------------------------------------------------
@@ -557,6 +567,7 @@ class TelegramClient:
             raise TelegramApiError(ErrorCategory.PERMISSION_DENIED, "method is not allowed")
         failure: str | None = None
         maybe_sent = True
+        not_connected = False
         response: httpx.Response | None = None
         try:
             response = self._http.post(
@@ -568,7 +579,8 @@ class TelegramClient:
             raise
         except Exception as exc:  # httpx messages can carry the URL; keep the class name only
             failure = type(exc).__name__
-            maybe_sent = not isinstance(exc, _SEND_NOT_STARTED)
+            not_connected = isinstance(exc, _SEND_NOT_STARTED)
+            maybe_sent = not not_connected
         if response is None:
             # Raised here, outside the except block, so the exception has no chained cause that
             # holds the URL.
@@ -576,6 +588,7 @@ class TelegramClient:
                 ErrorCategory.SOURCE_UNAVAILABLE,
                 f"telegram {method} request failed ({failure})",
                 maybe_sent=maybe_sent,
+                not_connected=not_connected,
             )
         return self._result(method, response)
 
@@ -600,7 +613,9 @@ class TelegramClient:
         )
         if status == 401 or effective == 401 or telegram_404:
             raise TelegramApiError(
-                ErrorCategory.PERMISSION_DENIED, f"telegram rejected the bot token ({method})"
+                ErrorCategory.PERMISSION_DENIED,
+                f"telegram rejected the bot token ({method})",
+                token_rejected=True,
             )
         if status == 404 or effective == 404:
             # Not Telegram's error body: something in between answered. Nothing was processed.
@@ -1624,6 +1639,36 @@ def fit_message(text: str) -> str:
     return "".join(kept) + TRUNCATION_MARKER
 
 
+OFFLINE_FIRST_S = 30.0  # the first window after a connection that never opened
+OFFLINE_CAP_S = 600.0  # the longest window; each further failure doubles up to this
+
+
+class _Window:
+    """A hold that lasts a while on the monotonic clock and doubles each time it is re-armed
+    after it ran out. Not thread safe: the owner channel calls it under its lock."""
+
+    def __init__(self, first_s: float, cap_s: float) -> None:
+        self._first = first_s
+        self._cap = cap_s
+        self._until = 0.0
+        self._last = 0.0
+
+    def active(self, now: float) -> bool:
+        return self._until > now
+
+    def arm(self, now: float) -> None:
+        """A failure: start the next window, unless one is running (a second failure inside it
+        says nothing new, so it must not stretch it)."""
+        if self.active(now):
+            return
+        self._last = self._first if self._last == 0.0 else min(self._cap, self._last * 2)
+        self._until = now + self._last
+
+    def clear(self) -> None:
+        self._until = 0.0
+        self._last = 0.0
+
+
 class TelegramOwnerChannel:
     """`OwnerChannelAdapter` for the paired Telegram chat. The destination is the binding, not
     the payload: a payload for another target is refused before anything is sent."""
@@ -1646,6 +1691,11 @@ class TelegramOwnerChannel:
         self._lock = threading.Lock()
         self._cooldown_until = 0.0  # on `clock.monotonic()`: a wall-clock jump cannot stretch it
         self._blocked = False
+        self._stopped = False  # the token was rejected: until a new adapter replaces this one
+        # Offline (a connection that never opened) and Voice (the notice-writing model is not
+        # answering) are timed holds: the poller and the next send are what end them.
+        self._offline = _Window(OFFLINE_FIRST_S, OFFLINE_CAP_S)
+        self._voice_silent = _Window(OFFLINE_FIRST_S, OFFLINE_CAP_S)
         self._voice: Voice | None = None
         self.voice_written = 0
         self.voice_fallbacks = 0  # notices sent as code wrote them after every draft failed
@@ -1669,11 +1719,19 @@ class TelegramOwnerChannel:
         """A fixed sentence when no send should be tried now, else None. The outbox asks before
         it claims an attempt (`pa.actions.adapters.SendHold`), so a flood wait or a blocked bot
         costs no attempt and no HTTP call. The text names no chat, account or message."""
+        now = self._clock.monotonic()
         with self._lock:
             if self._blocked:
                 return HOLD_BLOCKED
-            cooling = self._cooldown_until > self._clock.monotonic()
-        return HOLD_COOLING if cooling else None
+            if self._stopped:
+                return HOLD_STOPPED
+            if self._cooldown_until > now:
+                return HOLD_COOLING
+            if self._offline.active(now):
+                return HOLD_OFFLINE
+            if self._voice is not None and self._voice_silent.active(now):
+                return HOLD_VOICE
+        return None
 
     def blocked_note(self) -> str | None:
         """The health line for a blocked bot, else None (shown by `pa run` beside the channel)."""
@@ -1691,12 +1749,42 @@ class TelegramOwnerChannel:
                 already, self._blocked = self._blocked, True
             if not already:
                 _LOG.warning("owner channel: the bot is blocked in the paired chat")
+        elif exc.token_rejected:
+            with self._lock:
+                already, self._stopped = self._stopped, True
+            if not already:
+                _LOG.warning("owner channel: the bot token was rejected; sending stops")
         elif exc.category is ErrorCategory.RATE_LIMITED:
             # Telegram's own wait, capped: a hint of a day must not silence the channel for a
             # day, and a missing hint gets a short wait.
             seconds = min(float(exc.retry_after or COOLDOWN_DEFAULT_S), float(COOLDOWN_CAP_S))
             with self._lock:
                 self._cooldown_until = max(self._cooldown_until, self._clock.monotonic() + seconds)
+        elif exc.not_connected or (
+            exc.category is ErrorCategory.SOURCE_UNAVAILABLE
+            and not exc.maybe_sent
+            and not exc.conflict
+        ):
+            # The request never left, or something other than Telegram answered (a proxy's 404):
+            # nothing was processed, and asking again at once only spends attempts.
+            with self._lock:
+                self._offline.arm(self._clock.monotonic())
+
+    def note_poll_ok(self) -> None:
+        """`getUpdates` answered: Telegram can be reached. It clears Offline only; a rejected
+        token or a blocked chat is not undone by a poll that happened to work."""
+        with self._lock:
+            self._offline.clear()
+
+    def note_poll_refusal(self, exc: TelegramApiError) -> None:
+        """What a failed poll says about the channel, in the same typed terms as a failed send."""
+        self._note_refusal(exc)
+
+    def clear_stopped(self) -> None:
+        """The supervisor reopened onto this very adapter (a fixed token read back); a new
+        adapter starts without the stop."""
+        with self._lock:
+            self._stopped = False
 
     def set_voice(self, voice: Voice | None) -> None:
         """Have notices said in the model's own words before they are sent (D4.18). `pa run`
@@ -1712,9 +1800,15 @@ class TelegramOwnerChannel:
             return None
         spoken, unavailable = voice(outgoing, template if isinstance(template, str) else "notice")
         if spoken is not None and spoken.strip():
+            with self._lock:
+                self._voice_silent.clear()
             self.voice_written += 1
             return fit_message(spoken)
         if unavailable:
+            # The next sends hold before the claim (`hold_reason`) until the window is over, so
+            # a silent model costs this one attempt and not one per pass.
+            with self._lock:
+                self._voice_silent.arm(self._clock.monotonic())
             raise KnownNotSent(HOLD_VOICE)
         self.voice_fallbacks += 1
         _LOG.warning("owner channel: a notice was sent as code wrote it (no usable draft)")
@@ -1778,6 +1872,8 @@ class TelegramOwnerChannel:
                 ) from None
             raise  # unknown: the outbox settles it as unknown and never resends
         self.owner_is_reachable()  # a delivered message proves the chat is not blocked
+        with self._lock:
+            self._offline.clear()  # and that Telegram can be reached
         return AdapterAck(
             provider_reference=f"{sent.chat_id}:{sent.message_id}",
             content_hash=effect_content_hash(payload),
@@ -2108,8 +2204,16 @@ class TelegramChannel:
             _LOG.warning("owner channel: the command menu was not set (%s)", exc.category.value)
 
     def poll_once(self, timeout_s: int) -> int:
-        """One long poll and its batch (blocking, so run it in a worker thread)."""
-        return self.poller.poll_once(timeout_s)
+        """One long poll and its batch (blocking, so run it in a worker thread). What the poll
+        found is told to the adapter, so sends stop spending attempts while Telegram cannot be
+        reached and start again as soon as a poll gets through."""
+        try:
+            handled = self.poller.poll_once(timeout_s)
+        except TelegramApiError as exc:
+            self._adapter.note_poll_refusal(exc)
+            raise
+        self._adapter.note_poll_ok()
+        return handled
 
     def poll_counts(self) -> dict[str, int]:
         """What the poller could not handle since it was built, as counts: `errors` (updates

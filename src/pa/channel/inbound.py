@@ -59,7 +59,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 
-from pa.actions.adapters import OwnerChannelAdapter
+from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, new_button_token, with_buttons
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
@@ -68,7 +68,7 @@ from pa.channel.button_tap import ButtonTap, TapAnswer, TapHandler, TapOutcome
 from pa.channel.commands import OWNER_SENTENCES, ConversationCommands, OwnerCommandHandler
 from pa.channel.conversation_text import no_conversation
 from pa.channel.fallback_text import fallback
-from pa.channel.notifications import notify_owner_payload
+from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
 from pa.channel.owner_router import (
     AssistantEcho,
     ConversationRequest,
@@ -99,7 +99,7 @@ from pa.channel.tools_commands import (
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId
-from pa.core.models import ActionState, DispatchOutcome, TrustedContext
+from pa.core.models import ActionState, CapabilityId, DispatchOutcome, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
@@ -826,6 +826,72 @@ def _clip_words(text: str, limit: int) -> str:
     return f"{body}\n+{len(text) - len(body)} more characters"
 
 
+# A reply younger than this is still in the hands of the poller thread that proposed it.
+HELD_REPLY_GRACE = timedelta(seconds=10)
+HELD_REPLY_BATCH = 20
+
+
+@dataclass(frozen=True, slots=True)
+class HeldReplyReport:
+    """Counts and fixed category words only; never an ID or text. `reasons` are the categories
+    that kept a reply from being sent (an expired or stale action, a paused connection)."""
+
+    sent: int = 0
+    held: bool = False
+    reasons: tuple[str, ...] = ()
+
+
+def deliver_held_replies(
+    ctx: TrustedContext, store: Store, adapter: OwnerChannelAdapter, clock: Clock
+) -> HeldReplyReport:
+    """Send the command replies that a hold kept from going out (F3).
+
+    A reply that met a flood wait, an outage or a stopped token is left `ready` (or
+    `known_not_sent` after a refused request) and the poller never redelivers a handled update,
+    so nothing else would send it. This finds those `owner_reply` actions after the hold and
+    dispatches each through the outbox's own claim and checks: an expired, stale or revoked
+    action is refused there and never sent, an `unknown` outcome is not in the scan, and the
+    claim makes a second dispatch of the same reply impossible. Blocking: call it from a worker
+    thread."""
+    if send_hold(adapter) is not None:
+        return HeldReplyReport(held=True)
+    now = clock.now()
+    with store.db.reader() as conn:
+        found = conn.execute(
+            "SELECT action_id, state FROM actions WHERE owner_id = ? AND capability = ?"
+            " AND json_extract(payload_json, '$.arguments.template') = ?"
+            " AND ((state = ? ) OR (state = ? AND attempts < ?)) AND updated_at <= ?"
+            " ORDER BY created_at, action_id LIMIT ?",
+            (
+                ctx.owner_id,
+                CapabilityId.NOTIFY_OWNER.value,
+                REPLY_TEMPLATE,
+                ActionState.READY.value,
+                ActionState.KNOWN_NOT_SENT.value,
+                MAX_ATTEMPTS,
+                to_text(now - HELD_REPLY_GRACE),
+                HELD_REPLY_BATCH,
+            ),
+        ).fetchall()
+    outbox = Outbox(store)
+    sent = 0
+    reasons: set[str] = set()
+    for row in found:
+        if send_hold(adapter) is not None:
+            return HeldReplyReport(sent=sent, held=True, reasons=tuple(sorted(reasons)))
+        action_id = ActionId(row["action_id"])
+        try:
+            if row["state"] == ActionState.KNOWN_NOT_SENT.value:
+                result = outbox.retry_known_not_sent(ctx, action_id, adapter, now)
+            else:
+                result = outbox.dispatch(ctx, action_id, adapter, now)
+        except PaError as exc:
+            reasons.add(exc.category.value)
+            continue
+        sent += result.outcome is DispatchOutcome.CONFIRMED
+    return HeldReplyReport(sent=sent, reasons=tuple(sorted(reasons)))
+
+
 def deliver_owner_answer(
     ctx: TrustedContext,
     store: Store,
@@ -836,6 +902,7 @@ def deliver_owner_answer(
     text: str,
     template: str = ANSWER_TEMPLATE,
     format: str | None = None,
+    refusals: list[ErrorCategory] | None = None,
 ) -> DispatchOutcome | None:
     """Send John's answer to one question through the ordinary effects path (D4.11).
 
@@ -847,7 +914,8 @@ def deliver_owner_answer(
     and never sends a second answer; a different text for the same question is refused, not
     sent. The target is the control chat from trusted configuration, never from the model.
     Returns the dispatch outcome, or None when nothing was sent from here (the control
-    connection is inactive, the action was already settled, or it is held)."""
+    connection is inactive, the action was already settled, or it is held). The category of a
+    refusal is appended to `refusals` when the caller gives a list."""
     now = clock.now()
     actions = ActionService(store)
     sent_text = (
@@ -878,6 +946,8 @@ def deliver_owner_answer(
             return outbox.dispatch(ctx, action_id, adapter, now).outcome
         if proposed.state is ActionState.KNOWN_NOT_SENT:
             return outbox.retry_known_not_sent(ctx, action_id, adapter, now).outcome
-    except PaError:
+    except PaError as exc:
+        if refusals is not None:
+            refusals.append(exc.category)  # why, for the caller's health line; never text
         return None
     return None  # confirmed, in flight or unresolved: nothing to send from here

@@ -236,9 +236,12 @@ def test_a_dismissed_or_closed_obligation_is_not_announced(w: World) -> None:
 
 
 def test_a_provably_unsent_notice_is_retried_a_bounded_number_of_times(w: World) -> None:
-    for _ in range(3):
+    for attempt in range(3):
         w.channel.refuse_next()
-        assert send(w).known_not_sent == 1
+        report = send(w)
+        # The attempt that reaches the cap is a failure the health line names (DR1b), not one
+        # more "provably not sent": nothing will look at this notice again.
+        assert (report.known_not_sent, report.failed) == ((1, 0) if attempt < 2 else (0, 1))
     assert sent(w) == []
 
     # Three attempts were made; a fourth pass does not go on forever.

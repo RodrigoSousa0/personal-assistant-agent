@@ -1099,9 +1099,13 @@ async def test_an_unknown_outcome_is_not_retried_across_ticks(tmp_path: Path) ->
 
 
 @pytest.mark.anyio
-async def test_a_crash_after_accept_is_reconciled_from_provider_evidence_not_resent(
+async def test_a_crash_after_accept_of_a_notice_stays_unknown_and_is_not_resent(
     tmp_path: Path,
 ) -> None:
+    """DR1b: a notice cannot be looked up at the real owner channel (the Bot API lists no sent
+    messages), so the reconciler no longer asks about it; it is counted under "check by hand".
+    A write that CAN be looked up is reconciled from provider evidence in
+    `test_delivery_reliability.py` (`test_13_...`)."""
     rig, _, channel = world_rig(tmp_path)
     channel.adapter.crash_after_accept_next()  # accepted and logged, but the answer was lost
 
@@ -1111,7 +1115,7 @@ async def test_a_crash_after_accept_is_reconciled_from_provider_evidence_not_res
         used = attempts(sup)
 
     assert len(channel.adapter.log) == 1  # one message at the provider, ever
-    assert action["state"] == "confirmed"  # resolved by exactly one matching provider record
+    assert action["state"] == "unknown"  # nothing asks about a notice; never resent either
     assert used == 1
 
 
@@ -1570,7 +1574,7 @@ async def test_a_dispatch_in_flight_at_a_crash_becomes_unknown_at_start_and_is_n
 
 
 @pytest.mark.anyio
-async def test_an_accepted_dispatch_in_flight_at_a_crash_is_reconciled_not_resent(
+async def test_an_accepted_notice_in_flight_at_a_crash_stays_unknown_and_is_not_resent(
     tmp_path: Path,
 ) -> None:
     rig, dying = stranded_dispatch(tmp_path, accepted=True)  # the provider has the message
@@ -1582,7 +1586,7 @@ async def test_an_accepted_dispatch_in_flight_at_a_crash_is_reconciled_not_resen
         used = count(sup.store, "dispatch_attempts")
 
     assert len(dying.log) == 1  # the one message from before the crash, no second one
-    assert action["state"] == "confirmed" and used == 1
+    assert action["state"] == "unknown" and used == 1  # a notice is checked by hand (DR1b)
 
 
 @pytest.mark.anyio

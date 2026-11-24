@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from pa.channel.inbound import (
     MEMORY_POINTER,
     MEMORY_TOO_LONG,
     REFUSAL_TEXT,
+    deliver_held_replies,
 )
 from pa.core.results import ErrorCategory
 from pa.memory.note_refs import short_id
@@ -296,8 +298,14 @@ def test_a_list_that_stops_midway_says_so_in_one_fixed_line(rig: Rig) -> None:
 
     rig.adapter.set_voice(voice_for)
     texts = ask(rig, 1, "/memory")
-    assert texts[-1] == MEMORY_CUT_SHORT and len(texts) == 2  # the first piece, then the line
+    # The silent voice now holds the channel before the claim (DR1b), so the fixed line that
+    # says the list was cut short waits for the window and is sent by the held-reply scan.
+    assert len(texts) == 1  # the first piece only
     assert f"#{short_id(notes[8].note_id)}" in texts[0]  # the profile comes first
+    rig.w.clock.advance(timedelta(seconds=45))  # past the 30 s window and the reply's grace
+    assert deliver_held_replies(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock).sent == 1
+    texts += [str(sent["text"]) for sent in rig.fake.sent[1:]]
+    assert texts[-1] == MEMORY_CUT_SHORT and len(texts) == 2  # the first piece, then the line
     last = notes[7]
     assert last.text not in "\n".join(texts) and stored_text_rows(rig, last.text) == 0
 
