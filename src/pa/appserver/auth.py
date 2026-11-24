@@ -2,9 +2,11 @@
 `Origin` rules and the headers every response carries.
 
 A login code is minted by `john app`, kept on disk only as its SHA-256 for two minutes, and spent
-by one `POST /api/v1/session`. A session is 32 random bytes in an HttpOnly cookie; the server
-keeps only the hash, in memory, so a restart signs the browser out. Every clock read goes through
-the injected clock. Nothing here logs a code, a cookie or a request.
+by one `POST /api/v1/session`. A session is a 32-byte bearer token the app keeps in its own
+origin's storage and sends as `Authorization: Bearer` (never a cookie: browsers send a cookie for
+127.0.0.1 to every port on it). The server keeps only the hash, in memory, so a restart signs the
+browser out. Every clock read goes through the injected clock. Nothing here logs a code, a token
+or a request.
 """
 
 from __future__ import annotations
