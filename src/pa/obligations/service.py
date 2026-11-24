@@ -888,20 +888,30 @@ class ObligationService:
             self._repo.cancel_reminders(conn, ctx.owner_id, closed.obligation_id, None)
             return closed
 
-    def cancel_owner_authored(
+    def dismiss_open_task(
         self, ctx: TrustedContext, obligation_id: str, *, expected_revision: int, now: datetime
     ) -> Obligation:
-        """Take back a task the owner asked for: `/dismiss <id>` on one they created (the undo
-        every plain-language "remind me" reply offers). Only an owner-created task; an extracted
-        one is decided with `/accept` or `/dismiss` while it is still proposed."""
+        """The owner dismisses an open task that is not merely proposed: `/dismiss <id>`, the
+        Dismiss button and the chat all reach it here. It takes back a task the owner asked for
+        (the undo every plain-language "remind me" reply offers) and an extracted one the owner no
+        longer wants (deep review F6; before this, only `/done` was left for it, and a later
+        message with the same key reopened it).
+
+        It moves to `cancelled` with the reason `owner_dismissed`, which makes the closure stick
+        (`decide`'s `owner_closed`), and cancels its pending reminders under the same revision
+        compare-and-set. Pending actions are not written to: the pin check refuses an action
+        pinned to an obligation that is not open, so they can no longer be approved or sent. A
+        proposed obligation is decided with `decide_proposed`; a closed or cancelled one is
+        `invalid_input`; a revision behind the caller's read is `stale_revision`."""
         require_owner_channel(ctx)
         with self._store.writer.transaction() as conn:
             current = self._repo.get(conn, ctx.owner_id, obligation_id)
             if current is None:
                 raise PaError(ErrorCategory.INVALID_INPUT, "unknown obligation")
-            if not is_owner_authored(current) or not is_open(current.state):
+            if current.state is ObligationState.PROPOSED or not is_open(current.state):
                 raise PaError(
-                    ErrorCategory.INVALID_INPUT, "only an open task the owner created is taken back"
+                    ErrorCategory.INVALID_INPUT,
+                    f"only an open task is dismissed here, this one is {current.state.value}",
                 )
             cancelled = current.transitioned(
                 TransitionCommand(

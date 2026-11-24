@@ -388,9 +388,12 @@ def derive_command(
         when_key=when_key,
         evidence=tuple(dict.fromkeys(evidence)),
         requested_at=requested_at,
-        # Authorship is the transport's flag on the messages that were quoted, never the text or
-        # the model: no quote, or one quote from a contact, leaves it false (DR1a).
-        owner_authored=bool(quote_messages) and all(m.is_owner for m in quote_messages),
+        # Authorship is the transport's flag, never the text or the model. The model picks the
+        # quote, so a quote of the owner's words in a window where a contact wrote the cancel
+        # would otherwise pass: every new message must be the owner's too (DR1a, F5).
+        owner_authored=bool(quote_messages)
+        and all(m.is_owner for m in quote_messages)
+        and all(m.is_owner for m in context.new),
     )
     slots = _travel_slots(answer.kind, intent, quotes, quoted_at)
     if slots:

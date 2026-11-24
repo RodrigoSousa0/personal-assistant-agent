@@ -1135,6 +1135,118 @@ def test_reconsent_does_not_publish_evidence_from_an_old_connection_generation(
     assert counts(store) == (0, 0, 0, 0)
 
 
+def two_trips(store: Store, service: ObligationService) -> tuple[ObligationId, ObligationId]:
+    """Christmas, already cancelled, and Easter, open with its reminder, in one chat."""
+    christmas = seed(store, service)
+    add_window(store, "win_2")
+    service.create_or_link(ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="natal"))
+    add_window(store, "win_3")
+    easter = service.create_or_link(
+        ctx(), cmd("win_3", when="páscoa", refs=(evidence(2),), at=T0 + timedelta(hours=1))
+    )
+    assert easter.obligation_id is not None
+    return christmas, easter.obligation_id
+
+
+@pytest.mark.parametrize("owner_authored", [False, True])
+def test_christmas_cancelled_again_is_unchanged_and_easter_keeps_its_revision_and_reminder(
+    store: Store, service: ObligationService, owner_authored: bool
+) -> None:
+    """Deep review F5: the cancelled Christmas trip said to be cancelled again used to fall
+    through to the one open candidate and cancel Easter."""
+    christmas, easter = two_trips(store, service)
+    before = service.get_obligation(ctx(), easter)
+    pending = reminders(store, JobState.PENDING)
+    add_window(store, "win_4")
+
+    again = service.create_or_link(
+        ctx(), cmd("win_4", intent=LinkIntent.CANCEL, when="natal", owner_authored=owner_authored)
+    )
+
+    assert (again.outcome, again.obligation_id) == (LinkOutcome.UNCHANGED, christmas)
+    assert service.get_obligation(ctx(), easter) == before
+    assert reminders(store, JobState.PENDING) == pending and pending
+
+
+def test_a_contacts_cancel_without_a_key_match_leaves_the_one_open_candidate_alone(
+    store: Store, service: ObligationService
+) -> None:
+    obligation_id = seed(store, service)
+    before = service.get_obligation(ctx(), obligation_id)
+    add_window(store, "win_2")
+
+    result = service.create_or_link(
+        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", owner_authored=False)
+    )
+
+    assert (result.outcome, result.obligation_id) == (LinkOutcome.NO_MATCH, None)
+    assert service.get_obligation(ctx(), obligation_id) == before
+
+
+def test_the_owners_own_cancel_with_two_open_candidates_is_ambiguous(
+    store: Store, service: ObligationService
+) -> None:
+    seed(store, service)
+    add_window(store, "win_2")
+    service.create_or_link(ctx(), cmd("win_2", when="páscoa", refs=(evidence(2),)))
+    add_window(store, "win_3")
+    states = rows(store, "SELECT obligation_id, state, revision FROM obligations ORDER BY 1")
+
+    result = service.create_or_link(
+        ctx(), cmd("win_3", intent=LinkIntent.CANCEL, when="no natal", owner_authored=True)
+    )
+
+    assert result.outcome is LinkOutcome.AMBIGUOUS
+    assert (
+        rows(store, "SELECT obligation_id, state, revision FROM obligations ORDER BY 1") == states
+    )
+
+
+def test_an_organisers_cancel_with_the_same_key_cancels_the_open_obligation(
+    store: Store, service: ObligationService
+) -> None:
+    obligation_id = seed(store, service)
+    add_window(store, "win_2")
+
+    result = service.create_or_link(
+        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="natal", owner_authored=False)
+    )
+
+    assert (result.outcome, result.obligation_id) == (LinkOutcome.CANCELLED, obligation_id)
+
+
+def test_a_window_whose_link_was_stored_before_the_rule_changed_replays_without_deciding_again(
+    store: Store, service: ObligationService
+) -> None:
+    """Deep review F5, replay: a stored link answers its window. A cancel stored as CANCELLED
+    is replayed as unchanged on the same obligation, and a stored NO_MATCH stays NO_MATCH, when
+    the window comes back with a command that would now decide differently. Nothing new is
+    created or cancelled."""
+    obligation_id = seed(store, service)
+    add_window(store, "win_2")
+    first = service.create_or_link(
+        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", owner_authored=True)
+    )
+    assert first.outcome is LinkOutcome.CANCELLED
+    add_window(store, "win_3")
+    stored_no_match = service.create_or_link(
+        ctx(), cmd("win_3", intent=LinkIntent.CANCEL, when="no pascoa", owner_authored=True)
+    )
+    assert stored_no_match.outcome is LinkOutcome.NO_MATCH
+    before = counts(store)
+
+    replay = service.create_or_link(
+        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", owner_authored=False)
+    )
+    replay_no_match = service.create_or_link(
+        ctx(), cmd("win_3", intent=LinkIntent.CANCEL, when="no pascoa", owner_authored=False)
+    )
+
+    assert replay.outcome is LinkOutcome.UNCHANGED and replay.obligation_id == obligation_id
+    assert replay_no_match.outcome is LinkOutcome.NO_MATCH
+    assert counts(store) == before
+
+
 @pytest.mark.parametrize("field,value", [("revision", "unobserved"), ("provider_id", "wrong")])
 def test_evidence_must_name_the_retained_source_revision_and_provider(
     store: Store, service: ObligationService, field: str, value: str

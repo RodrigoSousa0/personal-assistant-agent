@@ -693,6 +693,24 @@ def test_dismiss_drops_an_invited_task_and_a_second_tap_changes_nothing(rig: Tap
     assert answers(rig) == [OK, NO]
 
 
+def test_dismiss_also_drops_an_invited_task_the_owner_accepted_meanwhile(rig: TapRig) -> None:
+    """DR1a (deep review F6): the button reaches the same service as `/dismiss`, which now takes
+    back any open task, so a Dismiss tap after an accept cancels it and a replay changes nothing."""
+    invited = Invitation(rig)
+    task = rig.w.obligations.get_obligation(rig.w.ctx, invited.id)
+    assert task is not None
+    rig.w.obligations.decide_proposed(
+        rig.ctx, invited.id, accept=True, expected_revision=task.revision, now=rig.w.clock.now()
+    )
+
+    for _ in range(2):
+        rig.tap(invited.tokens[KIND.DISMISS], message_id=invited.message_id)
+        rig.poll()
+
+    assert state_of(rig, invited.id) == "cancelled"
+    assert answers(rig) == [OK, NO]
+
+
 def test_why_on_an_invitation_keeps_accept_and_dismiss(rig: TapRig) -> None:
     invited = Invitation(rig)
 
