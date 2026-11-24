@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from pa.db.connection import _statements, connect, load_migrations
-from pa.db.store import open_store
+from pa.db.connection import Database, _statements, connect, load_migrations
+from pa.db.store import Store, open_store
 
 STAMP = "2026-10-24T09:00:00.000000Z"
 
@@ -22,7 +22,7 @@ def test_specialist_upgrade_claim_ownership_and_atomic_invalidation(tmp_path: Pa
         conn.execute("INSERT INTO schema_version VALUES (?,?)", (migration.version, STAMP))
     assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='specialist_runs'").fetchall()
     conn.close()
-    with open_store(path) as store:
+    with Store(Database(path)) as store:
         with store.writer.transaction() as conn:
             conn.executemany(
                 "INSERT INTO owners VALUES (?,?)", [("owner_a", STAMP), ("owner_b", STAMP)]

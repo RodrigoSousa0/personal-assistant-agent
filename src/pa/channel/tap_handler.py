@@ -337,6 +337,20 @@ class ButtonTapHandler:
         task = notice.task_ref
         if task is None:
             return TapOutcome(TapAnswer.NO)
+        if kind is ButtonKind.DISMISS:
+            # Dismissing a task that is no longer merely proposed takes back something the owner
+            # may have seen change, so the tap carries the same revision pin `_done` checks. A
+            # still-proposed task keeps the old behaviour (security M2).
+            current = ObligationService(self._store).get_obligation(self._ctx, task)
+            pinned = notice.obligation_revision
+            if (
+                current is not None
+                and current.state is not ObligationState.PROPOSED
+                and pinned is not None
+                and current.revision != pinned
+            ):
+                self._tell(tap, task_changed_line(tap.language), kind="stale")
+                return TapOutcome(TapAnswer.NO)
         decision = ObligationDecision(
             owner_id=self._ctx.owner_id,
             kind=_DECISIONS[kind],

@@ -107,6 +107,7 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.connection import UPDATE_BACKUP_TEXT, UPDATE_RESTART_TEXT
 from pa.db.jobs import JobRepository
 from pa.db.obligations import find_ids_by_prefix
 from pa.db.retention import dropped_text_notes
@@ -120,7 +121,6 @@ from pa.obligations.service import (
     COMPLETABLE_STATES,
     ObligationService,
     is_open,
-    is_owner_authored,
 )
 from pa.ops.run_status import RuntimeView, read_run_view
 
@@ -195,8 +195,21 @@ OWNER_SENTENCES = frozenset(
         EXPIRED_APPROVE_TEXT,
         EXPIRED_DENY_TEXT,
         STALE_APPROVAL_TEXT,
+        UPDATE_RESTART_TEXT,
+        UPDATE_BACKUP_TEXT,
     }
 )
+
+
+def owner_sentence(exc: PaError) -> str | None:
+    """The sentence the raising code wrote, when it marked it `owner_visible` and registered it in
+    `OWNER_SENTENCES`; None otherwise. The one rule for every surface (Telegram and the terminal):
+    the flag alone shows nothing, and the message is never `str(exc)`."""
+    if exc.owner_visible and exc.failure.message in OWNER_SENTENCES:
+        return exc.failure.message
+    return None
+
+
 _SNOOZE_EXAMPLE = (
     "For example: /snooze <id> tomorrow 9am, /snooze <id> in 2 hours or /snooze <id> friday."
 )
@@ -615,10 +628,10 @@ class OwnerCommandHandler:
         if (
             decision.kind is ObligationDecisionKind.DISMISS
             and obligation.state is not ObligationState.PROPOSED
-            and is_owner_authored(obligation)
             and is_open(obligation.state)
         ):
-            # The undo of "remind me to ...": a task the owner asked for is taken back.
+            # An open task the owner no longer wants, whether they asked for it ("remind me
+            # to ...") or it was read from a message: it is taken back and stays closed.
             return self._take_back(ctx, service, obligation, now)
         if obligation.state is not ObligationState.PROPOSED:
             return _warning(
@@ -750,7 +763,7 @@ class OwnerCommandHandler:
         ctx: TrustedContext, service: ObligationService, obligation: Obligation, now: datetime
     ) -> CommandResult:
         try:
-            gone = service.cancel_owner_authored(
+            gone = service.dismiss_open_task(
                 ctx, obligation.obligation_id, expected_revision=obligation.revision, now=now
             )
         except PaError as exc:

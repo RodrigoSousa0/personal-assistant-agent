@@ -215,6 +215,39 @@ def _fts_drift(conn: sqlite3.Connection, table: str) -> str | None:
     return None
 
 
+def check_schema(db_path: Path | None) -> Check | None:
+    """Is the database behind this code (John AI was updated, the running copy not restarted)?
+
+    Reads the version through the raw `connect()`, which never migrates; the upgrade belongs to
+    `john run` (DR1c). None when there is no database or it cannot be read (the next checks say
+    so); a failure carries the restart sentence as its fix."""
+    if db_path is None or not db_path.is_file():
+        return None
+    from pa.db.connection import (
+        SUPPORTED_SCHEMA_VERSION,
+        UPDATE_RESTART_TEXT,
+        connect,
+        schema_version,
+    )
+
+    try:
+        conn = connect(db_path)
+        try:
+            found = schema_version(conn)
+        finally:
+            conn.close()
+    except (PaError, sqlite3.Error):
+        return None
+    if 0 < found < SUPPORTED_SCHEMA_VERSION:
+        return Check(
+            "database upgrade",
+            Status.FAIL,
+            "the database is older than this version of John AI",
+            UPDATE_RESTART_TEXT,
+        )
+    return Check("database upgrade", Status.OK, "the database is up to date")
+
+
 def check_fts(db_path: Path | None, *, fix: bool = False) -> list[Check]:
     """FTS5 integrity of the lexical indexes, with `fix` rebuilding a drifted one.
 
@@ -779,6 +812,9 @@ def run_checks(
             from pa.ops.runtime import database_path
 
             db_path = database_path(settings)
+        schema = check_schema(db_path)
+        if schema is not None:
+            checks.append(schema)
         checks.extend(check_fts(db_path, fix=fix))
         mcp = check_mcp_servers(db_path)
         if mcp is not None:

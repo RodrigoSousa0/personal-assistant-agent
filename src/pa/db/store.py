@@ -13,7 +13,8 @@ from types import TracebackType
 from typing import TYPE_CHECKING
 
 from pa.core.models import RuntimeMode
-from pa.db.connection import Database
+from pa.core.results import ErrorCategory, PaError
+from pa.db.connection import UPDATE_RESTART_TEXT, Database
 from pa.db.jobs import JobRepository
 from pa.db.repositories import ConnectionRepository, EventRepository
 from pa.db.sync import SyncRepository
@@ -65,7 +66,10 @@ def open_store(
     deletion_manifest: DeletionManifest | None = None,
     mode: RuntimeMode = RuntimeMode.FIXTURE,
 ) -> Store:
-    """Open (creating if needed) and migrate the database at `path`.
+    """Open (creating if needed) the database at `path`; a new or empty file is migrated.
+
+    A database at an older schema is refused with the restart sentence and left untouched: the
+    upgrade belongs to `open_runtime_store`.
 
     Before returning, the database's instance ID is compared with `<name>.instance.id` in the same
     folder; a database that is not this instance's live one is in recovery (plan 24.7) before
@@ -76,7 +80,14 @@ def open_store(
     can bring erased text back by being opened (`mode` only labels the owner contexts it issues).
     """
     existing = path.exists() and path.stat().st_size > 0
-    store = Store(Database(path), deletion_manifest)
+    db = Database(path, migrate=False)
+    if db.pending is not None:
+        # Only `open_runtime_store`, which holds the instance lock and the deletion manifest, may
+        # upgrade an existing database, and only after a backup (DR1c, finding F8). Anything else
+        # that migrated here would break the running copy, whose connections refuse a newer schema.
+        db.close()
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, UPDATE_RESTART_TEXT, owner_visible=True)
+    store = Store(db, deletion_manifest)
     stamp = now if now is not None else datetime.now(UTC)
     try:
         store.recovery.verify_identity(existing=existing, now=stamp)

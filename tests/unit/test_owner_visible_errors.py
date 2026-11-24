@@ -66,6 +66,8 @@ def _message_of(call: ast.Call) -> ast.expr:
 
 
 def test_there_are_owner_visible_errors_and_each_message_is_a_literal() -> None:
+    from pa.channel import commands
+
     calls = _owner_visible_calls()
     assert len(calls) >= 6  # the stale and expired refusals of `commands.py`
     for path, call, strings in calls:
@@ -76,7 +78,12 @@ def test_there_are_owner_visible_errors_and_each_message_is_a_literal() -> None:
                 )
         message = _message_of(call)
         literal = isinstance(message, ast.Constant) and isinstance(message.value, str)
-        constant = isinstance(message, ast.Name) and message.id in strings
+        # A name imported from where the sentence is defined (DR1c: the database openers cannot
+        # import the chat module) counts when `commands` holds the same string constant; the
+        # next test then requires that text to be registered in `OWNER_SENTENCES`.
+        constant = isinstance(message, ast.Name) and (
+            message.id in strings or isinstance(getattr(commands, message.id, None), str)
+        )
         assert literal or constant, (
             f"{path.name}:{call.lineno}: an owner-visible message must be a string literal or a "
             "module constant, never built from a variable"

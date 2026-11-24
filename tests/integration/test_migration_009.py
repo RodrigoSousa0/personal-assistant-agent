@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 from pa.db import connection
-from pa.db.store import open_store
+from pa.db.connection import Database
+from pa.db.store import Store, open_store
 
 STAMP = "2026-10-25T08:00:00.000000Z"
 
@@ -41,7 +42,7 @@ def test_upgrade_preserves_legacy_payloads_and_fences_old_contexts(
 ) -> None:
     path = tmp_path / "legacy.db"
     legacy_database(path, monkeypatch)
-    with open_store(path) as store, store.db.reader() as conn:
+    with Store(Database(path)) as store, store.db.reader() as conn:
         assert conn.execute("SELECT kind FROM entities").fetchone()[0] == "generic"
         row = conn.execute(
             "SELECT payload_json,payload_hash,contract_version FROM fact_changes"
@@ -63,7 +64,10 @@ def test_registry_migration_rolls_back_if_context_invalidation_fails(
             "CREATE TRIGGER reject_fixture_epoch BEFORE UPDATE OF epoch ON context_versions "
             "BEGIN SELECT RAISE(ABORT,'fixture epoch rejection'); END;"
         )
-    with pytest.raises(sqlite3.IntegrityError, match="fixture epoch rejection"), open_store(path):
+    with (
+        pytest.raises(sqlite3.IntegrityError, match="fixture epoch rejection"),
+        Store(Database(path)),
+    ):
         pass
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 8

@@ -13,6 +13,7 @@ from pa.core.clock import OWNER_TIMEZONE
 from pa.core.models import (
     Commitment,
     ConversationWindow,
+    EventKind,
     EvidenceRef,
     LinkIntent,
     ObligationKind,
@@ -282,6 +283,22 @@ def _owner_committed(
     return False
 
 
+def _owner_wrote(message: TriageMessage) -> bool:
+    """Whether the words of this message are the owner's own wording. The transport flag says who
+    sent it, not who wrote it: a forwarded message carries a stranger's words, and an email body
+    cannot be split into the owner's lines and the text quoted below them (a sent reply holds the
+    contact's earlier mail), so neither counts (DR1a, security M1). The kinds are an allowlist of
+    chat lines the owner typed, so a kind added later starts as not the owner's wording."""
+    return (
+        message.is_owner
+        and not message.event.forwarded
+        and message.event.event_kind in _OWNER_TYPED_KINDS
+    )
+
+
+_OWNER_TYPED_KINDS = frozenset({EventKind.MESSAGE, EventKind.EDIT})
+
+
 DEFAULT_UNDATED_MAX_AGE = timedelta(days=14)
 SKIPPED_PREFIX = "skipped:"
 
@@ -388,6 +405,12 @@ def derive_command(
         when_key=when_key,
         evidence=tuple(dict.fromkeys(evidence)),
         requested_at=requested_at,
+        # Authorship is the transport's flag, never the text or the model. The model picks the
+        # quote, so a quote of the owner's words in a window where a contact wrote the cancel
+        # would otherwise pass: every new message must be the owner's too (DR1a, F5).
+        owner_authored=bool(quote_messages)
+        and all(_owner_wrote(m) for m in quote_messages)
+        and all(_owner_wrote(m) for m in context.new),
     )
     slots = _travel_slots(answer.kind, intent, quotes, quoted_at)
     if slots:

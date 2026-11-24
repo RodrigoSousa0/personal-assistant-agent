@@ -126,7 +126,7 @@ from pa.memory.notes import NoteSource, OwnerNotes
 from pa.memory.notes import clean_text as clean_note_text
 from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, resolve_time
 from pa.obligations.reminders import snooze_reminder
-from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
+from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_open, is_owner_authored
 from pa.ops.setup_steps import command_for_source, fix_copy
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesCaller, SitesService
@@ -1122,9 +1122,9 @@ async def _decide(deps: ToolDeps, obligation: Obligation, accept: bool) -> str:
         word = "accepted" if accept else "dismissed"
         deps.state.add_effect(object_line(f"task_{word}", decided.title, deps.state.language))
         return f"ok: {word}"
-    if not accept and is_owner_authored(obligation):
+    if not accept and is_open(obligation.state):
         cancelled = await deps.env.blocking(
-            lambda: deps.env.obligations.cancel_owner_authored(
+            lambda: deps.env.obligations.dismiss_open_task(
                 deps.ctx,
                 obligation.obligation_id,
                 expected_revision=obligation.revision,
@@ -1163,7 +1163,7 @@ def _held_task(deps: ToolDeps, obligation: Obligation, action: str, until: str) 
     elif action in ("accept", "dismiss"):
         accept = action == "accept"
         proposed = obligation.state is ObligationState.PROPOSED
-        if not proposed and (accept or not is_owner_authored(obligation)):
+        if not proposed and (accept or not is_open(obligation.state)):
             raise PaError(
                 ErrorCategory.INVALID_INPUT,
                 f"that task is {obligation.state.value}; nothing to decide",
