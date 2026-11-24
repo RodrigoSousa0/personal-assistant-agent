@@ -28,7 +28,8 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db import connection as connection_module
 from pa.db.connection import (
     SUPPORTED_SCHEMA_VERSION,
-    UPDATE_SENTENCES,
+    UPDATE_BACKUP_TEXT,
+    UPDATE_RESTART_TEXT,
     Database,
     connect,
     load_migrations,
@@ -56,21 +57,12 @@ REPO = Path(__file__).resolve().parents[2]
 OLD = SUPPORTED_SCHEMA_VERSION - 1  # 35 while migration 036 is the last one
 
 RESTART_EN = (
-    "John AI was updated and needs one restart to finish. Close the running John AI (or sign out "
-    "of Windows and back in), then start it with `john run`. Your data is backed up first."
-)
-RESTART_PT = (
-    "O John AI foi atualizado e precisa de ser reiniciado uma vez para terminar. Fecha o John AI "
-    "que está a correr (ou termina a sessão do Windows e volta a entrar) e inicia-o com "
-    "`john run`. Os teus dados são guardados primeiro."
+    "John AI was updated. If John AI is running, close it (or sign out of Windows and back in). "
+    "Then start it with `john run`; it backs up your data before it finishes the update."
 )
 BACKUP_EN = (
     "John AI could not back up your data before updating it, so nothing was changed. Run "
     "`john doctor`."
-)
-BACKUP_PT = (
-    "O John AI não conseguiu fazer cópia de segurança dos teus dados antes de os atualizar, por "
-    "isso nada foi alterado. Corre `john doctor`."
 )
 
 HOLDER = """
@@ -547,7 +539,47 @@ def test_a_migration_that_raises_rolls_back_keeps_the_backup_and_a_retry_succeed
         runtime_open(pending, stack, NOW + timedelta(seconds=5))
 
     assert versions(pending.db) == list(range(1, SUPPORTED_SCHEMA_VERSION + 1))
-    assert len(list_backups(pending.backups)) == 2
+    # The retry finds the first attempt's backup still a copy of this exact state, so it adds none.
+    assert len(list_backups(pending.backups)) == 1
+
+
+def _broken_last_migration() -> tuple[object, ...]:
+    real = load_migrations()
+    return (
+        *real[:-1],
+        type(real[-1])(
+            real[-1].version,
+            real[-1].name,
+            "INSERT INTO no_such_table VALUES (1);\n",
+        ),
+    )
+
+
+def test_a_crash_looping_start_makes_one_pre_upgrade_backup_and_keeps_the_older_ones(
+    pending: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    older: list[Path] = []
+    db = Database(pending.db, migrate=False)
+    store = Store(db, pending.manifest())
+    try:
+        for days in range(6, 0, -1):  # six daily backups, the oldest first
+            older.append(create_backup(store, pending.backups, now=NOW - timedelta(days=days)).path)
+        erase_event_body(
+            store, ctx(), EventId("evt_2")
+        )  # the state moves on: they no longer cover it
+    finally:
+        store.close()
+    broken = _broken_last_migration()
+    monkeypatch.setattr(connection_module, "load_migrations", lambda: broken)
+
+    for attempt in range(2):
+        with ExitStack() as stack, pytest.raises(sqlite3.Error):
+            runtime_open(pending, stack, NOW + timedelta(seconds=attempt))
+
+    found = list_backups(pending.backups)
+    assert len(found) == 7  # six older plus exactly one pre-upgrade backup, not eight
+    assert all(path in found for path in older)
+    assert versions(pending.db)[-1] == OLD
 
 
 # --- 11: restore -------------------------------------------------------------------------------
@@ -576,11 +608,9 @@ def test_restore_migrates_its_building_copy_but_never_the_live_file(env: Env) ->
 # --- 13: the sentences ----------------------------------------------------------------------------
 
 
-def test_both_sentences_exist_in_english_and_portuguese_and_name_no_path_or_account() -> None:
-    assert UPDATE_SENTENCES["restart"]["en"] == RESTART_EN
-    assert UPDATE_SENTENCES["restart"]["pt"] == RESTART_PT
-    assert UPDATE_SENTENCES["backup"]["en"] == BACKUP_EN
-    assert UPDATE_SENTENCES["backup"]["pt"] == BACKUP_PT
-    for text in (RESTART_EN, RESTART_PT, BACKUP_EN, BACKUP_PT):
+def test_both_sentences_are_fixed_english_text_naming_no_path_or_account() -> None:
+    assert UPDATE_RESTART_TEXT == RESTART_EN
+    assert UPDATE_BACKUP_TEXT == BACKUP_EN
+    for text in (RESTART_EN, BACKUP_EN):
         assert not any(mark in text for mark in ("\\", ":/", "C:", "@", ".db", "AppData"))
     assert {RESTART_EN, BACKUP_EN} <= commands.OWNER_SENTENCES

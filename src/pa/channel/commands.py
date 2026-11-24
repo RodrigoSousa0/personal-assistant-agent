@@ -200,6 +200,17 @@ OWNER_SENTENCES = frozenset(
         UPDATE_BACKUP_TEXT,
     }
 )
+
+
+def owner_sentence(exc: PaError) -> str | None:
+    """The sentence the raising code wrote, when it marked it `owner_visible` and registered it in
+    `OWNER_SENTENCES`; None otherwise. The one rule for every surface (Telegram and the terminal):
+    the flag alone shows nothing, and the message is never `str(exc)`."""
+    if exc.owner_visible and exc.failure.message in OWNER_SENTENCES:
+        return exc.failure.message
+    return None
+
+
 _SNOOZE_EXAMPLE = (
     "For example: /snooze <id> tomorrow 9am, /snooze <id> in 2 hours or /snooze <id> friday."
 )

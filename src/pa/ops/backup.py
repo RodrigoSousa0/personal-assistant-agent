@@ -384,16 +384,51 @@ def create_backup(
     return CreatedBackup(target, record, prune_backups(folder, keep))
 
 
+def _newest_backup_covers(store: Store, dest: Path) -> bool:
+    """Is the newest backup already a copy of this database as it is now?
+
+    True only when its sidecar records the same schema version, instance and deletion-manifest
+    sequence AND the backup file is not older than the database or its -wal (so nothing was
+    committed since). A crash-looping start would otherwise add one backup per attempt and push
+    the older daily backups out. Any doubt (no backup, unreadable sidecar, a newer write) is
+    False: an extra backup is safe, a skipped one is not."""
+    manifest = store.deletion_manifest
+    found = list_backups(dest)
+    if manifest is None or not found:
+        return False
+    newest = found[-1]
+    try:
+        record = BackupRecord.from_json(sidecar_path(newest).read_text(encoding="utf-8"))
+        with store.db.reader() as conn:
+            version = schema_version(conn)
+            row = conn.execute("SELECT instance_id FROM instance_identity").fetchone()
+        live = [store.db.path, store.db.path.with_name(store.db.path.name + "-wal")]
+        written = max(p.stat().st_mtime_ns for p in live if p.exists())
+        copied = newest.stat().st_mtime_ns
+    except (OSError, ValueError, sqlite3.Error, KeyError):
+        return False
+    return (
+        record.schema_version == version
+        and row is not None
+        and record.instance_id == row[0]
+        and record.deletion_manifest_sequence == manifest.highest_sequence
+        and copied >= written
+    )
+
+
 def backup_before_upgrade(
     store: Store, dest: Path, *, now: datetime, keep: int = BACKUP_KEEP
-) -> CreatedBackup:
+) -> CreatedBackup | None:
     """The backup an upgrade of an existing database must have first (DR1c, finding F8).
 
-    Any failure (an unwritable or repository folder, no deletion manifest, a name collision, a
-    database error) becomes one `source_unavailable` refusal with the backup sentence, so the
-    caller does not migrate and the owner is told to run `john doctor`. The cause is chained for
-    the log, never shown."""
+    None when the newest backup already is a copy of this exact state (a retry after a failed
+    start). Any failure (an unwritable or repository folder, no deletion manifest, a name
+    collision, a database error) becomes one `source_unavailable` refusal with the backup
+    sentence, so the caller does not migrate and the owner is told to run `john doctor`. The
+    cause is chained for the log, never shown."""
     try:
+        if _newest_backup_covers(store, dest):
+            return None
         return create_backup(store, dest, now=now, keep=keep)
     except (PaError, OSError, sqlite3.Error) as exc:
         raise PaError(

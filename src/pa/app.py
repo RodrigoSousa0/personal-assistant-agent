@@ -680,7 +680,9 @@ def run_recovery(args: argparse.Namespace) -> int:
                 print(f"  hold {hold.scope.value} {hold.scope_id} generation {hold.generation}")
             return 0
     except PaError as exc:
-        print(f"{exc.category.value}: {exc}")
+        from pa.channel.commands import owner_sentence  # lazy: the chat side is heavy
+
+        print(owner_sentence(exc) or f"{exc.category.value}: {exc.failure.message}")
         return 1
     except OSError:
         # The identity file could not be read or written; the message never carries a path.

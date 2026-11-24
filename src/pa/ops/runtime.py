@@ -736,10 +736,15 @@ def open_runtime_store(
         # John AI process has it open, and the restorable copy comes first. A failed backup
         # raises before the migration, so nothing has changed.
         found, supported = database.pending
-        backup_before_upgrade(
+        taken = backup_before_upgrade(
             store, settings.data_dir / "backups", now=now, keep=settings.run_backup_keep
         )
-        _LOG.info("database schema upgrade: version %d to %d, backup taken first", found, supported)
+        _LOG.info(
+            "database schema upgrade: version %d to %d, %s",
+            found,
+            supported,
+            "backup taken first" if taken is not None else "an earlier backup already covers it",
+        )
         database.upgrade()
     if manifest.unusable_entries:
         _LOG.warning(

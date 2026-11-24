@@ -65,7 +65,7 @@ from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.channel.bare_commands import bare_command_reply
 from pa.channel.button_tap import ButtonTap, TapAnswer, TapHandler, TapOutcome
-from pa.channel.commands import OWNER_SENTENCES, ConversationCommands, OwnerCommandHandler
+from pa.channel.commands import ConversationCommands, OwnerCommandHandler, owner_sentence
 from pa.channel.conversation_text import no_conversation
 from pa.channel.fallback_text import fallback
 from pa.channel.notifications import notify_owner_payload
@@ -714,9 +714,7 @@ def _refusal_for(exc: PaError) -> str:
     """What the owner reads for a refused command: the sentence the raising code wrote when it
     marked it `owner_visible` and registered it in `OWNER_SENTENCES`, else the fixed text of the
     category. The flag alone shows nothing. Never `str(exc)`."""
-    if exc.owner_visible and exc.failure.message in OWNER_SENTENCES:
-        return exc.failure.message
-    return _refusal_text(exc.category)
+    return owner_sentence(exc) or _refusal_text(exc.category)
 
 
 def clip_reply(text: str, limit: int = MAX_REPLY_CHARS, *, hint: str | None = None) -> str:

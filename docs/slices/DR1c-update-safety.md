@@ -83,18 +83,13 @@ the keyring; deleting or pinning backups beyond what `create_backup` already doe
   themselves.
   - Restore's building copy (`backup.py:606`) is not the live file. It keeps migrating as today: no
     lock, no backup.
-- **Sentences** (owner-visible registry):
-  - Restart:
-    - EN: "John AI was updated and needs one restart to finish. Close the running John AI (or sign out
-      of Windows and back in), then start it with `john run`. Your data is backed up first."
-    - PT: "O John AI foi atualizado e precisa de ser reiniciado uma vez para terminar. Fecha o John AI
-      que está a correr (ou termina a sessão do Windows e volta a entrar) e inicia-o com `john run`.
-      Os teus dados são guardados primeiro."
-  - Backup:
-    - EN: "John AI could not back up your data before updating it, so nothing was changed. Run
-      `john doctor`."
-    - PT: "O John AI não conseguiu fazer cópia de segurança dos teus dados antes de os atualizar, por
-      isso nada foi alterado. Corre `john doctor`."
+- **Sentences** (owner-visible registry; fixed English text like the other code-rendered sentences,
+  AD-30; no Portuguese entries. Changed by the orchestrator in review: the first draft had a
+  Portuguese pair and said "Close the running John AI", which reads wrong when nothing runs):
+  - Restart: "John AI was updated. If John AI is running, close it (or sign out of Windows and back
+    in). Then start it with `john run`; it backs up your data before it finishes the update."
+  - Backup: "John AI could not back up your data before updating it, so nothing was changed. Run
+    `john doctor`." (`john doctor` names the cause.)
 - **`john update`.** After a reinstall while `john run` is alive, it says that John AI must be
   restarted to finish, and that the data will be backed up and upgraded at the next start. It never
   opens the database.
@@ -128,12 +123,14 @@ the keyring; deleting or pinning backups beyond what `create_backup` already doe
    partial schema. Use two real subprocesses with a barrier.
 10. Failure case, crash: a migration statement made to raise rolls back.
     - The version stays 35, the backup remains, and `legacy_alter_table` is OFF.
-    - A retry succeeds and makes a second backup, with no duplicate version rows.
+    - A retry succeeds with no duplicate version rows. It makes no second backup when the newest
+      backup already records the same schema version, instance and manifest sequence and is not older
+      than the database (a crash-looping start must not push the older backups out).
 11. Restore: the building copy of an old backup is migrated as today. The live-database open
     (`backup.py:547`) never migrates, and refuses if the live file is behind.
 12. `john update` while `john run` is alive prints the restart wording and never calls `open_store` or
     `Database` (stub `ctx.running()`). When it is not running, it prints the existing line.
-13. Both sentences exist in EN and PT in the registry, and neither names a path or account.
+13. Both sentences are registered as fixed English text, and neither names a path or account.
 14. The structural test fails when a new `Database(` constructor is added outside the listed openers.
 
 **Check commands:**
@@ -171,7 +168,7 @@ backup file name pattern, the versions before and after, and the restore result.
 
 - Slice / branch / base → head commit: DR1c / `slice/dr1c-update-safety` / `c5b81e0` (integration/teacher-improvements) → see `git log` (implementation commit `90297cf`, plus a report commit).
 - Files changed:
-  - `src/pa/db/connection.py`: `Database(path, *, migrate=True)`, `pending`, `upgrade()`; the sentences `UPDATE_RESTART_TEXT`, `UPDATE_BACKUP_TEXT` and the EN/PT dict `UPDATE_SENTENCES`.
+  - `src/pa/db/connection.py`: `Database(path, *, migrate=True)`, `pending`, `upgrade()`; the sentences `UPDATE_RESTART_TEXT`, `UPDATE_BACKUP_TEXT`.
   - `src/pa/db/store.py`: `open_store` never migrates an existing database; refuses a pending one.
   - `src/pa/ops/backup.py`: `backup_before_upgrade` (wraps `create_backup`, any failure becomes the backup sentence); restore's live open uses `migrate=False`.
   - `src/pa/ops/runtime.py`: `open_runtime_store` only: backup, one log line, then `upgrade()`.
@@ -206,6 +203,12 @@ backup file name pattern, the versions before and after, and the restore result.
   - The backup goes to `settings.data_dir / "backups"` with `settings.run_backup_keep`, like the scheduled one; with `keep` low the pre-migration backup can be pruned by later backups (as the brief says).
   - Existing tests changed on purpose: nine migration tests and the `OWNER_SENTENCES` count. `test_run_supervisor`, `test_backup_restore`, `test_deletion_manifest`, `test_manifest_hardening`, `test_store` and `test_sources_command` passed unchanged.
   - Not verified: a real two-process `john update` over a live `john run` (owner step on the laptop); the full integration directory (only the brief's `-k` subset plus the migration, store, restore and owner-reply files were run).
+
+- Review fixes (orchestrator's review of `4180621`):
+  1. The terminal now shows the restart sentence: one shared rule `pa.channel.commands.owner_sentence(exc)` (flag set and message registered, else None) is used by `inbound.py`, by `guarded` in `cli/main.py`, by `john status --db` (`channel/cli.py`, which also printed `source_unavailable: source_unavailable: ...`) and by the recovery status print in `app.py`. A non-registered `owner_visible` message still gets the generic copy. Tests: `tests/integration/test_update_cli.py` (tasks, status, status --db and logs against a version-35 database: exit 1, the sentence, no generic copy, database still 35; an unregistered message gets the generic copy). `channel/cli.py` and `app.py` were outside the brief's path list; the change is the shared rule only.
+  2. The restart sentence is now "John AI was updated. If John AI is running, close it (or sign out of Windows and back in). Then start it with `john run`; it backs up your data before it finishes the update." The Portuguese entries and `UPDATE_SENTENCES` are gone (plain constants).
+  3. `john doctor` has a check "database upgrade" (`ops/doctor.py::check_schema`, raw `connect()`, never migrates): fail with the restart sentence as the fix when the database is behind, ok when current. Tests in `test_update_cli.py`. `john status` has no cheap health section for this: it opens through `open_store`, so it already prints the restart sentence and exits 1 (tested), which says the same thing.
+  4. `backup_before_upgrade` returns None, and `open_runtime_store` logs "an earlier backup already covers it", when the newest backup records the same schema version, instance and manifest sequence and is not older than the database or its -wal. The mtime condition is mine: the sequence moves only on erasures, so version and sequence alone could skip a backup while ordinary rows changed. Tests: `test_a_crash_looping_start_makes_one_pre_upgrade_backup_and_keeps_the_older_ones` (six older backups, two failed starts, 7 backups, none evicted) and the retry in `test_a_migration_that_raises_...` (still one backup); both fail without the skip.
 
 ## Review
 
