@@ -10,12 +10,13 @@ import pytest
 
 from pa.db.connection import (
     SUPPORTED_SCHEMA_VERSION,
+    Database,
     _statements,
     connect,
     load_migrations,
     schema_version,
 )
-from pa.db.store import open_store
+from pa.db.store import Store, open_store
 
 STAMP = "2026-10-24T17:02:00.000000Z"
 LATER = "2026-10-24T17:05:00.000000Z"
@@ -90,7 +91,7 @@ def _window(
 def test_upgrade_from_version_1_keeps_jobs_and_foreign_keys(tmp_path: Path) -> None:
     path = tmp_path / "pa.db"
     _version_1(path)
-    open_store(path).close()
+    Store(Database(path)).close()
     conn = connect(path)
     assert schema_version(conn) == SUPPORTED_SCHEMA_VERSION
     row = conn.execute("SELECT state, lease_owner, attempt FROM jobs").fetchone()

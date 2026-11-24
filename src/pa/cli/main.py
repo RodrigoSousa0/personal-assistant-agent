@@ -318,6 +318,12 @@ def guarded(
         on_broken_pipe()
         return 0
     except PaError as exc:
+        from pa.channel.commands import owner_sentence  # lazy: the chat side is heavy
+
+        sentence = owner_sentence(exc)
+        if sentence is not None:
+            ui.note(Marker.FAILED, sentence)
+            return 1
         what, do = error_copy(exc.category.value)
         ui.error_card(what, None, ui.fix_copy(do), category=exc.category.value)
         return 1

@@ -37,6 +37,7 @@ from pa.channel.commands import (
     OwnerCommandServices,
     clean_line,
     local_time,
+    owner_sentence,
 )
 from pa.channel.owner_router import InMemorySeenMessages, OwnerChannelConfig, OwnerRouter
 from pa.connectors.base import InboundMessage
@@ -209,6 +210,12 @@ def render_inbox(inbox: Inbox) -> str:
     return "\n".join(lines)
 
 
+def error_line(exc: PaError) -> str:
+    """One plain line for a refused verb: a registered owner sentence as written (the update
+    sentence), else the category and the message once (never `str(exc)`, which repeats it)."""
+    return owner_sentence(exc) or f"{exc.category.value}: {exc.failure.message}"
+
+
 class OwnerCli:
     """One CLI session over an open store. The owner and clock are trusted runtime values."""
 
@@ -251,7 +258,7 @@ class OwnerCli:
         try:
             issued = ApprovalService(self._store).reissue(self._ctx, action_id, self._clock.now())
         except PaError as exc:
-            return CliResult(1, f"{exc.category.value}: {exc}")
+            return CliResult(1, error_line(exc))
         return CliResult(
             0,
             "\n".join(
@@ -270,7 +277,7 @@ class OwnerCli:
         try:
             return CliResult(0, self._run(text).reply)
         except PaError as exc:
-            return CliResult(1, f"{exc.category.value}: {exc}")
+            return CliResult(1, error_line(exc))
 
     def _run(self, text: str) -> CommandResult:
         now = self._clock.now()
@@ -401,7 +408,7 @@ def run_owner_cli(
             else:
                 result = cli.command(command_text(args))
     except PaError as exc:
-        emit(f"{exc.category.value}: {exc}")
+        emit(error_line(exc))
         return 1
     emit(result.text)
     return result.exit_code
