@@ -19,6 +19,7 @@ from pa.db.connection import SUPPORTED_SCHEMA_VERSION, UPDATE_RESTART_TEXT
 from pa.ops.config import Settings
 from pa.ops.doctor import Check, Status, run_checks
 from tests.cli_support import make_ui
+from tests.integration.schema_support import downgrade_newest
 from tests.integration.test_command_parity import Rig, build
 from tests.integration.test_john_entry import call
 
@@ -34,9 +35,8 @@ def rig(tmp_path: Path) -> Iterator[Rig]:
 
 def downgrade(rig: Rig) -> None:
     rig.w.store.close()
-    with closing(sqlite3.connect(rig.db)) as conn:
-        conn.execute("DELETE FROM schema_version WHERE version = ?", (SUPPORTED_SCHEMA_VERSION,))
-        conn.commit()
+    with closing(sqlite3.connect(rig.db, isolation_level=None)) as conn:
+        downgrade_newest(conn)
 
 
 def version(db: Path) -> int:
