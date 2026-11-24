@@ -54,14 +54,21 @@ owner.
   from the runtime lock. Exact versions, each at least 14 days old (the Dependabot rule), and a
   committed `package-lock.json` installed with `npm ci`.
 - **Shipping.** The built files are committed under `src/pa/appserver/static/` so an owner never
-  needs Node. A test compares a hash of `app/src`, `app/index.html`, the configs and the lockfile
-  with the one recorded in `src/pa/appserver/build_info.py`, so a stale build fails.
-- **Secret scan.** The secret scan skips `src/pa/appserver/static/assets/` (Rodrigo, 24 Nov 2026):
-  - the minified bundle always contains React DOM's `type === "password"` input check, which
-    detect-secrets reads as a secret;
-  - the app's own sources in `app/src` are still scanned;
-  - the build's source hash carries the inline allowlist marker the repository already uses for
-    known non-secrets.
+  needs Node. `src/pa/appserver/build_info.py` records two hashes:
+  - one of the sources (`app/src`, `app/public`, `app/index.html`, the configs and the lockfile),
+    so a stale build fails;
+  - one of the emitted files, so a hand-edited or swapped bundle fails too.
+
+  `npm run check-build` and a Python test verify both. No build-time environment variable can
+  reach the bundle (`envPrefix` matches nothing).
+- **Secret scan.** The secret scan skips only the build's React chunk,
+  `static/assets/vendor-react-*.js`. Minified React DOM always contains its own
+  `type === "password"` input check, which detect-secrets reads as a secret.
+  - Rodrigo approved skipping the built assets on 24 Nov 2026. After an automated security review
+    the same day, the exclusion was narrowed to that one chunk.
+  - The app's own built code, its CSS and its sources in `app/src` are scanned.
+  - The two build hashes carry the inline allowlist marker the repository already uses for known
+    non-secrets.
 - **No external assets.** Fonts (Geist, Geist Mono; OFL) and every script are served locally.
   Licence rows go in `THIRD_PARTY_NOTICES.md` in the slice that adds each package.
 

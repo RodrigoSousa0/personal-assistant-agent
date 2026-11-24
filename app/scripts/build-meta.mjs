@@ -4,7 +4,7 @@
 // It is a Python module, not JSON, so the hash can carry the project's inline
 // `pragma: allowlist secret` marker: the secret scan reads a 64-hex hash as a possible credential.
 //
-// The hash: SHA-256 over every source file in sorted order of its POSIX path relative to app/,
+// The hashes: SHA-256 over every file in sorted order of its POSIX path relative to app/,
 // each contributing `<path>\0<bytes>\0`. Line endings are normalised to LF first, so a Windows
 // checkout with autocrlf hashes like a Linux one.
 import { createHash } from "node:crypto"
@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url"
 
 const APP = fileURLToPath(new URL("..", import.meta.url))
 const OUT = join(APP, "..", "src", "pa", "appserver", "build_info.py")
+const STATIC = join(APP, "..", "src", "pa", "appserver", "static")
 const ROOTS = ["src", "public", "design/hyaline/project/components/bundle.css", "design/hyaline/project/tokens.css"]
 const FILES = ["index.html", "package.json", "package-lock.json", "vite.config.ts", "tsconfig.json"]
 
@@ -26,14 +27,11 @@ function walk(path, found) {
   }
 }
 
-export function sourceHash() {
-  const found = []
-  for (const root of ROOTS) walk(join(APP, root), found)
-  for (const file of FILES) walk(join(APP, file), found)
-  const rel = found.map((p) => relative(APP, p).split(sep).join("/")).sort()
+function treeHash(base, found) {
+  const rel = found.map((p) => relative(base, p).split(sep).join("/")).sort()
   const hash = createHash("sha256")
   for (const path of rel) {
-    const bytes = readFileSync(join(APP, path))
+    const bytes = readFileSync(join(base, path))
     const text = bytes.includes(0) ? bytes : Buffer.from(bytes.toString("utf8").replace(/\r\n/g, "\n"), "utf8")
     hash.update(`${path}\0`)
     hash.update(text)
@@ -42,15 +40,34 @@ export function sourceHash() {
   return { hash: hash.digest("hex"), files: rel.length }
 }
 
+export function sourceHash() {
+  const found = []
+  for (const root of ROOTS) walk(join(APP, root), found)
+  for (const file of FILES) walk(join(APP, file), found)
+  return treeHash(APP, found)
+}
+
+// The emitted files themselves, so a hand-edited or swapped bundle is caught, not only a stale one.
+export function outputHash() {
+  const found = []
+  walk(STATIC, found)
+  return treeHash(STATIC, found)
+}
+
 const { hash, files } = sourceHash()
+const output = outputHash()
 if (process.argv.includes("--check")) {
-  const match = existsSync(OUT) ? /SOURCE_SHA256 = \(\s*"([0-9a-f]{64})"/.exec(readFileSync(OUT, "utf8")) : null
-  const recorded = match ? match[1] : null
-  if (recorded !== hash) {
-    console.error(`The committed app build is stale: run \`npm run build\` in app/ (sources ${hash.slice(0, 12)}, build ${String(recorded).slice(0, 12)}).`)
+  const text = existsSync(OUT) ? readFileSync(OUT, "utf8") : ""
+  const recorded = (name) => (new RegExp(`${name} = \\(\\s*"([0-9a-f]{64})"`).exec(text) ?? [])[1] ?? null
+  if (recorded("SOURCE_SHA256") !== hash) {
+    console.error(`The committed app build is stale: run \`npm run build\` in app/ (sources ${hash.slice(0, 12)}, recorded ${String(recorded("SOURCE_SHA256")).slice(0, 12)}).`)
     process.exit(1)
   }
-  console.log(`App build is current (${files} source files).`)
+  if (recorded("OUTPUT_SHA256") !== output.hash) {
+    console.error(`The committed build files differ from the ones recorded: rebuild with \`npm run build\` in app/ (output ${output.hash.slice(0, 12)}, recorded ${String(recorded("OUTPUT_SHA256")).slice(0, 12)}).`)
+    process.exit(1)
+  }
+  console.log(`App build is current (${files} source files, ${output.files} built files).`)
 } else {
   const module = [
     '"""Source hash of the committed app build (AD-36); written by app/scripts/build-meta.mjs."""',
@@ -60,6 +77,10 @@ if (process.argv.includes("--check")) {
     `    "${hash}"  # pragma: allowlist secret`,
     ")",
     `SOURCE_FILES = ${files}`,
+    "OUTPUT_SHA256 = (",
+    `    "${output.hash}"  # pragma: allowlist secret`,
+    ")",
+    `OUTPUT_FILES = ${output.files}`,
     "",
   ].join("\n")
   writeFileSync(OUT, module)

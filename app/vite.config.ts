@@ -32,9 +32,22 @@ export default defineConfig({
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
+  // No build-time environment reaches the bundle: nothing a shell exports can be inlined into it.
+  envPrefix: "JOHN_APP_NEVER_",
   build: {
     outDir: "../src/pa/appserver/static",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // React and React DOM in their own chunk: the secret scan skips only this file (React
+        // DOM's `type === "password"` input check reads as a secret); the app's own code and CSS
+        // stay scanned.
+        manualChunks(id) {
+          if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return "vendor-react"
+          return undefined
+        },
+      },
+    },
     // No inline scripts or styles: the server sends `Content-Security-Policy: default-src 'self'`.
     assetsInlineLimit: 0,
     sourcemap: false,
