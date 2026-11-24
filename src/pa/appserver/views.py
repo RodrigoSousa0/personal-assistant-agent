@@ -1,0 +1,544 @@
+"""The JSON of the read API (`docs/slices/APP-api-v1.md`), built from state the terminal already
+reads.
+
+Every function here is a pure read: it opens read-only connections (`Store.db.reader()`) or calls
+a service that does, never the writer, and calls no model. Untrusted text (titles, quotes, notes,
+previews) goes through `clean_line` and is `null` while the owner's minimal-replies setting is on.
+Nothing selects an approval's payload, preview or nonce: the only approval text is the already
+cleaned preview the briefing digest and `john inbox` show.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from pa import __version__
+from pa.agents.fact_keys import FactKey
+from pa.appserver.build_info import SOURCE_SHA256
+from pa.channel.briefing import BriefingKind, build_digest
+from pa.channel.commands import clean_line
+from pa.channel.owner_text import task_handle
+from pa.channel.previews import notice_title
+from pa.cli import voice
+from pa.cli.views import (
+    StatusInputs,
+    _due_json,  # pyright: ignore[reportPrivateUsage] - the due shape of `john tasks --json`
+    _utc_text,  # pyright: ignore[reportPrivateUsage] - the one instant format of every JSON
+    build_inbox_view,
+    build_status_view,
+    build_tasks_view,
+    build_why_view,
+    gather_status_inputs,
+    inbox_to_json,
+    plain_fix,
+    status_to_json,
+    why_to_json,
+)
+from pa.core.clock import OWNER_TIMEZONE, Clock
+from pa.core.ids import ObligationId
+from pa.core.models import Obligation, PreparedProposal, TrustedContext
+from pa.core.results import PaError
+from pa.db.codec import from_text, to_text
+from pa.db.store import Store
+from pa.memory.agenda import AgendaReader
+from pa.memory.digest import digest_items
+from pa.memory.evidence import validate_evidence
+from pa.memory.note_refs import short_id
+from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+from pa.obligations.service import ObligationService, is_open
+from pa.ops.config import ModelProvider, Settings
+from pa.ops.memory_view import MemoryView
+from pa.ops.run_status import RuntimeView
+from pa.skills.registry import SkillRegistry
+
+__all__ = ["ViewDeps", "agents", "inbox", "me", "memory", "sources", "status", "task_detail"]
+
+MAX_RUNS = 100
+MAX_TITLE = 200
+MAX_QUOTE = 300
+MAX_NOTE = 300
+TASK_STATES = ("proposed", "active", "waiting_user", "waiting_external", "blocked")
+SECTIONS = ("waiting", "due_today", "overdue", "calendar", "stale", "sources")
+# What an action is called in the app: the capability's name never reaches a screen.
+_ACTION_LABELS = {
+    "notify_owner": "Tell you",
+    "calendar_move_event": "Move a calendar event",
+    "calendar_create_event": "Create a calendar event",
+    "calendar_delete_event": "Delete a calendar event",
+}
+_OUTCOMES = frozenset({"confirmed", "known_not_sent", "unknown"})
+_RECEIPTS = {
+    "confirmed": "read back from the provider",
+    "known_not_sent": "known not to have been sent",
+    "unknown": "outcome not confirmed",
+}
+_REMINDER_STATES = {
+    "pending": "pending",
+    "leased": "pending",
+    "succeeded": "done",
+    "cancelled": "cancelled",
+    "failed": "held",
+}
+_ZONE = ZoneInfo(OWNER_TIMEZONE)
+
+
+@dataclass(frozen=True, slots=True)
+class ViewDeps:
+    """What the views read, injected so a test needs no supervisor. `ctx` is the owner's
+    terminal-equivalent context; no request field ever reaches it."""
+
+    store: Store
+    ctx: TrustedContext
+    clock: Clock
+    settings: Settings
+    db_path: Path
+    runtime: Callable[[], RuntimeView]
+    minimal: Callable[[], bool]
+    # prompt version of a model role -> the role's name (built where the role cards are known)
+    roles: Mapping[str, str]
+
+
+def _text(value: str | None, limit: int, hidden: bool) -> str | None:
+    if hidden or value is None:
+        return None
+    return clean_line(value, limit)
+
+
+def _status_inputs(d: ViewDeps, now: datetime) -> StatusInputs:
+    """The inputs of `john status`, without the two probes that leave the process (the local
+    model's `/api/ps` and the keyring)."""
+    return gather_status_inputs(
+        d.settings, d.store, d.ctx, now, d.db_path, d.runtime(), ollama=None, telegram=None
+    )
+
+
+def status(d: ViewDeps) -> dict[str, object]:
+    return status_to_json(build_status_view(_status_inputs(d, d.clock.now())))
+
+
+# --- sources ------------------------------------------------------------------------------------
+
+
+def _sources(d: ViewDeps, now: datetime) -> list[dict[str, object]]:
+    from pa.ops.tools_catalog import Mark, build_overview, gather_inputs
+
+    inputs = _status_inputs(d, now)
+    view = build_status_view(inputs)
+    rows = {row.area: row for _, group in view.blocks for row in group}
+    times = {s.provider: s for s in inputs.sources}
+    overview = build_overview(
+        gather_inputs(
+            d.store,
+            d.ctx,
+            now,
+            mode=d.settings.mode.value,
+            clock=d.clock,
+            telegram_paired=False,
+        )
+    )
+    out: list[dict[str, object]] = []
+    for entry in overview.sources:
+        if entry.group != "accounts" or entry.provider is None:
+            continue
+        row = rows.get(f"source:{entry.provider}")
+        failing = (row is not None and row.is_problem) or entry.mark in {Mark.WARN, Mark.FAIL}
+        if entry.code == "paused":
+            state = "paused"
+        elif failing:
+            state = "failing"
+        elif entry.mark in {Mark.OFF, Mark.NONE}:
+            state = "off"
+        else:
+            state = "ok"
+        info = times.get(entry.provider)
+        out.append(
+            {
+                "name": entry.label,
+                "state": state,
+                "last_sync_at": None
+                if info is None or info.last_published_at is None
+                else _utc_text(info.last_published_at),
+                "next_due_at": None
+                if info is None or info.next_due_at is None
+                else _utc_text(info.next_due_at),
+                "problem": row.detail if failing and row is not None else None,
+                "fix": plain_fix(row.fix[0]) if failing and row is not None and row.fix else None,
+            }
+        )
+    return out
+
+
+def sources(d: ViewDeps) -> dict[str, object]:
+    return {"schema": 1, "sources": _sources(d, d.clock.now())}
+
+
+# --- me -----------------------------------------------------------------------------------------
+
+
+def _language(d: ViewDeps) -> str | None:
+    found = OwnerNotes(d.store, d.clock).get_by_key(d.ctx, NoteKind.PROFILE, FactKey.LANGUAGE.value)
+    if found is None:
+        return None
+    word = found.text.strip().lower()
+    return word if word in {"en", "pt"} else None
+
+
+def me(d: ViewDeps) -> dict[str, object]:
+    now = d.clock.now()
+    inputs = _status_inputs(d, now)
+    failing = sum(1 for s in _sources(d, now) if s["state"] == "failing")
+    return {
+        "schema": 1,
+        "app_version": __version__,
+        "build": SOURCE_SHA256[:12],
+        "zone": OWNER_TIMEZONE,
+        "language": _language(d),
+        "minimal_replies": d.minimal(),
+        "provider": "anthropic"
+        if d.settings.model_provider is ModelProvider.ANTHROPIC
+        else "local",
+        "run_state": "running" if inputs.runtime.running else "stopped",
+        "approvals_waiting": inputs.approvals_waiting,
+        "needs_attention": inputs.approvals_waiting + inputs.proposed_tasks + failing,
+    }
+
+
+# --- today --------------------------------------------------------------------------------------
+
+
+def _item(
+    text: str | None,
+    *,
+    task_id: str | None = None,
+    action_id: str | None = None,
+    at: datetime | None = None,
+    hidden: bool,
+) -> dict[str, object]:
+    return {
+        "text": None if hidden or text is None else clean_line(text, MAX_TITLE),
+        "task_id": task_id,
+        "action_id": action_id,
+        "at": None if at is None else _utc_text(at),
+    }
+
+
+def today(d: ViewDeps) -> dict[str, object]:
+    now = d.clock.now()
+    hidden = d.minimal()
+    daily = build_digest(d.store, d.ctx, now, BriefingKind.DAILY)
+    weekly = build_digest(d.store, d.ctx, now, BriefingKind.WEEKLY)
+    day_start = datetime.combine(daily.day, time.min, tzinfo=_ZONE).astimezone(UTC)
+    report = AgendaReader(d.store.db).events(d.ctx, day_start, day_start + timedelta(days=1))
+    sections: dict[str, list[dict[str, object]]] = {name: [] for name in SECTIONS}
+    for p in daily.pending:
+        is_proposal = p.kind == "proposal"
+        sections["waiting"].append(
+            _item(
+                p.summary,
+                task_id=p.ref if is_proposal else None,
+                action_id=None if is_proposal else p.ref,
+                hidden=hidden,
+            )
+        )
+    sections["due_today"] = [
+        _item(t.title, task_id=t.obligation_id, hidden=hidden) for t in daily.due
+    ]
+    sections["overdue"] = [
+        _item(t.title, task_id=t.obligation_id, hidden=hidden) for t in daily.overdue
+    ]
+    sections["calendar"] = [
+        _item(notice_title(e.title) or "(untitled)", at=e.start, hidden=hidden)
+        for e in report.events[:12]
+    ]
+    sections["stale"] = [
+        _item(t.title, task_id=t.obligation_id, hidden=hidden) for t in weekly.stale
+    ]
+    sections["sources"] = [
+        _item(f"{voice.source_name(p.source)}: {p.detail}", hidden=hidden) for p in daily.problems
+    ]
+    return {
+        "schema": 1,
+        "now": _utc_text(now),
+        "date": daily.day.isoformat(),
+        "sections": [{"kind": name, "items": sections[name]} for name in SECTIONS],
+    }
+
+
+# --- tasks --------------------------------------------------------------------------------------
+
+
+def _prepared(d: ViewDeps) -> set[tuple[str, int]]:
+    with d.store.db.reader() as conn:
+        rows = conn.execute(
+            "SELECT obligation_id, obligation_revision FROM preparations"
+            " WHERE owner_id = ? AND state = 'ready'",
+            (d.ctx.owner_id,),
+        ).fetchall()
+    return {(r["obligation_id"], r["obligation_revision"]) for r in rows}
+
+
+def tasks(d: ViewDeps) -> dict[str, object]:
+    now = d.clock.now()
+    hidden = d.minimal()
+    view = build_tasks_view(d.store, d.ctx, now, minimal=hidden, show_all=True)
+    by_id = {
+        o.obligation_id: o
+        for o in ObligationService(d.store).list_obligations(d.ctx)
+        if is_open(o.state)
+    }
+    prepared = _prepared(d)
+    entries: list[dict[str, object]] = []
+    counts = dict.fromkeys(TASK_STATES, 0)
+    for item in (*view.proposed, *view.open):
+        found = by_id.get(ObligationId(item.obligation_id))
+        if found is None:  # closed between the two reads
+            continue
+        if item.state in counts:
+            counts[item.state] += 1
+        entries.append(
+            {
+                "id": item.obligation_id,
+                "handle": task_handle(item.obligation_id),
+                "state": item.state,
+                "kind": found.kind.value,
+                "title": _text(item.title, MAX_TITLE, hidden),
+                "due": _due_json(item.due),
+                "due_is": "by" if item.due_prefix else "at",
+                "due_uncertain": item.uncertain,
+                "prepared": (found.obligation_id, found.revision) in prepared,
+                "updated_at": _utc_text(found.updated_at),
+            }
+        )
+    return {"schema": 1, "tasks": entries, "counts": counts}
+
+
+def _evidence(d: ViewDeps, obligation: Obligation, hidden: bool) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    with d.store.db.reader() as conn:
+        for ref in obligation.evidence:
+            try:
+                event, _ = validate_evidence(conn, d.ctx, ref, publishing=False)
+            except PaError:  # an unreadable citation is left out, never guessed
+                continue
+            provider = conn.execute(
+                "SELECT provider FROM connections WHERE owner_id = ? AND connection_id = ?",
+                (d.ctx.owner_id, event.connection_id),
+            ).fetchone()
+            body = conn.execute(
+                "SELECT body FROM source_bodies WHERE owner_id = ? AND content_hash = ?",
+                (d.ctx.owner_id, event.content_hash),
+            ).fetchone()
+            quote: str | None = None
+            if body is not None and not hidden:
+                try:
+                    quote = clean_line(ref.quote(body["body"]), MAX_QUOTE)
+                except PaError:  # a span outside the text is not quoted
+                    quote = None
+            out.append(
+                {
+                    "source": voice.source_name(provider["provider"] if provider else "source"),
+                    "quote": quote,
+                    "read_at": _utc_text(ref.observed_at),
+                    "dropped": body is None,
+                }
+            )
+    return out
+
+
+def _preparation(d: ViewDeps, obligation: Obligation, hidden: bool) -> dict[str, object] | None:
+    with d.store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT payload_json FROM preparations WHERE owner_id = ? AND obligation_id = ?"
+            " AND obligation_revision = ? AND state = 'ready' AND payload_json IS NOT NULL"
+            " ORDER BY created_at DESC, proposal_id LIMIT 1",
+            (d.ctx.owner_id, obligation.obligation_id, obligation.revision),
+        ).fetchone()
+    if row is None:
+        return None
+    try:
+        proposal = PreparedProposal.model_validate_json(row["payload_json"])
+    except ValueError:
+        return None
+    return {
+        "at": _utc_text(proposal.created_at),
+        "text": _text(proposal.request.content, MAX_NOTE * 4, hidden),
+    }
+
+
+def _reminders(d: ViewDeps, obligation_id: str) -> list[dict[str, object]]:
+    with d.store.db.reader() as conn:
+        rows = conn.execute(
+            "SELECT run_at, state FROM jobs WHERE owner_id = ? AND obligation_id = ?"
+            " AND kind = 'obligation_reminder' ORDER BY run_at, job_id",
+            (d.ctx.owner_id, obligation_id),
+        ).fetchall()
+    return [
+        {
+            "at": _utc_text(from_text(r["run_at"])),
+            "state": _REMINDER_STATES.get(r["state"], "held"),
+        }
+        for r in rows
+    ]
+
+
+def _actions(d: ViewDeps, obligation_id: str) -> list[dict[str, object]]:
+    # No payload, preview or nonce hash is selected: an approval's secrets never leave the table.
+    with d.store.db.reader() as conn:
+        rows = conn.execute(
+            "SELECT action_id, capability, state, updated_at FROM actions"
+            " WHERE owner_id = ? AND obligation_id = ? ORDER BY created_at, action_id",
+            (d.ctx.owner_id, obligation_id),
+        ).fetchall()
+    out: list[dict[str, object]] = []
+    for r in rows:
+        outcome = r["state"] if r["state"] in _OUTCOMES else None
+        out.append(
+            {
+                "id": r["action_id"],
+                "label": _ACTION_LABELS.get(r["capability"], "An action"),
+                "state": r["state"],
+                "outcome": outcome,
+                "at": _utc_text(from_text(r["updated_at"])),
+                "receipt": None if outcome is None else _RECEIPTS[outcome],
+            }
+        )
+    return out
+
+
+def task_detail(d: ViewDeps, obligation_id: str) -> dict[str, object] | None:
+    """The task's page, or None for an unknown ID or another owner's (one answer for both)."""
+    now = d.clock.now()
+    hidden = d.minimal()
+    service = ObligationService(d.store)
+    obligation = service.get_obligation(d.ctx, obligation_id)
+    why = build_why_view(d.store, d.ctx, obligation_id, now, minimal=hidden)
+    if obligation is None or why is None:
+        return None
+    history = [
+        {
+            "at": _utc_text(event.recorded_at),
+            "revision": event.revision,
+            "state": event.to_state.value,
+            "reason": clean_line(event.reason, 60),
+        }
+        for event in service.history(d.ctx, obligation_id)
+    ]
+    return {
+        "schema": 1,
+        "why": why_to_json(why),
+        "kind": obligation.kind.value,
+        "handle": task_handle(obligation.obligation_id),
+        "evidence": _evidence(d, obligation, hidden),
+        "history": history,
+        "reminders": _reminders(d, obligation_id),
+        "preparation": _preparation(d, obligation, hidden),
+        "actions": _actions(d, obligation_id),
+    }
+
+
+# --- inbox, memory, agents ----------------------------------------------------------------------
+
+
+def inbox(d: ViewDeps) -> dict[str, object]:
+    view, _ = build_inbox_view(d.store, d.ctx, d.clock.now(), minimal=d.minimal())
+    return inbox_to_json(view)
+
+
+def memory(d: ViewDeps) -> dict[str, object]:
+    hidden = d.minimal()
+    notes = [
+        {
+            "id": short_id(e.note.note_id),
+            "kind": e.note.kind.value,
+            "text": _text(e.note.text, MAX_NOTE, hidden),
+            "source": "owner" if e.note.source is NoteSource.OWNER_STATED else "derived",
+            "pinned": e.note.source is NoteSource.OWNER_STATED,
+            "last_used_at": _utc_text(e.note.last_used_at),
+            "created_at": _utc_text(e.note.created_at),
+        }
+        for e in MemoryView(d.store, d.clock).entries(d.ctx)
+    ]
+    kinds = Counter(i.kind.value for i in digest_items(d.store, d.ctx, limit=500))
+    facts = [
+        {"label": kind.replace("_", " ").capitalize(), "count": count}
+        for kind, count in sorted(kinds.items())
+    ]
+    skills = [
+        {
+            "name": _text(s.name, 80, hidden),
+            "state": "off" if s.disabled_at is not None else "on",
+            "learned_at": _utc_text(s.created_at),
+        }
+        for s in SkillRegistry(d.store, d.clock).chat_skills(d.ctx)
+    ]
+    with d.store.db.reader() as conn:
+        turns = conn.execute(
+            "SELECT COUNT(*) FROM conversation_turns WHERE owner_id = ?", (d.ctx.owner_id,)
+        ).fetchone()[0]
+    return {
+        "schema": 1,
+        "notes": notes,
+        "facts": facts,
+        "skills": skills,
+        "conversation_turns": int(turns),
+    }
+
+
+def _provider_of(d: ViewDeps, model_id: str) -> str | None:
+    if model_id == d.settings.claude_model:
+        return "anthropic"
+    if model_id == d.settings.agent_model:
+        return "local"
+    return None
+
+
+def agents(d: ViewDeps) -> dict[str, object]:
+    now = d.clock.now()
+    day = now.astimezone(_ZONE).date()
+    start = datetime.combine(day, time.min, tzinfo=_ZONE).astimezone(UTC)
+    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=_ZONE).astimezone(UTC)
+    runs: list[dict[str, object]] = []
+    with d.store.db.reader() as conn:
+        rows = conn.execute(
+            "SELECT r.run_id, r.status, r.model_id, r.prompt_version, r.started_at,"
+            " r.failure_category, e.calls_used, e.max_calls, e.active_ms_used,"
+            " e.max_active_ms, j.obligation_id"
+            " FROM runs r JOIN episodes e ON e.owner_id = r.owner_id"
+            " AND e.episode_id = r.episode_id"
+            " LEFT JOIN jobs j ON j.owner_id = r.owner_id AND j.job_id = r.job_id"
+            " WHERE r.owner_id = ? ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?",
+            (d.ctx.owner_id, MAX_RUNS),
+        ).fetchall()
+        today_rows = conn.execute(
+            "SELECT prompt_version FROM runs WHERE owner_id = ? AND started_at >= ?"
+            " AND started_at < ?",
+            (d.ctx.owner_id, to_text(start), to_text(end)),
+        ).fetchall()
+    for r in rows:
+        runs.append(
+            {
+                "id": r["run_id"],
+                "role": d.roles.get(r["prompt_version"]),
+                "task_id": r["obligation_id"],
+                "started_at": _utc_text(from_text(r["started_at"])),
+                "calls_used": r["calls_used"],
+                "calls_cap": r["max_calls"],
+                "seconds": round(r["active_ms_used"] / 1000, 1),
+                "seconds_cap": r["max_active_ms"] // 1000,
+                "outcome": r["failure_category"] or r["status"],
+                "provider": _provider_of(d, r["model_id"]),
+            }
+        )
+    per_role = Counter(
+        role for r in today_rows if (role := d.roles.get(r["prompt_version"])) is not None
+    )
+    return {
+        "schema": 1,
+        "runs": runs,
+        "roles": [{"role": role, "runs_today": n} for role, n in sorted(per_role.items())],
+    }

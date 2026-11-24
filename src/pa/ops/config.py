@@ -191,6 +191,18 @@ class Settings(BaseSettings):
     run_shutdown_grace_s: PositiveFloat = Field(
         default=10.0, description="How long in-flight work may finish after a stop request."
     )
+    app_enabled: bool = Field(
+        default=True,
+        description="Serve the John AI app on 127.0.0.1 while `john run` runs (AD-36). Off: no "
+        "port is opened.",
+    )
+    app_port: int = Field(
+        default=8765,
+        ge=1024,
+        le=65535,
+        description="Loopback port of the John AI app. Fixed, so the app's origin stays the same "
+        "between runs; the app listens on 127.0.0.1 only.",
+    )
     chat_body_days: NonNegativeInt = Field(
         default=7,
         le=3650,

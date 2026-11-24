@@ -432,7 +432,8 @@ Facts to know:
   carry the preview you need to decide. The default is off.
 - **Eight Bot API methods only:** `getMe`, `getUpdates`, `sendMessage`, `sendChatAction`,
   `deleteWebhook`, `setMyCommands`, `answerCallbackQuery`, `editMessageReplyMarkup`. No webhook,
-  no listening port, no formatting, link previews off. Inline buttons exist only on notices that
+  no listening port of its own (the app below listens on loopback), no formatting, link previews
+  off. Inline buttons exist only on notices that
   code builds (see "Telegram buttons, taps and swipe-replies (D4.17a)" below). `run` and `pair`
   call `deleteWebhook` once (without dropping pending updates) so `getUpdates` works.
 - **Only your account counts.** Messages from any other user, group, bot or channel are dropped
@@ -3182,3 +3183,30 @@ The few problems an owner meets first, each with its one next step. Longer table
 | `model_unavailable` | Restart Ollama (quit it from the tray and start it again), then ask again. Ollama 0.40.15 does this now and then. |
 | A long email is cut | Expected: the model reads at most what fits its context, and the rest is not read. |
 | John AI drafts workflows you do not want, or none you do | `/skills learning off` stops the drafting (skills already on stay on); `/skills learning on` starts it again. You still switch each workflow on yourself. |
+
+## The John AI app: port and sign-in (AD-36, APP-1)
+
+`john run` starts one extra task, a web server bound to `127.0.0.1` on `PA_APP_PORT` (default 8765;
+`PA_APP_ENABLED=false` opens nothing). It serves the built app from `src/pa/appserver/static/` and a
+read-only JSON API under `/api/v1` (contract: `docs/slices/APP-api-v1.md`). It runs in the supervisor's
+process, so it reads the same store; it calls no model and writes nothing except its own session.
+
+- **The port.** Loopback only: another device on the Wi-Fi is refused by the bind itself. If the port
+  is taken, `john status` shows `app: port 8765 in use` and the other loops keep running; pick another
+  port with `PA_APP_PORT` and restart. A stop (Ctrl-C, SIGTERM, Ctrl-Break) closes it within the
+  shutdown grace.
+- **Signing in.** `john app` writes the SHA-256 of a fresh code and its expiry (two minutes) to
+  `app/login.json` in the data folder, owner-only, under the OS lock, and opens
+  `http://127.0.0.1:<port>/#login=<code>`. The code sits after the `#`, which a browser never sends,
+  so it is in no request line and no log. The page posts it once to `POST /api/v1/session`; the
+  server compares hashes in constant time, deletes the code and sets an HttpOnly,
+  SameSite=Strict `john_session` cookie for 127.0.0.1. A wrong code never spends the real one, but
+  five wrong ones in ten minutes stop sign-in for fifteen. Sessions live in memory (a restart of
+  `john run` signs the browser out) and end after 30 idle days.
+- **Every request** must name the loopback address in `Host` (else 421), carry the session cookie for
+  `/api` (else 401), and gets no CORS. Responses carry a strict Content-Security-Policy,
+  `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer`; `/api` responses are
+  `no-store`. Nothing logs a code, a cookie, a title or a request.
+- **Known and accepted.** While the link is open, the code is visible in the Windows process list
+  (the Edge command line) for at most two minutes and works once. The Edge app window uses your
+  default Edge profile.

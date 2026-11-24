@@ -1,0 +1,156 @@
+"""The routes of the app API (`docs/slices/APP-api-v1.md`): nine reads and the two session writes.
+
+A handler does no work of its own. It runs one function of `pa.appserver.views` in a worker
+thread (the views block on SQLite; the supervisor's event loop must not) and answers its JSON, or
+a fixed error. The owner is never read from a request: `ViewDeps` carries the one context.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Route
+from starlette.types import Scope
+
+from pa.appserver import views
+from pa.appserver.auth import (
+    COOKIE_NAME,
+    MAX_BODY_BYTES,
+    SESSION_IDLE,
+    LoginCodes,
+    Sessions,
+    error_body,
+    origin_allowed,
+    session_cookie,
+)
+from pa.appserver.views import ViewDeps
+
+_LOG = logging.getLogger(__name__)
+
+SESSION_PATH = "/api/v1/session"
+JSON_TYPE = "application/json; charset=utf-8"
+MAX_ID_CHARS = 80
+_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+
+BlockingRunner = Callable[[Callable[[], Any]], Awaitable[Any]]
+
+# The read routes, by their path under /api/v1 and the name of the view that answers. The only table
+# of them; the view is looked up when a request arrives, so a test can replace one.
+READ_VIEWS: tuple[str, ...] = (
+    "me",
+    "status",
+    "today",
+    "tasks",
+    "inbox",
+    "memory",
+    "agents",
+    "sources",
+)
+
+
+def json_response(status: int, body: bytes) -> Response:
+    return Response(body, status_code=status, media_type=JSON_TYPE)
+
+
+def error_response(status: int, kind: str) -> Response:
+    return json_response(status, error_body(kind))
+
+
+def header_values(scope: Scope, name: bytes) -> list[bytes]:
+    return [v for k, v in scope["headers"] if k == name]
+
+
+def _document(body: dict[str, object]) -> bytes:
+    return json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _cookie(token: str, max_age: int) -> str:
+    # Not `Secure`: the page is plain HTTP on loopback, and a Secure cookie would never be sent.
+    # No `Domain`, so the cookie stays on 127.0.0.1 alone.
+    return f"{COOKIE_NAME}={token}; HttpOnly; Max-Age={max_age}; Path=/; SameSite=Strict"
+
+
+def api_routes(
+    *, deps: ViewDeps, logins: LoginCodes, sessions: Sessions, port: int, blocking: BlockingRunner
+) -> list[Route]:
+    async def answer(read: Callable[[], dict[str, object] | None]) -> Response:
+        try:
+            body = await blocking(read)
+        except Exception as exc:
+            _LOG.warning("a read failed (%s)", type(exc).__name__)
+            if type(exc).__module__ == "sqlite3":
+                return error_response(503, "busy")
+            return error_response(500, "failed")
+        if body is None:
+            return error_response(404, "not_found")
+        return json_response(200, _document(body))
+
+    def reader(name: str) -> Callable[[Request], Awaitable[Response]]:
+        async def handler(_: Request) -> Response:
+            return await answer(lambda: getattr(views, name)(deps))
+
+        return handler
+
+    async def task(request: Request) -> Response:
+        task_id: str = request.path_params["task_id"]
+        if not task_id or len(task_id) > MAX_ID_CHARS or not set(task_id) <= _ID_CHARS:
+            return error_response(404, "not_found")  # not a task ID: no read, the same answer
+        return await answer(lambda: views.task_detail(deps, task_id))
+
+    async def sign_in(request: Request) -> Response:
+        scope = request.scope
+        if not origin_allowed(
+            header_values(scope, b"origin"), header_values(scope, b"sec-fetch-site"), port
+        ):
+            return error_response(403, "origin")
+        kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if kind != "application/json":
+            return error_response(415, "type")
+        received = 0
+        chunks: list[bytes] = []
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > MAX_BODY_BYTES:
+                return error_response(413, "large")
+            chunks.append(chunk)
+        try:
+            document = json.loads(b"".join(chunks).decode("utf-8"))
+        except ValueError:
+            return error_response(401, "signin")
+        code = document.get("code") if isinstance(document, dict) else None
+        if not isinstance(code, str) or not await blocking(lambda: logins.redeem(code)):
+            return error_response(401, "signin")
+        response = Response(status_code=204)
+        response.headers.append(
+            "set-cookie", _cookie(sessions.open(), int(SESSION_IDLE.total_seconds()))
+        )
+        return response
+
+    async def sign_out(request: Request) -> Response:
+        scope = request.scope
+        if not origin_allowed(
+            header_values(scope, b"origin"), header_values(scope, b"sec-fetch-site"), port
+        ):
+            return error_response(403, "origin")
+        sessions.close(session_cookie(header_values(scope, b"cookie")))
+        response = Response(status_code=204)
+        response.headers.append(
+            "set-cookie", _cookie("", 0) + "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        )
+        return response
+
+    routes = [Route(f"/api/v1/{name}", reader(name), methods=["GET"]) for name in READ_VIEWS]
+    routes += [
+        Route("/api/v1/tasks/{task_id}", task, methods=["GET"]),
+        Route(SESSION_PATH, sign_in, methods=["POST"]),
+        Route(SESSION_PATH, sign_out, methods=["DELETE"]),
+    ]
+    return routes
+
+
+__all__ = ["BlockingRunner", "api_routes", "error_response", "header_values", "json_response"]

@@ -1319,6 +1319,7 @@ class Supervisor:
                 tg.start_soon(self._forever, "web", self._web_step)
             tg.start_soon(self._forever, "backup", self._backup_step)
             tg.start_soon(self._forever, "heartbeat", self._heartbeat_step)
+            self._start_app(tg)
             self.started.set()
             line = self._announcement()
             if line is not None and self._announce is not None:
@@ -1330,6 +1331,67 @@ class Supervisor:
                 with anyio.CancelScope(shield=True):
                     await self._drain()
                 tg.cancel_scope.cancel()
+
+    # --- the app (AD-36) --------------------------------------------------------------------
+
+    def _start_app(self, tg: TaskGroup) -> None:
+        """The John AI app on 127.0.0.1, in this process, beside the other loops. Optional: a
+        taken port or a dead server is a health line and never stops the supervisor."""
+        if not self._settings.app_enabled:
+            self.health.note("app", "off (PA_APP_ENABLED=false)")
+            return
+        tg.start_soon(self._app_server)
+
+    def _app_report(self, detail: str | None) -> None:
+        if detail is None:
+            self.health.clear("app")
+            log_activity("app", "listening")
+        else:
+            self.health.note("app", detail)
+            log_activity("app", "not_listening")
+
+    def _app_minimal(self) -> bool:
+        """The minimal-replies setting, read on every request: a change needs no restart."""
+        from pa.channel.telegram import TelegramEnvironment, minimal_replies_setting
+
+        return minimal_replies_setting(
+            TelegramEnvironment(data_dir=self._settings.data_dir, mode=self._settings.mode)
+        )
+
+    async def _app_server(self) -> None:
+        # Imported here: the app's views pull in the terminal's view models, which the other loops
+        # do not need, and a module-level import would make a cycle through `pa.cli`.
+        from pa.agents.roles import ROLE_CARDS
+        from pa.appserver.auth import LoginCodes, Sessions
+        from pa.appserver.server import create_app, login_file, serve_app
+        from pa.appserver.views import ViewDeps
+        from pa.ops.run_status import read_run_view
+
+        s = self._settings
+        deps = ViewDeps(
+            store=self.store,
+            ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
+            clock=self._clock,
+            settings=s,
+            db_path=self._db_path,
+            runtime=lambda: read_run_view(self._db_path),
+            minimal=self._app_minimal,
+            roles={card.prompt_version: card.role.value for card in ROLE_CARDS.values()},
+        )
+        app = create_app(
+            deps=deps,
+            logins=LoginCodes(login_file(s.data_dir), self._clock),
+            sessions=Sessions(self._clock),
+            port=s.app_port,
+            ready=lambda: not self._stopping,
+        )
+        await serve_app(
+            app,
+            port=s.app_port,
+            shutdown_grace_s=s.run_shutdown_grace_s,
+            stop=self._stop,
+            report=self._app_report,
+        )
 
     async def _heartbeat_step(self) -> float:
         self.health.touch()

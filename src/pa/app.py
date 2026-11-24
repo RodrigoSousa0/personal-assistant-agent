@@ -11,8 +11,10 @@ import importlib
 import json
 import os
 import platform
+import subprocess
 import sys
 import tempfile
+import webbrowser
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -398,6 +400,19 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
     sync.add_argument("connection", help="connection ID")
     sync.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR and PA_MODE)")
     sync.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
+
+    app_command = commands.add_parser(
+        "app",
+        help="open the John AI app (needs john run)",
+        description="Opens the John AI app, signed in with a one-time link. It works only while "
+        "`john run` is running; it never starts John AI itself.",
+    )
+    app_command.add_argument(
+        "--no-open", action="store_true", help="print the sign-in link instead of opening a window"
+    )
+    app_command.add_argument(
+        "--db", type=Path, help="SQLite file (default: from PA_DATA_DIR and PA_MODE)"
+    )
 
     add_owner_subcommands(commands)
     add_telegram_subcommands(commands)
@@ -1178,6 +1193,89 @@ def _run_sync_now(args: argparse.Namespace, settings: Settings) -> int:
     return anyio.run(once)
 
 
+# --- `john app` (AD-36) -------------------------------------------------------------------------
+
+
+def _find_edge() -> Path | None:
+    """Edge from its standard install folders. Never from the PATH or the working directory, so a
+    planted `msedge.exe` is never run."""
+    for variable in ("ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(variable)
+        if base:
+            candidate = Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def open_app_window(url: str) -> bool:
+    """An Edge app window on Windows (no tabs, no address bar), else the default browser. True
+    when something was started. The URL is one argument of an argument list, never a shell line.
+    The window uses the owner's default Edge profile, which is acceptable: the cookie is HttpOnly,
+    SameSite=Strict and kept for 127.0.0.1 alone."""
+    if sys.platform == "win32":
+        edge = _find_edge()
+        if edge is not None:
+            try:
+                subprocess.Popen(  # noqa: S603 - a fixed program path and one argument, no shell
+                    [str(edge), f"--app={url}"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                )
+            except OSError:
+                pass
+            else:
+                return True
+    try:
+        return bool(webbrowser.open(url))
+    except webbrowser.Error:
+        return False
+
+
+def run_app_command(
+    args: argparse.Namespace,
+    settings: Settings,
+    *,
+    say: Callable[[str], None] = print,
+    open_window: Callable[[str], bool] = open_app_window,
+    held: Callable[[Path], bool] = lock_is_held,
+    clock: Clock | None = None,
+) -> int:
+    """`john app`: mint a one-time sign-in link for the running app and open it.
+
+    Exit 1 when `john run` is not running or the app is off; 0 when the link was opened or, with
+    no window to open, printed. It opens no database and calls no model. The code appears only in
+    the link it opens or prints, and a failure prints a fixed sentence, never the code."""
+    from pa.appserver.auth import LOGIN_TTL, LoginCodes
+    from pa.appserver.server import HOST, login_file
+    from pa.ops.file_lock import LockBusy
+
+    if not settings.app_enabled:
+        say("The John AI app is off. Set PA_APP_ENABLED=true and restart john run to turn it on.")
+        return 1
+    db = getattr(args, "db", None) or database_path(settings)
+    if not held(db):
+        say(
+            "John AI is not running, so there is no app to open. "
+            f"Start it with {owner_command('run')}."
+        )
+        return 1
+    try:
+        code = LoginCodes(login_file(settings.data_dir), clock or SystemClock()).mint()
+    except (OSError, LockBusy):
+        say("John AI could not write the sign-in link. Check that its data folder can be written.")
+        return 1
+    url = f"http://{HOST}:{settings.app_port}/#login={code}"
+    minutes = int(LOGIN_TTL.total_seconds() // 60)
+    if not args.no_open and open_window(url):
+        say(f"Opening the John AI app. The link works once, for {minutes} minutes.")
+        return 0
+    say(f"Open this link in your browser; it works once, for {minutes} minutes:\n{url}")
+    return 0
+
+
 def _run_is_active(args: argparse.Namespace) -> bool:
     """Does a `pa run` hold the instance lock of the database this consent is for (`--db`, else
     the default one)?"""
@@ -1315,6 +1413,8 @@ def main(
         # Reads its own settings (the `.env` it may be about to create), so it comes first.
         return run_onboard_command(args, prog=prog, seams=seams)
     settings = load_settings(seams)
+    if args.command == "app":
+        return run_app_command(args, settings)
     if args.command is None and prog == "john":
         return run_bare_session(args, settings, prog=prog, seams=seams)
     gate = first_run_for(args, settings, prog=prog, seams=seams)
