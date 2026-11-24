@@ -44,7 +44,7 @@ export function sourceHash() {
 
 const { hash, files } = sourceHash()
 if (process.argv.includes("--check")) {
-  const match = existsSync(OUT) ? /SOURCE_SHA256 = "([0-9a-f]{64})"/.exec(readFileSync(OUT, "utf8")) : null
+  const match = existsSync(OUT) ? /SOURCE_SHA256 = \(\s*"([0-9a-f]{64})"/.exec(readFileSync(OUT, "utf8")) : null
   const recorded = match ? match[1] : null
   if (recorded !== hash) {
     console.error(`The committed app build is stale: run \`npm run build\` in app/ (sources ${hash.slice(0, 12)}, build ${String(recorded).slice(0, 12)}).`)
