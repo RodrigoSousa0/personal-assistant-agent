@@ -33,7 +33,10 @@ repos:
     hooks:
       - id: detect-secrets
         args: [--baseline, .secrets.baseline]
-        exclude: ^uv\.lock$
+        # The built app bundle is generated, minified third-party code (React DOM's own
+        # `type === "password"` input check reads as a secret); its sources in app/src are
+        # scanned. Approved by Rodrigo on 24 Nov 2026 (AD-36 section 2).
+        exclude: ^(uv\.lock|src/pa/appserver/static/assets/.*)$
 
   - repo: local
     hooks:

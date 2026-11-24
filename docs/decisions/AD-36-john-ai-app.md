@@ -55,7 +55,13 @@ owner.
   committed `package-lock.json` installed with `npm ci`.
 - **Shipping.** The built files are committed under `src/pa/appserver/static/` so an owner never
   needs Node. A test compares a hash of `app/src`, `app/index.html`, the configs and the lockfile
-  with the one recorded in `static/build.json`, so a stale build fails.
+  with the one recorded in `src/pa/appserver/build_info.py`, so a stale build fails.
+- **Secret scan.** The secret scan skips `src/pa/appserver/static/assets/` (Rodrigo, 24 Nov 2026):
+  - the minified bundle always contains React DOM's `type === "password"` input check, which
+    detect-secrets reads as a secret;
+  - the app's own sources in `app/src` are still scanned;
+  - the build's source hash carries the inline allowlist marker the repository already uses for
+    known non-secrets.
 - **No external assets.** Fonts (Geist, Geist Mono; OFL) and every script are served locally.
   Licence rows go in `THIRD_PARTY_NOTICES.md` in the slice that adds each package.
 

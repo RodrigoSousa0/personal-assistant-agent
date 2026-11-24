@@ -1,12 +1,33 @@
 /// <reference types="vitest/config" />
+import { readFileSync, writeFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { fileURLToPath, URL } from "node:url"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
-import { defineConfig } from "vite"
+import { defineConfig, type Plugin } from "vite"
+
+// The repository's end-of-file hook rewrites any text file that does not end in exactly one
+// newline; emitting every text file that way keeps a fresh build byte-identical to the committed one.
+function finalNewline(): Plugin {
+  return {
+    name: "final-newline",
+    enforce: "post",
+    // On disk, after every other plugin (Vite's CSS is emitted late), so nothing escapes it.
+    writeBundle(options, bundle) {
+      for (const name of Object.keys(bundle)) {
+        if (!/\.(css|js|html|svg|json)$/.test(name)) continue
+        const path = resolve(options.dir ?? "", name)
+        const text = readFileSync(path, "utf8")
+        const once = `${text.replace(/\n+$/, "")}\n`
+        if (once !== text) writeFileSync(path, once)
+      }
+    },
+  }
+}
 
 // The build lands inside the Python package so an owner never needs Node (AD-36 section 2).
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), finalNewline()],
   base: "/",
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
