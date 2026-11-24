@@ -278,6 +278,33 @@ class ObligationRepository:
             raise PaError(ErrorCategory.STALE_REVISION, "obligation changed while being updated")
 
     @staticmethod
+    def update_details(
+        conn: sqlite3.Connection, obligation: Obligation, expected_revision: int
+    ) -> None:
+        """Write the owner's edit of the title or the due (AD-37: `/rename`, `/due`), with the
+        same compare-and-set as `update`. These are the two columns `update` never writes, so a
+        source link keeps the title and due it was created with.
+
+        Erasure redacts the title without moving the revision (migration 010), so the revision
+        alone cannot fence a title read earlier: read `obligation` in the same writer transaction
+        as this write. Only the title, the due, the revision and `updated_at` are written."""
+        cursor = conn.execute(
+            "UPDATE obligations SET title = ?, due_json = ?, revision = ?, updated_at = ?"
+            " WHERE owner_id = ? AND obligation_id = ? AND revision = ?",
+            (
+                obligation.title,
+                obligation.due.model_dump_json(),
+                obligation.revision,
+                to_text(obligation.updated_at),
+                obligation.owner_id,
+                obligation.obligation_id,
+                expected_revision,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise PaError(ErrorCategory.STALE_REVISION, "obligation changed while being updated")
+
+    @staticmethod
     def insert_event(
         conn: sqlite3.Connection,
         obligation: Obligation,
