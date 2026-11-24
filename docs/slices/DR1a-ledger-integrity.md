@@ -204,13 +204,34 @@ before/after rows (title, state, reminder job state, action state and `redacted`
 
 ## Implementer report
 
-- Slice / branch / base → head commit:
+- Slice / branch / base → head commit: DR1a / `slice/dr1a-ledger-integrity` / `6e07f2d` (on `integration/teacher-improvements`) → see `git log` (commits `DR1a: ...`, three code commits plus the report commit). Merge target is `integration/teacher-improvements`, not `v1.2-memory`.
 - Files changed:
-- Contracts consumed / changes requested:
-- Commands run (real output tails):
+  - `src/pa/obligations/service.py`: `decide()` gains `owner_closed`; cancel rules (same key names the obligation, `UNCHANGED` when it is over, fall-through only when `owner_authored`); `_closed_by_owner`; `dismiss_open_task` replaces `cancel_owner_authored`; erased support passes for `UNCHANGED`.
+  - `src/pa/ingest/triage.py`: sets `owner_authored`.
+  - `src/pa/db/retention.py`: `_staged_research_of` skips owner-authored tasks (GLOB prefix rule).
+  - `src/pa/channel/commands.py`, `src/pa/agents/chat_tools.py` (`_decide`, `_held_task`), `src/pa/channel/edit_confirm.py` (`TASK_DISMISS`): any open non-proposed task is dismissed through `dismiss_open_task`.
+  - Tests: `tests/unit/test_owner_authored_flag.py` (new), `tests/unit/test_obligation_rules.py`, `tests/integration/test_dismiss_open_task.py` (new), `test_migration_037.py` (retention test), `test_obligation_service.py`, `test_obligation_decisions.py`, `test_chat_edits.py`, `test_telegram_buttons_fixes.py`, `d6_support.py` (the Afinal cancel is `owner_authored=True`).
+  - `docs/delivery/traceability.toml` (D4.3, D3.5).
+- Contracts consumed / changes requested: migration 037 and `ObligationLinkCommand.owner_authored` consumed frozen. No core, schema, lock or policy change requested. `result_lines.py` and `owner_text.py` unchanged: the existing "Dismissed" line is reused.
+- Commands run (real output tails): see the orchestrator's message; in this session: ruff check "All checks passed!", ruff format "1002 files already formatted", pyright "0 errors", `tests/unit tests/policy tests/contract` "7829 passed, 153 skipped" (exit 0), `tests/integration/test_migration_037.py` "24 passed" (exit 0), brief integration `-k` set: see final report.
 - Acceptance evidence (item → test):
-- Failure cases covered / not covered:
+  1, 2, 4: `test_migration_037.py::test_forget_chat_keeps_the_owners_task_and_redacts_an_extracted_one` and the trigger tests (orchestrator's, passing); retention: `test_erasing_a_chat_message_keeps_the_staged_research_of_an_owner_task` (failed first).
+  3: `test_a_chat_erasure_skips_only_owner_authored_obligations` (mixed shapes).
+  5: `test_christmas_cancelled_again_is_unchanged_and_easter_keeps_its_revision_and_reminder`, unit `test_christmas_cancelled_again_never_falls_through...` (failed first).
+  6: unit `test_a_contacts_cancel_with_no_key_match_never_reaches...`, `test_two_open_candidates_stay_ambiguous_even_for_the_owners_own_cancel`; integration `test_a_contacts_cancel_without_a_key_match...`, `test_the_owners_own_cancel_with_two_open_candidates_is_ambiguous`, and the owner's "Afinal" cases (now `owner_authored=True`).
+  7: `tests/unit/test_owner_authored_flag.py` (contact cancel + owner ok false; owner-only true; no quote false; mixed true/false cases; TravelCommand keeps the flag).
+  8: `test_an_organisers_cancel_with_the_same_key_cancels_the_open_obligation`.
+  9: `test_dismiss_cancels_an_extracted_task_in_every_open_state_and_its_reminders` (four states), `test_a_dismissed_tasks_pending_action_can_no_longer_be_approved` (pin check `stale_revision`), `test_dismiss_also_drops_an_invited_task_the_owner_accepted_meanwhile` (button), `test_a_task_from_a_message_can_be_dismissed_from_chat_with_one_tap` (chat, held then tap).
+  10: `test_a_task_the_owner_finished_stays_closed...`, `test_a_dismissed_proposal_stays_cancelled...`, `test_a_dismissed_open_task_stays_cancelled...` (outcome `UNCHANGED`, revision, jobs, obligations and history all unchanged).
+  11: `test_a_system_closed_suggestion_does_not_swallow_a_later_live_one` (existing), `test_an_obligation_a_contacts_cancel_closed_reopens_when_the_owner_commits_again`, `test_one_a_contacts_cancel_closed_comes_back_when_the_owner_commits_again`.
+  12: `test_a_dismissal_whose_expected_revision_is_behind_is_stale_and_cancels_nothing`. 13: `test_a_dismissal_of_another_owners_task_is_not_found_and_changes_nothing`. 14: `test_dismissing_the_same_task_twice_changes_nothing_the_second_time` (and the button replay). 15: `test_a_window_whose_link_was_stored_before_the_rule_changed_replays_without_deciding_again`.
+- Failure cases covered / not covered: all four named cases covered. Not covered: "no new-task notice" and "no new preparation" are asserted through the `UNCHANGED` outcome and unchanged jobs and obligations, not by running the notice and preparation workers.
 - Limitations, assumptions, open questions:
+  - Orchestrator change during the slice: `owner_authored` also requires every message in `context.new` to be the owner's (not only the quoted ones), because the model picks the quote and could quote the owner's word in a window where a contact wrote the cancel. Tests: `test_the_model_quoting_only_the_owners_word...`, `test_a_window_of_only_owner_messages...`, `test_a_mixed_window_where_every_quote_is_the_owners...`. I did not run them against the code without condition (c); the first and third fail without it by construction (their windows hold a contact message).
+  - `cancel_owner_authored` is removed (renamed `dismiss_open_task`, which no longer requires owner authorship).
+  - A cancel that names an already-over same-key obligation now passes `require_evidence(allow_erased=True)` for `UNCHANGED`, so a sticky closure whose support was erased does not wedge a window. This also applies to the existing proposed-only `UNCHANGED` case (earlier it raised `source_unavailable`).
+  - The Dismiss button exists only on invitation notices; after an accept it now dismisses the open task.
+  - Open question for Rodrigo: the same-key cancel by any author stays as briefed (organiser calling off an event).
 
 ## Review
 
