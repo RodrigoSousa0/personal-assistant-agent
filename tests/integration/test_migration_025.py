@@ -390,7 +390,9 @@ def test_erasing_what_a_reply_cited_cancels_and_redacts_the_unsent_answers_only(
     _unsent_answer(db, "act_retry", "known_not_sent", "owner_answer")
     _unsent_answer(db, "act_ready", "ready", "owner_answer")
     _unsent_answer(db, "act_flying", "dispatching", "owner_answer")
-    _unsent_answer(db, "act_other", "known_not_sent", "owner_reply")  # not an answer
+    # Not an answer. A notice, because migration 039 cancels an unsent command reply
+    # (`owner_reply`) on any erasure (test_migration_039.py).
+    _unsent_answer(db, "act_other", "known_not_sent", "new_task")
 
     _erase(db, kind, "evt_025_src")
 
@@ -403,7 +405,7 @@ def test_erasing_what_a_reply_cited_cancels_and_redacts_the_unsent_answers_only(
     assert rows["act_retry"] == ("cancelled", 1, 1, 1)
     assert rows["act_ready"] == ("cancelled", 1, 1, 1)
     assert rows["act_flying"] == ("dispatching", 0, 0, 0)  # in flight keeps its state
-    assert rows["act_other"] == ("known_not_sent", 0, 0, 0)  # an ordinary reply is not an answer
+    assert rows["act_other"] == ("known_not_sent", 0, 0, 0)  # an ordinary notice is not an answer
 
 
 def test_an_answer_unrelated_to_the_erased_source_is_left_alone(db: sqlite3.Connection) -> None:
