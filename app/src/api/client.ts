@@ -12,6 +12,34 @@ export class ApiError extends Error {
   }
 }
 
+const TOKEN_KEY = "john_session_token"
+
+/** The session token, kept in `localStorage` (scoped to this origin, port included). Storage that
+ * is unavailable or refuses a write means "signed out", never an exception. */
+export function readToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+function writeToken(token: string): void {
+  try {
+    window.localStorage.setItem(TOKEN_KEY, token)
+  } catch {
+    // storage unavailable: the app stays signed out
+  }
+}
+
+export function clearToken(): void {
+  try {
+    window.localStorage.removeItem(TOKEN_KEY)
+  } catch {
+    // nothing to clear
+  }
+}
+
 let onUnauthorized: (() => void) | null = null
 
 /** One handler for every 401: the app shows its sign-in screen. */
@@ -29,6 +57,10 @@ interface Init {
   json?: unknown
 }
 
+function isSignIn(path: string, init: Init): boolean {
+  return path === "/session" && init.method === "POST"
+}
+
 async function send(path: string, init: Init): Promise<Answer> {
   // Dev only: `npm run dev` with `?fixtures` answers from recorded fixtures. `import.meta.env.DEV`
   // is a constant false in the built app, so this branch and the fixtures leave the bundle.
@@ -38,9 +70,10 @@ async function send(path: string, init: Init): Promise<Answer> {
   }
   const response = await fetch(`/api/v1${path}`, {
     method: init.method ?? "GET",
-    credentials: "same-origin",
+    credentials: "omit",
     headers: {
       Accept: "application/json",
+      ...(isSignIn(path, init) || readToken() === null ? {} : { Authorization: `Bearer ${readToken()}` }),
       ...(init.json === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: init.json === undefined ? undefined : JSON.stringify(init.json),
@@ -70,8 +103,19 @@ export async function api<T>(path: string, init: Init = {}): Promise<T> {
     // The server is not reachable (John stopped, or the network is down).
     throw new ApiError(0, "source_unavailable", "")
   }
-  if (answer.status >= 200 && answer.status < 300) return answer.body as T
+  if (answer.status >= 200 && answer.status < 300) {
+    if (isSignIn(path, init)) {
+      const token = (answer.body as { token?: unknown } | null)?.token
+      if (typeof token === "string" && token !== "") writeToken(token)
+    } else if (path === "/session" && init.method === "DELETE") {
+      clearToken()
+    }
+    return answer.body as T
+  }
   const error = errorFrom(answer)
-  if (answer.status === 401) onUnauthorized?.()
+  if (answer.status === 401) {
+    clearToken()
+    onUnauthorized?.()
+  }
   throw error
 }

@@ -43,6 +43,7 @@ from pa.skills.registry import SkillRegistry
 __all__ = [
     "CHUNK_CHARS",
     "MEMORY_TEMPLATE",
+    "MemoryEntry",
     "MemoryReply",
     "MemoryView",
     "escape_markdown",
@@ -79,7 +80,7 @@ class MemoryReply:
 
 
 @dataclass(frozen=True, slots=True)
-class _Entry:
+class MemoryEntry:
     note: Note
     from_message: bool  # at least one source message
 
@@ -93,7 +94,7 @@ def _usage(chars: int, kind: NoteKind) -> str:
     return f"[{round(100 * chars / cap)}% — {chars:,}/{cap:,} chars]"
 
 
-def _label(entry: _Entry) -> str:
+def _label(entry: MemoryEntry) -> str:
     note = entry.note
     if note.source is NoteSource.OWNER_STATED:
         return "pinned"
@@ -197,10 +198,17 @@ class MemoryView:
 
     # --- reads ----------------------------------------------------------------------------
 
-    def _entries(self, ctx: TrustedContext) -> list[_Entry]:
+    def _entries(self, ctx: TrustedContext) -> list[MemoryEntry]:
         return [
-            _Entry(n, bool(self._notes.sources_of(ctx, n.note_id))) for n in self._notes.list(ctx)
+            MemoryEntry(n, bool(self._notes.sources_of(ctx, n.note_id)))
+            for n in self._notes.list(ctx)
         ]
+
+    def entries(self, ctx: TrustedContext) -> tuple[MemoryEntry, ...]:
+        """The entries `render` lists, for a reader that draws them itself (the app). A read
+        only; it changes nothing `john memory` shows."""
+        require_owner_channel(ctx)
+        return tuple(self._entries(ctx))
 
     def render(self, ctx: TrustedContext) -> str:
         """The full listing, code-written: both lists with usage, then what lives beside them."""
