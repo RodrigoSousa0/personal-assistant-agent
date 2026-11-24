@@ -68,6 +68,12 @@ triggers.
    - The model never sets it, and no builder other than triage changes.
    - Check that `TravelCommand`, built from `command.model_dump()` (`triage.py:394`), still validates.
 
+**Added after the contract commit (`ccc370b`):** `src/pa/db/retention.py`, only `_staged_research_of`
+(lines 432-438). It copies the old chat-wide selection, so `/forget chat` still erases the staged
+flight research of an owner task. Apply the same owner-authored exclusion as migration 037: the
+GLOB prefix rule, and a missing provider ID is not the owner's. Add a test beside the migration-037
+erasure test.
+
 **Allowed paths:** `src/pa/obligations/service.py` (`decide`, its caller's read of the latest event
 reason, a new owner dismissal for open extracted obligations); `src/pa/ingest/triage.py` (setting
 `owner_authored`); `src/pa/channel/commands.py` (the `DISMISS` branch only);
