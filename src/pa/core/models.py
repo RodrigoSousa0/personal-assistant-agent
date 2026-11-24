@@ -1753,6 +1753,11 @@ class ObligationLinkCommand(Record):
     `creation_key` is computed here from trusted fields only (owner, source, chat, kind and the
     normalised time quote); a model never supplies it. `state` is the target for UPSERT
     (proposed or active); CANCEL ignores it.
+
+    `owner_authored` says the owner wrote what the command rests on: triage sets it from the
+    transport's `is_owner` flag of the quoted messages (at least one, all the owner's), never from
+    model output or message text. A cancel without a same-key obligation may reach a single open
+    candidate only when it is true (DR1a). The default is the cautious reading.
     """
 
     owner_id: OwnerId
@@ -1768,6 +1773,7 @@ class ObligationLinkCommand(Record):
     when_key: str | None = None
     evidence: Annotated[tuple[EvidenceRef, ...], Field(min_length=1)]
     requested_at: UtcDatetime
+    owner_authored: bool = False
 
     @model_validator(mode="after")
     def _upsert_target(self) -> Self:

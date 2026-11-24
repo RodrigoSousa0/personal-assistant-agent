@@ -699,6 +699,24 @@ def test_upsert_targets_only_proposed_or_active() -> None:
     link_command(intent=LinkIntent.CANCEL, state=ObligationState.CANCELLED)
 
 
+def test_link_command_owner_authored_defaults_to_false_and_survives_the_travel_command() -> None:
+    """DR1a: only triage sets `owner_authored`, from the transport's owner flag, so every other
+    builder gets the cautious default. The travel command, built from `model_dump()` the way
+    triage builds it, still validates and keeps the flag, and so does the publisher's way back to
+    the core record. Who wrote it never changes which obligation a command names."""
+    # The subclass lives in `pa.memory`; this file otherwise checks `pa.core` alone.
+    from pa.memory.travel_slots import DESTINATION_PREDICATE, SlotFact, TravelCommand
+
+    assert link_command().owner_authored is False
+    assert link_command(owner_authored=True).creation_key == link_command().creation_key
+    slot = SlotFact(predicate=DESTINATION_PREDICATE, code="LIS", evidence=evidence())
+    for flag in (False, True):
+        command = link_command(owner_authored=flag)
+        travel = TravelCommand(**command.model_dump(), slots=(slot,))
+        assert travel.owner_authored is flag and travel.slots == (slot,)
+        assert ObligationLinkCommand.model_validate(travel.model_dump(exclude={"slots"})) == command
+
+
 def test_link_result_names_its_obligation_unless_nothing_matched() -> None:
     LinkResult(outcome=LinkOutcome.CREATED, obligation_id=ObligationId("obl_1"), revision=1)
     LinkResult(outcome=LinkOutcome.NO_MATCH)
