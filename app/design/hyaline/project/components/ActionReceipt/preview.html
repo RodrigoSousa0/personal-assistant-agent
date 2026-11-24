@@ -1,0 +1,27 @@
+<!-- @dsCard group="Assistant" height=470 subtitle="What was done, under which approval, and the check afterwards" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ActionReceipt — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top hy-stage--center">
+  <article class="hy-glass hy-glass--card hy-stack" style="width:min(460px,100%);gap:0" aria-labelledby="ar-t">
+    <div class="hy-pad hy-stack" style="gap:var(--space-4)">
+      <div class="hy-cell" style="align-items:flex-start"><span class="hy-list__icon hy-list__icon--positive" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span><div class="hy-grow"><p class="hy-title" id="ar-t">Gym moved to Thursday 18:00</p><p class="hy-secondary">Done at 08:14 and checked at 08:20.</p></div><span class="hy-badge hy-badge--positive">Verified</span></div>
+      <div class="hy-change"><span class="hy-change__key">Start</span><span class="hy-change__old">Thu 09:00</span><span class="hy-change__new">Thu 18:00</span><span class="hy-change__key">Reminder</span><span class="hy-change__old">None</span><span class="hy-change__new">Wed 20:00</span></div>
+    </div>
+    <div style="border-top:1px dashed var(--line-strong);margin:0 var(--space-4)"></div>
+    <div class="hy-pad hy-stack" style="gap:var(--space-4)">
+      <dl class="hy-kv" style="font-size:14px"><dt>Where</dt><dd>Your calendar, 1 event</dd><dt>Allowed by</dt><dd>Your approval at 08:14, used once</dd><dt>Read back</dt><dd><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/> <path d="m16 9-5.5 5.5L8 12"/></svg><span>Calendar shows the change</span></dd><dt>Receipt</dt><dd><span class="hy-kbd">r-7c09</span></dd></dl>
+      <div class="hy-row"><button class="hy-btn" id="ar-undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/> <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>Undo</button><span class="hy-meta" id="ar-out" role="status">Can be undone until Thursday 18:00.</span><button class="hy-btn hy-btn--ghost" style="margin-left:auto">Why this?</button></div>
+    </div>
+  </article>
+  <script>
+    (function () { var b = document.getElementById('ar-undo'); b.addEventListener('click', function () { b.disabled = true; document.getElementById('ar-out').textContent = 'Undone. Gym is back at Thursday 09:00.'; }); })();
+  </script>
+</body>
+</html>

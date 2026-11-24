@@ -1,0 +1,19 @@
+<!-- @dsCard group="Feedback" height=330 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banner — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <div class="hy-glass hy-pad hy-stack hy-grow">
+    <div class="hy-banner" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/> <path d="M12 16v-4"/> <path d="M12 8h.01"/></svg><p class="hy-banner__body"><b>Maintenance on Sunday.</b> gpu-0 is offline from 02:00 to 04:00. Queued runs start afterwards.</p><button class="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm" aria-label="Dismiss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/> <path d="m6 6 12 12"/></svg></button></div>
+    <div class="hy-banner hy-banner--positive" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/> <path d="m16 9-5.5 5.5L8 12"/></svg><p class="hy-banner__body"><b>Dataset ready.</b> 2,400 images were checked and split 80/20.</p></div>
+    <div class="hy-banner hy-banner--warning" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/> <path d="M12 9v4"/> <path d="M12 17h.01"/></svg><p class="hy-banner__body"><b>8 hours of GPU time left this month.</b> Runs stop when it reaches zero.</p><button class="hy-btn hy-btn--sm">See usage</button></div>
+    <div class="hy-banner hy-banner--danger" role="alert"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/> <line x1="12" x2="12" y1="8" y2="12"/> <line x1="12" x2="12.01" y1="16" y2="16"/></svg><p class="hy-banner__body"><b>12 label files could not be read.</b> Fix them or exclude the images, then run the check again.</p><button class="hy-btn hy-btn--sm">Show files</button></div>
+  </div>
+</body>
+</html>

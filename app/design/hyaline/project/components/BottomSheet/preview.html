@@ -1,0 +1,35 @@
+<!-- @dsCard group="Mobile" height=680 width=440 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BottomSheet — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-stage hy-stage--center" style="background:var(--canvas);padding:12px">
+  <div class="hy-phone hy-backdrop" style="height:620px">
+    <header class="hy-appbar"><button class="hy-btn hy-btn--ghost hy-btn--icon" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/> <path d="M19 12H5"/></svg></button><h1 class="hy-appbar__title">Quests</h1></header>
+    <div class="hy-phone__body"><div class="hy-glass hy-glass--card hy-quest"><p class="hy-label">Cook dinner</p><p class="hy-meta">Side quest, 30 XP</p></div><div class="hy-glass hy-glass--card hy-quest"><p class="hy-label">Read 20 pages</p><p class="hy-meta">Side quest, 20 XP</p></div></div>
+    <div class="hy-phone__scrim" id="bs-scrim"></div>
+    <section class="hy-glass hy-glass--3 hy-bsheet" id="bs" role="dialog" aria-modal="true" aria-labelledby="bs-t" style="height:470px">
+      <button class="hy-bsheet__handle" aria-label="Resize sheet. Use the up and down arrow keys."></button>
+      <div class="hy-card__head"><h2 class="hy-title" id="bs-t">New quest</h2><button class="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/> <path d="m6 6 12 12"/></svg></button></div>
+      <div class="hy-field"><label class="hy-field__label" for="bs-n">What will you do?</label><input class="hy-input" id="bs-n" value="Run 5 km"></div>
+      <div class="hy-field"><span class="hy-field__label" id="bs-w">When</span><div class="hy-row" role="group" aria-labelledby="bs-w"><button class="hy-chip" aria-pressed="true" style="height:40px">Today</button><button class="hy-chip" aria-pressed="false" style="height:40px">Tomorrow</button><button class="hy-chip" aria-pressed="false" style="height:40px">Every day</button></div></div>
+      <div class="hy-field"><label class="hy-field__label" for="bs-d">Notes</label><textarea class="hy-input" id="bs-d" rows="2" placeholder="Anything that makes it easier to start"></textarea></div>
+      <button class="hy-btn hy-btn--primary hy-btn--lg" style="width:100%;justify-content:center;margin-top:auto">Add quest</button>
+    </section>
+  </div>
+  <script>
+    Hyaline.ready(function () {
+      var sheet = document.getElementById('bs'), scrim = document.getElementById('bs-scrim'), s = Hyaline.bottomSheet(sheet, [250, 470]);
+      new MutationObserver(function () { scrim.style.opacity = sheet.getAttribute('data-detent') === '1' ? 1 : .4; }).observe(sheet, { attributes: true, attributeFilter: ['data-detent'] });
+      [].forEach.call(sheet.querySelectorAll('.hy-chip'), function (c, i, all) { c.addEventListener('click', function () { [].forEach.call(all, function (o) { o.setAttribute('aria-pressed', o === c); }); }); });
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+<!-- @dsCard group="Feedback" height=380 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dialog — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-backdrop hy-stage hy-stage--center" style="position:relative">
+  <div style="position:absolute;inset:0;background:var(--scrim)" aria-hidden="true"></div>
+  <div class="hy-glass hy-glass--3 hy-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dl-t" aria-describedby="dl-d" id="dlg" style="position:relative">
+    <h2 class="hy-heading" id="dl-t">Delete yolo11n-pruned-40?</h2>
+    <p class="hy-body hy-muted" id="dl-d">This removes the run, its checkpoints and 2.1 GB of logs. Evaluations that used it keep their numbers but lose the link.</p>
+    <div class="hy-field">
+      <label class="hy-field__label" for="dl-i">Type the run name to confirm</label>
+      <input class="hy-input" id="dl-i" placeholder="yolo11n-pruned-40" autocomplete="off">
+    </div>
+    <div class="hy-dialog__actions">
+      <button class="hy-btn hy-btn--ghost">Keep run</button>
+      <button class="hy-btn hy-btn--danger"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 11v6"/> <path d="M14 11v6"/> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/> <path d="M3 6h18"/> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>Delete run</button>
+    </div>
+  </div>
+  <script>Hyaline.ready(function () { Hyaline.materialise('#dlg'); });</script>
+</body>
+</html>

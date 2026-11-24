@@ -1,0 +1,32 @@
+<!-- @dsCard group="Feedback" height=520 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ApprovalCard — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <article class="hy-glass hy-glass--card hy-approve" id="ap" aria-labelledby="ap-t">
+    <div class="hy-cell" style="align-items:flex-start"><span class="hy-list__icon hy-list__icon--warning"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/> <path d="M12 8v4"/> <path d="M12 16h.01"/></svg></span><div><p class="hy-title" id="ap-t">Approve this command?</p><p class="hy-secondary">The agent wants to delete old checkpoints to free 31 GB. It paused at step 4 of 6.</p></div></div>
+    <div class="hy-approve__what" tabindex="0">rm runs/v1/*.pt runs/v2/*.pt runs/v3/*.pt
+# 42 files, 31.2 GB, in workspace only</div>
+    <dl class="hy-kv" style="font-size:13px"><dt>Can be undone</dt><dd>No. Files are deleted, not archived.</dd><dt>Touches</dt><dd>3 folders in this workspace. Nothing outside it.</dd></dl>
+    <label class="hy-check"><input type="checkbox" id="ap-always"><span class="hy-check__text"><span>Allow deletes in <span class="hy-kbd">runs/</span> for the rest of this task</span></span></label>
+    <div class="hy-approve__actions" id="ap-actions"><button class="hy-btn hy-btn--primary" id="ap-yes">Approve and run</button><button class="hy-btn" id="ap-no">Deny</button><button class="hy-btn hy-btn--ghost" style="margin-left:auto">Ask the agent why</button></div>
+    <p class="hy-label" id="ap-done" role="status" hidden></p>
+  </article>
+  <div class="hy-stack" style="width:min(320px,100%)">
+    <article class="hy-glass hy-glass--card hy-approve is-approved" style="gap:var(--space-2);padding:var(--space-4);width:100%"><div class="hy-cell"><span class="hy-list__icon hy-list__icon--positive"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/> <path d="m9 12 2 2 4-4"/></svg></span><div class="hy-grow"><p class="hy-label">Approved: install onnxruntime</p><p class="hy-meta">By Rodrigo at 02:41</p></div><button class="hy-btn hy-btn--ghost hy-btn--sm">Details</button></div></article>
+    <article class="hy-glass hy-glass--card hy-approve is-denied" style="gap:var(--space-2);padding:var(--space-4);width:100%"><div class="hy-cell"><span class="hy-list__icon hy-list__icon--danger"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/> <path d="m6 6 12 12"/></svg></span><div class="hy-grow"><p class="hy-label">Denied: push to main</p><p class="hy-meta">By Rodrigo at 02:38. The agent opened a branch instead.</p></div></div></article>
+  </div>
+  <script>
+    var ap = document.getElementById('ap'), acts = document.getElementById('ap-actions'), done = document.getElementById('ap-done');
+    function resolve(ok) { ap.classList.add(ok ? 'is-approved' : 'is-denied'); acts.hidden = true; done.hidden = false; done.style.color = ok ? 'var(--positive)' : 'var(--danger)'; done.textContent = ok ? 'Approved. The agent is running the command.' : 'Denied. The agent will continue without deleting anything.'; }
+    document.getElementById('ap-yes').addEventListener('click', function () { resolve(true); });
+    document.getElementById('ap-no').addEventListener('click', function () { resolve(false); });
+  </script>
+</body>
+</html>

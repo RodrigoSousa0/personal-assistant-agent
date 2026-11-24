@@ -1,0 +1,38 @@
+<!-- @dsCard group="Assistant" height=800 width=440 subtitle="Phone: approve one exact change from a sheet" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ApprovalSheet — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-stage hy-stage--center" style="background:var(--canvas);padding:12px">
+  <div class="hy-phone hy-backdrop" style="height:760px">
+    <header class="hy-appbar"><button class="hy-btn hy-btn--ghost hy-btn--icon" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/> <path d="M19 12H5"/></svg></button><h1 class="hy-appbar__title">Today</h1></header>
+    <div class="hy-phone__body"><div class="hy-glass hy-glass--card hy-cells"><div class="hy-cellrow"><span class="hy-cellrow__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 2v3"/> <path d="M17 15.5v1.7l1 .625"/> <path d="M21 8.936V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h3.935"/> <path d="M3 9h9.873"/> <path d="M8 2v3"/> <circle cx="17" cy="17" r="5"/></svg></span><span class="hy-cellrow__text">Lab moved to Thursday 09:00<span class="hy-meta">Clashes with gym</span></span></div></div></div>
+    <div class="hy-phone__scrim"></div>
+    <section class="hy-glass hy-glass--3 hy-bsheet" id="as" role="dialog" aria-modal="true" aria-labelledby="as-t" style="height:590px">
+      <button class="hy-bsheet__handle" aria-label="Resize sheet. Use the up and down arrow keys."></button>
+      <div class="hy-card__head"><div><h2 class="hy-title" id="as-t">Move the gym session?</h2><p class="hy-secondary">It clashes with the robotics lab.</p></div><span class="hy-expiry" id="as-exp" role="timer" aria-label="Time left to approve" style="--hy-p:.85">12:44</span></div>
+      <div class="hy-change" style="font-size:15px"><span class="hy-change__head">Event</span><span class="hy-change__head">Now</span><span class="hy-change__head">After</span><span class="hy-change__key">Title</span><span>Gym</span><span>Gym</span><span class="hy-change__key">Start</span><span class="hy-change__old">Thu 09:00</span><span class="hy-change__new">Thu 18:00</span><span class="hy-change__key">Reminder</span><span class="hy-change__old">None</span><span class="hy-change__new">Wed 20:00</span></div>
+      <blockquote class="hy-evidence"><p>"Robotics lab moves to Thursday 9:00 this week, room B.2.04."</p><footer class="hy-meta">Course announcement, read at 08:12</footer></blockquote>
+      <p class="hy-meta">One event in your calendar. Nobody else is invited. Can be undone until it starts.</p>
+      <div class="hy-stack" id="as-actions" style="margin-top:auto;gap:var(--space-2)"><button class="hy-btn hy-btn--primary hy-btn--lg" id="as-yes" style="width:100%;justify-content:center;--hy-h:52px">Approve this change</button><div class="hy-notice__actions"><button class="hy-btn" style="--hy-h:48px">Edit</button><button class="hy-btn" id="as-no" style="--hy-h:48px">Decline</button></div></div>
+      <p class="hy-label" id="as-done" role="status" hidden style="margin-top:auto;text-align:center;min-height:52px"></p>
+    </section>
+  </div>
+  <script>
+    Hyaline.ready(function () {
+      var sheet = document.getElementById('as'), exp = document.getElementById('as-exp'), left = 764, total = 900, s = Hyaline.bottomSheet(sheet, [330, 590]), t;
+      function finish(text) { clearInterval(t); document.getElementById('as-actions').hidden = true; exp.hidden = true; var d = document.getElementById('as-done'); d.hidden = false; d.textContent = text; }
+      t = setInterval(function () { left = Math.max(0, left - 1); exp.textContent = Math.floor(left / 60) + ':' + ('0' + left % 60).slice(-2); exp.style.setProperty('--hy-p', left / total); exp.classList.toggle('is-low', left < 120); if (!left) finish('Expired. Nothing was changed.'); }, 1000);
+      document.getElementById('as-yes').addEventListener('click', function () { finish('Approved once. Gym is moving to Thursday 18:00.'); });
+      document.getElementById('as-no').addEventListener('click', function () { finish('Declined. Gym stays at 09:00.'); });
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+<!-- @dsCard group="Assistant" height=440 subtitle="Conditions by task family; the figures are placeholders" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EvalMatrix — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <section class="hy-glass hy-glass--card hy-grow" aria-labelledby="em-t">
+    <div class="hy-card__head hy-pad--sm" style="border-bottom:1px solid var(--line)"><div><h3 class="hy-title" id="em-t">Does memory help? Do skills?</h3><p class="hy-secondary">Cases passed out of 10 in each family. Same model, same safety rules, same budget in every row.</p></div><div class="hy-seg" role="tablist" aria-label="Measure" id="em-seg" style="flex:none"><span class="hy-seg__thumb" aria-hidden="true"></span><button class="hy-seg__item" role="tab" aria-selected="true">Passed</button><button class="hy-seg__item" role="tab" aria-selected="false">Against baseline</button></div></div>
+    <div style="overflow-x:auto"><table class="hy-table hy-matrix" id="em">
+      <thead><tr><th scope="col">Condition</th><th scope="col" class="hy-num">Schedule</th><th scope="col" class="hy-num">Deadline</th><th scope="col" class="hy-num">Bill</th><th scope="col" class="hy-num">Research</th><th scope="col" class="hy-num">All 40</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p class="hy-meta hy-pad--sm" style="border-top:1px solid var(--line)" id="em-out" aria-live="polite">Placeholder figures. Shading is the pass rate; the best row in each column is marked.</p>
+  </section>
+  <script>
+    Hyaline.ready(function () {
+      var rows = [['No memory, no skills', 'Baseline', [4, 3, 5, 3]], ['Memory only', '', [6, 5, 6, 5]], ['Memory and written skills', '', [7, 7, 7, 5]], ['Memory and learned skills', '', [8, 7, 8, 6]], ['Learned skills, no memory', '', [5, 4, 6, 4]]], body = document.querySelector('#em tbody'), mode = 0;
+      var best = [0, 1, 2, 3].map(function (c) { return Math.max.apply(null, rows.map(function (r) { return r[2][c]; })); });
+      function draw() {
+        body.innerHTML = rows.map(function (r, ri) { var sum = r[2].reduce(function (a, b) { return a + b; }, 0), base = rows[0][2], bsum = base.reduce(function (a, b) { return a + b; }, 0);
+          function cell(v, b, of, top) { var t = mode ? (ri ? (v - b > 0 ? '+' : '') + (v - b) : 'base') : v + ' of ' + of; return '<td class="hy-matrix__cell" style="--v:' + (v / of).toFixed(2) + '">' + (top && !mode ? '<b>' + t + '</b>' : t) + '</td>'; }
+          return '<tr><th scope="row">' + r[0] + (r[1] ? ' <span class="hy-meta">' + r[1] + '</span>' : '') + '</th>' + r[2].map(function (v, c) { return cell(v, base[c], 10, v === best[c]); }).join('') + cell(sum, bsum, 40, false) + '</tr>'; }).join('');
+      }
+      Hyaline.segmented(document.getElementById('em-seg'), function (i) { mode = i; draw(); });
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+<!-- @dsCard group="KokonutUI" height=440 subtitle="The real component, captured at rest" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KokonutStatusIsland — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5"></script>
+<style type="text/tailwindcss">
+@custom-variant dark (&:where(:root:not([data-theme="day"]) *));
+@theme {
+  --font-sans: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --radius-lg: 0.5rem;
+  --radius-md: calc(0.5rem - 2px);
+  --radius-sm: calc(0.5rem - 4px);
+  --color-background: var(--canvas);
+  --color-foreground: var(--ink);
+}
+</style>
+<style>/* Hyaline's unlayered form reset would outrank Tailwind's layered utilities inside the capture: hand those properties back. */
+.kk { display: contents; } .kk :where(button, input, select, textarea) { font: revert-layer; color: revert-layer; }</style>
+</head>
+<body class="hy-backdrop hy-stage hy-stage--center">
+<!-- KokonutUI "status-island", MIT licence, (c) 2025 kokonutUI. Markup inside .kk captured unchanged from github.com/kokonut-labs/kokonutui at 7e4bd77. -->
+<div class="kk">
+<div class="relative flex h-[360px] w-full max-w-2xl flex-col items-center justify-between py-6"><div class="flex flex-wrap justify-center gap-2 px-4"><button class="h-8 rounded-full border border-zinc-200 bg-white px-3.5 font-medium text-[13px] text-zinc-700 transition-colors duration-150 hover:bg-zinc-50 hover:text-zinc-950 active:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:active:bg-zinc-800 dark:hover:bg-zinc-900 dark:hover:text-white" type="button">Upload photos</button><button class="h-8 rounded-full border border-zinc-200 bg-white px-3.5 font-medium text-[13px] text-zinc-700 transition-colors duration-150 hover:bg-zinc-50 hover:text-zinc-950 active:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:active:bg-zinc-800 dark:hover:bg-zinc-900 dark:hover:text-white" type="button">Export report</button><button class="h-8 rounded-full border border-zinc-200 bg-white px-3.5 font-medium text-[13px] text-zinc-700 transition-colors duration-150 hover:bg-zinc-50 hover:text-zinc-950 active:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:active:bg-zinc-800 dark:hover:bg-zinc-900 dark:hover:text-white" type="button">Archive thread</button><button class="h-8 rounded-full border border-zinc-200 bg-white px-3.5 font-medium text-[13px] text-zinc-700 transition-colors duration-150 hover:bg-zinc-50 hover:text-zinc-950 active:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:active:bg-zinc-800 dark:hover:bg-zinc-900 dark:hover:text-white" type="button">Sync calendar</button></div><p class="text-sm text-zinc-400 dark:text-zinc-500">Start a task, then hover the island</p><div class="relative flex flex-col items-center"><output aria-live="polite" class="sr-only"></output></div></div>
+</div>
+</body>
+</html>

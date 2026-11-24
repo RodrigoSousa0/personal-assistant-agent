@@ -1,0 +1,33 @@
+<!-- @dsCard group="AI" height=560 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <section class="hy-glass hy-pad hy-grow" aria-label="Conversation">
+    <div class="hy-thread" role="log" aria-live="polite">
+      <div class="hy-msg hy-msg--user"><div class="hy-msg__body">Why did v5 beat v4?</div></div>
+      <div class="hy-msg">
+        <span class="hy-msg__mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/> <path d="M20 2v4"/> <path d="M22 4h-4"/> <circle cx="4" cy="20" r="2"/></svg></span>
+        <div class="hy-msg__body">
+          <details class="hy-tool"><summary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34"/> <circle cx="11" cy="11" r="8"/></svg>Compared 2 runs<span class="hy-meta hy-num">1.2 s</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><pre class="hy-code">compare_runs(a="yolo11s-batteries-v4", b="yolo11s-batteries-v5")
+→ mAP@50 0.847 vs 0.861, recall 0.79 vs 0.83</pre></details>
+          <p>v5 reached <b>0.861 mAP@50</b> against 0.847, and almost all of the gain is recall on the AAA class (0.71 to 0.80).</p>
+          <p>The only change was the 240 images Mara added on 22 November, most of them AAA cells at an angle. More of those is the cheapest next step.</p>
+          <div class="hy-row"><button class="hy-btn hy-btn--sm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/> <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>Copy</button><button class="hy-btn hy-btn--ghost hy-btn--sm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/> <path d="M3 3v5h5"/></svg>Try again</button></div>
+        </div>
+      </div>
+      <div class="hy-msg hy-msg--user"><div class="hy-msg__body">Queue a run with 300 more angled AAA images.</div></div>
+      <div class="hy-msg">
+        <span class="hy-msg__mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/> <path d="M20 2v4"/> <path d="M22 4h-4"/> <circle cx="4" cy="20" r="2"/></svg></span>
+        <div class="hy-msg__body"><span class="hy-typing" role="status" aria-label="Writing a reply"><i></i><i></i><i></i></span></div>
+      </div>
+    </div>
+  </section>
+</body>
+</html>

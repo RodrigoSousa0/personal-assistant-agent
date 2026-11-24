@@ -1,0 +1,29 @@
+<!-- @dsCard group="Navigation" height=250 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabs — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <section class="hy-glass hy-pad hy-grow">
+    <div class="hy-tabs" role="tablist" aria-label="Run details" id="tabs">
+      <button class="hy-tabs__tab" role="tab" aria-selected="true" aria-controls="p1" id="t1">Overview</button>
+      <button class="hy-tabs__tab" role="tab" aria-selected="false" aria-controls="p2" id="t2">Metrics</button>
+      <button class="hy-tabs__tab" role="tab" aria-selected="false" aria-controls="p3" id="t3">Checkpoints<span class="hy-tabs__count">12</span></button>
+      <button class="hy-tabs__tab" role="tab" aria-selected="false" aria-controls="p4" id="t4">Logs</button>
+      <span class="hy-tabs__bar" aria-hidden="true"></span>
+    </div>
+    <div style="padding-top:var(--space-5)">
+      <div role="tabpanel" id="p1" aria-labelledby="t1"><p class="hy-body">yolo11s-batteries-v4 finished in 1 h 42 min on gpu-0 and reached 0.847 mAP@50 at epoch 96.</p></div>
+      <div role="tabpanel" id="p2" aria-labelledby="t2" hidden><p class="hy-body">Precision 0.86, recall 0.79, mAP@50-95 0.612 on 400 validation images.</p></div>
+      <div role="tabpanel" id="p3" aria-labelledby="t3" hidden><p class="hy-body">12 checkpoints, 264 MB in total. The best one is from epoch 96.</p></div>
+      <div role="tabpanel" id="p4" aria-labelledby="t4" hidden><p class="hy-body">4,812 log lines. No warnings in the last 20 epochs.</p></div>
+    </div>
+  </section>
+  <script>Hyaline.tabs(document.getElementById('tabs'));</script>
+</body>
+</html>

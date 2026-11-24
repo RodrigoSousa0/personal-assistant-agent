@@ -1,0 +1,83 @@
+<!-- @dsCard group="Pages" height=900 width=1280 subtitle="Everything together" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+<style>
+  .db { display: grid; grid-template-columns: 248px 1fr; gap: var(--space-4); padding: var(--space-4); min-height: 100vh; align-items: start; }
+  .db-main { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+  .db-top { display: flex; justify-content: space-between; align-items: center; gap: var(--space-4); flex-wrap: wrap; }
+  .db-hello { padding: var(--space-3) var(--space-2) 0; display: flex; justify-content: space-between; align-items: flex-end; gap: var(--space-4); flex-wrap: wrap; }
+  .db-cards { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: var(--space-4); }
+  .db-cards > :first-child { grid-row: span 2; }
+  .db-two { display: grid; grid-template-columns: 1.5fr 1fr; gap: var(--space-4); }
+  @media (max-width: 900px) { .db { grid-template-columns: 1fr; } .db .hy-sidebar { display: none; } .db-cards, .db-two { grid-template-columns: 1fr; } .db-cards > :first-child { grid-row: auto; } }
+</style>
+</head>
+<body class="hy-backdrop hy-backdrop--grain">
+<div class="db">
+  <aside class="hy-glass hy-sidebar" style="position:sticky;top:var(--space-4);min-height:calc(100vh - 2 * var(--space-4))">
+    <div class="hy-sidebar__brand"><span class="hy-sidebar__mark"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="12" y="8" width="14" height="48" rx="7"/><rect x="38" y="8" width="14" height="48" rx="7"/><rect x="12" y="24" width="40" height="16" rx="8" opacity=".5"/></svg></span><div><p class="hy-label">Hyaline Lab</p><p class="hy-meta">Personal workspace</p></div></div>
+    <nav class="hy-sidebar__group" aria-label="Workspace">
+      <a class="hy-sidebar__item" href="#" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/> <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Overview</a>
+      <a class="hy-sidebar__item" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/> <path d="M6.453 15h11.094"/> <path d="M8.5 2h7"/></svg>Runs<span class="hy-sidebar__count">38</span></a>
+      <a class="hy-sidebar__item" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/> <path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/> <path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></svg>Datasets<span class="hy-sidebar__count">6</span></a>
+      <a class="hy-sidebar__item" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/> <path d="M18 17V9"/> <path d="M13 17V5"/> <path d="M8 17v-3"/></svg>Evaluations</a>
+    </nav>
+    <nav class="hy-sidebar__group" aria-labelledby="db-sys"><p class="hy-sidebar__heading" id="db-sys">System</p>
+      <a class="hy-sidebar__item" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20v2"/> <path d="M12 2v2"/> <path d="M17 20v2"/> <path d="M17 2v2"/> <path d="M2 12h2"/> <path d="M2 17h2"/> <path d="M2 7h2"/> <path d="M20 12h2"/> <path d="M20 17h2"/> <path d="M20 7h2"/> <path d="M7 20v2"/> <path d="M7 2v2"/> <rect x="4" y="4" width="16" height="16" rx="2"/> <rect x="8" y="8" width="8" height="8" rx="1"/></svg>Compute<span class="hy-dot hy-dot--busy" style="margin-left:auto" aria-label="1 busy"></span></a>
+      <a class="hy-sidebar__item" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/> <circle cx="12" cy="12" r="3"/></svg>Settings</a></nav>
+    <div class="hy-sidebar__foot"><button class="hy-sidebar__item" style="height:48px;width:100%"><span class="hy-avatar">RS</span><span class="hy-grow" style="min-width:0"><span class="hy-label" style="display:block;color:var(--ink)">Rodrigo Sousa</span><span class="hy-meta">Student plan</span></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/> <path d="m7 9 5-5 5 5"/></svg></button></div>
+  </aside>
+  <main class="db-main">
+    <div class="db-top">
+      <div class="hy-search hy-grow" style="max-width:380px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34"/> <circle cx="11" cy="11" r="8"/></svg><input class="hy-input" type="search" aria-label="Search runs, datasets and tags" placeholder="Search runs, datasets and tags"><span class="hy-kbd">Ctrl K</span></div>
+      <div class="hy-row"><button class="hy-glass hy-island__pill" style="border-radius:999px"><svg class="hy-ring" viewBox="0 0 100 100" aria-hidden="true"><circle class="hy-ring__track" cx="50" cy="50" r="42"/><circle class="hy-ring__fill" cx="50" cy="50" r="42" pathLength="100" stroke-dasharray="62 100"/></svg>Training v6, 62%</button><button class="hy-btn hy-btn--icon" aria-label="Notifications, 2 unread"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.268 21a2 2 0 0 0 3.464 0"/> <path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></svg></button><button class="hy-btn hy-btn--primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/> <path d="M12 5v14"/></svg>Start run</button></div>
+    </div>
+    <div class="db-hello">
+      <div><h1 class="hy-display-sm">Good evening, Rodrigo</h1><p class="hy-secondary" style="margin-top:var(--space-1)">One run is training. Three are waiting for the GPU.</p></div>
+      <div class="hy-seg" role="tablist" aria-label="Range" id="db-range"><span class="hy-seg__thumb" aria-hidden="true"></span><button class="hy-seg__item" role="tab" aria-selected="true">Week</button><button class="hy-seg__item" role="tab" aria-selected="false">Month</button><button class="hy-seg__item" role="tab" aria-selected="false">Year</button></div>
+    </div>
+    <div class="db-cards" id="db-cards">
+      <article class="hy-glass hy-glass--card hy-card hy-spot" style="justify-content:space-between">
+        <div class="hy-card__head"><div><p class="hy-secondary">Best mAP@50</p><p class="hy-meta">yolo11s-batteries-v5, epoch 96</p></div><span class="hy-delta hy-delta--up"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10"/> <path d="M7 17 17 7"/></svg>0.014 up</span></div>
+        <p class="hy-display hy-num" style="font-size:60px">0.861</p>
+        <svg class="hy-spark" viewBox="0 0 300 70" preserveAspectRatio="none" role="img" aria-label="mAP over the last 12 runs, rising" style="height:70px"><path class="hy-spark__area" d="M0 62 L27 55 L54 57 L81 44 L108 48 L135 35 L162 37 L189 26 L216 28 L243 17 L270 19 L300 6 V70 H0 Z"/><path d="M0 62 L27 55 L54 57 L81 44 L108 48 L135 35 L162 37 L189 26 L216 28 L243 17 L270 19 L300 6"/></svg>
+      </article>
+      <article class="hy-glass hy-glass--card hy-card"><div class="hy-card__head"><p class="hy-secondary">GPU hours</p><span class="hy-list__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20v2"/> <path d="M12 2v2"/> <path d="M17 20v2"/> <path d="M17 2v2"/> <path d="M2 12h2"/> <path d="M2 17h2"/> <path d="M2 7h2"/> <path d="M20 12h2"/> <path d="M20 17h2"/> <path d="M20 7h2"/> <path d="M7 20v2"/> <path d="M7 2v2"/> <rect x="4" y="4" width="16" height="16" rx="2"/> <rect x="8" y="8" width="8" height="8" rx="1"/></svg></span></div><p class="hy-stat">126.4</p><div class="hy-meter"><div class="hy-meter__track"><div class="hy-meter__fill" style="--hy-value:.63"></div></div><p class="hy-meta">Of 200 this month</p></div></article>
+      <article class="hy-glass hy-glass--card hy-card"><div class="hy-card__head"><p class="hy-secondary">Runs this week</p><span class="hy-list__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/> <path d="M6.453 15h11.094"/> <path d="M8.5 2h7"/></svg></span></div><p class="hy-stat">38</p><p class="hy-meta">31 finished, 4 failed, 3 running</p></article>
+      <article class="hy-glass hy-glass--card hy-card" style="grid-column:span 2;flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap"><div><p class="hy-secondary">Queue</p><p class="hy-title">3 runs waiting, about 5 h 20 min</p></div><button class="hy-btn hy-btn--sm">View queue</button></article>
+    </div>
+    <div class="db-two" id="db-two">
+      <section class="hy-glass" style="padding:var(--space-2);overflow:hidden">
+        <div class="hy-card__head" style="padding:var(--space-3) var(--space-4)"><h2 class="hy-title">Recent runs</h2><button class="hy-btn hy-btn--ghost hy-btn--sm">View all</button></div>
+        <table class="hy-table"><thead><tr><th scope="col">Run</th><th scope="col" class="hy-num">mAP@50</th><th scope="col">Status</th></tr></thead><tbody>
+          <tr aria-selected="true"><td><span class="hy-table__primary">yolo11s-batteries-v6</span></td><td class="hy-num hy-muted">Pending</td><td><span class="hy-badge hy-badge--info">Running</span></td></tr>
+          <tr><td><span class="hy-table__primary">yolo11s-batteries-v5</span></td><td class="hy-num">0.861</td><td><span class="hy-badge hy-badge--positive">Finished</span></td></tr>
+          <tr><td><span class="hy-table__primary">rtdetr-l-baseline</span></td><td class="hy-num">0.791</td><td><span class="hy-badge hy-badge--positive">Finished</span></td></tr>
+          <tr><td><span class="hy-table__primary">yolo11n-pruned-40</span></td><td class="hy-num hy-muted">None</td><td><span class="hy-badge hy-badge--danger">Failed</span></td></tr>
+        </tbody></table>
+      </section>
+      <section class="hy-glass" style="padding:var(--space-2)">
+        <div class="hy-card__head" style="padding:var(--space-3) var(--space-4) var(--space-1)"><h2 class="hy-title">Activity</h2></div>
+        <ul class="hy-list">
+          <li class="hy-list__row"><span class="hy-list__icon hy-list__icon--positive"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span><p class="hy-list__body"><b>v5</b> finished with 0.861</p><time class="hy-list__meta">02:51</time></li>
+          <li class="hy-list__row"><span class="hy-list__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></svg></span><p class="hy-list__body"><b>v6</b> started on gpu-0</p><time class="hy-list__meta">02:13</time></li>
+          <li class="hy-list__row"><span class="hy-list__icon hy-list__icon--danger"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/> <path d="M12 9v4"/> <path d="M12 17h.01"/></svg></span><p class="hy-list__body"><b>pruned-40</b> ran out of memory</p><time class="hy-list__meta">Yesterday</time></li>
+        </ul>
+      </section>
+    </div>
+  </main>
+</div>
+<script>
+  Hyaline.segmented(document.getElementById('db-range')); Hyaline.spotlight();
+  Hyaline.ready(function () { Hyaline.materialise('#db-cards > *, #db-two > *', { stagger: true }); });
+</script>
+</body>
+</html>

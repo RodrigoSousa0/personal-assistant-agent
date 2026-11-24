@@ -1,0 +1,30 @@
+<!-- @dsCard group="Inputs" height=270 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PinInput — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top hy-stage--center">
+  <div class="hy-glass hy-pad hy-stack" style="gap:var(--space-4);align-items:flex-start">
+    <div><p class="hy-title" id="pin-title">Pair this device</p><p class="hy-secondary">Enter the 6-digit code shown on the arm's display.</p></div>
+    <div class="hy-pin" id="pin" role="group" aria-labelledby="pin-title">
+      <input inputmode="numeric" autocomplete="one-time-code" maxlength="1" aria-label="Digit 1" value="4">
+      <input inputmode="numeric" maxlength="1" aria-label="Digit 2" value="0">
+      <input inputmode="numeric" maxlength="1" aria-label="Digit 3" value="7">
+      <span class="hy-pin__gap" aria-hidden="true"></span>
+      <input inputmode="numeric" maxlength="1" aria-label="Digit 4">
+      <input inputmode="numeric" maxlength="1" aria-label="Digit 5">
+      <input inputmode="numeric" maxlength="1" aria-label="Digit 6">
+    </div>
+    <p class="hy-meta" id="pin-status" role="status">The code changes every 60 seconds.</p>
+  </div>
+  <script>
+    var statusEl = document.getElementById('pin-status');
+    Hyaline.pin(document.getElementById('pin'), function () { statusEl.textContent = 'Code entered. Pairing with so101-arm.'; statusEl.style.color = 'var(--positive)'; });
+  </script>
+</body>
+</html>

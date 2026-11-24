@@ -19,6 +19,8 @@ plan change can then see which decision it overturns. Status is one of `proposed
 | [AD-33](AD-33-john-learns-skills-and-workflows.md) | adopted by Rodrigo 8 Nov 2026 | John learns text-only chat skills in the background from what the owner asks for repeatedly (3 or more turns), tells the owner with an Undo button, and no longer writes skills in a chat turn (supersedes the AD-30 §14 ask-before-writing); workflows that act still need one owner tap, and drafting them alone is a later slice |
 | [AD-34](AD-34-opt-in-hosted-inference.md) | adopted by Rodrigo 15 Nov 2026, in progress | the owner may run inference on the Claude API (`PA_MODEL_PROVIDER=anthropic`, key in the keyring, default `claude-haiku-5-5`) instead of the local model; local stays the default; no fallback in either direction; its own final-wire guard and the same input cap and episode budget; evaluation, probes and local-model tests refuse it |
 
+| [AD-36](AD-36-john-ai-app.md) | adopted by Rodrigo 24 Nov 2026, in progress | the John AI app for desktop and phone (Hyaline, React): served inside `john run` on loopback, on home Wi-Fi only after QR pairing, every action through the shared command router, approvals with the one-use code |
+
 ## Slice ID note (2 November 2026)
 
 The backlog (`docs/plan/implementation-backlog.md`) uses D11.4 for the approximately three-page report and D11.5 for the final demo, clean package and defence check. The repository reused both IDs for other work, so each ID meant two things. The repo's slices are renamed:

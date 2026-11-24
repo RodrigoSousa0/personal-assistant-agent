@@ -1,0 +1,41 @@
+<!-- @dsCard group="Assistant" height=800 width=440 subtitle="Phone: tell it something by voice or text" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuickCapture — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-stage hy-stage--center" style="background:var(--canvas);padding:12px">
+  <div class="hy-phone hy-backdrop" style="height:760px">
+    <header class="hy-appbar hy-appbar--large"><div class="hy-row"><span></span><span></span></div><h1 class="hy-appbar__title">Two things need you</h1></header>
+    <div class="hy-phone__body"><div class="hy-glass hy-glass--card hy-cells"><div class="hy-cellrow"><span class="hy-cellrow__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 2v3"/> <path d="M17 15.5v1.7l1 .625"/> <path d="M21 8.936V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h3.935"/> <path d="M3 9h9.873"/> <path d="M8 2v3"/> <circle cx="17" cy="17" r="5"/></svg></span><span class="hy-cellrow__text">Lab moved to Thursday 09:00<span class="hy-meta">Clashes with gym</span></span></div></div></div>
+    <div class="hy-phone__scrim"></div>
+    <section class="hy-glass hy-glass--3 hy-bsheet" id="qc" role="dialog" aria-modal="true" aria-labelledby="qc-t" style="height:500px">
+      <button class="hy-bsheet__handle" aria-label="Resize sheet. Use the up and down arrow keys."></button>
+      <div class="hy-card__head"><h2 class="hy-title" id="qc-t">Tell it something</h2><button class="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/> <path d="m6 6 12 12"/></svg></button></div>
+      <p id="qc-text" style="font-size:20px;line-height:1.35;min-height:82px" aria-live="polite">Dentist is on the second of December at two.</p>
+      <div class="hy-wave" id="qc-wave" data-listening="false" aria-hidden="true"></div>
+      <div class="hy-glass hy-glass--2 hy-stack" id="qc-result" style="padding:var(--space-3);border-radius:var(--radius-md);gap:var(--space-2)">
+        <div class="hy-card__head"><span class="hy-meta">Understood as</span><div class="hy-row" role="group" aria-label="Kind" id="qc-kind" style="gap:6px"><button class="hy-chip" aria-pressed="true">Event</button><button class="hy-chip" aria-pressed="false">Fact</button><button class="hy-chip" aria-pressed="false">Task</button></div></div>
+        <div class="hy-change" style="font-size:14px;grid-template-columns:minmax(72px,auto) 1fr"><span class="hy-change__key">What</span><span class="hy-change__new">Dentist</span><span class="hy-change__key">When</span><span class="hy-change__new">Wed 2 Dec, 14:00</span><span class="hy-change__key">Goes to</span><span>Your calendar, after you approve</span></div>
+      </div>
+      <div class="hy-row" style="margin-top:auto;flex-wrap:nowrap"><button class="hy-btn hy-btn--lg" id="qc-mic" aria-pressed="false" style="--hy-h:52px;width:52px;padding:0;justify-content:center;flex:none" aria-label="Start listening"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19v3"/> <path d="M19 10v2a7 7 0 0 1-14 0v-2"/> <rect x="9" y="2" width="6" height="13" rx="3"/></svg></button><button class="hy-btn hy-btn--primary hy-btn--lg" id="qc-save" style="--hy-h:52px;flex:1;justify-content:center">Save</button><button class="hy-btn hy-btn--lg" style="--hy-h:52px">Not what I meant</button></div>
+    </section>
+  </div>
+  <script>
+    Hyaline.ready(function () {
+      var wave = document.getElementById('qc-wave'), mic = document.getElementById('qc-mic'), text = document.getElementById('qc-text'), html = '';
+      for (var i = 0; i < 28; i++) html += '<i style="--hy-n:' + i + ';--hy-a:' + (1.5 + Math.abs(Math.sin(i * 1.7)) * 4.5).toFixed(2) + '"></i>';
+      wave.innerHTML = html; Hyaline.bottomSheet(document.getElementById('qc'), [300, 500]);
+      mic.addEventListener('click', function () { var on = wave.getAttribute('data-listening') !== 'true'; wave.setAttribute('data-listening', on); mic.setAttribute('aria-pressed', on); mic.setAttribute('aria-label', on ? 'Stop listening' : 'Start listening'); if (on) text.textContent = 'Listening.'; else text.textContent = 'Dentist is on the second of December at two.'; document.getElementById('qc-result').style.opacity = on ? 0.4 : 1; });
+      [].forEach.call(document.querySelectorAll('#qc-kind .hy-chip'), function (c, i, all) { c.addEventListener('click', function () { [].forEach.call(all, function (o) { o.setAttribute('aria-pressed', o === c); }); }); });
+      document.getElementById('qc-save').addEventListener('click', function () { text.textContent = 'Saved. It is waiting for your approval under Needs you.'; });
+    });
+  </script>
+</body>
+</html>
