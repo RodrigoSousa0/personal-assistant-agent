@@ -70,7 +70,6 @@ def test_the_model_quoting_only_the_owners_word_does_not_make_a_contacts_cancel_
     from test_obligation_rules import command as rules_command
     from test_obligation_rules import obligation
 
-    from pa.core.models import LinkIntent
     from pa.obligations.service import Action, Decision, decide
 
     owner = message("Natal", owner=True, n=1)
@@ -79,8 +78,7 @@ def test_the_model_quoting_only_the_owners_word_does_not_make_a_contacts_cancel_
     assert cancel.owner_authored is False
 
     open_trip = obligation(rules_command(when="páscoa"))
-    other_key = rules_command(intent=LinkIntent.CANCEL, when="no natal", owner_authored=False)
-    assert decide(other_key, None, (open_trip,)) == Decision(Action.NO_MATCH, None)
+    assert decide(cancel, None, (open_trip,)) == Decision(Action.NO_MATCH, None)
 
 
 def test_a_window_of_only_owner_messages_with_an_owner_quoted_cancel_is_owner_authored() -> None:
@@ -93,3 +91,49 @@ def test_a_mixed_window_where_every_quote_is_the_owners_is_not_owner_authored() 
     owner = message("Afinal no Natal já não vou", owner=True, n=1)
     contact = message("ok, vemos", n=2)
     assert derived(owner, contact, when_quote="no Natal").owner_authored is False
+
+
+def carried(text: str, *, n: int = 1, forwarded: bool = False, email: bool = False):
+    """An owner-side message with the transport flags a test needs set on its event."""
+    from pa.core.models import EventKind
+    from pa.ingest.triage import TriageMessage
+
+    made = message(text, owner=True, n=n)
+    update: dict[str, object] = {"forwarded": forwarded}
+    if email:
+        update["event_kind"] = EventKind.EMAIL
+    return TriageMessage(made.event.model_copy(update=update), text, True)
+
+
+def test_a_forwarded_cancel_is_not_the_owners_wording_and_never_cancels_the_candidate() -> None:
+    """Security M1: the owner carried the words, a stranger wrote them."""
+    from test_obligation_rules import command as rules_command
+    from test_obligation_rules import obligation
+
+    from pa.obligations.service import Action, Decision, decide
+
+    forwarded = carried("flight cancelled", forwarded=True)
+    cancel = derived(forwarded, when_quote="flight cancelled")
+    assert cancel.owner_authored is False
+    trip = obligation(rules_command(when="páscoa"))
+    assert decide(cancel, None, (trip,)) == Decision(Action.NO_MATCH, None)
+
+
+def test_a_forwarded_message_elsewhere_in_the_window_also_blocks_authorship() -> None:
+    own = carried("Afinal no Natal já não vou", n=1)
+    forwarded = carried("flight cancelled", n=2, forwarded=True)
+    assert derived(own, forwarded, when_quote="no Natal").owner_authored is False
+
+
+def test_a_sent_email_whose_body_quotes_a_contacts_cancel_is_not_owner_authored() -> None:
+    """Security M1: a mail body cannot be split into the owner's words and the quoted text."""
+    from test_obligation_rules import command as rules_command
+    from test_obligation_rules import obligation
+
+    from pa.obligations.service import Action, Decision, decide
+
+    mail = carried("ok - the trip is cancelled", email=True)
+    cancel = derived(mail, when_quote="the trip is cancelled")
+    assert cancel.owner_authored is False
+    trip = obligation(rules_command(when="páscoa"))
+    assert decide(cancel, None, (trip,)) == Decision(Action.NO_MATCH, None)

@@ -200,6 +200,7 @@ before/after rows (title, state, reminder job state, action state and `redacted`
   with an old key stays unchanged. The title fingerprint is a separate fix.
 - Audit #6 (retracted evidence blocks linking) and audit #15 (an edit makes a second task).
 - Repairing titles already wrongly redacted on an owner's database.
+- Lead-in cancel quoted from the owner's later line (a contact's cancel in `context.earlier`, the owner's unrelated line quoted): candidate for the triage critic (P2). Bounded, because that cancel is not sticky.
 - F23 and F24: the reply-erasure triggers (check them against D4.19e first).
 
 ## Implementer report
@@ -232,6 +233,11 @@ before/after rows (title, state, reminder job state, action state and `redacted`
   - A cancel that names an already-over same-key obligation now passes `require_evidence(allow_erased=True)` for `UNCHANGED`, so a sticky closure whose support was erased does not wedge a window. This also applies to the existing proposed-only `UNCHANGED` case (earlier it raised `source_unavailable`).
   - The Dismiss button exists only on invitation notices; after an accept it now dismisses the open task.
   - Open question for Rodrigo: the same-key cancel by any author stays as briefed (organiser calling off an event).
+- Review fixes (after 975f4fc):
+  - `owner_authored` records who carried the words: a forwarded message, or any email event (a mail body cannot be split into the owner's lines and the quoted text), never counts for a quoted or new message (`_owner_wrote` in `triage.py`). Tests: `test_a_forwarded_cancel_is_not_the_owners_wording_and_never_cancels_the_candidate`, `test_a_forwarded_message_elsewhere_in_the_window_also_blocks_authorship`, `test_a_sent_email_whose_body_quotes_a_contacts_cancel_is_not_owner_authored` (each failed first).
+  - A Dismiss tap on a task that is no longer proposed carries the notice's revision pin, like `_done` (`tap_handler._decide`); a still-proposed task works as before. Accepting revises the task, so a real accept-then-dismiss on the old notice is now refused (`test_dismiss_on_a_task_revised_since_the_notice_changes_nothing_and_is_not_sticky`); the case that works is a task whose state moved without a new revision (`test_dismiss_drops_an_open_task_that_is_still_at_the_notices_revision`). This differs from the review text, which expected an accept at the notice's revision to leave the dismiss working; that is impossible with an equality pin.
+  - The dead tail in `test_the_model_quoting_only_the_owners_word...` now passes the derived command to `decide`.
+
 
 ## Review
 
