@@ -50,11 +50,12 @@ from pa.ops.paths import InstanceBusy
 from pa.ops.runtime import RuntimeParts, open_runtime_store
 from pa.ops.sources import SourceRegistry
 from tests.integration.d6_support import build_world, ctx
+from tests.integration.schema_support import downgrade_newest
 from tests.integration.test_backup_restore import Env, scalar
 
 NOW = datetime(2026, 11, 18, 12, 0, tzinfo=UTC)
 REPO = Path(__file__).resolve().parents[2]
-OLD = SUPPORTED_SCHEMA_VERSION - 1  # 35 while migration 036 is the last one
+OLD = SUPPORTED_SCHEMA_VERSION - 1  # the version before the newest migration
 
 RESTART_EN = (
     "John AI was updated. If John AI is running, close it (or sign out of Windows and back in). "
@@ -174,7 +175,7 @@ def release_holder(env: Env) -> None:
 
 @pytest.fixture
 def pending(env: Env) -> Iterator[Env]:
-    """A populated installation whose database is at version 35 with commits still in its -wal.
+    """A populated installation one migration behind (OLD), with commits still in its -wal.
 
     The held connection keeps the -wal in place (a last close would checkpoint it), so a test
     can prove a refused upgrade left both files byte for byte as they were."""
@@ -184,7 +185,7 @@ def pending(env: Env) -> Iterator[Env]:
         erase_event_body(store, ctx(), EventId("evt_1"))
     holder = sqlite3.connect(env.db, isolation_level=None)
     holder.execute("PRAGMA wal_autocheckpoint = 0")
-    holder.execute("DELETE FROM schema_version WHERE version = ?", (SUPPORTED_SCHEMA_VERSION,))
+    downgrade_newest(holder)
     assert env.db.with_name(env.db.name + "-wal").stat().st_size > 0
     assert versions(env.db)[-1] == OLD
     HELD[env.db] = holder
@@ -198,7 +199,7 @@ def plain_pending(env: Env) -> Iterator[Env]:
     open it (the manifest is only read once a key has to match existing lines)."""
     open_store(env.db).close()
     holder = sqlite3.connect(env.db, isolation_level=None)
-    holder.execute("DELETE FROM schema_version WHERE version = ?", (SUPPORTED_SCHEMA_VERSION,))
+    downgrade_newest(holder)
     yield env
     holder.close()
 
@@ -593,7 +594,7 @@ def test_restore_migrates_its_building_copy_but_never_the_live_file(env: Env) ->
         current = create_backup(store, env.backups, now=NOW).path
     holder = sqlite3.connect(env.db, isolation_level=None)
     holder.execute("PRAGMA wal_autocheckpoint = 0")
-    holder.execute("DELETE FROM schema_version WHERE version = ?", (SUPPORTED_SCHEMA_VERSION,))
+    downgrade_newest(holder)
     try:
         before = files_of(env.db)
         with pytest.raises(PaError) as caught:
