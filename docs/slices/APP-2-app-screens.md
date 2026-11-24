@@ -176,3 +176,35 @@ uv run ruff check . ; uv run ruff format --check .
 **Out of scope / follow-ups:** actions, chat sending and approvals (APP-3); pairing and devices
 (APP-4); task steps, editing due and title, waiting-for (tasks v2); live data (the server is
 APP-1).
+
+## Implementer report
+
+**Branch** `slice/app-2-screens`, from `integration/john-app` at `e3a2a41`.
+
+**What was built.** The shell (tab bar under 720px, nav bar 720-1023px, sidebar from 1024px), sign-in
+(`#login=` exchange before React renders, one calm 401 screen), Today, Tasks (board with a detail pane
+on desktop, cells and a pushed screen on a phone), Task detail, Memory, Chat (composer disabled),
+More (Sources, What John did, Settings, About), English and Portuguese chrome, theme and solid
+surfaces, 5 s polling that stops when the tab is hidden. No KokonutUI component was copied in, so
+`THIRD_PARTY_NOTICES.md` and `components.json` are untouched. No new npm package.
+
+**Acceptance to tests** (Vitest, 72 tests in 9 files under `app/src/`):
+
+| # | Test file and names |
+|---|---|
+| 1 | `App.test.tsx`: Today, Tasks, Task detail, Memory, Chat, More (Sources, What John did, Settings, About) describe blocks |
+| 2 | `layout.test.tsx`: 375px tab bar and no sidebar, 1280px sidebar and no tab bar, 800px nav bar, shell width classes |
+| 3 | `signin.test.tsx`: one POST with `{"code":"abc"}` (also under StrictMode), fragment removed on success, refusal and network failure, 401 screen |
+| 4 | `untrusted.test.tsx`: untrusted text (`<img onerror>` title, `<b>` quote and note) |
+| 5 | `untrusted.test.tsx`: minimal replies (null titles, quotes, text show "Hidden") |
+| 6 | `states.test.tsx`: skeleton, empty, error with Retry, partial, for Today, Tasks, Memory, Sources, What John did; Task detail error and Retry |
+| 7 | `reducedMotion.test.tsx` and `layout.test.tsx` (shell `data-motion="user"`, `data-reduced-motion`) |
+| 8 | `language.test.tsx` |
+| 9 | command output below |
+| 10 | `build.test.ts`: no inline script or style, no remote host (allowlist of namespace strings), no `dangerouslySetInnerHTML`, only POST and DELETE |
+| extra | `polling.test.tsx`; `build.test.ts` proves the `?fixtures` switch works in dev and is ignored with `DEV=false`, and that the built files contain no fixture text |
+
+**Limits.** Fixtures are served in tests through a `fetch` stub; the screenshots serve them through
+Playwright request routing against `vite preview`, because the production build ignores `?fixtures`.
+Phone "sheets" are pushed screens (task detail, More pages); no bottom sheet was needed yet.
+`tests/unit/test_app_build.py` does not exist on this base (APP-1 not merged), so it was not run.

@@ -1,16 +1,89 @@
 import { MotionConfig } from "motion/react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { api, setUnauthorizedHandler } from "@/api/client"
+import type { SessionStart } from "@/api/session"
+import type { Me } from "@/api/types"
+import { useResource } from "@/api/useResource"
+import { Shell } from "@/components/Shell"
+import { SignedOut } from "@/components/SignedOut"
+import { I18nProvider } from "@/i18n"
+import { AppContext, type AppContextValue } from "@/lib/app-context"
+import { useRoute } from "@/lib/route"
+import { useAppearance } from "@/lib/theme"
+import { ChatScreen } from "@/screens/Chat"
+import { MemoryScreen } from "@/screens/Memory"
+import { MoreScreen } from "@/screens/More"
+import { TasksScreen } from "@/screens/Tasks"
+import { TodayScreen } from "@/screens/Today"
 
-// Placeholder shell from APP-0. APP-2 replaces it with the real app: Today, Chat, Tasks, Memory
-// and More, laid out as a sidebar on desktop and a bottom tab bar on a phone (AD-36 section 1).
-export function App() {
+const none: Promise<SessionStart> = Promise.resolve("none")
+
+function Screen() {
+  const route = useRoute()
+  switch (route.place) {
+    case "chat":
+      return <ChatScreen />
+    case "tasks":
+      return <TasksScreen selected={route.sub} />
+    case "memory":
+      return <MemoryScreen />
+    case "more":
+      return <MoreScreen sub={(route.sub as "sources" | "agents" | "settings" | "about" | null) ?? null} />
+    default:
+      return <TodayScreen />
+  }
+}
+
+/**
+ * The John AI app: sign-in, then Today, Chat, Tasks, Memory and More on the version-1 API.
+ * `bootstrap` is the one-time `#login=` exchange, started before React renders.
+ */
+export function App({ bootstrap = none }: { bootstrap?: Promise<SessionStart> }) {
+  const [ready, setReady] = useState(false)
+  const [signedOut, setSignedOut] = useState(false)
+  const appearance = useAppearance()
+  const me = useResource<Me>(ready && !signedOut ? "/me" : null)
+
+  useEffect(() => {
+    let live = true
+    void bootstrap.then((result) => {
+      if (!live) return
+      if (result === "rejected") setSignedOut(true)
+      setReady(true)
+    })
+    return () => {
+      live = false
+    }
+  }, [bootstrap])
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => setSignedOut(true))
+    return () => setUnauthorizedHandler(null)
+  }, [])
+
+  const signOut = useCallback(async () => {
+    await api<null>("/session", { method: "DELETE" })
+    setSignedOut(true)
+  }, [])
+
+  const value = useMemo<AppContextValue>(
+    () => ({ me, ...appearance, signOut }),
+    [me, appearance, signOut],
+  )
+
   return (
     <MotionConfig reducedMotion="user">
-      <div className="hy-backdrop min-h-screen p-6">
-        <main className="hy-glass mx-auto max-w-xl rounded-xl p-6">
-          <h1 className="text-2xl font-semibold">John AI</h1>
-          <p className="mt-2 text-ink-muted">The app is being built.</p>
-        </main>
-      </div>
+      <I18nProvider language={me.data?.language} zone={me.data?.zone}>
+        {signedOut ? (
+          <SignedOut />
+        ) : ready ? (
+          <AppContext.Provider value={value}>
+            <Shell>
+              <Screen />
+            </Shell>
+          </AppContext.Provider>
+        ) : null}
+      </I18nProvider>
     </MotionConfig>
   )
 }
