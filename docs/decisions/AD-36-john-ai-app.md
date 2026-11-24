@@ -77,8 +77,18 @@ owner.
 1. **Desktop, loopback.** The server binds `127.0.0.1` on `PA_APP_PORT` (default 8765, fixed so the
    origin stays stable for the installed app). `john app` opens a one-time login link whose code
    sits in the URL fragment (never sent in a request line or logged). The page posts it once and
-   receives an HttpOnly, SameSite=Strict session cookie. A code is single use and expires in two
-   minutes.
+   receives a session token, which it keeps in `localStorage` and sends as
+   `Authorization: Bearer` on every call.
+   - A code is single use and expires in two minutes. A wrong code never spends it, and there is
+     no lockout: the code is 256 bits, and a lockout would let any local process shut the owner
+     out.
+   - A token lives 30 days from its last use and at most 90 days.
+   - **Why not a cookie** (security review, 24 Nov):
+     - browsers send a cookie for `127.0.0.1` to every port on it, so another local server would
+       receive it; `localStorage` is scoped to the app's own origin, port included;
+     - a header is never sent automatically, so cross-site request forgery is impossible;
+     - the cost: script in the page could read the token. The strict CSP, and rendering
+       untrusted text only as text, keep that closed.
 2. **Phone, home Wi-Fi, after pairing.** The server does not listen on the network until the owner
    pairs a phone. In the desktop app the owner chooses "Pair a phone". The server then:
    - starts a second listener on the PC's private address (RFC 1918 only, never a public address);
@@ -90,8 +100,10 @@ owner.
    failed pairing attempts lock pairing for an hour. With no paired device left, the network
    listener stops.
 3. **Every request**, from either side:
-   - must carry a valid cookie or device token;
+   - must carry a valid session or device token as `Authorization: Bearer`;
    - must pass a `Host` check against the bound addresses (against DNS rebinding);
+   - must pass the origin rule: an `Origin` of the app's own origin and a `Sec-Fetch-Site` of
+     `same-origin` or `none`, when those headers are present;
    - gets no CORS;
    - is served with `Content-Security-Policy: default-src 'self'`, `X-Frame-Options: DENY` and
      `Referrer-Policy: no-referrer`.
@@ -138,7 +150,7 @@ standalone app; it still works as a page saved to the home screen.
 | Slice | What | Depends on |
 |---|---|---|
 | APP-0 | This record; `starlette` and `uvicorn` as direct dependencies; the `app/` scaffold with pinned packages and Hyaline tokens | — |
-| APP-1 | `pa.appserver`: loopback server inside `john run`, login link and cookie, `Host`/CSP rules, read API, static files, `john app` | APP-0 |
+| APP-1 | `pa.appserver`: loopback server inside `john run`, login link and session token, `Host`/CSP rules, read API, static files, `john app` | APP-0 |
 | APP-2 | Frontend: app shell (desktop sidebar, phone tab bar), Today, Tasks (board and detail), Memory, More (sources, agents), on the read API | APP-0 (API contract) |
 | APP-3 | Chat, task actions, memory actions and approvals through the router | APP-1, APP-2 |
 | APP-4 | Phone pairing on home Wi-Fi: QR code, device tokens, network listener, Devices screen; security review | APP-1 |

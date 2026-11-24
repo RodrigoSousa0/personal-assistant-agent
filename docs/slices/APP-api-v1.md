@@ -8,14 +8,27 @@ commit, never part of a slice.
 
 - **Base path and format.** Every route is under `/api/v1`. Bodies are JSON in UTF-8, and every
   response object carries `"schema": 1`.
-- **Authentication.** Every route except `POST /api/v1/session` needs the session cookie
-  `john_session` (HttpOnly, SameSite=Strict, Path=/). Without it the answer is
+- **Authentication.** Every route except `POST /api/v1/session` needs
+  `Authorization: Bearer <session token>`. Without a valid one the answer is
   `401 {"schema":1,"error":{"category":"permission_denied","message":"Sign in with john app."}}`.
+  - There is no cookie. Browsers send a cookie to every port on `127.0.0.1`, so another local
+    server could receive it (security review of APP-1, 24 Nov).
+  - The app keeps the token in `localStorage`, which is scoped to its own origin, port included,
+    and sends it on every call. Nothing is sent automatically, so there is no cross-site request
+    forgery.
+  - A token lives 30 days from its last use and at most 90 days in all.
+- **Origin.** Every `/api` request must also pass the origin rule:
+  - an `Origin` header, when present, is `http://127.0.0.1:<port>` or `http://localhost:<port>`;
+  - `Sec-Fetch-Site`, when present, is `same-origin` or `none`.
+
+  Otherwise the answer is 403 with a fixed body.
 - **Errors.** The body is `{"schema": 1, "error": {"category": <ErrorCategory value>, "message":
   <fixed code-written sentence>}}`.
-  - Status codes: 400 `invalid_input`; 401 `permission_denied`; 404 not found (category
-    `invalid_input`, message "Not found."); 409 `stale_revision`; 421 for a wrong `Host`; 503
-    `source_unavailable` (John is starting or stopping).
+  - Status codes: 400 `invalid_input`; 401 `permission_denied`; 403 `permission_denied` (origin
+    rule); 404 not found (category `invalid_input`, message "Not found."); 409 `stale_revision`;
+    413 `invalid_input` (body over 16 KiB); 415 `invalid_input` (a `POST` that is not JSON); 421
+    for a wrong `Host`; 500 `source_unavailable` (an unexpected fault, fixed sentence); 503
+    `source_unavailable` (John is starting or stopping, or the store is busy).
   - A message never echoes request text, source text, a path or an exception string.
 - **Times.** Instants are UTC RFC 3339 with a `Z`, written by the project's `_utc_text`. The app
   shows them in `Europe/Brussels` (the zone is in `/me`). Date-only values are `YYYY-MM-DD`.
@@ -26,15 +39,16 @@ commit, never part of a slice.
   - When the owner's minimal-replies setting is on, these fields are `null`, as on every other
     screen.
 - **Never in any response:** an approval nonce or its suffix, an `Approve:` or `/approve` line, a
-  button token, a keyring value, a session or device token, or a full prompt or message body
-  beyond the quotes named here.
+  button token, a keyring value, a device token, or a full prompt or message body beyond the quotes
+  named here. The one exception is the session token, which appears only in the body of a
+  successful `POST /api/v1/session`.
 
 ## Session (APP-1)
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /api/v1/session` | `{"code": "<one-time login code>"}` | `204` + `Set-Cookie: john_session=...`; `401` for an unknown, used or expired code |
-| `DELETE /api/v1/session` | — | `204`, cookie cleared |
+| `POST /api/v1/session` | `{"code": "<one-time login code>"}` | `200 {"schema": 1, "token": "<session token>"}`; `401` for an unknown, used or expired code. A wrong code never spends a valid one, and there is no lockout (the code is 256 bits) |
+| `DELETE /api/v1/session` | — (with the bearer token) | `204`; the token no longer works |
 
 ## Reads (APP-1)
 
