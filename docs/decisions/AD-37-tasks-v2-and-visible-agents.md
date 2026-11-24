@@ -9,8 +9,8 @@
 - **Background:** the deep review of 18 November, section 4.1 (F4, F6, F17, F18, two dead states,
   `next_action` never written), and the proposals of the same day, sections 2 (P0.3, P1) and 3 (T2,
   T3, T4, T7): `docs/delivery/deep-review-2026-11-18.md` and
-  `docs/delivery/teacher-feedback-proposals-2026-11-18.md`. Both are in the main checkout and not
-  yet committed on this branch.
+  `docs/delivery/teacher-feedback-proposals-2026-11-18.md`. Both were committed on
+  `integration/teacher-improvements` at `32feaa0`, after this record's base `6e07f2d`.
 - **Amends:**
   - Proposals T3. Step states are `todo`, `done` and `skipped` (not also `doing` and `blocked`). The
     planner adds at most six typed steps per obligation revision directly, with no owner accept tap.
