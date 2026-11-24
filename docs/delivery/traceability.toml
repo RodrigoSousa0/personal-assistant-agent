@@ -1151,3 +1151,29 @@ status = "partial"
 code = ["src/pa/connectors/tavily.py", "src/pa/web/search.py", "src/pa/agents/chat_web.py", "src/pa/agents/templates/skills/web-search/SKILL.md", "src/pa/agents/chat.py", "src/pa/agents/chat_tools.py", "src/pa/agents/chat_state.py", "src/pa/agents/chat_context.py", "src/pa/ops/setup_steps.py", "src/pa/ops/onboard.py", "src/pa/ops/config.py", "src/pa/ops/ask_compose.py", "src/pa/app.py", "src/pa/cli/views.py", "src/pa/cli/program.py"]
 tests = ["tests/contract/test_tavily_client.py", "tests/unit/test_web_search.py", "tests/integration/test_web_search.py", "tests/integration/test_onboard_web.py", "tests/policy/test_web_search_boundaries.py", "tests/unit/test_chat_budgets.py"]
 gap = "read-only Tavily web search with numbered results and skill-gated web_search and web_read tools (AD-30 sections 6 and 12.1), offline only: a fake Tavily and a fake web over httpx.MockTransport and a scripted model; no live Tavily call, no real model. One fixed host (api.tavily.com, a constant), key in the keyring (john onboard web, hidden input; PA_WEB_SEARCH=off), include_answer false, no retry at any layer, one typed reason per failure (401, 429, 5xx, timeout, network, oversize, malformed). scrub_query strips e-mail, IBAN and phone or card digit shapes (a structural data-loss guard, allowlisted in the policy test). No URL reaches the model: web_read takes a hit number of this turn's table and reads robots.txt and the page through the D5.7 crawler limited to one page. Both tools taint the turn; 2 searches and 2 reads per turn, 5 an hour and 20 a day per owner. Measured: web skill 580 of 600 tokens once read (schemas 262, text 318), index line 21, core schemas unchanged at 2,000, 715 tokens left with a full pack. NOT DONE: the 28 Oct brief's block on a known contact's name and on 20 or more characters copied from personal text (the orchestrator brief of 2 Nov names only the stripping); the owner's hourly and daily counters are in memory (a restart resets them; persisting them needs a schema change); the key is shape-checked, not tried against Tavily; the egress allow-list entry in request_guard.py does not exist (that module admits model requests only), so the host is pinned by a policy test instead; results are not indexed (deferred by the brief); no real-model test of tool choice or of the reply language"
+
+[tasks."TV2-contract"]
+decision = "docs/decisions/AD-37-tasks-v2-and-visible-agents.md"
+status = "fixture_done"
+code = [
+    "src/pa/db/migrations/038_obligation_steps.sql",
+    "src/pa/core/models.py",
+    "src/pa/core/ids.py",
+    "src/pa/db/obligation_steps.py",
+    "src/pa/db/obligations.py",
+]
+tests = [
+    "tests/unit/test_tasks_v2_contracts.py",
+    "tests/integration/test_migration_038.py",
+    "tests/integration/test_obligation_steps.py",
+]
+
+[tasks."TV2-a"]
+decision = "docs/decisions/AD-37-tasks-v2-and-visible-agents.md"
+status = "not_started"
+gap = "AD-37 sections 1 and 2, brief docs/slices/TV2-a-task-edits-and-steps.md: kind templates seeded when a new revision leaves an obligation active (no backfill), the owner's step service, the owner edits /due /rename /wait /resume /remind /step /plan with revision compare-and-set and re-derived reminders, the waiting_external follow-up (only follow-up and /remind jobs delivered while waiting, at most 5 pending /remind jobs), progress in /why and /tasks, chat task_update reschedule wait resume step_done with D4.20 holds (a held step pins its step revision), _owner_engaged counting owner steps and steps not in todo. Starts after DR1a, DR1b and DR1c merge."
+
+[tasks."TV2-b"]
+decision = "docs/decisions/AD-37-tasks-v2-and-visible-agents.md"
+status = "not_started"
+gap = "AD-37 sections 3 and 4, brief docs/slices/TV2-b-planner-and-routing.md: the tool-free planner role (planner.agent.md, TaskPlan, one call per obligation revision inside the preparation's episode, its own key plan-<obligation>-r<revision> and an obligation fence through a seam in ChargedRoleModel, run label plan-v1), and the ceremonial orchestrator replaced by code routing with the evaluation changes (stages, EVALUATION_ROLES, SUT_FREEZE_SCHEMA 2, obligation_steps in _MUST_BE_EMPTY). Can start once the contract commit is merged."

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import unicodedata
 import zoneinfo
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -45,6 +45,7 @@ from pa.core.ids import (
     ObligationId,
     OwnerId,
     RunId,
+    StepId,
 )
 from pa.core.results import ErrorCategory, Failure, PaError
 
@@ -1262,6 +1263,8 @@ class Job(Record):
 
 
 # Allowed obligation transitions. Closed and cancelled can reopen when new evidence arrives.
+# AD-37 adds no transition: the owner's `/wait` and `/resume` use active <-> waiting_external
+# (and waiting_user -> waiting_external), which this table has always allowed.
 OBLIGATION_TRANSITIONS: Mapping[ObligationState, frozenset[ObligationState]] = MappingProxyType(
     {
         ObligationState.PROPOSED: frozenset(
@@ -1362,6 +1365,136 @@ class Obligation(Record):
                 "updated_at": command.requested_at,
             }
         )
+
+
+# --- Task steps and the planner role (AD-37, migration 038) -----------------------------------
+
+
+class StepKind(StrEnum):
+    """What one step of an obligation is. A closed list: code renders the words of every kind
+    except `custom`, whose label is the owner's own text."""
+
+    CHECK_CALENDAR = "check_calendar"
+    RESEARCH = "research"
+    DECIDE = "decide"
+    BOOK = "book"
+    PAY = "pay"
+    SUBMIT = "submit"
+    REPLY = "reply"
+    CONFIRM = "confirm"
+    CUSTOM = "custom"
+
+
+class StepState(StrEnum):
+    TODO = "todo"
+    DONE = "done"
+    SKIPPED = "skipped"
+
+
+class StepOrigin(StrEnum):
+    """Who added a step: the code template of the obligation's kind, the planner role (typed
+    kinds only, never text) or the owner (a custom step in their own words)."""
+
+    TEMPLATE = "template"
+    PLANNER = "planner"
+    OWNER = "owner"
+
+
+MAX_STEPS_PER_OBLIGATION = 20
+MAX_PLANNED_STEPS = 6  # per planner answer, so per obligation revision
+MAX_STEP_LABEL_CHARS = 120
+# What a custom step's label becomes when its obligation's source is erased (migration 038): the
+# words migration 010 leaves in the obligation's title.
+ERASED_STEP_LABEL = "Source erased"
+# Days before the obligation's due (0 is the due day). Stored relative, so moving the due with
+# `/due` moves every step with it and nothing is recomputed.
+StepOffsetDays = Annotated[StrictInt, Field(ge=-60, le=0)]
+
+# Every kind but `custom`: the planner names kinds only, and a custom step needs the owner's words.
+PlannableStepKind = Literal[
+    StepKind.CHECK_CALENDAR,
+    StepKind.RESEARCH,
+    StepKind.DECIDE,
+    StepKind.BOOK,
+    StepKind.PAY,
+    StepKind.SUBMIT,
+    StepKind.REPLY,
+    StepKind.CONFIRM,
+]
+
+
+def _check_step_label(value: str | None) -> str | None:
+    """One line of the owner's text, already single-spaced: no line break, tab or control
+    character can reach a list the owner reads."""
+    if value is None:
+        return None
+    if not value or value != " ".join(value.split()) or len(value) > MAX_STEP_LABEL_CHARS:
+        raise ValueError(f"a step label is one line of 1 to {MAX_STEP_LABEL_CHARS} characters")
+    if any(unicodedata.category(char) == "Cc" for char in value):
+        raise ValueError("a step label holds no control characters")
+    return value
+
+
+class ObligationStep(Record):
+    """One step on the way to an obligation's closure (AD-37).
+
+    A step never creates a job, a schedule, an effect or an approval, and its state never closes
+    the obligation: only the closure predicate's receipt does. `revision` is the step's own
+    compare-and-set counter, so marking a step done does not move the obligation's revision (and
+    so cancels no pending approval and starts no preparation). `obligation_revision` is the
+    obligation's revision when the step was added. Only an owner step holds text."""
+
+    step_id: StepId
+    owner_id: OwnerId
+    obligation_id: ObligationId
+    ordinal: Annotated[StrictInt, Field(ge=1, le=MAX_STEPS_PER_OBLIGATION)]
+    kind: StepKind
+    label: Annotated[str | None, AfterValidator(_check_step_label)] = None
+    due_offset_days: StepOffsetDays | None = None
+    state: StepState
+    origin: StepOrigin
+    obligation_revision: Annotated[StrictInt, Field(ge=1)]
+    revision: Annotated[StrictInt, Field(ge=1)]
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _text_only_from_the_owner(self) -> Self:
+        if (self.kind is StepKind.CUSTOM) != (self.label is not None):
+            raise ValueError("a custom step has the owner's label and every other kind has none")
+        if self.kind is StepKind.CUSTOM and self.origin is not StepOrigin.OWNER:
+            raise ValueError("only the owner writes a custom step")
+        if self.updated_at < self.created_at:
+            raise ValueError("a step was updated before it was created")
+        return self
+
+
+def step_progress(steps: Sequence[ObligationStep]) -> tuple[int, int]:
+    """`(done, counted)` where counted is total minus skipped, so progress reads done/counted.
+    `(0, 0)` when there is no step or every step was skipped: show no progress then."""
+    counted = [step for step in steps if step.state is not StepState.SKIPPED]
+    return sum(1 for step in counted if step.state is StepState.DONE), len(counted)
+
+
+# The planner's output types. Their docstrings are part of the JSON schema the model reads, so they
+# speak to the model; the notes for code are these comments. `PlannedStep` carries no text (code
+# renders every label), and code also builds it for the kind templates, so template and planner
+# steps are added by the same repository call. `TaskPlan` is untrusted data: code drops the kinds
+# the obligation already has and any repeat, and adds the rest as `planner` steps (AD-37).
+
+
+class PlannedStep(ModelOutput):
+    """One step: its kind, and how many days before the task's due date it should be done (0 is
+    the due day, null when it has no date)."""
+
+    kind: PlannableStepKind
+    due_offset_days: StepOffsetDays | None
+
+
+class TaskPlan(ModelOutput):
+    """The steps the task still needs, in order, at most six. Kinds only."""
+
+    steps: Annotated[tuple[PlannedStep, ...], Field(max_length=MAX_PLANNED_STEPS)]
 
 
 class EpisodeBudget(Record):
