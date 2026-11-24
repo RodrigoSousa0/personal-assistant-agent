@@ -62,14 +62,17 @@ export const phaseKeys: Key[] = [
  * with no data stays empty, never guessed.
  */
 export function phasesOn(detail: Detail): boolean[] {
-  const dispatched = detail.actions.filter((a) => a.outcome !== null)
-  return [
+  // "Not sent" means nothing went out, so it is not "Acted"; "unknown" may have, so it is.
+  const acted = detail.actions.filter((a) => a.outcome === "confirmed" || a.outcome === "unknown")
+  const raw = [
     detail.evidence.length > 0 || detail.why.first_seen !== null,
     detail.history.length > 0,
     detail.preparation !== null,
-    dispatched.length > 0,
-    dispatched.some((a) => a.outcome === "confirmed"),
+    acted.length > 0,
+    acted.some((a) => a.outcome === "confirmed"),
   ]
+  // Contiguous: a phase is lit only when every earlier phase holds.
+  return raw.map((value, i) => raw.slice(0, i + 1).every(Boolean) && value)
 }
 
 function PhaseStrip({ detail }: { detail: Detail }) {

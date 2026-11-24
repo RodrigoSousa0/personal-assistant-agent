@@ -80,13 +80,19 @@ describe("Task detail", () => {
     expect(screen.getByText("Planned")).toBeInTheDocument()
     expect(screen.getByText("Three flights found; the cheapest leaves 23 Dec 18:40.")).toBeInTheDocument()
     // Outcomes in words, and no retry control anywhere.
-    expect(screen.getByText("Done and checked")).toBeInTheDocument()
     expect(screen.getByText("Not sent")).toBeInTheDocument()
     expect(screen.getByText("Unknown — check it yourself")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /retry|try again|resend/i })).toBeNull()
     // The handle is the only identifier on screen.
     expect(screen.getAllByText("#3f2a9c").length).toBeGreaterThan(0)
     expect(document.body.textContent).not.toMatch(/obl_|act_/)
+  })
+
+  test("a confirmed receipt reads 'Done and checked' with its read-back", async () => {
+    mockApi()
+    renderApp("#/tasks/obl_rep01")
+    expect(await screen.findByText("Done and checked")).toBeInTheDocument()
+    expect(screen.getByText("read back from Google Calendar")).toBeInTheDocument()
   })
 
   test("the four actions are disabled and point at the next update", async () => {
@@ -102,11 +108,19 @@ describe("Task detail", () => {
   test("the phase strip lights only phases John has data for", async () => {
     mockApi()
     const first = renderApp("#/tasks/obl_trip01")
+    // Unknown counts as acted (it may have gone out); not sent does not; nothing is confirmed.
+    const trip = await screen.findByRole("img", { name: /^Progress:/ })
+    expect(trip.getAttribute("aria-label")).toBe("Progress: Noticed, Remembered, Prepared, Acted")
+    first.unmount()
+
+    mockApi()
+    const second = renderApp("#/tasks/obl_rep01")
     const full = await screen.findByRole("img", { name: /^Progress:/ })
     expect(full.getAttribute("aria-label")).toBe(
       "Progress: Noticed, Remembered, Prepared, Acted, Verified",
     )
-    first.unmount()
+    expect(full.querySelectorAll(".is-now")).toHaveLength(1)
+    second.unmount()
 
     // A task with evidence and history but no preparation or action stops at Remembered.
     mockApi()

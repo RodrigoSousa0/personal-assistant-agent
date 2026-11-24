@@ -4,6 +4,7 @@ import { api, setUnauthorizedHandler } from "@/api/client"
 import type { SessionStart } from "@/api/session"
 import type { Me } from "@/api/types"
 import { useResource } from "@/api/useResource"
+import { ErrorBoundary } from "@/components/ErrorBoundary"
 import { Shell } from "@/components/Shell"
 import { SignedOut } from "@/components/SignedOut"
 import { I18nProvider } from "@/i18n"
@@ -46,11 +47,19 @@ export function App({ bootstrap = none }: { bootstrap?: Promise<SessionStart> })
 
   useEffect(() => {
     let live = true
-    void bootstrap.then((result) => {
-      if (!live) return
-      if (result === "rejected") setSignedOut(true)
-      setReady(true)
-    })
+    void bootstrap.then(
+      (result) => {
+        if (!live) return
+        if (result === "rejected") setSignedOut(true)
+        setReady(true)
+      },
+      () => {
+        // The exchange itself failed: show the sign-in screen rather than a blank page.
+        if (!live) return
+        setSignedOut(true)
+        setReady(true)
+      },
+    )
     return () => {
       live = false
     }
@@ -74,15 +83,17 @@ export function App({ bootstrap = none }: { bootstrap?: Promise<SessionStart> })
   return (
     <MotionConfig reducedMotion="user">
       <I18nProvider language={me.data?.language} zone={me.data?.zone}>
-        {signedOut ? (
-          <SignedOut />
-        ) : ready ? (
-          <AppContext.Provider value={value}>
-            <Shell>
-              <Screen />
-            </Shell>
-          </AppContext.Provider>
-        ) : null}
+        <ErrorBoundary>
+          {signedOut ? (
+            <SignedOut />
+          ) : ready ? (
+            <AppContext.Provider value={value}>
+              <Shell>
+                <Screen />
+              </Shell>
+            </AppContext.Provider>
+          ) : null}
+        </ErrorBoundary>
       </I18nProvider>
     </MotionConfig>
   )

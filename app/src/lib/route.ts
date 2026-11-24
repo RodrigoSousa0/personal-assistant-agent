@@ -19,7 +19,14 @@ export function parseRoute(hash: string): Route {
   if (place === "more") {
     return { place, sub: moreSubs.find((s) => s === second) ?? null }
   }
-  if (place === "tasks" && second) return { place, sub: decodeURIComponent(second) }
+  if (place === "tasks" && second) {
+    try {
+      return { place, sub: decodeURIComponent(second) }
+    } catch {
+      // A malformed address falls back to the list instead of breaking the page.
+      return { place, sub: null }
+    }
+  }
   return { place, sub: null }
 }
 

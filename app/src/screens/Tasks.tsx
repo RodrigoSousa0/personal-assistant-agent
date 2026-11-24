@@ -8,13 +8,23 @@ import { useLayout } from "@/lib/layout"
 import { hrefFor } from "@/lib/route"
 import { TaskDetail, kindLabel } from "./TaskDetail"
 
-const groups: { state: TaskState; heading: Key }[] = [
+type GroupState = TaskState | "other"
+
+const groups: { state: GroupState; heading: Key }[] = [
   { state: "proposed", heading: "groupProposed" },
   { state: "active", heading: "groupActive" },
   { state: "waiting_user", heading: "groupWaitingUser" },
   { state: "waiting_external", heading: "groupWaitingExternal" },
   { state: "blocked", heading: "groupBlocked" },
+  { state: "other", heading: "groupOther" },
 ]
+
+const named = new Set<string>(["proposed", "active", "waiting_user", "waiting_external", "blocked"])
+
+/** A task in a state with no group of its own (for example closed) is shown under "Other", never dropped. */
+function inGroup(tasks: Task[], state: GroupState): Task[] {
+  return tasks.filter((task) => (state === "other" ? !named.has(task.state) : task.state === state))
+}
 
 /** The line under a title: due, handle, kind and "Prepared". The handle is the only identifier shown. */
 function Facts({ task }: { task: Task }) {
@@ -34,7 +44,7 @@ function PhoneList({ tasks }: { tasks: Task[] }) {
   return (
     <>
       {groups.map(({ state, heading }) => {
-        const rows = tasks.filter((task) => task.state === state)
+        const rows = inGroup(tasks, state)
         if (rows.length === 0) return null
         return (
           <section key={state} className="hy-stack gap-2" aria-labelledby={`tg-${state}`}>
@@ -67,7 +77,7 @@ function Board({ tasks, selected }: { tasks: Task[]; selected: string | null }) 
   return (
     <div className={selected ? "hy-board grid-flow-row" : "hy-board"}>
       {groups.map(({ state, heading }) => {
-        const rows = tasks.filter((task) => task.state === state)
+        const rows = inGroup(tasks, state)
         if (rows.length === 0) return null
         return (
           <section key={state} className="hy-glass hy-glass--card hy-lane" aria-labelledby={`tg-${state}`}>

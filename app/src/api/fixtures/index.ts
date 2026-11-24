@@ -148,14 +148,6 @@ const tripDetail: TaskDetail = {
   },
   actions: [
     {
-      id: "act_demo02",
-      label: "Move a calendar event",
-      state: "confirmed",
-      outcome: "confirmed",
-      at: "2026-11-22T10:00:00Z",
-      receipt: "read back from Google Calendar",
-    },
-    {
       id: "act_demo03",
       label: "Add a calendar event",
       state: "unknown",
@@ -207,10 +199,30 @@ function plainDetail(t: Task, reason: string): TaskDetail {
   }
 }
 
+// The active report task has a preparation and a confirmed calendar move, so every phase is lit.
+const reportTask = tasks.tasks.find((t) => t.id === "obl_rep01") as Task
+const reportDetail: TaskDetail = {
+  ...plainDetail(reportTask, "created"),
+  preparation: { at: "2026-11-21T08:03:00Z", text: "Two work blocks are booked before the due date." },
+  actions: [
+    {
+      id: "act_demo02",
+      label: "Move a calendar event",
+      state: "confirmed",
+      outcome: "confirmed",
+      at: "2026-11-22T10:00:00Z",
+      receipt: "read back from Google Calendar",
+    },
+  ],
+}
+
 export const taskDetails: Record<string, TaskDetail> = {
   obl_trip01: tripDetail,
+  obl_rep01: reportDetail,
   ...Object.fromEntries(
-    tasks.tasks.filter((t) => t.id !== "obl_trip01").map((t) => [t.id, plainDetail(t, "created")]),
+    tasks.tasks
+      .filter((t) => t.id !== "obl_trip01" && t.id !== "obl_rep01")
+      .map((t) => [t.id, plainDetail(t, "created")]),
   ),
 }
 

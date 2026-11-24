@@ -208,3 +208,18 @@ surfaces, 5 s polling that stops when the tab is hidden. No KokonutUI component 
 Playwright request routing against `vite preview`, because the production build ignores `?fixtures`.
 Phone "sheets" are pushed screens (task detail, More pages); no bottom sheet was needed yet.
 `tests/unit/test_app_build.py` does not exist on this base (APP-1 not merged), so it was not run.
+
+**Fixes after review.** (1) `startSession` removes any `#login...` fragment first, decodes inside
+try/catch, posts only a non-empty code of the exact shape `#login=<code>` and treats every other
+shape as refused; the bootstrap promise has a rejection handler that shows the signed-out screen.
+(2) `parseRoute` falls back to the list when the task id does not decode, and a top-level
+`ErrorBoundary` shows "Something went wrong. Reload John AI." with a Reload button and no exception
+text. (3) see 1. (4) "Acted" counts only `confirmed` or `unknown` outcomes; "Verified" only
+`confirmed`. (5) The phase strip is contiguous; the confirmed calendar move now sits on the active
+report task, and the proposed Christmas task stops at "Acted" (an unknown outcome). Task-detail
+screenshots (phone and desktop, dusk) were retaken. (6) Tasks in a state with no group (for example
+`closed`) show under "Other" (en and pt). (7) `format.test.ts` pins the 25 Oct 2026 change, a UTC
+instant after local midnight, and date-only `2026-12-24` in English and Portuguese. Tests live in
+`review.test.tsx` and `format.test.ts`; 91 tests pass. I did not run the new tests against the
+pre-fix code; each asserts behaviour the old code lacked. Deferred as instructed: raw server due
+text (APP-3) and an in-flight guard for overlapping polls.
