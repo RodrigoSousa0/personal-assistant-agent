@@ -136,6 +136,55 @@ store built by the existing fixtures):
 12. Logs: running items 1–10 writes no code, cookie, title or quote to the log file (capture the
     project log handler).
 
+**Test design:** implement the ranked cases in [APP-1-test-design.md](APP-1-test-design.md) (S1–S9,
+H1–H4, P1–P5, F1, R1–R2, L1–L4, J1, Y1, B1, X1, M1–M3), and respect its "Must not do" list.
+
+**Decisions after test design** (they settle each point the test design left open):
+1. **Wrong codes (S1, S2).**
+   - A wrong code is 401 and does not burn a valid one.
+   - Five wrong attempts within 10 minutes lock sign-in for 15 minutes (injected clock), with the
+     same 401 body.
+   - Verify and delete take the same OS lock as minting, so two posts of one valid code give one
+     204 and one 401.
+2. **Expiry (S3).** A code is valid while `now < expires_at`, so the boundary is exclusive.
+3. **Origin and CSRF (H2).** On `POST` and `DELETE /api/v1/session`:
+   - an `Origin` other than `http://127.0.0.1:<port>` or `http://localhost:<port>`, including
+     `null`, gets 403 with a fixed body and changes nothing;
+   - with no `Origin`, the request is allowed only when `Sec-Fetch-Site` is absent, `same-origin`
+     or `none`;
+   - `POST` requires `Content-Type: application/json` (415 otherwise).
+4. **Task detail (P4).** `GET /api/v1/tasks/{id}` serves any of the owner's own tasks in any state,
+   closed and cancelled included. Unknown, malformed and other owners' IDs get the same 404.
+5. **Static files (F1).** They are served without a cookie; they hold no owner data. `/api/*` always
+   needs one.
+6. **Bodies (P5).** Request bodies over 16 KiB get 413 with a fixed body; no error echoes input.
+7. **Read path (R2).** Views run in a worker thread (the supervisor's `blocking` helper or
+   `anyio.to_thread`) on read-only connections only. A test proves that a request opens no writer
+   transaction and builds no model or agent.
+8. **uvicorn (L1, L4, Y1).**
+   - `access_log=False`, `log_config=None` (the project's logging stays in charge),
+     `proxy_headers=False`, `server_header=False`, and a graceful-shutdown timeout inside the
+     supervisor's drain grace.
+   - uvicorn must neither create nor change the event loop or its policy, and must not install
+     signal handlers. Verify the option names on the installed version and quote them.
+9. **`john app` (J1).**
+   - When no browser or app window can be opened, it prints the URL and exits 0.
+   - When `john run` is not running, it exits 1.
+   - The Edge app window uses the owner's default Edge profile. The cookie is HttpOnly,
+     SameSite=Strict and scoped to `127.0.0.1`, which is acceptable.
+10. **Login file.** It is written with the repository's existing private-file helper for the data
+    folder, if one exists (look for the helpers that write the WhatsApp and backup files).
+    Otherwise use an atomic write in the data folder, which already carries the owner's rights.
+11. **Owner gates (not offline tests):**
+    - a real Edge sign-in, reload, and refusal of a second use of the link;
+    - Ctrl+C and Ctrl+Break on a real `john run` with the server up, and the port freed afterwards;
+    - another device on the Wi-Fi is refused (the bind is loopback);
+    - no Windows Defender firewall prompt on the first loopback listen.
+
+    These go to Rodrigo and into the slice report as open checks.
+12. **Accepted limit.** The code is visible in the local process list for at most 2 minutes, and is
+    used once.
+
 **Check commands:**
 
 ```powershell
