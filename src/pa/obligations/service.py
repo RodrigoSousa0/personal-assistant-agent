@@ -139,22 +139,33 @@ def decide(
     same_key: Obligation | None,
     open_candidates: Sequence[Obligation],
     system_closed: bool = False,
+    owner_closed: bool = False,
 ) -> Decision:
     """Pick what a command does, from the obligation sharing its creation key (any state) and
     the owner's open obligations of the same kind in the same chat. `system_closed` says the
     same-key obligation was closed by the system as stale, not by the owner: a later live message
-    with the same key then brings it back, because the owner never said no."""
+    with the same key then brings it back, because the owner never said no. `owner_closed` says
+    the owner finished or dismissed it (`/done`, `/dismiss`): that sticks, and no later window
+    with the same key reopens it, because the owner did say no."""
     if command.intent is LinkIntent.CANCEL:
-        if same_key is not None and is_open(same_key.state):
-            return Decision(Action.CANCEL, same_key)
+        if same_key is not None:
+            # The key names the obligation, whoever wrote the cancel (an organiser calling off an
+            # event). When it is already over there is nothing to cancel, and the words never
+            # fall through to some other open task (deep review F5).
+            return Decision(
+                Action.CANCEL if is_open(same_key.state) else Action.UNCHANGED, same_key
+            )
         # "Afinal no Natal..." quotes "no Natal", so its key never equals "Natal": with one
-        # open candidate in the chat the cancel can only mean that one.
-        if len(open_candidates) == 1:
+        # open candidate in the chat the owner's own cancel can only mean that one. A contact's
+        # "X is cancelled" never reaches a task it does not name.
+        if len(open_candidates) == 1 and command.owner_authored:
             return Decision(Action.CANCEL, open_candidates[0])
-        return Decision(Action.NO_MATCH if not open_candidates else Action.AMBIGUOUS, None)
+        return Decision(Action.AMBIGUOUS if len(open_candidates) > 1 else Action.NO_MATCH, None)
     if same_key is not None:
         if is_open(same_key.state):
             return Decision(Action.LINK, same_key)
+        if owner_closed:
+            return Decision(Action.UNCHANGED, same_key)
         if system_closed:
             return Decision(Action.REOPEN, same_key)
         # A proposed extraction may be a contact's invitation, not renewed owner commitment.
@@ -204,17 +215,36 @@ def _owner_engaged(conn: sqlite3.Connection, obligation: Obligation) -> bool:
 SYSTEM_CLOSE_REASONS = frozenset({"expired_unanswered", "stale_on_arrival"})
 
 
-def _closed_by_system(conn: sqlite3.Connection, obligation: Obligation) -> bool:
-    """Whether the obligation's latest event is the stale-suggestion sweep or tidy cancelling it
-    (not the owner dismissing it, and not a cancellation read from a message)."""
-    if obligation.state is not ObligationState.CANCELLED:
-        return False
+def _latest_reason(conn: sqlite3.Connection, obligation: Obligation) -> str | None:
     row = conn.execute(
         "SELECT reason FROM obligation_events WHERE owner_id = ? AND obligation_id = ?"
         " ORDER BY revision DESC LIMIT 1",
         (obligation.owner_id, obligation.obligation_id),
     ).fetchone()
-    return row is not None and row["reason"] in SYSTEM_CLOSE_REASONS
+    return None if row is None else str(row["reason"])
+
+
+def _closed_by_system(conn: sqlite3.Connection, obligation: Obligation) -> bool:
+    """Whether the obligation's latest event is the stale-suggestion sweep or tidy cancelling it
+    (not the owner dismissing it, and not a cancellation read from a message)."""
+    if obligation.state is not ObligationState.CANCELLED:
+        return False
+    return _latest_reason(conn, obligation) in SYSTEM_CLOSE_REASONS
+
+
+def _closed_by_owner(conn: sqlite3.Connection, obligation: Obligation) -> bool:
+    """Whether the owner ended it: `/done` (closed by `owner_completed`, with the `owner_done:`
+    receipt the command wrote) or a dismissal (cancelled by `owner_dismissed`, a proposal's
+    included). A close by a verified receipt, or a cancel read from a message, is not the owner's
+    word and can be undone by a later commitment."""
+    reason = _latest_reason(conn, obligation)
+    if obligation.state is ObligationState.CANCELLED:
+        return reason == "owner_dismissed"
+    if obligation.state is ObligationState.CLOSED:
+        return reason == "owner_completed" and (obligation.receipt_id or "").startswith(
+            OWNER_DONE_RECEIPT_PREFIX
+        )
+    return False
 
 
 def _span(ref: EvidenceRef) -> tuple[str, str, int, int]:
@@ -328,15 +358,18 @@ class ObligationService:
                 conn, ctx.owner_id, command.connection_id, command.resource_id, command.kind
             ),
             system_closed=same_key is not None and _closed_by_system(conn, same_key),
+            owner_closed=same_key is not None and _closed_by_owner(conn, same_key),
         )
         if decision.target is not None:
             # Cancelling may rest on support that was since erased: it removes work and cannot
-            # resurrect content. Link and reopen keep failing closed (plan 24.8).
+            # resurrect content, and an unchanged obligation is not written at all (a closure
+            # that sticks must not wedge on erased support). Link and reopen keep failing closed
+            # (plan 24.8).
             repo.require_evidence(
                 conn,
                 command,
                 decision.target.evidence,
-                allow_erased=decision.action is Action.CANCEL,
+                allow_erased=decision.action in {Action.CANCEL, Action.UNCHANGED},
             )
         return self._apply(conn, ctx, command, decision)
 

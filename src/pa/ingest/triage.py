@@ -388,6 +388,9 @@ def derive_command(
         when_key=when_key,
         evidence=tuple(dict.fromkeys(evidence)),
         requested_at=requested_at,
+        # Authorship is the transport's flag on the messages that were quoted, never the text or
+        # the model: no quote, or one quote from a contact, leaves it false (DR1a).
+        owner_authored=bool(quote_messages) and all(m.is_owner for m in quote_messages),
     )
     slots = _travel_slots(answer.kind, intent, quotes, quoted_at)
     if slots:

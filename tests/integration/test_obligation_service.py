@@ -171,6 +171,7 @@ def cmd(
     tentative: bool = True,
     refs: tuple[EvidenceRef, ...] | None = None,
     at: datetime = T0,
+    owner_authored: bool = False,
 ) -> ObligationLinkCommand:
     return ObligationLinkCommand(
         owner_id=owner,
@@ -186,6 +187,7 @@ def cmd(
         when_key=None if when is None else normalise_when(when),
         evidence=refs if refs is not None else (source_evidence(1, owner, chat),),
         requested_at=at,
+        owner_authored=owner_authored,
     )
 
 
@@ -566,7 +568,9 @@ def test_a_cancel_quoting_no_natal_cancels_the_one_open_natal_obligation(
     obligation_id = seed(store, service)
     add_window(store, "win_2")
 
-    result = service.create_or_link(ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal"))
+    result = service.create_or_link(
+        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", owner_authored=True)
+    )
 
     assert (result.outcome, result.obligation_id) == (LinkOutcome.CANCELLED, obligation_id)
     obligation = service.get_obligation(ctx(), obligation_id)
@@ -834,7 +838,13 @@ def test_christmas_then_afinal_no_natal_leaves_one_cancelled_obligation_and_no_r
     created = service.create_or_link(ctx(), cmd("win_2", when="Natal"))
     cancelled = service.create_or_link(
         ctx(),
-        cmd("win_3", intent=LinkIntent.CANCEL, when="no Natal", at=T0 + timedelta(minutes=30)),
+        cmd(
+            "win_3",
+            intent=LinkIntent.CANCEL,
+            when="no Natal",
+            at=T0 + timedelta(minutes=30),
+            owner_authored=True,
+        ),
     )
 
     assert created.outcome is LinkOutcome.CREATED
