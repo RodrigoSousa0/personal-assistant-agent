@@ -10,12 +10,16 @@
 | Branch | `slice/tv2a-task-edits-and-steps` |
 | Mode | fixture only. No live account, no model call, no GPU |
 
-**Start condition.** This slice edits files that the four DR1 slices own while they run:
+**Start condition.** This slice edits files that the DR1 slices own while they run:
 `src/pa/obligations/service.py`, `src/pa/channel/commands.py`, `src/pa/agents/chat_tools.py`,
 `src/pa/channel/edit_confirm.py`, `src/pa/channel/notifications.py` and `src/pa/channel/inbound.py`.
-It starts only after DR1a to DR1d are merged into `integration/teacher-improvements`. The orchestrator
-then merges the contract commit there and cuts this branch from that integrated tip, and it records
-that tip here as the effective base. Line numbers below are from `6e07f2d` and will move.
+It starts only after DR1a, DR1b and DR1c are merged into `integration/teacher-improvements` (DR1d
+already is). The orchestrator then merges the contract commit there, cuts this branch from that
+integrated tip, and records the tip here as the effective base. Line numbers below are from `6e07f2d`
+and will move.
+
+**Traceability.** Edit only the `TV2-a` entry of `docs/delivery/traceability.toml`, never
+`TV2-contract` or `TV2-b`.
 
 **Goal (one sentence):** the owner can see and tick off a task's steps, add their own, change its
 due and title, park it as waiting for someone else and bring it back, and set one exact reminder,
@@ -27,16 +31,17 @@ the task's reminders.
 - `src/pa/obligations/steps.py` (new): kind templates, the owner's step service, code labels per
   kind, the plan and progress rendering inputs.
 - `src/pa/obligations/service.py`: four owner edits (reschedule, rename, wait, resume). Template
-  steps are seeded on every path to `active`. The follow-up reminder is derived. `_owner_engaged`
-  counts `/remind` jobs.
+  steps are seeded whenever a new revision leaves the obligation `active`. The follow-up reminder
+  is derived. `_owner_engaged` counts `/remind` jobs, `owner`-origin steps and steps not in `todo`.
 - `src/pa/obligations/reminders.py`: `/remind` (an added one-shot job) and its carry across
   revisions; the follow-up time.
 - `src/pa/channel/owner_router.py`: the grammar and the decision kinds of section 2 of AD-37.
 - `src/pa/channel/commands.py`: the handlers, plus progress in `/tasks` and `/why`.
-- `src/pa/channel/notifications.py`: delivering a follow-up of a `waiting_external` obligation, and
-  its notice.
-- `src/pa/channel/edit_confirm.py` and `src/pa/channel/tap_handler.py`: new `EditKind`s and their
-  apply.
+- `src/pa/channel/notifications.py`: delivering the follow-up and `/remind` jobs of a
+  `waiting_external` obligation, and the follow-up notice.
+- `src/pa/channel/edit_confirm.py` and `src/pa/channel/tap_handler.py`: new `EditKind`s (added to
+  `TASK_KINDS`), the step pin on `HeldEdit`, and their apply.
+- `docs/delivery/traceability.toml`: the `TV2-a` entry only.
 - `src/pa/agents/chat_tools.py`: the `task_update` actions.
 - `src/pa/channel/result_lines.py`, `owner_text.py`, `bare_commands.py`, `inbound.py` (help and
   fixed lines only).
@@ -81,15 +86,20 @@ the task's reminders.
 1. **Templates** (`steps.py`, applied with `StepRepository.append_typed(origin=TEMPLATE)`). travel:
    check_calendar, research, decide, book, confirm; bill: pay, confirm; deadline: submit, confirm;
    meeting: check_calendar, reply; other: none. No offsets. They are seeded in the same
-   transaction on every path that leaves an obligation `active`:
+   transaction whenever a new revision leaves an obligation `active`:
    - `create_or_link_in` creating it active;
-   - `plan_link` moving it from proposed to active;
+   - `plan_link` moving it from proposed to active, or linking while it stays active;
    - a reopen to active;
    - `decide_proposed` accept;
    - `create_owner_authored`;
+   - `reschedule` and `rename` of an active task;
    - `resume`.
 
    Seeding is idempotent, because the repository adds a kind only once.
+
+   **Existing tasks (orchestrator decision): no migration backfill.** An active obligation made
+   before this slice has no steps until its next material revision change, which seeds its kind's
+   template. `/step #h add <text>` works on any open task, with or without steps.
 2. **Owner edits** (`ObligationService`, each `require_owner_channel`, one writer transaction, the
    obligation read inside it, a compare-and-set on `expected_revision`):
    - `reschedule(ctx, obligation_id, *, due, expected_revision, now)`: any open state, reason
@@ -97,11 +107,19 @@ the task's reminders.
    - `rename(ctx, obligation_id, *, title, expected_revision, now)`: one single-spaced line of 1 to
      200 characters, reason `owner_renamed`, `update_details`, reminders re-derived.
    - `wait_external(ctx, obligation_id, *, follow_up_at, expected_revision, now)`: active or
-     `waiting_user` to `waiting_external`. Reason `owner_waiting`. Older reminders are cancelled
-     and one follow-up job is written for the new revision.
+     `waiting_user` to `waiting_external`. Reason `owner_waiting`.
+     - The earlier revision's derived reminders and snoozes are cancelled.
+     - Pending `/remind` jobs are kept, carried to the new revision.
+     - One follow-up job is written for the new revision.
    - `resume(ctx, obligation_id, *, expected_revision, now)`: `waiting_external` to active, reason
-     `owner_resumed`, the active reminders derived. A proposed, blocked, closed or cancelled task
-     is `invalid_input` with a fixed line ("accept it first" for proposed).
+     `owner_resumed`. The follow-up is cancelled and the normal reminders are derived again; a
+     snooze cancelled by `/wait` does not come back. Pending `/remind` jobs are carried.
+   - A proposed, blocked, closed or cancelled task is `invalid_input` for `wait_external` and
+     `resume`, with a fixed line ("accept it first" for proposed).
+
+   `/rename` and `/due` move the revision on purpose: a new title or due is material, and the F4
+   cost (pending approvals become stale, a new preparation and notice) is accepted. The revision
+   split is a follow-up.
 3. **Times from the owner's words.** `/due`, `/wait … until`, `/remind` and the chat actions read
    the owner's words with the resolver against the owner message's own sent time in Brussels. That
    is the reader of chat task creation (`chat_tools._resolve_owner_words`); move it to a shared
@@ -113,21 +131,31 @@ the task's reminders.
 4. **The follow-up time** is `follow_up_at`, else 3 days after the command at 08:00 Brussels
    (`next_digest_time`). It is never later than the due's own reminder when the due is certain and
    earlier. The job's key carries the role `follow_up` and the revision.
-   - The reminder worker delivers it only while the obligation is `waiting_external` at that
-     revision. Its notice says the task is still waiting and names `/resume #h` and `/done #h`.
+   - **What a waiting task reminds (orchestrator decision).** While a task is `waiting_external`,
+     the reminder worker delivers only its follow-up job and the owner's own `/remind` jobs, at the
+     revision each job names. Any other reminder of that task is not delivered.
+   - The follow-up notice says the task is still waiting and names `/resume #h` and `/done #h`.
+     Nothing changes state by itself.
    - Normal reminders keep their `active`-only rule.
 5. **`/remind`** writes one pending reminder job at the instant, keyed `remind:<obligation>:<transport
    message>`, pinned to the current revision. It cancels nothing.
-   - `_derive_reminder` carries it to a new revision, the way it carries a snooze, while the
-     instant is ahead and before the due ends.
+   - `_derive_reminder` and `wait_external` carry it to a new revision, the way a snooze is
+     carried, while the instant is ahead and before the due ends.
    - It works for `active` and `waiting_external`.
-   - No obligation event and no revision change.
+   - At most 5 pending `/remind` jobs per task. A sixth is refused with a fixed sentence and writes
+     nothing.
+   - No obligation event and no revision change. `/remind` is not a chat action.
+   - H-3: each job is finite and derived from one owner message or one revision. Nothing
+     reschedules itself.
 6. **Steps** (`steps.py`):
    - `mark(ctx, obligation_id, ordinal, state, *, now)` for `done` or `skipped`: a
      compare-and-set on the step's revision; a step already in that state is a no-op reply.
    - `add(ctx, obligation_id, text, *, now)` adds a custom step.
    - The obligation's revision never moves.
    - Steps of a closed or cancelled task can still be read, not changed (`invalid_input`).
+   - Steps keep no history: the row holds the latest state and `updated_at` only.
+   - `_owner_engaged` treats a task as owner-engaged when it has an `owner`-origin step or any step
+     not in `todo`, so the stale-suggestion sweep and the one-time tidy never cancel it.
 7. **Grammar** (owner router, whole-line match, every router rule first):
    - `/due <ref> <when>`, `/rename <ref> <text>`, `/remind <ref> <when>`;
    - `/wait <ref>` and `/wait <ref> until <when>`;
@@ -145,10 +173,17 @@ the task's reminders.
    - Kind labels are code text. A custom label goes through `safe_text`, and minimal replies hide
      it, as they hide titles.
 9. **Chat.** `task_update` gains `reschedule`, `wait`, `resume` and `step_done`. `until` holds the
-   owner's words for `reschedule` and `wait`, and a new integer `step` names the step. A clean turn
-   acts. A tainted turn holds the change with new `EditKind`s (`TASK_RESCHEDULE`, `TASK_WAIT`,
-   `TASK_RESUME`, `TASK_STEP_DONE`), as D4.20 does for `done` and `snooze`; `apply_edit` re-reads
-   the target and fails with `stale_revision` when it moved.
+   owner's words for `reschedule` and `wait` (code derives any job from them), and a new integer
+   `step` names the step. A clean turn acts.
+   - A tainted turn holds the change with new `EditKind`s (`TASK_RESCHEDULE`, `TASK_WAIT`,
+     `TASK_RESUME`, `TASK_STEP_DONE`), as D4.20 does for `done` and `snooze`.
+   - All four are added to `TASK_KINDS` in `channel/edit_confirm.py`.
+   - For the first three, `apply_edit` re-reads the obligation and fails with `stale_revision` when
+     its revision moved.
+   - **A held `step_done` pins the step.** `HeldEdit` carries the step's `step_id` and the step's
+     own revision (new fields, covered by the digest). `apply_edit` re-reads that step and fails
+     with `stale_revision` when its revision moved. The obligation's revision is not compared for a
+     step.
 
 **Acceptance behaviour** (each item maps to a test):
 
@@ -171,37 +206,62 @@ the task's reminders.
    the old title is dropped (migration 026 trigger). A title over 200 characters is refused.
 8. `/wait #h` moves active to `waiting_external` with one follow-up 3 days later at 08:00 Brussels.
    `/wait #h until monday 9:00` uses that time. A follow-up never falls after the due's own reminder.
-   The worker delivers the follow-up and no ordinary reminder. `/resume #h` returns to active with
-   normal reminders, and the old follow-up is `suppressed_stale`.
-9. `/remind #h tomorrow 15:00` adds one job at that instant. The revision is unchanged and the
-   due-day reminder stays pending. The job survives a later `/due` (carried) while ahead and before
-   the due's end. The stale-suggestion sweep treats the task as owner-engaged.
-10. Failure, stale revision: each of `reschedule`, `rename`, `wait_external` and `resume` with an
-    expected revision behind gives `stale_revision` and writes nothing. A held chat edit whose task
-    moved before the tap gives `stale_revision`, and so does a step whose revision moved.
-11. Failure, wrong owner: a reference that matches only another owner's task gives the same "not
+   - The earlier revision's derived reminder and a pending snooze are cancelled by `/wait`.
+   - A pending `/remind` job is kept, carried to the waiting revision.
+   - `/resume #h` returns to active with normal reminders derived again: the follow-up is
+     cancelled or `suppressed_stale`, the cancelled snooze does not come back, and the `/remind`
+     job is carried.
+9. **A waiting_external task ignores normal reminders.** With a task waiting, the worker delivers
+   its follow-up and its `/remind` job, and delivers no other reminder of that task: a leftover
+   normal reminder job for the waiting revision, and one for an older revision, are both
+   suppressed.
+10. `/remind #h tomorrow 15:00` adds one job at that instant. The revision is unchanged and the
+    due-day reminder stays pending. The job survives a later `/due` (carried) while ahead and
+    before the due's end. Five pending `/remind` jobs are accepted; the sixth is refused with a
+    fixed sentence and writes nothing. One that has fired no longer counts.
+11. **Owner-engaged.** The stale-suggestion sweep and the one-time tidy leave a task alone when it
+    has a `/remind` job, an `owner`-origin step, or any step marked `done` or `skipped`. The same
+    task with only `todo` template steps and no other sign of the owner is still swept.
+12. **Existing tasks.** An active obligation created with no steps (made before this slice, set up
+    with no template call) gains its kind's template steps at its next material revision change
+    (a link or `/due`), and not before. `/step #h add <text>` works on it while it has no steps.
+13. Failure, stale revision: each of `reschedule`, `rename`, `wait_external` and `resume` with an
+    expected revision behind gives `stale_revision` and writes nothing.
+    - A held chat edit whose task moved before the tap gives `stale_revision`.
+    - A held `step_done` whose step revision moved gives `stale_revision`, even when the
+      obligation's revision did not move.
+    - A held `step_done` whose obligation moved but whose step did not still applies.
+14. Failure, wrong owner: a reference that matches only another owner's task gives the same "not
     found" reply as a missing one. Every service method called with a `WORKER` context gives
     `permission_denied`.
-12. Failure, duplicate delivery: the same transport message delivered twice changes nothing the
-    second time, for every command. `/remind` leaves one job; `/step … done` stays at revision 2.
-13. Failure, erasure:
+15. Failure, duplicate delivery, through the router's durable replay store
+    (`DurableSeenMessages`):
+    - for `/step`, `/due` and `/rename`, deliver message A, then message B, then A again;
+    - the replayed A changes nothing: `/step … done` stays at the revision A left, and `/due` and
+      `/rename` add no revision and no event;
+    - the same store also stops a replayed `/remind`, which leaves one job.
+16. Failure, erasure:
     - erasing an extracted obligation's source (and `/forget chat`) turns its custom step text into
       `Source erased`, keeps the typed steps, and progress still computes;
     - an owner-created task keeps its custom step text through `/forget chat` (037's selection);
     - erasing the owner task's own event redacts it.
-14. Failure, minimal replies: under `PA_TELEGRAM_MINIMAL_REPLIES`, `/plan`, `/why` and `/tasks` show
+17. Failure, minimal replies: under `PA_TELEGRAM_MINIMAL_REPLIES`, `/plan`, `/why` and `/tasks` show
     no title and no custom label. Code labels and progress still show.
-15. Failure, injected text: a source message that contains `/step #h 1 done` or `/due #h friday` is
+18. Failure, injected text: a source message that contains `/step #h 1 done` or `/due #h friday` is
     never a command. In a chat turn that read it, the model's `task_update` is held for a tap, and
     declining changes nothing.
-16. Chat in a clean turn: `reschedule`, `wait`, `resume` and `step_done` act directly. Their time words
+19. Chat in a clean turn: `reschedule`, `wait`, `resume` and `step_done` act directly. Their time words
     are resolved by code from the message time; a model-written ISO date is resolved like any other
-    words, never taken as an instant unchecked.
-17. `/resume gmail` still resumes the source. `/resume #abc123` resumes the task. `/resume abc123`
-    (bare hex) is the source form.
-18. Parity: every new command is reached from Telegram and the terminal
+    words, never taken as an instant unchecked. `task_update` offers no `remind` action.
+20. `/resume` collisions:
+    - `/resume <connection ID>` still resumes that source;
+    - `/resume #abc123` and `/resume obl_abc123…` resume the task;
+    - `/resume abc123` (bare hex) is the source form.
+    - A connection whose ID starts with `obl_` is not reached by `/resume`: the line is the task
+      form, gets the task "not found" reply, and the connection's state is unchanged.
+21. Parity: every new command is reached from Telegram and the terminal
     (`test_command_parity.py`).
-19. `tasks_to_json` and `why_to_json` give the same output as before for a fixture task that has
+22. `tasks_to_json` and `why_to_json` give the same output as before for a fixture task that has
     steps.
 
 **Check commands:**
@@ -209,7 +269,8 @@ the task's reminders.
 ```powershell
 uv run ruff check . ; uv run ruff format --check . ; uv run pyright ; uv run pyright --pythonplatform Windows
 uv run pytest tests/unit tests/policy tests/contract -q
-uv run pytest tests/integration -q -k "obligation or steps or owner_command or owner_router or command_parity or chat_edits or chat_tools or reminder or snooze or erasure or forget or migration_038"
+uv run pytest tests/integration -q -k "obligation or steps or owner_command or owner_router or command_parity or chat_edits or chat_tools or reminder or snooze or stale or erasure or forget or migration_038"
+uv run pytest tests/unit/test_traceability.py -q
 uv run pytest tests/integration -q   # once, before reporting (shared views and reminders)
 ```
 
@@ -217,9 +278,10 @@ uv run pytest tests/integration -q   # once, before reporting (shared views and 
 files changed. Also say whether `task_update`'s schema changed, because the integration owner then
 runs `tests/local/test_chat_local.py` three times before the merge.
 
-**Out of scope / follow-ups:** F4 (the revision split; with DR1); recurrence; dependencies and the
-`blocked` state; a source message that moves a date; steps closed by code from preparation evidence;
-the planner and the orchestrator (TV2-b); anything in the app.
+**Out of scope / follow-ups:** F4 (the revision split; with DR1); a step history; recurrence;
+dependencies and the `blocked` state; a source message that moves a date; steps closed by code from
+preparation evidence; a migration backfill of template steps (orchestrator decision: none); a chat
+`remind` action; the planner and the orchestrator (TV2-b); anything in the app.
 
 ## Implementer report
 
