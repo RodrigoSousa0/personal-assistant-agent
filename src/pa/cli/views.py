@@ -24,7 +24,14 @@ import httpx
 
 from pa.agents.hosted_usage import MonthSummary, month_summary
 from pa.channel.cli import Inbox, read_inbox
-from pa.channel.status import CLOSED_NOTE, TIDIED_NOTE, StatusSnapshot, pending_actions, read_status
+from pa.channel.status import (
+    CLOSED_NOTE,
+    TIDIED_NOTE,
+    UNCHECKABLE_ACTION_SQL,
+    StatusSnapshot,
+    pending_actions,
+    read_status,
+)
 from pa.channel.telegram import TOKEN_KEY, TelegramFiles, load_binding
 from pa.cli import voice
 from pa.cli.render import (
@@ -429,6 +436,8 @@ class StatusInputs:
     approvals_waiting: int
     approvals_expired: int
     unconfirmed: int = 0
+    # Unknown actions nothing can look up (a Telegram notice, erased content): checked by hand.
+    unconfirmed_by_hand: int = 0
     unconfirmed_obligation: str | None = None
     queued_jobs: int = 0
     running_jobs: int = 0
@@ -1082,6 +1091,20 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
                 code="unconfirmed",
             )
         )
+    if i.unconfirmed_by_hand:
+        rows.append(
+            VRow(
+                Marker.ATTENTION,
+                "Approvals",
+                f"{i.unconfirmed_by_hand} sent but cannot be looked up; check by hand"
+                " (John AI will not retry)",
+                ("Check the result yourself",),
+                detail_compact=f"{i.unconfirmed_by_hand} sent, check by hand",
+                fix_compact=("Check it yourself",),
+                area="actions",
+                code="unconfirmed_by_hand",
+            )
+        )
     if i.approvals_waiting:
         expired = f" ({i.approvals_expired} {EXPIRY_NOTE})" if i.approvals_expired else ""
         rows.append(
@@ -1095,7 +1118,7 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
                 code="approval_waiting",
             )
         )
-    elif not i.unconfirmed:
+    elif not i.unconfirmed and not i.unconfirmed_by_hand:
         expired = f", {i.approvals_expired} {EXPIRY_NOTE}" if i.approvals_expired else ""
         rows.append(
             VRow(Marker.DONE, "Approvals", "none waiting" + expired, kind="info", area="actions")
@@ -1207,6 +1230,7 @@ def build_status_view(
             "proposed": i.proposed_tasks,
             "approvals": i.approvals_waiting,
             "unconfirmed": i.unconfirmed,
+            "unconfirmed_by_hand": i.unconfirmed_by_hand,
         },
         env_path=i.env_path,
         db_path=i.db_path,
@@ -1428,8 +1452,8 @@ def gather_status_inputs(
         ):
             providers[row["connection_id"]] = row["provider"]
         unconfirmed = conn.execute(
-            "SELECT obligation_id FROM actions WHERE owner_id = ? AND state = ?"
-            " ORDER BY updated_at, action_id",
+            "SELECT obligation_id FROM actions WHERE owner_id = ? AND state = ?"  # noqa: S608 - fixed fragment
+            f" AND NOT {UNCHECKABLE_ACTION_SQL} ORDER BY updated_at, action_id",
             (ctx.owner_id, ActionState.UNKNOWN.value),
         ).fetchall()
     health = runtime.lines
@@ -1474,6 +1498,7 @@ def gather_status_inputs(
         approvals_waiting=snapshot.awaiting_approval,
         approvals_expired=snapshot.expired_approvals,
         unconfirmed=len(unconfirmed),
+        unconfirmed_by_hand=snapshot.unknown_by_hand,
         unconfirmed_obligation=next(
             (r["obligation_id"] for r in unconfirmed if r["obligation_id"]), None
         ),
@@ -1564,6 +1589,14 @@ def build_banner_view(i: StatusInputs) -> BannerView:
             BannerRow(
                 Marker.ATTENTION,
                 plural(i.unconfirmed, "action") + " sent, never confirmed",
+                fix="`/inbox`",
+            )
+        )
+    if i.unconfirmed_by_hand:
+        rows.append(
+            BannerRow(
+                Marker.ATTENTION,
+                plural(i.unconfirmed_by_hand, "action") + " sent, check by hand",
                 fix="`/inbox`",
             )
         )

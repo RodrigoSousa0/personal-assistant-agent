@@ -98,12 +98,16 @@ by its message text.
 - **Three more holds on `TelegramOwnerChannel`.** Each is a fixed sentence that names no chat, account
   or message.
   - **Offline:** set by a `not_connected` refusal on a send, or on a poll (`TelegramChannel.poll_once`
-    tells the adapter). It lasts 30 s, doubling up to 10 min on the monotonic clock. The first
-    successful send or `getUpdates` clears it; that success does not clear Stopped or blocked.
-  - **Stopped:** set by a `token_rejected` refusal. It lasts until the channel is reopened with a new
-    adapter.
-  - **Voice:** while the model that writes notices is not answering (D4.18), `hold_reason` reports it.
-    So `HOLD_VOICE` holds before the claim instead of spending an attempt inside `execute`.
+    tells the adapter). The 30 s window (doubling up to 10 min, monotonic clock) only paces a probe:
+    a window that ends releases nothing. A successful `getMe` probe (`probe_if_due`, run by the
+    supervisor in a worker thread, never inside `hold_reason`) or a successful `getUpdates` releases
+    it; a failed probe doubles the window and spends no attempt.
+  - **Stopped:** set by a `token_rejected` refusal, paced and released the same way, and ended by a
+    new adapter. A good poll proves the token valid, so it ends Stopped too (review fix P1).
+  - **Voice (changed in review):** not a hold. `hold_reason` is payload-less, so a voice hold would
+    delay the exempt templates. The voice is checked only in `execute`, for non-exempt templates: a
+    refusal on a non-final attempt stays `known_not_sent`, and the send that would use the last
+    attempt goes out in code text, so a silent model never makes a notice `failed`.
   - While any of them holds, `send_hold` returns it, and the outbox claims nothing and spends no
     attempt, as for a 429.
 - **The cap is a failure.** A send that ends `known_not_sent` with `attempt >= MAX_ATTEMPTS` is counted
@@ -134,8 +138,8 @@ by its message text.
 
 1. A connection refused (`ConnectError`, `ConnectTimeout` or `PoolTimeout`) for 10 virtual minutes
    while two new-task notices and one reminder are due:
-   - during the outage, no `dispatch_attempts` row is added, no HTTP call is made, and the actions stay
-     `ready`;
+   - after the send that finds the outage (one attempt, one HTTP call), no `dispatch_attempts` row
+     is added and no `sendMessage` is made, with or without a poller; only probes (`getMe`) go out;
    - the health line names the offline hold;
    - afterwards, each message is sent exactly once.
 2. The offline window doubles from 30 s up to 10 min on the virtual monotonic clock, and the first
@@ -146,9 +150,10 @@ by its message text.
    - after the token is replaced and the channel reopened, the pending notice goes out once through the
      new adapter, and the fake records no call on the old one;
    - a non-Telegram 404 sets Offline, not Stopped.
-5. Voice unavailable for N passes:
-   - no attempt rows are added, and the notice is sent once when the model answers again;
-   - a voice refusal does not set Offline.
+5. Voice unavailable for more than three minutes:
+   - a new-task notice and a reminder are each delivered exactly once, in code text on the last
+     attempt, and are never tallied `failed`; if the model answers earlier, the notice is spoken;
+   - an approval request and a chat answer are not held; a voice refusal does not set Offline.
 6. A real refusal (400) on a new-task notice until the cap: the pass tally says `failed=1`, and the
    `outbox` health line stays failing until a later pass delivers a message. The notice is not retried
    after the cap.
@@ -256,14 +261,22 @@ connection drop was not tested, only a fake.
   - 18 -> `test_18_the_hold_sentences_name_no_chat_token_or_url`; existing log-mask and contract tests pass.
 - Failure cases covered / not covered: covered as above. A real Telegram connection drop was NOT tested, only a fake that raises `httpx.ConnectError`. Not covered: the sticky outbox health line and the new "outbox: waiting: <hold>" note (no test drives `_outbox_step` through a hold or a cap); a reopen in the middle of a turn (see limits); item 4's "no attempt is spent" is tested as "none after the discovery".
 - Limitations, assumptions, open questions:
-  1. **The send that discovers an outage, a stopped token or a silent voice spends one attempt**: the outbox claims before `execute`, and the brief forbids changing claim or settle. Acceptance items 1, 4 and 5 hold from the second pass on. The poller is what keeps Offline armed: `poll_once` re-arms it on every failed poll, so sends are never the probe. If the poller is also down, each expired window lets one send through, so three windows (about 3.5 min) can reach the cap and the notice is then reported `failed` (visible, but not delivered). Fix if wanted: let a hold-class refusal not count toward `attempts` (an outbox change), or probe with `getMe` when a window ends.
-  2. **The Voice hold is global**: `send_hold(adapter)` has no payload, so while the voice window is armed even voice-exempt notices (approval requests, chat answers, the fixed "cut short" line) wait up to the window (30 s, doubling to 10 min). Chat answers are queued and retried by `_deliver`; command replies by the scan. Scoping it by template needs a payload-aware `send_hold` and an outbox read before the claim.
+  1. **Discovery costs one attempt.** The send that finds an outage or a rejected token spends one attempt (the outbox claims before `execute`; claim and settle are frozen). After that a window only paces a `getMe` probe, so no further attempt is spent, with or without a poller (review fix B1; the earlier "three windows reach the cap" limitation no longer applies).
+  2. **Voice (review fix B2):** a silent model delays a notice by at most two attempts (the passes between them) and then the code text goes out; voice-exempt templates are never delayed. `build_telegram_channel` wires the attempt reader from the action row; a bare `TelegramOwnerChannel` without one treats every send as non-final.
   3. `QuietHoursAdapter.hold_reason` lets the inner hold win, so with Quiet and Offline together the Offline sentence shows, not the quiet one (brief item 15 says the quiet hold shows). `quiet_hours.py` is outside the allowed paths; no attempt is spent either way.
-  4. A reopen in the middle of a turn: a turn that took the old `channel` and reaches `_show_confirmations` after the reopen rebuilds `_confirmations` from the OLD adapter and caches it again. Closing that needs `_show_confirmations` (not in the allowed list) to key the cache by adapter.
+  4. Reopen in the middle of a turn: closed in review (P3): the confirmation port is cached with the adapter it was built for and rebuilt when a turn arrives with another one.
   5. `/status` wording: the existing line now says "being checked" and a second line says "check by hand". `john status` (views.py) still counts all unknown actions as "sent but never confirmed".
-  6. Held answers older than 24 h (`ASK_HOLD_MAX`) are dropped with `approval_expired` on the health line, because a re-proposal after the action's lifetime would be a new action with stale text. In memory only, lost on restart, as the brief says.
+  6. Held answers and held command replies have a maximum age of 60 minutes (review fix B4, replacing the 24 h `ASK_HOLD_MAX`): an older reply is cancelled and redacted, an older answer is dropped and its stored action cancelled and redacted, and the health line names the drop. The queue is in memory only, lost on restart, and holds only the stored action's ID (B3).
   7. The held-reply scan covers `owner_reply` only (not the sites proposal template, which carries a one-use code) and ignores replies touched in the last 10 s so it does not race the poller thread that just proposed them.
   8. `docs/delivery/deep-review-2026-11-18.md` does not exist on this branch; the brief was self-contained, so F2, F3, F9 and F10 were taken from it.
+
+- **Review fixes** (after the first review, same branch):
+  - B1: Offline and Stopped are released only by an answered `getMe` probe (`TelegramOwnerChannel.probe_if_due`, called from `Supervisor._reconcile_unknown`, which already runs in a worker thread; `hold_reason` does no I/O, probes are single-flight) or a good poll. A failed probe doubles the window and spends no attempt.
+  - B2: Voice removed from `hold_reason`; `_spoken` sends code text on the last attempt (attempt read from the claimed action's row through `set_attempt_reader`, wired in `build_telegram_channel`). `test_telegram_memory_command.py` is back to the original (immediate cut-short line).
+  - B3: the held-answer queue keeps only the stored action's ID; a retry reads the row (`deliver_stored_answer`) and sends nothing for a cancelled, expired or redacted action, so no new action is proposed from erased text. The erasure test applies the 025 trigger's own UPDATE to the stored `owner_answer` rather than building a cited conversation turn.
+  - B4: 60 minute cap for held replies (`deliver_held_replies` cancels and redacts older ones) and held answers (`discard_held_answer`); migration 039 for erasure of unsent `owner_reply` rows is the orchestrator's.
+  - P1 good poll ends Stopped; P2 a `known_not_sent` refusal counts as a hold in `_settle_answer`; P3 confirmation cache keyed by adapter; P4 the scan skips rows aimed at another connection, orders by `updated_at`, looks at 200 rows and spends its 20 dispatches only on rows that reached the claim; P5 `_outbox_step` health line tests; P6 `john status` shows both counts (`UNCHECKABLE_ACTION_SQL`); P7 a reply that spends its last attempt makes the outbox line fail (`HeldReplyReport.failed`).
+  - Extra path touched: `src/pa/cli/views.py` (P6, allowed by the review).
 
 ## Review
 

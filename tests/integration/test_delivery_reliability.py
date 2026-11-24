@@ -17,20 +17,26 @@ from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import httpx
 import pytest
 
+import pa.ops.runtime as runtime_module
 from pa.actions.adapters import FakeOwnerChannel, send_hold
+from pa.actions.notice_buttons import CONFIRMATION_TEMPLATE
 from pa.actions.outbox import Outbox
-from pa.channel.inbound import LoopOutcome, deliver_held_replies
-from pa.channel.new_task_notices import deliver_new_task_notices
+from pa.channel.confirmations import ConfirmationStatus
+from pa.channel.inbound import HeldReplyReport, LoopOutcome, deliver_held_replies
+from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import (
     MAX_ATTEMPTS,
+    ReminderReport,
     deliver_due_reminders,
     notify_owner_payload,
 )
+from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.channel.quiet_hours import QuietHours, QuietHoursAdapter
 from pa.channel.status import read_status
 from pa.channel.telegram import (
@@ -40,7 +46,7 @@ from pa.channel.telegram import (
     TelegramApiError,
     TelegramChannel,
 )
-from pa.core.ids import ActionId
+from pa.core.ids import ActionId, ConnectionId
 from pa.core.models import (
     CapabilityId,
     ConnectionState,
@@ -56,6 +62,7 @@ from tests.integration.d6_support import (
     CONTROL_CHAT,
     CONTROL_CONN,
     OWNER,
+    SOURCE_CONN,
     T0,
     World,
     action_state,
@@ -101,6 +108,16 @@ def rig(tmp_path: Path) -> Iterator[Rig]:
 
 def attempt_rows(w: World) -> int:
     return count(w.store, "dispatch_attempts")
+
+
+def with_attempts(adapter: Any, w: World) -> None:
+    """What production wires in `build_telegram_channel`: the claimed action's attempt number,
+    read from the row (never an in-memory counter, so a restart cannot cost a notice)."""
+    adapter.set_attempt_reader(
+        lambda action_id: int(
+            rows(w.store, "SELECT attempts FROM actions WHERE action_id = ?", action_id)[0][0]
+        )
+    )
 
 
 def refused_poll() -> TelegramApiError:
@@ -155,45 +172,55 @@ def test_only_telegrams_own_401_or_404_is_a_rejected_token(
 # --- 1. a ten-minute outage ----------
 
 
-def test_1_a_ten_minute_connection_refusal_costs_no_attempt_and_loses_nothing(
+def test_1_a_ten_minute_outage_with_no_poller_costs_one_attempt_and_the_probe_releases(
     w: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Two new-task notices and one reminder are due. The first send discovers the outage (one
-    attempt, one HTTP call); the poller keeps reporting it; nothing more is claimed or sent
-    until the poller reaches Telegram again. Afterwards each message goes out exactly once."""
+    """Two new-task notices and one reminder are due and no poll runs at all. The first send
+    discovers the outage (one attempt, one HTTP call). A window ending only makes a probe due; a
+    failed probe re-arms the window and spends no attempt, and only a probe that answers lets
+    sends through. Afterwards each message goes out exactly once."""
     invite(w)  # the second new-task notice
     fake = FakeTelegram()
     adapter = telegram_adapter(w, fake)
     fake.script["sendMessage"] = [OFFLINE]  # the first send meets the outage
-    table = ["minute | attempt rows | sendMessage calls | messages sent"]
+    fake.script["getMe"] = [OFFLINE] * 40  # the probe finds the outage until it is cleared
+    table = ["minute | attempt rows | sendMessage calls | getMe probes | messages sent"]
 
     def passes() -> None:
         deliver_new_task_notices(w.ctx, w.store, adapter, w.clock)
         deliver_due_reminders(w.ctx, w.store, adapter, w.clock, "worker_1")
 
+    def row(minute: int) -> None:
+        table.append(
+            f"{minute} | {attempt_rows(w)} | {fake.count('sendMessage')}"
+            f" | {fake.count('getMe')} | {len(fake.sent)}"
+        )
+
     passes()
-    after_discovery = (attempt_rows(w), fake.count("sendMessage"))
-    assert after_discovery == (1, 1)
-    table.append(f"0 | {after_discovery[0]} | {after_discovery[1]} | {len(fake.sent)}")
+    assert (attempt_rows(w), fake.count("sendMessage")) == (1, 1)
     assert adapter.hold_reason() == HOLD_OFFLINE
+    row(0)
 
     for minute in range(1, 11):
         w.clock.advance(timedelta(minutes=1))
-        adapter.note_poll_refusal(refused_poll())  # the poller is the one that keeps trying
-        assert adapter.hold_reason() == HOLD_OFFLINE
+        adapter.probe_if_due()  # the supervisor's outbox tick does this off the loop
+        assert adapter.hold_reason() == HOLD_OFFLINE  # a window ending alone releases nothing
         passes()
-        assert (attempt_rows(w), fake.count("sendMessage")) == after_discovery
-        table.append(
-            f"{minute} | {attempt_rows(w)} | {fake.count('sendMessage')} | {len(fake.sent)}"
-        )
-    assert fake.sent == []
+        assert (attempt_rows(w), fake.count("sendMessage")) == (1, 1)
+        row(minute)
+    assert fake.sent == [] and fake.count("getMe") >= 3
     states = {r["state"] for r in rows(w.store, "SELECT state FROM actions")}
     assert states <= {"ready", "known_not_sent"}
 
-    w.clock.advance(timedelta(minutes=1))
-    adapter.note_poll_ok()  # getUpdates answers again
+    fake.script["getMe"].clear()  # the network is back
+    minute = 10
+    while adapter.hold_reason() is not None and minute < 40:
+        minute += 1
+        w.clock.advance(timedelta(minutes=1))
+        adapter.probe_if_due()
+    assert adapter.hold_reason() is None
     passes()
-    table.append(f"11 | {attempt_rows(w)} | {fake.count('sendMessage')} | {len(fake.sent)}")
+    row(minute)
     passes()  # a further pass sends nothing new
     assert len(fake.sent) == 3  # two notices and the reminder, once each
     assert count(w.store, "actions", "state = 'confirmed'") == 3
@@ -202,34 +229,66 @@ def test_1_a_ten_minute_connection_refusal_costs_no_attempt_and_loses_nothing(
         sys.stdout.write("\n".join(table) + "\n")
 
 
+def test_1_a_failed_probe_spends_no_attempt_and_the_hold_hook_does_no_io(w: World) -> None:
+    fake = FakeTelegram()
+    adapter = telegram_adapter(w, fake)
+    fake.script["getMe"] = [OFFLINE]
+    adapter.note_poll_refusal(refused_poll())
+    w.clock.advance(timedelta(seconds=31))
+    before = len(fake.requests)
+    assert adapter.hold_reason() == HOLD_OFFLINE  # `hold_reason` is called on the event loop
+    assert send_hold(adapter) == HOLD_OFFLINE
+    assert len(fake.requests) == before  # it never touches the network, even with a probe due
+    assert adapter.probe_if_due() is True and fake.count("getMe") == 1  # fails, re-arms
+    assert adapter.hold_reason() == HOLD_OFFLINE and attempt_rows(w) == 0
+    assert adapter.probe_if_due() is False  # not due again until the doubled window ends
+    assert fake.count("getMe") == 1
+
+
+@pytest.mark.anyio
+async def test_1_the_supervisor_probes_from_the_reconcile_step_in_a_worker(
+    tmp_path: Path,
+) -> None:
+    rig, _, adapter, channel = supervisor_world(tmp_path)
+    probes: list[str] = []
+    adapter.probe_if_due = lambda: probes.append("probe") or True  # type: ignore[attr-defined] - a spy
+    async with running(rig.supervisor(OWNER)) as sup:
+        await sup._parts.blocking(sup._reconcile_unknown)  # pyright: ignore[reportPrivateUsage]
+    assert probes  # at least once, from the worker the supervisor's `blocking` hands it to
+    assert channel is not None
+
+
 # --- 2. the window ----------
 
 
-def test_2_the_offline_window_doubles_to_ten_minutes_on_the_monotonic_clock(w: World) -> None:
-    adapter = telegram_adapter(w, FakeTelegram())
+def test_2_the_probe_window_doubles_to_ten_minutes_on_the_monotonic_clock(w: World) -> None:
+    fake = FakeTelegram()
+    adapter = telegram_adapter(w, fake)
+    fake.script["getMe"] = [OFFLINE] * 10
+    adapter.note_poll_refusal(refused_poll())
     lengths: list[float] = []
     for _ in range(8):
-        adapter.note_poll_refusal(refused_poll())
         started = w.clock.monotonic()
-        assert adapter.hold_reason() == HOLD_OFFLINE
-        while adapter.hold_reason() is not None:
+        while not adapter.probe_due():
             w.clock.advance(timedelta(seconds=1))
+            assert adapter.hold_reason() == HOLD_OFFLINE
         lengths.append(w.clock.monotonic() - started)
+        adapter.probe_if_due()  # fails: the next window is double
     assert lengths == [30, 60, 120, 240, 480, 600, 600, 600]
 
 
-def test_2_a_wall_clock_jump_changes_no_hold_and_a_success_clears_the_window(w: World) -> None:
-    adapter = telegram_adapter(w, FakeTelegram())
+def test_2_a_wall_clock_jump_changes_no_hold_and_only_an_answer_clears_it(w: World) -> None:
+    fake = FakeTelegram()
+    adapter = telegram_adapter(w, fake)
     adapter.note_poll_refusal(refused_poll())
     w.clock.set_wall(w.clock.now() + timedelta(hours=3))  # a DST fall-back or a manual change
-    assert adapter.hold_reason() == HOLD_OFFLINE  # monotonic time did not move
+    assert adapter.hold_reason() == HOLD_OFFLINE and not adapter.probe_due()
     w.clock.advance(timedelta(seconds=31))
-    adapter.note_poll_refusal(refused_poll())  # second failure: 60 s
-    adapter.note_poll_ok()
-    assert adapter.hold_reason() is None
+    assert adapter.probe_due() and adapter.hold_reason() == HOLD_OFFLINE  # still held
+    assert adapter.probe_if_due() and adapter.hold_reason() is None  # getMe answered
     adapter.note_poll_refusal(refused_poll())  # a new outage starts again at 30 s
-    w.clock.advance(timedelta(seconds=31))
-    assert adapter.hold_reason() is None
+    w.clock.advance(timedelta(seconds=29))
+    assert not adapter.probe_due()
 
 
 def test_2_a_refusal_during_the_window_does_not_double_it(w: World) -> None:
@@ -238,10 +297,10 @@ def test_2_a_refusal_during_the_window_does_not_double_it(w: World) -> None:
     for _ in range(5):
         adapter.note_poll_refusal(refused_poll())
     w.clock.advance(timedelta(seconds=31))
-    assert adapter.hold_reason() is None
+    assert adapter.probe_due()  # the first window, not a stretched one
 
 
-def test_2_a_successful_send_clears_the_window(w: World) -> None:
+def test_2_the_window_ending_does_not_release_a_send_a_probe_does(w: World) -> None:
     fake = FakeTelegram()
     adapter = telegram_adapter(w, fake)
     action_id = propose_notice(w, adapter)
@@ -251,18 +310,27 @@ def test_2_a_successful_send_clears_the_window(w: World) -> None:
     )
     assert adapter.hold_reason() == HOLD_OFFLINE
     w.clock.advance(timedelta(seconds=31))
+    with pytest.raises(PaError):  # the window ended, but nothing proved Telegram is back
+        w.outbox.retry_known_not_sent(w.ctx, action_id, adapter, w.clock.now())
+    assert attempt_rows(w) == 1
+    assert adapter.probe_if_due()
     sent = w.outbox.retry_known_not_sent(w.ctx, action_id, adapter, w.clock.now())
     assert sent.outcome is DispatchOutcome.CONFIRMED and adapter.hold_reason() is None
 
 
-def test_2_a_poll_that_answers_clears_offline_but_not_stopped(w: World) -> None:
-    adapter = telegram_adapter(w, FakeTelegram())
-    adapter.note_poll_refusal(
-        TelegramApiError(ErrorCategory.PERMISSION_DENIED, "x", token_rejected=True)
-    )
-    adapter.note_poll_refusal(refused_poll())
-    adapter.note_poll_ok()
+def test_p1_a_poll_that_answers_clears_offline_and_stopped(w: World) -> None:
+    """A successful `getUpdates` proves the token is valid and Telegram is reachable."""
+    fake = FakeTelegram()
+    adapter = telegram_adapter(w, fake)
+    action_id = propose_notice(w, adapter)
+    fake.next["sendMessage"] = lambda _r: failure(401)  # a send is refused while polls work
+    w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now())
     assert adapter.hold_reason() == HOLD_STOPPED
+    adapter.note_poll_refusal(refused_poll())
+    adapter.note_poll_ok()  # the next good poll
+    assert adapter.hold_reason() is None
+    sent = w.outbox.retry_known_not_sent(w.ctx, action_id, adapter, w.clock.now())
+    assert sent.outcome is DispatchOutcome.CONFIRMED
 
 
 def test_the_poller_tells_the_adapter_what_a_poll_found(rig: Rig) -> None:
@@ -320,12 +388,14 @@ def test_4_a_rejected_token_stops_sending_and_the_new_adapter_sends_once(
 
     assert first.known_not_sent == 1 and old.hold_reason() == HOLD_STOPPED
     spent = attempt_rows(w)
+    old_fake.script["getMe"] = [lambda _r: failure(401)] * 5
     for _ in range(3):  # the stopped adapter is not asked again, however long it waits
         w.clock.advance(timedelta(minutes=20))
-        old.note_poll_ok()  # a poll cannot undo a rejected token
+        old.probe_if_due()  # a probe with the same token is refused again: still stopped
         assert old.hold_reason() == HOLD_STOPPED
         assert deliver_new_task_notices(w.ctx, w.store, old, w.clock).held is True
     assert attempt_rows(w) == spent and old_fake.count("sendMessage") == 1
+    assert old_fake.count("getMe") >= 1
 
     new_fake = FakeTelegram()  # the token was replaced and the channel reopened
     new = telegram_adapter(w, new_fake)
@@ -367,11 +437,34 @@ def test_a_permission_refusal_that_is_not_the_token_is_not_a_stop(w: World) -> N
 # --- 5. the voice ----------
 
 
-def test_5_a_silent_voice_holds_before_the_claim_and_the_notice_goes_once_when_it_answers(
+def test_5_a_silent_model_for_minutes_still_delivers_notice_and_reminder_once_in_code_text(
     w: World,
 ) -> None:
+    """Voice unavailable for more than three minutes: a refusal on a non-final attempt stays
+    `known_not_sent`; the send that would use the last attempt goes out as code wrote it."""
     fake = FakeTelegram()
     adapter = telegram_adapter(w, fake)
+    with_attempts(adapter, w)
+    adapter.set_voice(lambda text, kind: (None, True))  # the model never answers
+    reports = []
+    reminders = []
+    for _ in range(5):
+        reports.append(deliver_new_task_notices(w.ctx, w.store, adapter, w.clock))
+        reminders.append(deliver_due_reminders(w.ctx, w.store, adapter, w.clock, "worker_1"))
+        w.clock.advance(timedelta(minutes=6))  # past a reminder's lease
+    assert sum(r.delivered for r in reports) == 1 and sum(r.failed for r in reports) == 0
+    assert sum(r.delivered for r in reminders) == 1 and sum(r.failed for r in reminders) == 0
+    assert len(fake.sent) == 2  # each exactly once
+    assert not any(b["text"].startswith("John says") for b in fake.sent)
+    assert adapter.voice_fallbacks == 2  # both went out as code wrote them, counted
+    assert count(w.store, "actions", "state = 'confirmed'") == 2
+    assert attempt_rows(w) == 6  # three attempts each; the third one sent
+
+
+def test_5_a_voice_that_answers_on_a_later_attempt_still_speaks(w: World) -> None:
+    fake = FakeTelegram()
+    adapter = telegram_adapter(w, fake)
+    with_attempts(adapter, w)
     answering = {"on": False}
 
     def voice(text: str, kind: str) -> tuple[str | None, bool]:
@@ -379,27 +472,28 @@ def test_5_a_silent_voice_holds_before_the_claim_and_the_notice_goes_once_when_i
 
     adapter.set_voice(voice)
     action_id = propose_notice(w, adapter, template="reminder")
-
     first = w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now())
-
-    assert first.outcome is DispatchOutcome.KNOWN_NOT_SENT  # the pass that finds the silence
-    assert adapter.hold_reason() == HOLD_VOICE
-    spent = attempt_rows(w)
-    for _ in range(5):  # N more passes inside the window
-        w.clock.advance(timedelta(seconds=5))
-        with pytest.raises(PaError) as held:
-            w.outbox.retry_known_not_sent(w.ctx, action_id, adapter, w.clock.now())
-        assert held.value.category is ErrorCategory.KNOWN_NOT_SENT
-    assert attempt_rows(w) == spent and fake.count("sendMessage") == 0
-    assert adapter.hold_reason() != HOLD_OFFLINE  # a silent model is not an outage
-
+    assert first.outcome is DispatchOutcome.KNOWN_NOT_SENT and fake.count("sendMessage") == 0
+    assert adapter.hold_reason() is None  # the voice is not a hold: no global delay
     answering["on"] = True
-    w.clock.advance(timedelta(minutes=1))
     sent = w.outbox.retry_known_not_sent(w.ctx, action_id, adapter, w.clock.now())
-
-    assert sent.outcome is DispatchOutcome.CONFIRMED and len(fake.sent) == 1
+    assert sent.outcome is DispatchOutcome.CONFIRMED
     assert fake.sent[0]["text"].startswith("John says:")
+
+
+def test_5_an_approval_request_and_a_chat_answer_are_not_held_while_the_voice_is_silent(
+    w: World,
+) -> None:
+    fake = FakeTelegram()
+    adapter = telegram_adapter(w, fake)
+    adapter.set_voice(lambda text, kind: (None, True))
     assert adapter.hold_reason() is None
+    for template in ("owner_answer", APPROVAL_TEMPLATE, CONFIRMATION_TEMPLATE):
+        action_id = propose_notice(w, adapter, f"text for {template}", template=template)
+        assert w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now()).outcome is (
+            DispatchOutcome.CONFIRMED
+        )
+    assert len(fake.sent) == 3
 
 
 def test_5_an_exempt_notice_never_waits_for_the_voice_inside_execute(w: World) -> None:
@@ -471,10 +565,13 @@ def test_8_a_reply_refused_for_real_is_retried_a_bounded_number_of_times(rig: Ri
         rig.fake.script.setdefault("sendMessage", []).append(lambda _r: failure(400, "bad"))
     rig.say(1, "/status")
     rig.poller.poll_once(0)  # attempt 1: refused, `known_not_sent`
+    reports = []
     for _ in range(4):
         rig.w.clock.advance(timedelta(seconds=11))  # past the grace of a just-touched reply
-        deliver_held_replies(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock)
+        reports.append(deliver_held_replies(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock))
     assert rig.fake.count("sendMessage") == MAX_ATTEMPTS  # then no more
+    # P7: the scan that spends the last attempt reports a failure; later scans find nothing.
+    assert [r.failed for r in reports] == [0, 1, 0, 0]
 
 
 def test_8_a_reply_that_a_scan_just_proposed_is_left_to_its_own_loop(rig: Rig) -> None:
@@ -500,11 +597,11 @@ def test_10_a_reply_that_expired_or_lost_its_connection_during_the_hold_is_not_s
     expired = w.actions.propose(
         w.ctx, payload, intent_key="r:expired", now=w.clock.now(), target_connection_id=CONTROL_CONN
     )
-    w.clock.advance(timedelta(days=2))  # past the action's lifetime
+    w.clock.advance(timedelta(days=2))  # past the action's lifetime and the 60 minute cap
     report = deliver_held_replies(w.ctx, w.store, adapter, w.clock)
-    assert report.sent == 0 and report.reasons == (ErrorCategory.APPROVAL_EXPIRED.value,)
+    assert report.sent == 0 and report.dropped == 1
     assert adapter.log == []
-    assert action_state(w.store, expired.proposal.action_id) == "expired"
+    assert action_state(w.store, expired.proposal.action_id) == "cancelled"
 
     other = notify_owner_payload(OWNER, target=CONTROL_CHAT, text="b", template="owner_reply")
     paused = w.actions.propose(
@@ -516,6 +613,66 @@ def test_10_a_reply_that_expired_or_lost_its_connection_during_the_hold_is_not_s
     assert report.sent == 0 and adapter.log == []
     # Pausing the connection cancelled the reply (migration 020), so it is not even found.
     assert action_state(w.store, paused.proposal.action_id) == "cancelled"
+
+
+def _held_reply(w: World, text: str = "a reply", conn: ConnectionId = CONTROL_CONN) -> ActionId:
+    payload = notify_owner_payload(OWNER, target=CONTROL_CHAT, text=text, template="owner_reply")
+    proposed = w.actions.propose(
+        w.ctx, payload, intent_key=f"r:{text}", now=w.clock.now(), target_connection_id=conn
+    )
+    return proposed.proposal.action_id
+
+
+def test_b4_a_held_reply_is_sent_at_59_minutes_and_cancelled_and_redacted_at_61(w: World) -> None:
+    adapter = FakeOwnerChannel(CONTROL_CONN, CONTROL_CHAT, w.clock)
+    young = _held_reply(w, "young")
+    w.clock.advance(timedelta(minutes=59))
+    report = deliver_held_replies(w.ctx, w.store, adapter, w.clock)
+    assert report.sent == 1 and report.dropped == 0
+    assert action_state(w.store, young) == "confirmed"
+
+    old = _held_reply(w, "old")
+    w.clock.advance(timedelta(minutes=61))
+    report = deliver_held_replies(w.ctx, w.store, adapter, w.clock)
+    assert report.sent == 0 and report.dropped == 1
+    (row,) = rows(
+        w.store, "SELECT state, redacted, payload_json FROM actions WHERE action_id = ?", old
+    )
+    assert (row["state"], row["redacted"], row["payload_json"]) == ("cancelled", 1, None)
+    assert [r.text for r in adapter.log] == ["young"]  # the old one was never sent
+
+
+def test_p4_twenty_stuck_replies_and_foreign_targets_do_not_keep_a_good_reply_out(
+    w: World,
+) -> None:
+    adapter = FakeOwnerChannel(CONTROL_CONN, CONTROL_CHAT, w.clock)
+    # Aimed at another connection than the adapter's: never this adapter's to send.
+    stuck = [_held_reply(w, f"stuck {i}", SOURCE_CONN) for i in range(20)]
+    good = _held_reply(w, "good")
+    w.clock.advance(timedelta(seconds=30))
+    report = deliver_held_replies(w.ctx, w.store, adapter, w.clock)
+    assert report.sent == 1 and [r.text for r in adapter.log] == ["good"]
+    assert action_state(w.store, good) == "confirmed"
+    assert all(action_state(w.store, a) == "ready" for a in stuck)  # left alone, not sent
+
+
+def test_p4_rows_that_raised_in_a_pass_do_not_starve_newer_ones(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeOwnerChannel(CONTROL_CONN, CONTROL_CHAT, w.clock)
+    refused = {str(_held_reply(w, f"refused {i}")) for i in range(25)}
+    _held_reply(w, "good")
+    w.clock.advance(timedelta(seconds=30))
+    real = Outbox.dispatch
+
+    def flaky(self: Outbox, ctx: Any, action_id: ActionId, adapter: Any, now: Any) -> Any:
+        if str(action_id) in refused:  # refused before any claim, so the row never changes
+            raise PaError(ErrorCategory.STALE_REVISION, "synthetic refusal")
+        return real(self, ctx, action_id, adapter, now)
+
+    monkeypatch.setattr(Outbox, "dispatch", flaky)
+    report = deliver_held_replies(w.ctx, w.store, adapter, w.clock)
+    assert report.sent == 1 and [r.text for r in adapter.log] == ["good"]
 
 
 def test_11_an_unknown_reply_is_never_sent_again(w: World) -> None:
@@ -565,6 +722,8 @@ async def test_9_a_chat_answer_that_meets_a_hold_is_queued_and_sent_once_when_it
     async with running(rig.supervisor(OWNER)) as sup:
         await sup._deliver(channel, "q1", "the answer")  # pyright: ignore[reportPrivateUsage]
         assert list(sup._undelivered) == ["q1"]  # pyright: ignore[reportPrivateUsage]
+        # B3: only what identifies the stored action is kept, never the answer's text.
+        assert "the answer" not in repr(sup._undelivered)  # pyright: ignore[reportPrivateUsage]
         for _ in range(6):  # many passes inside the hold: no tries are used up
             await rig.vt.run_for(timedelta(minutes=1))
             await sup._retry_undelivered(channel)  # pyright: ignore[reportPrivateUsage]
@@ -600,19 +759,168 @@ async def test_11_an_answer_that_ended_unknown_is_never_sent_again_with_or_witho
 
 
 @pytest.mark.anyio
-async def test_10_a_held_answer_whose_action_expired_is_dropped_and_the_health_line_says_why(
+async def test_b4_a_held_answer_older_than_60_minutes_is_dropped_and_the_health_line_names_it(
     tmp_path: Path,
 ) -> None:
     rig, _, adapter, channel = supervisor_world(tmp_path)
     adapter.hold = HOLD_OFFLINE
     async with running(rig.supervisor(OWNER)) as sup:
         await sup._deliver(channel, "q3", "an approval line")  # pyright: ignore[reportPrivateUsage]
-        rig.vt.clock.advance(timedelta(days=2))  # the hold outlasts the action's lifetime
+        rig.vt.clock.advance(timedelta(minutes=61))  # the hold outlasts the cap
         adapter.hold = None
         await sup._retry_undelivered(channel)  # pyright: ignore[reportPrivateUsage]
         lines = sup.health.status_lines()
+        assert sup._undelivered == {}  # pyright: ignore[reportPrivateUsage]
+        (row,) = rows(
+            sup.store,
+            "SELECT state, redacted FROM actions WHERE capability = 'notify_owner'"
+            " AND state = 'cancelled'",
+        )
+        assert row["redacted"] == 1  # the stored text goes with it
     assert [r for r in adapter.log if r.text == "an approval line"] == []
-    assert any("ask_delivery" in ln and "approval_expired" in ln for ln in lines)
+    assert any("ask_delivery" in ln and "60 minutes" in ln for ln in lines)
+
+
+@pytest.mark.anyio
+async def test_b4_a_held_answer_is_still_sent_at_59_minutes(tmp_path: Path) -> None:
+    rig, _, adapter, channel = supervisor_world(tmp_path)
+    adapter.hold = HOLD_OFFLINE
+    async with running(rig.supervisor(OWNER)) as sup:
+        await sup._deliver(channel, "q4", "a late answer")  # pyright: ignore[reportPrivateUsage]
+        rig.vt.clock.advance(timedelta(minutes=59))
+        adapter.hold = None
+        await sup._retry_undelivered(channel)  # pyright: ignore[reportPrivateUsage]
+    assert [r.text for r in adapter.log if r.text == "a late answer"] == ["a late answer"]
+
+
+@pytest.mark.anyio
+async def test_b3_a_held_answer_whose_source_was_erased_is_not_sent_and_adds_no_action(
+    tmp_path: Path,
+) -> None:
+    """The answer cites event E and the channel is offline; E is erased (migration 025 cancels
+    and redacts the stored `owner_answer`, as simulated here with the trigger's own UPDATE); the
+    connection returns: nothing is sent and no new action row appears."""
+    rig, _, adapter, channel = supervisor_world(tmp_path)
+    adapter.hold = HOLD_OFFLINE
+    async with running(rig.supervisor(OWNER)) as sup:
+        await sup._deliver(channel, "q5", "SECRET-ERASED-TEXT")  # pyright: ignore[reportPrivateUsage]
+        before = count(sup.store, "actions")
+        with sup.store.writer.transaction() as conn:
+            conn.execute(
+                "UPDATE actions SET state = 'cancelled', payload_json = NULL, preview = NULL,"
+                " redacted = 1 WHERE capability = 'notify_owner' AND state = 'ready'"
+                " AND json_extract(payload_json, '$.arguments.template') = 'owner_answer'"
+            )
+        adapter.hold = None
+        await sup._retry_undelivered(channel)  # pyright: ignore[reportPrivateUsage]
+        assert count(sup.store, "actions") == before  # no fresh `ready` action holds the text
+        assert count(sup.store, "actions", "payload_json LIKE '%SECRET%'") == 0
+        assert sup._undelivered == {}  # pyright: ignore[reportPrivateUsage]
+    assert [r for r in adapter.log if "SECRET" in r.text] == []
+
+
+class FlickeringChannel(HeldChannel):
+    """A hold that is gone again when the caller looks a second time: the outbox sees it, the
+    supervisor's own checks do not."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.script: list[str | None] = []
+
+    def hold_reason(self) -> str | None:
+        return self.script.pop(0) if self.script else None
+
+
+@pytest.mark.anyio
+async def test_p2_a_hold_that_ends_between_the_checks_still_queues_the_answer(
+    tmp_path: Path,
+) -> None:
+    world = build_world(tmp_path)
+    world.store.close()
+    vt = VirtualTime(world.clock.now())
+    adapter = FlickeringChannel(CONTROL_CONN, CONTROL_CHAT, vt.clock)
+    channel = FakeChannel(adapter)
+    rig = make_rig(tmp_path, db=tmp_path / "pa.db", channel=channel, start=world.clock.now())
+    async with running(rig.supervisor(OWNER)) as sup:
+        # Checks, in order: the supervisor's, the outbox's (a hold), the supervisor's again (none).
+        adapter.script = [None, HOLD_OFFLINE, None]
+        await sup._deliver(channel, "q6", "kept answer")  # pyright: ignore[reportPrivateUsage]
+        assert list(sup._undelivered) == ["q6"]  # pyright: ignore[reportPrivateUsage]
+        await sup._retry_undelivered(channel)  # pyright: ignore[reportPrivateUsage]
+    assert [r.text for r in adapter.log if r.text == "kept answer"] == ["kept answer"]
+
+
+@pytest.mark.anyio
+async def test_p3_the_confirmation_cache_is_keyed_by_the_adapter_that_built_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[Any] = []
+
+    class Spy:
+        def __init__(self, ctx: Any, store: Any, adapter: Any, clock: Any) -> None:
+            built.append(adapter)
+
+        def present(self, request: Any) -> Any:
+            return SimpleNamespace(status=ConfirmationStatus.ASKED, line="")
+
+    monkeypatch.setattr(runtime_module, "TelegramConfirmations", Spy)
+    rig, _, old_adapter, old = supervisor_world(tmp_path)
+    new = FakeChannel(HeldChannel(CONTROL_CONN, "chat_after_the_reopen", rig.vt.clock))
+    turn = cast(Any, SimpleNamespace(provider_message_id="m1"))
+    async with running(rig.supervisor(OWNER)) as sup:
+        show = sup._show_confirmations  # pyright: ignore[reportPrivateUsage]
+        await show(old, turn, (cast(Any, object()),))
+        await show(old, turn, (cast(Any, object()),))  # the same adapter: one port
+        await show(new, turn, (cast(Any, object()),))  # a reopen to another chat: a new port
+        await show(old, turn, (cast(Any, object()),))  # a stale turn that took the old channel
+    assert built == [old_adapter, new.adapter, old_adapter]
+
+
+@pytest.mark.anyio
+async def test_p5_the_outbox_health_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig, _, adapter, _channel = supervisor_world(tmp_path)
+    rig.parts.announce_new_tasks = True
+    fresh = [NewTaskReport()]
+    due = [ReminderReport()]
+    monkeypatch.setattr(runtime_module, "deliver_new_task_notices", lambda *a, **k: fresh[0])
+    monkeypatch.setattr(runtime_module, "deliver_due_reminders", lambda *a, **k: due[0])
+    async with running(rig.supervisor(OWNER)) as sup:
+
+        async def step(new: NewTaskReport, reminders: ReminderReport | None = None) -> list[str]:
+            fresh[0], due[0] = new, reminders or ReminderReport()
+            await sup._outbox_step()  # pyright: ignore[reportPrivateUsage]
+            return [ln for ln in sup.health.status_lines() if ln.startswith("outbox")]
+
+        assert await step(NewTaskReport()) == []
+        failing = await step(NewTaskReport(failed=1))  # a notice refused to the cap
+        assert len(failing) == 1 and "failing" in failing[0]
+        assert "new-task notice delivery failed" in failing[0]
+        again = await step(NewTaskReport())  # the exhausted notice is not looked at again
+        assert len(again) == 1 and "failing" in again[0]
+        assert await step(NewTaskReport(delivered=1)) == []  # a later delivery clears it
+        adapter.hold = HOLD_OFFLINE
+        waiting = await step(NewTaskReport(held=True), ReminderReport(held=True))
+        assert waiting == [f"outbox: waiting: {HOLD_OFFLINE}"]
+        adapter.hold = None
+        mixed = await step(NewTaskReport(failed=1, delivered=1))  # failure and delivery together
+        assert len(mixed) == 1 and "failing" in mixed[0]
+        only_reminders = await step(NewTaskReport(), ReminderReport(delivered=1))
+        assert only_reminders == []  # a delivery in a later pass clears it
+
+
+@pytest.mark.anyio
+async def test_p7_a_reply_that_ran_out_of_attempts_fails_the_outbox_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig, _, _adapter, channel = supervisor_world(tmp_path)
+    monkeypatch.setattr(
+        runtime_module, "deliver_held_replies", lambda *a, **k: HeldReplyReport(failed=1)
+    )
+    async with running(rig.supervisor(OWNER)) as sup:
+        await sup._retry_undelivered(channel)  # pyright: ignore[reportPrivateUsage]
+        await sup._outbox_step()  # pyright: ignore[reportPrivateUsage]
+        lines = [ln for ln in sup.health.status_lines() if ln.startswith("outbox")]
+    assert len(lines) == 1 and "failing" in lines[0] and "reply delivery failed" in lines[0]
 
 
 # --- 12. a token fix reaches every cache ----------
@@ -668,7 +976,7 @@ async def test_12_a_reopen_to_a_different_chat_drops_the_held_answers_and_the_sa
         rig.parts.owner_channel = lambda store, c=chosen: c.pop(0)
         async with running(rig.supervisor(OWNER)) as sup:
             when = rig.vt.clock.now() + timedelta(hours=1)
-            sup._undelivered["q"] = ("held", 0, when, None, None)  # pyright: ignore[reportPrivateUsage]
+            sup._undelivered["q"] = ("act_held", 0, when, when)  # pyright: ignore[reportPrivateUsage]
             await rig.vt.run_for(timedelta(minutes=7))
             assert ("q" in sup._undelivered) is kept  # pyright: ignore[reportPrivateUsage]
 
@@ -895,7 +1203,7 @@ def test_17_a_hold_that_ends_between_the_check_and_the_claim_still_sends_once(w:
     with pytest.raises(PaError):
         w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now())  # held: nothing changed
     assert action_state(w.store, action_id) == "ready" and attempt_rows(w) == 0
-    w.clock.advance(timedelta(seconds=31))  # the hold ended just before the next look
+    adapter.note_poll_ok()  # the hold ended just before the next look
     assert w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now()).outcome is (
         DispatchOutcome.CONFIRMED
     )
@@ -924,3 +1232,15 @@ def test_18_the_hold_sentences_name_no_chat_token_or_url(
 
 def test_reminder_job_helper_still_finds_the_world_job(w: World) -> None:
     assert reminder_job(w) is not None
+
+
+def test_p6_john_status_shows_the_same_two_counts_as_slash_status() -> None:
+    from dataclasses import replace
+
+    from pa.cli.views import build_status_view
+    from tests.cli_support import problem_inputs
+
+    view = build_status_view(replace(problem_inputs(), unconfirmed=1, unconfirmed_by_hand=60))
+    shown = repr(view)
+    assert "60" in shown and "check by hand" in shown
+    assert "1 sent but never confirmed" in shown  # the ones John can still check
