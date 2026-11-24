@@ -6,9 +6,10 @@ nothing else: at least one quoted message and every one of them the owner's. Syn
 
 from __future__ import annotations
 
+import pytest
 from test_triage_context import NOW, context, extraction, message
 
-from pa.core.models import Commitment, ObligationLinkCommand
+from pa.core.models import Commitment, EventKind, ObligationLinkCommand
 from pa.ingest.triage import derive_command
 from pa.memory.travel_slots import TravelCommand
 
@@ -93,7 +94,9 @@ def test_a_mixed_window_where_every_quote_is_the_owners_is_not_owner_authored() 
     assert derived(owner, contact, when_quote="no Natal").owner_authored is False
 
 
-def carried(text: str, *, n: int = 1, forwarded: bool = False, email: bool = False):
+def carried(
+    text: str, *, n: int = 1, forwarded: bool = False, email: bool = False, kind: str | None = None
+):
     """An owner-side message with the transport flags a test needs set on its event."""
     from pa.core.models import EventKind
     from pa.ingest.triage import TriageMessage
@@ -102,7 +105,18 @@ def carried(text: str, *, n: int = 1, forwarded: bool = False, email: bool = Fal
     update: dict[str, object] = {"forwarded": forwarded}
     if email:
         update["event_kind"] = EventKind.EMAIL
+    if kind is not None:
+        update["event_kind"] = EventKind(kind)
     return TriageMessage(made.event.model_copy(update=update), text, True)
+
+
+@pytest.mark.parametrize("kind", [k.value for k in EventKind])
+def test_only_chat_lines_the_owner_typed_can_be_owner_authored(kind: str) -> None:
+    """An allowlist, not a denylist: every kind other than a typed or edited chat line (a mail
+    body, a calendar change, any kind added later) is not the owner's own wording."""
+    line = carried("Afinal no Natal já não vou", kind=kind)
+    expected = kind in {EventKind.MESSAGE.value, EventKind.EDIT.value}
+    assert derived(line, when_quote="no Natal").owner_authored is expected
 
 
 def test_a_forwarded_cancel_is_not_the_owners_wording_and_never_cancels_the_candidate() -> None:

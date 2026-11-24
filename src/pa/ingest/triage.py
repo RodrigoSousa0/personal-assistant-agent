@@ -287,12 +287,16 @@ def _owner_wrote(message: TriageMessage) -> bool:
     """Whether the words of this message are the owner's own wording. The transport flag says who
     sent it, not who wrote it: a forwarded message carries a stranger's words, and an email body
     cannot be split into the owner's lines and the text quoted below them (a sent reply holds the
-    contact's earlier mail), so neither counts (DR1a, security M1)."""
+    contact's earlier mail), so neither counts (DR1a, security M1). The kinds are an allowlist of
+    chat lines the owner typed, so a kind added later starts as not the owner's wording."""
     return (
         message.is_owner
         and not message.event.forwarded
-        and message.event.event_kind is not EventKind.EMAIL
+        and message.event.event_kind in _OWNER_TYPED_KINDS
     )
+
+
+_OWNER_TYPED_KINDS = frozenset({EventKind.MESSAGE, EventKind.EDIT})
 
 
 DEFAULT_UNDATED_MAX_AGE = timedelta(days=14)
