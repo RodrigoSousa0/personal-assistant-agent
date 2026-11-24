@@ -1,0 +1,298 @@
+"""The app server is read-only, loopback-only and owner-blind (AD-36, slice APP-1).
+
+Structural checks over `src/pa/appserver/`: the route table is exactly the contract and every
+route is behind the guard; the modules import no model, provider, shell or browser code; owner
+identity, time and secrets come in through the injected handles; and no SQL of the app selects
+an approval's payload, preview or nonce. A new route or module that breaks one of these fails here
+before it has a reviewer. Path and `Host` checks may use string logic; no check here or there
+reads natural language.
+"""
+
+from __future__ import annotations
+
+import ast
+import tomllib
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from starlette.routing import Route
+from starlette.testclient import TestClient
+
+from pa.appserver.auth import LoginCodes, Sessions
+from pa.appserver.server import create_app
+from pa.core import models as core_models
+from pa.core.clock import VirtualClock
+
+ROOT = Path(__file__).resolve().parents[2]
+PACKAGE = ROOT / "src" / "pa" / "appserver"
+MODULES = {p.name: p for p in sorted(PACKAGE.glob("*.py"))}
+PORT = 48765
+
+READS = {
+    "/api/v1/me",
+    "/api/v1/status",
+    "/api/v1/today",
+    "/api/v1/tasks",
+    "/api/v1/tasks/{task_id}",
+    "/api/v1/inbox",
+    "/api/v1/memory",
+    "/api/v1/agents",
+    "/api/v1/sources",
+}
+
+
+def parse(name: str) -> ast.Module:
+    return ast.parse(MODULES[name].read_text(encoding="utf-8"))
+
+
+def imported(tree: ast.Module) -> set[str]:
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            found.add(node.module)
+            found |= {f"{node.module}.{a.name}" for a in node.names}
+    return found
+
+
+def build_app() -> object:
+    clock = VirtualClock(datetime(2026, 11, 24, tzinfo=UTC))
+    return create_app(
+        deps=None,  # type: ignore[arg-type]  # routes are only listed and refused here
+        logins=LoginCodes(Path("login.json"), clock),
+        sessions=Sessions(clock),
+        port=PORT,
+    )
+
+
+# --- X1: the route table is the contract, and the guard covers every route -----------------------
+
+
+def test_the_route_table_is_exactly_the_documented_reads_the_session_and_the_static_catch_all() -> (
+    None
+):
+    app = build_app()
+    table: dict[str, set[str]] = {}
+    for route in app.routes:  # type: ignore[attr-defined]
+        assert isinstance(route, Route)
+        table.setdefault(route.path, set()).update((route.methods or set()) - {"HEAD"})
+
+    assert set(table) == READS | {"/api/v1/session", "/{path:path}"}
+    for path in READS:
+        assert table[path] == {"GET"}, path
+    assert table["/api/v1/session"] == {"POST", "DELETE"}
+    assert table["/{path:path}"] == {"GET"}  # the static files and the client routes
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+def test_every_api_route_and_method_without_a_cookie_is_refused_by_the_guard(method: str) -> None:
+    client = TestClient(
+        build_app(),  # type: ignore[arg-type]
+        base_url=f"http://127.0.0.1:{PORT}",
+        raise_server_exceptions=False,
+    )
+    session_writes = {("POST", "/api/v1/session"), ("DELETE", "/api/v1/session")}
+    for path in sorted(READS | {"/api/v1/session", "/api/v1/nope"}):
+        concrete = path.replace("{task_id}", "obl_x")
+        response = client.request(method, concrete)
+        if (method, concrete) in session_writes:
+            assert response.status_code in {204, 401, 415}, (method, concrete)
+        else:
+            assert response.status_code == 401, (method, concrete)  # never a route, a 405 or a 200
+            wrong_host = client.request(method, concrete, headers={"Host": "evil.example"})
+            assert wrong_host.status_code == 421, (method, concrete)
+
+
+def test_only_the_session_route_accepts_anything_but_get() -> None:
+    app = build_app()
+    writers = {
+        route.path
+        for route in app.routes  # type: ignore[attr-defined]
+        if isinstance(route, Route) and (route.methods or set()) - {"GET", "HEAD"}
+    }
+
+    assert writers == {"/api/v1/session"}
+
+
+# --- structure of the package --------------------------------------------------------------------
+
+FORBIDDEN_IMPORTS = (
+    "pydantic_ai",
+    "httpx",
+    "requests",
+    "subprocess",
+    "webbrowser",
+    "keyring",
+    "pickle",
+    "yaml",
+    "re",
+    "pa.actions",
+    "pa.ops.secrets",
+    "pa.mcp_client",
+    "pa.web",
+    "pa.browser",
+    "pa.workflows",
+)
+# Allowed exceptions, each with its reason.
+ALLOWED = {
+    "pa.connectors.whatsapp": "auth.py: `write_private`, the data folder's private-file helper",
+    "pa.agents.fact_keys": "views.py: the name of the saved-language key, no model code",
+    "socket": "server.py: binds the one loopback listening socket",
+}
+
+
+def test_the_package_imports_no_model_provider_shell_browser_or_secret_code() -> None:
+    for name, path in MODULES.items():
+        bad = [
+            module
+            for module in imported(parse(name))
+            if any(module == f or module.startswith(f + ".") for f in FORBIDDEN_IMPORTS)
+        ]
+        assert not bad, f"{name} imports {bad}"
+        for module in imported(parse(name)):
+            if module.startswith(("pa.agents", "pa.connectors")):
+                assert module in ALLOWED or any(module.startswith(a + ".") for a in ALLOWED), (
+                    f"{name} imports {module}, which {path.name} may not"
+                )
+        if name != "server.py":
+            assert "socket" not in imported(parse(name)), name
+
+
+def names_called(tree: ast.Module) -> set[str]:
+    called: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute):
+                called.add(node.func.attr)
+            elif isinstance(node.func, ast.Name):
+                called.add(node.func.id)
+    return called
+
+
+MUTATING = {
+    "approve",
+    "dispatch",
+    "submit",
+    "send_message",
+    "enqueue",
+    "schedule",
+    "begin_immediate",
+    "transaction",
+    "eval",
+    "exec",
+    "system",
+    "Popen",
+    "run",
+    "getenv",
+}
+
+
+def test_no_module_calls_a_mutating_verb_a_writer_or_dynamic_code() -> None:
+    for name in MODULES:
+        tree = parse(name)
+        assert not names_called(tree) & MUTATING, f"{name}: {names_called(tree) & MUTATING}"
+        attributes = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        assert "writer" not in attributes, f"{name} reaches the store's writer"
+        assert "environ" not in attributes, f"{name} reads the environment (settings are injected)"
+
+
+def test_every_clock_read_goes_through_the_injected_clock() -> None:
+    forbidden = {
+        ("datetime", "now"),
+        ("datetime", "utcnow"),
+        ("time", "time"),
+        ("time", "monotonic"),
+    }
+    for name in ("auth.py", "views.py", "api.py", "server.py"):
+        for node in ast.walk(parse(name)):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and (node.func.value.id, node.func.attr) in forbidden
+            ):
+                pytest.fail(f"{name} reads the system clock at line {node.lineno}")
+
+
+def test_secrets_are_compared_by_hash_in_constant_time_never_with_equals() -> None:
+    tree = parse("auth.py")
+    assert "compare_digest" in names_called(tree)
+    sensitive = {"code", "token", "stored", "digest", "cookie"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare) and any(
+            isinstance(o, ast.Eq | ast.NotEq) for o in node.ops
+        ):
+            operands = [node.left, *node.comparators]
+            ids = {n.id for o in operands for n in ast.walk(o) if isinstance(n, ast.Name)}
+            assert not ids & sensitive, f"== on {ids & sensitive} at line {node.lineno}"
+
+
+def test_only_the_cli_channel_is_ever_named_and_the_owner_is_never_read_from_a_request() -> None:
+    for name in MODULES:
+        text = MODULES[name].read_text(encoding="utf-8")
+        assert "TrustedChannel.OWNER_CHAT" not in text and "TrustedChannel.WORKER" not in text
+        assert "issue_trusted_context" not in text, f"{name} would make its own context"
+
+
+def test_no_sql_string_of_the_app_writes() -> None:
+    for name in MODULES:
+        for node in ast.walk(parse(name)):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                text = node.value.upper()
+                head = text.lstrip().split(" ", 1)[0]
+                writes = {"INSERT", "UPDATE", "DELETE", "REPLACE", "DROP", "ALTER"}
+                if head in writes and any(w in text for w in (" INTO ", " SET ", " FROM ")):
+                    pytest.fail(f"{name} holds a write statement: {head}")
+
+
+def test_the_app_never_selects_an_approvals_payload_preview_or_nonce() -> None:
+    for name in MODULES:
+        for node in ast.walk(parse(name)):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                sql = node.value.lower()
+                if "from actions" in sql or "join actions" in sql:
+                    for word in ("payload", "preview", "nonce", "evidence_json", "select *"):
+                        assert word not in sql, f"{name}: a query on `actions` selects `{word}`"
+
+
+def test_the_package_defines_no_private_variant_of_a_core_record() -> None:
+    core_names = {n for n in dir(core_models) if n[:1].isupper()}
+    for name in MODULES:
+        defined = {n.name for n in ast.walk(parse(name)) if isinstance(n, ast.ClassDef)}
+        assert not defined & core_names, f"{name} redefines {defined & core_names}"
+
+
+def test_the_listener_host_is_a_literal_loopback_address_no_setting_can_change() -> None:
+    server = MODULES["server.py"].read_text(encoding="utf-8")
+    assert 'HOST = "127.0.0.1"' in server
+    for name, path in MODULES.items():
+        text = path.read_text(encoding="utf-8")
+        assert "0.0.0." + "0" not in text, name
+        if name == "server.py":
+            assert "localhost" not in text, "the listener never names localhost"
+    config_calls = [
+        n
+        for n in ast.walk(parse("server.py"))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "Config"
+    ]
+    assert config_calls, "server.py builds its uvicorn Config in one place"
+    for call in config_calls:
+        host = next(k.value for k in call.keywords if k.arg == "host")
+        assert isinstance(host, ast.Name) and host.id == "HOST"
+    settings = (ROOT / "src" / "pa" / "ops" / "config.py").read_text(encoding="utf-8")
+    assert "app_host" not in settings  # there is no PA_APP_HOST
+
+
+def test_starlette_and_uvicorn_are_direct_dependencies_and_none_was_added() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    declared = " ".join(project["project"]["dependencies"]).lower()
+
+    assert "starlette" in declared and "uvicorn" in declared
+    imports = set()
+    for name in MODULES:
+        imports |= {m.split(".")[0] for m in imported(parse(name))}
+    third_party = imports - {"pa", "anyio", "starlette", "uvicorn", "pydantic"}
+    stdlib = set(__import__("sys").stdlib_module_names)
+    assert not (third_party - stdlib - {"__future__"}), third_party - stdlib

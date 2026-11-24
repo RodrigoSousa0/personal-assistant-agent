@@ -1240,7 +1240,7 @@ def run_app_command(
     *,
     say: Callable[[str], None] = print,
     open_window: Callable[[str], bool] = open_app_window,
-    held: Callable[[Path], bool] = lock_is_held,
+    held: Callable[[Path], bool] | None = None,
     clock: Clock | None = None,
 ) -> int:
     """`john app`: mint a one-time sign-in link for the running app and open it.
@@ -1256,7 +1256,7 @@ def run_app_command(
         say("The John AI app is off. Set PA_APP_ENABLED=true and restart john run to turn it on.")
         return 1
     db = getattr(args, "db", None) or database_path(settings)
-    if not held(db):
+    if not (held or lock_is_held)(db):
         say(
             "John AI is not running, so there is no app to open. "
             f"Start it with {owner_command('run')}."
