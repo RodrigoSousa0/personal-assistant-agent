@@ -1,0 +1,219 @@
+# Slice DR1a — owner tasks survive `/forget chat`; cancels and dismissals hit the right task
+
+## Brief
+
+| Field | Value |
+|---|---|
+| Package / tasks | Fixes to D4.3 and D3.5 (obligation service, owner decisions), D4.1 and D4.14 (triage link commands), D4.12 owner tasks, D4.20 held chat edits; erasure under FR-32. Findings F1, F5 and F6 of [deep-review-2026-11-18.md](../delivery/deep-review-2026-11-18.md); audit items #4 and #16 of [audit-2026-11-09.md](../delivery/audit-2026-11-09.md) |
+| Human owner / reviewer | Rodrigo; three-layer review (blind, edge, acceptance) plus security review (erasure triggers) |
+| Base commit | `2c8dc9d` (`integration/v1.2-memory`), plus the orchestrator commit below |
+| Branch | `slice/dr1a-ledger-integrity`, cut from `integration/v1.2-memory` and merged back into it |
+| Mode | fixture only. No live account, no model call (triage is exercised with typed extractions or `FunctionModel`) |
+
+All line numbers are from `2c8dc9d`. The deep review read `main` at `38e2b94`. On this branch,
+`src/pa/obligations/service.py`, `src/pa/ingest/triage.py`, `src/pa/channel/commands.py`,
+`src/pa/core/models.py` and migrations 010 and 011 are unchanged, and all three findings still
+hold. The changed files are `src/pa/agents/chat_tools.py` and the new `src/pa/channel/edit_confirm.py`
+(D4.20). Migration 036 is taken (`036_memory_history_scrub.sql`), and it does not touch these
+triggers.
+
+**Why (verified on `2c8dc9d`):**
+
+- **F1.** `/forget chat` renames every task the owner created to "Source erased", while the task's
+  own text stays stored.
+  - `create_owner_authored` stores an owner task with the control chat's `connection_id` and
+    `resource_id` (`service.py:710`), the same pair the conversation messages use.
+  - The trigger `erase_obligation_and_run_text` (migration 010) and the triggers
+    `record_obligation_redaction` and `erase_action_payloads` (migration 011, lines 174-217) redact
+    every obligation of that chat when any event of it is erased.
+  - The docstring promises the opposite (`service.py:614-616`).
+  - Reproduced on a temporary database: the title becomes `Source erased`, and the `evt_ownertask_…`
+    event is still `retained` with the text.
+- **F5.** Anyone's "X is cancelled" can cancel another open task.
+  - Triage turns any `commitment=cancelled` into `LinkIntent.CANCEL`, whoever wrote it, and on a
+    cancel it attaches every new message as evidence (`triage.py:328-336`).
+  - When the same-key obligation exists but is already closed or cancelled, `decide()` falls through
+    to "the one open candidate" (`service.py:148-156`). Example: Christmas, already cancelled, is
+    "cancelled" again in the chat, and that cancels the open Easter trip.
+- **F6.** A task extracted from a message cannot be dismissed, and an owner closure does not stick.
+  - `/dismiss` works only on a proposed task or one the owner created (`commands.py:612-629`).
+  - In chat, a dismissal of an extracted task is refused before it is ever held for the owner's tap
+    (`_held_task`, `chat_tools.py:1141`, refusing at `:1166-1170`). The tap path refuses it again
+    (`src/pa/channel/edit_confirm.py:232`). The chat tool's `_decide` is at `chat_tools.py:1110-1135`.
+  - The only verb left is `/done`. `decide()` reopens an owner-closed obligation when a later
+    window brings an active command with the same key (`service.py:157-166`).
+
+**Goal:** an owner-created task keeps its title, reminders and pending actions through `/forget chat`; a cancel only reaches the obligation it names or, when the owner said it, the single open candidate; the owner can dismiss any open task, and an owner closure stays closed.
+
+**Before the slice (orchestrator, one commit `DR1a: owner tasks are not chat derivatives; owner-authored link commands`):**
+
+1. **Migration `037_owner_tasks_survive_chat_erasure.sql`.**
+   - Drop and recreate the three triggers. In each, the chat-wide clause
+     `(connection_id = NEW.connection_id AND resource_id = NEW.resource_id)` applies only to
+     obligations that are **not owner-authored**.
+   - Owner-authored means the same as `is_owner_authored` (`service.py:103-109`): `evidence_json` is
+     non-empty and every element's `$.provider_id` starts with `owner_command:task:`.
+   - Write the prefix test with `GLOB 'owner_command:task:*'` or `substr`, never `LIKE`: `_` is a
+     `LIKE` wildcard.
+   - The "an obligation that cites the erased event" clause stays unchanged for every obligation, so an
+     erased owner-task event still redacts its task.
+   - `SUPPORTED_SCHEMA_VERSION` follows by itself, because it is `len(load_migrations())`
+     (`src/pa/db/connection.py:47`).
+   - Add `tests/integration/test_migration_037.py`: the trigger bodies; an upgrade from 036 with
+     rows; and the selection for owner-authored, extracted and mixed-evidence obligations, including a
+     `_` lookalike prefix and a provider ID that merely contains the prefix.
+2. **`ObligationLinkCommand.owner_authored: bool = False`** (`src/pa/core/models.py:1750`).
+   - Triage sets it to true only when there is at least one quoted message and every quoted message
+     has the transport's `is_owner` flag (`triage.py:306-317`). No quote means false.
+   - The model never sets it, and no builder other than triage changes.
+   - Check that `TravelCommand`, built from `command.model_dump()` (`triage.py:394`), still validates.
+
+**Allowed paths:** `src/pa/obligations/service.py` (`decide`, its caller's read of the latest event
+reason, a new owner dismissal for open extracted obligations); `src/pa/ingest/triage.py` (setting
+`owner_authored`); `src/pa/channel/commands.py` (the `DISMISS` branch only);
+`src/pa/agents/chat_tools.py` (`_decide` and `_held_task` only); `src/pa/channel/edit_confirm.py` (the
+`TASK_DISMISS` branch only); `src/pa/channel/result_lines.py` and `src/pa/channel/owner_text.py`, only
+if a fixed reply line is needed; tests under `tests/unit`, `tests/integration` and `tests/policy` for
+those modules.
+
+**Frozen contracts consumed:** `pa.core` after the orchestrator commit (no further change; stop and
+report if one seems needed), `OBLIGATION_TRANSITIONS`, migration 037, the existing `ErrorCategory`
+values, the owner-command grammar (no new command), and the D4.20 held-edit flow (one tap; the
+taint rule unchanged).
+
+**Forbidden:** `src/pa/ops/runtime.py`, `src/pa/channel/telegram.py`, `src/pa/actions/` (DR1b owns
+delivery and the outbox; this slice never writes to `actions` directly); `src/pa/db/connection.py`
+(DR1c); `src/pa/ingest/publication.py` and `src/pa/agents/context_builder.py` (DR1d); any change to
+the revision rule of `plan_link` (F4 needs Rodrigo's decision); any change to taint; a
+natural-language or keyword check of who wrote a message (authorship comes only from `is_owner`).
+
+**Design, fixed:**
+
+- **`decide()` gains an `owner_closed: bool = False` argument**, next to `system_closed`.
+  - The caller derives it from the latest event reason, the way `_closed_by_system` does
+    (`service.py:207-217`). Owner-closed means the reason is `owner_completed` (with its
+    `owner_done:` receipt) or `owner_dismissed`.
+  - The default keeps the existing tests' meaning.
+- **CANCEL:**
+  1. same-key obligation open → cancel it (any author, as today);
+  2. same-key obligation exists but is closed or cancelled → `UNCHANGED`, never a fall-through;
+  3. no same-key obligation → cancel the single open candidate only when `owner_authored` is true.
+     Otherwise the result is `NO_MATCH` (none or one candidate) or `AMBIGUOUS` (several, whatever the
+     author).
+- **Reopen:** an `owner_closed` obligation is never reopened by a later window with the same creation
+  key. A system-closed one reopens as today. One that a contact's cancel or a receipt closed also
+  reopens as today when the owner commits again.
+- **Owner dismissal of an open extracted obligation** (`active`, `waiting_user`, `waiting_external`,
+  `blocked`; all four may move to `cancelled` in `OBLIGATION_TRANSITIONS`):
+  - it moves to `cancelled` with the event reason `owner_dismissed`, and cancels its pending reminders
+    under the revision compare-and-set, as `cancel_owner_authored` does (`service.py:878-886`);
+  - its pending actions are not written to. They can no longer be approved or sent, because the
+    existing pin check refuses an action pinned to an obligation that is not open
+    (`src/pa/actions/proposals.py`, `obligation_pin_problem`; docstring at `service.py:825-830`);
+  - `/dismiss #h`, the Dismiss button and the chat (`task_update action=dismiss`, held for one tap by
+    D4.20 and confirmed through `edit_confirm`) all reach it through the same service method.
+
+**Acceptance behaviour** (each item maps to a test):
+
+1. `/forget chat` after an owner task "Call the dentist" and several chat turns. The task has its
+   reminder job and an `awaiting_approval` action built the way the owner path builds it, so its
+   `evidence_json` cites no chat event. Afterwards:
+   - the title, due label, state, reminder and action are unchanged;
+   - no `obligation_redactions` row exists for the task, and `actions.redacted` is 0;
+   - every chat message is erased.
+2. The same `/forget chat` still redacts an extracted obligation from that control chat, and any
+   obligation elsewhere that cites an erased event. Assert it per trigger: title, redaction row,
+   `actions.redacted`.
+3. Mixed evidence (one owner-task reference plus one chat-message reference) is treated as extracted:
+   it is redacted. Only all-owner-task evidence is protected.
+4. Erasing the owner-task event itself, by forgetting the connection (`forget_connection_sources`,
+   migration 010) or by erasing that event, still redacts the task.
+5. Christmas `cancelled` and Easter `active` in the same chat: a later window, from a contact or from
+   the owner, saying Christmas is cancelled gives `UNCHANGED`. Easter keeps its revision and
+   reminder.
+6. With no same-key obligation and one open candidate:
+   - a contact's cancel gives `NO_MATCH`, and the candidate is untouched;
+   - the owner's own cancel (the "Afinal no Natal…" case, `owner_authored=True`) cancels it;
+   - with two open candidates, even the owner's own cancel gives `AMBIGUOUS`.
+7. How `owner_authored` is set:
+   - a window where a contact writes "cancelled" and the owner writes "ok" gives false;
+   - an owner-only quote gives true;
+   - no quote gives false.
+8. A same-key open obligation is cancelled by a contact's cancel (an organiser calling off an event),
+   as today.
+9. Dismissal of an extracted task, in each of the four open states:
+   - `/dismiss #h` cancels it and its reminders, and replies with the fixed line;
+   - its pending action can no longer be approved, giving `stale_revision` from the pin check;
+   - the same through the Dismiss button, and through chat (held, then the owner's tap).
+10. Sticky closure: after `/done` (`owner_completed`) or a dismissal (`owner_dismissed`, including a
+    dismissed proposal), a later owner-committed window with the same key leaves it closed or
+    cancelled. There is no new reminder, no new preparation and no new-task notice.
+11. A stale-swept proposal (system-closed) is brought back by a later live message with the same key,
+    and so is one that a contact's cancel closed when the owner commits again.
+12. Failure case, stale revision: a dismissal whose expected revision is behind gives
+    `stale_revision`, and nothing is cancelled.
+13. Failure case, wrong owner: a dismissal of another owner's obligation replies with
+    `NOT_FOUND_TEXT`, exactly as for an unknown ID.
+14. Failure case, duplicate: the same `/dismiss` twice, or a replayed button, changes nothing the
+    second time and says the task is not waiting.
+15. Failure case, replay: a triage window whose link was stored before this change, replayed after it,
+    creates and cancels nothing new.
+
+**Check commands:**
+
+```powershell
+uv run ruff check . ; uv run ruff format --check . ; uv run pyright
+uv run pytest tests/unit tests/policy -q
+uv run pytest tests/integration -q -k "obligation or triage or erasure or forget or owner_commands or migration_037 or edit_confirm or chat_tools or stale_proposals or body_retention"
+```
+
+**Evidence required:** test names per item, the real command output tails, and for item 1 the
+before/after rows (title, state, reminder job state, action state and `redacted`) from the test.
+
+**Existing tests to change on purpose, not loosen:**
+
+- `tests/unit/test_obligation_rules.py`, the same-key reopen and single-candidate cancel cases:
+  - add `owner_closed` and `owner_authored` where meant;
+  - a same-key closed cancel changes from `NO_MATCH` to `UNCHANGED`.
+- `tests/integration/test_obligation_service.py`, the cancel-with-candidate cases. The "Afinal no
+  Natal" case needs `owner_authored=True`.
+- `tests/integration/test_stale_proposals.py`, and the `chat_tools`, `edit_confirm` and command-parity
+  tests that expect "nothing to decide" for an extracted task.
+- `tests/integration/test_erasure_followups.py` and `test_body_retention.py` use extracted
+  obligations and must pass unchanged.
+
+**Out of scope / follow-ups:**
+
+- **Decision for Rodrigo (FR-32 intent).** Should an owner task's title survive `/forget chat`, given
+  that the task text then outlives the erased chat? This brief assumes yes, following the docstring
+  at `service.py:614-616`.
+- F4: one revision counter for evidence and material change. It needs Rodrigo's decision 1 in
+  [teacher-feedback-proposals-2026-11-18.md](../delivery/teacher-feedback-proposals-2026-11-18.md),
+  section 8.
+- Audit #5: undated tasks share one creation key, so with sticky closure an undated new commitment
+  with an old key stays unchanged. The title fingerprint is a separate fix.
+- Audit #6 (retracted evidence blocks linking) and audit #15 (an edit makes a second task).
+- Repairing titles already wrongly redacted on an owner's database.
+- F23 and F24: the reply-erasure triggers (check them against D4.19e first).
+
+## Implementer report
+
+- Slice / branch / base → head commit:
+- Files changed:
+- Contracts consumed / changes requested:
+- Commands run (real output tails):
+- Acceptance evidence (item → test):
+- Failure cases covered / not covered:
+- Limitations, assumptions, open questions:
+
+## Review
+
+- Verdict: approve · changes required · blocked
+- Findings (severity, file:line, failure scenario, fix):
+- Verified vs assumed:
+
+## Integration (orchestrator)
+
+- Merged as commit:
+- Checks on the integrated commit:
+- Ledger updated (`docs/delivery/status.md`):
