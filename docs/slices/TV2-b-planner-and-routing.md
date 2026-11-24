@@ -6,7 +6,7 @@
 |---|---|
 | Package / tasks | [AD-37](../decisions/AD-37-tasks-v2-and-visible-agents.md) sections 3 and 4 (teacher notes: "maybe add multi agents", "the tasks system is too simple"). Proposals P0.3 (orchestrator to code) and P1 (task planner) |
 | Human owner / reviewer | Rodrigo; three-layer review (blind, edge, acceptance) plus security review (a new prompt over obligation data) |
-| Base commit | `b596087` (`contract/tasks-v2`, the AD-37 contract on `integration/teacher-improvements` at `6e07f2d`) |
+| Base commit | Effective base `b3cba92`, the merge of `contract/tasks-v2` into `integration/teacher-improvements` (the contract commit is `b596087`) |
 | Branch | `slice/tv2b-planner-and-routing` |
 | Mode | fixture only. Offline `FunctionModel` / `TestModel`; no GPU run from the slice |
 
