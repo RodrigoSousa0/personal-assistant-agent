@@ -107,7 +107,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import Any, Protocol, TypeGuard, runtime_checkable
 
 import httpx
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -1642,6 +1642,15 @@ def fit_message(text: str) -> str:
 
 OFFLINE_FIRST_S = 30.0  # the first window after a connection that never opened
 OFFLINE_CAP_S = 600.0  # the longest window; each further failure doubles up to this
+HOLD_CEILING_S = 1800.0  # a hold with no probe for this long is probed on the next tick
+
+
+@runtime_checkable
+class ChannelProbe(Protocol):
+    """An owner channel whose Offline or Stopped hold is lifted by asking it. The supervisor calls
+    `probe_if_due` from its own step, in a worker thread; it never sends and spends no attempt."""
+
+    def probe_if_due(self) -> bool: ...
 
 
 class _Window:
@@ -1656,6 +1665,7 @@ class _Window:
         self.held = False
         self._due = 0.0
         self._last = 0.0
+        self._since = 0.0  # when the hold began, or when it was last probed
 
     def arm(self, now: float) -> None:
         """A failure. The first one holds and starts a window; one after the window ran out (a
@@ -1665,12 +1675,20 @@ class _Window:
             self.held = True
             self._last = self._first
             self._due = now + self._last
+            self._since = now
         elif now >= self._due:
             self._last = min(self._cap, self._last * 2)
             self._due = now + self._last
 
     def due(self, now: float) -> bool:
         return self.held and now >= self._due
+
+    def overdue(self, now: float, ceiling_s: float) -> bool:
+        """Held for the whole ceiling with no probe: the next tick probes, whatever the window."""
+        return self.held and now - self._since >= ceiling_s
+
+    def probed(self, now: float) -> None:
+        self._since = now
 
     def release(self) -> None:
         self.held = False
@@ -1813,7 +1831,10 @@ class TelegramOwnerChannel:
         attempt was spent."""
         now = self._clock.monotonic()
         with self._lock:
-            if self._probing or not (self._offline.due(now) or self._stopped.due(now)):
+            waiting = any(
+                w.due(now) or w.overdue(now, HOLD_CEILING_S) for w in (self._offline, self._stopped)
+            )
+            if self._probing or not waiting:
                 return False
             self._probing = True
         try:
@@ -1826,6 +1847,7 @@ class TelegramOwnerChannel:
                     for window in (self._offline, self._stopped):
                         if window.held:
                             window.arm(later)  # doubles: this window had run out
+                            window.probed(later)
             else:
                 with self._lock:
                     self._offline.release()

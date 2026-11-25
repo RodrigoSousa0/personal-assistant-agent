@@ -904,8 +904,9 @@ def deliver_held_replies(
         store,
         ctx.owner_id,
         now,
-        "json_extract(payload_json, '$.arguments.template') = ? AND created_at <= ?",
-        (REPLY_TEMPLATE, to_text(now - HELD_MAX_AGE)),
+        "json_extract(payload_json, '$.arguments.template') = ? AND created_at <= ?"
+        " AND target_connection_id = ?",
+        (REPLY_TEMPLATE, to_text(now - HELD_MAX_AGE), adapter.connection_id),
     )
     if send_hold(adapter) is not None:
         return HeldReplyReport(held=True, dropped=dropped)
@@ -950,6 +951,31 @@ def deliver_held_replies(
         if result.outcome is DispatchOutcome.KNOWN_NOT_SENT and result.attempt >= MAX_ATTEMPTS:
             failed += 1  # the scan no longer finds it: say so, do not drop it silently
     return HeldReplyReport(sent, False, tuple(sorted(reasons)), dropped, failed)
+
+
+def sweep_stale_answers(
+    ctx: TrustedContext, store: Store, adapter: OwnerChannelAdapter, clock: Clock
+) -> int:
+    """Cancel and redact this connection's unsent answers older than `HELD_MAX_AGE`.
+
+    The supervisor's queue of held answers lives in memory, so after a restart nothing else would
+    age a stored `ready` or `known_not_sent` answer out before its 24 h expiry. Covers every
+    template `_deliver` queues (the answer, an approval request, a one-use code)."""
+    now = clock.now()
+    return _cancel_and_redact(
+        store,
+        ctx.owner_id,
+        now,
+        "json_extract(payload_json, '$.arguments.template') IN (?, ?, ?)"
+        " AND created_at <= ? AND target_connection_id = ?",
+        (
+            ANSWER_TEMPLATE,
+            APPROVAL_TEMPLATE,
+            SITES_PROPOSAL_TEMPLATE,
+            to_text(now - HELD_MAX_AGE),
+            adapter.connection_id,
+        ),
+    )
 
 
 def discard_held_answer(ctx: TrustedContext, store: Store, clock: Clock, action_id: str) -> None:

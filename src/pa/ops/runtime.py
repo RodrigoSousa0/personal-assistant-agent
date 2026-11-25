@@ -92,6 +92,7 @@ from pa.channel.inbound import (
     deliver_owner_answer,
     deliver_stored_answer,
     discard_held_answer,
+    sweep_stale_answers,
 )
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import deliver_due_reminders
@@ -106,7 +107,7 @@ from pa.channel.status import (
     closed_text,
     tidied_text,
 )
-from pa.channel.telegram import TelegramApiError
+from pa.channel.telegram import ChannelProbe, TelegramApiError
 from pa.channel.tools_commands import TELEGRAM_CHANNEL
 from pa.channel.transport_language import DEFAULT_LANGUAGE, TransportLanguages
 from pa.channel.workflow_switch import offer_pending
@@ -1217,6 +1218,19 @@ class Supervisor:
                 tg.start_soon(self._forever, "skill_work", self._skill_work_step)
                 tg.start_soon(self._forever, "workflow_offers", self._workflow_offer_step)
         tg.start_soon(self._forever, "owner_channel", self._poller_step)
+        tg.start_soon(self._forever, "channel_probe", self._probe_step)
+
+    async def _probe_step(self) -> float:
+        """Ask a held channel whether it is back (`getMe`), in a worker thread, on its own task so
+        a stalled or failing reconciler cannot starve it. A failure is logged by class only and
+        the next tick probes again; no send is made and no attempt spent."""
+        channel = self._channel
+        if channel is not None and isinstance(channel.adapter, ChannelProbe):
+            try:
+                await self._parts.blocking(channel.adapter.probe_if_due)
+            except Exception as exc:
+                _LOG.warning("channel probe failed (%s)", type(exc).__name__)
+        return float(self._settings.run_outbox_tick_s)
 
     async def _reopen_channel(self) -> bool:
         """After a rejected token: read the keyring and build the channel again, so a token the
@@ -2590,7 +2604,7 @@ class Supervisor:
                 action_ref=stored,
             )
         )
-        self._settle_answer(
+        await self._settle_answer(
             message_id,
             outcome,
             held or send_hold(channel.adapter),
@@ -2607,11 +2621,11 @@ class Supervisor:
                 self._ctx, self.store, channel.adapter, self._clock, action_id, refusals
             )
         )
-        self._settle_answer(
+        await self._settle_answer(
             message_id, outcome, held or send_hold(channel.adapter), refusals, action_id
         )
 
-    def _settle_answer(
+    async def _settle_answer(
         self,
         message_id: str,
         outcome: DispatchOutcome | None,
@@ -2642,6 +2656,10 @@ class Supervisor:
             # erased action, a refused proposal). Not a success: a lost approval line must show
             # in /status. It is not retried; the owner can ask again.
             self._undelivered.pop(message_id, None)
+            if action_id is not None:  # nothing may sit stored after the map forgot it
+                await self._parts.blocking(
+                    partial(discard_held_answer, self._ctx, self.store, self._clock, action_id)
+                )
             why = ", ".join(sorted({c.value for c in refusals}))
             detail = f"an answer was not sent ({why})" if why else "an answer was not sent"
             self.health.fail("ask_delivery", detail)
@@ -2667,6 +2685,10 @@ class Supervisor:
             self.health.note("reply_delivery", detail)
         else:
             self.health.clear("reply_delivery")
+        # After a restart the map is empty: age stored answers out by their own rows too.
+        await self._parts.blocking(
+            lambda: sweep_stale_answers(self._ctx, self.store, channel.adapter, self._clock)
+        )
         now = self._clock.now()
         for message_id, (action_id, _tries, _due, queued) in list(self._undelivered.items()):
             if now - queued > HELD_MAX_AGE:
@@ -2685,6 +2707,9 @@ class Supervisor:
                 continue  # an outage is given time; not three tries in a row
             if tries + 1 >= ASK_DELIVERY_TRIES:
                 del self._undelivered[message_id]  # given up; the owner can ask again
+                await self._parts.blocking(
+                    partial(discard_held_answer, self._ctx, self.store, self._clock, action_id)
+                )
                 continue
             self._undelivered[message_id] = (
                 action_id,
@@ -3087,12 +3112,6 @@ class Supervisor:
         from exactly one matching provider record, otherwise the action stays `unknown`. A
         still-unknown action is asked again later, with a doubling delay."""
         store, ctx = self.store, self._ctx
-        if self._channel is not None:
-            # A held channel is released only by an answer: this runs in a worker thread (never
-            # on the event loop), once per tick, and spends no attempt.
-            probe = getattr(self._channel.adapter, "probe_if_due", None)
-            if callable(probe):
-                probe()
         adapters: dict[CapabilityId, EffectAdapter] = dict(self._parts.effect_adapters)
         if self._channel is not None:
             adapters.setdefault(CapabilityId.NOTIFY_OWNER, self._channel.adapter)

@@ -245,19 +245,6 @@ def test_1_a_failed_probe_spends_no_attempt_and_the_hold_hook_does_no_io(w: Worl
     assert fake.count("getMe") == 1
 
 
-@pytest.mark.anyio
-async def test_1_the_supervisor_probes_from_the_reconcile_step_in_a_worker(
-    tmp_path: Path,
-) -> None:
-    rig, _, adapter, channel = supervisor_world(tmp_path)
-    probes: list[str] = []
-    adapter.probe_if_due = lambda: probes.append("probe") or True  # type: ignore[attr-defined] - a spy
-    async with running(rig.supervisor(OWNER)) as sup:
-        await sup._parts.blocking(sup._reconcile_unknown)  # pyright: ignore[reportPrivateUsage]
-    assert probes  # at least once, from the worker the supervisor's `blocking` hands it to
-    assert channel is not None
-
-
 # --- 2. the window ----------
 
 
@@ -1244,3 +1231,101 @@ def test_p6_john_status_shows_the_same_two_counts_as_slash_status() -> None:
     shown = repr(view)
     assert "60" in shown and "check by hand" in shown
     assert "1 sent but never confirmed" in shown  # the ones John can still check
+
+
+# --- review round 3 -------------------------------------------------------------------------
+
+
+def test_s1_the_age_out_leaves_a_held_reply_for_another_connection_alone(w: World) -> None:
+    adapter = FakeOwnerChannel(CONTROL_CONN, CONTROL_CHAT, w.clock)
+    other = _held_reply(w, "for another chat", SOURCE_CONN)
+    mine = _held_reply(w, "mine")
+    w.clock.advance(timedelta(minutes=61))
+    report = deliver_held_replies(w.ctx, w.store, adapter, w.clock)
+    assert report.dropped == 1  # only this adapter's own reply
+    assert action_state(w.store, mine) == "cancelled"
+    (row,) = rows(w.store, "SELECT state, redacted FROM actions WHERE action_id = ?", other)
+    assert (row["state"], row["redacted"]) == ("ready", 0)  # untouched by this pass
+
+
+@pytest.mark.anyio
+async def test_s2_after_a_restart_an_old_stored_answer_is_still_aged_out(tmp_path: Path) -> None:
+    rig, _, adapter, channel = supervisor_world(tmp_path)
+    adapter.hold = HOLD_OFFLINE
+    async with running(rig.supervisor(OWNER)) as first:
+        await first._deliver(channel, "q7", "RESTART-TEXT")  # pyright: ignore[reportPrivateUsage]
+        assert list(first._undelivered) == ["q7"]  # pyright: ignore[reportPrivateUsage]
+    rig.vt.clock.advance(timedelta(minutes=61))
+    async with running(rig.supervisor(OWNER)) as second:  # a restart: the map is empty
+        assert second._undelivered == {}  # pyright: ignore[reportPrivateUsage]
+        await second._retry_undelivered(channel)  # pyright: ignore[reportPrivateUsage]
+        assert count(second.store, "actions", "payload_json LIKE '%RESTART-TEXT%'") == 0
+        (row,) = rows(
+            second.store,
+            "SELECT state, redacted FROM actions WHERE capability = 'notify_owner'"
+            " AND state = 'cancelled'",
+        )
+        assert row["redacted"] == 1
+    assert [r for r in adapter.log if "RESTART-TEXT" in r.text] == []
+
+
+@pytest.mark.anyio
+async def test_s2_giving_up_redacts_the_stored_answer(tmp_path: Path) -> None:
+    rig, _, adapter, channel = supervisor_world(tmp_path)
+    adapter.hold = HOLD_OFFLINE
+    async with running(rig.supervisor(OWNER)) as sup:
+        await sup._deliver(channel, "q8", "GIVEN-UP-TEXT")  # pyright: ignore[reportPrivateUsage]
+        action_id, _tries, _due, queued = sup._undelivered["q8"]  # pyright: ignore[reportPrivateUsage]
+        now = rig.vt.clock.now()
+        sup._undelivered["q8"] = (action_id, 2, now, queued)  # pyright: ignore[reportPrivateUsage]
+        adapter.hold = None
+        await sup._retry_undelivered(channel)  # pyright: ignore[reportPrivateUsage]
+        assert sup._undelivered == {}  # pyright: ignore[reportPrivateUsage]
+        assert count(sup.store, "actions", "payload_json LIKE '%GIVEN-UP%'") == 0
+    assert [r for r in adapter.log if "GIVEN-UP" in r.text] == []
+
+
+class ProbingChannel(HeldChannel):
+    """A held channel that can be probed: an answered probe ends the hold."""
+
+    probes: int = 0
+
+    def probe_if_due(self) -> bool:
+        self.probes += 1
+        self.hold = None
+        return True
+
+
+@pytest.mark.anyio
+async def test_s3_a_reconciler_that_raises_every_tick_does_not_stop_the_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = build_world(tmp_path)
+    world.store.close()
+    vt = VirtualTime(world.clock.now())
+    adapter = ProbingChannel(CONTROL_CONN, CONTROL_CHAT, vt.clock)
+    adapter.hold = HOLD_OFFLINE
+    rig = make_rig(
+        tmp_path, db=tmp_path / "pa.db", channel=FakeChannel(adapter), start=world.clock.now()
+    )
+
+    def broken(self: Any) -> None:
+        raise RuntimeError("the reconciler is broken")
+
+    monkeypatch.setattr(runtime_module.Supervisor, "_reconcile_unknown", broken)
+    async with running(rig.supervisor(OWNER)):
+        await rig.vt.run_for(timedelta(minutes=3))
+    assert adapter.probes >= 1 and adapter.hold is None  # the probe ran and the hold ended
+
+
+def test_s3_a_hold_with_no_probe_for_thirty_minutes_forces_one(w: World) -> None:
+    fake = FakeTelegram()
+    adapter = telegram_adapter(w, fake)
+    adapter.note_poll_refusal(refused_poll())
+    adapter._offline._due = float("inf")  # pyright: ignore[reportPrivateUsage] - a stuck window
+    w.clock.advance(timedelta(minutes=29))
+    assert adapter.probe_if_due() is False and fake.count("getMe") == 0
+    w.clock.advance(timedelta(minutes=2))  # past the ceiling with no probe
+    assert adapter.probe_if_due() is True and fake.count("getMe") == 1
+    assert adapter.hold_reason() is None  # it forced a probe, never a send
+    assert fake.count("sendMessage") == 0
