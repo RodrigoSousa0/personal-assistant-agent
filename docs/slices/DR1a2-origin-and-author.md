@@ -155,13 +155,31 @@ Let `owned(r)` be 037's predicate over a row's `evidence_json`: non-empty, and e
 
 ## Implementer report
 
-- Slice / branch / base → head commit:
+Part B (slice-implementer, Sonnet).
+
+- Slice / branch / base -> head commit: DR1a-2 part B / `slice/dr1a2-origin-and-author` / `912ed1e` -> the commit that adds this report.
 - Files changed:
-- Contracts consumed / changes requested:
-- Commands run (real output tails):
-- Acceptance evidence (item → test):
-- Failure cases covered / not covered:
+  - `src/pa/db/retention.py`: `_staged_research_of` selects the chat-wide part from `chat_erasable_obligations` (owner, connection and chat bound as parameters); the "cites the erased event" clause is unchanged; no inline copy of 037's GLOB rule remains.
+  - `tests/integration/test_staged_research_origin.py` (new): items 1, 3 and 6.
+  - `tests/policy/test_owner_task_rule_boundaries.py` (new): items 4 and 5, with self-tests of both scanners.
+  - `tests/integration/schema_support.py`: comment only ("040 adds a column", not "rebuilds").
+  - `docs/delivery/traceability.toml`: D4.3 gap sentence (part B done) plus the two test files and `retention.py` in its lists.
+- Contracts consumed / changes requested: part A as merged (migration 040, `chat_erasable_obligations`, `is_owner_authored`, repository guard). No core, migration, schema, `uv.lock` or policy change requested.
+- Commands run (real tails): see the final message of the implementer run; the policy test failed first on `db/retention.py` (the inline GLOB), then passed after the change.
+- Acceptance evidence (item -> test):
+  1. `test_staged_research_of_selects_at_040_what_037s_sql_selects_at_039[<event>]` for all 11 events of the 037 world on the twin databases (16 shapes plus 037's 12 look-alikes plus invisible-character look-alikes), with every obligation at revision 3 so the revision range is exercised; the oracle is 037's SQL kept in the test. `test_the_owner_task_is_the_one_row_the_chat_clause_leaves_out` shows the equivalence is not "both take everything". Selected counts (research events / 2 = obligations), identical on both sides: `evt_chat_erased` 24, `evt_chat_m1` 23, each `evt_look_*` 23, `evt_tg_5551` 23, `evt_task_aa` 25 (adds `owner_task`), `evt_task_bb` 25 (adds `other_owner_task`), `evt_family_9` 2.
+  2. `test_migration_037.py::test_forget_chat_keeps_the_owners_task_and_redacts_an_extracted_one`, `test_erasing_the_owner_task_event_itself_still_redacts_the_task`, `test_forgetting_the_connection_still_redacts_the_owners_tasks` and `test_erasing_a_chat_message_keeps_the_staged_research_of_an_owner_task` (existing, green on 040 with the new `_staged_research_of`).
+  3. `test_restoring_a_backup_taken_at_039_gives_every_row_its_origin_and_forget_chat_keeps_the_task` (no live database; owner task `owner`, extracted, look-alike and mixed `source`; then erasing a chat message keeps the task and redacts the rest), `test_a_restore_over_a_live_database_already_at_040_keeps_the_same_origins`, `test_a_live_database_at_039_gives_the_restart_refusal` (the refusal, live file left at 039, no `.restoring` copy). The 039 backup is a frozen file with a hand-signed sidecar, because `create_backup` needs a `Store`, which would migrate the file.
+  4. `test_only_the_obligation_repository_writes_obligation_rows_in_src`.
+  5. `test_no_python_file_spells_the_owner_task_rule_in_sql`, `test_no_later_migration_spells_the_owner_task_rule` (comments stripped; none numbered 041+ exists yet).
+  6. `test_the_same_triage_window_processed_twice_creates_and_cancels_nothing` (real `ObligationService` behind the real triage job: CREATED once, the same command again UNCHANGED, no row count changes, a second worker pass makes no model call).
+  B-extra (cosmetic): `schema_support.py` comment corrected.
+- Failure cases covered / not covered: duplicate delivery, wrong-chat and wrong-owner selection (via the twin world's second chat), look-alike provider IDs, mixed evidence, no evidence, restore at 039 with and without a live 040, live 039 refusal. Not covered: `LIKE`/`substr` spellings of the rule (left to review, as the brief says); a 041+ migration that writes `obligations.evidence_json` (no number 041 exists; the bypass scan covers `src/pa/**/*.py` only).
 - Limitations, assumptions, open questions:
+  - The scans read string constants of the Python AST, so a docstring or comment that explains the rule is not a hit; a SQL string built by concatenation at run time (not a literal) would escape them.
+  - `OWNER_TASK_PREFIX` "in SQL text" is detected as an f-string that interpolates it next to a SQL keyword; passing it only as a bound parameter is not caught.
+  - Known environment failures, unchanged by this slice: the 11 Playwright tests (`tests/unit/test_probes.py` 1, `tests/policy/test_browser_boundaries.py` 1, `tests/policy/test_workflow_boundaries.py` 1, `tests/contract/test_workflow_replay.py` 8).
+  - One failure outside the 11, also present on the unchanged base (verified by restoring `retention.py` and re-running): `tests/integration/test_ask_john.py::test_forget_chat_cancels_and_redacts_an_answer_that_was_not_sent_yet` (`action_text_rows` is empty, expected `known_not_sent`). It matched `-k forget` in the integration subset. It is not part B; the orchestrator should look at it (MEM-1 or an earlier merge).
 
 ## Review
 
