@@ -57,4 +57,8 @@ What this changes:
    - They are stored with `source=chat_digest` and are untrusted.
    - Typed values from closed sets (predicates, dates, known people) may appear in the context pack.
    - Free-text digest items appear only as counts or through `search`, which taints the turn (AD-30 §11).
-5. **Erasure still cascades.** "Forget this chat" removes every digest item derived only from it.
+5. **Erasure still cascades.** "Forget this chat" removes every digest item that cites any message
+   from it, including an item that other chats also support (migration 030,
+   `erase_owner_notes_on_event_erasure` and `_on_retraction`). The earlier wording, "derived only
+   from it", described a narrower rule than the triggers implement; the triggers are the
+   conservative one and stay (corrected 25 November 2026 after the MEM-1 readiness review).
