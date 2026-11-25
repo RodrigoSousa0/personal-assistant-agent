@@ -40,7 +40,8 @@ to this file is an orchestrator commit, never part of a slice.
   handles and note text.
   - The app renders such text only as text, never as HTML.
   - When the owner's minimal-replies setting is on, these fields are `null`, as on every other
-    screen.
+    screen. The one exception is the preview on an AD-38 approval or confirmation card, which is
+    always shown (the owner never approves unseen).
 - **Never in any response:** an approval nonce or its suffix, an `Approve:` or `/approve` line, a
   button token, a keyring value, a device token, or a full prompt or message body beyond the quotes
   named here. Two exceptions: the session token, which appears only in the body of a successful
@@ -190,7 +191,7 @@ AD-36 section 4's "Chat" and "Approve" (AD-38 section 4).
 | Route | What it is for | Built in |
 |---|---|---|
 | `POST /api/v1/chat/messages` | send one line: a command runs at once, anything else is stored as a question | H1a (questions), H1c (commands) |
-| `GET /api/v1/chat/turns/{turn_id}` | read one turn: pending (with its activity line), answered, refused, expired or erased | H1a; `activity` H2b |
+| `GET /api/v1/chat/turns/{turn_id}` | read one turn: queued (with its activity line), answered, refused, expired or erased | H1a; `activity` H2b |
 | `GET /api/v1/chat/turns` | the conversation history, all three interfaces | H1a |
 | `GET /api/v1/confirmations` | held edits, site changes and calendar writes waiting for a Yes or No | H1b |
 | `POST /api/v1/confirmations/{id}` | answer one, once, from any interface | H1b |
@@ -218,11 +219,10 @@ AD-36 section 4's "Chat" and "Approve" (AD-38 section 4).
 - **IDs in paths** are checked for shape before any read: `turn_` and 1 to 18 digits for a turn; 1
   to 80 characters of `A-Z a-z 0-9 _ -` for an action or a confirmation. A bad shape and an unknown
   ID give the same `404`.
-- **Statuses.** These routes also use 202 (a question was stored), 409 with `permission_denied`,
-  `ambiguous` or `rate_limited` as well as `stale_revision`, 410 `approval_expired` and 429
-  `rate_limited`. The app branches on `error.category` (and on `error.turn_id` where it is named),
-  never on the status or the message.
-- **Polling, not streaming.** A pending reply and its activity are read by polling
+- **Statuses.** These routes also use 202 (a question was stored), 409 with `permission_denied` or
+  `ambiguous` as well as `stale_revision`, 410 `approval_expired` and 429 `rate_limited`. The app
+  branches on `error.category`, never on the status or the message.
+- **Polling, not streaming.** A queued question's reply and its activity are read by polling
   `GET /api/v1/chat/turns/{turn_id}`. Streaming was considered and not taken:
   - a browser `EventSource` cannot send `Authorization: Bearer`, and AD-36 section 3 rules out both
     things that would replace it (a cookie, a token in a URL);
@@ -244,8 +244,10 @@ AD-36 section 4's "Chat" and "Approve" (AD-38 section 4).
   - The owner's question and John's stored reply are the owner's own conversation and are shown
     whole, as the terminal session shows them: minimal replies change what Telegram sends, not the
     stored conversation.
-  - Previews and citation labels follow the untrusted-text rule above: `null` under minimal
-    replies.
+  - Citation labels follow the untrusted-text rule above: `null` under minimal replies.
+  - **Approval and confirmation card previews are always shown**, minimal replies or not. Code
+    renders them from the typed payload, never from model text, and the owner must never approve
+    or confirm unseen (AD-38 H0 clarification 6).
 
 ### Chat (H1a; commands H1c)
 
@@ -286,9 +288,19 @@ interfaces, proven by the parity test (H1c).
   `skin`, `service`, `reissue` and the other setup and admin verbs) are not commands of this route
   and get the router's unknown-command reply, as in Telegram. Memory export is never run from the
   API.
-- An exact `/approve <action> <hash> <nonce>` line the owner pastes is the owner's own exact
-  approval and is decided once, whichever interface spends it (R5.1). It is never echoed, logged
-  or stored in the conversation.
+- **A pasted `/approve` line: a named exception to R4** (AD-38 H0 clarification 4).
+  - In an **app** session, a line the router's grammar reads as the exact
+    `/approve <action> <hash> <nonce>` command is refused before it runs:
+
+    ```json
+    {"schema": 1, "kind": "command", "executed": false, "category": "permission_denied", "reply": "Approve it with the code on the approval card."}
+    ```
+
+    Nothing is approved, and the line is never echoed, logged or stored. Accepting it would put a
+    nonce in a request body, sent as plain HTTP from a phone (AD-36 section 3, known limit).
+  - A **terminal** session keeps accepting it as the owner's own exact approval, decided once
+    whichever interface spends it (R5.1). It is never echoed, logged or stored in the
+    conversation.
 
 **Anything else is a question.** The server stores it as an owner turn in the one owner-wide
 conversation (`ConversationLog.record_owner_message`), with the resource of the session's
@@ -298,24 +310,23 @@ the model lock, with the same budget, taint and reply rules as a Telegram turn (
 is stored and read back by the app; it is never sent to Telegram (R2).
 
 ```json
-{"schema": 1, "kind": "question", "turn_id": "turn_215", "poll_after_ms": 1000}
+{"schema": 1, "kind": "question", "turn_id": "turn_215", "state": "queued", "poll_after_ms": 1000}
 ```
 
-`202`. The same `client_id` with the same text returns the same `turn_id` (`202`), whatever state
-the turn is in.
+- `202`. `state` is the turn's state now: `queued` for a new question.
+- **Questions queue; being second is never refused** (R3, AD-38 H0 clarification 5). John answers
+  one turn at a time per owner, in the order the questions were stored, from all three interfaces,
+  as Telegram's questions are answered today. A question sent while an earlier one is unanswered
+  is stored all the same, and its state is `queued` until John answers it.
+- The same `client_id` with the same text returns the same `turn_id` (`202`), whatever state the
+  turn is in by then.
 
 | Status | Category | When |
 |---|---|---|
 | 400 | `invalid_input` | the body is not as above; the text is empty, too long or has a NUL; the message was forgotten since |
-| 409 | `rate_limited`, with `error.turn_id` | **busy** (R3, one turn at a time per owner): another owner question, asked in any interface, has no reply yet and is not stale. `error.turn_id` names it so the app can show and poll it. Nothing was stored |
 | 409 | `ambiguous` | this `client_id` was already used with other text |
-| 429 | `rate_limited` | the owner's hourly question cap (`PA_ASK_RATE_PER_HOUR`, shared by all three interfaces through the database). Nothing was stored |
-| 503 | `source_unavailable` | John cannot store the question now (starting or stopping, the store busy, the control connection unavailable) |
-
-The busy refusal is the only error body with a field besides `category` and `message`:
-`{"schema": 1, "error": {"category": "rate_limited", "message": "...", "turn_id": "turn_214"}}`.
-The busy check and the store happen in one writer transaction, so two app windows (or the app and
-the terminal) posting at once give one stored question and one busy refusal.
+| 429 | `rate_limited` | the owner's hourly question cap (`PA_ASK_RATE_PER_HOUR`, shared by all three interfaces through the database), the only refusal for asking. Nothing was stored |
+| 503 | `source_unavailable` | John cannot store the question now (starting or stopping, or the store busy) |
 
 #### `GET /api/v1/chat/turns/{turn_id}`
 
@@ -337,14 +348,16 @@ One owner turn and its reply, from any interface (one conversation per owner, R1
 
   | `state` | Meaning | `reply` | `category` |
   |---|---|---|---|
-  | `pending` | stored, no reply yet | `null` | `null` |
+  | `queued` | stored, no reply yet: waiting behind an earlier question or background work, or being answered (`activity` says which, from H2b) | `null` | `null` |
   | `answered` | John answered (outcome `answered`) | the reply | `null` |
   | `refused` | the turn ended without an answer and John said so in a fixed line | that line, `citations: []` | `budget_exhausted` (outcome `budget_exhausted`: the episode budget ran out); `source_unavailable` (`model_unavailable`: the model could not be reached or waits for a hosted limit); `verifier_failed` (`unreliable`: code could not use the model's output) |
   | `expired` | too old to answer when John got to it (10 minutes, `STALE_QUESTION_AFTER`); the fixed apology is the reply, stored for the interface that asked and sent nowhere else (R2) | the apology | `null` |
   | `erased` | the question or its reply was erased (a forgotten source, a reply that cited too much to keep) | `null` | `null` |
 
-  A question with no reply stays `pending` even past ten minutes, until the supervisor stores the
-  apology. The app polls until a final state. `/forget chat` removes turns altogether (then `404`).
+  A queued question that waits more than ten minutes (behind a long turn, or while the machine
+  slept) gets the apology instead of an answer (`expired`), as a Telegram question does; until the
+  apology is stored it stays `queued`. The app polls until a final state. `/forget chat` removes
+  turns altogether (then `404`).
 - `question` is the owner's own text; `null` once erased.
 - `reply.text` is John's stored reply, plain text. It never holds the private one-use line a turn
   sends as its own message (an approval request's code). For a `terminal` or `app` turn that line
@@ -356,21 +369,21 @@ One owner turn and its reply, from any interface (one conversation per owner, R1
   - `label` is a code-rendered plain string (a task title, a note, "WhatsApp, Family, 20 Nov"),
     never a phone number or an email address; `null` under minimal replies.
   - `task_id` is the task's ID for `kind: "task"`, else `null`.
-- `activity`: the activity line while `pending` (below); `null` in every other state, and always
+- `activity`: the activity line while `queued` (below); `null` in every other state, and always
   `null` until H2b lands.
-- `poll_after_ms`: how long the app waits before polling this turn again. 1,000 while pending in
+- `poll_after_ms`: how long the app waits before polling this turn again. 1,000 while queued in
   the first two minutes, 3,000 until ten minutes, 10,000 after; `null` in a final state.
 - `404` for an unknown turn ID or another owner's.
 
 #### The activity line (H2b)
 
-`activity` while `state` is `pending`:
+`activity` while `state` is `queued`:
 
 ```json
 {"stage": "tool", "tool": "calendar", "calls_used": 2, "calls_cap": 8, "seconds": 4.1, "since": "2026-11-25T09:14:05Z"}
 ```
 
-- `stage` is one of `waiting` (stored; background work or another turn holds the model), `model`
+- `stage` is one of `waiting` (stored; an earlier question or background work holds the model), `model`
   (a model call is running), `tool` (a tool is running), `writing` (the reply is being stored).
 - `tool` is set only for `stage: "tool"`: one of `calendar`, `tasks`, `notes`, `memory`, `search`,
   `web`, `flights`, `sites`, `skills`, `other`.
@@ -422,7 +435,8 @@ Everything waiting for the owner's Yes or No, whichever interface asked.
   `/sites confirm` takes, and the app never parses it.
 - `asked_in` is the interface where the change was asked (`OwnerInterface`); `turn_id` the chat
   turn that held it, or `null` (a command); `task_id` the task it changes, or `null`.
-- `preview` is code-rendered, untrusted parts cleaned; `null` under minimal replies.
+- `preview` is rendered by code from the held change's typed fields (untrusted parts cleaned,
+  never model text). It is always present, minimal replies or not.
 - `digest` names the exact held change (for `calendar`, the action's payload hash). The app sends
   it back with the answer, so what runs is what the owner saw.
 - An item can go at any time: answered in another interface, expired, or forgotten by a restart.
@@ -446,10 +460,16 @@ Everything waiting for the owner's Yes or No, whichever interface asked.
   task's `actions`), `declined` (nothing changed).
 - `reply` is the code-written result line, plain text.
 - **Bound to the owner and the change, once (R5.3).** A change held in one interface can be
-  confirmed in any other. The first answer wins and ends the others.
+  confirmed in any other. The first answer wins and ends the others. Surviving a restart is
+  optional.
+- **A site change in the app is a tap plus `digest`.** Telegram's rule of typing the code back
+  (D5.7) is replaced in the app by the tap and the digest, because the app is an authenticated
+  owner session (as the terminal's y/N is). The code never leaves the server.
 - A calendar `yes` makes the server issue the app's own confirmation token for that action and
   spend it in the same request (R5.2: each interface issues its own token, a new one supersedes
-  the old, one decision ends the others). The token never leaves the server.
+  the old, one decision ends the others). The token never leaves the server. The app and the
+  terminal both act as `cli`, so the channel alone cannot tell them apart; `pa.appserver` binds the
+  app's token to the app session.
 
 | Status | Category | When |
 |---|---|---|
@@ -469,6 +489,20 @@ reissues one. It uses an **app confirmation code**: the owner asks for a code on
 reads it there and types it back; only then does the server submit the exact approval through the
 router. There is no one-tap approve.
 
+**How the server spends the exact approval** (AD-38 H0 clarification 1). The clear nonce is kept
+only while the approval request is unsent; after that the database holds only its hash. So:
+
+- while the request notice is still unsent, the server submits the stored `/approve` line;
+- otherwise, it spends a one-use token it minted when it issued the app code, in the AD-30 12.2
+  button form, bound to the action ID, the payload hash, the owner and the channel. Minting it
+  supersedes the action's Telegram Confirm button; the typed Telegram line keeps working until one
+  decision is recorded.
+
+The `ApprovalService` entry point for `cli` in `exact` mode is H1b's change to
+`actions/approvals.py`, owned by the orchestrator. The one-use and payload-hash rules are
+unchanged: this is the approval AGENTS.md describes as "typed or given by the one-use button
+token".
+
 #### `GET /api/v1/approvals/{action_id}`
 
 The approval card of one action awaiting the owner's exact approval (an item of
@@ -480,8 +514,9 @@ The approval card of one action awaiting the owner's exact approval (an item of
  "expires_at": "2026-11-25T09:24:00Z"}
 ```
 
-- `label` is the capability's code label. `preview` is the inbox's code-rendered preview (`null`
-  under minimal replies, as in the inbox). `expires_at` is the action's own approval window.
+- `label` is the capability's code label. `expires_at` is the action's own approval window.
+- `preview` is rendered by code from the action's typed payload, never from model text. Unlike the
+  inbox's, it is always present, minimal replies or not: the owner never approves unseen.
 - `404` for an unknown action, another owner's, or one not awaiting an exact approval. A
   `confirm_token` calendar write is in `GET /api/v1/confirmations` instead.
 
@@ -498,7 +533,8 @@ The approval card of one action awaiting the owner's exact approval (an item of
 - The code is 6 characters from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no 0, O, 1, I or L), shown as
   `XXX-XXX`. Typed back, case, spaces and hyphens are ignored.
 - It is bound to the action ID, the payload hash the app sent (which must be the action's) and
-  **this session**. It lives two minutes, or until the action's own window ends if that is sooner,
+  **this session**. The session binding is `pa.appserver`'s, since the app and the terminal both
+  act as `cli` and the channel alone cannot tell them apart. It lives two minutes, or until the action's own window ends if that is sooner,
   and it is used once. A new code for the same action and session replaces the old one, which stops
   working.
 - It is never the nonce, a part of it or a button token, and nothing about it helps anyone build
@@ -608,9 +644,10 @@ activity line and the answer. There is never a second model user: `beside_run` i
 
 - Its questions are stored with `CLI_CHAT_ID`, so their interface is `terminal`: the reply is read
   in the terminal, and the stale apology goes only there (R2).
-- Its commands go through the same chat route (R4). The terminal-only verbs, `reissue` and
-  approving by ID with the code's last four characters stay in the terminal's own process and never
-  reach the API.
+- While `john run` runs, its commands go through the same chat route as its questions (R4, AD-38
+  H0 clarification 7), and a pasted `/approve` line is accepted there. The terminal-only verbs,
+  `reissue` and approving by ID with the code's last four characters stay in the terminal's own
+  process and never reach the API.
 - **When the API is unavailable**, the terminal says so in one typed sentence
   (`source_unavailable`), never a traceback and never a second model:
   - no `listening.json`, or a process ID in it that is not running;
@@ -626,19 +663,14 @@ activity line and the answer. There is never a second model user: `beside_run` i
 - **H1a.** Turn reads join `source_events` on the turn's `event_id` for its resource and call
   `interface_of`. `_fresh_questions`, `_answer_expired` and `unanswered` select by interface
   instead of excluding `CLI_CHAT_ID`. `_answer` skips every Telegram send for a `terminal` or `app`
-  turn: the reply, the private line, confirmations, held edits and typing. The ask path stops
-  needing a paired Telegram channel. The busy check and `record_owner_message` share one writer
-  transaction.
-- **H1b, the exact approval.** The clear nonce exists only while the approval request is unsent:
-  `build_inbox_view` recovers the line from the unsent notice. Once the request has reached
-  Telegram, the database holds only the nonce's hash and the line cannot be rebuilt. So H1b submits
-  the stored line when it exists. Otherwise it spends the approval with a one-use token minted on
-  the server when the code is issued, bound to the action ID and the payload hash: the AD-30 12.2
-  form of the exact owner approval, "given by the one-use button token". That new token supersedes
-  the action's Telegram Confirm button (R5.2), while the typed Telegram line keeps working until one
-  decision is recorded. It needs an `ApprovalService` entry point for the `cli` channel in `exact`
-  mode, an `actions/approvals.py` change inside H1b's contract column. The app codes themselves
-  live in `pa.appserver`, beside `Sessions`.
+  turn: the reply, the private line, confirmations, held edits and typing. App and terminal
+  questions join the one owner-first queue, oldest first, like Telegram's.
+- **H1b, the exact approval.** As "How the server spends the exact approval" above: the stored
+  line comes from the unsent notice (`build_inbox_view`), and the token from the new
+  `ApprovalService` entry point. The app codes and their session binding live in `pa.appserver`,
+  beside `Sessions`.
+- **H1c.** The pasted-`/approve` refusal for app sessions is decided on the router's parsed
+  command (its kind), never by matching the text.
 - **H1b, confirmations.** `ConfirmationBook` entries for held edits and site changes bind to
   (owner, change digest) instead of (owner, channel, chat). The book's code stays on the server,
   and `id` maps to the entry. Whether pending entries survive a restart is H1b's choice; the
