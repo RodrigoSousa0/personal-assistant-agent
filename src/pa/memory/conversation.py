@@ -34,6 +34,7 @@ from pa.core.models import (
     Job,
     JobKind,
     JobState,
+    OwnerInterface,
     RetentionState,
     RevisionAuthority,
     SourceEvent,
@@ -105,6 +106,20 @@ _STOPWORDS = frozenset(
 OWNER = "owner"
 ASSISTANT = "assistant"
 CLI_CHAT_ID = "john-cli"  # the resource of the owner's terminal messages; not a Telegram chat
+APP_CHAT_ID = "john-app"  # the resource of the owner's messages from the John AI app (AD-38 R1)
+
+
+def interface_of(resource_id: str) -> OwnerInterface:
+    """The interface an owner turn came from, read from its `source_events.resource_id` (AD-38
+    R1). The terminal and the app each store their turns under one fixed resource; every other
+    value is the paired Telegram control chat, whose ID is numeric, so neither fixed resource can
+    collide with it. The match is exact: the resource is written by code, never typed by anyone.
+    A reply's interface is its question's."""
+    if resource_id == CLI_CHAT_ID:
+        return OwnerInterface.TERMINAL
+    if resource_id == APP_CHAT_ID:
+        return OwnerInterface.APP
+    return OwnerInterface.TELEGRAM
 
 
 @dataclass(frozen=True, slots=True)

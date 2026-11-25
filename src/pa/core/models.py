@@ -141,6 +141,19 @@ class TrustedChannel(StrEnum):
     WORKER = "worker"
 
 
+class OwnerInterface(StrEnum):
+    """Which of the owner's three interfaces onto the one harness a turn came from (AD-38 R1).
+
+    Derived by code from the turn's stored resource (`pa.memory.conversation.interface_of`), never
+    read from a request field or from message text. It routes a reply back to where its question
+    was asked; it is not a trust level: the app and the terminal both act as `TrustedChannel.CLI`
+    (AD-36 section 3) and Telegram as `TrustedChannel.OWNER_CHAT`."""
+
+    TELEGRAM = "telegram"
+    TERMINAL = "terminal"
+    APP = "app"
+
+
 # Provider IDs of events that store an owner command's own text (for example a /correct
 # argument) on the control connection. They stay valid evidence for the fact they support,
 # but free-text retrieval never returns them as if they were source messages.

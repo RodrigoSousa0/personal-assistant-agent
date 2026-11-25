@@ -7,8 +7,13 @@
 >
 > - **Who builds what.** Rodrigo's side (the orchestrator) builds the Python routes in
 >   `src/pa/appserver/` and the harness wiring (chat, actions, approvals, the activity stream).
->   You build the screens in `app/` on the API contract (`docs/slices/APP-api-v1.md`), which gains
->   the new routes before they are built.
+>   You build the screens in `app/` on the API contract (`docs/slices/APP-api-v1.md`).
+> - **The contract for your chat, confirmation and approval screens is frozen** (AD-38 H0,
+>   25 November 2026): [APP-api-v1, "AD-38 additions"](APP-api-v1.md#ad-38-additions-chat-confirmations-approvals-the-terminal-session).
+>   It has sending a line and reading the reply by turn ID (polling, with the activity line), the
+>   history, the confirmations list, the approval card with its typed app confirmation code, and the
+>   terminal's login slot. Build on it now; each route answers `404` (`GET`) or `405` (`POST`) until the
+>   slice that builds it (H1a, H1b, H1c, H2a, H2b) lands. Where the sections below disagree with it, the contract wins.
 > - **Chat.** The app's question is an owner turn in the one owner-wide conversation, with the
 >   resource `john-app`; the supervisor's one chat agent configuration answers it and the app reads
 >   the reply back. No second agent, and the reply never goes to Telegram. The section "Chat in the
@@ -16,7 +21,7 @@
 > - **Approvals.** The app confirmation code described below is adopted (AD-38 R5.1): the server
 >   issues a short code bound to the action, its payload hash and the app session; the owner types
 >   it back; the app never reissues. Held edits will bind to the owner and the change, so they can
->   be confirmed in any interface.
+>   be confirmed in any interface. The exact shapes and refusals are in the contract section above.
 > - **New screens to plan for:** the follow-through trail of a task (a timeline from the message
 >   that created it to the receipt that closed it), where each memory item came from, and a preview
 >   of what "forget" will remove. Their view models come first, on Rodrigo's side.
@@ -33,7 +38,7 @@ Rodrigo; ask him to share it).
 | Piece | Where | State |
 |---|---|---|
 | Decision | [AD-36](../decisions/AD-36-john-ai-app.md) | adopted: home Wi-Fi with QR pairing, React 19 + Tailwind + KokonutUI, approvals in the app with a one-use code, sessions as bearer tokens |
-| API contract | [APP-api-v1](APP-api-v1.md) | session and reads frozen; actions and devices still to add |
+| API contract | [APP-api-v1](APP-api-v1.md) | session and reads frozen; chat, confirmations, approvals and the terminal session frozen by AD-38 H0 (routes not built yet); dedicated task actions and devices still to add |
 | App (APP-2) | `app/` (Node project), built into `src/pa/appserver/static/` | Today, Chat (not connected), Tasks with detail, Memory, More; desktop and phone; en and pt; 95 tests |
 | Server (APP-1) | `src/pa/appserver/`, started by `src/pa/ops/runtime.py` | inside `john run` on `127.0.0.1:8765`; `john app` sign-in; read API; reviewed twice |
 | Ledger | `docs/delivery/status.md`, section "The John AI app, APP-0 to APP-2" | gate counts, follow-ups, owner gates |
