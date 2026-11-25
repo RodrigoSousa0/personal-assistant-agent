@@ -1,5 +1,12 @@
 # Slice DR1a — owner tasks survive `/forget chat`; cancels and dismissals hit the right task
 
+> **Superseded in part by [DR1a-2](DR1a2-origin-and-author.md)** (design adopted by Rodrigo,
+> 25 November 2026). DR1a-2 keeps this slice's behaviour but stores "a task the owner created" as a
+> write-once `obligations.origin` column read through one view (migration 040) instead of the rule
+> inlined in migrations 037 and 038 and in `retention._staged_research_of`, and replaces
+> `ObligationLinkCommand.owner_authored` with `LinkAuthor`. This brief stays the record of what was
+> built and merged.
+
 ## Brief
 
 | Field | Value |
