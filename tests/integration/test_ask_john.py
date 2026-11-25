@@ -802,13 +802,17 @@ async def test_forget_chat_cancels_and_redacts_an_answer_that_was_not_sent_yet(
     models = Models(ask=lambda prompt: DENTIST_ANSWER)
     world = ask_world(prepared, models)
     async with running(world.supervisor):
-        # The answer and both retries are refused: provably not sent, so the gateway keeps the
-        # text for a retry, and after the last try the action is left holding it.
+        # The answer and both retries are refused: provably not sent. Since DR1b, giving up on a
+        # held answer cancels and redacts its stored action, so no text is left to forget; the
+        # forget below must still answer and leave nothing behind.
         world.fake.script["sendMessage"] = [lambda _r: failure(400, "Bad Request: refused")] * 3
         world.say("who is my dentist?")
         await settle(world, lambda: world.fake.count("sendMessage") >= 4, seconds=240)
         await world.vt.run_for(timedelta(seconds=40))
-        assert [row[1] for row in action_text_rows(world)] == ["known_not_sent"]
+        assert action_text_rows(world) == []
+        assert world.query(
+            "SELECT count(*) FROM actions WHERE redacted = 1 AND state = 'cancelled'"
+        ) == [(1,)]
 
         (done,) = await say_and_wait(world, "/forget chat confirm")
         assert done.startswith("Done.")
