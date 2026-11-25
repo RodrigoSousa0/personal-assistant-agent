@@ -1074,7 +1074,17 @@ def test_a_turn_that_touched_memory_is_never_recalled(rig: ChatRig, plan: dict[s
     [
         {"outcome": "answered"},
         {"outcome": "answered", "forgot": False, "tool_trace": [["calendar_read", None]]},
-        {"outcome": "answered", "owner_facts": {"state": "done", "saved": 0, "updated": 0}},
+        {
+            "outcome": "answered",
+            "owner_facts": {
+                "state": "done",
+                "saved": 0,
+                "updated": 0,
+                "evicted": 0,
+                "skipped": 0,
+                "reason": None,
+            },
+        },
     ],
     ids=["plain", "other_tools", "pass_saved_nothing"],
 )
@@ -1083,3 +1093,154 @@ def test_an_ordinary_owner_turn_is_still_recalled(rig: ChatRig, plan: dict[str, 
     rig.log.start_session(rig.ctx)
     pack, _ = build_pack(rig, "what was the gizmo plan?")
     assert quoted_texts(earlier_of(pack)) == [PLAN]
+
+
+# --- review fixes, round 2: fail closed on every outcome, an uncapped flag, sibling paths ---
+
+
+def reply_with(plan: dict[str, Any] | None) -> Any:
+    from pa.memory.conversation import Turn
+
+    return Turn(
+        seq=1,
+        session_id="s",
+        role="assistant",
+        text="Noted.",
+        created_at=rig_now(),
+        plan=plan,
+    )
+
+
+def rig_now() -> Any:
+    from datetime import UTC, datetime
+
+    return datetime(2026, 10, 25, 7, 0, tzinfo=UTC)
+
+
+def facts(**fields: Any) -> dict[str, Any]:
+    base = {"state": "done", "saved": 0, "updated": 0, "evicted": 0, "skipped": 0, "reason": None}
+    return {"owner_facts": {**base, **fields}}
+
+
+@pytest.mark.parametrize(
+    ("plan", "touched"),
+    [
+        # Provable no-ops: the pass did not read the message, or read it and wrote nothing.
+        (facts(state="skipped"), False),
+        (facts(), False),
+        (facts(state="failed", reason="budget_exhausted"), False),
+        (facts(state="failed", reason="given_up"), False),
+        # Anything that wrote, replaced, evicted, skipped an existing fact, or is unclear.
+        (facts(saved=1), True),
+        (facts(updated=1), True),
+        (facts(evicted=1), True),
+        (facts(skipped=1), True),
+        (facts(reason="note_cap"), True),
+        (facts(state="attempting"), True),
+        (facts(state="something_new"), True),
+        (facts(saved="1"), True),
+        (facts(saved=None), True),
+        ({"owner_facts": "done"}, True),
+        ({"owner_facts": {"state": "done"}}, True),
+        # The turn's own marks.
+        ({"memory_written": True}, True),
+        ({"forgot": True}, True),
+        ({"tool_trace": [["memory", None]]}, True),
+        ({"tool_trace": [["calendar_read", None]], "memory_written": False}, False),
+        (None, False),
+        ({"outcome": "answered"}, False),
+    ],
+)
+def test_every_owner_facts_outcome_counts_as_memory_touched_unless_it_is_a_provable_no_op(
+    plan: dict[str, Any] | None, touched: bool
+) -> None:
+    from pa.agents.chat_context import memory_was_written
+
+    assert memory_was_written(reply_with(plan)) is touched
+
+
+def test_a_memory_call_past_the_trace_cap_still_marks_the_turn_and_the_plan() -> None:
+    """`tool_trace` keeps the first `MAX_TRACE` calls only, so the plan relies on the flag."""
+    from pa.agents.chat import diagnostics
+    from pa.agents.chat_context import memory_was_written
+    from pa.agents.chat_state import MAX_TRACE, TurnState
+
+    state = TurnState("turn_x", "msg_x", rig_now())
+    for _ in range(MAX_TRACE + 5):
+        state.trace("calendar_read", None)
+    assert state.memory_touched is False
+    state.trace("memory", None)  # the 30th call: past the cap
+    assert len(state.tool_trace) == MAX_TRACE and ("memory", None) not in state.tool_trace
+    plan = diagnostics(state, [], None)
+    assert plan["memory_written"] is True
+    assert memory_was_written(reply_with(plan)) is True
+    clean = TurnState("turn_y", "msg_y", rig_now())
+    clean.trace("calendar_read", None)
+    assert diagnostics(clean, [], None)["memory_written"] is False
+
+
+async def test_a_turn_that_called_the_memory_tool_is_marked_in_its_stored_plan(
+    rig: ChatRig,
+) -> None:
+    source = rig.message("owner_msg", "change my tea note")
+    rig.seed_note("Owner likes tea", source)
+    script = Script(
+        [Call("memory", {"action": "update", "note": "N1", "text": "Owner likes mint tea"}), "ok"]
+    )
+    asked = await ask(rig, script, "I like mint tea now gizmo")
+    assert asked.reply is not None and (asked.reply.plan or {}).get("memory_written") is True
+    plain = await ask(rig, Script(["ok"]), "hello there gizmo")
+    assert plain.reply is not None and (plain.reply.plan or {}).get("memory_written") is False
+
+
+def test_owner_chat_turns_are_never_found_by_the_message_search_or_the_chunk_index(
+    rig: ChatRig,
+) -> None:
+    """Sibling paths: `owner_command:` events are excluded in the lexical scope
+    (`pa.memory.retrieval._scope`) and in the chunk index, so an owner turn cannot be recalled
+    through `search (messages)` or the typed-memory index either."""
+    say(rig, "the quokka vault number for topic3 is 4711")
+    pack, _ = build_pack(rig, "what is the quokka vault for topic3?")
+    assert "Messages: none matched" in section_text(pack, "retrieval")
+    from pa.core.models import RetrievalQuery
+
+    result = rig.env.retriever.search(  # type: ignore[union-attr]  # the rig always has one
+        rig.ctx,
+        RetrievalQuery(
+            connection_ids=(CONTROL_CONN, SOURCE_CONN),
+            cutoff=rig.clock.now(),
+            query="quokka vault",
+            limit=5,
+            excerpt_chars=80,
+        ),
+    )
+    assert result.excerpts == ()
+    rows = rig.rows(
+        "SELECT 1 FROM retrieval_chunks WHERE owner_id = ? AND text LIKE '%quokka%'",
+        rig.ctx.owner_id,
+    )
+    assert rows == []
+
+
+def test_owner_chat_turns_are_never_indexed_as_chunks(tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from pa.memory.chunk_index import ChunkQuery, Corpus
+    from tests.integration.memory_support import T0, build_mem_world
+
+    world = build_mem_world(tmp_path, dense=False)
+    try:
+        world.chat.say("the quokka vault number for topic3 is 4711")
+        world.chunks.index_missing_personal(world.ctx)
+        found = world.chunks.search(
+            world.ctx,
+            ChunkQuery(
+                corpora=(Corpus.PERSONAL,),
+                query="quokka vault number",
+                cutoff=T0 + timedelta(days=30),
+                now=T0,
+            ),
+        )
+        assert found.hits == ()
+    finally:
+        world.store.close()

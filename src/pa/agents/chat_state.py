@@ -108,6 +108,9 @@ class TurnState:
     on_activity: Callable[[str, str | None], None] | None = None
     counters: dict[str, int] = field(default_factory=dict)
     forgot: bool = False  # a memory `forget` succeeded this turn (the owner-facts pass keys on it)
+    # The `memory` tool was called this turn, whatever came of it. Unlike `tool_trace` it is
+    # not capped, so the stored plan can always say the turn touched memory (MEM-1).
+    memory_touched: bool = False
     tool_calls: int = 0
     loaded_skills: set[str] = field(default_factory=set)
     # Owner-added servers whose tools `skill view` revealed this turn (D11.7f): a set of its own,
@@ -272,6 +275,8 @@ class TurnState:
         return False
 
     def trace(self, tool: str, category: str | None) -> None:
+        if tool == "memory":
+            self.memory_touched = True
         if len(self.tool_trace) < MAX_TRACE:
             self.tool_trace.append((tool, category))
         if self.on_activity is not None:

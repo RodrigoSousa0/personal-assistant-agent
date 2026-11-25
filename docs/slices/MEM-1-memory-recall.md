@@ -824,6 +824,16 @@ a message the background pass has not read yet (no `owner_facts` mark) is still 
 has. Security L1: the digest row label is now `cites an owner message`. Brief corrections: item 14
 wording, accepted limits and follow-ups above.
 
+Round 2: `memory_was_written` now fails closed. Every owner-facts outcome counts as touched unless it
+is provably a no-op (a `skipped` mark, or a `done` or `failed` mark with `saved`, `updated`,
+`evicted` and `skipped` all zero and no `reason` on `done`); an unknown state or a malformed count is
+touched. `tool_trace` is capped at `MAX_TRACE` (24), so `TurnState.memory_touched` (set in `trace()`
+for any `memory` call) is stored as `memory_written` in the plan and read first; the trace stays a
+fallback. Owner chat turns (`owner_command:` events) are excluded from the lexical scope
+(`pa.memory.retrieval._scope`) and from the chunk index, pinned by two tests, so `search(messages)`
+and the typed-memory index cannot reach them. Open window: a reply with no `owner_facts` mark yet
+(the pass has not read it) is not treated as touched.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

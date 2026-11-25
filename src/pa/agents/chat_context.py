@@ -256,32 +256,47 @@ def _reply_lines(text: str, plan: dict[str, object] | None) -> list[str]:
 
 
 def memory_was_written(reply: Turn | None) -> bool:
-    """True when the stored plan of a reply says its turn touched memory: the chat model called
-    the `memory` tool (update, forget, pin), the turn forgot something, or the background pass
-    saved or updated a note or profile line from the message (or is still reading it). It reads
-    the plan's structure only (tool names, flags and counts), never a word of the text.
+    """True unless the stored plan of a reply provably says its turn did not touch memory.
 
-    The earlier lane skips such a turn for good. What the owner asked John to remember lives in
-    notes, which are curated and forgettable; once a note is forgotten the message that caused it
-    must not come back through recall, in any session or to the hosted model. The marks sit in
-    the reply's own plan, so they survive the note's deletion."""
+    Fail closed: when the plan is unclear the turn counts as touched. It is touched when the plan's
+    `memory_written` flag is set (the `memory` tool was called; the flag is not capped like the
+    trace), `forgot` is set, the trace names the `memory` tool (a fallback for plans written
+    before the flag), or the background owner-facts pass left any outcome but a no-op: a mark that
+    is `attempting`, a state this code does not know, a count that is not a non-negative integer,
+    or any of `saved`, `updated`, `evicted` or `skipped` above zero (a skipped item is a fact that
+    already existed), or a `reason` on a `done` mark. Only a `skipped` mark (the message was too
+    short to read) and a `done` or `failed` mark with all four counts at zero are no-ops. A reply
+    with no `owner_facts` mark yet has not been read; it is not treated as touched, which is the
+    one open window (the pass reads a message soon after it is answered).
+
+    It reads the plan's structure only (tool names, flags and counts), never a word of the text.
+    The earlier lane skips such a turn for good: what the owner asked John to remember lives in
+    notes, which are curated and forgettable, and once one is forgotten the message that caused it
+    must not come back through recall, in any session or to the hosted model."""
     plan = None if reply is None else reply.plan
     if not plan:
         return False
-    if plan.get("forgot"):
+    if plan.get("memory_written") or plan.get("forgot"):
         return True
     trace = plan.get("tool_trace")
     if isinstance(trace, list) and any(
         isinstance(entry, (list, tuple)) and entry and entry[0] == "memory" for entry in trace
     ):
         return True
-    facts = plan.get("owner_facts")
-    if not isinstance(facts, dict):
+    if "owner_facts" not in plan:
         return False
-    counts = (facts.get("saved"), facts.get("updated"))
-    return facts.get("state") == "attempting" or any(
-        isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in counts
-    )
+    facts = plan["owner_facts"]
+    if not isinstance(facts, dict):
+        return True
+    state = facts.get("state")
+    counts = [facts.get("saved"), facts.get("updated"), facts.get("evicted"), facts.get("skipped")]
+    if state == "skipped":
+        return False  # too short to read: the pass wrote nothing
+    if state not in ("done", "failed"):
+        return True
+    if any(not isinstance(n, int) or isinstance(n, bool) or n != 0 for n in counts):
+        return True
+    return state == "done" and facts.get("reason") is not None
 
 
 def fenced(marker: str, name: str, lines: Sequence[str]) -> str:
