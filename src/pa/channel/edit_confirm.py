@@ -55,10 +55,12 @@ from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, l
 from pa.channel.result_lines import (
     DECLINED_REASON,
     NEEDS_CONFIRMATION_REASON,
+    due_line,
     needs_confirmation_line,
     not_done,
     object_line,
     task_added_line,
+    titled,
 )
 from pa.channel.transport_language import DEFAULT_LANGUAGE
 from pa.core.canonical import payload_hash
@@ -69,6 +71,7 @@ from pa.core.models import (
     DispatchOutcome,
     Obligation,
     ObligationState,
+    StepState,
     TimeWindow,
     TrustedContext,
 )
@@ -77,8 +80,9 @@ from pa.db.codec import from_text, to_text
 from pa.db.store import Store
 from pa.memory.conversation import ConversationLog
 from pa.memory.notes import Note, NoteSource, OwnerNotes
-from pa.obligations.reminders import snooze_reminder
+from pa.obligations.reminders import follow_up_time, snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_open
+from pa.obligations.steps import StepService
 from pa.ops.logging import log_activity
 from pa.web.confirm import Binding, ConfirmationBook
 
@@ -113,14 +117,31 @@ class EditKind(StrEnum):
     TASK_SNOOZE = "task_snooze"
     TASK_ACCEPT = "task_accept"
     TASK_DISMISS = "task_dismiss"
+    # AD-37 (TV2-a): the owner's edits a chat turn may ask for.
+    TASK_RESCHEDULE = "task_reschedule"
+    TASK_WAIT = "task_wait"
+    TASK_RESUME = "task_resume"
+    TASK_STEP_DONE = "task_step_done"
     NOTE_UPDATE = "note_update"
     NOTE_FORGET = "note_forget"
     NOTE_PIN = "note_pin"
     NOTE_UNPIN = "note_unpin"
 
 
+# The held task changes. Every kind added here is applied by `_apply_task`: the first group pins
+# the task's revision (`HeldEdit.revision`); a step change pins the step instead (`step_id` and
+# `step_revision`), because a step change never moves the task's revision.
 TASK_KINDS = frozenset(
-    {EditKind.TASK_DONE, EditKind.TASK_SNOOZE, EditKind.TASK_ACCEPT, EditKind.TASK_DISMISS}
+    {
+        EditKind.TASK_DONE,
+        EditKind.TASK_SNOOZE,
+        EditKind.TASK_ACCEPT,
+        EditKind.TASK_DISMISS,
+        EditKind.TASK_RESCHEDULE,
+        EditKind.TASK_WAIT,
+        EditKind.TASK_RESUME,
+        EditKind.TASK_STEP_DONE,
+    }
 )
 
 
@@ -130,9 +151,12 @@ class HeldEdit:
 
     `target` is the obligation or note ID (empty for a new task); `revision` the target's revision
     when the owner was shown it (an obligation's revision, `note_revision` of a note). `text` is
-    the new note text or the new task's title; `when` the snooze time (RFC 3339 UTC) or the new
-    task's due (the `TimeWindow` as JSON). `preview` is written by code from those fields. Every
-    value comes from the tool's own validation and the store, never from a model as such."""
+    the new note text or the new task's title; `when` the snooze time (RFC 3339 UTC), the time a
+    waiting task asks again (empty for the default), or the new task's or rescheduled task's due
+    (the `TimeWindow` as JSON). A held step change names the step by `step_id` and the step's own
+    `revision` at the time the owner was asked (`step_revision`), and leaves `revision` empty.
+    `preview` is written by code from those fields. Every value comes from the tool's own
+    validation and the store, never from a model as such."""
 
     kind: EditKind
     target: str = ""
@@ -146,6 +170,8 @@ class HeldEdit:
     connection_id: str = ""
     chat_id: str = ""
     at: str = ""
+    step_id: str = ""
+    step_revision: str = ""
 
     def digest(self) -> str:
         fields = asdict(self)
@@ -192,11 +218,67 @@ def _current_note(ctx: TrustedContext, notes: OwnerNotes, edit: HeldEdit) -> Not
     return found
 
 
+def _apply_step(
+    ctx: TrustedContext, store: Store, edit: HeldEdit, now: datetime, language: str | None
+) -> list[str]:
+    """A held `step_done`: the step the owner was asked about, by its ID, and only if its own
+    revision is still the one they saw (`stale_revision` otherwise, even when the task did not
+    move). The task's revision is not compared: a step change never moves it, so a task that moved
+    for another reason leaves the owner's tick valid."""
+    try:
+        step_revision = int(edit.step_revision)
+    except ValueError:
+        raise PaError(ErrorCategory.STALE_REVISION, "the held step has no revision") from None
+    change = StepService(store).mark_pinned(
+        ctx,
+        edit.step_id,
+        expected_revision=step_revision,
+        state=StepState.DONE,
+        now=now,
+        obligation_id=edit.target,
+    )
+    found = ObligationService(store).get_obligation(ctx, edit.target)
+    if found is None:
+        raise PaError(ErrorCategory.STALE_REVISION, "that task no longer exists")
+    return [
+        titled(Marker.DONE, "step_marked_done", found.title, language)
+        .add(f" ({change.step.ordinal})")
+        .record()
+    ]
+
+
 def _apply_task(
     ctx: TrustedContext, store: Store, edit: HeldEdit, now: datetime, language: str | None
 ) -> list[str]:
+    if edit.kind is EditKind.TASK_STEP_DONE:
+        return _apply_step(ctx, store, edit, now, language)
     service = ObligationService(store)
     task = _current_task(ctx, store, edit)
+    if edit.kind is EditKind.TASK_RESCHEDULE:
+        moved = service.reschedule(
+            ctx,
+            task.obligation_id,
+            due=TimeWindow.model_validate_json(edit.when),
+            expected_revision=task.revision,
+            now=now,
+        )
+        return [due_line("task_rescheduled", moved.title, moved.due, language)]
+    if edit.kind is EditKind.TASK_WAIT:
+        asked = from_text(edit.when) if edit.when else None
+        waiting = service.wait_external(
+            ctx, task.obligation_id, follow_up_at=asked, expected_revision=task.revision, now=now
+        )
+        return [
+            object_line(
+                "task_waiting",
+                waiting.title,
+                language,
+                when=follow_up_time(ensure_utc(now), waiting.due, asked),
+            )
+        ]
+    if edit.kind is EditKind.TASK_RESUME:
+        resumed = service.resume(ctx, task.obligation_id, expected_revision=task.revision, now=now)
+        return [object_line("task_resumed", resumed.title, language)]
     if edit.kind is EditKind.TASK_DONE:
         if task.state not in COMPLETABLE_STATES:
             raise PaError(ErrorCategory.INVALID_INPUT, f"that task is {task.state.value}")

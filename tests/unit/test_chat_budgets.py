@@ -203,10 +203,29 @@ def test_search_gains_the_chats_scope_and_no_history_scope() -> None:
     assert scope["enum"] == ["messages", "memory", "sites", "tasks", "chats"]
 
 
-def test_the_core_schemas_stay_inside_the_split_with_the_next_slice() -> None:
-    """MEM-1 spends 6 tokens; the rest of the 2,000 belongs to the slice that edits the task
-    actions, so the core schemas may not grow past the measured 1,967 here."""
-    assert schema_tokens(tool_definitions()) <= CORE_SCHEMA_CEILING_AFTER_MEM1
+# MEM-1 spent 6 tokens and left the rest of the 2,000 to the slice that edits the task actions
+# (TV2-a, below), which is why this ceiling no longer caps the whole schema.
+
+
+# --- TV2-a: `task_update` grows by four actions in the 33 tokens MEM-1 left --------------------
+
+TASK_UPDATE_ACTIONS = [
+    "done", "snooze", "accept", "dismiss", "reschedule", "wait", "resume", "step_done",
+]  # fmt: skip
+
+
+def test_task_update_gains_four_actions_and_no_parameter_within_the_33_tokens_left() -> None:
+    """TV2-a: the core schemas were 1,967 of 2,000 after MEM-1. The four actions fit by reusing
+    `until` (the owner's words for a time, the step number for `step_done`); a separate `step`
+    parameter would cost 18 tokens more and not fit. `/remind` is not a chat action."""
+    update = next(d for d in tool_definitions() if d.name == "task_update")
+    props = update.parameters_json_schema["properties"]
+    assert props["action"]["enum"] == TASK_UPDATE_ACTIONS
+    assert set(props) == {"task", "action", "until"}
+    assert "remind" not in TASK_UPDATE_ACTIONS
+    total = schema_tokens(tool_definitions())
+    assert CORE_SCHEMA_CEILING_AFTER_MEM1 < total <= SCHEMA_BUDGET
+    assert total - CORE_SCHEMA_CEILING_AFTER_MEM1 <= 33
 
 
 def test_the_recall_sections_take_room_inside_the_pack_not_beside_it() -> None:

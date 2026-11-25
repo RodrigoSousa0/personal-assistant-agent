@@ -56,9 +56,11 @@ from pa.core.models import (
     ObligationState,
     TimeWindow,
     TrustedContext,
+    step_progress,
 )
 from pa.core.results import PaError
 from pa.db.codec import from_text, to_text
+from pa.db.obligation_steps import StepRepository
 from pa.db.retention import dropped_text_notes
 from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
@@ -138,6 +140,10 @@ class TaskItem:
     due_prefix: str  # "" or "by "
     uncertain: bool
     title: str  # already safe text; empty when titles are hidden
+    # Steps done of the steps that count (a skipped one does not); both 0 when the task has none.
+    # `tasks_to_json` does not carry them, so the scripts' schema 1 stays what it was.
+    steps_done: int = 0
+    steps_total: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,9 +185,16 @@ def build_tasks_view(
     show_all: bool = False,
 ) -> TasksView:
     everything = [o for o in ObligationService(store).list_obligations(ctx) if is_open(o.state)]
+    progress = {
+        oid: step_progress(found)
+        for oid, found in StepRepository(store.db)
+        .steps_by_obligation(ctx, [o.obligation_id for o in everything])
+        .items()
+    }
 
     def item(o: Obligation) -> TaskItem:
         due, prefix = _due_of(o.due)
+        done, counted = progress.get(o.obligation_id, (0, 0))
         return TaskItem(
             obligation_id=o.obligation_id,
             state=o.state.value,
@@ -189,6 +202,8 @@ def build_tasks_view(
             due_prefix=prefix,
             uncertain=o.due.uncertain,
             title="" if minimal else safe_text(o.title),
+            steps_done=done,
+            steps_total=counted,
         )
 
     proposed = sorted(
@@ -229,6 +244,9 @@ class WhyView:
     revision: int
     # How many of the messages have no text any more (retention, AD-31); 0 for most.
     texts_dropped: int = 0
+    # Steps done of the steps that count; both 0 when the task has none. Not in `why_to_json`.
+    steps_done: int = 0
+    steps_total: int = 0
 
 
 def build_why_view(
@@ -242,6 +260,9 @@ def build_why_view(
         seen.setdefault(ref.source_event_id, ref.observed_at)
     due, prefix = _due_of(obligation.due)
     found = pending_actions(store, ctx, obligation.obligation_id, now)
+    done, counted = step_progress(
+        StepRepository(store.db).list_steps(ctx, obligation.obligation_id)
+    )
     return WhyView(
         obligation_id=obligation.obligation_id,
         state=obligation.state.value,
@@ -256,6 +277,8 @@ def build_why_view(
         titles_hidden=minimal,
         revision=obligation.revision,
         texts_dropped=len(dropped_text_notes(store, ctx, [EventId(e) for e in seen])),
+        steps_done=done,
+        steps_total=counted,
     )
 
 

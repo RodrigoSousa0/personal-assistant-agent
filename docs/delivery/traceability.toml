@@ -1172,8 +1172,37 @@ tests = [
 
 [tasks."TV2-a"]
 decision = "docs/decisions/AD-37-tasks-v2-and-visible-agents.md"
-status = "not_started"
-gap = "AD-37 sections 1 and 2, brief docs/slices/TV2-a-task-edits-and-steps.md: kind templates seeded when a new revision leaves an obligation active (no backfill), the owner's step service, the owner edits /due /rename /wait /resume /remind /step /plan with revision compare-and-set and re-derived reminders, the waiting_external follow-up (only follow-up and /remind jobs delivered while waiting, at most 5 pending /remind jobs), progress in /why and /tasks, chat task_update reschedule wait resume step_done with D4.20 holds (a held step pins its step revision), _owner_engaged counting owner steps and steps not in todo. Starts after DR1a, DR1b and DR1c merge."
+status = "fixture_done"
+code = [
+    "src/pa/obligations/steps.py",
+    "src/pa/obligations/service.py",
+    "src/pa/obligations/reminders.py",
+    "src/pa/channel/owner_router.py",
+    "src/pa/channel/commands.py",
+    "src/pa/channel/notifications.py",
+    "src/pa/channel/edit_confirm.py",
+    "src/pa/channel/result_lines.py",
+    "src/pa/channel/owner_text.py",
+    "src/pa/channel/inbound.py",
+    "src/pa/agents/chat_tools.py",
+    "src/pa/cli/session.py",
+    "src/pa/cli/program.py",
+    "src/pa/cli/parser.py",
+    "src/pa/cli/voice.py",
+    "src/pa/cli/views.py",
+    "src/pa/cli/screens.py",
+]
+tests = [
+    "tests/integration/test_task_edits_service.py",
+    "tests/integration/test_task_edit_commands.py",
+    "tests/integration/test_task_waiting_reminders.py",
+    "tests/integration/test_chat_task_edits.py",
+    "tests/integration/test_task_views_steps.py",
+    "tests/integration/test_command_parity.py",
+    "tests/unit/test_task_due_target.py",
+    "tests/unit/test_chat_budgets.py",
+]
+gap = "AD-37 sections 1 and 2, brief docs/slices/TV2-a-task-edits-and-steps.md, verified on synthetic fixtures with scripted models only, no live account and no real model: kind templates seeded whenever a new revision leaves a task active (no backfill), the owner's step service (compare-and-set on the step's own revision, no obligation revision, no F4 cascade), the owner edits /due /rename /wait /resume /remind /step /plan with revision compare-and-set and reminders derived again, the waiting_external follow-up (a waiting task delivers only its follow-up and /remind jobs; at most 5 pending /remind jobs carried across revisions), progress in /why, /tasks and the terminal screens, chat task_update reschedule wait resume step_done with D4.20 holds (a held step_done pins its step id and step revision, not the task's), _owner_engaged counting /remind jobs, owner steps and steps not in todo. task_update's schema changed: 8 actions, no new parameter (the step number rides in until), core schemas 1,967 to 2,000 of 2,000 tokens and the skill-read room 747 to 714 of 700, so the integration owner reruns tests/local/test_chat_local.py three times. NOT DONE or owed: no model-facing text teaches the step number in until (john.agent.md is out of this slice's paths; the 4B model's choice of the new actions is unmeasured); the new commands have no bare-command guidance (a bare /due gets the generic refusal); /due, /rename, /wait and /resume move the task's revision on purpose (the F4 cost, the revision split is a follow-up); Telegram's own command menu was not extended."
 
 [tasks."TV2-b"]
 decision = "docs/decisions/AD-37-tasks-v2-and-visible-agents.md"

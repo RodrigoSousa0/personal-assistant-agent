@@ -5,11 +5,17 @@
   <ESC>[1m/tasks<ESC>[0m                 Your open tasks and the ones John AI proposes
   <ESC>[1m/why<ESC>[0m <task>            Why a task exists: evidence and next step
   <ESC>[1m/inbox<ESC>[0m                 Approvals waiting for you
+  <ESC>[1m/plan<ESC>[0m <task>           The steps of a task and how far along it is
 <ESC>[1;36mDecide<ESC>[0m
   <ESC>[1m/accept<ESC>[0m <task>         Keep a proposed task
   <ESC>[1m/dismiss<ESC>[0m <task>        Drop a proposed task
   <ESC>[1m/done<ESC>[0m <task>           Mark one of your tasks as finished
   <ESC>[1m/snooze<ESC>[0m <task> <when>  Move the reminder of one of your tasks
+  <ESC>[1m/due<ESC>[0m <task> <when>     Change when one of your tasks is due
+  <ESC>[1m/rename<ESC>[0m <task> <text>  Give one of your tasks another title
+  <ESC>[1m/remind<ESC>[0m <task> <when>  One more reminder for a task, at a time you pick
+  <ESC>[1m/wait<ESC>[0m <task>           A task waits for someone else
+  <ESC>[1m/step<ESC>[0m <task> <step>    Tick off, skip or add a step of a task
   <ESC>[1m/approve<ESC>[0m <approval>    Approve an action, after you have seen it
   <ESC>[1m/deny<ESC>[0m <approval>       Refuse an action
   <ESC>[1m/reissue<ESC>[0m <approval>    New approval code when the old one is lost
@@ -22,7 +28,7 @@
   <ESC>[1m/sources<ESC>[0m [source]      What John AI reads, and what it cannot see
   <ESC>[1m/mcp<ESC>[0m [server]          Tools from other programs (MCP servers)
   <ESC>[1m/pause<ESC>[0m <source>        Stop reading a source, for example gmail
-  <ESC>[1m/resume<ESC>[0m <source>       Start reading it again
+  <ESC>[1m/resume<ESC>[0m <source>       Start reading it again, or take a waiting task back
   <ESC>[1m/skills<ESC>[0m [skill]        The skills John AI has; turn one on or off
   <ESC>[1m/memory<ESC>[0m [forget <id>]  What John AI remembers; forget, pin or unpin one
   <ESC>[1m/sites<ESC>[0m                 Web sites John AI may read: list, add, remove
