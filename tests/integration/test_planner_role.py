@@ -702,10 +702,22 @@ async def test_a_plan_for_one_owner_reads_and_writes_only_that_owners_steps(stor
 async def test_another_owners_task_is_refused_with_no_call_and_no_write(store: Store) -> None:
     mine = make_task(store, owner=OWNER, message="m1")
     scripted = Planner()
+    real = episode(store, mine)  # the preparation's episode exists under the real owner
     run = await plan(store, scripted, mine, owner=OTHER)  # a context that is not the task's owner
     assert scripted.calls == 0 and run is not None and run.status is RunStatus.FAILED
     assert run.failure is not None and run.failure.category is ErrorCategory.INVALID_INPUT
     assert steps_of(store, mine) == ()
+    # nothing was created or recorded under the wrong owner, and the real owner's episode is intact
+    with closing(connect(store.db.path, read_only=True)) as conn:
+        assert (
+            conn.execute("SELECT COUNT(*) FROM episodes WHERE owner_id = ?", (OTHER,)).fetchone()[0]
+            == 0
+        )
+        assert (
+            conn.execute("SELECT COUNT(*) FROM runs WHERE owner_id = ?", (OTHER,)).fetchone()[0]
+            == 0
+        )
+    assert episode(store, mine) == real and planner_runs(store) == []
 
 
 async def test_planner_steps_hold_no_text_and_outlive_the_erasure_of_the_source(
@@ -1024,3 +1036,130 @@ async def test_a_tool_free_request_through_the_wrapper_is_accepted_by_the_local_
     assert body["response_format"]["type"] == "json_schema"
     assert body["max_tokens"] == 384
     await client.close()
+
+
+# --- review fixes: a guarded model, nothing raises, one call per revision across a crash ---------
+
+
+async def test_an_unguarded_model_is_a_typed_failure_with_no_request(store: Store) -> None:
+    from pydantic_ai.models.wrapper import WrapperModel
+
+    task = make_task(store)
+    scripted = Planner()
+    unguarded = WrapperModel(scripted.build())  # a class the guard does not admit
+    run = await plan(store, unguarded, task)
+
+    assert scripted.calls == 0 and run is not None and run.model_calls == 0
+    assert run.status is RunStatus.FAILED
+    assert run.failure is not None and run.failure.category is ErrorCategory.PERMISSION_DENIED
+    assert steps_of(store, task) == () and episode(store, task).calls_used == 0
+
+
+async def test_a_database_error_in_the_final_write_is_a_typed_outcome_and_never_a_second_call(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The call was made and charged; the run fails before the update. The outcome is typed, a
+    "started" row is left behind, and a restart finds it: that revision is never planned again."""
+    import sqlite3
+
+    task = make_task(store)
+    scripted = Planner()
+    real_record = planner_module._record  # pyright: ignore[reportPrivateUsage]
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(planner_module, "_record", broken)
+    run = await plan(store, scripted, task)
+
+    assert scripted.calls == 1 and run is not None and run.status is RunStatus.FAILED
+    assert run.failure is not None and run.failure.category is ErrorCategory.VERIFIER_FAILED
+    assert steps_of(store, task) == ()
+    (left,) = planner_runs(store)
+    assert left.status is RunStatus.UNKNOWN  # the "started" row, never updated
+    assert left.failure_stage == plan_stage(task.obligation_id, task.revision)
+    assert already_planned(store, ctx(), task.obligation_id, task.revision)
+
+    monkeypatch.setattr(planner_module, "_record", real_record)
+    assert await plan(store, scripted, task) is None  # the restart
+    assert scripted.calls == 1 and len(planner_runs(store)) == 1
+
+
+async def test_a_database_error_before_the_call_is_typed_too(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    task = make_task(store)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(planner_module.StepRepository, "list_steps", broken)
+    scripted = Planner()
+    run = await plan(store, scripted, task)
+    assert scripted.calls == 0 and run is not None and run.status is RunStatus.FAILED
+
+
+async def test_a_completed_run_replaces_its_started_row(store: Store) -> None:
+    task = make_task(store)
+    await plan(store, Planner(), task)
+    (only,) = planner_runs(store)  # one row, updated in place: never a started row and a final one
+    assert only.status is RunStatus.COMPLETED and only.model_calls == 1
+
+
+async def test_a_planner_that_cannot_write_its_run_still_lets_the_notice_go_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+    from datetime import timedelta
+
+    from tests.integration.test_run_prepares import (
+        Model,
+        prepared_notices,
+        query,
+        settle,
+        world,
+    )
+    from tests.integration.test_run_supervisor import running
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(planner_module, "_record", broken)
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build())
+    async with running(rig.supervisor(planner_owner())):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+        await rig.vt.run_for(timedelta(minutes=10))
+
+    assert len(prepared_notices(channel)) == 1
+    assert scripted.calls.count("planner") == 1  # not asked again on later ticks
+    assert query(rig.db, "SELECT status FROM runs WHERE prompt_version = 'plan-v1'") == [
+        ("unknown",)
+    ]
+    assert query(rig.db, "SELECT status FROM runs WHERE prompt_version = 'prepare-v1'") == [
+        ("completed",)
+    ]
+
+
+async def test_a_started_row_is_ignored_by_every_reader_of_runs(store: Store) -> None:
+    from pa.ops import prepare as prepare_module
+
+    task = make_task(store)
+    before = (
+        sorted(prepare_module._candidates(ctx(), store)),  # pyright: ignore[reportPrivateUsage]
+        prepare_module._attempts_used(store, ctx(), task),  # pyright: ignore[reportPrivateUsage]
+        prepare_module._research_attempts(store, ctx(), task),  # pyright: ignore[reportPrivateUsage]
+    )
+    budget = episode(store, task)
+    planner_module._write_started(  # pyright: ignore[reportPrivateUsage]
+        store, ctx(), Planner().build(), task, budget, T0, 100
+    )
+    after = (
+        sorted(prepare_module._candidates(ctx(), store)),  # pyright: ignore[reportPrivateUsage]
+        prepare_module._attempts_used(store, ctx(), task),  # pyright: ignore[reportPrivateUsage]
+        prepare_module._research_attempts(store, ctx(), task),  # pyright: ignore[reportPrivateUsage]
+    )
+    assert after == before and after[1] == after[2] == 0
+    assert already_planned(store, ctx(), task.obligation_id, task.revision)

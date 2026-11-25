@@ -1016,12 +1016,14 @@ def test_an_episode_over_its_time_budget_is_recorded_as_such_not_crashed(
     ]
 
 
-def test_an_episode_over_its_call_budget_is_recorded_as_such_not_crashed(
+def test_a_specialist_that_keeps_reading_stops_at_its_own_limits_and_is_recorded_not_crashed(
     tmp_path: Path, manifests: tuple[CaseManifest, ...], chats: dict[str, FixtureChat]
 ) -> None:
-    """A triage that needs two repairs (3 calls) and a specialist that keeps reading the context
-    (its own request and tool limits stop it at the fifth call) use the episode's whole 8 calls and
-    no more: code routes straight to the specialist, so there is no orchestrator hop to spend."""
+    """A triage that needs two repairs (3 calls) and a specialist that keeps reading the context:
+    the specialist's own request and tool limits stop it at its fifth call, so the run ends at 8
+    calls as a typed `budget_exhausted` record, not a crash. This exercises the specialist's own
+    limits; the shared 8-call episode cap is proven by the planner budget tests in
+    `test_planner_role.py` (`test_the_planner_never_takes_the_eighth_call_past_the_cap`)."""
     calls = {"triage": 0}
 
     def flaky_triage(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:

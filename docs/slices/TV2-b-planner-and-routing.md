@@ -151,7 +151,9 @@ same episode, with one call per revision.
      included (`RunOutcome` and the `runs` table allow a stage on a completed run).
    - `job_id` and `window_id` are empty.
    - The "already planned" lookup is on (owner, `plan-v1`, stage), which the 035 index
-     `runs_owner_prompt_stage` serves.
+     `runs_owner_prompt_stage` serves. A "started" row (status `unknown`, written before the call and
+     updated in place afterwards) counts as planned: one left behind by a crash is final for that
+     revision and the planner never retries it.
    - **No reader may count a planner row as a failure.** Each must be proven by a test (acceptance
      item 17):
      - `ops/prepare.py`: `_FIND` matches `prepare-v1` and a `prepare:` stage; `_attempts_used` and
@@ -185,8 +187,9 @@ same episode, with one call per revision.
    specialist's tools, and the trace has `orchestrator_calls == 0`. The specialist's forced reads
    still hold: a draft without `current_context` read gives `verifier_failed`.
 2. With the orchestrator gone, a full specialist run (reads, schedule, calendar, draft) uses at most
-   6 calls. The `test_condition_runner` budget case, rewritten for the new count, still shows the
-   8-call cap holding.
+   6 calls. The `test_condition_runner` budget case, rewritten for the new count, exercises the
+   specialist's own limits and ends at 8 calls; the shared 8-call cap is proven by the planner budget
+   tests (`test_the_planner_never_takes_the_eighth_call_past_the_cap`, the "nothing left" cases).
 3. Evaluation:
    - provenance stages are `{triage, specialist}`, and `EVALUATION_ROLES` has no `orchestrator`;
    - a schema-1 SUT freeze is refused;
@@ -381,6 +384,30 @@ condition for the role pipeline (proposals section 5, item 2); owner commands an
   - In the `start_world` rig of `test_end_to_end.py` the planner request is answered with an empty plan
     so it never consumes a triage reply; its call is not in that rig's specialist call list.
   - After the run-label and stage choices, `plan-v1` rows have `job_id` and `window_id` empty, as the brief says.
+
+**Review fixes (after both reviews approved `4ad7033`).**
+- `run_planner` refuses an unguarded model (`is_guarded_model`, as `NextStepService` does) with a typed
+  failed `PlannerRun` (`permission_denied`) before anything is rendered or sent. It writes no run row
+  for it: the model is a configuration fault, and a row would make a later correct run skip the revision.
+- The owner and request-match check is now first, before `get_or_create_keyed`, so a wrong owner gets a
+  typed `invalid_input` outcome and no episode or run row under that owner. Every store step and the
+  final write are inside a guard: any `PaError` or database error becomes a typed `PlannerRun`, so
+  `prepare_next` always reaches `_finish` and the notice.
+- One call per revision across a crash: a "started" `plan-v1` row (status `unknown`, stage
+  `plan:<obligation>:<revision>`) is written before the model call and updated in place afterwards (same
+  transaction as the steps). `already_planned` counts it. A started row left by a crash, or by a failed
+  final write, is final for that revision: no retry. The item 17 readers ignore it
+  (`test_a_started_row_is_ignored_by_every_reader_of_runs`).
+- Dead `ask_specialist` branch removed from `src/pa/ops/d5_fixture.py`; two stale docstrings fixed; the
+  condition-runner budget test renamed to `test_a_specialist_that_keeps_reading_stops_at_its_own_limits_and_is_recorded_not_crashed`
+  with a docstring that says it exercises the specialist's limits; acceptance item 2 points at the
+  planner budget tests for the shared cap.
+- New tests: `test_an_unguarded_model_is_a_typed_failure_with_no_request`,
+  `test_a_database_error_in_the_final_write_is_a_typed_outcome_and_never_a_second_call`,
+  `test_a_database_error_before_the_call_is_typed_too`, `test_a_completed_run_replaces_its_started_row`,
+  `test_a_planner_that_cannot_write_its_run_still_lets_the_notice_go_out`,
+  `test_a_started_row_is_ignored_by_every_reader_of_runs`, and the strengthened
+  `test_another_owners_task_is_refused_with_no_call_and_no_write`.
 
 ## Review
 

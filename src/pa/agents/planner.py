@@ -26,6 +26,7 @@ from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
 
 from pa.agents.agent_template import AgentTemplate, load_template
 from pa.agents.hosted_wait import HostedWait
+from pa.agents.llm import is_guarded_model
 from pa.agents.request_guard import INPUT_LIMIT
 from pa.agents.role_tools import ActiveBudget, ChargedRoleModel
 from pa.agents.roles import PLANNER
@@ -47,6 +48,7 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, Failure, PaError
+from pa.db.codec import to_text
 from pa.db.obligation_steps import StepRepository
 from pa.db.obligations import ObligationRepository
 from pa.db.runs import EpisodeRepository, RunRepository
@@ -231,8 +233,10 @@ def _record(
     failure: tuple[RunStatus, Failure] | None,
     estimate: int | None,
     plan: TaskPlan | None = None,
+    started: RunId | None = None,
 ) -> tuple[int, RunStatus, Failure | None]:
     """Write the one run row and, for a completed answer, the steps, in one short transaction.
+    With `started` (the row written before the model call) that row is updated in place.
 
     The obligation is read again inside it. If its revision or state moved, the plan is dropped and
     the run records the stale outcome. Returns the steps added and the outcome stored. No model
@@ -264,30 +268,97 @@ def _record(
                         now=ended_at,
                     )
                 )
-        RunRepository(store.db).record_in(
-            conn,
-            ctx,
-            RunOutcome(
-                run_id=RunId(new_id("run")),
-                episode_id=budget.episode_id,
-                owner_id=ctx.owner_id,
-                status=status,
-                model_id=model.model_name,
-                prompt_version=PLAN_PROMPT_VERSION,
-                model_calls=calls,
-                started_at=started_at,
-                ended_at=ended_at,
-                failure=detail,
-                # Set for every outcome, a completed one too: it is the lookup key.
-                failure_stage=plan_stage(obligation.obligation_id, obligation.revision),
-                estimated_input_tokens=estimate,
-            ),
-            budget,
-            None,
-            None,
-            worker_id=PLAN_WORKER,
-        )
+        if started is None:
+            RunRepository(store.db).record_in(
+                conn,
+                ctx,
+                _outcome(
+                    RunId(new_id("run")), model, obligation, budget, status, detail,
+                    started_at, ended_at, calls, estimate,
+                ),
+                budget,
+                None,
+                None,
+                worker_id=PLAN_WORKER,
+            )  # fmt: skip
+        else:
+            EpisodeRepository.save_in(conn, ctx, budget, ended_at)
+            updated = conn.execute(
+                "UPDATE runs SET status = ?, model_calls = ?, ended_at = ?, failure_category = ?,"
+                " failure_message = ?, estimated_input_tokens = ?"
+                " WHERE owner_id = ? AND run_id = ? AND prompt_version = ? AND status = ?",
+                (
+                    status.value,
+                    calls,
+                    to_text(ended_at),
+                    None if detail is None else detail.category.value,
+                    None if detail is None else detail.message,
+                    estimate,
+                    ctx.owner_id,
+                    started,
+                    PLAN_PROMPT_VERSION,
+                    RunStatus.UNKNOWN.value,
+                ),
+            )
+            if updated.rowcount != 1:
+                raise PaError(ErrorCategory.STALE_REVISION, "the planner's started row is gone")
     return added, status, detail
+
+
+def _outcome(
+    run_id: RunId,
+    model: Model,
+    obligation: Obligation,
+    budget: EpisodeBudget,
+    status: RunStatus,
+    detail: Failure | None,
+    started_at: datetime,
+    ended_at: datetime,
+    calls: int,
+    estimate: int | None,
+) -> RunOutcome:
+    return RunOutcome(
+        run_id=run_id,
+        episode_id=budget.episode_id,
+        owner_id=obligation.owner_id,
+        status=status,
+        model_id=model.model_name,
+        prompt_version=PLAN_PROMPT_VERSION,
+        model_calls=calls,
+        started_at=started_at,
+        ended_at=ended_at,
+        failure=detail,
+        # Set for every outcome, a completed one too: it is the lookup key.
+        failure_stage=plan_stage(obligation.obligation_id, obligation.revision),
+        estimated_input_tokens=estimate,
+    )
+
+
+def _write_started(
+    store: Store,
+    ctx: TrustedContext,
+    model: Model,
+    obligation: Obligation,
+    budget: EpisodeBudget,
+    started_at: datetime,
+    estimate: int,
+) -> RunId:
+    """The "started" row, written before the model call: a `plan-v1` run of status `unknown` with
+    the revision's stage. A crash after the call is charged leaves it behind, `already_planned`
+    counts it, and so the revision is never planned twice. The final write updates it in place."""
+    run_id = RunId(new_id("run"))
+    RunRepository(store.db).record(
+        ctx,
+        _outcome(
+            run_id, model, obligation, budget, RunStatus.UNKNOWN, None,
+            started_at, started_at, 0, estimate,
+        ),
+        budget,
+        None,
+        None,
+        worker_id=PLAN_WORKER,
+    )  # fmt: skip
+    return run_id
 
 
 async def run_planner(
@@ -301,12 +372,46 @@ async def run_planner(
 ) -> PlannerRun | None:
     """Plan one obligation revision once, inside the preparation's episode.
 
-    Returns None without a record when the revision already has a planner run. Otherwise exactly
-    one run row is written, whatever happens, and a failure is returned, never raised. Blocking
-    store calls are short; the one model call is awaited outside any transaction. The caller holds
-    the supervisor's model lock. The model is the one `NextStepService` already admitted."""
-    if already_planned(store, ctx, obligation.obligation_id, obligation.revision):
-        return None
+    Returns None without a record when the revision already has a planner run (a "started" row
+    left by a crash counts: it is final, never retried). Otherwise a failure is returned, never
+    raised, whatever raised it: the notice that follows must go out. A request that is not this
+    owner's, or an unguarded model, is refused before any episode or row exists. Blocking store
+    calls are short; the one model call is awaited outside any transaction. The caller holds the
+    supervisor's model lock."""
+    request = publication.preparation.request
+    if (
+        obligation.owner_id != ctx.owner_id
+        or publication.preparation.owner_id != ctx.owner_id
+        or request.obligation_id != obligation.obligation_id
+        or request.expected_obligation_revision != obligation.revision
+    ):
+        return _refused(ErrorCategory.INVALID_INPUT, "the preparation is not this task's")
+    if not is_guarded_model(model):
+        return _refused(ErrorCategory.PERMISSION_DENIED, "planning requires the guarded model")
+    try:
+        if already_planned(store, ctx, obligation.obligation_id, obligation.revision):
+            return None
+        return await _plan(store, clock, model, ctx, obligation, publication, episode_key)
+    except Exception as exc:  # nothing a planner does may stop the notice (BaseException passes)
+        status, failure = _failure_of(exc)
+        return PlannerRun(status=status, model_calls=0, failure=failure)
+
+
+def _refused(category: ErrorCategory, message: str) -> PlannerRun:
+    return PlannerRun(
+        status=RunStatus.FAILED, model_calls=0, failure=Failure(category=category, message=message)
+    )
+
+
+async def _plan(
+    store: Store,
+    clock: Clock,
+    model: Model,
+    ctx: TrustedContext,
+    obligation: Obligation,
+    publication: SpecialistPublication,
+    episode_key: str,
+) -> PlannerRun:
     started_at = clock.now()
     episodes = EpisodeRepository(store.db)
     episode = episodes.get_or_create_keyed(ctx, episode_key, started_at)
@@ -315,16 +420,9 @@ async def run_planner(
     estimate: int | None = None
     wrapper: ChargedRoleModel | None = None
     plan: TaskPlan | None = None
+    started: RunId | None = None
     failure: tuple[RunStatus, Failure] | None = None
     try:
-        request = publication.preparation.request
-        if (
-            obligation.owner_id != ctx.owner_id
-            or publication.preparation.owner_id != ctx.owner_id
-            or request.obligation_id != obligation.obligation_id
-            or request.expected_obligation_revision != obligation.revision
-        ):
-            raise PaError(ErrorCategory.INVALID_INPUT, "the preparation is not this task's")
         # Skipped, never retried: no call, no time or a cancelled episode leaves nothing to spend.
         episode.check_call()
         fence()
@@ -359,6 +457,8 @@ async def run_planner(
             retries=0,
             model_settings=PLANNER.settings(timeout_s=CALL_TIMEOUT_S),
         )
+        # Before the charge: a crash from here on leaves this row, and the revision stays planned.
+        started = _write_started(store, ctx, model, obligation, episode, started_at, estimate)
         try:
             with fail_after(min(CALL_TIMEOUT_S, max(1.0, episode.remaining_ms / 1000))):
                 result = await agent.run(prompt, usage_limits=PLANNER.usage_limits())
@@ -374,7 +474,7 @@ async def run_planner(
         TimeoutError,
     ) as exc:
         failure = _failure_of(exc)
-    except Exception:  # a planner bug must never stop the notice that follows it
+    except Exception:  # a planner bug is a typed failure of this run
         failure = (
             RunStatus.FAILED,
             Failure(category=ErrorCategory.VERIFIER_FAILED, message="the planner run failed"),
@@ -382,9 +482,21 @@ async def run_planner(
     ended_at = max(started_at, clock.now())
     latest = episodes.get(ctx, episode.episode_id) or episode
     calls = max(0, latest.calls_used - calls_before)
-    added, status, detail = _record(
-        store, ctx, model, obligation, latest, started_at, ended_at, calls, failure, estimate, plan
-    )
+    try:
+        added, status, detail = _record(
+            store, ctx, model, obligation, latest, started_at, ended_at, calls, failure,
+            estimate, plan, started,
+        )  # fmt: skip
+    except Exception:  # the row stays "started": final for this revision, never retried
+        return PlannerRun(
+            status=RunStatus.FAILED,
+            model_calls=calls,
+            failure=Failure(
+                category=ErrorCategory.VERIFIER_FAILED,
+                message="the planner run could not be recorded",
+            ),
+            accounting=() if wrapper is None else tuple(wrapper.accounting),
+        )
     return PlannerRun(
         status=status,
         model_calls=calls,

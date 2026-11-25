@@ -3,7 +3,7 @@
 The supervisor runs over a database that holds the owner's control connection, an approved
 workflow and flight tasks the owner made (`create_owner_authored`, the path the chat tool uses).
 Only the edges are fakes: a counting stand-in for the browser replay (so "the browser ran" is a
-number), a `FunctionModel` for the orchestrator and the specialist, and the in-memory owner
+number), a `FunctionModel` for the specialist and the planner, and the in-memory owner
 channel. The ladder, the observation cache, the workflow memory, the store, the staged events and
 the specialist's validation of them are the real ones. Synthetic data; time is virtual.
 

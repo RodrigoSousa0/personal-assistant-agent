@@ -69,10 +69,6 @@ def fixture_role_model() -> FunctionModel:
     def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         names = {tool.name for tool in info.function_tools}
         returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
-        if "ask_specialist" in names:
-            if any(p.tool_name == "ask_specialist" for p in returns):
-                return ModelResponse(parts=[TextPart("Preparation delegated.")])
-            return ModelResponse(parts=[ToolCallPart("ask_specialist", {}, "handoff")])
         if not returns:
             return ModelResponse(parts=[ToolCallPart(name, {}, name) for name in sorted(names)])
         content: Any = next(p.content for p in returns if p.tool_name == "current_context")
