@@ -100,7 +100,11 @@ def _columns_of(create_sql: str) -> set[str]:
     scratch = sqlite3.connect(":memory:")
     try:
         scratch.execute(create_sql)
-        (table,) = [r[0] for r in scratch.execute("SELECT name FROM sqlite_master")]
+        # Only the table: a UNIQUE constraint adds an `sqlite_autoindex_*` row (040 rebuilds
+        # `obligations`, which has two).
+        (table,) = [
+            r[0] for r in scratch.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        ]
         return {r[1] for r in scratch.execute(f"PRAGMA table_info({_quote(table)})")}
     finally:
         scratch.close()

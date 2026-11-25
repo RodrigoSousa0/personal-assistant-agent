@@ -26,6 +26,7 @@ from pa.core.models import (
     Job,
     JobKind,
     JobState,
+    LinkAuthor,
     LinkIntent,
     LinkOutcome,
     ObligationKind,
@@ -171,7 +172,7 @@ def cmd(
     tentative: bool = True,
     refs: tuple[EvidenceRef, ...] | None = None,
     at: datetime = T0,
-    owner_authored: bool = False,
+    author: LinkAuthor = LinkAuthor.OTHERS,
 ) -> ObligationLinkCommand:
     return ObligationLinkCommand(
         owner_id=owner,
@@ -187,7 +188,7 @@ def cmd(
         when_key=None if when is None else normalise_when(when),
         evidence=refs if refs is not None else (source_evidence(1, owner, chat),),
         requested_at=at,
-        owner_authored=owner_authored,
+        author=author,
     )
 
 
@@ -569,7 +570,7 @@ def test_a_cancel_quoting_no_natal_cancels_the_one_open_natal_obligation(
     add_window(store, "win_2")
 
     result = service.create_or_link(
-        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", owner_authored=True)
+        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", author=LinkAuthor.OWNER)
     )
 
     assert (result.outcome, result.obligation_id) == (LinkOutcome.CANCELLED, obligation_id)
@@ -843,7 +844,7 @@ def test_christmas_then_afinal_no_natal_leaves_one_cancelled_obligation_and_no_r
             intent=LinkIntent.CANCEL,
             when="no Natal",
             at=T0 + timedelta(minutes=30),
-            owner_authored=True,
+            author=LinkAuthor.OWNER,
         ),
     )
 
@@ -1148,9 +1149,9 @@ def two_trips(store: Store, service: ObligationService) -> tuple[ObligationId, O
     return christmas, easter.obligation_id
 
 
-@pytest.mark.parametrize("owner_authored", [False, True])
+@pytest.mark.parametrize("author", [LinkAuthor.OTHERS, LinkAuthor.MIXED, LinkAuthor.OWNER])
 def test_christmas_cancelled_again_is_unchanged_and_easter_keeps_its_revision_and_reminder(
-    store: Store, service: ObligationService, owner_authored: bool
+    store: Store, service: ObligationService, author: LinkAuthor
 ) -> None:
     """Deep review F5: the cancelled Christmas trip said to be cancelled again used to fall
     through to the one open candidate and cancel Easter."""
@@ -1160,7 +1161,7 @@ def test_christmas_cancelled_again_is_unchanged_and_easter_keeps_its_revision_an
     add_window(store, "win_4")
 
     again = service.create_or_link(
-        ctx(), cmd("win_4", intent=LinkIntent.CANCEL, when="natal", owner_authored=owner_authored)
+        ctx(), cmd("win_4", intent=LinkIntent.CANCEL, when="natal", author=author)
     )
 
     assert (again.outcome, again.obligation_id) == (LinkOutcome.UNCHANGED, christmas)
@@ -1168,23 +1169,26 @@ def test_christmas_cancelled_again_is_unchanged_and_easter_keeps_its_revision_an
     assert reminders(store, JobState.PENDING) == pending and pending
 
 
+# A window the owner and someone else wrote (`mixed`) grants no more than a contact's (DR1a-2).
+@pytest.mark.parametrize("author", [LinkAuthor.OTHERS, LinkAuthor.MIXED])
 def test_a_contacts_cancel_without_a_key_match_leaves_the_one_open_candidate_alone(
-    store: Store, service: ObligationService
+    store: Store, service: ObligationService, author: LinkAuthor
 ) -> None:
     obligation_id = seed(store, service)
     before = service.get_obligation(ctx(), obligation_id)
     add_window(store, "win_2")
 
     result = service.create_or_link(
-        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", owner_authored=False)
+        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", author=author)
     )
 
     assert (result.outcome, result.obligation_id) == (LinkOutcome.NO_MATCH, None)
     assert service.get_obligation(ctx(), obligation_id) == before
 
 
+@pytest.mark.parametrize("author", [LinkAuthor.OTHERS, LinkAuthor.MIXED, LinkAuthor.OWNER])
 def test_the_owners_own_cancel_with_two_open_candidates_is_ambiguous(
-    store: Store, service: ObligationService
+    store: Store, service: ObligationService, author: LinkAuthor
 ) -> None:
     seed(store, service)
     add_window(store, "win_2")
@@ -1193,7 +1197,7 @@ def test_the_owners_own_cancel_with_two_open_candidates_is_ambiguous(
     states = rows(store, "SELECT obligation_id, state, revision FROM obligations ORDER BY 1")
 
     result = service.create_or_link(
-        ctx(), cmd("win_3", intent=LinkIntent.CANCEL, when="no natal", owner_authored=True)
+        ctx(), cmd("win_3", intent=LinkIntent.CANCEL, when="no natal", author=author)
     )
 
     assert result.outcome is LinkOutcome.AMBIGUOUS
@@ -1202,21 +1206,23 @@ def test_the_owners_own_cancel_with_two_open_candidates_is_ambiguous(
     )
 
 
+@pytest.mark.parametrize("author", [LinkAuthor.OTHERS, LinkAuthor.MIXED, LinkAuthor.OWNER])
 def test_an_organisers_cancel_with_the_same_key_cancels_the_open_obligation(
-    store: Store, service: ObligationService
+    store: Store, service: ObligationService, author: LinkAuthor
 ) -> None:
     obligation_id = seed(store, service)
     add_window(store, "win_2")
 
     result = service.create_or_link(
-        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="natal", owner_authored=False)
+        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="natal", author=author)
     )
 
     assert (result.outcome, result.obligation_id) == (LinkOutcome.CANCELLED, obligation_id)
 
 
+@pytest.mark.parametrize("replayed_by", [LinkAuthor.OTHERS, LinkAuthor.MIXED])
 def test_a_window_whose_link_was_stored_before_the_rule_changed_replays_without_deciding_again(
-    store: Store, service: ObligationService
+    store: Store, service: ObligationService, replayed_by: LinkAuthor
 ) -> None:
     """Deep review F5, replay: a stored link answers its window. A cancel stored as CANCELLED
     is replayed as unchanged on the same obligation, and a stored NO_MATCH stays NO_MATCH, when
@@ -1225,21 +1231,21 @@ def test_a_window_whose_link_was_stored_before_the_rule_changed_replays_without_
     obligation_id = seed(store, service)
     add_window(store, "win_2")
     first = service.create_or_link(
-        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", owner_authored=True)
+        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", author=LinkAuthor.OWNER)
     )
     assert first.outcome is LinkOutcome.CANCELLED
     add_window(store, "win_3")
     stored_no_match = service.create_or_link(
-        ctx(), cmd("win_3", intent=LinkIntent.CANCEL, when="no pascoa", owner_authored=True)
+        ctx(), cmd("win_3", intent=LinkIntent.CANCEL, when="no pascoa", author=LinkAuthor.OWNER)
     )
     assert stored_no_match.outcome is LinkOutcome.NO_MATCH
     before = counts(store)
 
     replay = service.create_or_link(
-        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", owner_authored=False)
+        ctx(), cmd("win_2", intent=LinkIntent.CANCEL, when="no natal", author=replayed_by)
     )
     replay_no_match = service.create_or_link(
-        ctx(), cmd("win_3", intent=LinkIntent.CANCEL, when="no pascoa", owner_authored=False)
+        ctx(), cmd("win_3", intent=LinkIntent.CANCEL, when="no pascoa", author=replayed_by)
     )
 
     assert replay.outcome is LinkOutcome.UNCHANGED and replay.obligation_id == obligation_id

@@ -145,6 +145,10 @@ class TrustedChannel(StrEnum):
 # argument) on the control connection. They stay valid evidence for the fact they support,
 # but free-text retrieval never returns them as if they were source messages.
 OWNER_COMMAND_PROVIDER_PREFIX = "owner_command:"
+# The provider IDs of the events that store a task the owner asked for in their own words (D4.12,
+# `create_owner_authored`). `is_owner_authored` below reads it; migration 040 backfilled
+# `obligations.origin` with the same rule, written there as `GLOB 'owner_command:task:*'`.
+OWNER_TASK_PREFIX = f"{OWNER_COMMAND_PROVIDER_PREFIX}task:"
 
 
 class EventKind(StrEnum):
@@ -1367,6 +1371,20 @@ class Obligation(Record):
         )
 
 
+def is_owner_authored(obligation: Obligation) -> bool:
+    """Whether the owner created this obligation by asking for it (D4.12): its only evidence is
+    the owner's own task event, which only `create_owner_authored` can write (the owner-command
+    provider prefix is reserved, `record_owner_command_event`). An empty evidence list is not.
+
+    `ObligationRepository` stores this once per row as `obligations.origin` (`owner` or
+    `source`, migration 040), and every chat erasure reads that column through the
+    `chat_erasable_obligations` view. Not to be confused with `pa.memory.flags.is_owner_authored`,
+    which takes one provider ID and also accepts the owner's chat messages."""
+    return bool(obligation.evidence) and all(
+        ref.provider_id.startswith(OWNER_TASK_PREFIX) for ref in obligation.evidence
+    )
+
+
 # --- Task steps and the planner role (AD-37, migration 038) -----------------------------------
 
 
@@ -1880,6 +1898,21 @@ class LinkIntent(StrEnum):
     CANCEL = "cancel"
 
 
+class LinkAuthor(StrEnum):
+    """Whose wording a link command rests on (DR1a-2), from the transport's flags of the quoted
+    messages and of every new message of the window, never from model output or message text.
+
+    `owner`: at least one quote, and every considered message is a chat line the owner typed.
+    `mixed`: at least one quote, and the considered messages include both such a line and one that
+    is not (another person's message, a forwarded one, an email). `others`: no quote, or none of
+    them is the owner's typed line. Only `owner` grants anything; `mixed` names a case that a later
+    rule may need to tell apart from `others`, and grants nothing."""
+
+    OWNER = "owner"
+    MIXED = "mixed"
+    OTHERS = "others"
+
+
 class ObligationLinkCommand(Record):
     """Code-built request to `create_or_link_obligation`, derived from a validated extraction.
 
@@ -1887,10 +1920,9 @@ class ObligationLinkCommand(Record):
     normalised time quote); a model never supplies it. `state` is the target for UPSERT
     (proposed or active); CANCEL ignores it.
 
-    `owner_authored` says the owner wrote what the command rests on: triage sets it from the
-    transport's `is_owner` flag of the quoted messages (at least one, all the owner's), never from
-    model output or message text. A cancel without a same-key obligation may reach a single open
-    candidate only when it is true (DR1a). The default is the cautious reading.
+    `author` says whose wording the command rests on (`LinkAuthor`); only triage sets it. A cancel
+    without a same-key obligation may reach a single open candidate only when it is
+    `LinkAuthor.OWNER` (DR1a). The default is the cautious reading.
     """
 
     owner_id: OwnerId
@@ -1906,7 +1938,7 @@ class ObligationLinkCommand(Record):
     when_key: str | None = None
     evidence: Annotated[tuple[EvidenceRef, ...], Field(min_length=1)]
     requested_at: UtcDatetime
-    owner_authored: bool = False
+    author: LinkAuthor = LinkAuthor.OTHERS
 
     @model_validator(mode="after")
     def _upsert_target(self) -> Self:
