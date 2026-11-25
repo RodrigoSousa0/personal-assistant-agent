@@ -3,7 +3,7 @@
 The supervisor runs over a database that holds the owner's control connection, an approved
 workflow and flight tasks the owner made (`create_owner_authored`, the path the chat tool uses).
 Only the edges are fakes: a counting stand-in for the browser replay (so "the browser ran" is a
-number), a `FunctionModel` for the orchestrator and the specialist, and the in-memory owner
+number), a `FunctionModel` for the specialist and the planner, and the in-memory owner
 channel. The ladder, the observation cache, the workflow memory, the store, the staged events and
 the specialist's validation of them are the real ones. Synthetic data; time is virtual.
 
@@ -65,6 +65,7 @@ from pa.workflows.trace import DiscoveryTarget
 from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN, OWNER_HANDLE
 from tests.integration.test_run_prepares import (
     CALLS_PER_EPISODE,
+    SPECIALIST_CALLS,
     Model,
     prepared_notices,
     query,
@@ -393,7 +394,7 @@ async def test_the_preparation_keeps_the_episode_budget_and_the_prompt_stays_in_
     assert len(publication.result.offers) == 5  # at most five are staged, cheapest first
     prices = [o.price.amount_minor for o in publication.result.offers]
     assert prices == sorted(prices) and prices[0] == 12000
-    assert publication.trace.budget.calls_used == CALLS_PER_EPISODE
+    assert publication.trace.budget.calls_used == SPECIALIST_CALLS  # the specialist alone
     assert query(flight.rig.db, "SELECT MAX(calls_used) FROM episodes")[0][0] <= 8
     # Three options in the notice, not five.
     (notice,) = flight.notices()

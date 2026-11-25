@@ -37,15 +37,8 @@ def scripted(seen: list[dict[str, Any]], after_first: Any = None) -> Any:
         )
         if after_first is not None and len(seen) == 1:
             after_first()
-        names = {tool.name for tool in info.function_tools}
         returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
         choice = settings.get("tool_choice")
-        if "ask_specialist" in names:
-            return (
-                ModelResponse(parts=[TextPart("Delegated.")])
-                if returns
-                else ModelResponse(parts=[ToolCallPart("ask_specialist", {}, "delegate")])
-            )
         if not returns and choice == ["current_context"]:
             return ModelResponse(parts=[ToolCallPart("current_context", {}, "context")])
         data: Any = returns[0].content if returns else {"sources": []}
@@ -84,16 +77,14 @@ async def test_every_specialist_request_forbids_parallel_calls_and_follows_the_t
         await NextStepService(store, VirtualClock(FIXTURE_NOW), model_for(scripted(seen))).prepare(
             ctx, h
         )
-    # orchestrator forced to delegate, specialist forced to read, then tools closed twice
-    assert [call["tool_choice"] for call in seen] == [
-        ["ask_specialist"],
-        ["current_context"],
-        "none",
-        "none",
-    ]
+    # the specialist is forced to read, then tools are closed for its answer (no orchestrator)
+    assert [call["tool_choice"] for call in seen] == [["current_context"], "none"]
     assert all(call["parallel_tool_calls"] is False for call in seen)
+    # no request offers the old delegation tool: code runs the specialist directly (AD-37)
+    assert all("ask_specialist" not in call["tools"] for call in seen)
+    assert {tool for call in seen for tool in call["tools"]} == {"current_context"}
     # a forced call is never combined with a native output schema (Ollama would ignore the call)
-    assert [call["output_object"] is None for call in seen[:2]] == [True, True]
+    assert [call["output_object"] is None for call in seen[:1]] == [True]
 
 
 @pytest.mark.anyio

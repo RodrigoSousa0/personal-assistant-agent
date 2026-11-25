@@ -1,9 +1,9 @@
 """The system-under-test freeze (AD-30 section 8).
 
 A freeze of the cases (`pa.evaluation.freeze`) pins what is asked; this one pins what answers: the
-prompt texts of the five evaluation roles (triage, specialist, orchestrator, labeller, skill
-author), the schemas of the tools the specialist may call, the retrieval configuration, the model
-name and digest and the action-policy revision. `require_sut_freeze` refuses a run whose live
+prompt texts of the four evaluation roles (triage, specialist, labeller, skill author), the
+schemas of the tools the specialist may call, the retrieval configuration, the model name and
+digest and the action-policy revision. `require_sut_freeze` refuses a run whose live
 values differ, and `check_run` is what the evaluation entry point calls: without a freeze file
 a development run only warns, and a promotion, pilot or final run is refused.
 
@@ -82,10 +82,10 @@ def retrieval_source_hash() -> str:
 
 
 SUT_FREEZE_FILE = "sut_freeze.json"
-SUT_FREEZE_SCHEMA = 1
+SUT_FREEZE_SCHEMA = 2
 # The roles the evaluated conditions (B0 to B3, C0) run. Exactly these: a chat role in the record
 # would tie the frozen conditions to a product that changes weekly.
-EVALUATION_ROLES = ("triage", "specialist", "orchestrator", "labeller", "skill_author")
+EVALUATION_ROLES = ("triage", "specialist", "labeller", "skill_author")
 RetrievalValue = str | StrictInt | StrictBool | None
 
 
@@ -138,7 +138,7 @@ def build_sut_freeze(
 ) -> SutFreeze:
     """Hash the live (or about-to-be-frozen) system under test into a record.
 
-    `prompts` maps each of the five evaluation roles to its prompt text; a missing or extra role
+    `prompts` maps each of the four evaluation roles to its prompt text; a missing or extra role
     is refused. `tool_schemas` maps a tool name to its JSON schema. `retrieval` holds the
     retrieval configuration as strings, integers and booleans (a float has no canonical form: write
     it as text). The same function builds the frozen record and the live one, so the two can only
@@ -291,7 +291,7 @@ def live_sut_freeze(
     source. A setting left out is the product default, which is what a pinned evaluation run uses
     (`pinned_settings` reads no `.env`)."""
     from pa.actions.policy import POLICY_REVISION
-    from pa.agents.runtime import _ORCHESTRATOR, specialist_instructions  # pyright: ignore[reportPrivateUsage]  # the live text is the only honest source
+    from pa.agents.runtime import specialist_instructions  # pyright: ignore[reportPrivateUsage]  # the live text is the only honest source
     from pa.ingest.triage_prompt import SYSTEM_PROMPT
     from pa.mcp_servers.context import DESCRIPTIONS, _descriptor  # pyright: ignore[reportPrivateUsage]  # the pinned descriptors are the live schemas
     from pa.skills.learning import INSTRUCTIONS as SKILL_AUTHOR
@@ -307,7 +307,6 @@ def live_sut_freeze(
         prompts={
             "triage": SYSTEM_PROMPT,
             "specialist": specialist,
-            "orchestrator": _ORCHESTRATOR,
             "labeller": LABELLER,
             "skill_author": SKILL_AUTHOR,
         },

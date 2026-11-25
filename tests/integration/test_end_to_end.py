@@ -255,7 +255,11 @@ def start_world(
         if (info.instructions or "").startswith("# John AI"):
             # The chat agent (AD-30) answers the owner's plain words: a text reply, no tool call.
             return ModelResponse(parts=[TextPart("Noted.")])
-        if info.function_tools:  # only the orchestrator and the specialist are given tools
+        output = info.model_request_parameters.output_object
+        if output is not None and output.name == "TaskPlan":
+            # The planner (AD-37) answers after a preparation; it must not take a triage reply.
+            return ModelResponse(parts=[TextPart('{"steps": []}')])
+        if info.function_tools:  # only the specialist is given tools
             if specialist is None:
                 raise AssertionError("a specialist call in a world without preparation")
             return specialist(messages, info)
@@ -1175,7 +1179,7 @@ async def test_a_prepared_meeting_proposes_a_move_that_only_the_owners_exact_app
         assert (row[1], row[2]) == (ObligationState.ACTIVE.value, "meeting")
 
         # One preparation, one content-free notice, and the move waiting for the owner.
-        assert len(specialist.calls) == 4
+        assert len(specialist.calls) == 2
         notices = [t for t in world.replies() if "Task prepared" in t.split("\n")[0]]
         assert len(notices) == 1 and task_handle(obligation_id) in notices[0]
         assert TITLE not in notices[0] and "standup" not in notices[0].lower()
@@ -1237,7 +1241,7 @@ async def test_a_prepared_meeting_proposes_a_move_that_only_the_owners_exact_app
         # The same line again, and more ticks: nothing is sent or prepared a second time.
         world.say(approve_line)
         await vt.run_for(timedelta(minutes=10))
-        assert calendar.moves == 1 and len(specialist.calls) == 4
+        assert calendar.moves == 1 and len(specialist.calls) == 2
         assert len([t for t in world.replies() if "Task prepared" in t.split("\n")[0]]) == 1
         assert world.query("SELECT COUNT(*) FROM approval_decisions") == [(1,)]
 

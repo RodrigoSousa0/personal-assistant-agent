@@ -20,8 +20,8 @@ from pa.agents.llm import role_settings
 
 class RoleName(StrEnum):
     TRIAGE = "triage"
-    ORCHESTRATOR = "orchestrator"
     SPECIALIST = "specialist"
+    PLANNER = "planner"
     SKILL_AUTHOR = "skill_author"
     LABELLER = "labeller"
     CHAT = "chat"
@@ -64,15 +64,6 @@ TRIAGE = RoleCard(
     request_limit=1,  # one call per attempt; repairs are separate attempts under the budget
     tool_calls_limit=0,
 )
-ORCHESTRATOR = RoleCard(
-    role=RoleName.ORCHESTRATOR,
-    purpose="Delegates one pinned preparation to the specialist; holds no read tools itself.",
-    prompt_version="orchestrator-v1",
-    thinking=False,
-    max_output_tokens=256,
-    request_limit=2,
-    tool_calls_limit=1,
-)
 SPECIALIST = RoleCard(
     role=RoleName.SPECIALIST,
     purpose="Prepares the next step with narrow read-only tools over a pinned snapshot.",
@@ -81,6 +72,17 @@ SPECIALIST = RoleCard(
     max_output_tokens=768,
     request_limit=6,
     tool_calls_limit=4,
+)
+PLANNER = RoleCard(
+    role=RoleName.PLANNER,
+    purpose="Tool-free choice of the typed steps one obligation still needs, once per obligation "
+    "revision after its preparation (AD-37). Its guidance is `planner.agent.md`.",
+    # Pinned against the template's content hash by tests/unit/test_planner.py.
+    prompt_version="planner-agent-2f3800d10e25",
+    thinking=False,  # a typed list of at most six kinds; thinking only spends the budget
+    max_output_tokens=384,
+    request_limit=1,  # one call per revision; an invalid answer is a typed failure, never repaired
+    tool_calls_limit=0,
 )
 SKILL_AUTHOR = RoleCard(
     role=RoleName.SKILL_AUTHOR,
@@ -179,8 +181,8 @@ ROLE_CARDS: dict[RoleName, RoleCard] = {
     card.role: card
     for card in (
         TRIAGE,
-        ORCHESTRATOR,
         SPECIALIST,
+        PLANNER,
         SKILL_AUTHOR,
         LABELLER,
         CHAT,

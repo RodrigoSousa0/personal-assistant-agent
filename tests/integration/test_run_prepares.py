@@ -1,8 +1,8 @@
 """D6.7: `pa run` prepares the next step of each active obligation revision, once.
 
 The supervisor runs over a database seeded by the real triage path (a deadline obligation with
-its window and triage job). Only the edges are fakes: a `FunctionModel` plays the orchestrator
-and the specialist, and the owner channel is the in-memory one. Every test names the acceptance
+its window and triage job). Only the edges are fakes: a `FunctionModel` plays the specialist
+and the planner, and the owner channel is the in-memory one. Every test names the acceptance
 item it proves. The approval round trip on a fake calendar is in `test_end_to_end.py`. Synthetic
 data only.
 """
@@ -34,9 +34,12 @@ from pa.core.models import (
     Commitment,
     ContextCondition,
     ObligationKind,
+    PlannedStep,
     RuntimeMode,
     SpecialistDomain,
     SpecialistDraft,
+    StepKind,
+    TaskPlan,
     TriageExtraction,
     TrustedChannel,
     issue_trusted_context,
@@ -57,14 +60,17 @@ pytestmark = pytest.mark.anyio
 
 OWNER = app.FIXTURE_OWNER
 NEXT_STEP = "SENTINEL-NEXT-STEP prepare the sourced outline; execution remains open."
-# Four model calls per preparation: orchestrator, specialist reads, specialist draft,
-# orchestrator reply.
-CALLS_PER_EPISODE = 4
+# Code routes straight to the specialist (AD-37): two calls (reads, draft) make the preparation,
+# and the planner adds one call in the same episode.
+SPECIALIST_CALLS = 2
+CALLS_PER_EPISODE = SPECIALIST_CALLS + 1
 WINDOW = {"start": "2026-10-24T00:00:00+02:00", "end": "2026-10-31T00:00:00+01:00"}
 
 
 class Model:
-    """A scripted orchestrator and specialist. It records every call it answers."""
+    """A scripted specialist and planner. It records every call it answers."""
+
+    plan_reply: str | None = None  # a subclass sets this to script a planner answer
 
     def __init__(self, *, forged: bool = False, on_draft: Callable[[], None] | None = None) -> None:
         self.forged = forged
@@ -76,11 +82,10 @@ class Model:
     def answer(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         names = {tool.name for tool in info.function_tools}
         returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
-        if "ask_specialist" in names:
-            self.calls.append("orchestrator")
-            if any(p.tool_name == "ask_specialist" for p in returns):
-                return ModelResponse(parts=[TextPart("Preparation delegated.")])
-            return ModelResponse(parts=[ToolCallPart("ask_specialist", {}, "handoff")])
+        if not names:  # the planner is the one tool-free role of a preparation
+            self.calls.append("planner")
+            plan = TaskPlan(steps=(PlannedStep(kind=StepKind.RESEARCH, due_offset_days=None),))
+            return ModelResponse(parts=[TextPart(self.plan_reply or plan.model_dump_json())])
         self.calls.append("specialist")
         if not returns:
             self.offered.append(names)
@@ -180,7 +185,7 @@ async def test_an_active_obligation_is_prepared_once_and_a_tick_or_restart_adds_
     assert query(
         rig.db, "SELECT status, prompt_version, model_calls FROM runs WHERE prompt_version = ?",
         PREPARE_PROMPT_VERSION,
-    ) == [("completed", PREPARE_PROMPT_VERSION, CALLS_PER_EPISODE)]  # fmt: skip
+    ) == [("completed", PREPARE_PROMPT_VERSION, SPECIALIST_CALLS)]  # fmt: skip
     assert query(rig.db, "SELECT revision, state FROM obligations") == [(1, "active")]
 
     # A restart (a new process over the same database) prepares and announces nothing again.
@@ -394,7 +399,7 @@ async def test_a_specialist_citing_unavailable_evidence_leaves_nothing_and_is_no
         )
         calls_at_failure = len(scripted.calls)
         await rig.vt.run_for(timedelta(minutes=10))  # more ticks: the model is not asked again
-        assert len(scripted.calls) == calls_at_failure == CALLS_PER_EPISODE
+        assert len(scripted.calls) == calls_at_failure == SPECIALIST_CALLS
         assert any(line.startswith("prepare:") for line in sup.health.status_lines())
 
     assert query(
@@ -411,7 +416,7 @@ async def test_a_specialist_citing_unavailable_evidence_leaves_nothing_and_is_no
     # A restart does not ask the model for that revision either.
     async with running(rig.supervisor(OWNER)):
         await rig.vt.run_for(timedelta(minutes=10))
-    assert len(scripted.calls) == CALLS_PER_EPISODE
+    assert len(scripted.calls) == SPECIALIST_CALLS  # no preparation, so no planner call either
 
 
 # --- the triage recovery rule: a crash never re-prompts -------------------------------------
@@ -461,13 +466,15 @@ async def test_a_crash_after_the_answer_was_stored_finishes_from_it_without_the_
         built = HandoffBuilder(store, clock).build(ctx, obligation)
         assert built is not None
         await NextStepService(store, clock, scripted.build()).prepare(ctx, built)
-    assert len(scripted.calls) == CALLS_PER_EPISODE
+    assert len(scripted.calls) == SPECIALIST_CALLS
     assert query(rig.db, "SELECT COUNT(*) FROM actions") == [(0,)]  # no notice yet
 
     async with running(rig.supervisor(OWNER)):
         await settle(rig, lambda: bool(prepared_notices(channel)))
         await rig.vt.run_for(timedelta(minutes=10))
-    assert len(scripted.calls) == CALLS_PER_EPISODE  # the stored answer was used, not asked again
+    # The stored answer was used, not asked again: the one new call is the planner's, which the
+    # revision had not had yet.
+    assert scripted.calls == ["specialist"] * SPECIALIST_CALLS + ["planner"]
     assert len(prepared_notices(channel)) == 1
 
 
@@ -617,7 +624,7 @@ async def test_a_stored_preparation_is_finished_after_the_clock_moved_without_th
         built = HandoffBuilder(store, clock).build(ctx, obligation)
         assert built is not None
         await NextStepService(store, clock, scripted.build()).prepare(ctx, built)
-    assert len(scripted.calls) == CALLS_PER_EPISODE
+    assert len(scripted.calls) == SPECIALIST_CALLS
     # The process restarts later: a handoff built now would differ from the stored one.
     await rig.vt.run_for(timedelta(minutes=5))
     with open_store(rig.db) as store:
@@ -627,7 +634,8 @@ async def test_a_stored_preparation_is_finished_after_the_clock_moved_without_th
     async with running(rig.supervisor(OWNER)):
         await settle(rig, lambda: bool(prepared_notices(channel)))
         await rig.vt.run_for(timedelta(minutes=10))
-    assert len(scripted.calls) == CALLS_PER_EPISODE  # the model was not asked again
+    # The specialist was not asked again; the revision's one planner call is the only new one.
+    assert scripted.calls == ["specialist"] * SPECIALIST_CALLS + ["planner"]
     assert len(prepared_notices(channel)) == 1
     assert prepare_runs(rig.db) == []  # no failure recorded for the revision
 
@@ -797,7 +805,7 @@ class MovesBeforeTheRead(Model):
     def answer(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         names = {tool.name for tool in info.function_tools}
         returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
-        if "ask_specialist" not in names and not returns and not self.moved:
+        if names and not returns and not self.moved:
             self.moved = True
             assert self.db is not None
             bump_epoch(self.db)
@@ -846,7 +854,7 @@ async def test_three_stale_attempts_end_the_revision_with_a_typed_failure(tmp_pa
         ("failed", "stale_revision", f"prepare-retry:{oid}:1:2"),
         ("failed", "stale_revision", f"prepare:{oid}:1"),
     ]
-    assert scripted.calls.count("orchestrator") == 3  # one model run per attempt, no more
+    assert scripted.calls.count("specialist") == 3 * SPECIALIST_CALLS  # one run per attempt
     assert prepared_notices(channel) == []
     assert query(rig.db, "SELECT COUNT(*) FROM preparations WHERE state = 'ready'") == [(0,)]
 
@@ -1008,7 +1016,7 @@ async def test_a_completed_preparation_whose_context_moved_before_its_notice_is_
         key = request_key(obligation, 1)
         await NextStepService(store, clock, scripted.build()).prepare(ctx, built, episode_key=key)
         oid = str(obligation.obligation_id)
-    assert len(scripted.calls) == CALLS_PER_EPISODE
+    assert len(scripted.calls) == SPECIALIST_CALLS
     bump_epoch(rig.db)
     # What a replay through the specialist's own claim does when the context has moved.
     with open_store(rig.db) as store, store.writer.transaction() as conn:
@@ -1023,7 +1031,8 @@ async def test_a_completed_preparation_whose_context_moved_before_its_notice_is_
         await settle(rig, lambda: bool(prepared_notices(channel)))
         await rig.vt.run_for(timedelta(minutes=10))
     assert len(prepared_notices(channel)) == 1
-    assert len(scripted.calls) == 2 * CALLS_PER_EPISODE  # one new attempt, no more
+    # One new attempt, no more. The planner's single call is for the revision, not the attempt.
+    assert scripted.calls == ["specialist"] * (2 * SPECIALIST_CALLS) + ["planner"]
     assert prepare_runs(rig.db) == [
         ("failed", "stale_revision", f"prepare-retry:{oid}:1:1"),
         ("completed", None, None),
@@ -1066,7 +1075,8 @@ async def test_three_invalidated_preparations_end_the_revision_and_the_model_is_
         calls_at_end = len(scripted.calls)
         await rig.vt.run_for(timedelta(minutes=10))
         assert len(scripted.calls) == calls_at_end  # no fourth model run
-    assert calls_at_end == 3 * CALLS_PER_EPISODE
+    # Three attempts of the specialist, and one planner call for the revision (not one per attempt).
+    assert calls_at_end == 3 * SPECIALIST_CALLS + 1
     assert [r[2] for r in prepare_runs(rig.db) if r[2]] == [
         f"prepare-retry:{oid}:1:1",
         f"prepare-retry:{oid}:1:2",

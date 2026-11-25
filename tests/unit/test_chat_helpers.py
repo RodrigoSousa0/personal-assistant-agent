@@ -302,13 +302,16 @@ async def test_the_ninth_call_of_an_episode_is_refused() -> None:
 def test_the_specialists_wrapper_is_unchanged() -> None:
     """`ChargedRoleModel` is pinned for the evaluated specialist (D4.17b must not touch it): its
     source hashes to the value it had at fa7a374. A deliberate change updates this value in the
-    same commit as the evaluation freeze."""
+    same commit as the evaluation freeze. TV2-b (AD-37) did so once: the optional `fence` seam
+    the planner passes. The specialist's own fence text is asserted below, so it stays intact."""
     source = inspect.getsource(ChargedRoleModel)
     assert hashlib.sha256(source.encode()).hexdigest() == PINNED_ROLE_MODEL_SHA256
     assert 'tool_choice": list(missing) if missing else "none"' in source
+    assert '"SELECT r.state,v.epoch FROM specialist_runs r JOIN context_versions v"' in source
+    assert 'row["state"] != "pending" or row["epoch"] != self.epoch' in source
     assert timedelta  # (the module's helpers stay imported for the pin)
 
 
 PINNED_ROLE_MODEL_SHA256 = (  # a source hash, not a credential
-    "429d619285e9b9492d5560746a4705700fbed522102ee6d75396897f48f8ca9f"  # pragma: allowlist secret
+    "6c6fc6eb5ffbf911aae5808d241dd4cd37289bb84c7e0c8c61fc601275239284"  # pragma: allowlist secret
 )

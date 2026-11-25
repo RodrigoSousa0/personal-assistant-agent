@@ -39,15 +39,6 @@ STUDY = Path(__file__).resolve().parents[2] / "sim/fixtures/chat/d4-study.json"
 def scripted_model(calls: list[str], *, forged: bool = False) -> FunctionModel:
     def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         names = {tool.name for tool in info.function_tools}
-        if "ask_specialist" in names:
-            calls.append("orchestrator")
-            if any(
-                isinstance(p, ToolReturnPart) and p.tool_name == "ask_specialist"
-                for m in messages
-                for p in m.parts
-            ):
-                return ModelResponse(parts=[TextPart("Preparation delegated.")])
-            return ModelResponse(parts=[ToolCallPart("ask_specialist", {}, "handoff")])
         calls.append("specialist")
         returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
         if not returns:
@@ -147,12 +138,12 @@ async def test_separate_specialist_mcp_budget_and_completed_replay(tmp_path: Pat
         request = handoff(store)
         first = await service.prepare(ctx, request)
         assert first.result.status == "needs_context"
-        assert first.trace.orchestrator_calls == first.trace.specialist_calls == 2
+        assert first.trace.orchestrator_calls == 0 and first.trace.specialist_calls == 2
         assert first.trace.called_tools == ("current_context",)
-        assert first.trace.protocol_version and first.trace.budget.calls_used == 5
+        assert first.trace.protocol_version and first.trace.budget.calls_used == 3
         assert ObligationService(store).list_obligations(ctx)[0].state.value == "active"
         assert await service.prepare(ctx, request) == first
-        assert len(calls) == 4
+        assert len(calls) == 2
 
 
 async def test_wrong_owner_and_forged_citation_fail_closed(tmp_path: Path) -> None:
@@ -189,7 +180,7 @@ def test_d5_fixture_command_runs_both_core_workflows_without_a_real_model(
     report = json.loads(capsys.readouterr().out.split("D5_DEMO ")[-1])
     assert report["deadline_status"] == "needs_context"
     assert report["schedule_status"] == report["repair_state"] == "proposed"
-    assert report["episode_calls"] == [5, 5]
+    assert report["episode_calls"] == [3, 3]
     assert report["separate_specialist"] and report["replay_no_new_inference"]
     assert report["correction_invalidates_preparation"] and report["correction_purges_output"]
     assert report["cancellation_retires_obligation"] and report["cancellation_retires_reminder"]
@@ -213,7 +204,7 @@ async def test_changed_replay_key_payload_and_pending_crash_do_not_reinfer(tmp_p
         )
         with pytest.raises(PaError) as conflict:
             await service.prepare(ctx, changed)
-        assert conflict.value.category is ErrorCategory.INVALID_INPUT and len(calls) == 4
+        assert conflict.value.category is ErrorCategory.INVALID_INPUT and len(calls) == 2
         with store.writer.transaction() as conn:
             conn.execute(
                 "INSERT INTO specialist_runs(owner_id,request_key,request_hash,"
@@ -230,7 +221,7 @@ async def test_changed_replay_key_payload_and_pending_crash_do_not_reinfer(tmp_p
         crash = request.model_copy(update={"request_key": "after-crash"})
         with pytest.raises(PaError) as stopped:
             await service.prepare(ctx, crash)
-        assert stopped.value.category is ErrorCategory.BUDGET_EXHAUSTED and len(calls) == 4
+        assert stopped.value.category is ErrorCategory.BUDGET_EXHAUSTED and len(calls) == 2
 
 
 async def test_failure_spends_call_and_time_and_crash_resume_fails_closed(tmp_path: Path) -> None:
@@ -269,14 +260,14 @@ async def test_cumulative_budget_includes_triage_and_stops_nested_roles(tmp_path
     with open_store(path) as store:
         request = handoff(store)
         with store.writer.transaction() as conn:
-            conn.execute("UPDATE episodes SET max_calls=3 WHERE owner_id=?", (ctx.owner_id,))
+            conn.execute("UPDATE episodes SET max_calls=2 WHERE owner_id=?", (ctx.owner_id,))
         with pytest.raises(PaError) as exhausted:
             await NextStepService(store, VirtualClock(NOW), scripted_model(calls)).prepare(
                 ctx, request
             )
         assert exhausted.value.category is ErrorCategory.BUDGET_EXHAUSTED
         budget = EpisodeRepository(store.db).get(ctx, episode_id_for_job(request.job_id))
-        assert budget is not None and budget.calls_used == 3 and len(calls) == 2
+        assert budget is not None and budget.calls_used == 2 and len(calls) == 1
         with store.db.reader() as conn:
             assert conn.execute("SELECT count(*) FROM preparations").fetchone()[0] == 0
 
@@ -314,7 +305,7 @@ async def test_concurrent_requests_cannot_share_an_episode(tmp_path: Path) -> No
             assert competing.value.category is ErrorCategory.BUDGET_EXHAUSTED
         finally:
             release.set()
-        assert (await task).result.status == "needs_context" and len(calls) == 4
+        assert (await task).result.status == "needs_context" and len(calls) == 2
 
 
 async def test_forget_during_inference_discards_output_and_never_resumes(tmp_path: Path) -> None:
@@ -328,7 +319,7 @@ async def test_forget_during_inference_discards_output_and_never_resumes(tmp_pat
 
         def erase(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             erase_event_body(store, ctx, request.context.trigger_event_ids[0])
-            return ModelResponse(parts=[ToolCallPart("ask_specialist", {}, "handoff")])
+            return ModelResponse(parts=[ToolCallPart("current_context", {}, "read")])
 
         service = NextStepService(store, VirtualClock(NOW), FunctionModel(erase))
         with pytest.raises(PaError):
@@ -745,7 +736,7 @@ async def test_proactive_travel_reuses_core_and_keeps_booking_open(tmp_path: Pat
             and obligation.state.value == "active"
             and obligation.receipt_id is None
         )
-        assert len(calls) == 4 and result.trace.called_tools == ("current_context",)
+        assert len(calls) == 2 and result.trace.called_tools == ("current_context",)
 
 
 @pytest.mark.skipif(not EDGE_PRESENT, reason="installed Edge required for browser observation")

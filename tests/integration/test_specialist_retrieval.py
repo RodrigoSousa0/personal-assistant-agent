@@ -1,7 +1,7 @@
 """D4.13 items 1 and 4: the specialist's history comes from the configured retrieval profile, and
 its payload fits instead of failing.
 
-`NextStepService` runs the real orchestrator, specialist and pinned MCP server; only the language
+`NextStepService` runs the real specialist and the pinned MCP server; only the language
 model is a `FunctionModel` (the D7b `Recorder`), and what the specialist is sent is what these
 tests read. The "embedder" is the fake with a concept table, so a paraphrase is findable only by
 the dense lane. Synthetic data only.

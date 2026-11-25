@@ -151,7 +151,9 @@ same episode, with one call per revision.
      included (`RunOutcome` and the `runs` table allow a stage on a completed run).
    - `job_id` and `window_id` are empty.
    - The "already planned" lookup is on (owner, `plan-v1`, stage), which the 035 index
-     `runs_owner_prompt_stage` serves.
+     `runs_owner_prompt_stage` serves. A "started" row (status `unknown`, written before the call and
+     updated in place afterwards) counts as planned: one left behind by a crash is final for that
+     revision and the planner never retries it.
    - **No reader may count a planner row as a failure.** Each must be proven by a test (acceptance
      item 17):
      - `ops/prepare.py`: `_FIND` matches `prepare-v1` and a `prepare:` stage; `_attempts_used` and
@@ -185,8 +187,9 @@ same episode, with one call per revision.
    specialist's tools, and the trace has `orchestrator_calls == 0`. The specialist's forced reads
    still hold: a draft without `current_context` read gives `verifier_failed`.
 2. With the orchestrator gone, a full specialist run (reads, schedule, calendar, draft) uses at most
-   6 calls. The `test_condition_runner` budget case, rewritten for the new count, still shows the
-   8-call cap holding.
+   6 calls. The `test_condition_runner` budget case, rewritten for the new count, exercises the
+   specialist's own limits and ends at 8 calls; the shared 8-call cap is proven by the planner budget
+   tests (`test_the_planner_never_takes_the_eighth_call_past_the_cap`, the "nothing left" cases).
 3. Evaluation:
    - provenance stages are `{triage, specialist}`, and `EVALUATION_ROLES` has no `orchestrator`;
    - a schema-1 SUT freeze is refused;
@@ -279,13 +282,132 @@ condition for the role pipeline (proposals section 5, item 2); owner commands an
 
 ## Implementer report
 
-- Slice / branch / base → head commit:
+- Slice / branch / base: TV2-b, `slice/tv2b-planner-and-routing`, base `57eaa2e` (effective base `b3cba92`).
+  Head: the commit that adds this report.
 - Files changed:
-- Contracts consumed / changes requested:
-- Commands run (real output tails):
-- Acceptance evidence (item → test):
-- Failure cases covered / not covered:
+  - `src/pa/agents/runtime.py`: the orchestrator, `ask_specialist` and the outer `ChargedRoleModel` are gone;
+    `_execute` runs the specialist agent directly inside `async with toolset`; `orchestrator_calls=0`;
+    the hand-off message drops `delegated` and `outer`. Removing the dead branch let pyright check the
+    code after it (it had been unreachable to the checker), so `source_event_ids` is now built with
+    `EventId(...)`.
+  - `src/pa/agents/roles.py`: `ORCHESTRATOR` and `RoleName.ORCHESTRATOR` removed; `PLANNER` card added.
+  - `src/pa/agents/role_tools.py`: the optional `fence` callable on `ChargedRoleModel` (the seam only).
+  - `src/pa/agents/planner.py` (new), `src/pa/agents/templates/planner.agent.md` (new).
+  - `src/pa/ops/prepare.py`: `_Prepared` carries the request key; the planner runs once after the
+    model phase, under `model_lock`, before `_finish`.
+  - `src/pa/evaluation/runner.py`, `sut_freeze.py`, `freeze.py` (docstring), `src/pa/agents/llm.py`
+    (comment), `src/pa/ops/d5_fixture.py`, `src/pa/ops/g_fixture.py`.
+  - Tests: new `tests/unit/test_planner.py`, `tests/integration/test_planner_role.py`; updated the
+    files listed in the brief, plus `tests/integration/test_flagship_join.py`,
+    `tests/unit/test_chat_helpers.py` (see requested changes) and the scripts in `tests/local/` (edited, not run).
+  - `docs/delivery/traceability.toml`: the `TV2-b` entry only.
+- Contracts consumed / changes requested: consumed `StepRepository.append_typed` / `list_steps`,
+  `PlannedStep`, `TaskPlan`, `StepOrigin.PLANNER`, `RunRepository.record_in`. No core, migration,
+  `uv.lock` or policy change. Two paths outside the brief's list were edited because the change forced
+  them: `tests/unit/test_chat_helpers.py` (it pins the source hash of `ChargedRoleModel`; the hash was
+  updated for the seam and assertions were added that the specialist's own fence text is unchanged) and
+  `tests/integration/test_flagship_join.py` (call counts, as in `test_run_prepares.py`).
+- `tool_choice: "none"` finding: for a tool-free role the wrapper sets `tool_choice: "none"`, and both
+  providers accept it, so the seam needs no tool-free exception. Local OpenAI-compatible path: with no
+  tools declared, Pydantic AI's `_get_tool_choice` returns no `tool_choice`, so the body carries
+  `response_format` (json_schema), `max_tokens: 384` and no `tool_choice` or `tools`; the wire guard admits it
+  (`test_a_tool_free_request_through_the_wrapper_is_accepted_by_the_local_wire_guard`, real
+  `_AdmittedOllamaModel` over a mock transport). Hosted path: the Anthropic mapping also sends none
+  (`schema+auto`, no `tool_choice`, no `tools`) and the hosted guard admits it
+  (`test_the_planner_on_the_hosted_model_reaches_the_same_typed_outcome`). Nothing was sent to a provider.
+- Commands run (real tails; a long run was backgrounded):
+  - `uv run ruff check .` exit 0 "All checks passed!"; `uv run ruff format --check .` exit 0;
+    `uv run pyright` and `uv run pyright --pythonplatform Windows`: 0 errors.
+  - `uv run pytest tests/unit tests/policy tests/contract -q`: 7863 passed, 153 skipped, 1 failed
+    (`test_the_specialists_wrapper_is_unchanged`, the pinned hash, then fixed; that file re-run: 33 passed).
+  - Integration subset of the brief (`-k "specialist or prepare or planner or condition_runner or
+    end_to_end or assistant_workflows or flight or procedure or hosted or sut or triage_job"`):
+    596 passed, 1 failed (`test_flagship_join`, call count, then fixed) in 45 minutes.
+    `tests/integration/test_flagship_join.py` and `test_chat_flights.py` re-run after the fix: see the
+    final message for the tail.
+  - Full `tests/integration` was started and reached 33% with two failures, both in `test_flagship_join.py`
+    (fixed); it was stopped because it takes hours on this machine and was not completed. Not verified:
+    the rest of that directory.
+  - `uv run pytest tests/unit/test_traceability.py -q`: 3 passed.
+- Calls of one scripted preparation: before 4 (orchestrator, specialist read, specialist draft,
+  orchestrator reply); after 2 (specialist read, draft), plus 1 planner call in the same episode = 3.
+  Planner input of a synthetic travel task (code-rendered):
+  `Task kind: travel / Task state: active / Due precision: date_only / Days to due: 57 / Tentative: yes /
+  Closure: booking_confirmation / Preparation domain: research / Preparation status: proposed /
+  Known facts: destination, origin / Offers found: 0 / Existing steps: / 1. check_calendar todo template /
+  2. book todo planner` (one per line). The largest input (20 steps, eight 100-character predicate
+  lines) is 2487 estimated tokens of 6144.
+- Acceptance evidence (item: test):
+  1. `test_specialist_request_pin::test_every_specialist_request_forbids_parallel_calls...` (no `ask_specialist`, tools `{current_context}`),
+     `test_required_specialist_reads::test_native_output_cannot_skip_the_code_required_context_read`
+     (choices `[["current_context"], "none"]`, `orchestrator_calls == 0`); the forced reads and `verifier_failed`
+     are the unchanged `test_specialist_tool_scope` and `test_required_specialist_reads` cases.
+  2. `test_planner_role::test_a_greedy_specialist_without_the_orchestrator_is_bounded_by_its_own_limits`
+     (5 calls at most, a fifth read is `UsageLimitExceeded`); `test_condition_runner::test_an_episode_over_its_call_budget...` (8-call cap).
+  3. `test_condition_runner` provenance stages `{triage, specialist}`; `test_sut_freeze` (4 roles, schema 2,
+     schema-1 refused on read and on compare); `test_sut_run_check`; `test_assistant_workflows::test_d5_fixture_command...`
+     (`separate_specialist`); `test_condition_runner` C0 and B0-B3 cases unchanged in substance.
+  4. `test_one_call_in_the_preparations_episode_adds_planner_steps_after_the_existing_ones` (calls +1, steps after, repeat dropped);
+     the one request-accounting entry is asserted on the hosted wire in `test_hosted_role_parity`.
+  4a. `test_the_planner_runs_after_the_specialists_run_row_is_completed`, `test_a_replayed_publication_with_no_specialist_row_is_planned_too`,
+     `test_the_specialists_own_fence_is_unchanged_by_the_planners_seam`, `test_an_obligation_off_active_or_at_another_revision_gets_no_call`.
+  5. `test_the_same_revision_again_makes_no_call...`, `test_a_failed_planner_call_is_not_retried`, `test_a_new_revision_gets_one_new_call`,
+     and the restart and retry counts in `test_run_prepares` (one planner call across restarts and three attempts).
+  6. `test_an_invalid_answer_is_one_typed_failed_run_with_no_step_and_no_repair` (five cases),
+     `test_a_failed_planner_does_not_stop_the_prepared_notice_and_it_is_sent_once`.
+  7. `test_a_task_edited_during_the_call_gets_no_step_and_records_the_stale_outcome`.
+  8. `test_an_episode_with_nothing_left_makes_no_call_records_the_skip_and_is_not_retried` (three cases),
+     `test_the_planner_never_takes_the_eighth_call_past_the_cap`, `test_an_input_over_the_request_cap_is_refused_before_the_call`,
+     repairs unchanged in the invalid-answer cases.
+  9. `test_injected_text_appears_nowhere_in_the_planner_request`.
+  10. `test_a_plan_for_one_owner_reads_and_writes_only_that_owners_steps`, `test_another_owners_task_is_refused_with_no_call_and_no_write`.
+  11. `test_the_same_revision_again_makes_no_call_and_adds_no_step`.
+  12. `test_planner_steps_hold_no_text_and_outlive_the_erasure_of_the_source`.
+  13. `test_planner::test_days_to_the_due_are_calendar_days_across_the_clock_change` (both cases give 2).
+  14. `test_hosted_schemas` (`TaskPlan` in `ROLE_TYPES`, `maximum` bound enforced on our side),
+     `test_hosted_role_parity::test_the_planner_on_the_hosted_model_reaches_the_same_typed_outcome`,
+     `test_evaluation_stays_local` (unchanged; the planner is not an evaluation role).
+  15. `test_planner::test_the_largest_planner_input_fits_the_request_guard`.
+  16. `test_role_cards` (budget rules, `test_the_planner_card_names_the_templates_content_hash`, orchestrator gone).
+  17. `test_planner_role::test_a_planner_row_is_not_counted_as_a_failure_by_any_reader`.
+  18. `test_a_planted_step_row_fails_the_runners_reset_check_and_names_the_table`.
+  Mutation checks (each made its test fail, then reverted): no fence seam, no "already planned"
+  lookup, the title added to the input.
+- Failure cases covered / not covered: all named in the brief are covered. Not covered: a real model
+  (nothing run on the GPU or a provider); the 5% of `tests/integration` beyond the brief's list was not
+  re-run in full (see above).
 - Limitations, assumptions, open questions:
+  - The planner is not recorded in a stored publication, so its request accounting is only on the
+    returned `PlannerRun`; the run row carries `estimated_input_tokens` and `model_calls`.
+  - The condition-runner budget case now ends at exactly 8 calls through the specialist's own limits
+    (request 6, tools 4); the 8-call cap itself is proven by the planner budget tests.
+  - In the `start_world` rig of `test_end_to_end.py` the planner request is answered with an empty plan
+    so it never consumes a triage reply; its call is not in that rig's specialist call list.
+  - After the run-label and stage choices, `plan-v1` rows have `job_id` and `window_id` empty, as the brief says.
+
+**Review fixes (after both reviews approved `4ad7033`).**
+- `run_planner` refuses an unguarded model (`is_guarded_model`, as `NextStepService` does) with a typed
+  failed `PlannerRun` (`permission_denied`) before anything is rendered or sent. It writes no run row
+  for it: the model is a configuration fault, and a row would make a later correct run skip the revision.
+- The owner and request-match check is now first, before `get_or_create_keyed`, so a wrong owner gets a
+  typed `invalid_input` outcome and no episode or run row under that owner. Every store step and the
+  final write are inside a guard: any `PaError` or database error becomes a typed `PlannerRun`, so
+  `prepare_next` always reaches `_finish` and the notice.
+- One call per revision across a crash: a "started" `plan-v1` row (status `unknown`, stage
+  `plan:<obligation>:<revision>`) is written before the model call and updated in place afterwards (same
+  transaction as the steps). `already_planned` counts it. A started row left by a crash, or by a failed
+  final write, is final for that revision: no retry. The item 17 readers ignore it
+  (`test_a_started_row_is_ignored_by_every_reader_of_runs`).
+- Dead `ask_specialist` branch removed from `src/pa/ops/d5_fixture.py`; two stale docstrings fixed; the
+  condition-runner budget test renamed to `test_a_specialist_that_keeps_reading_stops_at_its_own_limits_and_is_recorded_not_crashed`
+  with a docstring that says it exercises the specialist's limits; acceptance item 2 points at the
+  planner budget tests for the shared cap.
+- New tests: `test_an_unguarded_model_is_a_typed_failure_with_no_request`,
+  `test_a_database_error_in_the_final_write_is_a_typed_outcome_and_never_a_second_call`,
+  `test_a_database_error_before_the_call_is_typed_too`, `test_a_completed_run_replaces_its_started_row`,
+  `test_a_planner_that_cannot_write_its_run_still_lets_the_notice_go_out`,
+  `test_a_started_row_is_ignored_by_every_reader_of_runs`, and the strengthened
+  `test_another_owners_task_is_refused_with_no_call_and_no_write`.
 
 ## Review
 

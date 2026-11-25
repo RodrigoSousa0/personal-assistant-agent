@@ -1,6 +1,6 @@
 """D3.15 follow-up: a specialist reads the owner's busy time through the real runtime.
 
-Synthetic data only. `NextStepService` runs the real orchestrator/specialist agents, the pinned
+Synthetic data only. `NextStepService` runs the real specialist agent, the pinned
 in-process MCP server and the episode budget; only the language model is a `FunctionModel`. The
 calendar events are stored through the real store and projected by job materialization.
 """
@@ -134,10 +134,6 @@ def specialist_model(
     def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         names = {tool.name for tool in info.function_tools}
         returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
-        if "ask_specialist" in names:
-            if any(p.tool_name == "ask_specialist" for p in returns):
-                return ModelResponse(parts=[TextPart("Preparation delegated.")])
-            return ModelResponse(parts=[ToolCallPart("ask_specialist", {}, "handoff")])
         if not returns:
             assert "calendar_busy" in names  # the runtime offered it to the specialist
             return ModelResponse(

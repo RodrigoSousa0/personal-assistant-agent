@@ -22,7 +22,7 @@ from tests.integration.hosted_support import Wire, hosted, reply_text
 
 from pa.agents.owner_facts import OwnerFactsOutput
 from pa.agents.skill_learner import SkillLearnerOutput
-from pa.core.models import SkillCandidateDraft, SpecialistDraft, TriageExtraction
+from pa.core.models import SkillCandidateDraft, SpecialistDraft, TaskPlan, TriageExtraction
 from pa.ingest.digest import DigestExtraction
 from pa.workflows.distill import LabelAnswer
 
@@ -37,6 +37,7 @@ ROLE_TYPES: dict[str, type[BaseModel]] = {
     "skill_learner": SkillLearnerOutput,
     "skill_candidate": SkillCandidateDraft,
     "labeller": LabelAnswer,
+    "planner": TaskPlan,
 }
 # What the provider does not accept in a structured-output schema. The values these carried are
 # validated by the model classes here, after the reply.
@@ -159,6 +160,8 @@ BREAKS: dict[str, tuple[type[BaseModel], dict[str, Any]]] = {
             ]
         },
     ),
+    # maximum: a step due a day after the due date (the planner's offsets are -60..0)
+    "maximum": (TaskPlan, {"steps": [{"kind": "research", "due_offset_days": 1}]}),
     # minLength: an empty name
     "minLength": (
         SkillLearnerOutput,

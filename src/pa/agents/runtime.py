@@ -24,10 +24,10 @@ from pa.agents.llm import is_guarded_model
 from pa.agents.request_guard import FRAMING_RESERVE, INPUT_LIMIT
 from pa.agents.research import RESEARCH_PREDICATES, CalendarCheck, evaluate_offers
 from pa.agents.role_tools import ActiveBudget, ChargedRoleModel
-from pa.agents.roles import ORCHESTRATOR, SPECIALIST
+from pa.agents.roles import SPECIALIST
 from pa.core.canonical import canonical_json, payload_hash, stable_key
 from pa.core.clock import Clock, to_owner_local
-from pa.core.ids import ConnectionId, EntityId
+from pa.core.ids import ConnectionId, EntityId, EventId
 from pa.core.models import (
     BrowserStop,
     ContextCondition,
@@ -126,10 +126,6 @@ def _called_unknown_tool(exc: BaseException) -> bool:
     return False
 
 
-_ORCHESTRATOR = (
-    "Delegate once through ask_specialist. After its result, reply briefly. "
-    "Do not solve the task yourself or authorize effects."
-)
 _PROMPT = "Prepare the pinned next step."
 
 # D7b: the owner's learned procedure is admitted to the specialist's request as data, in one
@@ -1063,17 +1059,6 @@ class NextStepService:
             + (0 if repair is None else len(json.dumps(repair.model_dump_json()).encode()))
         )
         prompt = self._prompt(ctx, episode.episode_id, procedure, fixed)
-        outer_model = ChargedRoleModel(
-            self.model,
-            self.store,
-            self.clock,
-            ctx,
-            episode,
-            h.request_key,
-            h.owner_epoch,
-            active,
-            required_tools=lambda: ("ask_specialist",) if not invoked else (),
-        )
         inner_model = ChargedRoleModel(
             self.model,
             self.store,
@@ -1097,46 +1082,21 @@ class NextStepService:
             calendar=lambda start, end: projection.busy(ctx, start, end),
         )
         toolset = PinnedContextToolset(server, h.allowed_tool_ids)
-        draft: SpecialistDraft | None = None
-        invoked = False
-
-        async def ask_specialist() -> str:
-            """Delegate the pinned read-only preparation to its scoped specialist."""
-            nonlocal draft, invoked
-            if invoked:
-                raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "specialist was already invoked")
-            invoked = True
-            specialist = Agent(
-                inner_model,
-                output_type=NativeOutput(SpecialistDraft),
-                instructions=instructions,
-                toolsets=[toolset],
-                retries=0,
-                model_settings=SPECIALIST.settings(timeout_s=60),
-                max_concurrency=1,
-            )
-            result = await specialist.run(
-                prompt,
-                usage_limits=SPECIALIST.usage_limits(),
-            )
-            draft = result.output
-            return "Specialist preparation buffered for code validation."
-
-        orchestrator = Agent(
-            outer_model,
-            instructions=_ORCHESTRATOR,
-            tools=[ask_specialist],
+        specialist = Agent(
+            inner_model,
+            output_type=NativeOutput(SpecialistDraft),
+            instructions=instructions,
+            toolsets=[toolset],
             retries=0,
-            model_settings=ORCHESTRATOR.settings(timeout_s=60),
+            model_settings=SPECIALIST.settings(timeout_s=60),
             max_concurrency=1,
         )
+        draft: SpecialistDraft | None = None
         try:
             async with toolset:
                 await toolset.list_tools()
-                await orchestrator.run(
-                    "Prepare the selected source obligation.",
-                    usage_limits=ORCHESTRATOR.usage_limits(),
-                )
+                ran = await specialist.run(prompt, usage_limits=SPECIALIST.usage_limits())
+                draft = ran.output
                 protocol = toolset.protocol_version
         except UnexpectedModelBehavior as exc:
             # Tools allow no retries, so an unknown tool name surfaces as "exceeded max retries"
@@ -1152,10 +1112,9 @@ class NextStepService:
             raise PaError(
                 ErrorCategory.VERIFIER_FAILED,
                 "required specialist/MCP handoff missing "
-                f"(delegated={invoked}, outer={outer_model.calls}, inner={inner_model.calls}, "
-                f"reads={len(toolset.called_tools)})",
+                f"(specialist={inner_model.calls}, reads={len(toolset.called_tools)})",
             )
-        if not draft.source_event_ids or not set(draft.source_event_ids) <= set(shown_ids):
+        if not draft.source_event_ids or not set(draft.source_event_ids).issubset(shown_ids):
             raise PaError(ErrorCategory.INVALID_INPUT, "specialist cited unavailable evidence")
         known = tuple(
             f"{f.predicate}: supported"
@@ -1227,7 +1186,7 @@ class NextStepService:
                 *_procedure_trace(procedure, preference_not_met),
                 *_retrieval_trace(provenance),
             ),
-            source_event_ids=shown_ids,
+            source_event_ids=tuple(EventId(item) for item in shown_ids),
             stop_reason=reason,
             repair=repair,
             offers=offers,
@@ -1265,9 +1224,9 @@ class NextStepService:
                 protocol_version=protocol,
                 discovered_tools=toolset.discovered_tools,
                 called_tools=tuple(toolset.called_tools),
-                orchestrator_calls=outer_model.calls,
+                orchestrator_calls=0,  # kept so stored publications still validate (AD-37)
                 specialist_calls=inner_model.calls,
-                request_accounting=tuple((*outer_model.accounting, *inner_model.accounting)),
+                request_accounting=tuple(inner_model.accounting),
             ),
         )
         encoded = canonical_json(publication)
