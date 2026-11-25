@@ -56,6 +56,7 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
 from pa.db.store import open_store
 from pa.ops.runtime import RECONCILE_BATCH
 from tests.integration.d6_support import (
@@ -784,20 +785,38 @@ async def test_b4_a_held_answer_is_still_sent_at_59_minutes(tmp_path: Path) -> N
 async def test_b3_a_held_answer_whose_source_was_erased_is_not_sent_and_adds_no_action(
     tmp_path: Path,
 ) -> None:
-    """The answer cites event E and the channel is offline; E is erased (migration 025 cancels
-    and redacts the stored `owner_answer`, as simulated here with the trigger's own UPDATE); the
-    connection returns: nothing is sent and no new action row appears."""
+    """The answer cites event E and the channel is offline; E is erased, and migration 025's own
+    trigger cancels and redacts the stored `owner_answer`; the connection returns: nothing is sent
+    and no new action row appears."""
     rig, _, adapter, channel = supervisor_world(tmp_path)
     adapter.hold = HOLD_OFFLINE
     async with running(rig.supervisor(OWNER)) as sup:
         await sup._deliver(channel, "q5", "SECRET-ERASED-TEXT")  # pyright: ignore[reportPrivateUsage]
         before = count(sup.store, "actions")
+        stamp = to_text(rig.vt.clock.now())
         with sup.store.writer.transaction() as conn:
             conn.execute(
-                "UPDATE actions SET state = 'cancelled', payload_json = NULL, preview = NULL,"
-                " redacted = 1 WHERE capability = 'notify_owner' AND state = 'ready'"
-                " AND json_extract(payload_json, '$.arguments.template') = 'owner_answer'"
+                "INSERT INTO conversation_sessions (owner_id, session_id, started_at)"
+                " VALUES (?, 'sess_b3', ?)",
+                (OWNER, stamp),
             )
+            conn.execute(  # the owner's question, stored with its own source event
+                "INSERT INTO conversation_turns (owner_id, session_id, role, text, event_id,"
+                " created_at) VALUES (?, 'sess_b3', 'owner', 'a question', 'evt_2', ?)",
+                (OWNER, stamp),
+            )
+            (seq,) = conn.execute(
+                "SELECT seq FROM conversation_turns WHERE event_id = 'evt_2'"
+            ).fetchone()
+            conn.execute(  # John's answer, citing event E = evt_3
+                "INSERT INTO conversation_turns (owner_id, session_id, role, text, reply_to_seq,"
+                " cited_json, created_at) VALUES (?, 'sess_b3', 'assistant', 'the answer', ?,"
+                " '[\"event:evt_3\"]', ?)",
+                (OWNER, seq, stamp),
+            )
+        with sup.store.writer.transaction() as conn:  # E is erased: migration 025 reacts
+            conn.execute("UPDATE source_events SET retention = 'erased' WHERE event_id = 'evt_3'")
+        assert count(sup.store, "actions", "state = 'cancelled' AND redacted = 1") == 1
         adapter.hold = None
         await sup._retry_undelivered(channel)  # pyright: ignore[reportPrivateUsage]
         assert count(sup.store, "actions") == before  # no fresh `ready` action holds the text
@@ -1219,6 +1238,70 @@ def test_18_the_hold_sentences_name_no_chat_token_or_url(
 
 def test_reminder_job_helper_still_finds_the_world_job(w: World) -> None:
     assert reminder_job(w) is not None
+
+
+def _real_channel(tmp_path: Path) -> tuple[Any, Any, Any]:
+    """The channel as `open_telegram_channel` builds it (so `build_telegram_channel` wires it)."""
+    from pa.channel.telegram import open_telegram_channel
+    from tests.integration.test_telegram_loop import run_command_world
+
+    fake, env, db, _w, _obligation = run_command_world(tmp_path)
+    store = open_store(db)
+    channel = open_telegram_channel(store, env, OWNER)
+    assert channel is not None
+    return fake, store, channel
+
+
+def test_wiring_the_built_adapter_is_a_channel_probe(tmp_path: Path) -> None:
+    from pa.channel.telegram import ChannelProbe
+
+    _fake, store, channel = _real_channel(tmp_path)
+    try:
+        assert isinstance(channel.adapter, ChannelProbe)
+    finally:
+        channel.close()
+        store.close()
+
+
+def test_wiring_the_built_adapter_reads_the_real_attempt_and_sends_code_text_last(
+    tmp_path: Path,
+) -> None:
+    """No hand-set reader: `_attempts_of` reads the attempt a real outbox claim committed, so a
+    silent model costs two refusals and the third send goes out as code wrote it."""
+    from pa.actions.proposals import ActionService
+    from tests.integration.d6_support import ctx as world_ctx
+
+    fake, store, channel = _real_channel(tmp_path)
+    try:
+        adapter = channel.adapter
+        adapter.set_voice(lambda text, kind: (None, True))  # the model never answers
+        payload = notify_owner_payload(
+            OWNER, target=adapter.chat_id, text="Code text of a reminder", template="reminder"
+        )
+        now = datetime(2026, 10, 25, 7, 0, tzinfo=UTC)
+        proposed = ActionService(store).propose(
+            world_ctx(),
+            payload,
+            intent_key="wiring:reminder",
+            now=now,
+            target_connection_id=ConnectionId(adapter.connection_id),
+        )
+        action_id = proposed.proposal.action_id
+        outbox = Outbox(store)
+        first = outbox.dispatch(world_ctx(), action_id, adapter, now)
+        second = outbox.retry_known_not_sent(world_ctx(), action_id, adapter, now)
+        assert (first.outcome, second.outcome) == (
+            DispatchOutcome.KNOWN_NOT_SENT,
+            DispatchOutcome.KNOWN_NOT_SENT,
+        )
+        assert fake.count("sendMessage") == 0 and (first.attempt, second.attempt) == (1, 2)
+        last = outbox.retry_known_not_sent(world_ctx(), action_id, adapter, now)
+        assert last.outcome is DispatchOutcome.CONFIRMED and last.attempt == 3
+        assert [b["text"] for b in fake.sent] == ["Code text of a reminder"]
+        assert adapter.voice_fallbacks == 1
+    finally:
+        channel.close()
+        store.close()
 
 
 def test_p6_john_status_shows_the_same_two_counts_as_slash_status() -> None:

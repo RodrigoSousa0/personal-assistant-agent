@@ -271,7 +271,7 @@ connection drop was not tested, only a fake.
   8. `docs/delivery/deep-review-2026-11-18.md` does not exist on this branch; the brief was self-contained, so F2, F3, F9 and F10 were taken from it.
 
 - **Review fixes** (after the first review, same branch):
-  - B1: Offline and Stopped are released only by an answered `getMe` probe (`TelegramOwnerChannel.probe_if_due`, called from `Supervisor._reconcile_unknown`, which already runs in a worker thread; `hold_reason` does no I/O, probes are single-flight) or a good poll. A failed probe doubles the window and spends no attempt.
+  - B1: Offline and Stopped are released only by an answered `getMe` probe (`TelegramOwnerChannel.probe_if_due`, single-flight, run in a worker thread; `hold_reason` does no I/O; the caller is `Supervisor._probe_step`, see round 3) or a good poll. A failed probe doubles the window and spends no attempt.
   - B2: Voice removed from `hold_reason`; `_spoken` sends code text on the last attempt (attempt read from the claimed action's row through `set_attempt_reader`, wired in `build_telegram_channel`). `test_telegram_memory_command.py` is back to the original (immediate cut-short line).
   - B3: the held-answer queue keeps only the stored action's ID; a retry reads the row (`deliver_stored_answer`) and sends nothing for a cancelled, expired or redacted action, so no new action is proposed from erased text. The erasure test applies the 025 trigger's own UPDATE to the stored `owner_answer` rather than building a cited conversation turn.
   - B4: 60 minute cap for held replies (`deliver_held_replies` cancels and redacts older ones) and held answers (`discard_held_answer`); migration 039 for erasure of unsent `owner_reply` rows is the orchestrator's.
