@@ -6,9 +6,10 @@ owner. This module stores them and reads them back. It calls no model and reads 
 
 Storage is the owner-notes table (kind `info`, source `chat_digest`), one line per item, so the
 rules of notes apply unchanged: a line lists the events it came from (`event:<id>`) and goes when
-one of them is erased or retracted (migration 029), and a line two chats both state rests on both,
-so "forget this chat" removes only what that chat alone supports. Retention does not touch these
-lines: they are what is kept after the raw text is dropped.
+one of them is erased or retracted (migration 030), and a line two chats both state rests on both,
+so "forget this chat" also removes a line the other chat shares: the trigger deletes a line when
+any one of its sources goes. Retention does not touch these lines: they are what is kept after the
+raw text is dropped.
 
 **Every line is third-party content.** The text of other people's messages shaped it, so it is
 untrusted data: `DigestEntry.source` is always `chat_digest`, and a reader that puts a line in a
@@ -45,6 +46,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sqlite3
 import unicodedata
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -52,8 +54,8 @@ from datetime import datetime
 from enum import StrEnum
 
 from pa.core.clock import Clock
-from pa.core.ids import EventId
-from pa.core.models import TrustedContext
+from pa.core.ids import ConnectionId, EventId
+from pa.core.models import ConnectionState, RetentionState, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text
 from pa.db.store import Store
@@ -66,6 +68,7 @@ from pa.memory.notes import (
     OwnerNotes,
     require_digest_writer,
 )
+from pa.memory.stopwords import fold
 
 __all__ = [
     "MAX_ITEMS_PER_CHAT",
@@ -74,10 +77,12 @@ __all__ = [
     "DigestFields",
     "DigestItem",
     "DigestKind",
+    "DigestMatch",
     "Relation",
     "canonical_key",
     "digest_items",
     "encode_line",
+    "matching_digest_items",
     "write_digest_items",
 ]
 
@@ -352,3 +357,131 @@ def digest_items(
             if len(found) == limit:
                 break
     return tuple(found)
+
+
+# --- recall: the lines that match a message (MEM-1) ---------------------------------------------
+
+MIN_WORD_CHARS = 3
+MAX_WORD_CHARS = 40
+MAX_SCAN_LINES = 2_000
+
+
+@dataclass(frozen=True, slots=True)
+class DigestMatch:
+    """What `matching_digest_items` found. `entries` are the best `limit` lines; `matched` and
+    `kinds` count every matching line the scan saw; `scanned` is how many eligible lines it read
+    (zero means the digest holds nothing the owner's sources still back); `complete` is False when
+    more eligible lines existed than the scan was allowed to read."""
+
+    entries: tuple[DigestEntry, ...]
+    matched: int
+    kinds: dict[DigestKind, int]
+    scanned: int
+    complete: bool
+
+
+def _line_words(*values: str | None) -> frozenset[str]:
+    """Letter-or-digit runs of 3 to 40 characters, folded (no combining marks, case-folded), by a
+    character loop and no pattern, so no wording is matched."""
+    words: set[str] = set()
+    for value in values:
+        run: list[str] = []
+        for char in [*(value or ""), " "]:
+            if char.isalnum():
+                run.append(char)
+                continue
+            if MIN_WORD_CHARS <= len(run) <= MAX_WORD_CHARS:
+                words.add(fold("".join(run)))
+            run.clear()
+    return frozenset(words)
+
+
+def matching_digest_items(
+    store: Store,
+    ctx: TrustedContext,
+    terms: Sequence[str],
+    *,
+    connection_ids: Collection[ConnectionId],
+    limit: int,
+    scan_limit: int = MAX_SCAN_LINES,
+) -> DigestMatch:
+    """The owner's digest lines that share at least `min(2, len(terms))` folded words with
+    `terms`, best first (shared words, then newest).
+
+    A line is read only while at least one of its source events is retained, not retracted, on one
+    of `connection_ids` and on a connection that is `active` now. That is stricter than the memory
+    index, which checks the connection ID alone: a source the owner paused or disconnected is
+    neither counted nor shown, as its messages are not. One bounded query reads at most
+    `scan_limit` eligible lines, newest first; `complete` says whether it read them all. Nothing
+    here is written, logged or sent: the lines are third-party derived text for the caller to
+    quote."""
+    require_digest_writer(ctx)
+    wanted = frozenset(fold(term) for term in terms if term)
+    if not wanted:
+        raise PaError(ErrorCategory.INVALID_INPUT, "a digest search needs words")
+    if not 1 <= limit <= 500 or not 1 <= scan_limit <= 20_000:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the digest limit or scan limit is out of range")
+    floor = min(2, len(wanted))
+    ids = tuple(dict.fromkeys(connection_ids))
+    if not ids:
+        return DigestMatch((), 0, {}, 0, True)
+    marks = ",".join("?" * len(ids))  # placeholders only; every value is bound
+    with store.db.reader() as conn:
+        found = conn.execute(
+            "SELECT n.note_id, n.text, n.created_at FROM owner_notes n WHERE n.owner_id = ?"  # noqa: S608 - placeholders only
+            " AND n.kind = 'info' AND n.source = 'chat_digest' AND EXISTS ("
+            "SELECT 1 FROM owner_note_derivations d JOIN source_events e"
+            " ON e.owner_id = d.owner_id AND 'event:' || e.event_id = d.source_ref"
+            " JOIN connections c ON c.owner_id = e.owner_id AND c.connection_id = e.connection_id"
+            " WHERE d.owner_id = n.owner_id AND d.note_id = n.note_id AND e.retention = ?"
+            f" AND c.state = ? AND e.connection_id IN ({marks}) AND NOT EXISTS ("
+            "SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
+            " AND r.event_id = e.event_id))"
+            " ORDER BY n.created_at DESC, n.rowid DESC LIMIT ?",
+            (
+                ctx.owner_id,
+                RetentionState.RETAINED.value,
+                ConnectionState.ACTIVE.value,
+                *ids,
+                scan_limit + 1,
+            ),
+        ).fetchall()
+        complete = len(found) <= scan_limit
+        rows = found[:scan_limit]
+        ranked: list[tuple[int, int, sqlite3.Row, DigestFields, bool]] = []
+        for position, row in enumerate(rows):
+            decoded = _decode(row["text"])
+            if decoded is None:
+                continue
+            fields, from_owner = decoded
+            shared = len(wanted & _line_words(fields.text, fields.with_whom, fields.when))
+            if shared >= floor:
+                ranked.append((-shared, position, row, fields, from_owner))
+        ranked.sort(key=lambda item: (item[0], item[1]))
+        kinds: dict[DigestKind, int] = {}
+        for _, _, _, fields, _ in ranked:
+            kinds[fields.kind] = kinds.get(fields.kind, 0) + 1
+        entries: list[DigestEntry] = []
+        for _, _, row, fields, from_owner in ranked[:limit]:
+            sources = tuple(
+                EventId(r["source_ref"].removeprefix(EVENT_REF_PREFIX))
+                for r in conn.execute(
+                    "SELECT source_ref FROM owner_note_derivations WHERE owner_id = ?"
+                    " AND note_id = ? ORDER BY source_ref",
+                    (ctx.owner_id, row["note_id"]),
+                )
+            )
+            entries.append(
+                DigestEntry(
+                    note_id=row["note_id"],
+                    kind=fields.kind,
+                    text=fields.text,
+                    relation=fields.relation,
+                    when=fields.when,
+                    with_whom=fields.with_whom,
+                    derived_from=sources,
+                    recorded_at=from_text(row["created_at"]),
+                    from_owner=from_owner,
+                )
+            )
+    return DigestMatch(tuple(entries), len(ranked), kinds, len(rows), complete)

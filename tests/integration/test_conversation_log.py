@@ -555,3 +555,25 @@ def test_a_turn_is_dated_by_the_transports_sent_time_clamped_to_now(w: ChatWorld
     )  # fmt: skip
     assert turn.created_at == earlier
     assert later.created_at == w.clock.now() == plain.created_at
+
+
+# --- MEM-1: the term builder the chat pack's earlier lane reads ------------------------------
+
+
+def test_recall_terms_are_the_logs_own_distinct_ordered_words() -> None:
+    from pa.memory.conversation import MAX_SEARCH_TERMS, recall_terms
+
+    assert recall_terms("The gizmo PLAN, the plan for topic3!") == ("gizmo", "plan", "topic3")
+    assert recall_terms("what when who") == () and recall_terms("e o é") == ()
+    assert len(recall_terms(" ".join(f"word{n}" for n in range(20)))) == 20  # the caller caps
+    assert MAX_SEARCH_TERMS == 6
+
+
+def test_related_searches_by_the_same_terms_recall_terms_gives(w: ChatWorld) -> None:
+    """The earlier lane tells "no searchable words" from "nothing matched" with `recall_terms`, so
+    the two must agree: a text with terms is searched, one without is not."""
+    from pa.memory.conversation import recall_terms
+
+    w.say("remind me about the quokka appointment")
+    for text in ("when is the quokka appointment", "what when who"):
+        assert bool(recall_terms(text)) == bool(w.log.related(w.ctx, text, 3))

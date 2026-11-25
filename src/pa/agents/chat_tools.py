@@ -36,6 +36,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -62,7 +64,7 @@ from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService, ProposedAction
 from pa.agents.ask_memory import AskRetrieval
-from pa.agents.ask_reference import ReferenceReader
+from pa.agents.ask_reference import ReferenceReader, question_terms
 from pa.agents.ask_sources import SourceKind, SourceState, SourceStatusReader
 from pa.agents.chat_context import (
     OPEN_STATES,
@@ -120,6 +122,7 @@ from pa.db.store import Store
 from pa.mcp_client.service import McpService
 from pa.memory.agenda import AgendaReader, split_text
 from pa.memory.calendar_projection import local_day_start
+from pa.memory.digest import DigestEntry, matching_digest_items
 from pa.memory.feedback import FeedbackService
 from pa.memory.note_refs import SHORT_ID_CHARS, resolve_note_ref
 from pa.memory.notes import NoteSource, OwnerNotes
@@ -146,6 +149,7 @@ MAX_MEMORY_WRITES = 3
 MAX_HELD_EDITS = 3
 MAX_SEARCH_ITEMS = 6
 _ZONE = ZoneInfo(OWNER_TIMEZONE)
+logger = logging.getLogger(__name__)
 EARLIEST_YEAR = 2000
 LATEST_YEAR = 2100
 RESULT_ROOM_NOTE = "(more not shown)"
@@ -1225,10 +1229,91 @@ LOCAL_SCOPE_LINE = "searched: your messages, notes and tasks (not the web)"
 SITES_SCOPE_LINE = "searched: the owner's saved reference sites (not the open web)"
 
 
+NO_SEARCH_WORDS = "the query has no searchable words; use other words"
+CHAT_NOTE_TEXT_CHARS = 160
+CHAT_NOTE_SHORT_CHARS = 60
+MAX_CHAT_NOTE_SOURCES = 4
+
+
+def _chat_note_row(entry: DigestEntry) -> tuple[str, tuple[str, ...]]:
+    """One digest line as a quoted result row and the references it shows. The label of who stood
+    behind it comes from the stored flag (computed by code from the cited messages), never from
+    anything the model wrote; every field of the line is other people's words, so it is quoted."""
+    kind = entry.kind.value + (f" ({entry.relation.value})" if entry.relation else "")
+    parts = [f"chat note | {kind} | {untrusted(entry.text, CHAT_NOTE_TEXT_CHARS)}"]
+    if entry.when:
+        parts.append(f"when: {untrusted(entry.when, CHAT_NOTE_SHORT_CHARS)}")
+    if entry.with_whom:
+        parts.append(f"with: {untrusted(entry.with_whom, CHAT_NOTE_SHORT_CHARS)}")
+    parts.append("backed by an owner message" if entry.from_owner else "from a chat")
+    parts.append(f"kept {entry.recorded_at.astimezone(_ZONE):%Y-%m-%d}")
+    # The `memory_item` precedent: the note and some of its sources, so erasing any of them (or
+    # evicting the line) erases a reply that showed it.
+    refs = (
+        f"note:{entry.note_id}",
+        *(f"event:{event}" for event in entry.derived_from[:MAX_CHAT_NOTE_SOURCES]),
+    )
+    return " | ".join(parts), refs
+
+
+async def _search_chats(deps: ToolDeps, text: str) -> str:
+    """What John kept from chats after the raw text was dropped (MEM-1, lane B). Every digest line
+    was written by a model that read other people's messages, so any row taints the turn, whether
+    or not an owner message backs it. Shown lines are touched, which makes the per-chat eviction
+    least recently used (only where edits are on, in its own short write, and a failure is
+    logged by class name only)."""
+    env, state = deps.env, deps.state
+    terms = question_terms(text)
+    if not terms:
+        raise PaError(ErrorCategory.INVALID_INPUT, NO_SEARCH_WORDS)
+
+    def read() -> tuple[list[tuple[str, tuple[str, ...]]], list[str]]:
+        try:
+            connections = tuple(
+                c.connection_id
+                for c in env.store.connections.list_connections(deps.ctx)
+                if c.state is ConnectionState.ACTIVE
+            )[:8]
+            if not connections:
+                raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "no message source is connected")
+            match = matching_digest_items(
+                env.store,
+                deps.ctx,
+                terms,
+                connection_ids=connections,
+                limit=MAX_SEARCH_ITEMS,
+                scan_limit=env.context.digest_scan_limit,
+            )
+        except sqlite3.Error as exc:
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE, "the chat notes cannot be read right now"
+            ) from exc
+        head = f"search chats: {len(match.entries)} results"
+        if not match.complete:
+            head += " (not complete)"
+        elif not match.entries:
+            head += " (search complete, nothing found)"
+        rows = [_chat_note_row(entry) for entry in match.entries]
+        return [(head, ()), *rows], [entry.note_id for entry in match.entries]
+
+    rows, note_ids = await env.blocking(read)
+    if note_ids:
+        state.taint("search (chats) returned text read from other people's chats")
+    shown = lines_that_fit([line for line, _ in rows])
+    result = data_block(deps, "search chats", clip_shown(state, rows))
+    touched = note_ids[: max(0, shown - 1)]  # the first row is the head
+    if touched and env.edits_enabled:
+        try:
+            await env.blocking(lambda: env.notes.touch(deps.ctx, touched))
+        except Exception as exc:
+            logger.warning("chat note touch failed: %s", type(exc).__name__)
+    return result
+
+
 async def search(
     ctx: RunContext[ToolDeps],
     q: str,
-    scope: Literal["messages", "memory", "sites", "tasks"] = "messages",
+    scope: Literal["messages", "memory", "sites", "tasks", "chats"] = "messages",
 ) -> str:
     deps = ctx.deps
 
@@ -1245,6 +1330,8 @@ async def search(
             if third_party:
                 state.taint("search (tasks) returned text from messages")
             return data_block(deps, "tasks", clip_shown(state, rows))
+        if scope == "chats":
+            return await _search_chats(deps, text)
 
         def read() -> list[tuple[str, tuple[str, ...]]]:
             sent = ensure_utc(state.sent_at)
@@ -1264,7 +1351,9 @@ async def search(
                     raise PaError(
                         ErrorCategory.SOURCE_UNAVAILABLE, "no message source is connected"
                     )
-                items = lexical_messages(
+                if not question_terms(text):
+                    raise PaError(ErrorCategory.INVALID_INPUT, NO_SEARCH_WORDS)
+                hits = lexical_messages(
                     env.retriever,
                     deps.ctx,
                     text,
@@ -1274,7 +1363,12 @@ async def search(
                     exclude=() if deps.message_event is None else (str(deps.message_event),),
                     limit=MAX_SEARCH_ITEMS,
                 )
-                complete = True
+                if hits.failure is not None:
+                    # Never an empty success: nothing is known about matches (F25).
+                    raise PaError(
+                        hits.failure, "the message search failed; nothing is known about matches"
+                    )
+                items, complete = list(hits.items), hits.complete
             else:
                 if env.retrieval is None or not connections:
                     raise PaError(
@@ -1308,8 +1402,10 @@ async def search(
                     prefix = state.alias_for(item.ref, item.when) + " "
                 rows.append((prefix + item.line, (item.ref, *item.also)))
             head = f"search {scope}: {len(items)} results"
-            if not items:
-                head += " (search complete, nothing found)" if complete else " (index incomplete)"
+            if not complete:
+                head += " (index incomplete)"
+            elif not items:
+                head += " (search complete, nothing found)"
             return [(head, ()), *rows]
 
         return data_block(deps, f"search {scope}", clip_shown(state, await env.blocking(read)))

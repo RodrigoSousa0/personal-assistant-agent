@@ -714,13 +714,91 @@ If any other test must change, list it in the report as a deliberate change.
 
 ## Implementer report
 
-- Slice / branch / base → head commit:
+- Slice / branch / base → head commit: MEM-1 / `slice/mem1-memory-recall` / base `4d35f71`
+  (`integration/teacher-improvements`); head is the commit that carries this report.
 - Files changed:
-- Contracts consumed / changes requested:
+  - `src/pa/agents/chat_context.py`: `MessageHits` and `failure_category`, typed
+    `lexical_messages`, honest `Messages:` lines, `_recent_section` returns the rendered owner seqs,
+    new `_earlier_section` and `_chats_section` (last in the draft list), `SHARES["earlier"] = 300`
+    and `SHARES["chats"] = 60`, a `digest_scan_limit` constructor option, docstring and `__all__`.
+  - `src/pa/agents/chat_tools.py`: `search` gains the `chats` scope (`_search_chats`,
+    `_chat_note_row`), typed failures in the lexical `messages` branch, `(index incomplete)` on any
+    partial result, touch of shown digest lines.
+  - `src/pa/memory/conversation.py`: `recall_terms` (and `related` uses it).
+  - `src/pa/memory/digest.py`: `matching_digest_items`, `DigestMatch`, corrected module docstring.
+  - `docs/delivery/traceability.toml`: the MEM-1 entry only (`fixture_done`, code, tests).
+  - Tests: new `tests/integration/test_memory_recall.py`, `test_memory_recall_erasure.py`,
+    `test_memory_recall_wiring.py`; appended to `test_chat_context.py` (item 33),
+    `test_conversation_log.py`, `tests/unit/test_chat_budgets.py`, `tests/unit/test_digest.py`;
+    `test_chat_honest.py` scope loop gains `chats`; helpers appended to `chat_support.py`.
+- Contracts consumed / changes requested: none changed. No core, schema, migration, `uv.lock`,
+  policy, `app.py`, `chat.py`, `john.agent.md` or frozen-retrieval edit.
 - Commands run (real output tails):
-- Acceptance evidence (item → test):
-- Failure cases covered / not covered:
+  - `uv run ruff check .` exit 0 (All checks passed); `uv run ruff format --check .` exit 0
+    (1021 files already formatted).
+  - `uv run pyright` and `uv run pyright --pythonplatform Windows`: 0 errors, exit 0 (the Linux run
+    found four typing errors in my new tests; fixed and re-checked on the touched files with 0
+    errors).
+  - `uv run pytest tests/unit tests/policy tests/contract -q`: `7893 passed, 152 skipped` exit 0
+    (the run started before the typing-only test fixes; the touched tests were re-run green).
+  - Integration `-k` set (brief list plus `chat or memory or digest or conversation or notes or
+    erasure or forget`): `1208 passed, 2 skipped, 4456 deselected in 1144.09s` exit 0 (the skips
+    are a symlink and a POSIX case). The full `tests/integration` run was not done here.
+  - Before my changes landed in tests, the same `-k` set on the changed source passed:
+    `922 passed, 4683 deselected` exit 0.
+- Measured (project meter, `tests/unit/test_chat_budgets.py` helpers):
+  - core tool schemas 1,961 → **1,967** (+6); template 600 (unedited); left for message and
+    tool results 1,333 → 1,327 (floor 1,000);
+  - skill-read room: flight-search 774 → **767**, web-search 753 → **747** (floor 700);
+  - largest `earlier` section on the item 5 worst-case store (five 1,000-character matches):
+    **197** tokens (share 300); `chats` line with two kinds: **41** tokens (share 60);
+  - item 31 rich store: `pack.tokens` 2,082, `dropped = ("chats", "earlier")`, every other
+    section byte-identical to the unconstrained build.
+  - `search` schema changed by one scope (`chats`); pack lines changed: `Messages:` honest
+    variants, plus the new `Earlier messages to John` and `What John kept from chats` sections.
+    The integration owner still runs `tests/local/test_chat_local.py` three times.
+- Acceptance evidence (item → test, all in `tests/integration/` unless noted):
+  1 `test_item_1_...recalled_after_new`; 2 `test_item_2_...terminal_turn_and_a_telegram_turn`;
+  3 `test_item_3_...shown_twice` and `..._never_matches_itself_not_even_when_it_is_delivered_again`;
+  4 `test_item_4_...recent_share_cut`; 5 `test_item_5_the_lane_is_bounded...` and
+  `..._shares_one_word...`; 6 `test_item_6_accents...`; 7 `test_item_7_only_owner_text...`;
+  8 `test_item_8_...taints_nothing`; 9 `test_item_9_a_dropped_earlier_section...`;
+  10 `test_item_10_the_earlier_coverage_line_is_typed`; 11 `test_item_11_a_retracted_owner_message...`;
+  12 `test_item_12_the_count_line...`; 13 `test_item_13_pressure_drops_chats_then_earlier...`;
+  14 `test_item_14_search_chats_quotes_taints_and_cites`; 15 `test_item_15_a_paused_or_disconnected...`;
+  16 `test_item_16_another_owners_digest_lines...`; 17 `test_item_17_...follow_the_stored_flag`;
+  18 `test_item_18_control_tokens_in_every_digest_field...`; 19 `test_item_19_more_lines_than_the_scan_limit...`;
+  20 `test_memory_recall_erasure.py::test_item_20_...`; 21 `test_item_21_search_touches...`,
+  `..._a_failing_touch...`, `..._the_per_chat_eviction...`; 22 `test_item_22_the_hybrid_profile...`;
+  23 `test_item_23_...`; 24 `test_item_24_...`; 25 `test_item_25_...` (two tests);
+  26 `test_item_26_...` (three tests); 27-30 `test_memory_recall_erasure.py::test_item_27..30`;
+  31 `test_item_31_a_rich_store...`; 32 `tests/unit/test_chat_budgets.py` (three new tests plus the two
+  existing room tests) and `test_item_32_the_request_guard...`; 33 `test_chat_context.py::
+  test_an_earlier_message_is_dated_in_brussels...` and `..._keep_their_order...`; 34 `test_item_34_...`;
+  35 `test_item_35_...` (two tests); 36 `test_chat_honest.py::
+  test_every_search_result_starts_with_the_local_scope_marker` (loop now has `chats`);
+  37 `test_memory_recall_wiring.py`.
+  Without the source change the new test files fail at collection (missing `matching_digest_items`,
+  `recall_terms`, `EARLIER_TEXT_CHARS`); checked by stashing `src`.
+- Failure cases covered / not covered: all named in the brief are covered (duplicate and redelivered
+  turn, retraction, `/forget chat`, one-message erasure, digest eviction, shared lines, DST on
+  25 Oct, wrong owner, paused and revoked sources, injected control tokens, index faults, partial,
+  incomplete and stale index, scan limit). Not covered: a real model run (forbidden here).
 - Limitations, assumptions, open questions:
+  - Item 14 wording: in a tainted turn `task_create` is held for a tap (`needs_confirmation`), as
+    today's code does (`test_chat_edits.py`); it is not refused `permission_denied`. The test pins the
+    held behaviour, as the brief's "refused" differs from the code.
+  - Item 20: after the raw text is dropped `search(messages)` returns 0 results with
+    `(index incomplete)` (honest), not `search complete, nothing found`.
+  - Item 35: both revisions of an edited WhatsApp message are still returned by `search(messages)`
+    (F26, recorded for MEM-2).
+  - Item 32 is a wiring check: the 2,000-character message is refused before the model sees it.
+  - D5 stands: after `john sources exclude <chat>` without `--forget`, existing digest lines stay
+    countable and searchable (item 34).
+  - A partial or incomplete message search now says `(index incomplete)` in the `search` head even
+    when items were found (was only on an empty result); no existing test pinned the old head.
+  - The `lexical` index status is now reported honestly, so a pack can say `the index is not complete`
+    where it used to say `(complete)` (item 26).
 
 ## Review
 

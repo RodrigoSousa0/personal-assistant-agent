@@ -154,7 +154,7 @@ def test_the_line_fits_the_chat_share_with_the_longest_state(rig: ChatRig) -> No
 
 async def test_every_search_result_starts_with_the_local_scope_marker(rig: ChatRig) -> None:
     rig.message("ana", "Ana: lunch on Friday at one")
-    for scope in ("messages", "memory", "tasks"):
+    for scope in ("messages", "memory", "tasks", "chats"):
         script = Script([Call("search", {"q": "lunch", "scope": scope}), "ok"])
         await rig.turn(script, f"find lunch ({scope})")
         returned = script.shown[1].rsplit("]\n", 1)[-1]

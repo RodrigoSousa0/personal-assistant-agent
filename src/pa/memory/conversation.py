@@ -153,6 +153,13 @@ def _words(text: str) -> list[str]:
     return [w for w in re.findall(r"[^\W_]{3,40}", text.casefold()) if w not in _STOPWORDS]
 
 
+def recall_terms(text: str) -> tuple[str, ...]:
+    """The words the log searches `text` by: its own term builder, distinct and in order, before
+    the cap. A caller that has to tell "no searchable words" from "nothing matched" (the chat
+    pack's earlier lane) reads them here instead of building a second reader."""
+    return tuple(dict.fromkeys(_words(text)))
+
+
 class ConversationLog:
     def __init__(self, store: Store, clock: Clock) -> None:
         self._store = store
@@ -498,7 +505,7 @@ class ConversationLog:
     ) -> tuple[Exchange, ...]:
         """Past owner messages whose words overlap `text`, best first, from any session. Only
         owner turns are indexed, so John's replies are never found on their own."""
-        terms = list(dict.fromkeys(_words(text)))[:MAX_SEARCH_TERMS]
+        terms = list(recall_terms(text))[:MAX_SEARCH_TERMS]
         limit = min(limit, MAX_RELATED)
         if not terms or limit < 1:
             return ()
