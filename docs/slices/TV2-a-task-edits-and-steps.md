@@ -6,7 +6,7 @@
 |---|---|
 | Package / tasks | [AD-37](../decisions/AD-37-tasks-v2-and-visible-agents.md) sections 1 and 2 (teacher notes: "the tasks system is too simple"). Deep review 18 Nov section 4.1: F17 (title and due never change), F18 (a timed due is reminded only at 08:00), `waiting_external` never entered. Proposals T2 (first half), T3, T4, T7 |
 | Human owner / reviewer | Rodrigo; three-layer review (blind, edge, acceptance) plus security review (owner commands, chat tools, erasure) |
-| Base commit | `b596087` (`contract/tasks-v2`, the AD-37 contract on `integration/teacher-improvements` at `6e07f2d`) |
+| Base commit | Effective base `912ed1e` on `integration/teacher-improvements` (DR1a, DR1b, DR1c, DR1d, the tasks v2 contract, TV2-b, MEM-1 and DR1a-2 part A merged; the contract commit is `b596087`) |
 | Branch | `slice/tv2a-task-edits-and-steps` |
 | Mode | fixture only. No live account, no model call, no GPU |
 
@@ -20,6 +20,26 @@ and will move.
 
 **Traceability.** Edit only the `TV2-a` entry of `docs/delivery/traceability.toml`, never
 `TV2-contract` or `TV2-b`.
+
+**Since the brief was written (orchestrator, 25 November 2026).**
+
+- **Tool-schema budget.** After MEM-1 the core tool schemas measure 1,967 tokens against the 2,000
+  cap (`SCHEMA_BUDGET`, `tests/unit/test_chat_budgets.py`), and the skill-read room is 747 against
+  its 700 floor. `task_update`'s growth must fit in the 33 tokens left: reuse existing parameters
+  (no new step-number parameter if an existing one can carry it), keep descriptions short, measure
+  with the project's meter and report the numbers. If it cannot fit, stop and report; the
+  orchestrator decides.
+- **DR1a-2 part A** renamed `ObligationLinkCommand.owner_authored` to `author: LinkAuthor`
+  (`owner`, `mixed`, `others`); only `owner` grants the keyless cancel. `obligations.origin`
+  (`source` | `owner`) is not `obligation_steps.origin` (`template` | `planner` | `owner`):
+  `_owner_engaged` reads the step column.
+- **TV2-b** removed the orchestrator and added the planner (`planner.py`, `plan-v1` runs, steps
+  of origin `planner`); a planner step is not an owner step.
+- **AD-38** (one harness, three interfaces) is adopted. TV2-a's chat and command changes stay as
+  briefed; later slices (H1b) move held-edit bindings to the owner and the change, so keep
+  `TASK_KINDS` additions in one place.
+- **Known environmental failure, not yours:** 11 Playwright tests time out on `Page.screenshot` on
+  this machine at every commit (workflow replay, browser and workflow boundaries, probes).
 
 **Goal (one sentence):** the owner can see and tick off a task's steps, add their own, change its
 due and title, park it as waiting for someone else and bring it back, and set one exact reminder,
