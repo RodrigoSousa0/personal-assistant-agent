@@ -163,6 +163,15 @@ backup file name pattern, the versions before and after, and the restore result.
   backups of the new schema can replace it.
 - Audit #22: `john update` pre-flight check and rollback of a half-failed reinstall.
 - Audit #24: restarting a crashed `john run` and a graceful stop on Windows, and a `john stop` command.
+- From the review (deferred by the orchestrator, 24 November 2026):
+  - `john restore` refuses while the live database is behind the code
+    (`_reconcile_live_database`). A restore cannot fix a broken migration anyway (the restored
+    copy would meet the same migration at the next `john run`), but a corrupt and outdated live
+    file can no longer be replaced by restore alone.
+  - Backups of databases below version 15 (no `instance_identity`) fail with the backup refusal.
+    No real installation is that old.
+  - `tests/unit/test_owner_visible_errors.py` accepts any `str` attribute of `commands` as a
+    registered constant; registration itself is still required.
 
 ## Implementer report
 

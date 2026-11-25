@@ -252,8 +252,29 @@ before/after rows (title, state, reminder job state, action state and `redacted`
 - Findings (severity, file:line, failure scenario, fix):
 - Verified vs assumed:
 
+## Review (orchestrator, 24 November 2026)
+
+- Slice review (blind, edge, acceptance): approve; one patch (a dead test tail), fixed.
+- Security review: approve with M1 (authorship by carrier: forwarded and email messages counted as
+  the owner's words) and M2 (the Dismiss tap lost its revision pin), both fixed in `dc77981`.
+  Scenario C of M1 (lead-in cancel) is deferred above.
+- Automated commit review: authorship became an allowlist of typed or edited chat lines
+  (`EventKind.MESSAGE`, `EventKind.EDIT`), so a kind added later is not the owner's wording
+  (`fc5b6ed`).
+- Open decision for Rodrigo: a cancel with a matching task key still cancels the task whoever
+  wrote it (an organiser calling off the event). As briefed; not sticky, so the owner can reopen.
+- Dismissed: in-flight actions after a dismissal (the approve, confirm and outbox claim paths
+  already refuse a stale pin).
+- Superseded in part: Rodrigo adopted on 25 November a redesigned contract (a write-once
+  `origin` column with one shared erasure view, and a three-valued `LinkAuthor` replacing the
+  `owner_authored` bool). It lands as a follow-up slice, DR1a-2, on top of what is merged here.
+
 ## Integration (orchestrator)
 
-- Merged as commit:
-- Checks on the integrated commit:
-- Ledger updated (`docs/delivery/status.md`):
+- Merged as commit: `858b1e5` (slice), `11ff4e2` (authorship allowlist follow-up), on
+  `integration/teacher-improvements`.
+- Checks on the integrated commit `858b1e5`: ruff, ruff format and pyright clean; unit, policy,
+  contract and recovery 8,116 passed, 153 skipped; integration (`-k` obligation, dismiss,
+  migration, triage, chat edits, command parity, buttons, retention, forget, erasure, fact,
+  context) 1,298 passed, 1 skipped.
+- Ledger updated (`docs/delivery/status.md`): with the DR1 package entry.
