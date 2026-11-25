@@ -100,8 +100,8 @@ def _columns_of(create_sql: str) -> set[str]:
     scratch = sqlite3.connect(":memory:")
     try:
         scratch.execute(create_sql)
-        # Only the table: a UNIQUE constraint adds an `sqlite_autoindex_*` row (040 rebuilds
-        # `obligations`, which has two).
+        # Only the table: a UNIQUE constraint adds an `sqlite_autoindex_*` row (`obligations`
+        # has two; 040 only adds a column to it).
         (table,) = [
             r[0] for r in scratch.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         ]
