@@ -1,0 +1,28 @@
+<!-- @dsCard group="Actions" height=190 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chip — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <div class="hy-glass hy-pad hy-stack hy-grow" style="gap:var(--space-4)">
+    <div class="hy-row" role="group" aria-label="Filter by status">
+      <button class="hy-chip" aria-pressed="true">Finished</button>
+      <button class="hy-chip" aria-pressed="false">Running</button>
+      <button class="hy-chip" aria-pressed="true">Failed</button>
+      <button class="hy-chip" aria-pressed="false">Queued</button>
+      <button class="hy-chip" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"/></svg>More filters</button>
+    </div>
+    <div class="hy-row" aria-label="Active filters">
+      <span class="hy-chip" style="cursor:default">Dataset: batteries-2026-11<button class="hy-chip__x" aria-label="Remove filter Dataset: batteries-2026-11"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/> <path d="m6 6 12 12"/></svg></button></span>
+      <span class="hy-chip" style="cursor:default">mAP above 0.8<button class="hy-chip__x" aria-label="Remove filter mAP above 0.8"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/> <path d="m6 6 12 12"/></svg></button></span>
+      <button class="hy-btn hy-btn--ghost hy-btn--sm">Clear all</button>
+    </div>
+  </div>
+  <script>[].forEach.call(document.querySelectorAll('.hy-chip[aria-pressed]'), function (c) { c.addEventListener('click', function () { c.setAttribute('aria-pressed', c.getAttribute('aria-pressed') !== 'true'); }); });</script>
+</body>
+</html>

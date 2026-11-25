@@ -1,0 +1,36 @@
+<!-- @dsCard group="Actions" height=200 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Segmented — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <div class="hy-glass hy-pad hy-stack hy-grow" style="gap:var(--space-5)">
+    <div class="hy-row" style="justify-content:space-between">
+      <div class="hy-seg" role="tablist" aria-label="Range" id="range">
+        <span class="hy-seg__thumb" aria-hidden="true"></span>
+        <button class="hy-seg__item" role="tab" aria-selected="true">Week</button>
+        <button class="hy-seg__item" role="tab" aria-selected="false">Month</button>
+        <button class="hy-seg__item" role="tab" aria-selected="false">Year</button>
+      </div>
+      <p class="hy-secondary" id="range-out" aria-live="polite">Showing runs from this week</p>
+    </div>
+    <div class="hy-seg" role="radiogroup" aria-label="Status filter" id="status" style="width:100%">
+      <span class="hy-seg__thumb" aria-hidden="true"></span>
+      <button class="hy-seg__item" role="radio" aria-checked="true">All 38</button>
+      <button class="hy-seg__item" role="radio" aria-checked="false">Running 3</button>
+      <button class="hy-seg__item" role="radio" aria-checked="false">Finished 31</button>
+      <button class="hy-seg__item" role="radio" aria-checked="false">Failed 4</button>
+    </div>
+  </div>
+  <script>
+    var out = document.getElementById('range-out');
+    Hyaline.segmented(document.getElementById('range'), function (i, el) { out.textContent = 'Showing runs from this ' + el.textContent.toLowerCase(); });
+    Hyaline.segmented(document.getElementById('status'));
+  </script>
+</body>
+</html>

@@ -698,6 +698,7 @@ starlette==1.9.0 \
     # via
     #   fastmcp-slim
     #   mcp
+    #   personal-assistant-agent
     #   sse-starlette
 tiktoken==0.14.0 \
     --hash=sha256:087538c080e5ff421abd3a0785ed63c5111d06af98e6cd0d374dbe5969147ca3 \
@@ -768,6 +769,7 @@ uvicorn==0.54.0 \
     # via
     #   fastmcp-slim
     #   mcp
+    #   personal-assistant-agent
 watchfiles==1.3.0 \
     --hash=sha256:000b9688fc8133037a8b075c8ebf98f32844ff8964dda61e85c1db547dafc441 \
     --hash=sha256:025b108f2d5cc2799cb941f79380df3e8b22bfb589c218e801767fe78d598c95 \

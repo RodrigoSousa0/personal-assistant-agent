@@ -827,6 +827,26 @@ john theme light
 one run. Inside the session `/skin` and `/theme` do the same. The choice is a presentation setting
 in `cli.json` in the data folder; it changes no behaviour.
 
+## The app
+
+While `john run` runs, John AI also serves its app on this computer only (`127.0.0.1`, port 8765).
+Open it from another window:
+
+```powershell
+john app
+```
+
+`john app` opens an app window (Microsoft Edge in its standard folder; otherwise it prints the link
+for you to open) signed in with a one-time link that works once, for two minutes. If `john run` is
+not running it says so and does nothing else; with `--no-open` it prints the link instead. The
+app only reads for now: tasks, memory, sources and what John AI's agents did. Nothing else on your
+network can reach it, and a browser tab on another site cannot either.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PA_APP_ENABLED` | `true` | `false` opens no port at all and `john app` says the app is off. |
+| `PA_APP_PORT` | `8765` | The loopback port, 1024 to 65535. If another program holds it, `john status` shows `app: port 8765 in use` and everything else keeps running. |
+
 ## 8. What works today, and what does not yet
 
 - Gmail and Calendar sync, triage, tasks, reminders and `/status`, `/tasks`, `/why` work end to

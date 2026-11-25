@@ -1,0 +1,38 @@
+<!-- @dsCard group="Pages" height=720 width=1000 subtitle="Solid surfaces for reading and forms" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body style="background:var(--canvas)">
+<div class="hy-page" style="max-width:720px">
+  <nav aria-label="Breadcrumb" style="margin-bottom:var(--space-4)"><ol class="hy-crumbs"><li><a href="#">Workspace</a></li><li aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></li><li aria-current="page">Settings</li></ol></nav>
+  <h1 class="hy-display-sm">Settings</h1>
+  <p class="hy-secondary" style="margin:var(--space-2) 0 var(--space-8)">Changes apply to new runs. Running and queued runs keep the settings they started with.</p>
+  <div class="hy-stack" style="gap:var(--space-6)">
+    <section class="hy-section" aria-labelledby="st-n">
+      <div><h2 class="hy-title" id="st-n">Notifications</h2><p class="hy-secondary">Where to reach you when something finishes or fails.</p></div>
+      <hr class="hy-divider">
+      <div class="hy-section__row"><div><p class="hy-label" id="st-1">Email me when a run finishes</p><p class="hy-meta">Sent to rodrigo@example.com</p></div><button class="hy-switch" role="switch" aria-checked="true" aria-labelledby="st-1"></button></div>
+      <hr class="hy-divider">
+      <div class="hy-section__row"><div><p class="hy-label" id="st-2">Tell me at once when a run fails</p><p class="hy-meta">Includes the last 20 log lines.</p></div><button class="hy-switch" role="switch" aria-checked="true" aria-labelledby="st-2"></button></div>
+    </section>
+    <section class="hy-section" aria-labelledby="st-d">
+      <div><h2 class="hy-title" id="st-d">Defaults for new runs</h2><p class="hy-secondary">You can change these for each run before it starts.</p></div>
+      <hr class="hy-divider">
+      <div class="hy-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:var(--space-5)">
+        <div class="hy-field"><label class="hy-field__label" for="st-m">Model</label><div class="hy-select"><select class="hy-input" id="st-m"><option>YOLO11 small</option><option>YOLO11 medium</option></select><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></div></div>
+        <div class="hy-field"><label class="hy-field__label" for="st-e">Epochs</label><input class="hy-input" id="st-e" inputmode="numeric" value="100"></div>
+      </div>
+      <label class="hy-check"><input type="checkbox" checked><span class="hy-check__text">Stop early when validation stops improving<span class="hy-meta">After 20 epochs without a better mAP.</span></span></label>
+      <div class="hy-row" style="justify-content:flex-end"><button class="hy-btn hy-btn--ghost">Reset to defaults</button><button class="hy-btn hy-btn--primary">Save defaults</button></div>
+    </section>
+  </div>
+</div>
+<script>[].forEach.call(document.querySelectorAll('.hy-switch'), function (el) { Hyaline.toggle(el); });</script>
+</body>
+</html>

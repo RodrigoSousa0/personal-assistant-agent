@@ -41,7 +41,8 @@ Rules this module keeps:
   line at INFO) is filtered.
 - Eight Bot API methods only (`getMe`, `getUpdates`, `sendMessage`, `sendChatAction`,
   `deleteWebhook`, `setMyCommands`, `answerCallbackQuery`, `editMessageReplyMarkup`), no webhook,
-  no listening port, no `parse_mode`. Inline buttons exist only as the code-built `buttons`
+  no listening port of the channel's own (the John AI app listens on loopback, AD-36), no
+  `parse_mode`. Inline buttons exist only as the code-built `buttons`
   argument of a `notify_owner` notice (D4.17a, integration-owner decision): a kind from a closed
   list with a fixed symbol as its label and an opaque token as its `callback_data` (at most 40
   characters, so within Telegram's 64 bytes). `answerCallbackQuery` carries a fixed symbol from

@@ -1,0 +1,43 @@
+<!-- @dsCard group="Assistant" height=800 width=440 subtitle="The assistant speaks first, the owner corrects it" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OwnerChat — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-stage hy-stage--center" style="background:var(--canvas);padding:12px">
+  <div class="hy-phone hy-backdrop hy-backdrop--dots" style="height:760px">
+    <header class="hy-appbar"><span class="hy-msg__mark" aria-hidden="true" style="margin-left:var(--space-2)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/> <path d="M20 2v4"/> <path d="M22 4h-4"/> <circle cx="4" cy="20" r="2"/></svg></span><div class="hy-grow"><p class="hy-label">Assistant</p><p class="hy-meta"><span class="hy-dot" style="display:inline-block;margin-right:6px"></span>Watching 4 sources</p></div><button class="hy-btn hy-btn--ghost hy-btn--icon" aria-label="Sources and memory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 18V5"/> <path d="M15 13a4.17 4.17 0 01-3-4 4.17 4.17 0 01-3 4"/> <path d="M17.707 6.294A3 3 0 1012 5a3 3 0 10-5.707 1.294"/> <path d="M17.996 5.125a4 4 0 012.526 5.77"/> <path d="M18 18a4 4 0 002-7.465"/> <path d="M19.967 17.482a4 4 0 11-7.967.517 4 4 0 11-7.967-.517"/> <path d="M6 18a4 4 0 01-2-7.465"/> <path d="M6.004 5.125a4 4 0 00-2.526 5.77"/></svg></button></header>
+    <main class="hy-phone__body" id="oc" style="gap:var(--space-3);padding-top:var(--space-3)">
+      <p class="hy-meta" style="text-align:center">Today, 08:12</p>
+      <div class="hy-msg"><div class="hy-msg__body" style="font-size:15px;gap:var(--space-2)">
+        <p>Your robotics lab moved to Thursday 09:00. That is when you have gym.</p>
+        <div class="hy-glass hy-glass--card hy-stack" style="padding:var(--space-3);gap:var(--space-2)"><div class="hy-card__head"><span class="hy-label">Move gym to 18:00</span><span class="hy-expiry" style="--hy-p:.8">12:00</span></div><div class="hy-change" style="font-size:13px"><span class="hy-change__key">Start</span><span class="hy-change__old">Thu 09:00</span><span class="hy-change__new">Thu 18:00</span><span class="hy-change__key">Reminder</span><span class="hy-change__old">None</span><span class="hy-change__new">Wed 20:00</span></div></div>
+      </div></div>
+      <div class="hy-msg hy-msg--user"><div class="hy-msg__body" style="font-size:15px">The lab is at 10, not 9. They corrected it.</div></div>
+      <div class="hy-msg" id="oc-reply" hidden><div class="hy-msg__body" style="font-size:15px;gap:var(--space-2)">
+        <p>Thanks. The lab is Thursday 10:00, and gym at 09:00 would still run into it.</p>
+        <p class="hy-cell hy-meta" style="gap:6px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 18V5"/> <path d="M15 13a4.17 4.17 0 01-3-4 4.17 4.17 0 01-3 4"/> <path d="M17.707 6.294A3 3 0 1012 5a3 3 0 10-5.707 1.294"/> <path d="M17.996 5.125a4 4 0 012.526 5.77"/> <path d="M18 18a4 4 0 002-7.465"/> <path d="M19.967 17.482a4 4 0 11-7.967.517 4 4 0 11-7.967-.517"/> <path d="M6 18a4 4 0 01-2-7.465"/> <path d="M6.004 5.125a4 4 0 00-2.526 5.77"/></svg><span>Remembered: robotics lab, Thursday 10:00, from you</span></p>
+        <p>Same proposal: gym at 18:00, reminder on Wednesday at 20:00.</p>
+      </div></div>
+      <div class="hy-msg" id="oc-typing"><div class="hy-msg__body"><span class="hy-typing" role="status" aria-label="The assistant is writing"><i></i><i></i><i></i></span></div></div>
+      <div class="hy-quick" id="oc-quick" role="group" aria-label="Quick answers" hidden><button class="hy-chip" data-a="Approved. Gym is at 18:00 on Thursday.">Approve this change</button><button class="hy-chip" data-a="Left as it is. I will not ask again about this one.">Not now</button><button class="hy-chip" data-a="Tell me what is wrong and I will correct it.">That's wrong</button></div>
+      <p class="hy-label" id="oc-done" role="status" hidden style="text-align:center"></p>
+    </main>
+    <div style="padding:0 var(--space-3) var(--space-3)"><div class="hy-glass hy-composer" style="border-radius:var(--radius-xl);padding:var(--space-2)"><div class="hy-composer__bar"><textarea aria-label="Message the assistant" placeholder="Ask, correct or tell it something" rows="1" style="min-height:44px;flex:1"></textarea><button class="hy-btn hy-btn--primary hy-btn--icon" aria-label="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/> <path d="M12 19V5"/></svg></button></div></div></div>
+  </div>
+  <script>
+    Hyaline.ready(function () {
+      var reply = document.getElementById('oc-reply'), typing = document.getElementById('oc-typing'), quick = document.getElementById('oc-quick'), done = document.getElementById('oc-done'), body = document.getElementById('oc');
+      function reveal() { typing.hidden = true; reply.hidden = false; quick.hidden = false; if (window.Motion && !Hyaline.reduced()) Motion.animate([reply, quick], { opacity: [0, 1], y: [8, 0] }, { duration: 0.2, delay: Motion.stagger(0.08) }); body.scrollTop = body.scrollHeight; }
+      setTimeout(reveal, Hyaline.reduced() ? 0 : 1100);
+      quick.addEventListener('click', function (e) { var b = e.target.closest('.hy-chip'); if (!b) return; quick.hidden = true; done.hidden = false; done.textContent = b.dataset.a; body.scrollTop = body.scrollHeight; });
+    });
+  </script>
+</body>
+</html>

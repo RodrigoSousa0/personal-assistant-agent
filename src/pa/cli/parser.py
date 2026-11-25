@@ -57,6 +57,7 @@ HIDDEN_VERBS = frozenset(
 SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
     ("onboard", "[section]", "Set up John AI step by step"),
     ("run", "", "Start John AI and keep it running"),
+    ("app", "[--no-open]", "Open the John AI app (needs john run)"),
     ("doctor", "", "Check this computer"),
     ("skin", "[name]", "Choose the colours: ember, harbor, ansi or mono"),
     ("theme", "[dark|light|auto]", "Say whether your terminal background is dark or light"),

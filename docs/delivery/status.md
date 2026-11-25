@@ -28,6 +28,87 @@ This table tracks whole packages. The completed milestones below show delivered 
 
 - **25 Nov 2026, DR1a-2 part A** ([brief](../slices/DR1a2-origin-and-author.md)): the contract commit on `contract/dr1a2-origin` (base `b1aee02`, not merged yet) adds migration 040 (write-once `obligations.origin`, backfilled with 037's predicate, read by the four chat-erasure triggers through `chat_erasable_obligations`), moves `is_owner_authored` into `pa.core`, makes `ObligationRepository` the owner of `origin` (an update that would flip it is `invalid_input`, after `stale_revision`) and replaces `owner_authored` with `LinkAuthor`. Branch checks before the merge gate: ruff, format and pyright clean; unit, policy and contract 7,919 passed, 152 skipped; integration (`-k` migration, obligation, triage, dismiss, retention, erasure, forget, schema, update, backup, chat edits, command parity, steps, run prepares) 1,128 passed, 1 skipped. Part B (`retention._staged_research_of`) is next.
 
+## The John AI app, APP-0 to APP-2 — 24 November 2026 (branch `integration/john-app`, local only)
+
+Owner instruction (Rodrigo, 24 Nov): "use the hyaline design system and all plugins and skills
+necessary and start building a user app for John AI, build a mobile and desktop version ... keep
+the app as simple and easy to use as possible. Also implement all the improvements from the teacher
+notes".
+
+His answers that day, recorded in
+[AD-36](../decisions/AD-36-john-ai-app.md):
+- home Wi-Fi with QR pairing;
+- React 19 + Tailwind + KokonutUI;
+- approvals in the app with a one-use code;
+- the secret scan skips the built React chunk.
+
+The branch forks from `integration/v1.2-memory` (`2c8dc9d`). No Status or Mode in the package table
+changes.
+
+- **APP-0 (orchestrator):**
+  - AD-36;
+  - Starlette 1.9 and uvicorn 0.54 made direct dependencies (already in the lock);
+  - the `app/` Node project with exact pins at least 14 days old, the Hyaline v4 tokens, runtime,
+    guides and 64 component references;
+  - the committed build under `src/pa/appserver/static/`, with a source hash and an output hash in
+    `src/pa/appserver/build_info.py`;
+  - the API contract [APP-api-v1](../slices/APP-api-v1.md).
+- **APP-2, the screens** ([brief](../slices/APP-2-app-screens.md)):
+  - Today, Chat (not connected yet), Tasks (board and detail with evidence, history, reminders,
+    preparation and receipts), Memory, and More (sources, what John did, settings, about);
+  - a sidebar on a desktop and a tab bar on a phone, in English and Portuguese.
+  - **Review:** two crashes and five smaller problems, all fixed.
+  - Merged as `6021fb2`.
+- **APP-1, the server** ([brief](../slices/APP-1-app-server.md),
+  [test design](../slices/APP-1-test-design.md)):
+  - runs inside `john run` on `127.0.0.1:8765`;
+  - one-time code from `john app`, then a bearer token;
+  - Host and origin rules, security headers, the read API, and `john app`.
+  - **Slice review:** approved with patches.
+  - **Security review:** changes required, all fixed and re-reviewed:
+    - a cookie is sent to every loopback port, so sessions became bearer tokens;
+    - a wrong-code lockout let any local process shut the owner out;
+    - no connection limit;
+    - `john app` did not check that the port was John's.
+  - Merged as `d48f80b`, with a docstring fix in `3dace60`.
+- **Gate on `3dace60`:**
+  - ruff clean, 1,086 files formatted, pyright 0 errors;
+  - `tests/unit/test_app_build.py`, `test_appserver_auth.py` and
+    `tests/policy/test_appserver_boundaries.py`: 79 passed;
+  - the implementer's runs on the slice head: `test_appserver_api.py` 170 passed,
+    `test_run_supervisor.py` 71 passed;
+  - `npm test`: 95 passed; `npm run check-build`: current.
+  - The full offline suite was not run as one command.
+- **End to end, 24 Nov:** the real server over the test rig's synthetic world, in the built-in
+  browser:
+  - sign-in with a one-time code; the address bar cleared;
+  - Today and Tasks rendered from the database;
+  - a reused code refused on a fresh load.
+- **Follow-ups:**
+  - **APP-3:** chat, task and memory actions, approvals with the one-use code.
+    - A `#login` link opened in an already-loaded tab is a hash change: it is not exchanged and
+      stays in the address bar. Handle `hashchange`.
+    - A refused old link also clears a still-valid stored token. Keep the session when `/me`
+      answers.
+    - The task detail shows the server's English due text.
+    - Add an in-flight guard for overlapping polls.
+  - **APP-4:** phone pairing on home Wi-Fi.
+  - **Smaller items:**
+    - uvicorn's own protocol-error answers carry no security headers;
+    - a complete request head over 16 KiB sent in one packet is not refused;
+    - the views share anyio's thread pool.
+  - **Not an app bug:**
+    `tests/integration/test_quiet_briefing_runtime.py::test_a_hosted_wait_sends_the_briefing_by_code_without_asking_the_model`
+    takes about 2 minutes. The slice review saw it pass with the app on and off; one run in the
+    implementer's environment did not finish.
+- **Owner gates, none done:**
+  - a real Edge window (`john app`) against a real `john run`;
+  - Ctrl+C and Ctrl+Break with the server up;
+  - no Windows Defender prompt;
+  - another device on the Wi-Fi refused.
+- **In progress, not reviewed:** tasks v2 and the agent changes (AD-37 draft on branch
+  `contract/tasks-v2`, stopped part-way on 24 Nov).
+
 ## v1.1.0 — 16 November 2026 (branch `slice/d1.7-hosted-inference`, merged into `main` locally)
 
 Owner instructions (Rodrigo): 15 Nov "Add the option for the user to use a claude api instead of

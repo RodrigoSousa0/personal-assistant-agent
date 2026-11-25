@@ -1,0 +1,19 @@
+<!-- @dsCard group="Feedback" height=190 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tooltip — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage" style="align-items:flex-end;padding-bottom:var(--space-8)">
+  <div class="hy-glass hy-pad hy-row hy-grow" style="justify-content:center;gap:var(--space-6)">
+    <span class="hy-has-tip"><button class="hy-btn hy-btn--icon" aria-label="Duplicate run" aria-describedby="tp1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/> <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg></button><span class="hy-tip" role="tooltip" id="tp1" style="opacity:1;transform:translate(-50%,0)">Duplicate<span class="hy-kbd">D</span></span></span>
+    <span class="hy-has-tip"><button class="hy-btn hy-btn--icon" aria-label="Download checkpoint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/> <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/> <path d="m7 10 5 5 5-5"/></svg></button><span class="hy-tip" role="tooltip">Download checkpoint</span></span>
+    <span class="hy-has-tip"><button class="hy-btn hy-btn--icon" aria-label="Open in new tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/> <path d="M10 14 21 3"/> <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></button><span class="hy-tip hy-tip--bottom" role="tooltip">Open in new tab</span></span>
+    <span class="hy-has-tip"><span class="hy-badge hy-badge--warning" tabindex="0">Queued</span><span class="hy-tip" role="tooltip">Third in line, about 2 h</span></span>
+  </div>
+</body>
+</html>

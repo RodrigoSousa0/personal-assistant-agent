@@ -25,7 +25,9 @@ dependencies = [
     "pydantic-ai-slim[anthropic,mcp,openai]>=2.59,<3",
     "pydantic-settings>=2.10,<3",
     "rich>=15.0.0",
+    "starlette>=1.9,<2",
     "tzdata>=2026.1",                        # Windows has no IANA time-zone database
+    "uvicorn>=0.54,<1",
 ]
 
 [project.scripts]

@@ -1,0 +1,79 @@
+/*
+ * John AI app stylesheet (AD-36). Hyaline v4 tokens and components, Tailwind v4 on top.
+ * Hyaline's bundle.css is unlayered upstream; importing it into its own layer, below Tailwind's
+ * utilities, lets a utility class win over a Hyaline reset instead of the other way round
+ * (BigBrain note "Unlayered CSS beats Tailwind layers").
+ */
+@layer theme, base, hyaline, components, utilities;
+
+@import "tailwindcss";
+@import "../../design/hyaline/project/tokens.css" layer(hyaline);
+@import "../../design/hyaline/project/components/bundle.css" layer(hyaline);
+
+/* Latin covers English and Portuguese (U+0000-00FF and common punctuation); other subsets are
+   left out to keep the committed build small. */
+@import "@fontsource/geist-sans/latin-400.css";
+@import "@fontsource/geist-sans/latin-500.css";
+@import "@fontsource/geist-sans/latin-600.css";
+@import "@fontsource/geist-mono/latin-400.css";
+@import "@fontsource/geist-mono/latin-500.css";
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-positive: var(--positive);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+  --font-sans: "Geist Sans", var(--font-text);
+  --font-mono: "Geist Mono", var(--font-mono);
+  --ease-out: var(--ease-out);
+  --ease-in: var(--ease-in);
+}
+
+/* KokonutUI components use Tailwind's `dark` variant; bind it to Hyaline's theme attribute. */
+@custom-variant dark (&:where(:root:not([data-theme="day"]) *));
+@custom-variant day (&:where([data-theme="day"], [data-theme="day"] *));
+
+/* shadcn variables mapped to Hyaline (04-implementation.md): shadcn's `--accent` is a hover surface. */
+:root {
+  --background: var(--canvas);
+  --foreground: var(--ink);
+  --card: var(--surface);
+  --card-foreground: var(--ink);
+  --popover: var(--surface-overlay);
+  --popover-foreground: var(--ink);
+  --primary: var(--accent);
+  --primary-foreground: var(--on-accent);
+  --secondary: var(--glass-control);
+  --secondary-foreground: var(--ink);
+  --muted: var(--glass-control);
+  --muted-foreground: var(--ink-muted);
+  --destructive: var(--danger);
+  --border: var(--line);
+  --input: var(--line-strong);
+  --ring: var(--focus);
+  --radius: 14px;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  color: var(--ink);
+  background: var(--field-base);
+}

@@ -1,0 +1,36 @@
+<!-- @dsCard group="Actions" height=250 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SlideToConfirm — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <div class="hy-glass hy-pad hy-stack hy-grow" style="gap:var(--space-5)">
+    <div><p class="hy-title">Send the model to the arm</p><p class="hy-secondary">yolo11s-batteries-v5 replaces the model running on so101-arm. The arm pauses for about 20 seconds.</p></div>
+    <div class="hy-row">
+      <div class="hy-slide" id="slide">
+        <span class="hy-slide__fill" aria-hidden="true"></span>
+        <span class="hy-slide__label">Slide to deploy</span>
+        <button class="hy-slide__thumb" role="slider" aria-label="Slide to deploy the model" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+      </div>
+      <button class="hy-btn hy-btn--ghost">Cancel</button>
+    </div>
+    <p class="hy-meta" id="slide-status" role="status">Drag the handle to the end, or focus it and press Enter.</p>
+  </div>
+  <script>
+    Hyaline.ready(function () {
+      var root = document.getElementById('slide');
+      Hyaline.slide(root, function () {
+        root.querySelector('.hy-slide__thumb').innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+        document.getElementById('slide-status').textContent = 'Deploying to so101-arm. The arm resumes when the model has loaded.';
+      });
+    });
+  </script>
+</body>
+</html>

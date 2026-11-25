@@ -33,7 +33,11 @@ repos:
     hooks:
       - id: detect-secrets
         args: [--baseline, .secrets.baseline]
-        exclude: ^uv\.lock$
+        # Only the app build's React chunk is skipped: minified React DOM holds its own
+        # `type === "password"` input check, which reads as a secret. The app's own built code,
+        # its CSS and its sources in app/src are scanned. Rodrigo approved skipping the built
+        # assets on 24 Nov 2026 (AD-36 section 2); narrowed to this one chunk the same day.
+        exclude: ^(uv\.lock|src/pa/appserver/static/assets/vendor-react-[A-Za-z0-9_-]+\.js)$
 
   - repo: local
     hooks:

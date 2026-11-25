@@ -1,0 +1,40 @@
+<!-- @dsCard group="Actions" height=230 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ThemeSwitch — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <div class="hy-glass hy-pad hy-row hy-grow" style="gap:var(--space-8);align-items:center">
+    <div class="hy-row">
+      <button class="hy-theme" id="theme" role="switch" aria-checked="false" aria-label="Day theme"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/> <path d="M12 2v2"/> <path d="M12 20v2"/> <path d="m4.93 4.93 1.41 1.41"/> <path d="m17.66 17.66 1.41 1.41"/> <path d="M2 12h2"/> <path d="M20 12h2"/> <path d="m6.34 17.66-1.41 1.41"/> <path d="m19.07 4.93-1.41 1.41"/></svg></button>
+      <div><p class="hy-label" id="theme-name">Dusk</p><p class="hy-meta">Two states, one tap.</p></div>
+    </div>
+    <div class="hy-stack" style="gap:var(--space-2)">
+      <div class="hy-seg" role="radiogroup" aria-label="Theme" id="theme-seg">
+        <span class="hy-seg__thumb" aria-hidden="true"></span>
+        <button class="hy-seg__item" role="radio" aria-checked="false" data-t="system">System</button>
+        <button class="hy-seg__item" role="radio" aria-checked="false" data-t="dusk">Dusk</button>
+        <button class="hy-seg__item" role="radio" aria-checked="false" data-t="day">Day</button>
+      </div>
+      <p class="hy-meta">Three states, for a settings page.</p>
+    </div>
+  </div>
+  <script>
+    var html = document.documentElement, sw = document.getElementById('theme'), nameEl = document.getElementById('theme-name');
+    function apply(t) { html.setAttribute('data-theme', t); sw.setAttribute('aria-checked', t === 'day'); nameEl.textContent = t === 'day' ? 'Day' : 'Dusk'; }
+    var start = html.getAttribute('data-theme') === 'day' ? 'day' : 'dusk';
+    [].forEach.call(document.querySelectorAll('#theme-seg .hy-seg__item'), function (el) { el.setAttribute('aria-checked', el.dataset.t === start); });
+    apply(start);
+    sw.addEventListener('click', function () { apply(sw.getAttribute('aria-checked') === 'true' ? 'dusk' : 'day'); });
+    Hyaline.segmented(document.getElementById('theme-seg'), function (i, el) {
+      var t = el && el.dataset ? el.dataset.t : ['system', 'dusk', 'day'][i];
+      apply(t === 'system' ? (window.matchMedia('(prefers-color-scheme: light)').matches ? 'day' : 'dusk') : t);
+    });
+  </script>
+</body>
+</html>

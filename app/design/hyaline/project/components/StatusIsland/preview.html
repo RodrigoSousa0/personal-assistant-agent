@@ -1,0 +1,35 @@
+<!-- @dsCard group="Navigation" height=380 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StatusIsland — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-backdrop hy-backdrop--grain hy-stage hy-stage--top hy-stage--center">
+  <div class="hy-island">
+    <button class="hy-glass hy-island__pill" id="isl" aria-expanded="true" aria-controls="isl-panel">
+      <svg class="hy-ring" viewBox="0 0 100 100" aria-hidden="true"><circle class="hy-ring__track" cx="50" cy="50" r="42"/><circle class="hy-ring__fill" id="isl-ring" cx="50" cy="50" r="42" pathLength="100" stroke-dasharray="62 100"/></svg>
+      <span id="isl-text">Training v6, 62%</span><span class="hy-meta">2 more</span>
+    </button>
+    <div class="hy-glass hy-glass--3 hy-island__panel" id="isl-panel">
+      <ul class="hy-list">
+        <li class="hy-list__row"><span class="hy-list__icon hy-list__icon--info"><span class="hy-spin" style="display:grid"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg></span></span><div class="hy-list__body"><b>Training yolo11s-batteries-v6</b><div class="hy-meter__track" style="height:4px;margin-top:8px"><div class="hy-meter__fill" id="isl-bar" style="--hy-value:.62"></div></div></div><span class="hy-list__meta" id="isl-eta">38 min left</span></li>
+        <li class="hy-list__row"><span class="hy-list__icon hy-list__icon--info"><span class="hy-spin" style="display:grid"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg></span></span><p class="hy-list__body"><b>Uploading batteries-extra.zip</b><br><span class="hy-secondary">312 of 480 MB</span></p><button class="hy-btn hy-btn--ghost hy-btn--sm">Cancel</button></li>
+        <li class="hy-list__row"><span class="hy-list__icon hy-list__icon--positive"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span><p class="hy-list__body"><b>Exported v5 to ONNX</b><br><span class="hy-secondary">22.4 MB, ready to deploy</span></p><button class="hy-btn hy-btn--sm">Open</button></li>
+      </ul>
+    </div>
+  </div>
+  <script>
+    Hyaline.ready(function () {
+      Hyaline.disclose(document.getElementById('isl'), document.getElementById('isl-panel'));
+      var p = 62, ring = document.getElementById('isl-ring'), bar = document.getElementById('isl-bar'), text = document.getElementById('isl-text'), eta = document.getElementById('isl-eta');
+      setInterval(function () { if (p >= 100) return; p++; ring.setAttribute('stroke-dasharray', p + ' 100'); bar.style.setProperty('--hy-value', p / 100); text.textContent = p < 100 ? 'Training v6, ' + p + '%' : 'Training v6 finished'; eta.textContent = p < 100 ? (100 - p) + ' min left' : 'Done'; }, 2400);
+    });
+  </script>
+</body>
+</html>

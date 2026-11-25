@@ -1,0 +1,29 @@
+<!-- @dsCard group="Feedback" height=560 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sheet — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-backdrop hy-stage" style="position:relative;justify-content:flex-end;align-items:stretch;min-height:560px">
+  <div style="position:absolute;inset:0;background:var(--scrim)" aria-hidden="true"></div>
+  <aside class="hy-glass hy-glass--3 hy-sheet" role="dialog" aria-modal="true" aria-labelledby="sh-t" id="sheet" style="position:relative">
+    <header class="hy-sheet__head"><div><h2 class="hy-title" id="sh-t">Edit run</h2><p class="hy-meta">yolo11s-batteries-v5, queued</p></div><button class="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/> <path d="m6 6 12 12"/></svg></button></header>
+    <div class="hy-sheet__body">
+      <div class="hy-field"><label class="hy-field__label" for="sh-n">Run name</label><input class="hy-input" id="sh-n" value="yolo11s-batteries-v5"></div>
+      <div class="hy-field"><label class="hy-field__label" for="sh-e">Epochs</label><input class="hy-input" id="sh-e" inputmode="numeric" value="100"><p class="hy-field__help">Stops early after 20 epochs without improvement.</p></div>
+      <div class="hy-check-row"><div><p class="hy-label" id="sh-s">Email me when it finishes</p></div><button class="hy-switch" role="switch" aria-checked="true" aria-labelledby="sh-s"></button></div>
+    </div>
+    <footer class="hy-sheet__foot"><button class="hy-btn hy-btn--ghost">Cancel</button><button class="hy-btn hy-btn--primary">Save changes</button></footer>
+  </aside>
+  <script>
+    Hyaline.toggle(document.querySelector('.hy-switch'));
+    Hyaline.ready(function () { if (window.Motion && !Hyaline.reduced()) Motion.animate('#sheet', { opacity: [0, 1], x: [16, 0] }, { duration: Hyaline.dur.slow, ease: Hyaline.ease.out }); });
+  </script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+<!-- @dsCard group="Data" height=340 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kanban — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <div class="hy-board hy-grow" id="board">
+    <section class="hy-glass hy-glass--card hy-lane" aria-labelledby="l1">
+      <div class="hy-lane__head"><span id="l1">Queued</span><span class="hy-meta hy-num" data-count>2</span></div>
+      <article class="hy-glass hy-glass--2 hy-ticket" draggable="true" tabindex="0"><p class="hy-label">Retrain with angled AAA images</p><p class="hy-meta">yolo11s, 100 epochs</p><div class="hy-ticket__foot"><span class="hy-badge">Training</span><span class="hy-avatar hy-avatar--sm">RS</span></div></article>
+      <article class="hy-glass hy-glass--2 hy-ticket" draggable="true" tabindex="0"><p class="hy-label">Quantise v5 to INT8</p><p class="hy-meta">For the edge board</p><div class="hy-ticket__foot"><span class="hy-badge">Export</span><span class="hy-avatar hy-avatar--sm">OL</span></div></article>
+    </section>
+    <section class="hy-glass hy-glass--card hy-lane" aria-labelledby="l2">
+      <div class="hy-lane__head"><span id="l2">Running</span><span class="hy-meta hy-num" data-count>1</span></div>
+      <article class="hy-glass hy-glass--2 hy-ticket" draggable="true" tabindex="0"><p class="hy-label">yolo11s-batteries-v6</p><div class="hy-meter__track" style="height:4px"><div class="hy-meter__fill" style="--hy-value:.62"></div></div><div class="hy-ticket__foot"><span class="hy-badge hy-badge--info">Epoch 62 of 100</span><span class="hy-avatar hy-avatar--sm">RS</span></div></article>
+    </section>
+    <section class="hy-glass hy-glass--card hy-lane" aria-labelledby="l3">
+      <div class="hy-lane__head"><span id="l3">Needs review</span><span class="hy-meta hy-num" data-count>2</span></div>
+      <article class="hy-glass hy-glass--2 hy-ticket" draggable="true" tabindex="0"><p class="hy-label">Evaluation report for v5</p><p class="hy-meta">mAP@50 0.861, 3 weak classes</p><div class="hy-ticket__foot"><span class="hy-badge hy-badge--warning">Waiting 2 days</span><span class="hy-avatar hy-avatar--sm">MK</span></div></article>
+      <article class="hy-glass hy-glass--2 hy-ticket" draggable="true" tabindex="0"><p class="hy-label">Label fixes, batch 12</p><p class="hy-meta">48 boxes changed</p><div class="hy-ticket__foot"><span class="hy-badge">Labels</span><span class="hy-avatar hy-avatar--sm">OL</span></div></article>
+    </section>
+  </div>
+  <script>
+    var drag = null, lanes = [].slice.call(document.querySelectorAll('.hy-lane'));
+    function recount() { lanes.forEach(function (l) { l.querySelector('[data-count]').textContent = l.querySelectorAll('.hy-ticket').length; }); }
+    document.addEventListener('dragstart', function (e) { var t = e.target.closest && e.target.closest('.hy-ticket'); if (t) { drag = t; e.dataTransfer.effectAllowed = 'move'; t.style.opacity = .4; } });
+    document.addEventListener('dragend', function () { if (drag) drag.style.opacity = ''; drag = null; lanes.forEach(function (l) { l.classList.remove('is-target'); }); });
+    lanes.forEach(function (l, i) {
+      l.addEventListener('dragover', function (e) { if (drag) { e.preventDefault(); l.classList.add('is-target'); } });
+      l.addEventListener('dragleave', function (e) { if (!l.contains(e.relatedTarget)) l.classList.remove('is-target'); });
+      l.addEventListener('drop', function (e) { e.preventDefault(); if (drag) { l.appendChild(drag); recount(); } });
+    });
+    document.addEventListener('keydown', function (e) {
+      var t = document.activeElement; if (!t || !t.classList.contains('hy-ticket') || !e.altKey) return;
+      var i = lanes.indexOf(t.parentNode), n = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : -1;
+      if (lanes[n]) { e.preventDefault(); lanes[n].appendChild(t); t.focus(); recount(); }
+    });
+  </script>
+</body>
+</html>
