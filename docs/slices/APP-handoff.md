@@ -1,5 +1,28 @@
 # John AI app: handoff to Andrei (24 November 2026)
 
+> **Read first: [AD-38](../decisions/AD-38-one-harness-three-interfaces.md), adopted by Rodrigo on
+> 25 November 2026.** John is one harness with three interfaces (the terminal, Telegram and the
+> app); the app is an easier way to see John's memory and information and to talk to John, not a
+> separate product. What it changes for you:
+>
+> - **Who builds what.** Rodrigo's side (the orchestrator) builds the Python routes in
+>   `src/pa/appserver/` and the harness wiring (chat, actions, approvals, the activity stream).
+>   You build the screens in `app/` on the API contract (`docs/slices/APP-api-v1.md`), which gains
+>   the new routes before they are built.
+> - **Chat.** The app's question is an owner turn in the one owner-wide conversation, with the
+>   resource `john-app`; the supervisor's one chat agent configuration answers it and the app reads
+>   the reply back. No second agent, and the reply never goes to Telegram. The section "Chat in the
+>   app" below is superseded where it says otherwise.
+> - **Approvals.** The app confirmation code described below is adopted (AD-38 R5.1): the server
+>   issues a short code bound to the action, its payload hash and the app session; the owner types
+>   it back; the app never reissues. Held edits will bind to the owner and the change, so they can
+>   be confirmed in any interface.
+> - **New screens to plan for:** the follow-through trail of a task (a timeline from the message
+>   that created it to the receipt that closed it), where each memory item came from, and a preview
+>   of what "forget" will remove. Their view models come first, on Rodrigo's side.
+> - **Branches.** `integration/john-app` is merged into `integration/teacher-improvements` for the
+>   harness work; keep working on `integration/john-app`, and later merges carry your work over.
+
 Rodrigo handed the app to Andrei on 24 November 2026 ("don't build the app, Andres will be
 responsible for that"). This page says what exists, what was decided, and what the next slices
 must handle. The design page with the real screens is the artifact "John AI App" (private to

@@ -20,6 +20,7 @@ plan change can then see which decision it overturns. Status is one of `proposed
 | [AD-34](AD-34-opt-in-hosted-inference.md) | adopted by Rodrigo 15 Nov 2026, in progress | the owner may run inference on the Claude API (`PA_MODEL_PROVIDER=anthropic`, key in the keyring, default `claude-haiku-5-5`) instead of the local model; local stays the default; no fallback in either direction; its own final-wire guard and the same input cap and episode budget; evaluation, probes and local-model tests refuse it |
 
 | [AD-36](AD-36-john-ai-app.md) | adopted by Rodrigo 24 Nov 2026, in progress | the John AI app for desktop and phone (Hyaline, React): served inside `john run` on loopback, on home Wi-Fi only after QR pairing, every action through the shared command router, approvals with the one-use code |
+| [AD-38](AD-38-one-harness-three-interfaces.md) | adopted by Rodrigo 25 Nov 2026, in progress | one harness and three interfaces (terminal, Telegram, app); the app server's routes are the orchestrator's, the screens Andrei's; supersedes parts of AD-36 section 4 and of `docs/slices/APP-handoff.md` |
 
 ## Slice ID note (2 November 2026)
 
