@@ -275,3 +275,52 @@ async def test_a_proposed_task_from_a_message_is_counted_and_read_through_search
     assert "Book the venue" not in script.shown[0]
     assert "proposed (accept or dismiss)" in script.shown[1] and "Book the venue" in script.shown[1]
     assert result.state is not None and result.state.tainted
+
+
+# --- MEM-1 item 33: earlier messages are dated in the owner's zone, on the clock-change day -------
+
+
+@pytest.mark.parametrize(
+    ("sent_utc", "label"),
+    [
+        ("2026-10-24T22:30:00+00:00", "2026-10-25 Sun"),  # 00:30 CEST
+        ("2026-10-25T00:30:00+00:00", "2026-10-25 Sun"),  # 02:30 CEST (the first 02:30)
+        ("2026-10-25T01:30:00+00:00", "2026-10-25 Sun"),  # 02:30 CET (the second 02:30)
+        ("2026-10-25T23:30:00+00:00", "2026-10-26 Mon"),  # 00:30 CET the next day
+    ],
+)
+def test_an_earlier_message_is_dated_in_brussels_on_the_day_the_clocks_change(
+    rig: ChatRig, sent_utc: str, label: str
+) -> None:
+    from datetime import datetime
+
+    rig.clock.advance(timedelta(days=3))
+    turn = rig.log.record_owner_message(
+        owner_ctx(),
+        connection_id=CONTROL_CONN,
+        chat_id="chat_owner_control",
+        provider_message_id="dst_one",
+        text="quokka clockchange marker",
+        sent_at=datetime.fromisoformat(sent_utc),
+    )
+    text, _ = build(rig, "what about the quokka clockchange marker?")
+    assert f'{label}: "quokka clockchange marker"' in text
+    assert turn.created_at.isoformat().startswith(sent_utc[:16])  # stored as the instant sent
+
+
+def test_earlier_messages_keep_their_order_across_the_clock_change(rig: ChatRig) -> None:
+    from datetime import datetime
+
+    rig.clock.advance(timedelta(days=3))
+    for n, sent in enumerate(("2026-10-25T00:30:00+00:00", "2026-10-25T01:30:00+00:00"), start=1):
+        rig.log.record_owner_message(
+            owner_ctx(),
+            connection_id=CONTROL_CONN,
+            chat_id="chat_owner_control",
+            provider_message_id=f"dst_{n}",
+            text=f"quokka clockchange marker number{n}",
+            sent_at=datetime.fromisoformat(sent),
+        )
+    text, _ = build(rig, "what about the quokka clockchange marker?")
+    lines = [line for line in text.splitlines() if line.startswith("2026-10-25 Sun: ")]
+    assert [line.endswith(f'number{n}"') for n, line in enumerate(lines, start=1)] == [True, True]

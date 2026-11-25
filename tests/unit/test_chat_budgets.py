@@ -190,3 +190,26 @@ def test_the_memory_tool_cannot_save() -> None:
     props = memory.parameters_json_schema["properties"]
     assert props["action"]["enum"] == ["update", "forget", "pin", "unpin"]
     assert "key" not in props
+
+
+# --- MEM-1: the `chats` scope and the two recall sections (decisions D6 and D7) ---
+
+CORE_SCHEMA_CEILING_AFTER_MEM1 = 1_967  # measured: 1,961 before, `chats` costs 6 tokens
+
+
+def test_search_gains_the_chats_scope_and_no_history_scope() -> None:
+    search = next(d for d in tool_definitions() if d.name == "search")
+    scope = search.parameters_json_schema["properties"]["scope"]
+    assert scope["enum"] == ["messages", "memory", "sites", "tasks", "chats"]
+
+
+def test_the_core_schemas_stay_inside_the_split_with_the_next_slice() -> None:
+    """MEM-1 spends 6 tokens; the rest of the 2,000 belongs to the slice that edits the task
+    actions, so the core schemas may not grow past the measured 1,967 here."""
+    assert schema_tokens(tool_definitions()) <= CORE_SCHEMA_CEILING_AFTER_MEM1
+
+
+def test_the_recall_sections_take_room_inside_the_pack_not_beside_it() -> None:
+    assert PACK_BUDGET == 2_250 and MIN_TOOL_RESULT_ROOM == 1_000
+    assert SHARES["earlier"] == 300 and SHARES["chats"] == 60
+    assert {"chat", "dates", "notes", "recent", "retrieval", "work"} <= set(SHARES)

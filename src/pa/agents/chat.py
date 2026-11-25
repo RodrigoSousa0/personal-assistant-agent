@@ -243,6 +243,7 @@ def diagnostics(
     return {
         "tool_trace": [[tool, category] for tool, category in state.tool_trace],
         "forgot": state.forgot,
+        "memory_written": state.memory_touched,
         "language": tag if tag.isalpha() and 2 <= len(tag) <= MAX_LANGUAGE_CHARS else None,
         "tainted": state.tainted,
         "tainted_direct": state.tainted_direct,
