@@ -57,7 +57,7 @@ the task's reminders.
   `ObligationStep`, `PlannedStep`, `step_progress`, `ERASED_STEP_LABEL`, `MAX_STEPS_PER_OBLIGATION`
   and `MAX_STEP_LABEL_CHARS`.
 - `OBLIGATION_TRANSITIONS`, unchanged. Active ↔ `waiting_external` and `waiting_user` →
-  `waiting_external` already exist. `ObligationLinkCommand.owner_authored` comes from DR1a.
+  `waiting_external` already exist. `ObligationLinkCommand.author` (`LinkAuthor`) comes from DR1a-2, which replaces DR1a's `owner_authored`.
 - `pa.core.ids.StepId`.
 - Migration 038 (`obligation_steps`, the one-per-kind index, `erase_obligation_step_labels`).
 - `pa.db.obligation_steps.StepRepository`: `steps`, `at_ordinal`, `append_typed`, `add_custom`,
