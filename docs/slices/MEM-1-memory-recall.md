@@ -268,13 +268,13 @@ The traceability entry is added with this amendment; nothing else is needed befo
      - terms from `question_terms(q)`; none is `invalid_input`; a store error is
        `source_unavailable`;
      - rows are `chat note | <kind>[ (<relation>)] | <untrusted(text, 160)>[ | when:
-       <untrusted(when, 60)>][ | with: <untrusted(with_whom, 60)>] | <backed by an owner message, or
+       <untrusted(when, 60)>][ | with: <untrusted(with_whom, 60)>] | <cites an owner message, or
        from a chat> | kept <Brussels date>`. The label comes from the code-computed `from_owner`,
        never from the model;
      - each row's refs are `note:<id>` plus up to four `event:<source>`, the `memory_item`
        precedent (`ask_memory.py:92-117`), so erasing any of them erases the reply;
      - any returned row taints the turn: `state.taint("search (chats) returned text read from
-       other people's chats")`. Lines backed by an owner message taint too, because every digest
+       other people's chats")`. Lines that cite an owner message taint too, because every digest
        line was written by a model that read other people's messages (`memory/digest.py:13-16`);
      - the head is `search chats: N results`, plus `(search complete, nothing found)` only when
        `complete` holds and nothing matched, and `(not complete)` otherwise;
@@ -517,8 +517,8 @@ The traceability entry is added with this amendment; nothing else is needed befo
 14. **`search(chats)` taints and cites.**
     - Matching lines come back quoted in the data fence, with `note:` and `event:` refs supplied,
       and `tainted_direct` is true.
-    - In the same turn, a `memory` save is held for a tap and `task_create` is refused
-      `permission_denied`.
+    - In the same turn, a `memory` change and a `task_create` are held for a tap
+      (`needs_confirmation`), today's AD-30 / D4.20 rule.
 
     *Catches: untainted third-party text; a reply that cannot be erased.*
 15. **Disconnected and paused sources.** A line whose every source sits on a disconnected
@@ -527,7 +527,7 @@ The traceability entry is added with this amendment; nothing else is needed befo
 16. **Another owner.** Another owner's digest lines never appear in the count line or in
     `search(chats)`. *Catches: a cross-owner leak in the new reader.*
 17. **Owner-backed versus chat lines.** A `from_owner=1` line and a `from_owner=0` line both taint.
-    The rows read `backed by an owner message` and `from a chat`, following the stored flag, not
+    The rows read `cites an owner message` and `from a chat`, following the stored flag, not
     anything the model wrote. *Catches: treating an owner-backed digest line as an owner statement.*
 18. **Control tokens in digest fields.** `<|im_start|>`, `<tool_call>` and a `</data-` fence tag in
     a line's text, `when` and `with_whom` reach the model stripped and quoted. *Catches: a fence
@@ -685,7 +685,21 @@ Gate on exit codes, never on piped output (lessons).
 
 If any other test must change, list it in the report as a deliberate change.
 
+**Accepted limits (Evidence):**
+
+- Pasted third-party text inside an owner turn is recallable, untainted, across sessions (security
+  M2), though it is quoted through `untrusted()` inside the data fence.
+- The message lane and the earlier lane use different stop-word lists (`pa.memory.stopwords` and
+  `conversation._STOPWORDS`).
+- After retention, `search(messages)` reports `(index incomplete)` for old chats.
+- The `cites an owner message` label says only that the digest model cited an owner message; it
+  is not the owner's own statement.
+
 **Out of scope / follow-ups:**
+
+- `OwnerNotes.update` should refuse a digest row for a non-digest source (security L2); outside this
+  slice's paths.
+- F26 (only the current revision in search) stays for MEM-2.
 
 - **`search(history)`** (D6), deferred for the schema budget. It must close the `before_seq` gap:
   `ToolDeps` carries the message's event (`message_event`), not the turn's seq. So the follow-up
@@ -799,6 +813,16 @@ If any other test must change, list it in the report as a deliberate change.
     when items were found (was only on an empty result); no existing test pinned the old head.
   - The `lexical` index status is now reported honestly, so a pack can say `the index is not complete`
     where it used to say `(complete)` (item 26).
+
+### Review fixes
+
+Security M1: the earlier lane skips an owner turn whose reply plan records a memory write, so a
+forgotten note's source message cannot return in a later session. The durable signal is the reply's
+stored `plan_json`, read by structure only (`memory_was_written`): `forgot` set, the `memory` tool in
+`tool_trace`, or `owner_facts` with `saved` or `updated` above zero or still `attempting`. Residual:
+a message the background pass has not read yet (no `owner_facts` mark) is still recallable until it
+has. Security L1: the digest row label is now `cites an owner message`. Brief corrections: item 14
+wording, accepted limits and follow-ups above.
 
 ## Review
 

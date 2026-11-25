@@ -538,8 +538,8 @@ async def test_item_17_owner_backed_and_chat_lines_both_taint_and_follow_the_sto
     returned = script.shown[1]
     owner_row = next(r for r in returned.splitlines() if "Owner cooks" in r)
     chat_row = next(r for r in returned.splitlines() if "Ana plans" in r)
-    assert "backed by an owner message" in owner_row and "from a chat" not in owner_row
-    assert "from a chat" in chat_row and "backed by an owner message" not in chat_row
+    assert "cites an owner message" in owner_row and "from a chat" not in owner_row
+    assert "from a chat" in chat_row and "cites an owner message" not in chat_row
     assert result.state is not None and result.state.tainted_direct
 
 
@@ -1015,3 +1015,71 @@ async def test_item_35_an_edited_whatsapp_message_is_never_recalled_and_search_i
     # F26 (MEM-2): both retained revisions are searchable today. MEM-1 neither fixes nor worsens
     # it, so this records today's result and MEM-2 changes the number on purpose.
     assert "search messages: 2 results" in script.shown[1]
+
+
+# --- review fix (security M1): what the owner asked John to forget never comes back ---
+
+
+def exchange_with_plan(rig: ChatRig, text: str, plan: dict[str, Any], mid: str) -> Any:
+    owner, _ = rig.log.record_exchange(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id=mid,
+        text=text,
+        reply="Noted.",
+        plan=plan,
+    )
+    return owner
+
+
+def test_a_turn_whose_reply_saved_a_note_is_never_recalled_before_or_after_forgetting_it(
+    rig: ChatRig,
+) -> None:
+    private_text = "my gizmo vault code for topic3 is 4711"
+    owner = exchange_with_plan(
+        rig,
+        private_text,
+        {"outcome": "answered", "owner_facts": {"state": "done", "saved": 1, "updated": 0}},
+        "saved_note",
+    )
+    note = rig.seed_note("Gizmo vault code 4711", owner.event_id)
+    rig.log.start_session(rig.ctx)
+    pack, _ = build_pack(rig, "what is the gizmo vault code for topic3?")
+    assert private_text not in pack.text and earlier_of(pack).endswith("none matched this message.")
+    rig.notes.forget(rig.ctx, note, turn_id="turn_forget")  # "forget that"
+    pack, _ = build_pack(rig, "what is the gizmo vault code for topic3?")
+    assert private_text not in pack.text and earlier_of(pack).endswith("none matched this message.")
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        {"forgot": True},
+        {"tool_trace": [["memory", None]]},
+        {"owner_facts": {"state": "done", "saved": 0, "updated": 2}},
+        {"owner_facts": {"state": "attempting"}},
+    ],
+    ids=["forget_that_turn", "memory_tool", "profile_line_updated", "pass_still_reading"],
+)
+def test_a_turn_that_touched_memory_is_never_recalled(rig: ChatRig, plan: dict[str, Any]) -> None:
+    exchange_with_plan(rig, PLAN, {"outcome": "answered", **plan}, "touched")
+    rig.log.start_session(rig.ctx)
+    pack, _ = build_pack(rig, "what was the gizmo plan?")
+    assert PLAN not in pack.text
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        {"outcome": "answered"},
+        {"outcome": "answered", "forgot": False, "tool_trace": [["calendar_read", None]]},
+        {"outcome": "answered", "owner_facts": {"state": "done", "saved": 0, "updated": 0}},
+    ],
+    ids=["plain", "other_tools", "pass_saved_nothing"],
+)
+def test_an_ordinary_owner_turn_is_still_recalled(rig: ChatRig, plan: dict[str, Any]) -> None:
+    exchange_with_plan(rig, PLAN, plan, "ordinary")
+    rig.log.start_session(rig.ctx)
+    pack, _ = build_pack(rig, "what was the gizmo plan?")
+    assert quoted_texts(earlier_of(pack)) == [PLAN]

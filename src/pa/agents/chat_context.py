@@ -96,6 +96,7 @@ from pa.memory.conversation import (
     MAX_SEARCH_TERMS,
     ConversationLog,
     Exchange,
+    Turn,
     recall_terms,
 )
 from pa.memory.digest import DigestKind, matching_digest_items
@@ -252,6 +253,35 @@ def _reply_lines(text: str, plan: dict[str, object] | None) -> list[str]:
     said, record = _split_reply(text, plan)
     kept = [f"Record: {untrusted(row, RECORD_LINE_CHARS)}" for row in record]
     return [f"John: {untrusted(said, RECENT_TEXT_CHARS)}", *kept]
+
+
+def memory_was_written(reply: Turn | None) -> bool:
+    """True when the stored plan of a reply says its turn touched memory: the chat model called
+    the `memory` tool (update, forget, pin), the turn forgot something, or the background pass
+    saved or updated a note or profile line from the message (or is still reading it). It reads
+    the plan's structure only (tool names, flags and counts), never a word of the text.
+
+    The earlier lane skips such a turn for good. What the owner asked John to remember lives in
+    notes, which are curated and forgettable; once a note is forgotten the message that caused it
+    must not come back through recall, in any session or to the hosted model. The marks sit in
+    the reply's own plan, so they survive the note's deletion."""
+    plan = None if reply is None else reply.plan
+    if not plan:
+        return False
+    if plan.get("forgot"):
+        return True
+    trace = plan.get("tool_trace")
+    if isinstance(trace, list) and any(
+        isinstance(entry, (list, tuple)) and entry and entry[0] == "memory" for entry in trace
+    ):
+        return True
+    facts = plan.get("owner_facts")
+    if not isinstance(facts, dict):
+        return False
+    counts = (facts.get("saved"), facts.get("updated"))
+    return facts.get("state") == "attempting" or any(
+        isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in counts
+    )
 
 
 def fenced(marker: str, name: str, lines: Sequence[str]) -> str:
@@ -1180,6 +1210,7 @@ class ChatContextReader:
                 for exchange in found
                 if len(wanted & {fold(w) for w in recall_terms(exchange.owner.text)}) >= floor
                 and exchange.owner.event_id is not None
+                and not memory_was_written(exchange.reply)
                 and self._log.live_cited(ctx, (f"event:{exchange.owner.event_id}",))
             ]
         except (PaError, sqlite3.Error):
