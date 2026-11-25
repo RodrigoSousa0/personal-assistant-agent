@@ -277,6 +277,8 @@ BRIEFING_IDLE_CAP_S = 900.0  # the longest it sleeps when none is owed (clock or
 DIGEST_IDLE_S = 30.0  # the digest pass when no processed window is waiting
 RETENTION_INTERVAL_S = 60.0  # how often processed message text that is due is dropped
 CHANNEL_OPEN_RETRY_S = 60.0  # the owner channel not paired yet: look for a pairing this often
+PROBE_IDLE_S = 300.0  # the channel probe's sleep while nothing is held; a good poll or send also
+# releases a hold, so the probe is the backup and need not wake every outbox tick when idle
 RETIRED_CHANNELS_KEPT = 3  # channels replaced by a reopen that stay open, unclosed, for a send
 CHANNEL_REOPEN_S = 300.0  # a rejected token: open the channel again this slowly (a fixed token
 # works without a restart; a wrong one costs one request every five minutes)
@@ -1241,11 +1243,14 @@ class Supervisor:
         a stalled or failing reconciler cannot starve it. A failure is logged by class only and
         the next tick probes again; no send is made and no attempt spent."""
         channel = self._channel
-        if channel is not None and isinstance(channel.adapter, ChannelProbe):
-            try:
-                await self._parts.blocking(channel.adapter.probe_if_due)
-            except Exception as exc:
-                _LOG.warning("channel probe failed (%s)", type(exc).__name__)
+        if channel is None or not isinstance(channel.adapter, ChannelProbe):
+            return PROBE_IDLE_S
+        if send_hold(channel.adapter) is None:
+            return PROBE_IDLE_S  # nothing held: an idle supervisor need not wake every tick
+        try:
+            await self._parts.blocking(channel.adapter.probe_if_due)
+        except Exception as exc:
+            _LOG.warning("channel probe failed (%s)", type(exc).__name__)
         return float(self._settings.run_outbox_tick_s)
 
     async def _reopen_channel(self) -> bool:

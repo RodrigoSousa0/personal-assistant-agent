@@ -411,9 +411,10 @@ async def test_an_email_becomes_a_task_with_a_dated_fact_a_reminder_and_a_why(
 IDLE_HOURS = 2
 # What the idle supervisor of this world sleeps per hour, by task: sync discovery and the ask
 # fallback every 30 s, the Gmail slice every 60 s, the outbox and the poller every 60 s, triage
-# backed off to 60 s, plus the cancelled timers of the waits that are woken first. A step added
-# that wakes more often than it needs to (the cause of the slow 4-day wait) raises this.
-IDLE_SLEEPS_PER_HOUR = 520
+# backed off to 60 s, the channel probe every 300 s while nothing is held (DR1b: 12 an hour), plus
+# the cancelled timers of the waits that are woken first. A step added that wakes more often than
+# it needs to (the cause of the slow 4-day wait) raises this.
+IDLE_SLEEPS_PER_HOUR = 532
 
 
 @pytest.mark.anyio
