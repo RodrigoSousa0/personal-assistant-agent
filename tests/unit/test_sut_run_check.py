@@ -90,20 +90,18 @@ def test_editing_a_real_role_prompt_changes_only_that_roles_hash(
     assert changed == {"triage"}
 
 
-def test_the_labeller_skill_author_and_orchestrator_prompts_are_in_the_hash(
+def test_the_labeller_and_skill_author_prompts_are_in_the_hash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import pa.agents.runtime as runtime
     import pa.skills.learning as learning
     import pa.workflows.distill as distill
 
     before = live()
-    monkeypatch.setattr(runtime, "_ORCHESTRATOR", runtime._ORCHESTRATOR + "!")  # pyright: ignore[reportPrivateUsage]  # the live text
     monkeypatch.setattr(learning, "INSTRUCTIONS", learning.INSTRUCTIONS + "!")
     monkeypatch.setattr(distill, "INSTRUCTIONS", distill.INSTRUCTIONS + "!")
     after = live()
     changed = {r for r in EVALUATION_ROLES if before.prompt_hashes[r] != after.prompt_hashes[r]}
-    assert changed == {"orchestrator", "skill_author", "labeller"}
+    assert changed == {"skill_author", "labeller"}
 
 
 def test_the_policy_revision_in_the_record_follows_the_live_policy(

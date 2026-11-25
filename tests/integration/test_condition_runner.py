@@ -1,6 +1,6 @@
 """D8.4 / D9.2: the real condition runner drives the actual assistant pipeline per condition.
 
-Every test runs offline: the triage role and the orchestrator/specialist roles are scripted
+Every test runs offline: the triage role and the specialist role are scripted
 `FunctionModel`s, the effect adapters are the D6 fakes, and the harness owns the world (it reveals
 events by observed time and answers scripted owner responses through the real router). The gold
 store is used here, on the scoring side only, with the development expectations; the runner under
@@ -429,12 +429,15 @@ def test_the_deadline_family_runs_end_to_end_through_the_real_pipeline_under_eve
             ReceiptPhase.ACCEPTED
         ]
         # the closed-over run record: calls and tokens come from the stored run outcomes
-        assert run.llm_calls == sum(r.model_calls for r in final.runs) + 4
+        assert run.llm_calls == sum(r.model_calls for r in final.runs) + 2  # the specialist's two
         assert all(r.input_tokens is not None for r in final.runs)
         assert run.active_ms >= 0 and run.queue_delay_ms >= 60_000
         # every model call has a captured request, and each is clean for its condition
         assert len(run.provenance) == run.llm_calls
-        assert {s.stage for s in run.provenance} == {"triage", "orchestrator", "specialist"}
+        assert {s.stage for s in run.provenance} == {
+            "triage",
+            "specialist",
+        }  # AD-37: no orchestrator
         for stage in run.provenance:
             assert stage.condition is run.condition
             assert audit_condition(run.condition, stage) == ()
@@ -1016,8 +1019,9 @@ def test_an_episode_over_its_time_budget_is_recorded_as_such_not_crashed(
 def test_an_episode_over_its_call_budget_is_recorded_as_such_not_crashed(
     tmp_path: Path, manifests: tuple[CaseManifest, ...], chats: dict[str, FixtureChat]
 ) -> None:
-    """A triage that needs two repairs (3 calls) and a specialist that reads the context four
-    times (4 calls plus the orchestrator's 2) cannot fit one 8-call episode."""
+    """A triage that needs two repairs (3 calls) and a specialist that keeps reading the context
+    (its own request and tool limits stop it at the fifth call) use the episode's whole 8 calls and
+    no more: code routes straight to the specialist, so there is no orchestrator hop to spend."""
     calls = {"triage": 0}
 
     def flaky_triage(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -1032,18 +1036,14 @@ def test_an_episode_over_its_call_budget_is_recorded_as_such_not_crashed(
     def greedy(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 
-        names = {tool.name for tool in info.function_tools}
-        if "ask_specialist" not in names:
-            reads = [
-                p
-                for m in messages
-                for p in m.parts
-                if isinstance(p, ToolReturnPart) and p.tool_name == "current_context"
-            ]
-            if len(reads) < 4:
-                return ModelResponse(
-                    parts=[ToolCallPart("current_context", {}, f"read-{len(reads)}")]
-                )
+        reads = [
+            p
+            for m in messages
+            for p in m.parts
+            if isinstance(p, ToolReturnPart) and p.tool_name == "current_context"
+        ]
+        if len(reads) < 5:
+            return ModelResponse(parts=[ToolCallPart("current_context", {}, f"read-{len(reads)}")])
         assert base.function is not None
         return cast(ModelResponse, base.function(messages, info))  # a synchronous script
 
@@ -1608,7 +1608,7 @@ def test_each_role_request_names_its_tools_from_the_request_itself(
             if c.kind is ComponentKind.TOOL_DESCRIPTION
         }
 
-    assert tools("orchestrator") == {"ask_specialist"}
+    assert "orchestrator" not in {s.stage for s in run.provenance}
     assert tools("specialist") == {"current_context"}
     assert tools("triage") == set()
     assert all(s.selection is None and s.trace is None for s in run.provenance)  # no 2nd builder
@@ -1889,9 +1889,9 @@ def test_a_model_error_from_the_specialist_is_typed_and_keeps_the_steps_cost(
     )
     assert run.status is CaseStatus.FAILED
     assert run.failure_reason == ErrorCategory.SOURCE_UNAVAILABLE.value
-    assert run.llm_calls >= 2  # triage, then the orchestrator's attempt
+    assert run.llm_calls >= 2  # triage, then the specialist's attempt
     assert len(run.provenance) == run.llm_calls
-    assert {s.stage for s in run.provenance} >= {"triage", "orchestrator"}
+    assert {s.stage for s in run.provenance} >= {"triage", "specialist"}
 
 
 def test_an_unexpected_exception_is_typed_without_catching_base_exceptions(
@@ -2146,7 +2146,6 @@ class SpecialistLog:
         return [
             p.content
             for messages, info in self.calls
-            if "ask_specialist" not in {t.name for t in info.function_tools}
             for m in messages
             for p in m.parts
             if isinstance(p, UserPromptPart) and isinstance(p.content, str)

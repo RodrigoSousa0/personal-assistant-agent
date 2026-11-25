@@ -61,6 +61,7 @@ class ChargedRoleModel(WrapperModel):
         epoch: int,
         active: ActiveBudget,
         required_tools: Callable[[], tuple[str, ...]] = lambda: (),
+        fence: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(model)
         self.store, self.clock, self.ctx = store, clock, ctx
@@ -69,8 +70,14 @@ class ChargedRoleModel(WrapperModel):
         self.accounting: list[RequestAccounting] = []
         self.active = active
         self.required_tools = required_tools
+        # A caller that is not a specialist run (the planner, AD-37) passes its own fence. The
+        # default is the specialist-run fence below, unchanged.
+        self._fence = fence
 
     def fence(self) -> None:
+        if self._fence is not None:
+            self._fence()
+            return
         with self.store.db.reader() as conn:
             row = conn.execute(
                 "SELECT r.state,v.epoch FROM specialist_runs r JOIN context_versions v"

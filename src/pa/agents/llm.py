@@ -55,7 +55,7 @@ class _AdmittedOllamaModel(OllamaModel):
                     raise cause from None
                 cause = cause.__cause__
             raise
-        # The one class that reaches Ollama, so every role (triage, orchestrator, specialist,
+        # The one class that reaches Ollama, so every role (triage, specialist,
         # skill author, labeller) passes this check. Offline FunctionModel and TestModel report
         # synthetic usage and never reach it: the tripwire judges only provider-reported usage.
         check_response_usage(

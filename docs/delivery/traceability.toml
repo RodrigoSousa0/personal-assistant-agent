@@ -1175,5 +1175,30 @@ gap = "AD-37 sections 1 and 2, brief docs/slices/TV2-a-task-edits-and-steps.md: 
 
 [tasks."TV2-b"]
 decision = "docs/decisions/AD-37-tasks-v2-and-visible-agents.md"
-status = "not_started"
-gap = "AD-37 sections 3 and 4, brief docs/slices/TV2-b-planner-and-routing.md: the tool-free planner role (planner.agent.md, TaskPlan, one call per obligation revision inside the preparation's episode, its own key plan-<obligation>-r<revision> and an obligation fence through a seam in ChargedRoleModel, run label plan-v1), and the ceremonial orchestrator replaced by code routing with the evaluation changes (stages, EVALUATION_ROLES, SUT_FREEZE_SCHEMA 2, obligation_steps in _MUST_BE_EMPTY). Can start once the contract commit is merged."
+status = "fixture_done"
+code = [
+    "src/pa/agents/planner.py",
+    "src/pa/agents/templates/planner.agent.md",
+    "src/pa/agents/roles.py",
+    "src/pa/agents/role_tools.py",
+    "src/pa/agents/runtime.py",
+    "src/pa/ops/prepare.py",
+    "src/pa/evaluation/runner.py",
+    "src/pa/evaluation/sut_freeze.py",
+    "src/pa/ops/d5_fixture.py",
+    "src/pa/ops/g_fixture.py",
+]
+tests = [
+    "tests/unit/test_planner.py",
+    "tests/integration/test_planner_role.py",
+    "tests/unit/test_role_cards.py",
+    "tests/unit/test_sut_freeze.py",
+    "tests/unit/test_sut_run_check.py",
+    "tests/unit/test_hosted_schemas.py",
+    "tests/integration/test_hosted_role_parity.py",
+    "tests/integration/test_run_prepares.py",
+    "tests/integration/test_condition_runner.py",
+    "tests/integration/test_specialist_request_pin.py",
+    "tests/integration/test_required_specialist_reads.py",
+]
+gap = "AD-37 sections 3 and 4, brief docs/slices/TV2-b-planner-and-routing.md, verified on synthetic fixtures with scripted models only: code routes straight to the specialist (orchestrator role, ask_specialist and the outer wrapper removed; orchestrator_calls stays 0 for stored publications), and the tool-free planner (planner.agent.md, TaskPlan, plan-v1 run label, plan-<obligation>-r<revision> key, an obligation fence through the seam in ChargedRoleModel) runs once per obligation revision in the preparation's episode. Evaluation: stages triage and specialist, EVALUATION_ROLES without orchestrator, SUT_FREEZE_SCHEMA 2, obligation_steps in _MUST_BE_EMPTY. Still owed by the integration owner: the -m local_model preparation run and a planner smoke on the laptop (the tests/local scripts were edited, not run)."

@@ -48,10 +48,6 @@ def reading_model(
     def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         names = {tool.name for tool in info.function_tools}
         returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
-        if "ask_specialist" in names:
-            if any(p.tool_name == "ask_specialist" for p in returns):
-                return ModelResponse(parts=[TextPart("Preparation delegated.")])
-            return ModelResponse(parts=[ToolCallPart("ask_specialist", {}, "handoff")])
         if not returns:
             offered.append(names)
             calls = [ToolCallPart("current_context", {}, "context")]

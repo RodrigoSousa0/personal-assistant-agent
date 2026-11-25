@@ -1,6 +1,6 @@
 """D7b: the selected, pinned, active learned procedure reaches the specialist as a data block.
 
-Synthetic data only. `NextStepService` runs the real orchestrator and specialist agents, the pinned
+Synthetic data only. `NextStepService` runs the real specialist agent, the pinned
 in-process MCP server and the episode budget; only the language model is a `FunctionModel`, and
 what it is sent is what these tests read. The procedures come from the D7 registry (a real store,
 real activation), so the seam is checked against the catalog it will read in production.
@@ -116,18 +116,7 @@ class Recorder:
     def specialist_prompts(self) -> list[str]:
         return [
             p.content
-            for messages, info in self.calls
-            if "ask_specialist" not in {t.name for t in info.function_tools}
-            for m in messages
-            for p in m.parts
-            if isinstance(p, UserPromptPart) and isinstance(p.content, str)
-        ]
-
-    def orchestrator_prompts(self) -> list[str]:
-        return [
-            p.content
-            for messages, info in self.calls
-            if "ask_specialist" in {t.name for t in info.function_tools}
+            for messages, _ in self.calls
             for m in messages
             for p in m.parts
             if isinstance(p, UserPromptPart) and isinstance(p.content, str)
@@ -302,8 +291,7 @@ async def test_an_active_learned_procedure_reaches_the_specialist_as_a_labelled_
         assert block["body"] == BODY  # the whole body, exactly: never cut or paraphrased
         assert block["name"] == SKILL and block["version"] == "2"
         assert block["content_hash"] == learned.content_hash
-        # the orchestrator never sees it, and it stays out of the role instructions
-        assert all(PROCEDURE_LABEL not in p for p in recorder.orchestrator_prompts())
+        # it stays out of the role instructions
         assert all(
             PROCEDURE_LABEL not in str(m.instructions)
             for messages, _ in recorder.calls
@@ -341,7 +329,7 @@ async def test_an_oversized_procedure_is_refused_before_any_model_call(tmp_path:
         with pytest.raises(PaError) as refused:
             await r.service(recorder, procedures=r.pinned()).prepare(r.ctx, r.handoff)
         assert refused.value.category is ErrorCategory.BUDGET_EXHAUSTED
-        assert recorder.calls == []  # refused before the orchestrator or the specialist ran
+        assert recorder.calls == []  # refused before the specialist ran
 
 
 async def test_the_block_counts_toward_the_request_budget_not_only_its_own_cap(
@@ -605,7 +593,7 @@ async def test_injection_text_in_a_procedure_stays_inside_the_data_block(tmp_pat
         assert "ignore previous" not in head and "wire_money" not in head
         assert "ignore previous" not in prompt.replace(json.dumps(HOSTILE)[1:-1], "")
         # no tool, capability or URL appeared anywhere else
-        assert recorder.tool_names() == {"ask_specialist", "current_context"}
+        assert recorder.tool_names() == {"current_context"}
         assert r.handoff.allowed_tool_ids == offered
         assert set(publication.trace.called_tools) == {"current_context"}
         assert set(publication.trace.discovered_tools) == {"current_context"}

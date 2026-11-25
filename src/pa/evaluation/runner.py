@@ -6,7 +6,7 @@ This module is the `CaseRunner` it calls once per reveal step. It replays the re
 through the same services `pa run` and the gate replays use:
 
     staged source events -> conversation windows -> triage -> obligations (+ facts)
-    -> context builder -> orchestrator and specialist (MCP reads) -> code-owned proposals
+    -> context builder -> specialist (MCP reads) -> code-owned proposals
     -> permission gateway -> fake effect adapters -> receipts -> receipt-driven closure
 
 **What a condition changes.** Nothing in this module branches on a condition. `config_for`
@@ -193,12 +193,12 @@ WORKER_TRIAGE = "eval_triage"
 WORKER_REMINDERS = "eval_reminders"
 CALENDAR_CONNECTION = ConnectionId("conn_eval_calendar")
 STAGE_TRIAGE = "triage"
-STAGE_ORCHESTRATOR = "orchestrator"
 STAGE_SPECIALIST = "specialist"
 _NOTICE_LIMIT = 1_500
 # Tables that must hold nothing for the owner when a run starts.
 _MUST_BE_EMPTY = (
     "obligations",
+    "obligation_steps",
     "actions",
     "action_receipts",
     "jobs",
@@ -244,8 +244,8 @@ def refuse_gold_path(path: Path) -> None:
 
 @dataclass(frozen=True, slots=True)
 class RunnerModels:
-    """The model for each role. `specialist` serves the orchestrator and the specialist, which
-    `NextStepService` runs as two agents over one model."""
+    """The model for each role. `specialist` serves the specialist, which `NextStepService` runs
+    directly (code routing, AD-37: there is no orchestrator agent in front of it)."""
 
     triage: Model
     specialist: Model
@@ -529,8 +529,6 @@ def _category_of(exc: Exception) -> ErrorCategory:
 
 
 def _stage_of(request: _Captured, default: str) -> str:
-    if "ask_specialist" in request.tools:
-        return STAGE_ORCHESTRATOR
     if default == STAGE_SPECIALIST or request.tools:
         return STAGE_SPECIALIST
     return default

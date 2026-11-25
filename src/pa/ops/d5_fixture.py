@@ -364,8 +364,7 @@ async def run_d5_demo(path: Path | None = None, model: Model | None = None) -> d
             "repair_state": second.result.repair.state.value if second.result.repair else None,
             "mcp_protocol": second.trace.protocol_version,
             "mcp_calls": second.trace.called_tools,
-            "separate_specialist": second.trace.specialist_calls > 0
-            and second.trace.orchestrator_calls > 0,
+            "separate_specialist": second.trace.specialist_calls > 0,
             "replay_no_new_inference": replay == second,
             "episode_calls": [first.trace.budget.calls_used, second.trace.budget.calls_used],
         }

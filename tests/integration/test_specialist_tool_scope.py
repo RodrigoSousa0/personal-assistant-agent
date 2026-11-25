@@ -45,16 +45,12 @@ FULL_TEXT = (
 def role_model(
     prompts: list[str], tool_sets: list[set[str]], *, call: str | None = None
 ) -> FunctionModel:
-    """Delegates, then answers as the specialist, recording its system prompt and tool list.
+    """Answers as the specialist, recording its system prompt and tool list.
     With `call`, the specialist asks for that tool instead of answering."""
 
     def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         names = {tool.name for tool in info.function_tools}
         returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
-        if "ask_specialist" in names:
-            if returns:
-                return ModelResponse(parts=[TextPart("Preparation delegated.")])
-            return ModelResponse(parts=[ToolCallPart("ask_specialist", {}, "handoff")])
         prompts.append("\n".join(i for m in messages if (i := getattr(m, "instructions", None))))
         tool_sets.append(names)
         if call is not None:
@@ -153,12 +149,7 @@ async def test_an_output_that_is_merely_invalid_keeps_its_own_message(tmp_path: 
     ctx = issue_trusted_context(h.owner_id, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
 
     def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        names = {tool.name for tool in info.function_tools}
         returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
-        if "ask_specialist" in names:
-            if returns:
-                return ModelResponse(parts=[TextPart("Delegated.")])
-            return ModelResponse(parts=[ToolCallPart("ask_specialist", {}, "handoff")])
         if not returns:
             return ModelResponse(parts=[ToolCallPart("current_context", {}, "context")])
         return ModelResponse(parts=[TextPart("not json at all")])

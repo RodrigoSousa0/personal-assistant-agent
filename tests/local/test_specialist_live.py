@@ -17,7 +17,7 @@ from pa.ops.config import Settings
 pytestmark = [pytest.mark.local_model, pytest.mark.anyio]
 
 
-async def test_real_orchestrator_invokes_specialist_and_bound_mcp_reads(
+async def test_real_specialist_runs_directly_and_makes_bound_mcp_reads(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -37,11 +37,9 @@ async def test_real_orchestrator_invokes_specialist_and_bound_mcp_reads(
             service = NextStepService(store, ModelReplayClock(FIXTURE_NOW), model)
             publication = await service.prepare(ctx, handoff)
             trace = publication.trace
-            assert trace.orchestrator_calls >= 2 and trace.specialist_calls >= 2
+            assert trace.orchestrator_calls == 0 and trace.specialist_calls >= 2
             assert trace.protocol_version and "current_context" in trace.called_tools
-            assert (
-                len(trace.request_accounting) == trace.orchestrator_calls + trace.specialist_calls
-            )
+            assert len(trace.request_accounting) == trace.specialist_calls
             assert trace.budget.calls_used == 1 + len(trace.request_accounting)
             assert trace.budget.calls_used <= 8 and trace.budget.active_ms_used <= 120_000
             assert (

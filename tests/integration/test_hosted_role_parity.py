@@ -31,7 +31,6 @@ from pa.agents.roles import (
     CHAT,
     DIGEST,
     LABELLER,
-    ORCHESTRATOR,
     OWNER_FACTS,
     SKILL_AUTHOR,
     SKILL_LEARNER,
@@ -443,7 +442,7 @@ async def test_chat_on_the_hosted_model_calls_a_tool_and_answers_from_its_result
     seen("chat", wire)
 
 
-# --- specialist (with the orchestrator that delegates to it) -----------------------------------
+# --- specialist (run directly by code, AD-37) --------------------------------------------------
 
 
 def specialist_draft(request: httpx2.Request) -> httpx2.Response:
@@ -474,21 +473,16 @@ def specialist_draft(request: httpx2.Request) -> httpx2.Response:
 async def test_the_specialist_on_the_hosted_model_reads_first_and_then_drafts(
     tmp_path: Path,
 ) -> None:
-    """Same outcome as `test_native_output_cannot_skip_the_code_required_context_read`: the
-    delegation and the read are forced, only the final draft carries the schema, and the called
-    tools are `current_context` alone."""
+    """Same outcome as `test_native_output_cannot_skip_the_code_required_context_read`: the read
+    is forced, only the final draft carries the schema, and the called tools are `current_context`
+    alone. No request offers `ask_specialist`: code routes straight to the specialist."""
     from pa.agents.runtime import NextStepService
     from pa.ops.d5_fixture import FIXTURE_NOW, seed_d5_workflow
 
     path = tmp_path / "required.db"
     handoff = await seed_d5_workflow(path)
     ctx_ = issue_trusted_context(handoff.owner_id, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
-    wire = Wire(
-        reply_tool("ask_specialist", call_id="toolu_a"),
-        reply_tool("current_context", call_id="toolu_b"),
-        specialist_draft,
-        reply_text("Delegated."),
-    )
+    wire = Wire(reply_tool("current_context", call_id="toolu_b"), specialist_draft)
     clock = VirtualClock(FIXTURE_NOW)
     with open_store(path) as store:
         output = await NextStepService(store, clock, hosted(tmp_path, wire, clock=clock)).prepare(
@@ -496,27 +490,103 @@ async def test_the_specialist_on_the_hosted_model_reads_first_and_then_drafts(
         )
 
     assert output.trace.called_tools == ("current_context",)
-    # "any" with exactly one tool on offer is a forced call of that tool: the delegation first,
-    # then the read, then the draft under the schema with tool use closed, then the hand-back.
+    # "any" with exactly one tool on offer is a forced call of that tool: the read first, then the
+    # draft under the schema with tool use closed.
     offered = [[t["name"] for t in b.get("tools", [])] for b in wire.bodies()]
-    assert offered == [
-        ["ask_specialist"],
-        ["current_context"],
-        ["current_context"],
-        ["ask_specialist"],
-    ]
-    assert wire.modes() == ["text+forced:any", "text+forced:any", "schema+none", "text+none"]
-    assert_wire(
-        wire,
-        [
-            ORCHESTRATOR.max_output_tokens,
-            SPECIALIST.max_output_tokens,
-            SPECIALIST.max_output_tokens,
-            ORCHESTRATOR.max_output_tokens,
-        ],
-        requests=4,
-    )
+    assert offered == [["current_context"], ["current_context"]]
+    assert wire.modes() == ["text+forced:any", "schema+none"]
+    assert_wire(wire, [SPECIALIST.max_output_tokens] * 2, requests=2)
+    assert output.trace.orchestrator_calls == 0 and output.trace.specialist_calls == 2
     seen("specialist", wire)
+
+
+# --- planner (AD-37 section 3) -------------------------------------------------------------------
+
+
+async def test_the_planner_on_the_hosted_model_reaches_the_same_typed_outcome(
+    tmp_path: Path,
+) -> None:
+    """Same outcome as `test_planner_role.py`: one call under the `TaskPlan` schema, tool use
+    closed, the planner steps written, one `plan-v1` run, and the request counted and recorded.
+    An invalid answer is the same typed failure after the one request, with no repair."""
+    from pa.agents.handoff import request_key
+    from pa.agents.planner import PLAN_PROMPT_VERSION, run_planner
+    from pa.agents.request_guard import INPUT_LIMIT
+    from pa.agents.roles import PLANNER
+    from pa.core.models import RunStatus, StepKind, StepOrigin
+    from pa.db.runs import RunRepository
+    from tests.integration.test_planner_role import (
+        INJECTED_TITLE,
+        VALID,
+        make_task,
+        open_rig_store,
+        publication_for,
+        steps_of,
+    )
+    from tests.integration.test_planner_role import (
+        ctx as owner_ctx,
+    )
+
+    with closing_store(open_rig_store(tmp_path / "plan.db")) as store:
+        task = make_task(store, title=INJECTED_TITLE)
+        clock = VirtualClock(MEM_T0)
+        wire = Wire(reply_text(VALID))
+        run = await run_planner(
+            store,
+            clock,
+            hosted(tmp_path, wire, clock=clock),
+            owner_ctx(),
+            task,
+            publication_for(task),
+            request_key(task, 1),
+        )
+
+        assert run is not None and run.status is RunStatus.COMPLETED and run.steps_added == 3
+        assert_wire(wire, PLANNER.max_output_tokens, requests=1)
+        assert wire.modes() == ["schema+auto"]  # a tool-free role: no tool_choice on the wire
+        assert all("tool_choice" not in body and "tools" not in body for body in wire.bodies())
+        assert [s.kind for s in steps_of(store, task)] == [
+            StepKind.RESEARCH,
+            StepKind.BOOK,
+            StepKind.CONFIRM,
+        ]
+        assert all(
+            s.origin is StepOrigin.PLANNER and s.label is None for s in steps_of(store, task)
+        )
+        # the episode's request accounting gains exactly one entry, and it is inside the cap
+        assert len(run.accounting) == 1
+        assert 0 < run.accounting[0].estimated_input_tokens <= INPUT_LIMIT
+        assert "pay step" not in request_text(wire.requests[0])
+        (outcome,) = [
+            r.outcome
+            for r in RunRepository(store.db).list_runs(owner_ctx())
+            if r.outcome.prompt_version == PLAN_PROMPT_VERSION
+        ]
+        assert outcome.status is RunStatus.COMPLETED and outcome.model_calls == 1
+        seen("planner", wire)
+
+        # an invalid answer: the same typed failure, one request, no second try
+        second = make_task(store, message="m2", title="Another task")
+        bad = Wire(reply_text("not json"))
+        failed = await run_planner(
+            store,
+            clock,
+            hosted(tmp_path, bad, clock=clock),
+            owner_ctx(),
+            second,
+            publication_for(second),
+            request_key(second, 1),
+        )
+        assert failed is not None and failed.status is RunStatus.FAILED
+        assert failed.failure is not None
+        assert failed.failure.category.value == "verifier_failed"
+        assert len(bad.requests) == 1 and steps_of(store, second) == ()
+
+
+def closing_store(store: Any) -> Any:
+    from contextlib import closing
+
+    return closing(store)
 
 
 # --- item 4: failure parity ------------------------------------------------------------------
