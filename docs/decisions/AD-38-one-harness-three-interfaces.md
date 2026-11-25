@@ -1,9 +1,10 @@
 # AD-38: One harness, three interfaces, and the follow-through John can prove
 
-- **Status:** proposed by the orchestrator on 25 November 2026, for Rodrigo's adoption; revised the
-  same day after a readiness review (seam table rewritten, R5 split, slices split and re-ordered,
-  overstated claims corrected). The slices run on `integration/teacher-improvements` after
-  `integration/john-app` is merged into it.
+- **Status:** adopted by Rodrigo on 25 November 2026, after a readiness review the same day (seam
+  table rewritten, R5 split, slices split and re-ordered, overstated claims corrected). His answers:
+  adopt the record; the orchestrator builds the app server's routes and the harness side, Andrei the
+  screens on the API contract; merge `integration/john-app` into `integration/teacher-improvements`
+  as part of H0.
 - **Owner request, in Rodrigo's words (25 Nov):**
   1. "I want John AI to work like this: the same harness with 3 different interfaces, the cli,
      telegram and the app. The app shouldnt be separate from the cli and telegram, just an easier
@@ -157,11 +158,11 @@ starts any chat or approval screen.
 - **Proposals 1.4.** Option (a), through the local API AD-36 already added, instead of a separate
   pipe.
 
-## 5. Open for Rodrigo
+## 5. Decided by Rodrigo (25 November 2026)
 
-1. Adopt this record.
-2. The split of work in section 3: the orchestrator builds the app server's routes and the harness
-   side, Andrei the screens on the API contract.
-3. Merge `integration/john-app` into `integration/teacher-improvements` as part of H0, so the harness
-   slices and Andrei's screens build on one branch (Andrei keeps working on `integration/john-app`;
-   later merges carry his work over; a trial merge on 25 November is clean).
+1. The record is adopted.
+2. The split of work in section 3 stands: the orchestrator builds the app server's routes and the
+   harness side, Andrei the screens on the API contract.
+3. `integration/john-app` is merged into `integration/teacher-improvements` as part of H0, so the
+   harness slices and Andrei's screens build on one branch. Andrei keeps working on
+   `integration/john-app`; later merges carry his work over (a trial merge on 25 November was clean).
