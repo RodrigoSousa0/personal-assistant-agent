@@ -11,6 +11,7 @@ from pa.core.ids import ConnectionId, EventId, ObligationId, OwnerId
 from pa.core.models import (
     CLOSURE_FOR_KIND,
     EvidenceRef,
+    LinkAuthor,
     LinkIntent,
     Obligation,
     ObligationKind,
@@ -47,7 +48,7 @@ def command(
     title: str = "Travel home for Christmas",
     refs: tuple[EvidenceRef, ...] | None = None,
     at: datetime = T0,
-    owner_authored: bool = False,
+    author: LinkAuthor = LinkAuthor.OTHERS,
 ) -> ObligationLinkCommand:
     return ObligationLinkCommand(
         owner_id=OWNER,
@@ -63,7 +64,7 @@ def command(
         when_key=None if when is None else normalise_when(when),
         evidence=refs if refs is not None else (evidence(1),),
         requested_at=at,
-        owner_authored=owner_authored,
+        author=author,
     )
 
 
@@ -160,7 +161,7 @@ def test_a_cancel_with_the_same_key_cancels_that_obligation() -> None:
 
 def test_a_cancel_whose_quote_differs_cancels_the_only_open_candidate() -> None:
     natal = obligation(command(when="natal"))
-    cancel = command(intent=LinkIntent.CANCEL, when="no natal", owner_authored=True)
+    cancel = command(intent=LinkIntent.CANCEL, when="no natal", author=LinkAuthor.OWNER)
     assert decide(cancel, None, (natal,)) == Decision(Action.CANCEL, natal)
 
 
@@ -172,7 +173,7 @@ def test_a_contacts_cancel_with_no_key_match_never_reaches_the_only_open_candida
 
 
 def test_a_cancel_with_nothing_open_is_no_match_for_the_owner_too() -> None:
-    cancel = command(intent=LinkIntent.CANCEL, when="no natal", owner_authored=True)
+    cancel = command(intent=LinkIntent.CANCEL, when="no natal", author=LinkAuthor.OWNER)
     assert decide(cancel, None, ()) == Decision(Action.NO_MATCH, None)
 
 
@@ -181,25 +182,27 @@ def test_a_cancel_with_nothing_open_is_no_match_and_never_creates() -> None:
     assert decide(cancel, None, ()) == Decision(Action.NO_MATCH, None)
 
 
-@pytest.mark.parametrize("owner_authored", [False, True])
+# `mixed` is expected to behave as `others` (DR1a-2).
+@pytest.mark.parametrize("author", [LinkAuthor.OTHERS, LinkAuthor.MIXED, LinkAuthor.OWNER])
 @pytest.mark.parametrize("state", [ObligationState.CANCELLED, ObligationState.CLOSED])
 def test_a_cancel_whose_key_matches_a_closed_obligation_is_unchanged_whoever_said_it(
-    state: ObligationState, owner_authored: bool
+    state: ObligationState, author: LinkAuthor
 ) -> None:
     gone = obligation(command(when="natal"), state=state)
-    cancel = command(intent=LinkIntent.CANCEL, when="natal", owner_authored=owner_authored)
+    cancel = command(intent=LinkIntent.CANCEL, when="natal", author=author)
     assert decide(cancel, gone, ()) == Decision(Action.UNCHANGED, gone)
 
 
-@pytest.mark.parametrize("owner_authored", [False, True])
+# `mixed` is expected to behave as `others` (DR1a-2).
+@pytest.mark.parametrize("author", [LinkAuthor.OTHERS, LinkAuthor.MIXED, LinkAuthor.OWNER])
 def test_christmas_cancelled_again_never_falls_through_to_the_open_easter_trip(
-    owner_authored: bool,
+    author: LinkAuthor,
 ) -> None:
     """Deep review F5: the same-key obligation exists but is over, so the cancel names it and
     nothing else; the one open candidate is a different trip."""
     christmas = obligation(command(when="natal"), state=ObligationState.CANCELLED)
     easter = obligation(command(when="páscoa"), n=2)
-    cancel = command(intent=LinkIntent.CANCEL, when="natal", owner_authored=owner_authored)
+    cancel = command(intent=LinkIntent.CANCEL, when="natal", author=author)
     assert decide(cancel, christmas, (easter,)) == Decision(Action.UNCHANGED, christmas)
 
 
@@ -211,14 +214,14 @@ def test_a_cancel_with_two_open_candidates_and_no_key_match_is_ambiguous() -> No
 
 def test_two_open_candidates_stay_ambiguous_even_for_the_owners_own_cancel() -> None:
     natal, pascoa = obligation(command(when="natal")), obligation(command(when="páscoa"), n=2)
-    cancel = command(intent=LinkIntent.CANCEL, when="no natal", owner_authored=True)
+    cancel = command(intent=LinkIntent.CANCEL, when="no natal", author=LinkAuthor.OWNER)
     assert decide(cancel, None, (natal, pascoa)) == Decision(Action.AMBIGUOUS, None)
 
 
 def test_a_same_key_open_obligation_is_cancelled_by_a_contacts_cancel() -> None:
     """An organiser calling off an event: the key names the obligation, whoever wrote it."""
     natal = obligation(command(when="natal"))
-    cancel = command(intent=LinkIntent.CANCEL, when="natal", owner_authored=False)
+    cancel = command(intent=LinkIntent.CANCEL, when="natal", author=LinkAuthor.OTHERS)
     assert decide(cancel, natal, (natal,)) == Decision(Action.CANCEL, natal)
 
 

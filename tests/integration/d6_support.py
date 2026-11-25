@@ -34,6 +34,7 @@ from pa.core.models import (
     ConnectionState,
     EventKind,
     EvidenceRef,
+    LinkAuthor,
     LinkIntent,
     ObligationKind,
     ObligationLinkCommand,
@@ -414,7 +415,7 @@ def cancel_obligation(w: World) -> None:
             when_key=normalise_when("no natal"),
             evidence=(_evidence(2),),
             requested_at=T0 + timedelta(hours=1),
-            owner_authored=True,  # "Afinal no Natal...": the owner's own cancel (DR1a)
+            author=LinkAuthor.OWNER,  # "Afinal no Natal...": the owner's own cancel (DR1a)
         ),
     )
     assert result.obligation_id == w.obligation_id

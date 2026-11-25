@@ -24,6 +24,10 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D10 | Training route probe | Rodrigo | in_progress | fixture_only | Separate `finetune/` project (not in the runtime lock): deterministic 20/8 synthetic dataset, leakage and label-permutation tests, train/export/evaluate scripts, stage-report template (all `not_run`). `f483046`, `8097b66`; CI 40232829217. [Slice](../slices/D10-finetune-route.md) | Rodrigo's GPU: lock, train, export, Ollama import, post-restart checks; Andrei: label review |
 | D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below. v1.0.0 notes: [release-v1.md](../release-v1.md) | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
 
+## Teacher improvements (`integration/teacher-improvements`)
+
+- **25 Nov 2026, DR1a-2 part A** ([brief](../slices/DR1a2-origin-and-author.md)): the contract commit on `contract/dr1a2-origin` (base `b1aee02`, not merged yet) adds migration 040 (write-once `obligations.origin`, backfilled with 037's predicate, read by the four chat-erasure triggers through `chat_erasable_obligations`), moves `is_owner_authored` into `pa.core`, makes `ObligationRepository` the owner of `origin` (an update that would flip it is `invalid_input`, after `stale_revision`) and replaces `owner_authored` with `LinkAuthor`. Branch checks before the merge gate: ruff, format and pyright clean; unit, policy and contract 7,919 passed, 152 skipped; integration (`-k` migration, obligation, triage, dismiss, retention, erasure, forget, schema, update, backup, chat edits, command parity, steps, run prepares) 1,128 passed, 1 skipped. Part B (`retention._staged_research_of`) is next.
+
 ## v1.1.0 — 16 November 2026 (branch `slice/d1.7-hosted-inference`, merged into `main` locally)
 
 Owner instructions (Rodrigo): 15 Nov "Add the option for the user to use a claude api instead of

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -15,6 +15,7 @@ from pa.core.models import (
     ConversationWindow,
     EventKind,
     EvidenceRef,
+    LinkAuthor,
     LinkIntent,
     ObligationKind,
     ObligationLinkCommand,
@@ -299,6 +300,20 @@ def _owner_wrote(message: TriageMessage) -> bool:
 _OWNER_TYPED_KINDS = frozenset({EventKind.MESSAGE, EventKind.EDIT})
 
 
+def _link_author(quoted: Sequence[TriageMessage], new: Sequence[TriageMessage]) -> LinkAuthor:
+    """Whose wording a command rests on, over the quoted messages and every new message of the
+    window (DR1a-2). Authorship is the transport's flags (`_owner_wrote`), never the text or the
+    model. The model picks the quote, so a quote of the owner's words in a window where a contact
+    wrote the cancel is not the owner's alone: every new message counts too (DR1a, F5). No quote
+    is `others`; a split between the owner's typed lines and anything else is `mixed`."""
+    if not quoted:
+        return LinkAuthor.OTHERS
+    wrote = [_owner_wrote(m) for m in (*quoted, *new)]
+    if all(wrote):
+        return LinkAuthor.OWNER
+    return LinkAuthor.MIXED if any(wrote) else LinkAuthor.OTHERS
+
+
 DEFAULT_UNDATED_MAX_AGE = timedelta(days=14)
 SKIPPED_PREFIX = "skipped:"
 
@@ -405,12 +420,7 @@ def derive_command(
         when_key=when_key,
         evidence=tuple(dict.fromkeys(evidence)),
         requested_at=requested_at,
-        # Authorship is the transport's flag, never the text or the model. The model picks the
-        # quote, so a quote of the owner's words in a window where a contact wrote the cancel
-        # would otherwise pass: every new message must be the owner's too (DR1a, F5).
-        owner_authored=bool(quote_messages)
-        and all(_owner_wrote(m) for m in quote_messages)
-        and all(_owner_wrote(m) for m in context.new),
+        author=_link_author(quote_messages, context.new),
     )
     slots = _travel_slots(answer.kind, intent, quotes, quoted_at)
     if slots:

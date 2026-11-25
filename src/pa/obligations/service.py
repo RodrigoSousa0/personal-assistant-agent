@@ -23,7 +23,7 @@ from pa.core.clock import OWNER_TIMEZONE, ensure_utc
 from pa.core.ids import ConnectionId, EventId, JobId, ObligationId, new_id
 from pa.core.models import (
     CLOSURE_FOR_KIND,
-    OWNER_COMMAND_PROVIDER_PREFIX,
+    OWNER_TASK_PREFIX,
     ActionState,
     AnchorProvenance,
     CapabilityId,
@@ -34,6 +34,7 @@ from pa.core.models import (
     Job,
     JobKind,
     JobState,
+    LinkAuthor,
     LinkIntent,
     LinkOutcome,
     LinkResult,
@@ -52,6 +53,7 @@ from pa.core.models import (
     TransitionCommand,
     TrustedChannel,
     TrustedContext,
+    is_owner_authored,
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text, to_text
@@ -96,17 +98,10 @@ def is_open(state: ObligationState) -> bool:
 COMPLETABLE_STATES = frozenset(
     {ObligationState.ACTIVE, ObligationState.WAITING_USER, ObligationState.WAITING_EXTERNAL}
 )
-OWNER_TASK_PREFIX = f"{OWNER_COMMAND_PROVIDER_PREFIX}task:"
 OWNER_DONE_RECEIPT_PREFIX = "owner_done:"
-
-
-def is_owner_authored(obligation: Obligation) -> bool:
-    """Whether the owner created this obligation by asking for it (D4.12): its only evidence is
-    the owner's own task event, which only `create_owner_authored` can write (the owner-command
-    provider prefix is reserved, `record_owner_command_event`)."""
-    return bool(obligation.evidence) and all(
-        ref.provider_id.startswith(OWNER_TASK_PREFIX) for ref in obligation.evidence
-    )
+# `OWNER_TASK_PREFIX` and `is_owner_authored` live in `pa.core.models` (DR1a-2), so the repository
+# can store the rule as `obligations.origin`; they are imported above and stay importable from
+# here for every existing caller.
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +153,8 @@ def decide(
         # "Afinal no Natal..." quotes "no Natal", so its key never equals "Natal": with one
         # open candidate in the chat the owner's own cancel can only mean that one. A contact's
         # "X is cancelled" never reaches a task it does not name.
-        if len(open_candidates) == 1 and command.owner_authored:
+        # Only the owner's own wording counts; `mixed` (the owner and someone else) grants nothing.
+        if len(open_candidates) == 1 and command.author is LinkAuthor.OWNER:
             return Decision(Action.CANCEL, open_candidates[0])
         return Decision(Action.AMBIGUOUS if len(open_candidates) > 1 else Action.NO_MATCH, None)
     if same_key is not None:
