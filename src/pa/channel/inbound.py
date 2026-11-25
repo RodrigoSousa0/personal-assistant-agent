@@ -59,7 +59,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 
-from pa.actions.adapters import OwnerChannelAdapter
+from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, new_button_token, with_buttons
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
@@ -68,7 +68,7 @@ from pa.channel.button_tap import ButtonTap, TapAnswer, TapHandler, TapOutcome
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler, owner_sentence
 from pa.channel.conversation_text import no_conversation
 from pa.channel.fallback_text import fallback
-from pa.channel.notifications import notify_owner_payload
+from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
 from pa.channel.owner_router import (
     AssistantEcho,
     ConversationRequest,
@@ -99,7 +99,7 @@ from pa.channel.tools_commands import (
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId
-from pa.core.models import ActionState, DispatchOutcome, TrustedContext
+from pa.core.models import ActionState, CapabilityId, DispatchOutcome, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
@@ -824,6 +824,215 @@ def _clip_words(text: str, limit: int) -> str:
     return f"{body}\n+{len(text) - len(body)} more characters"
 
 
+# A reply younger than this is still in the hands of the poller thread that proposed it.
+HELD_REPLY_GRACE = timedelta(seconds=10)
+HELD_REPLY_BATCH = 20  # replies one pass dispatches
+HELD_REPLY_SCAN = 200  # rows one pass looks at, so rows that are refused cannot hide newer ones
+# A reply or answer that a hold kept back this long is not sent any more: it is cancelled and its
+# text erased. The owner has long since asked again, and a text that waits is a text that an
+# erasure of its source could miss.
+HELD_MAX_AGE = timedelta(minutes=60)
+
+
+@dataclass(frozen=True, slots=True)
+class HeldReplyReport:
+    """Counts and fixed category words only; never an ID or text. `reasons` are the categories
+    that kept a reply from being sent (an expired or stale action, a paused connection);
+    `dropped` replies were older than `HELD_MAX_AGE` and were cancelled and redacted; `failed`
+    replies spent their last attempt without being sent."""
+
+    sent: int = 0
+    held: bool = False
+    reasons: tuple[str, ...] = ()
+    dropped: int = 0
+    failed: int = 0
+
+
+def _cancel_and_redact(
+    store: Store, owner_id: str, now: datetime, where: str, params: tuple[object, ...]
+) -> int:
+    """Cancel unsent notices and erase their stored text (the way an erasure trigger does)."""
+    with store.db.reader() as conn:  # a pass that finds nothing must not take the writer
+        pending = conn.execute(
+            "SELECT 1 FROM actions WHERE owner_id = ? AND capability = ? AND state IN (?, ?)"  # noqa: S608 - fixed fragments
+            f" AND {where} LIMIT 1",
+            (
+                owner_id,
+                CapabilityId.NOTIFY_OWNER.value,
+                ActionState.READY.value,
+                ActionState.KNOWN_NOT_SENT.value,
+                *params,
+            ),
+        ).fetchone()
+    if pending is None:
+        return 0
+    with store.writer.transaction() as conn:
+        cursor = conn.execute(
+            "UPDATE actions SET state = ?, updated_at = ?, payload_json = NULL, preview = NULL,"  # noqa: S608 - fixed fragments
+            " redacted = 1 WHERE owner_id = ? AND capability = ? AND state IN (?, ?)"
+            f" AND {where}",
+            (
+                ActionState.CANCELLED.value,
+                to_text(now),
+                owner_id,
+                CapabilityId.NOTIFY_OWNER.value,
+                ActionState.READY.value,
+                ActionState.KNOWN_NOT_SENT.value,
+                *params,
+            ),
+        )
+        return cursor.rowcount
+
+
+def deliver_held_replies(
+    ctx: TrustedContext, store: Store, adapter: OwnerChannelAdapter, clock: Clock
+) -> HeldReplyReport:
+    """Send the command replies that a hold kept from going out (F3).
+
+    A reply that met a flood wait, an outage or a stopped token is left `ready` (or
+    `known_not_sent` after a refused request) and the poller never redelivers a handled update,
+    so nothing else would send it. This finds those `owner_reply` actions after the hold and
+    dispatches each through the outbox's own claim and checks: an expired, stale or revoked
+    action is refused there and never sent, an `unknown` outcome is not in the scan, and the
+    claim makes a second dispatch of the same reply impossible. A reply older than
+    `HELD_MAX_AGE` is cancelled and redacted instead of sent. Only replies for this adapter's
+    own connection are looked at. Blocking: call it from a worker thread."""
+    now = clock.now()
+    dropped = _cancel_and_redact(
+        store,
+        ctx.owner_id,
+        now,
+        "json_extract(payload_json, '$.arguments.template') = ? AND created_at <= ?"
+        " AND target_connection_id = ?",
+        (REPLY_TEMPLATE, to_text(now - HELD_MAX_AGE), adapter.connection_id),
+    )
+    if send_hold(adapter) is not None:
+        return HeldReplyReport(held=True, dropped=dropped)
+    with store.db.reader() as conn:
+        found = conn.execute(
+            "SELECT action_id, state FROM actions WHERE owner_id = ? AND capability = ?"
+            " AND json_extract(payload_json, '$.arguments.template') = ?"
+            " AND ((state = ? ) OR (state = ? AND attempts < ?)) AND updated_at <= ?"
+            " AND target_connection_id = ?"
+            " ORDER BY updated_at, action_id LIMIT ?",
+            (
+                ctx.owner_id,
+                CapabilityId.NOTIFY_OWNER.value,
+                REPLY_TEMPLATE,
+                ActionState.READY.value,
+                ActionState.KNOWN_NOT_SENT.value,
+                MAX_ATTEMPTS,
+                to_text(now - HELD_REPLY_GRACE),
+                adapter.connection_id,
+                HELD_REPLY_SCAN,
+            ),
+        ).fetchall()
+    outbox = Outbox(store)
+    sent = failed = tried = 0
+    reasons: set[str] = set()
+    for row in found:
+        if tried >= HELD_REPLY_BATCH:
+            break
+        if send_hold(adapter) is not None:
+            return HeldReplyReport(sent, True, tuple(sorted(reasons)), dropped, failed)
+        action_id = ActionId(row["action_id"])
+        try:
+            if row["state"] == ActionState.KNOWN_NOT_SENT.value:
+                result = outbox.retry_known_not_sent(ctx, action_id, adapter, now)
+            else:
+                result = outbox.dispatch(ctx, action_id, adapter, now)
+        except PaError as exc:
+            reasons.add(exc.category.value)  # refused before any claim: costs no slot
+            continue
+        tried += 1
+        sent += result.outcome is DispatchOutcome.CONFIRMED
+        if result.outcome is DispatchOutcome.KNOWN_NOT_SENT and result.attempt >= MAX_ATTEMPTS:
+            failed += 1  # the scan no longer finds it: say so, do not drop it silently
+    return HeldReplyReport(sent, False, tuple(sorted(reasons)), dropped, failed)
+
+
+def sweep_stale_answers(
+    ctx: TrustedContext, store: Store, adapter: OwnerChannelAdapter, clock: Clock
+) -> int:
+    """Cancel and redact this connection's unsent answers older than `HELD_MAX_AGE`.
+
+    The supervisor's queue of held answers lives in memory, so after a restart nothing else would
+    age a stored `ready` or `known_not_sent` answer out before its 24 h expiry. Covers every
+    template `_deliver` queues (the answer, an approval request, a one-use code)."""
+    now = clock.now()
+    return _cancel_and_redact(
+        store,
+        ctx.owner_id,
+        now,
+        "json_extract(payload_json, '$.arguments.template') IN (?, ?, ?)"
+        " AND created_at <= ? AND target_connection_id = ?",
+        (
+            ANSWER_TEMPLATE,
+            APPROVAL_TEMPLATE,
+            SITES_PROPOSAL_TEMPLATE,
+            to_text(now - HELD_MAX_AGE),
+            adapter.connection_id,
+        ),
+    )
+
+
+def discard_held_answer(ctx: TrustedContext, store: Store, clock: Clock, action_id: str) -> None:
+    """Cancel one unsent answer and erase its stored text (a hold outlasted `HELD_MAX_AGE`)."""
+    _cancel_and_redact(store, ctx.owner_id, clock.now(), "action_id = ?", (action_id,))
+
+
+def deliver_stored_answer(
+    ctx: TrustedContext,
+    store: Store,
+    adapter: OwnerChannelAdapter,
+    clock: Clock,
+    action_id: str,
+    refusals: list[ErrorCategory] | None = None,
+) -> DispatchOutcome | None:
+    """Send an answer that is already stored, by its action ID, never from remembered text.
+
+    The row is read first. A cancelled, expired or redacted action (an erasure cancelled it, or
+    its lifetime ran out) is not sent and nothing new is proposed for it, so text an erasure
+    removed can never come back. Otherwise it is dispatched through the outbox's own claim."""
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT state, redacted FROM actions WHERE owner_id = ? AND action_id = ?"
+            " AND capability = ?",
+            (ctx.owner_id, action_id, CapabilityId.NOTIFY_OWNER.value),
+        ).fetchone()
+
+    def refuse(category: ErrorCategory) -> None:
+        if refusals is not None:
+            refusals.append(category)
+
+    if row is None:
+        refuse(ErrorCategory.INVALID_INPUT)
+        return None
+    state = ActionState(row["state"])
+    if row["redacted"] and state in {ActionState.READY, ActionState.KNOWN_NOT_SENT}:
+        refuse(ErrorCategory.PERMISSION_DENIED)  # the content was erased
+        return None
+    if state is ActionState.CONFIRMED:
+        return DispatchOutcome.CONFIRMED
+    if state is ActionState.UNKNOWN:
+        return DispatchOutcome.UNKNOWN  # never sent again
+    if state not in {ActionState.READY, ActionState.KNOWN_NOT_SENT}:
+        refuse(
+            ErrorCategory.APPROVAL_EXPIRED
+            if state is ActionState.EXPIRED
+            else ErrorCategory.STALE_REVISION
+        )
+        return None
+    outbox = Outbox(store)
+    try:
+        if state is ActionState.READY:
+            return outbox.dispatch(ctx, ActionId(action_id), adapter, clock.now()).outcome
+        return outbox.retry_known_not_sent(ctx, ActionId(action_id), adapter, clock.now()).outcome
+    except PaError as exc:
+        refuse(exc.category)
+        return None
+
+
 def deliver_owner_answer(
     ctx: TrustedContext,
     store: Store,
@@ -834,6 +1043,8 @@ def deliver_owner_answer(
     text: str,
     template: str = ANSWER_TEMPLATE,
     format: str | None = None,
+    refusals: list[ErrorCategory] | None = None,
+    action_ref: list[str] | None = None,
 ) -> DispatchOutcome | None:
     """Send John's answer to one question through the ordinary effects path (D4.11).
 
@@ -845,7 +1056,8 @@ def deliver_owner_answer(
     and never sends a second answer; a different text for the same question is refused, not
     sent. The target is the control chat from trusted configuration, never from the model.
     Returns the dispatch outcome, or None when nothing was sent from here (the control
-    connection is inactive, the action was already settled, or it is held)."""
+    connection is inactive, the action was already settled, or it is held). The category of a
+    refusal is appended to `refusals` when the caller gives a list."""
     now = clock.now()
     actions = ActionService(store)
     sent_text = (
@@ -871,11 +1083,15 @@ def deliver_owner_answer(
             target_connection_id=ConnectionId(adapter.connection_id),
         )
         action_id = proposed.proposal.action_id
+        if action_ref is not None:
+            action_ref.append(str(action_id))  # what a held answer is queued by, never its text
         outbox = Outbox(store)
         if proposed.state is ActionState.READY:
             return outbox.dispatch(ctx, action_id, adapter, now).outcome
         if proposed.state is ActionState.KNOWN_NOT_SENT:
             return outbox.retry_known_not_sent(ctx, action_id, adapter, now).outcome
-    except PaError:
+    except PaError as exc:
+        if refusals is not None:
+            refusals.append(exc.category)  # why, for the caller's health line; never text
         return None
     return None  # confirmed, in flight or unresolved: nothing to send from here

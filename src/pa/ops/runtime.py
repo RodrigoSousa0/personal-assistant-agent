@@ -64,7 +64,7 @@ import anyio
 from anyio.abc import TaskGroup
 from pydantic_ai.models import Model
 
-from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
+from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter, send_hold
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.agents.chat import ChatAgent, ChatOutcome, fallback
@@ -84,15 +84,30 @@ from pa.channel.confirmations import (
 )
 from pa.channel.consent_notice import deliver_consent_notice
 from pa.channel.edit_confirm import ChatEdits, HeldEdit, present_edit
-from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_owner_answer
+from pa.channel.inbound import (
+    ANSWER_TEMPLATE,
+    HELD_MAX_AGE,
+    STALE_QUESTION_AFTER,
+    deliver_held_replies,
+    deliver_owner_answer,
+    deliver_stored_answer,
+    discard_held_answer,
+    sweep_stale_answers,
+)
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.quiet_hours import QuietHours, QuietHoursAdapter
 from pa.channel.result_lines import not_done
 from pa.channel.skill_confirm import LearnedSkill, SkillUndos
 from pa.channel.skill_notices import TelegramSkillNotices
-from pa.channel.status import CLOSED_NOTE, TIDIED_NOTE, closed_text, tidied_text
-from pa.channel.telegram import TelegramApiError
+from pa.channel.status import (
+    CLOSED_NOTE,
+    TIDIED_NOTE,
+    UNCHECKABLE_ACTION_SQL,
+    closed_text,
+    tidied_text,
+)
+from pa.channel.telegram import ChannelProbe, TelegramApiError
 from pa.channel.tools_commands import TELEGRAM_CHANNEL
 from pa.channel.transport_language import DEFAULT_LANGUAGE, TransportLanguages
 from pa.channel.workflow_switch import offer_pending
@@ -293,6 +308,7 @@ ASK_MODEL_RETRY_S = 5.0
 ASK_UNRELIABLE_TRIES = 3
 VOICE_LOCK_WAIT_S = 90.0  # a notice waits this long for the model before it is tried later
 ASK_RETRY_DELAY = timedelta(seconds=15)  # before the first retry; it grows with each try
+_HELD_MINUTES = int(HELD_MAX_AGE.total_seconds() // 60)
 ASK_DELIVERY_TRIES = 3  # passes that retry an answer the gateway provably did not send
 TYPING_PERIOD_S = 4.0  # Telegram shows "typing..." for about five seconds per action
 _BACKUP_STAMP = "%Y%m%dT%H%M%S%fZ"
@@ -930,6 +946,9 @@ class Supervisor:
         # channel has one; English until then, after a restart and for a message it never saw.
         self.language_for: Callable[[Turn], str | None] = lambda turn: None
         self._confirmations: ConfirmationPort | None = None
+        # The adapter the cached port was built for: a turn that took another channel (a reopen
+        # in the middle of it) never reuses a port that sends through the wrong adapter.
+        self._confirmations_adapter: object | None = None
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_unreliable: dict[int, int] = {}
@@ -943,7 +962,10 @@ class Supervisor:
         # The worker acts on nobody's approval: it drafts and tests, and the registry refuses it
         # an activation. Only the owner's Switch-on tap (`pa.channel.workflow_switch`) activates.
         self._worker_ctx = issue_trusted_context(owner, TrustedChannel.WORKER, settings.mode)
-        self._undelivered: dict[str, tuple[str, int, datetime, str | None, str | None]] = {}
+        # Held or provably unsent answers, by message ID: (stored action ID, tries, next try,
+        # queued at). Never the text: it stays in the stored action, where an erasure can reach
+        # it, and a retry reads that row before it sends anything.
+        self._undelivered: dict[str, tuple[str, int, datetime, datetime]] = {}
         self._settled_effects: set[str] = set()
         # One local model, one GPU job at a time: triage, preparation and the owner's questions
         # take turns. Public so any model step takes the same `Supervisor.model_lock`.
@@ -964,6 +986,9 @@ class Supervisor:
         self._rng = parts.rng if parts.rng is not None else random.Random()  # noqa: S311 - jitter only
         self._prepared = False
         self._reconcile_at: dict[str, tuple[datetime, float]] = {}
+        # The outbox health line after a message ran out of attempts: it stays failing until a
+        # later pass delivers one, because the exhausted message is not looked at again.
+        self._outbox_failed: str | None = None
         self.startup: StartupReport | None = None
 
     @property
@@ -1209,6 +1234,19 @@ class Supervisor:
                 tg.start_soon(self._forever, "skill_work", self._skill_work_step)
                 tg.start_soon(self._forever, "workflow_offers", self._workflow_offer_step)
         tg.start_soon(self._forever, "owner_channel", self._poller_step)
+        tg.start_soon(self._forever, "channel_probe", self._probe_step)
+
+    async def _probe_step(self) -> float:
+        """Ask a held channel whether it is back (`getMe`), in a worker thread, on its own task so
+        a stalled or failing reconciler cannot starve it. A failure is logged by class only and
+        the next tick probes again; no send is made and no attempt spent."""
+        channel = self._channel
+        if channel is not None and isinstance(channel.adapter, ChannelProbe):
+            try:
+                await self._parts.blocking(channel.adapter.probe_if_due)
+            except Exception as exc:
+                _LOG.warning("channel probe failed (%s)", type(exc).__name__)
+        return float(self._settings.run_outbox_tick_s)
 
     async def _reopen_channel(self) -> bool:
         """After a rejected token: read the keyring and build the channel again, so a token the
@@ -1231,6 +1269,12 @@ class Supervisor:
         self._channel = opened
         self._bind_language(opened)
         self._bind_voice(opened)
+        if old is not None and opened.adapter is old.adapter:
+            # The very same adapter came back (the keyring was read again): it still carries the
+            # stop that the rejected token set, and nothing else would end it.
+            release = getattr(opened.adapter, "clear_stopped", None)
+            if callable(release):
+                release()
         if opened is not old:
             self._owned_channels.append(opened)
             self._bind_language(opened)
@@ -1240,9 +1284,17 @@ class Supervisor:
                 # Not a token that was fixed but another pairing: say so, with no ID.
                 _LOG.warning("the owner channel was reopened for a different paired chat")
                 log_activity("run", "channel_rebound")
-        # The plain-language actions hold the old pairing's chat; build them again from the new.
-        self._nl = None
-        self._chat = None
+                # An answer held for the old chat must never reach the new one.
+                for _held in list(self._undelivered.values()):
+                    await self._parts.blocking(
+                        partial(discard_held_answer, self._ctx, self.store, self._clock, _held[0])
+                    )
+                self._undelivered.clear()
+        # Every cache that holds the old adapter is built again from the new one: the chat agent
+        # (its tools send through the adapter) and the confirmation cards.
+        self._chat_agent = None
+        self._confirmations = None
+        self._confirmations_adapter = None
         self._prepared = False
         self._poll_stopped = False
         return True
@@ -2497,10 +2549,11 @@ class Supervisor:
         typed `Not done` line, so a request never just disappears."""
         if not confirmations:
             return
-        if self._confirmations is None:
+        if self._confirmations is None or self._confirmations_adapter is not channel.adapter:
             self._confirmations = TelegramConfirmations(
                 self._ask_ctx, self.store, channel.adapter, self._clock
             )
+            self._confirmations_adapter = channel.adapter
         port = self._confirmations
         for index, request in enumerate(confirmations):
             result = await self._parts.blocking(partial(port.present, request))
@@ -2550,6 +2603,9 @@ class Supervisor:
         template: str | None = None,
         format: str | None = None,
     ) -> None:
+        refusals: list[ErrorCategory] = []
+        stored: list[str] = []
+        held = send_hold(channel.adapter)
         outcome = await self._parts.blocking(
             lambda: deliver_owner_answer(
                 self._ctx,
@@ -2560,41 +2616,124 @@ class Supervisor:
                 text=text,
                 template=template or ANSWER_TEMPLATE,
                 format=format,
+                refusals=refusals,
+                action_ref=stored,
             )
         )
-        if outcome is DispatchOutcome.KNOWN_NOT_SENT:
-            # Provably not sent (the gateway retries these): keep the stored text, try again on
+        await self._settle_answer(
+            message_id,
+            outcome,
+            held or send_hold(channel.adapter),
+            refusals,
+            stored[0] if stored else None,
+        )
+
+    async def _redeliver(self, channel: OwnerChannelPort, message_id: str, action_id: str) -> None:
+        """Send a queued answer again from its stored action; nothing is proposed anew."""
+        refusals: list[ErrorCategory] = []
+        held = send_hold(channel.adapter)
+        outcome = await self._parts.blocking(
+            lambda: deliver_stored_answer(
+                self._ctx, self.store, channel.adapter, self._clock, action_id, refusals
+            )
+        )
+        await self._settle_answer(
+            message_id, outcome, held or send_hold(channel.adapter), refusals, action_id
+        )
+
+    async def _settle_answer(
+        self,
+        message_id: str,
+        outcome: DispatchOutcome | None,
+        held: str | None,
+        refusals: list[ErrorCategory],
+        action_id: str | None,
+    ) -> None:
+        now = self._clock.now()
+        # A hold that ended between the supervisor's look and the outbox's shows up as a refusal
+        # in the `known_not_sent` category: it is a hold all the same.
+        is_held = held is not None or ErrorCategory.KNOWN_NOT_SENT in refusals
+        if outcome is None and is_held and action_id is not None:
+            # A hold (an outage, a flood wait, a stopped token) is not a refusal of this answer:
+            # nothing was claimed, the stored action is still `ready`, and it is sent from that
+            # row when the hold ends. Only its ID is kept, in memory, lost on restart.
+            self._undelivered.setdefault(message_id, (action_id, 0, now, now))
+            self.health.fail("ask_delivery", "an answer waits for the channel")
+        elif outcome is DispatchOutcome.KNOWN_NOT_SENT and action_id is not None:
+            # Provably not sent (the gateway retries these): keep the stored action, try again on
             # the next passes. An unknown outcome is never sent again.
-            due = self._clock.now() + ASK_RETRY_DELAY
-            self._undelivered.setdefault(message_id, (text, 0, due, template, format))
+            self._undelivered.setdefault(message_id, (action_id, 0, now + ASK_RETRY_DELAY, now))
             self.health.fail("ask_delivery", "an answer was not delivered")
         elif outcome is DispatchOutcome.UNKNOWN:
+            self._undelivered.pop(message_id, None)
             self.health.fail("ask_delivery", "an answer's delivery is unknown")
         elif outcome is None:
-            # Nothing was sent from here (inactive control connection, a held or already settled
-            # action, a refused proposal). Not a success: a lost approval line must show in
-            # /status. It is not retried; the owner can ask again.
-            self.health.fail("ask_delivery", "an answer was not sent")
+            # Nothing was sent from here (inactive control connection, an expired, cancelled or
+            # erased action, a refused proposal). Not a success: a lost approval line must show
+            # in /status. It is not retried; the owner can ask again.
+            self._undelivered.pop(message_id, None)
+            if action_id is not None:  # nothing may sit stored after the map forgot it
+                await self._parts.blocking(
+                    partial(discard_held_answer, self._ctx, self.store, self._clock, action_id)
+                )
+            why = ", ".join(sorted({c.value for c in refusals}))
+            detail = f"an answer was not sent ({why})" if why else "an answer was not sent"
+            self.health.fail("ask_delivery", detail)
         else:
             self._undelivered.pop(message_id, None)
             self.health.clear("ask_delivery")
 
     async def _retry_undelivered(self, channel: OwnerChannelPort) -> None:
+        # First the command replies a hold kept from going out (the poller never redelivers a
+        # handled update), then the chat answers kept in memory.
+        replies = await self._parts.blocking(
+            lambda: deliver_held_replies(self._ctx, self.store, channel.adapter, self._clock)
+        )
+        notes = [*replies.reasons]
+        if replies.dropped:
+            notes.append(f"{replies.dropped} dropped after {_HELD_MINUTES} minutes")
+        if replies.failed:
+            # The last attempt is spent and the scan no longer finds it: the outbox line fails
+            # until a later pass delivers something.
+            self._outbox_failed = "reply delivery failed"
+        if notes:
+            detail = "a held reply was not sent (" + ", ".join(notes) + ")"
+            self.health.note("reply_delivery", detail)
+        else:
+            self.health.clear("reply_delivery")
+        # After a restart the map is empty: age stored answers out by their own rows too.
+        await self._parts.blocking(
+            lambda: sweep_stale_answers(self._ctx, self.store, channel.adapter, self._clock)
+        )
         now = self._clock.now()
-        for message_id, (text, tries, due, template, format) in list(self._undelivered.items()):
+        for message_id, (action_id, _tries, _due, queued) in list(self._undelivered.items()):
+            if now - queued > HELD_MAX_AGE:
+                del self._undelivered[message_id]
+                await self._parts.blocking(
+                    partial(discard_held_answer, self._ctx, self.store, self._clock, action_id)
+                )
+                self.health.fail(
+                    "ask_delivery",
+                    f"an answer was dropped: held for more than {_HELD_MINUTES} minutes",
+                )
+        if send_hold(channel.adapter) is not None:
+            return  # a hold is not a failed try: the answers wait without using theirs up
+        for message_id, (action_id, tries, due, queued) in list(self._undelivered.items()):
             if due > now:
                 continue  # an outage is given time; not three tries in a row
             if tries + 1 >= ASK_DELIVERY_TRIES:
                 del self._undelivered[message_id]  # given up; the owner can ask again
+                await self._parts.blocking(
+                    partial(discard_held_answer, self._ctx, self.store, self._clock, action_id)
+                )
                 continue
             self._undelivered[message_id] = (
-                text,
+                action_id,
                 tries + 1,
                 now + ASK_RETRY_DELAY * (tries + 2),
-                template,
-                format,
+                queued,
             )
-            await self._deliver(channel, message_id, text, template, format)
+            await self._redeliver(channel, message_id, action_id)
 
     async def _keep_typing(self, typing: TypingPort) -> None:
         while True:
@@ -2847,9 +2986,20 @@ class Supervisor:
         else:
             self.health.clear("notices")
         if fresh.failed:
-            self.health.fail("outbox", "new-task notice delivery failed")
-        elif report.failed or report.verifier_failed:
+            self._outbox_failed = "new-task notice delivery failed"
+        elif report.failed:
+            self._outbox_failed = "reminder delivery failed"
+        elif fresh.delivered or report.delivered:
+            self._outbox_failed = None
+        hold = send_hold(self._notice_adapter(channel)) if report.held or fresh.held else None
+        if self._outbox_failed is not None:
+            self.health.fail("outbox", self._outbox_failed)
+        elif report.verifier_failed:
             self.health.fail("outbox", "reminder delivery failed")
+        elif hold is not None:
+            # Waiting is not failing: say why nothing was sent (an outage, a flood wait, quiet
+            # hours), in the channel's own fixed sentence.
+            self.health.note("outbox", "waiting: " + hold)
         else:
             self.health.ok("outbox")
         return float(self._settings.run_outbox_tick_s)
@@ -2982,12 +3132,25 @@ class Supervisor:
         if self._channel is not None:
             adapters.setdefault(CapabilityId.NOTIFY_OWNER, self._channel.adapter)
         now = self._clock.now()
+        # Only what a lookup can resolve: a Telegram notice cannot be looked up and an erased
+        # payload has nothing to compare, so neither may take a slot from a calendar write that
+        # can be confirmed. They are counted apart for the owner (`UNCHECKABLE_ACTION_SQL`).
         with store.db.reader() as conn:
-            rows = conn.execute(
-                "SELECT action_id, capability FROM actions WHERE owner_id = ? AND state = 'unknown'"
-                " ORDER BY updated_at, action_id LIMIT 50",
+            found = conn.execute(
+                "SELECT action_id, capability FROM actions WHERE owner_id = ? AND state = 'unknown'"  # noqa: S608 - fixed fragment
+                f" AND NOT {UNCHECKABLE_ACTION_SQL} ORDER BY updated_at, action_id LIMIT 500",
                 (ctx.owner_id,),
             ).fetchall()
+        # The row asked least recently goes first: one that is still unknown moved its due time
+        # forward when it was asked, so it cannot hold the front of the line.
+        never = datetime.min.replace(tzinfo=UTC)
+        rows = sorted(
+            found,
+            key=lambda row: (
+                self._reconcile_at.get(str(row["action_id"]), (never, 0.0))[0],
+                str(row["action_id"]),
+            ),
+        )
         asked = 0
         outbox = Outbox(store)
         for row in rows:

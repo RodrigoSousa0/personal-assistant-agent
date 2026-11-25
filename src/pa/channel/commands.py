@@ -538,7 +538,10 @@ class OwnerCommandHandler:
             builder.add(f" \u00b7 {snapshot.expired_approvals} {label('expired')}")
         if snapshot.unknown_actions:
             builder.add(f"\n{GLYPHS[Marker.UNKNOWN][0]} {snapshot.unknown_actions} ")
-            builder.add("may have been sent, check them; not retried")
+            builder.add("may have been sent, being checked; not retried")
+        if snapshot.unknown_by_hand:
+            builder.add(f"\n{GLYPHS[Marker.UNKNOWN][0]} {snapshot.unknown_by_hand} ")
+            builder.add("may have been sent, check by hand; not retried")
         return builder.build()
 
     def _tasks(self, ctx: TrustedContext, services: OwnerCommandServices, now: datetime) -> Styled:
