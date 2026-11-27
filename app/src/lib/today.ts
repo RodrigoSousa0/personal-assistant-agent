@@ -1,0 +1,115 @@
+import type {
+  ConfirmationItem,
+  Confirmations,
+  Inbox,
+  InboxItem,
+  Task,
+  Tasks,
+  Today,
+  TodayItem,
+} from "@/api/types"
+import { isInstant } from "./dayTime"
+
+// The data rules of Today and Tasks, as plain functions so the tests can pin them.
+
+export type NeedItem =
+  | { kind: "approval"; key: string; approval: InboxItem }
+  | { kind: "proposal"; key: string; task: Task }
+  | { kind: "held"; key: string; item: ConfirmationItem }
+
+/**
+ * "Needs you" is built from the sources of truth, not from `/today.waiting`: that list holds at
+ * most 8 lines with proposals first, so approvals could fall off it, and APP-2 added the proposals
+ * from `/tasks` to it a second time. Approvals first (soonest expiry first), then held changes,
+ * then the tasks John suggested.
+ */
+export function needsYou(
+  inbox: Inbox | null,
+  tasks: Tasks | null,
+  confirmations: Confirmations | null,
+): NeedItem[] {
+  const approvals = [...(inbox?.items ?? [])]
+    .sort((a, b) => a.expires_at.localeCompare(b.expires_at))
+    .map((approval): NeedItem => ({ kind: "approval", key: `approval-${approval.id}`, approval }))
+  const held = (confirmations?.items ?? []).map(
+    (item): NeedItem => ({ kind: "held", key: `held-${item.id}`, item }),
+  )
+  const proposals = (tasks?.tasks ?? [])
+    .filter((task) => task.state === "proposed")
+    .map((task): NeedItem => ({ kind: "proposal", key: `proposal-${task.id}`, task }))
+  return [...approvals, ...held, ...proposals]
+}
+
+export type Focus =
+  | { kind: "approval"; approval: InboxItem }
+  | { kind: "proposal"; task: Task }
+  | { kind: "overdue" | "due_today"; item: TodayItem; task: Task | null }
+
+function section(today: Today | null, kind: "overdue" | "due_today"): TodayItem[] {
+  return today?.sections.find((s) => s.kind === kind)?.items ?? []
+}
+
+/** The one thing the focus card shows: the approval that expires soonest; else the proposal due
+ * soonest; else the first overdue task; else the first due today; else nothing. */
+export function pickFocus(inbox: Inbox | null, tasks: Tasks | null, today: Today | null): Focus | null {
+  const approval = [...(inbox?.items ?? [])].sort((a, b) => a.expires_at.localeCompare(b.expires_at))[0]
+  if (approval) return { kind: "approval", approval }
+  const proposal = (tasks?.tasks ?? [])
+    .filter((task) => task.state === "proposed")
+    .sort((a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999"))[0]
+  if (proposal) return { kind: "proposal", task: proposal }
+  for (const kind of ["overdue", "due_today"] as const) {
+    const item = section(today, kind)[0]
+    if (item) return { kind, item, task: taskFor(tasks, item) }
+  }
+  return null
+}
+
+export function taskFor(tasks: Tasks | null, item: TodayItem): Task | null {
+  return item.task_id === null ? null : (tasks?.tasks.find((t) => t.id === item.task_id) ?? null)
+}
+
+/** The instant a focus item is due, or null for a date-only due (which has no ring). */
+export function focusDeadline(focus: Focus): string | null {
+  if (focus.kind === "approval") return focus.approval.expires_at
+  const task = focus.task
+  return task?.due && isInstant(task.due) ? task.due : null
+}
+
+// --- Tasks groups -------------------------------------------------------------------------------
+
+export type GroupName = "approval" | "proposed" | "overdue" | "due_today" | "later" | "no_date"
+
+export interface TaskGroup {
+  name: GroupName
+  tasks: Task[]
+  approvals: InboxItem[]
+}
+
+const ORDER: GroupName[] = ["approval", "proposed", "overdue", "due_today", "later", "no_date"]
+
+/**
+ * Each open task is in exactly one group: a proposal under Suggested whatever its due; otherwise
+ * Overdue or Due today by the ids the digest lists in `/today`; otherwise Later when it has a due,
+ * else No date. Overdue and due today are the digest's own lists, never recomputed here, so the app
+ * and the briefing cannot disagree.
+ */
+export function groupTasks(tasks: Task[], today: Today | null, inbox: Inbox | null): TaskGroup[] {
+  const overdue = new Set(section(today, "overdue").map((i) => i.task_id))
+  const dueToday = new Set(section(today, "due_today").map((i) => i.task_id))
+  const groupOf = (task: Task): GroupName =>
+    task.state === "proposed"
+      ? "proposed"
+      : overdue.has(task.id)
+        ? "overdue"
+        : dueToday.has(task.id)
+          ? "due_today"
+          : task.due !== null
+            ? "later"
+            : "no_date"
+  return ORDER.map((name) => ({
+    name,
+    tasks: name === "approval" ? [] : tasks.filter((task) => groupOf(task) === name),
+    approvals: name === "approval" ? (inbox?.items ?? []) : [],
+  })).filter((group) => group.tasks.length + group.approvals.length > 0)
+}

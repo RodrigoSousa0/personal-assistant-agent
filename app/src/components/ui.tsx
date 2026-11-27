@@ -115,16 +115,6 @@ export function Badge(props: {
   )
 }
 
-/** The disabled-actions note APP-3 replaces; buttons point at it with aria-describedby. */
-export function ActionsNote({ id }: { id: string }) {
-  const { t } = useI18n()
-  return (
-    <p id={id} className="hy-meta">
-      {t("actionsLater")}
-    </p>
-  )
-}
-
 export function PageTitle({ children }: { children: ReactNode }) {
   return <h1 className="hy-display-sm px-1">{children}</h1>
 }

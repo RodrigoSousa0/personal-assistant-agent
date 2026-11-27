@@ -56,6 +56,28 @@ describe("session token", () => {
     expect(onOut).toHaveBeenCalledOnce()
   })
 
+  test("a refused login link neither clears the stored token nor signs the app out", async () => {
+    window.localStorage.setItem("john_session_token", "still-valid")
+    const onOut = vi.fn()
+    setUnauthorizedHandler(onOut)
+    const sent = stubFetch([{ status: 401, body: { error: { category: "permission_denied", message: "x" } } }])
+
+    await expect(api("/session", { method: "POST", json: { code: "old" } })).rejects.toBeInstanceOf(ApiError)
+    expect(readToken()).toBe("still-valid")
+    expect(onOut).not.toHaveBeenCalled()
+    // The login request itself never carries the stored token.
+    expect(sent[0]?.headers.Authorization).toBeUndefined()
+  })
+
+  test("the reason of an AD-38 refusal is kept, beside its category", async () => {
+    stubFetch([{ status: 429, body: { error: { category: "rate_limited", reason: "queue_full", message: "x" } } }])
+    await expect(api("/chat/messages", { method: "POST", json: {} })).rejects.toMatchObject({
+      status: 429,
+      category: "rate_limited",
+      reason: "queue_full",
+    })
+  })
+
   test("signing out sends the token and then forgets it", async () => {
     window.localStorage.setItem("john_session_token", "tok-2")
     const sent = stubFetch([{ status: 204, body: null }])

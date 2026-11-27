@@ -1,7 +1,20 @@
-import { screen } from "@testing-library/react"
+import { act, fireEvent, screen, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
-import { agents, memory, me, sources, taskDetails, tasks, today } from "@/api/fixtures"
-import { mockApi, ok, renderApp } from "@/test/helpers"
+import {
+  agents,
+  answers,
+  approvalCard,
+  confirmations,
+  inbox,
+  me,
+  memory,
+  sources,
+  taskDetails,
+  tasks,
+  today,
+  turnAnswered,
+} from "@/api/fixtures"
+import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
 
 // Acceptance 4 and 5: text from other people is only ever a text node, and minimal replies hide it.
 
@@ -104,5 +117,75 @@ describe("minimal replies", () => {
     first.unmount()
     renderApp("#/memory")
     expect((await screen.findAllByText("Hidden")).length).toBe(memory.notes.length)
+  })
+})
+
+describe("untrusted text in the AD-38 screens", () => {
+  const noMarkup = (container: HTMLElement) => {
+    expect(container.querySelector("img")).toBeNull()
+    expect(document.querySelector("[onerror]")).toBeNull()
+  }
+
+  test("a question, a reply and a citation label render as literal text", async () => {
+    const turn = {
+      ...turnAnswered,
+      question: hostile,
+      reply: {
+        at: "2026-11-24T07:14:09Z",
+        text: `${hostile} and <b>bold</b>`,
+        citations: [
+          { kind: "task" as const, label: hostile, task_id: "obl_trip01" },
+          { kind: "note" as const, label: `${hostile} note`, task_id: null },
+        ],
+      },
+    }
+    mockApi({ ...withFeatures(["chat"]), "/chat/turns?limit=20": ok({ schema: 1, turns: [turn], more: false }) })
+    const { container } = renderApp("#/chat")
+    expect((await screen.findAllByText(hostile)).length).toBeGreaterThan(0)
+    expect(screen.getByText(`${hostile} and <b>bold</b>`)).toBeInTheDocument()
+    expect(screen.getByText(`${hostile} note`)).toBeInTheDocument()
+    expect(container.querySelector("b")).toBeNull()
+    noMarkup(container)
+  })
+
+  test("a preview part on an approval and on a held change renders as literal text", async () => {
+    const preview = [
+      { t: "fixed" as const, origin: null, text: "Move ", altered: false },
+      { t: "quoted" as const, origin: "third_party" as const, text: hostile, altered: false },
+    ]
+    mockApi({
+      ...withFeatures(ALL),
+      "/approvals/act_demo01": ok({ ...approvalCard, preview }),
+      "/confirmations": ok({ ...confirmations, items: [{ ...confirmations.items[0]!, preview }] }),
+    })
+    const { container } = renderApp("#/today")
+    fireEvent.click((await screen.findAllByRole("button", { name: "Review" }))[0] as HTMLElement)
+    await screen.findByTestId("approval-card")
+    expect((await screen.findAllByText(hostile)).length).toBeGreaterThanOrEqual(2)
+    noMarkup(container)
+  })
+
+  test("a title in the palette and a hostile preview in the inbox stay text", async () => {
+    const hostileTasks = { ...tasks, tasks: tasks.tasks.map((t, i) => (i === 0 ? { ...t, title: hostile } : t)) }
+    mockApi({ "/tasks": ok(hostileTasks), "/inbox": ok({ ...inbox, items: [{ ...inbox.items[0]!, preview: hostile }] }) })
+    const { container } = renderApp("#/today")
+    await screen.findByTestId("focus-card")
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 30)))
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })
+    const dialog = await screen.findByRole("dialog")
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "<img" } })
+    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([hostile, hostile])
+    noMarkup(container)
+  })
+
+  test("a hostile line from the router is a toast of literal text", async () => {
+    mockApi({
+      ...withFeatures(["chat", "commands"]),
+      "POST /chat/messages": ok({ ...answers.command, reply: hostile }),
+    })
+    const { container } = renderApp("#/tasks")
+    fireEvent.click((await screen.findAllByRole("button", { name: "Done" }))[0] as HTMLElement)
+    expect(await screen.findByText(hostile)).toBeInTheDocument()
+    noMarkup(container)
   })
 })

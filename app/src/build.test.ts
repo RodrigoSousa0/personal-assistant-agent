@@ -90,11 +90,63 @@ describe("the built app", () => {
     }
   })
 
-  test("the app makes no write call other than the session", () => {
-    const sources = walk(APP_SRC).filter((f) => /\.(ts|tsx)$/.test(f) && !/\.test\.tsx?$/.test(f))
-    const methods = sources
-      .flatMap((f) => [...readFileSync(f, "utf8").matchAll(/method:\s*"([A-Z]+)"/g)])
-      .map((m) => m[1])
-    expect(new Set(methods)).toEqual(new Set(["POST", "DELETE"]))
+  test("POST and DELETE appear only in api/client.ts and api/harness.ts, and only to paths the contract lists", () => {
+    const sources = appSources()
+    const writes = /method:\s*"(POST|DELETE|PUT|PATCH)"/
+    const writers = sources.filter((f) => writes.test(readFileSync(f, "utf8")))
+    expect(writers.map(shortName).sort()).toEqual(["api/client.ts", "api/harness.ts"])
+    // The path of each write, with every id written as {id}.
+    const found = new Set<string>()
+    const call = /api<[^>]*>\(\s*([`"])([^`"]*)\1\s*,\s*\{\s*method:\s*"(POST|DELETE)"/g
+    for (const file of writers) {
+      for (const match of readFileSync(file, "utf8").matchAll(call)) {
+        const path = (match[2] ?? "").replace(/\$\{[^}]*\}\)?\}?/g, "{id}")
+        found.add(`${match[3]} ${path}`)
+      }
+    }
+    // docs/slices/APP-api-v1.md: the session routes and the AD-38 additions. Nothing else.
+    expect([...found].sort()).toEqual(
+      [
+        "POST /session",
+        "DELETE /session",
+        "POST /chat/messages",
+        "POST /approvals/{id}",
+        "POST /approvals/{id}/code",
+        "POST /approvals/{id}/deny",
+        "POST /confirmations/{id}",
+        "POST /confirmations/{id}/code",
+      ].sort(),
+    )
+  })
+
+  test("localStorage is used only in api/client.ts and lib/theme.ts, and no other store is used", () => {
+    const sources = appSources()
+    const users = sources.filter((f) => readFileSync(f, "utf8").includes("localStorage"))
+    expect(users.map(shortName).sort()).toEqual(["api/client.ts", "lib/theme.ts"])
+    for (const file of sources) {
+      const text = readFileSync(file, "utf8")
+      for (const banned of ["sessionStorage", "indexedDB", "serviceWorker", "caches.open", "new Notification", "requestPermission", "document.cookie"]) {
+        expect(text, `${file} uses ${banned}`).not.toContain(banned)
+      }
+    }
+  })
+
+  test("no source builds a nonce, an /approve line or a reissue path", () => {
+    for (const file of appSources()) {
+      // Comments explain why the app never does this; only code is checked.
+      const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1")
+      expect(code, file).not.toMatch(/nonce|reissue|\/approve /i)
+    }
   })
 })
+
+/** The app's own sources: no tests, no test helpers, and not the dev-only fixtures. */
+function appSources(): string[] {
+  return walk(APP_SRC).filter(
+    (f) => /\.(ts|tsx)$/.test(f) && !/\.test\.tsx?$/.test(f) && !/[\\/](fixtures|test)[\\/]/.test(f),
+  )
+}
+
+function shortName(file: string): string {
+  return file.split(/[\\/]/).slice(-2).join("/")
+}

@@ -61,5 +61,8 @@ export default defineConfig({
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
     css: false,
+    // Screens poll and probe on mount, and the walk-through tests visit every screen: 5 s is too
+    // tight on a busy machine and says nothing about the code.
+    testTimeout: 20_000,
   },
 })

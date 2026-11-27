@@ -25,6 +25,8 @@ export const me: Me = {
   run_state: "running",
   approvals_waiting: 1,
   needs_attention: 3,
+  interface: "app",
+  origin: "loopback",
 }
 
 export const today: Today = {
@@ -332,6 +334,21 @@ export const sources: Sources = {
   ],
 }
 
+export * from "./ad38"
+import {
+  answers,
+  approvalCard,
+  codeAnswer,
+  confirmations,
+  inbox,
+  status,
+  turnAnswered,
+  turnsPage,
+} from "./ad38"
+
+// The chat, confirmation and approval routes answer 404 here, like a server that has only the
+// AD-38 contract (H0): every control that needs one shows its waiting state. Tests override them.
+
 export interface Routed {
   status: number
   body: unknown
@@ -342,9 +359,63 @@ const notFound: Routed = {
   body: { schema: 1, error: { category: "invalid_input", message: "Not found." } },
 }
 
+// `?fixtures=all` (dev only, for looking at the screens): every AD-38 route answers, with the dates
+// moved to now so countdowns and the day's timeline are live. Plain `?fixtures` is the H0-only server.
+function liveMode(): boolean {
+  return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("fixtures") === "all"
+}
+
+function live<T>(value: T): T {
+  const now = Date.now()
+  const day = new Date(now).toISOString().slice(0, 10)
+  const soon = (minutes: number) => new Date(now + minutes * 60_000).toISOString().replace(/\.\d+Z$/, "Z")
+  return JSON.parse(
+    JSON.stringify(value)
+      .replaceAll("2026-11-24T08:14:52Z", soon(14))
+      .replaceAll("2026-11-24T08:24:00Z", soon(22))
+      .replaceAll("2026-11-24T08:30:00Z", soon(28))
+      .replaceAll("2026-11-24T08:02:00Z", soon(2))
+      .replaceAll("2026-11-24", day),
+  ) as T
+}
+
+function liveRoute(method: string, path: string, body: unknown): Routed | null {
+  const clean = path.split("?")[0] ?? path
+  const ok = (data: unknown): Routed => ({ status: 200, body: live(data) })
+  if (method === "GET") {
+    if (clean === "/me") return ok({ ...me, features: ["chat", "commands", "confirmations", "approvals"] })
+    if (clean === "/chat/turns") return ok(turnsPage)
+    if (/^\/chat\/turns\/turn_216$/.test(clean)) return ok({ ...turnAnswered, turn_id: "turn_216", question: "What is on tomorrow?" })
+    if (clean === "/confirmations") return ok(confirmations)
+    if (clean === "/approvals/act_demo01") return ok(approvalCard)
+    return null
+  }
+  if (method === "POST") {
+    if (clean === "/chat/messages") {
+      const text = (body as { text?: string } | null)?.text ?? ""
+      return ok(text.startsWith("/") ? answers.command : answers.question)
+    }
+    if (clean.endsWith("/code")) return ok(codeAnswer)
+    if (clean.startsWith("/approvals/")) return ok({ schema: 1, action_id: "act_demo01", state: "ready", repeated: false, reply: "Approved." })
+    if (clean.startsWith("/confirmations/")) return ok({ schema: 1, id: "cnf", outcome: "done", repeated: false, reply: "Done." })
+  }
+  return null
+}
+
 /** The same answers the server gives, for tests and the dev-only `?fixtures` switch. */
-export function fixtureRoute(method: string, path: string): Routed {
+export function fixtureRoute(method: string, path: string, payload?: unknown): Routed {
   if (path === "/session") return { status: 204, body: null }
+  if (liveMode()) {
+    const routed = liveRoute(method, path, payload)
+    if (routed) return routed
+    if (method === "GET") {
+      const clean = path.split("?")[0] ?? path
+      const detail = taskDetails[decodeURIComponent(clean.split("/")[2] ?? "")]
+      const table: Record<string, unknown> = { "/today": today, "/tasks": tasks, "/inbox": inbox }
+      if (clean.startsWith("/tasks/") && detail) return { status: 200, body: live(detail) }
+      if (table[clean] !== undefined) return { status: 200, body: live(table[clean]) }
+    }
+  }
   if (method !== "GET") return notFound
   const clean = path.split("?")[0] ?? path
   const detail = /^\/tasks\/([^/]+)$/.exec(clean)
@@ -359,6 +430,8 @@ export function fixtureRoute(method: string, path: string): Routed {
     "/memory": memory,
     "/agents": agents,
     "/sources": sources,
+    "/status": status,
+    "/inbox": inbox,
   }
   const body = table[clean]
   return body === undefined ? notFound : { status: 200, body }

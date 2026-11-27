@@ -6,6 +6,7 @@ import { useApp } from "@/lib/app-context"
 import { useLayout } from "@/lib/layout"
 import { materialise } from "@/lib/motion"
 import { hrefFor, useRoute, type Place } from "@/lib/route"
+import { Header } from "./Header"
 
 const places: { place: Place; label: Key; icon: LucideIcon }[] = [
   { place: "today", label: "today", icon: House },
@@ -26,6 +27,8 @@ export function Shell({ children }: { children: ReactNode }) {
   const { t } = useI18n()
   const { me } = useApp()
   const attention = me.data?.needs_attention ?? 0
+  // A pushed screen (a More page, a task on a phone) has its own heading and a way back.
+  const hideTitle = route.sub !== null && (route.place === "more" || (route.place === "tasks" && layout !== "desktop"))
 
   const content = (
     <motion.main
@@ -35,6 +38,7 @@ export function Shell({ children }: { children: ReactNode }) {
       className="hy-stack min-w-0 gap-4 outline-none"
       {...materialise}
     >
+      <Header place={route.place} hideTitle={hideTitle} />
       {children}
     </motion.main>
   )

@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react"
+import { readPlace } from "./theme"
 
 // Hash routes: the server only has to serve index.html, and `#login=` never collides with them.
 export type Place = "today" | "chat" | "tasks" | "memory" | "more"
-export type MoreSub = "sources" | "agents" | "settings" | "about"
+export type MoreSub = "status" | "sources" | "agents" | "settings" | "browser" | "about"
 
 export interface Route {
   place: Place
@@ -11,7 +12,7 @@ export interface Route {
 }
 
 const places: Place[] = ["today", "chat", "tasks", "memory", "more"]
-const moreSubs: MoreSub[] = ["sources", "agents", "settings", "about"]
+const moreSubs: MoreSub[] = ["status", "sources", "agents", "settings", "browser", "about"]
 
 export function parseRoute(hash: string): Route {
   const [, first, second] = hash.replace(/^#/, "").split("/")
@@ -42,4 +43,12 @@ function subscribe(callback: () => void): () => void {
 export function useRoute(): Route {
   const hash = useSyncExternalStore(subscribe, () => window.location.hash)
   return parseRoute(hash)
+}
+
+/** On a first visit to the bare address, go to the screen the owner was last on (a per-viewer
+ * preference; the place word is all that is kept). A route already in the address always wins. */
+export function restorePlace(): void {
+  if (window.location.hash !== "" && window.location.hash !== "#" && window.location.hash !== "#/") return
+  const saved = readPlace()
+  if (saved !== null && saved !== "today") window.location.hash = `#/${saved}`
 }

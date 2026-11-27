@@ -1,0 +1,345 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
+import {
+  answers,
+  confirmations,
+  me,
+  refusals,
+  turnAnswered,
+  turnErased,
+  turnExpired,
+  turnQueued,
+  turnRefused,
+  turnsPage,
+} from "@/api/fixtures"
+import type { Turn } from "@/api/types"
+import { failure, isUuidV4, mockApi, ok, posts, renderApp, withFeatures } from "@/test/helpers"
+
+// Acceptance 9, 10, 11 and 12: the chat, waiting and working.
+
+const CHAT = withFeatures(["chat"])
+const EMPTY = { "/chat/turns?limit=20": ok({ schema: 1, turns: [], more: false }) }
+const box = () => screen.getByRole("textbox", { name: "Message John" })
+
+function type(text: string) {
+  fireEvent.change(box(), { target: { value: text } })
+}
+async function send(text: string) {
+  type(text)
+  fireEvent.click(screen.getByRole("button", { name: "Send" }))
+}
+
+describe("chat waiting", () => {
+  test("the composer and chips are disabled with the chat line, and nothing is posted", async () => {
+    const { calls } = mockApi()
+    renderApp("#/chat")
+    expect(await screen.findByText(/Chat in the app arrives with the next John update/)).toBeInTheDocument()
+    expect(box()).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled()
+    for (const chip of within(screen.getByRole("group", { name: "Suggestions" })).getAllByRole("button")) {
+      expect(chip).toBeDisabled()
+    }
+    fireEvent.click(screen.getByRole("button", { name: "What needs me today?" }))
+    expect(posts(calls)).toEqual([])
+  })
+})
+
+describe("chat on", () => {
+  test("a send posts the line, shows the question and the typing dots", async () => {
+    const { calls } = mockApi({
+      ...CHAT,
+      ...EMPTY,
+      "POST /chat/messages": ok(answers.question),
+      "/chat/turns/turn_216": ok(turnQueued),
+    })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    await send("What is on tomorrow?")
+    expect(await screen.findByText("What is on tomorrow?")).toBeInTheDocument()
+    expect(await screen.findByRole("status", { name: "John is writing" })).toBeInTheDocument()
+    const body = posts(calls)[0]?.body as { client_id: string; text: string; language: string }
+    expect(body.text).toBe("What is on tomorrow?")
+    expect(isUuidV4(body.client_id)).toBe(true)
+    expect(body.language).toBe("en")
+    await waitFor(() => expect(box()).toHaveValue(""))
+  })
+
+  test("Enter sends, Shift+Enter makes a new line, and the box takes 4,096 characters", async () => {
+    const { calls } = mockApi({ ...CHAT, ...EMPTY, "POST /chat/messages": ok(answers.question), "/chat/turns/turn_216": ok(turnQueued) })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    expect(box()).toHaveAttribute("maxlength", "4096")
+    type("one line")
+    fireEvent.keyDown(box(), { key: "Enter", shiftKey: true })
+    expect(posts(calls)).toHaveLength(0)
+    fireEvent.keyDown(box(), { key: "Enter" })
+    await waitFor(() => expect(posts(calls)).toHaveLength(1))
+  })
+
+  test("the chips are real questions in the language shown, and count as owner turns", async () => {
+    const { calls } = mockApi({ ...CHAT, ...EMPTY, "POST /chat/messages": ok(answers.question), "/chat/turns/turn_216": ok(turnQueued) })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    fireEvent.click(screen.getByRole("button", { name: "What did you do today?" }))
+    await waitFor(() => expect(posts(calls)).toHaveLength(1))
+    expect((posts(calls)[0]?.body as { text: string }).text).toBe("What did you do today?")
+  })
+
+  test("a final answer shows the reply as text and a task citation links to the task", async () => {
+    mockApi({
+      ...CHAT,
+      ...EMPTY,
+      "POST /chat/messages": ok(answers.question),
+      "/chat/turns/turn_216": ok({ ...turnAnswered, turn_id: "turn_216", question: "x" }),
+    })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    await send("When is my flight?")
+    expect(await screen.findByText("Your flight leaves on 23 December at 18:40.", {}, { timeout: 3000 })).toBeInTheDocument()
+    const link = screen.getByRole("link", { name: "Christmas trip to Lisbon" })
+    expect(link).toHaveAttribute("href", "#/tasks/obl_trip01")
+    // Other citation kinds show their label as text, not as a link.
+    expect(screen.getByText("Prefers morning flights").closest("a")).toBeNull()
+  })
+
+  test("refused, expired and erased turns show their own lines", async () => {
+    mockApi({
+      ...CHAT,
+      "/chat/turns?limit=20": ok({ schema: 1, turns: [turnRefused, turnExpired, turnErased], more: false }),
+    })
+    renderApp("#/chat")
+    expect(await screen.findByText(/John ran out of steps before it could answer/)).toBeInTheDocument()
+    expect(screen.getByText("Sorry, this was too old to answer. Ask again.")).toBeInTheDocument()
+    expect(screen.getAllByText("This was erased.").length).toBeGreaterThan(0)
+  })
+})
+
+describe("polling", () => {
+  let hidden = false
+  beforeEach(() => {
+    hidden = false
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") })
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const flush = async (ms = 0) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+  const turnReads = (calls: { path: string }[]) => calls.filter((c) => c.path === "/chat/turns/turn_216")
+
+  async function startQuestion(read: () => Promise<{ status: number; body: unknown }>) {
+    const api = mockApi({
+      ...CHAT,
+      ...EMPTY,
+      "POST /chat/messages": ok(answers.question),
+      "/chat/turns/turn_216": read,
+    })
+    renderApp("#/chat")
+    await flush()
+    fireEvent.change(box(), { target: { value: "What is on tomorrow?" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send" }))
+    await flush()
+    return api
+  }
+
+  test("polls after poll_after_ms, one request at a time, and stops at a final state", async () => {
+    let open = 0
+    let most = 0
+    const queued = ok(turnQueued)
+    const final = ok({ ...turnAnswered, turn_id: "turn_216", question: "What is on tomorrow?" })
+    let reads = 0
+    const { calls } = await startQuestion(async () => {
+      open += 1
+      most = Math.max(most, open)
+      reads += 1
+      // Each read takes 3 s: a second poll would overlap it if the app did not wait.
+      await new Promise((resolve) => setTimeout(resolve, 3000))
+      open -= 1
+      return reads < 3 ? queued : final
+    })
+    expect(turnReads(calls)).toHaveLength(0) // not before poll_after_ms
+    await flush(1000)
+    expect(turnReads(calls)).toHaveLength(1)
+    await flush(2900) // the first read is still open
+    expect(turnReads(calls)).toHaveLength(1)
+    await flush(30_000)
+    expect(most).toBe(1)
+    expect(screen.getByText("Your flight leaves on 23 December at 18:40.")).toBeInTheDocument()
+    const done = turnReads(calls).length
+    await flush(60_000)
+    expect(turnReads(calls)).toHaveLength(done) // polling stopped at the final state
+  })
+
+  test("writes the activity line from its fields", async () => {
+    await startQuestion(async () => ok(turnQueued))
+    await flush(1000)
+    expect(screen.getByTestId("activity")).toHaveTextContent("Reading your calendar · 2 of 8 steps · 4 s")
+  })
+
+  test("pauses while the tab is hidden and goes on when it is shown", async () => {
+    const { calls } = await startQuestion(async () => ok(turnQueued))
+    await flush(1000)
+    expect(turnReads(calls)).toHaveLength(1)
+    hidden = true
+    await flush(10_000)
+    expect(turnReads(calls)).toHaveLength(1)
+    hidden = false
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"))
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(turnReads(calls).length).toBeGreaterThan(1)
+  })
+
+  test("a turn that is gone (404) stops polling", async () => {
+    const { calls } = await startQuestion(async () => failure(404, "invalid_input", "Not found."))
+    await flush(1000)
+    await flush(30_000)
+    expect(turnReads(calls)).toHaveLength(1)
+  })
+})
+
+describe("the activity line in Portuguese", () => {
+  test("is written in the app's language", async () => {
+    // The line is a pure function of the fields, so both languages are checked on it directly.
+    const { activityLine } = await import("@/screens/Chat")
+    const { makeT } = await import("@/i18n")
+    expect(activityLine(makeT("pt"), turnQueued.activity!)).toBe("A ler o teu calendário · 2 de 8 passos · 4 s")
+    expect(activityLine(makeT("en"), { ...turnQueued.activity!, stage: "waiting", seconds: null, calls_used: null })).toBe(
+      "Waiting for an earlier question",
+    )
+  })
+})
+
+describe("history", () => {
+  test("loads the newest 20, labels turns asked elsewhere, and Show earlier sends before", async () => {
+    const older: Turn = { ...turnTelegram(), turn_id: "turn_100", asked_at: "2026-11-01T10:00:00Z", question: "An old question" }
+    const { calls } = mockApi({
+      ...CHAT,
+      "/chat/turns?limit=20": ok(turnsPage),
+      "/chat/turns?before=turn_212&limit=20": ok({ schema: 1, turns: [older], more: false }),
+    })
+    renderApp("#/chat")
+    expect(await screen.findByText("Move my reminder to Friday")).toBeInTheDocument()
+    expect(calls.some((c) => c.path === "/chat/turns?limit=20")).toBe(true)
+    expect(screen.getByText(/from Telegram/)).toBeInTheDocument()
+    expect(screen.getByText(/from the terminal/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier" }))
+    expect(await screen.findByText("An old question")).toBeInTheDocument()
+    expect(calls.some((c) => c.path === "/chat/turns?before=turn_212&limit=20")).toBe(true)
+    expect(screen.queryByRole("button", { name: "Show earlier" })).toBeNull()
+  })
+})
+
+function turnTelegram(): Turn {
+  return turnsPage.turns[0] as Turn
+}
+
+describe("chat refusals", () => {
+  test.each([
+    ["hourly_cap", "You have reached this hour's limit of questions. Try again later."],
+    ["interface_cap", "The app and the terminal have asked as much as they can this hour. Telegram still works."],
+    ["queue_full", "Five questions are already waiting. Wait for an answer first."],
+    ["session_rate", "That was too many requests in a minute. Wait a moment."],
+    ["secret_shaped", "That looks like a secret code, so John did not take it. Nothing was saved."],
+    ["lan_read_only", "Do this on the computer."],
+  ])("%s shows its own line and nothing is shown as sent", async (reason, line) => {
+    const r = refusals[reason]!
+    mockApi({ ...CHAT, ...EMPTY, "POST /chat/messages": failure(r.status, r.category, "x", r.reason) })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    await send("A question")
+    expect(await screen.findByText(line)).toBeInTheDocument()
+    expect(screen.queryAllByTestId("turn")).toHaveLength(0)
+    // The text stays in the box so the owner can change it.
+    expect(box()).toHaveValue("A question")
+  })
+
+  test("the same refusals are written in Portuguese", async () => {
+    const r = refusals.queue_full!
+    mockApi({
+      ...withFeatures(["chat"], { language: "pt" }),
+      ...EMPTY,
+      "POST /chat/messages": failure(r.status, r.category, "x", r.reason),
+    })
+    renderApp("#/chat")
+    const field = await screen.findByRole("textbox", { name: "Mensagem para o John" })
+    await waitFor(() => expect(field).toBeEnabled())
+    fireEvent.change(field, { target: { value: "Uma pergunta" } })
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }))
+    expect(await screen.findByText("Já há cinco perguntas à espera. Espera primeiro por uma resposta.")).toBeInTheDocument()
+  })
+
+  test("a 503 offers Retry, which sends the same client_id", async () => {
+    let down = true
+    const { calls } = mockApi({
+      ...CHAT,
+      ...EMPTY,
+      "POST /chat/messages": () =>
+        down ? failure(503, "source_unavailable", "John is starting.") : ok(answers.question),
+      "/chat/turns/turn_216": ok(turnQueued),
+    })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    await send("Is anyone there?")
+    const retry = await screen.findByRole("button", { name: "Retry" })
+    const first = new Set(posts(calls).map((c) => (c.body as { client_id: string }).client_id))
+    expect(first.size).toBe(1)
+    down = false
+    fireEvent.click(retry)
+    await waitFor(() => expect(box()).toHaveValue(""))
+    const ids = new Set(posts(calls).map((c) => (c.body as { client_id: string }).client_id))
+    expect(ids.size).toBe(1) // never a new key for the same line
+  })
+
+  test("a `/` line is not sent while commands are waiting, and the commands line shows", async () => {
+    const { calls } = mockApi({ ...CHAT, ...EMPTY })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    await send("/done obl_bill01")
+    expect(await screen.findByText(/arrive with the next John update/)).toBeInTheDocument()
+    expect(posts(calls)).toEqual([])
+  })
+
+  test("with commands on, a held answer shows its confirmation card inline", async () => {
+    mockApi({
+      ...withFeatures(["chat", "commands", "confirmations"]),
+      ...EMPTY,
+      "/confirmations": ok(confirmations),
+      "POST /chat/messages": ok(answers.held),
+    })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    await send("/forget chat confirm")
+    const card = await screen.findByTestId("confirmation-card")
+    expect(within(card).getByText("docs.example.org")).toBeInTheDocument()
+    expect(screen.getByText("Confirm it on the card with a code.")).toBeInTheDocument()
+  })
+
+  test("with commands on, a command's reply is shown in the thread", async () => {
+    mockApi({ ...withFeatures(["chat", "commands"]), ...EMPTY, "POST /chat/messages": ok(answers.command) })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    await send("/done obl_bill01")
+    expect(await screen.findByText("Done: Pay the electricity bill.")).toBeInTheDocument()
+    expect(screen.getAllByText("/done obl_bill01").length).toBeGreaterThan(0)
+  })
+
+  test("a lan session may still ask a question", async () => {
+    const { calls } = mockApi({
+      ...withFeatures(["chat"], { origin: "lan" }),
+      ...EMPTY,
+      "POST /chat/messages": ok(answers.question),
+      "/chat/turns/turn_216": ok(turnQueued),
+    })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    await send("What is on tomorrow?")
+    await waitFor(() => expect(posts(calls)).toHaveLength(1))
+    expect(me.origin).toBe("loopback") // the default fixture is not a lan session
+  })
+})
