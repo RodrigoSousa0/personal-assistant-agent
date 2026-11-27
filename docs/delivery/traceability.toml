@@ -1253,6 +1253,11 @@ decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
 status = "not_started"
 gap = "AD-38 H1a not started: questions are not yet selected and answered by interface (_fresh_questions, _answer_expired and unanswered still exclude CLI_CHAT_ID), terminal and app turns are not kept out of Telegram, the ask path still needs a paired Telegram channel, there is no single chat agent configuration taking the turn's chat ID, _channel_text does not name the interface, the API has no chat routes or reply read by turn ID, and the reply language still comes from Telegram only."
 
+[tasks."H1a-2"]
+decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
+status = "not_started"
+gap = "AD-38 H1a-2 (an owner without Telegram, the follow-up of H1a's decision D1) not started: app and terminal turns are stored on the paired Telegram control connection, so an owner who never paired Telegram gets 503 source_unavailable from POST /api/v1/chat/messages and no chat in /me.features, and forgetting the Telegram connection erases the app's turns. A dedicated local owner connection needs a reserved provider constant in pa.core and must be hidden from list_connections (the /pause and /resume choices, the chat's source kinds), the raw connection listings of /status, john status and the tools overview, sync discovery, and the identity-recovery holds."
+
 [tasks."H1b"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
 status = "not_started"
