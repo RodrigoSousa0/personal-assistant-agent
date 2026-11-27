@@ -72,8 +72,9 @@ The conversation log is already one per owner: sessions, `recent`, `related`, `/
 - **R4. One command grammar.** Every command of the `OwnerRouter` grammar works the same in all
   three interfaces: the same reply and the same refusal category, proven by a parity test over
   three interfaces. Setup commands that only make sense in the terminal (`onboard`, pairing,
-  `doctor`, skins) stay there. Two named exceptions, both in the app: a pasted `/approve` line is
-  refused (H0 clarification 4), and the commands of S2 need the app confirmation code.
+  `doctor`, skins) stay there. Two named exceptions: the app refuses a pasted `/approve` line (H0
+  clarification 4), and in every API session (app and terminal) the commands of S2 and N3 are held
+  for the app confirmation code.
 - **R5. Approvals and confirmations across interfaces.** Three mechanisms, three rules:
   1. **Exact approval of a background proposal** stays the one-use `/approve <id> <hash> <nonce>`,
      decided once whichever deciding interface spends it. The app never reissues: the server issues
@@ -159,9 +160,10 @@ owner).** Each is written out in the contract's "AD-38 additions"; one line each
 - **S1.** Every session records `origin` (`loopback` or `lan`, set by the server); a `lan` session
   is read-only plus chat questions until TLS is pinned at pairing, refused with `403
   permission_denied` by code.
-- **S2.** Site, workflow, skill-write and source-disconnect confirmations, and in the app
+- **S2.** Site, workflow, skill-write and source-disconnect confirmations, and in every API session
   `/forget chat confirm`, `/skills enable`, `/skills learning on` and `/sites *`, need the app
-  confirmation code: a second named exception to R4. The tap stays for edits and calendar writes.
+  confirmation code: a second named exception to R4 (made a rule by N3). The tap stays for edits
+  and calendar writes.
 - **S3.** The approval token is minted and spent at the last check (no standing token, nothing
   superseded by asking for a code), through a method that takes the verifier's proof object and
   has one caller; mode separation and a behavioural `reissue` spy are tested.
@@ -185,6 +187,32 @@ owner).** Each is written out in the contract's "AD-38 additions"; one line each
   line only after `_verified_line`.
 - **S12.** Erasure purges the book and the code store; the confirmation kinds are complete; a tool
   needing a confirmation the asking interface cannot show returns a fixed "unavailable here".
+
+**Re-check of the security fixes (25 Nov 2026, accepted by the integration owner).** One line
+each; written out in the contract:
+
+- **N1.** A turn asked from a `lan` session records its origin and runs with every write tool
+  answering "unavailable here", whatever its taint (clean owner turns otherwise write the calendar
+  directly, AD-30 5.2, and edit tasks and notes without a hold, D4.20). The owner-facts pass and
+  the skill learner skip `lan` turns. A chat-route row and H1a test items cover it.
+- **N2.** Quoted preview parts that reach a provider or the store are never cut by the server: the
+  whole value up to the field's own maximum, folded by the app only with "show full". `origin` is
+  the least-trusted provenance (`third_party`, then `model`, then `owner`).
+- **N3.** Exception 2 is a rule: every command whose Telegram flow issues a confirmation-book code
+  is held in an API session (`/sites add|remove`, `/sources disconnect`), plus the named S2
+  commands and `/sources include-sender`. `/sources confirm <code>` joins the secret shapes.
+  `/memory forget` and the narrowing tools commands run at once. `workflow_on` and `skill_undo`
+  items come from background steps.
+- **N4.** App and terminal approvals write the interface into `provider_message_id` (`app:` or
+  `terminal:`, then the path), never `button:<digest>` alone.
+- **N5.** The terminal holds exception-2 items and uses the app code, never a book code. A code
+  request on an answered item is `409 already_decided`. `repeated` marks a replayed first outcome,
+  even a refusal. A repeated confirmation answer replays only for the same `answer`.
+- **N6.** The "already answered by this session" record is in memory; after a restart a retry gets
+  `409 already_decided`, which is safe.
+- **N7.** "A terminal with no person at it" is the terminal client's own statement, friction rather
+  than a server-enforced condition.
+- **N8.** The `client_id` record is keyed by (interface, `client_id`).
 
 ## 2. What separates John from Hermes and other agent frameworks
 
