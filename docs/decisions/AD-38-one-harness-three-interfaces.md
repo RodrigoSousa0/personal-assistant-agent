@@ -68,20 +68,25 @@ The conversation log is already one per owner: sessions, `recent`, `related`, `/
 - **R3. One turn at a time per owner**, whichever interface asked, through the supervisor's stored
   question path (`record_owner_message`, `wake_ask`, `_ask_step`) and its owner-first queue. The ask
   path works without a paired Telegram channel. App polling never counts as an owner question.
+  A second question is queued, not refused (H0 clarification 5).
 - **R4. One command grammar.** Every command of the `OwnerRouter` grammar works the same in all
   three interfaces: the same reply and the same refusal category, proven by a parity test over
   three interfaces. Setup commands that only make sense in the terminal (`onboard`, pairing,
-  `doctor`, skins) stay there.
+  `doctor`, skins) stay there. Two named exceptions: the app refuses a pasted `/approve` line (H0
+  clarification 4), and in every API session (app and terminal) the commands of S2 and N3 are held
+  for the app confirmation code.
 - **R5. Approvals and confirmations across interfaces.** Three mechanisms, three rules:
   1. **Exact approval of a background proposal** stays the one-use `/approve <id> <hash> <nonce>`,
      decided once whichever deciding interface spends it. The app never reissues: the server issues
      an app confirmation code bound to the action ID, the payload hash and the app session (short,
      two-minute life, used once); the owner reads it on the approval card and types it back; only
-     then does the server submit the exact approve line through the router. `reissue` stays out of
-     every app request path. No interface gets a one-tap approve for these.
+     then does the server submit the exact approval through the router (how: H0 clarification 1).
+     `reissue` stays out of every app request path. No interface gets a one-tap approve for these.
   2. **Button and confirmation tokens** stay bound to the channel that issued them (AD-30 12.2).
      Each interface issues its own token for the same action; a new issue supersedes the old one;
-     the action takes one decision, so a decision in one interface ends the others.
+     the action takes one decision, so a decision in one interface ends the others. The app and the
+     terminal both act as `cli`, so the channel alone does not tell them apart: a token or code
+     issued for the app is also bound to the app session, in `pa.appserver`.
   3. **Held edits and sites confirmations** bind to the owner and the held change, not to a channel
      string, so a change held in one interface can be confirmed in another, once.
 - **R6. One set of view models.** Every app screen renders a view model the terminal also renders
@@ -93,6 +98,121 @@ The conversation log is already one per owner: sessions, `recent`, `related`, `/
   field. When the API is unavailable (the app server disabled, the port taken, starting up) the
   terminal says so in one typed sentence. `beside_run` (a second hosted process) is retired: there
   is never a second model user. When `john run` is not running, the terminal works alone, as today.
+
+### H0 clarifications (25 Nov 2026)
+
+The integration owner decided these after the H0 contract commit (`c29f9de`) listed the gaps. The
+API contract (`docs/slices/APP-api-v1.md`, "AD-38 additions") follows them.
+
+1. **The exact approval from the app (R5.1).** The clear nonce is kept only while the approval
+   request is unsent; after that the database holds only its hash. So the app approves through
+   "the exact approval":
+   - while the request notice is still unsent and `_verified_line` confirms it, the stored
+     `/approve` line;
+   - otherwise (the request was sent, or `john reissue` replaced the nonce), a one-use token in the
+     AD-30 12.2 button form, bound to the action ID, the payload hash, the owner and the channel,
+     **minted and spent in one writer transaction at the last check** (corrected by S3). There is
+     no standing token: asking for a code supersedes nothing, and Telegram's Confirm and Cancel
+     keep working until one decision is recorded.
+
+   The `ApprovalService` entry point for `cli` in exact mode is H1b's change to
+   `actions/approvals.py`, owned by the orchestrator; it takes a proof object only the app-code
+   verifier can build. The one-use and payload-hash rules are unchanged. This is the approval
+   AGENTS.md describes as "typed or given by the one-use button token".
+2. **Where H0's pieces live.** `OwnerInterface` is in `pa.core`. `APP_CHAT_ID` and `interface_of`
+   (a turn's interface from its `source_events.resource_id`) are in `memory/conversation.py`,
+   because `pa.core` cannot import `memory`. `Turn` has no resource field, so `Turn.interface`
+   comes with H1a, when turn reads join `source_events`.
+3. **Channel binding does not separate the app from the terminal (R5.2).** Both act as `cli`, so
+   the binding of an app token or code to the app session is done in `pa.appserver`.
+4. **A named exception to R4: a pasted `/approve` line in the app.** The app refuses it with
+   `permission_denied` and a sentence saying to approve with the code on the approval card; the
+   line is not run, logged or stored. Accepting it would put a nonce in a request body, sent as
+   plain HTTP from a phone on the home Wi-Fi (AD-36 section 3, known limit). The terminal keeps
+   accepting it.
+5. **One turn at a time is a queue (R3).** A second question from the app or the terminal is
+   stored and queued, as Telegram's are, and never refused for being second. It is answered in
+   order, and its state is `queued` until then. Only the shared hourly cap refuses
+   (`rate_limited`).
+6. **Minimal replies.** In the app, approval and confirmation cards always show the code-rendered
+   preview (typed parts rendered from the stored payload, never model prose; S6), even with
+   minimal replies on: the owner never approves or confirms unseen. Chat replies are shown whole,
+   as the terminal session shows them; command replies follow minimal replies (S7).
+7. **The terminal's commands (R7).** While `john run` runs, the terminal's commands go through the
+   same chat route as its questions. Terminal-only verbs (`reissue`, approving by ID with the
+   code's last characters, the setup and admin verbs) stay in the terminal's own process.
+8. **Open for H1a: an owner with no Telegram.** `record_owner_message` stores a turn on a control
+   connection and refuses when none is available, while R3 says the ask path works without a
+   paired Telegram channel. H1a decides which control connection app and terminal turns use for
+   such an owner. This is not part of the frozen contract.
+9. **Held changes across interfaces (R5.3).** A held edit, a calendar write and a skill undo are
+   confirmed with a tap and the change's digest. A change that widens what John reaches or keeps,
+   or erases (a site change, a workflow switch-on, a skill write, a source disconnect, and the
+   commands of S2), needs the app confirmation code instead: for a site change that is the app's
+   form of Telegram's type-the-code-back (D5.7) (corrected by S2). Surviving a restart is
+   optional.
+10. **The contract's additions stay:** the conversation history, the approval card, deny, and the
+    `interface` fields of `/me` and of the session answer.
+
+**Security review of the H0 contract (25 Nov 2026, all twelve points accepted by the integration
+owner).** Each is written out in the contract's "AD-38 additions"; one line each here:
+
+- **S1.** Every session records `origin` (`loopback` or `lan`, set by the server); a `lan` session
+  is read-only plus chat questions until TLS is pinned at pairing, refused with `403
+  permission_denied` by code.
+- **S2.** Site, workflow, skill-write and source-disconnect confirmations, and in every API session
+  `/forget chat confirm`, `/skills enable`, `/skills learning on` and `/sites *`, need the app
+  confirmation code: a second named exception to R4 (made a rule by N3). The tap stays for edits
+  and calendar writes.
+- **S3.** The approval token is minted and spent at the last check (no standing token, nothing
+  superseded by asking for a code), through a method that takes the verifier's proof object and
+  has one caller; mode separation and a behavioural `reissue` spy are tested.
+- **S4.** Locks around `ConfirmationBook` redeem and the app-code store, with concurrency tests;
+  an identical retry by the same session is answered with `repeated: true`, not 409.
+- **S5.** A structural secret-shape check (like detect-secrets, not language routing) refuses
+  approve lines, bare `sha256:` hashes and `/sites confirm` lines before anything is stored or sent
+  to a model; idempotency records keep no command text.
+- **S6.** Previews are typed parts (`fixed` or `quoted`, with `origin` and `altered`), rendered at
+  read time from the stored payload; every provider field is in the preview or fixed by code.
+- **S7.** Command replies follow minimal replies; a repeated command gets `repeated: true`, distinct
+  from a refusal.
+- **S8.** App and terminal together get at most 10 of the 20 hourly questions and 5 queued turns,
+  each session at most 20 `POST`s a minute; polling is outside every cap.
+- **S9.** The guard caps received body bytes (chunked too) and times out a body read after 10 s;
+  turn reads require `role = 'owner'`.
+- **S10.** Terminal sessions end after 12 hours idle and 24 hours in all; transport message IDs
+  carry an `app:` or `terminal:` prefix.
+- **S11.** Codes come from `secrets.choice`, one live code per subject and session, at most 5 per
+  session, purged on a decision, a deny, expiry or sign-out, the hash never serialised; the stored
+  line only after `_verified_line`.
+- **S12.** Erasure purges the book and the code store; the confirmation kinds are complete; a tool
+  needing a confirmation the asking interface cannot show returns a fixed "unavailable here".
+
+**Re-check of the security fixes (25 Nov 2026, accepted by the integration owner).** One line
+each; written out in the contract:
+
+- **N1.** A turn asked from a `lan` session records its origin and runs with every write tool
+  answering "unavailable here", whatever its taint (clean owner turns otherwise write the calendar
+  directly, AD-30 5.2, and edit tasks and notes without a hold, D4.20). The owner-facts pass and
+  the skill learner skip `lan` turns. A chat-route row and H1a test items cover it.
+- **N2.** Quoted preview parts that reach a provider or the store are never cut by the server: the
+  whole value up to the field's own maximum, folded by the app only with "show full". `origin` is
+  the least-trusted provenance (`third_party`, then `model`, then `owner`).
+- **N3.** Exception 2 is a rule: every command whose Telegram flow issues a confirmation-book code
+  is held in an API session (`/sites add|remove`, `/sources disconnect`), plus the named S2
+  commands and `/sources include-sender`. `/sources confirm <code>` joins the secret shapes.
+  `/memory forget` and the narrowing tools commands run at once. `workflow_on` and `skill_undo`
+  items come from background steps.
+- **N4.** App and terminal approvals write the interface into `provider_message_id` (`app:` or
+  `terminal:`, then the path), never `button:<digest>` alone.
+- **N5.** The terminal holds exception-2 items and uses the app code, never a book code. A code
+  request on an answered item is `409 already_decided`. `repeated` marks a replayed first outcome,
+  even a refusal. A repeated confirmation answer replays only for the same `answer`.
+- **N6.** The "already answered by this session" record is in memory; after a restart a retry gets
+  `409 already_decided`, which is safe.
+- **N7.** "A terminal with no person at it" is the terminal client's own statement, friction rather
+  than a server-enforced condition.
+- **N8.** The `client_id` record is keyed by (interface, `client_id`).
 
 ## 2. What separates John from Hermes and other agent frameworks
 
@@ -120,8 +240,8 @@ named in the trail as such, never invented.
 
 | ID | Goal | Allowed paths (indicative) | Depends on | Contract (orchestrator) |
 |---|---|---|---|---|
-| H0 | Merge `integration/john-app`; `OwnerInterface` (`telegram`, `terminal`, `app`) and `APP_CHAT_ID` in `pa.core`; a derived `Turn.interface`; the R5 app confirmation code in the API contract (`docs/slices/APP-api-v1.md`); the handoff updated | `pa.core`, `memory/conversation.py` constants, docs | adoption of this record | this is the contract; no migration |
-| H1a | Routing: questions selected and answered by interface (`_fresh_questions`, `_answer_expired`, `unanswered`), no Telegram send for terminal or app turns, the ask path without a paired Telegram channel, one agent configuration with the turn's chat ID, `_channel_text` naming the interface, a reply read by turn ID in the API, the language from the transport | `ops/runtime.py` (ask section), `memory/conversation.py`, `agents/chat_context.py`, `appserver/api.py` (chat routes) | H0, MEM-1 merged | none |
+| H0 | Merge `integration/john-app`; `OwnerInterface` (`telegram`, `terminal`, `app`) in `pa.core`; `APP_CHAT_ID` and `interface_of` (a turn's interface from its resource) in `memory/conversation.py`; the R5 app confirmation code in the API contract (`docs/slices/APP-api-v1.md`); the handoff updated | `pa.core`, `memory/conversation.py` constants, docs | adoption of this record | this is the contract; no migration |
+| H1a | Routing: `Turn.interface` from the turn's resource; questions selected and answered by interface (`_fresh_questions`, `_answer_expired`, `unanswered`), no Telegram send for terminal or app turns, the ask path without a paired Telegram channel, one agent configuration with the turn's chat ID, `_channel_text` naming the interface, a reply read by turn ID in the API, the language from the transport | `ops/runtime.py` (ask section), `memory/conversation.py`, `agents/chat_context.py`, `appserver/api.py` (chat routes) | H0, MEM-1 merged | none |
 | H1b | Confirmations across interfaces (R5.2, R5.3): held edits and sites bound to owner and change; the app's exact-approval code; `reissue` unreachable from the app | `channel/edit_confirm.py`, `channel/tap_handler.py`, `web/`, `appserver/` | H0, TV2-a merged, after H1a | `actions/approvals.py` and policy, if touched |
 | H1c | Parity test on three interfaces, and the app's command path (`LocalOwnerChannel` inside the supervisor) | `tests/integration/test_command_parity.py`, `appserver/` | H1a | none |
 | H2a | The terminal as a client of the running harness (R7): `john` and `john ask` through the API, the terminal login slot, the typed refusal when the API is unavailable, `beside_run` retired | `cli/lazy_ask.py`, `cli/ask.py`, `appserver/auth.py` | H1a | none |
