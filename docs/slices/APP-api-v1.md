@@ -619,24 +619,40 @@ notes 1, 2 and 6; the others are the server's.
 4. **A secret-shaped line leaves no replay record.** A line refused by step 4 or step 5 is not
    recorded, not even as a hash. A replay of it is refused again, fresh, with `"repeated": false`.
    For these lines only, S5 ("nothing is stored") wins over the rule that a replay gets the first
-   outcome with `"repeated": true`.
+   outcome with `"repeated": true`. A cap refusal (429) is not recorded either: the caps are read
+   again on a replay, which gets 429 with `"repeated": false` while the cap holds and 202 once there
+   is room, so no cached refusal blocks a later retry.
 5. **Secret shapes are masked on every read.** Before the server returns the `question` and
    `reply.text` of `GET /api/v1/chat/turns/{turn_id}` and `GET /api/v1/chat/turns`, it runs the
    same structural check as step 5 and replaces each match with the fixed `[hidden]`. A Telegram
    turn can hold an `/approve` line inside other text (the router stores such text as a question);
    the mask keeps "never in any response" true.
-6. **No control connection, no question.** App and terminal turns are stored on the paired Telegram
-   control connection, whether or not the Telegram channel is open. When none resolves (the owner
-   never paired Telegram), a question answers `503 source_unavailable` with the fixed sentence
-   "Pair Telegram first: john onboard telegram.", and nothing is stored. So does a question when the
-   ask path is not wired. The three chat routes are always registered; `features` (note 1) is what
-   tells the app whether asking works. A dedicated local owner connection is the follow-up H1a-2.
-7. **A stored question's replay lasts as long as its turn.** The transport message ID is unique in
-   the conversation, so a replay after a restart or after more than 24 hours still returns the same
-   `turn_id` with `"repeated": true`. The 24-hour in-memory record covers refusals only.
+6. **No usable control connection, no question.** App and terminal turns are stored on the paired
+   Telegram control connection, whether or not the Telegram channel is open. Otherwise a question
+   answers `503 source_unavailable`, nothing is stored, and the fixed sentence names the cause:
+   - no Telegram connection (the owner never paired Telegram): "Pair Telegram first: john onboard
+     telegram.";
+   - the connection is paused or revoked: "The Telegram connection is paused or revoked. Fix it with
+     john telegram status.";
+   - the instance is in recovery (`"reason": "recovery_hold"`): "John is in recovery. Finish it in
+     the terminal first.";
+   - the connection changed while the question was stored: "The Telegram connection just changed.
+     Send it again.";
+   - the ask path is not wired: "John cannot answer questions in this setup.";
+   - the store is busy: "John could not store that. Try again."
+
+   The three chat routes are always registered; `features` (note 1) is what tells the app whether
+   asking works. A dedicated local owner connection is the follow-up H1a-2.
+7. **A stored question's replay lasts as long as its turn, per control connection.** A turn's
+   identity is derived from the control connection and the transport message ID, so a replay after
+   a restart or after more than 24 hours still returns the same `turn_id` with `"repeated": true`.
+   After a re-pair (a new Telegram bot, so a new control connection), a replay of a `client_id`
+   first used before it is found only while the in-memory record holds it (note 8); otherwise it is
+   stored as a new question. The old turn stays readable.
 8. **The in-memory replay record is keyed by the transport message ID** (`app:<client_id>`,
    `app:lan:<client_id>` or `terminal:<client_id>`). That ID embeds the interface (N8) and, for the
-   app, the origin.
+   app, the origin. It holds stored questions and command replies (a replayed command reply has
+   `"reply": null`) for 24 hours, at most 10,000 entries, and never a refusal of note 4.
 
 ### The app confirmation code (H1b; R5.1, S2, S11)
 
