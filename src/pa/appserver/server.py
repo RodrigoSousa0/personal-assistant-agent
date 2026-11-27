@@ -1,8 +1,10 @@
 """The Starlette app and the uvicorn lifecycle of the John AI app server (AD-36 sections 2-4).
 
 `create_app` builds the app from injected read handles, so a test needs no supervisor. Every
-request passes one guard, in this order: the `Host` check (421), the body-size cap (413), the
-readiness check for `/api` (503), authentication for `/api` (401), then the route. The same guard
+request passes one guard, in this order: the `Host` check (421), the body-size cap by
+`Content-Length` (413), the origin rule for `/api` (403), the readiness check (503), authentication
+(401), then the body read (413 by bytes counted, 408 when it is too slow; a disconnect ends the
+request unanswered), then the route on the buffered body. The same guard
 adds the security headers to every response, including its own refusals and a crashed route, and
 answers a crash with a fixed body: nothing a request or an exception said is echoed or logged.
 
@@ -59,6 +61,7 @@ _LOG = logging.getLogger(__name__)
 
 MAX_CONNECTIONS = 64
 MAX_HEADER_BYTES = 16384
+BODY_TIMEOUT_S = 10.0  # the whole body must arrive within this; `create_app` can shorten it
 HOST = "127.0.0.1"  # a literal: no setting can name another address (APP-4 adds the LAN listener)
 STATIC_DIR = Path(__file__).with_name("static")
 
@@ -126,11 +129,13 @@ class _Guard:
         port: int,
         sessions: Sessions,
         ready: Callable[[], bool],
+        body_timeout_s: float = BODY_TIMEOUT_S,
     ) -> None:
         self.app = app
         self.port = port
         self.sessions = sessions
         self.ready = ready
+        self.body_timeout_s = body_timeout_s
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -156,7 +161,11 @@ class _Guard:
         try:
             refusal = self._refuse(scope, path, is_api)
             if refusal is None:
-                await self.app(scope, receive, guarded_send)
+                body = await self._read_body(receive)
+                if isinstance(body, Response):
+                    await body(scope, receive, guarded_send)
+                elif body is not None:  # None: the client left mid-body, nobody to answer
+                    await self.app(scope, _replay(body, receive), guarded_send)
                 return
             await refusal(scope, receive, guarded_send)
         except Exception as exc:
@@ -165,6 +174,30 @@ class _Guard:
                 kind = "busy" if type(exc).__module__ == "sqlite3" else "failed"
                 status = 503 if kind == "busy" else 500
                 await error_response(status, kind)(scope, receive, guarded_send)
+
+    async def _read_body(self, receive: Receive) -> bytes | Response | None:
+        """The whole body, counted as it arrives (a chunked body has no `Content-Length` to trust)
+        and within `body_timeout_s`. A route therefore never runs on a partial or oversized body.
+        Returns the bytes, a refusal (413, 408), or None when the client disconnected first."""
+        chunks: list[bytes] = []
+        received = 0
+        outcome: bytes | Response | None = error_response(408, "slow")
+        with anyio.move_on_after(self.body_timeout_s):
+            while True:
+                message = await receive()
+                if message["type"] != "http.request":
+                    outcome = None  # http.disconnect: the client is gone
+                    break
+                part: bytes = message.get("body", b"")
+                received += len(part)
+                if received > MAX_BODY_BYTES:
+                    outcome = error_response(413, "large")
+                    break
+                chunks.append(part)
+                if not message.get("more_body", False):
+                    outcome = b"".join(chunks)
+                    break
+        return outcome
 
     def _refuse(self, scope: Scope, path: str, is_api: bool) -> Response | None:
         if not host_allowed(header_values(scope, b"host"), self.port):
@@ -189,6 +222,21 @@ class _Guard:
         if not self.sessions.valid(bearer_token(header_values(scope, b"authorization"))):
             return error_response(401, "signin")
         return None
+
+
+def _replay(body: bytes, receive: Receive) -> Receive:
+    """A `receive` that hands the app the buffered body once, then the real one (so a response
+    that waits for a disconnect still hears it)."""
+    sent = False
+
+    async def replayed() -> Message:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await receive()
+
+    return replayed
 
 
 async def _http_error(_: Request, exc: Exception) -> Response:
@@ -229,6 +277,7 @@ def create_app(
     static_dir: Path = STATIC_DIR,
     ready: Callable[[], bool] = lambda: True,
     blocking: BlockingRunner = _in_thread,  # type: ignore[assignment]  # returns the thunk's value
+    body_timeout_s: float = BODY_TIMEOUT_S,
 ) -> Starlette:
     """The app. `deps` holds every read handle; `logins` and `sessions` the sign-in state."""
 
@@ -252,7 +301,9 @@ def create_app(
     )
     routes.append(Route("/{path:path}", static, methods=["GET"]))
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})
-    app.add_middleware(_Guard, port=port, sessions=sessions, ready=ready)
+    app.add_middleware(
+        _Guard, port=port, sessions=sessions, ready=ready, body_timeout_s=body_timeout_s
+    )
     return app
 
 

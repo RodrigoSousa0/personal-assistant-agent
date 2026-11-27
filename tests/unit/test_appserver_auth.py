@@ -20,12 +20,14 @@ from pa.appserver import auth
 from pa.appserver.auth import (
     LOGIN_TTL,
     LoginCodes,
+    SessionOrigin,
     Sessions,
     bearer_token,
     host_allowed,
     origin_allowed,
 )
 from pa.core.clock import VirtualClock
+from pa.core.models import OwnerInterface
 
 T0 = datetime(2026, 11, 24, 8, 0, tzinfo=UTC)
 PORT = 51234
@@ -348,3 +350,40 @@ def test_the_error_bodies_are_fixed_and_the_contracts_own() -> None:
         "error": {"category": "permission_denied", "message": "Sign in with john app."},
     }
     assert os.fspath(Path("x"))  # keep the module imports honest in one place
+
+
+# --- A5: a session keeps its interface and origin -----------------------------------------------
+
+
+def test_a5_open_records_app_loopback_by_default_and_the_given_pair_otherwise() -> None:
+    sessions = Sessions(VirtualClock(T0))
+    plain = sessions.open()
+    terminal = sessions.open(interface=OwnerInterface.TERMINAL)
+    lan = sessions.open(origin=SessionOrigin.LAN)
+
+    info = sessions.info(plain)
+    assert info is not None
+    assert (info.interface, info.origin) == (OwnerInterface.APP, SessionOrigin.LOOPBACK)
+    info = sessions.info(terminal)
+    assert info is not None and info.interface is OwnerInterface.TERMINAL
+    info = sessions.info(lan)
+    assert info is not None and info.origin is SessionOrigin.LAN
+    assert {o.value for o in SessionOrigin} == {"loopback", "lan"}
+
+
+def test_a5_info_is_none_after_close_expiry_or_for_a_stranger_and_does_not_renew() -> None:
+    clock = VirtualClock(T0)
+    sessions = Sessions(clock)
+    token = sessions.open()
+
+    clock.advance(timedelta(days=29))
+    assert sessions.info(token) is not None  # a look, not a use
+    clock.advance(timedelta(days=2))
+    assert sessions.info(token) is None  # 31 idle days: it did not renew on day 29
+    assert not sessions.valid(token)
+
+    other = sessions.open()
+    sessions.close(other)
+    assert sessions.info(other) is None
+    assert sessions.info("attacker-chosen") is None
+    assert sessions.info(None) is None
