@@ -69,6 +69,7 @@ CHAT_MODULES = (
     "channel/inbound.py",
     "channel/owner_router.py",
     "channel/bare_commands.py",
+    "channel/api_lines.py",  # H1a: the structural secret-shape check and the router-read line kind
     "cli/ask.py",
     "cli/lazy_ask.py",
     "cli/local_channel.py",

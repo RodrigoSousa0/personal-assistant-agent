@@ -715,11 +715,15 @@ def _refusal_text(category: ErrorCategory) -> str:
     return REFUSAL_TEXT.get(category, DEFAULT_REFUSAL_TEXT)
 
 
-def _refusal_for(exc: PaError) -> str:
+def refusal_for(exc: PaError) -> str:
     """What the owner reads for a refused command: the sentence the raising code wrote when it
     marked it `owner_visible` and registered it in `OWNER_SENTENCES`, else the fixed text of the
-    category. The flag alone shows nothing. Never `str(exc)`."""
+    category. The flag alone shows nothing. Never `str(exc)`. Public so the app API gives the
+    router's own sentence for a line the router refuses (AD-38 D7)."""
     return owner_sentence(exc) or _refusal_text(exc.category)
+
+
+_refusal_for = refusal_for  # the loop's own call sites keep their name
 
 
 def clip_reply(text: str, limit: int = MAX_REPLY_CHARS, *, hint: str | None = None) -> str:
