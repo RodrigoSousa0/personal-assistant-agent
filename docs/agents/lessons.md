@@ -156,3 +156,15 @@ On the real 4B model, one word decides whether a joke opens an invented skill. "
 Two SDK defaults were found the same day: the `anthropic` and `openai` default clients follow redirects, and a client built without `trust_env=False` reads proxy settings from the environment and, on Windows, from the system. httpx removes `Authorization` on a redirect to another origin, but not a custom key header.
 - **Every client that carries a credential or a prompt is built with `follow_redirects=False` and `trust_env=False`,** and a test proves each with a redirect reply and with the proxy variables set.
 - **A resolver may pick a newer SDK than the framework was written for.** `uv` chose `anthropic` 2.8 for Pydantic AI 2.59, which raised `TypeError` on every request. Probe a new provider offline on a mock transport before briefing a slice on it.
+
+## A test that fakes an older database must not run today's code on it (27 Nov 2026)
+
+DR1c's update tests faked "one version behind" by deleting the newest `schema_version` row, which
+broke as soon as the newest migration created a table (038), and later called today's erasure code
+on the downgraded file, which broke when that code started reading migration 040's view.
+
+- **Fake an older schema with `tests/integration/schema_support.downgrade_newest`,** which undoes
+  the newest migration's objects for any migration, never by deleting a version row.
+- **On a database behind the code, only raw SQL or the code under test may run.** Production never
+  runs current code against an older schema (`open_store` refuses a pending upgrade), so a test that
+  does is testing a state that cannot happen and breaks with the next migration.
