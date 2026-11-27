@@ -6,46 +6,58 @@
 |---|---|
 | Package / tasks | AD-38 section 3, row H1a ([AD-38](../decisions/AD-38-one-harness-three-interfaces.md): seam table of section 1, rules R1 to R3, R6 and R7, the H0 clarifications, the security review S1 to S12 and its re-check N1 to N8). The frozen contract: [APP-api-v1.md](APP-api-v1.md), "AD-38 additions" (`POST /api/v1/chat/messages`, `GET /api/v1/chat/turns/{turn_id}`, `GET /api/v1/chat/turns`, the guard's S9 changes, "Server notes for H1a"). APP-5 review gaps G1 (`/me.features`) and G6 (a `/` line before H1c), handed to this brief by the integration owner on 27 Nov ([APP-5](APP-5-studio-on-the-harness.md) section 1.5). Also AD-30 sections 5.2, 11.1 and 12.2 (direct calendar writes, taint, button tokens) and AD-36 section 3 (the app acts as `cli`) |
 | Human owner / reviewer | Rodrigo (integration owner; AD-38 section 3 gives the harness side and the `pa.appserver` routes to the orchestrator). Three-layer review (blind, edge, acceptance) plus a **security review** (required by AD-38 section 3: owner identity, the effects path, the `lan` rule, secrets in requests and responses) |
-| Base commit | `588f297` (`integration/teacher-improvements`). Its code is identical to `b1156a2` (the three commits since are APP-5 documents), so every line number below is from `b1156a2` |
-| Branch | `slice/h1a-interface-routing`, cut from `integration/teacher-improvements` after TV2-a merges (start condition) |
+| Base commit | `d8948a3` (`integration/teacher-improvements` with TV2-a merged), merged into this brief's branch. Every line number below is from `d8948a3`. The brief was first written on `588f297`, whose code equals `b1156a2`; TV2-a changed only `chat_tools.py`, `inbound.py`, `owner_router.py`, `owner_text.py` and `cli/views.py` among the files cited, and those citations were re-checked on `d8948a3` |
+| Branch | `slice/h1a-interface-routing`, cut from `integration/teacher-improvements` at `d8948a3` or a later tip (TV2-a merged; start condition met) |
 | Mode | fixture only. Starlette `TestClient` or httpx ASGI transport, `FakeChannel` / `FakeOwnerChannel`, `VirtualClock`, offline `FunctionModel` / `TestModel`; no live account, no model, no GPU |
 
-**How to read [decision].** Each owner choice is marked **[decision]** with a recommendation. The
-slice implements the recommendation unless the integration owner records another choice in this
-brief before the slice starts. Choices already made (by the contract, by the integration owner on
-27 Nov, or because correctness leaves no option) are marked **decided**.
+**Decisions.** Rodrigo decided D1, D2 and D4 to D7 on 27 Nov 2026, each as the brief recommended
+(**Decisions** below). D3 follows from the contract. Nothing is left open for the slice.
 
-**Start condition.** H1a starts when all of these hold:
+**Start condition (met, 27 Nov 2026).**
 
-1. **TV2-a is merged** into `integration/teacher-improvements` (branch
-   `slice/tv2a-task-edits-and-steps`, in review; tip `6b3f019` at the time of writing, `0d2ef1c`
-   before its review fixes). H1a and TV2-a share three source files:
-   - `src/pa/agents/chat_tools.py`: TV2-a rewrites the `task_update` actions and adds
-     `_held_task` / `_held_step` paths that call `hold_for_owner`; H1a edits `guarded`,
-     `hold_for_owner`, the calendar tools' propose step and `site_add`. TV2-a shifts every line
-     after `:1050` by about +224 (`site_add` is at `:1962` on `6b3f019`).
-   - `src/pa/channel/inbound.py`: TV2-a edits `HELP_TEXT`; H1a edits `_admit_question` (D6) and
-     exposes `_refusal_for`.
-   - `src/pa/channel/owner_text.py`: TV2-a adds labels; H1a adds one `REASON` key.
+1. **TV2-a is merged** into `integration/teacher-improvements` at `d8948a3`, which includes its
+   review fixes (`6b3f019`). This brief's branch merged `d8948a3`, and the citations below were
+   re-checked there. H1a and TV2-a share three source files; TV2-a's parts are final:
+   - `src/pa/agents/chat_tools.py`: TV2-a rewrote the `task_update` actions. Its held paths all
+     reach `hold_for_owner` (`:502-514`). A held task change goes through
+     `hold_for_owner(deps, _held_task(...))` (`:1424`), and `_held_task` returns `_held_step` for
+     `step_done` (`:1342-1343`, `_held_step` at `:1303`). Held note changes use `:1806` and held
+     task creation `:1015`. No path appends to `state.edits` except `hold_for_owner`, and the only
+     `ConfirmationRequest` is still at `:702`. So H1a's three `confirm` checks (design 7) cover
+     every TV2-a path. H1a edits `guarded`, `hold_for_owner`, the calendar tools' propose step and
+     `site_add` (`:1962-1991`).
+   - `src/pa/channel/inbound.py`: TV2-a edited only `HELP_TEXT` (`:185`). H1a edits
+     `_admit_question` (`:564-571`, D6) and exposes `_refusal_for` (`:718-722`).
+   - `src/pa/channel/owner_text.py`: TV2-a added labels. H1a adds one key to `REASON` (English
+     table at `:1164`, Portuguese below it).
 
-   H1a also reads TV2-a's results: the tool-schema total after TV2-a (measured 2,000 of 2,000 on
-   `6b3f019`, against 1,967 on the base), the new router kinds (`/remind`, `/due`, `/rename`,
-   `/wait`, `/plan`, `/step`) that G6 must answer, and TV2-a's new held-step paths that the turn
-   limits must cover. Starting before TV2-a would mean writing the schema-budget pin and the
-   write-tool enumeration (items 30 and 31) against numbers that change.
-2. The orchestrator commits listed in **Orchestrator contract** below are on the branch tip:
-   the decisions D1 to D7 recorded in this brief, and the contract notes folded into
-   `APP-api-v1.md`.
-3. Checked against the other open work: MEM-1, TV2-b, DR1a-2, DR1b, DR1c, DR1d and the APP-2
-   screens are merged into the base; APP-5 edits only `app/` (Andrei's). No other open slice
-   touches `ops/runtime.py`, `memory/conversation.py`, `agents/chat_context.py` or `appserver/`.
-   H1b, H1c and H2a start after H1a and build on its files (`appserver/chat.py`, `auth.py`,
-   the turn limits).
+   TV2-a's results H1a builds on, all measured on `d8948a3`:
+   - The tool-schema total is **2,000 of 2,000** (1,967 before TV2-a).
+   - The router's new commands, all `ObligationDecisionKind` values (`owner_router.py:83-95`,
+     grammar `:105-146`), are answered by G6 like every other command: `/due`, `/rename`,
+     `/remind`, `/wait` (with or without `until`), `/resume #<id>`, `/step` and `/plan`.
+   - `_is_malformed_command` moved to `owner_router.py:546-554`.
+2. **The orchestrator's commits are on the branch:** the decisions are recorded in this brief, and
+   the eight contract notes are folded into `APP-api-v1.md` ("Added by H1a's brief (27 Nov 2026)",
+   under Chat).
+3. **Checked against the other open work.** MEM-1, TV2-a, TV2-b, DR1a-2, DR1b, DR1c, DR1d and the
+   APP-2 screens are merged into the base. APP-5 edits only `app/` (Andrei's). Two briefs merged
+   since, but whose slices have not run, share one file each with H1a, and in each case the second
+   slice to merge resolves one hunk:
+   - **H4a** adds `LABELS` keys to `channel/owner_text.py`, while H1a adds a `REASON` key. H4a's
+     D7 trail route, which the orchestrator adds after H4a, will touch `appserver/api.py`'s route
+     table.
+   - **H5a** changes `ConversationLog.forget_all` in `memory/conversation.py`, while H1a changes
+     `Turn`, the readers and the new methods.
+
+   No other open work touches `ops/runtime.py`, `agents/chat_context.py` or `appserver/`. H1b, H1c
+   and H2a start after H1a and build on its files (`appserver/chat.py`, `auth.py`, the turn limits).
 
 **Traceability.** The `H1a` entry exists in `docs/delivery/traceability.toml` (status
-`not_started`, decision AD-38). The slice edits only that entry.
+`not_started`, decision AD-38), and the follow-up `H1a-2` entry (`not_started`) was added with the
+decisions. The slice edits only the `H1a` entry.
 
-**Why (verified on `b1156a2`).** The seams of AD-38 section 1, traced in today's code. The line
+**Why (verified on `d8948a3`).** The seams of AD-38 section 1, traced in today's code. The line
 numbers AD-38 cites were from an earlier commit; these are current.
 
 1. **Which questions the supervisor answers.**
@@ -83,10 +95,10 @@ numbers AD-38 cites were from an earlier commit; these are current.
    - The terminal builds its own (`CliAsk._chat_agent`, `src/pa/cli/ask.py:175-191`, bound to
      `CLI_CHAT_ID` at `:186`) and stores its turns on the Telegram control connection
      (`:202-209`; module text `:9-13`).
-   - `ChatEnv` holds both IDs (`src/pa/agents/chat_tools.py:178-179`, passed to the command handler
-     at `:217-222`). They are read at `:779` and `:863-864` (calendar intent keys), `:1025-1026`
-     and `:1034-1035` (an owner-authored task's evidence: connection and resource), `:1713` (the
-     own-chat pause refusal), `:1754` (`SitesCaller`), `src/pa/agents/chat_flights.py:141-142` and
+   - `ChatEnv` holds both IDs (`src/pa/agents/chat_tools.py:187-188`, passed to the command handler
+     at `:226-231`). They are read at `:779` and `:863-864` (calendar intent keys), `:1025-1026`
+     and `:1034-1035` (an owner-authored task's evidence: connection and resource), `:1937` (the
+     own-chat pause refusal), `:1978` (`SitesCaller`), `src/pa/agents/chat_flights.py:141-142` and
      `src/pa/memory/travel_preferences.py:157-171` (preference facts' evidence).
 5. **What the model is told.** `ChatContextReader._channel_text`
    (`src/pa/agents/chat_context.py:653-674`) special-cases only `CLI_CHAT_ID`; every other turn is
@@ -106,7 +118,7 @@ numbers AD-38 cites were from an earlier commit; these are current.
    `CHECK (role = 'assistant' OR (cited_json IS NULL AND plan_json IS NULL))`), so the `lan` origin
    of N1 cannot go in the owner turn's `plan_json` without a migration (D2).
 9. **The hourly cap.** The Telegram loop admits questions from an in-memory deque
-   (`src/pa/channel/inbound.py:559-566`); `CliAsk._admit` counts the database
+   (`src/pa/channel/inbound.py:564-571`); `CliAsk._admit` counts the database
    (`owner_questions_since`, `conversation.py:806-815`; `cli/ask.py:262-266`). The contract says the
    cap is "shared by all three interfaces through the database" (D6).
 10. **A terminal question beside `john run`.** With the hosted model, `CliAsk` answers while the
@@ -175,8 +187,8 @@ guard's body cap and body-read timeout.
 
 **Frozen contracts consumed:**
 
-- `docs/slices/APP-api-v1.md` at `b1156a2`, "AD-38 additions", with the orchestrator notes of this
-  brief (**Orchestrator contract**), committed before the slice starts.
+- `docs/slices/APP-api-v1.md`, "AD-38 additions" as frozen at `b1156a2`, with this brief's eight
+  notes folded in under Chat ("Added by H1a's brief (27 Nov 2026)").
 - `pa.core`: `OwnerInterface` (`telegram`, `terminal`, `app`), `TrustedChannel` (the app and the
   terminal act as `cli`; the supervisor answers under `OWNER_CHAT`), `ErrorCategory` values,
   `OwnerCommandKind`. No new value.
@@ -204,8 +216,8 @@ guard's body cap and body-read timeout.
   secret shapes are structural tokens (S5), nothing else reads text.
 - Live calls, the real model, the GPU.
 
-**Orchestrator contract (before the slice).** No core type, migration, `uv.lock` or policy change
-with the recommended decisions. Checked, because the contract says "no migration":
+**Orchestrator contract (done before the slice, 27 Nov 2026).** No core type, migration, `uv.lock`
+or policy change with the decisions taken. Checked, because the contract says "no migration":
 
 - **Idempotency records** for stored questions are the conversation itself: a question's transport
   message ID (`app:<client_id>`, `terminal:<client_id>`) is stored in
@@ -218,11 +230,13 @@ with the recommended decisions. Checked, because the contract says "no migration
   migration 025 line 42.)
 - **The language** of an app or terminal turn is kept in memory by transport message ID, like
   Telegram's (design 6). No column.
-- **The control connection** is the Telegram control connection (D1, recommended). D1's
-  alternative B would need a core constant and changes to connection listings (see D1).
+- **The control connection** is the Telegram control connection (D1 = A). The dedicated local
+  connection, which would need a core constant and changes to connection listings, is the
+  follow-up H1a-2 (see D1).
 
-Contract notes the orchestrator folds into `docs/slices/APP-api-v1.md` before the slice (each is
-additive or server-internal; the app relies only on the first two):
+The contract notes below are folded into `docs/slices/APP-api-v1.md`, under Chat, as "Added by
+H1a's brief (27 Nov 2026)" (the integration owner allowed the edit for these notes only). Each is
+additive or server-internal; the app relies on notes 1, 2 and 6:
 
 1. **`/me.features` (G1).** `GET /api/v1/me` gains `"features": [...]`: the AD-38 capabilities this
    server serves now, from the closed set `chat`, `commands`, `confirmations`, `approvals`,
@@ -438,7 +452,7 @@ additive or server-internal; the app relies only on the first two):
         quoted or edited). `OwnerQuestion` → `QUESTION`; an `OwnerCommand` of kind `APPROVE` →
         `APPROVE`; any other result, and any `PaError` the router raises (unknown or malformed `/`
         text, control characters) → `COMMAND`. A line with leading spaces or a fullwidth slash is a
-        command (`_is_malformed_command`, `owner_router.py:466-474`), so "  /done x" never reaches
+        command (`_is_malformed_command`, `owner_router.py:546-554`), so "  /done x" never reaches
         the model.
    3. **The in-memory replay record** (`ChatRecords`, in `pa.appserver.chat`): keyed by transport
       message ID; keeps the text's SHA-256 and the outcome (`kind`, `executed`, `category`,
@@ -524,12 +538,12 @@ additive or server-internal; the app relies only on the first two):
     keeps its deque and also refuses when `owner_questions_since(now - ASK_WINDOW) >= per_hour`,
     so a Telegram question and an app question draw on one cap.
 
-**Decisions:**
+**Decisions** (Rodrigo, 27 Nov 2026; each was the brief's recommendation):
 
-- **[decision] D1. Which control connection app and terminal turns use (AD-38 H0 clarification
+- **Decided, D1 = A. Which control connection app and terminal turns use (AD-38 H0 clarification
   8).** `record_owner_message` needs a live connection, and R3 says the ask path works without a
   paired Telegram channel.
-  - **A (recommended for H1a): the Telegram control connection, whether or not the channel is
+  - **A (decided): the Telegram control connection, whether or not the channel is
     open.** Resolved as design 9.4. This is how the terminal already stores its turns
     (`cli/ask.py:9-13`, `:202-209`), and with design 3 the ask path no longer needs an *open*
     channel: an app question is answered while Telegram is down, the token is rejected, or the
@@ -537,22 +551,29 @@ additive or server-internal; the app relies only on the first two):
     gets a typed `503 source_unavailable` and `/me.features` without `chat`; nothing is stored.
     Cost: R3 is met for "channel not open", not for "never paired"; and forgetting the Telegram
     connection erases the app's turns with it (as it erases terminal turns today).
-  - **B: a dedicated local owner connection** (a reserved provider, one per owner, created by code
-    on the first API question). Meets R3 fully and frees the app's conversation from Telegram's
-    lifecycle. Not in H1a because its blast radius is outside AD-38's H1a paths: a reserved provider
-    constant in `pa.core` (contract change); `ConnectionRepository.list_connections` would have to
-    hide it, or every listing shows it (`/pause` and `/resume` choices, `bare_commands.py:110-120`;
-    the chat's source kinds, `agents/ask_sources.py:177-179`); the raw listings in `/status`
-    (`channel/status.py:160`), `john status` (`cli/views.py:1450-1453`) and the tools overview
-    (`ops/tools_catalog.py:368-375`); the sync discovery (`runtime.py:1561`, `NON_SYNC_PROVIDERS`);
-    and identity recovery, which puts a hold on every non-forgotten connection that the owner must
-    release by hand (`ops/recovery.py:483-488`). Recommended as a follow-up slice **H1a-2 (an owner
-    without Telegram)**, with its own security review, before H2a if the terminal must ask through
-    the API without Telegram.
+  - **B: a dedicated local owner connection — the follow-up slice H1a-2 (an owner without
+    Telegram)**, traceability entry `H1a-2` (`not_started`). A reserved provider, one connection per
+    owner, created by code on the first API question. It meets R3 fully and frees the app's
+    conversation from Telegram's lifecycle. It is not in H1a because its blast radius is outside
+    AD-38's H1a paths. H1a-2 must hide the local connection from, or keep it working in, each of:
+    - a reserved provider constant in `pa.core` (a contract change);
+    - `ConnectionRepository.list_connections`, which must hide it, or every listing shows it: the
+      `/pause` and `/resume` choices (`bare_commands.py:110-120`) and the chat's source kinds
+      (`agents/ask_sources.py:177-179`), which counts any unknown provider as a message source;
+    - the raw listings in `/status` (`channel/status.py:160`), `john status`
+      (`cli/views.py:1473-1476`) and the tools overview (`ops/tools_catalog.py:368-375`);
+    - sync discovery (`runtime.py:1561`, `NON_SYNC_PROVIDERS` at `:226`);
+    - identity recovery, which puts a hold on every non-forgotten connection, and the owner must
+      release each by hand (`ops/recovery.py:483-488`);
+    - the move from A: questions already stored on the Telegram connection stay where they are, and
+      replay lookup by transport ID (design 9.3) still finds them.
+
+    It needs its own security review. It comes before H2a if the terminal must ask through the API
+    without Telegram.
   - C (rejected): Telegram's connection when one exists, else a local one. The turn's identity
     would depend on pairing state, and it carries all of B's cost.
-- **[decision] D2. Where the `lan` origin of a turn is recorded (N1 "the turn records its
-  origin").** Recommendation: in the transport message ID the server builds from the session,
+- **Decided, D2. Where the `lan` origin of a turn is recorded (N1 "the turn records its
+  origin").** In the transport message ID the server builds from the session,
   `app:lan:<client_id>`, read back by `turn_origin` with a fail-closed parse (an app turn is
   writable only with the exact loopback shape). Durable (it survives a restart, item 20), written
   only by the server, joined by nothing, no migration. Rejected: the owner turn's `plan_json`
@@ -566,28 +587,27 @@ additive or server-internal; the app relies only on the first two):
   of an event with guests, and adding a site answer "unavailable here". Clean app turns still write
   the calendar directly and edit tasks and notes without a hold (AD-30 5.2, D4.20). H1b widens
   `confirm` for the app.
-- **[decision] D4. A line refused by step 4 or step 5 leaves no replay record.** Recommendation:
-  no record, not even a hash; a replay is refused again with `"repeated": false`. S5 says nothing
+- **Decided, D4. A line refused by step 4 or step 5 leaves no replay record:** not even a hash;
+  a replay is refused again with `"repeated": false`. S5 says nothing
   is stored for a secret-shaped line, and an approve line's hash is the hash of a credential. The
   cost is one flag that differs from S7's replay rule for these lines.
-- **[decision] D5. A `lan` turn's text in later packs.** A later loopback turn's pack replays a
-  `lan` question in its recent and earlier sections as the owner's own words. Plain HTTP on the
-  home network could have altered that text in transit (AD-36 section 3, known limit), so it could
-  steer a later turn that may write. Recommendation: not in H1a — no `lan` session can exist before
-  APP-4 opens the network listener — and make it an **APP-4 start condition**: a turn whose pack
-  shows a `lan` turn's text is tainted (the AD-30 11.1 machinery), or the text is fenced as data.
-  Alternative: do it in H1a, which adds `chat_context.py`'s recent and earlier sections (MEM-1's
-  code) to the allowed paths.
-- **[decision] D6. Telegram's hourly cap reads the database.** Recommendation: yes (design 14), one
-  method in `inbound.py`. Without it, ten app questions and twenty Telegram questions fit in one
-  hour, against the contract's "shared through the database". Alternative: leave Telegram's deque
-  alone and note the gap.
-- **[decision] D7. The G6 reply's category.** Recommendation: a `/` line the router cannot parse
+- **Decided, D5. A `lan` turn's text in later packs is an APP-4 start condition.** A later
+  loopback turn's pack replays a `lan` question in its recent and earlier sections as the owner's
+  own words. Plain HTTP on the home network could have altered that text in transit (AD-36 section
+  3, known limit), so it could steer a later turn that may write. Not in H1a: no `lan` session can
+  exist before APP-4 opens the network listener. APP-4 may not start until a turn whose pack shows
+  a `lan` turn's text is tainted (the AD-30 11.1 machinery), or until that text is fenced as data.
+  Rejected: doing it in H1a, which would add `chat_context.py`'s recent and earlier sections
+  (MEM-1's code) to the allowed paths.
+- **Decided, D6. Telegram's hourly cap also counts the database** (design 14), one method in
+  `inbound.py`. Without it, ten app questions and twenty Telegram questions fit in one hour,
+  against the contract's "shared through the database". Rejected: leaving Telegram's deque alone.
+- **Decided, D7. The G6 reply's category.** A `/` line the router cannot parse
   (unknown, malformed, control characters) answers `"category": "invalid_input"` with the sentence
-  Telegram gets for the same refusal (`_refusal_for`, `inbound.py:713-717`); a line the router
+  Telegram gets for the same refusal (`_refusal_for`, `inbound.py:718-722`); a line the router
   parses as a command answers `"category": "source_unavailable"` with the fixed reply "Commands
   from the app come in a later update. Use Telegram or the terminal for now." Both
-  `"executed": false`, `"reason": null`, never stored. Alternative: one `invalid_input` answer for
+  `"executed": false`, `"reason": null`, never stored. Rejected: one `invalid_input` answer for
   both, which tells the owner a valid command is unknown.
 
 **Acceptance behaviour** (each item maps to a test and names the defect it catches; a fake open

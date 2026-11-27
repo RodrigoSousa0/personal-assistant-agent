@@ -189,6 +189,8 @@ waiting, with preview, expiry and whether an approve line exists. Never the line
 Frozen so the app's chat, confirmation and approval screens can be built before the routes exist.
 Amended the same day by the integration owner's H0 clarifications and by the security review of
 the contract and its re-check (AD-38 section 1, "H0 clarifications", S1 to S12 and N1 to N8).
+Amended on 27 November 2026 by H1a's brief, with the integration owner's leave: the eight notes in
+[Added by H1a's brief](#added-by-h1as-brief-27-nov-2026).
 Until the slice that builds a route lands, the server answers it as any path it does not serve:
 `404` for a `GET`, `405` for a `POST`, both `invalid_input`. For the app, this section replaces
 AD-36 section 4's "Chat" and "Approve" (AD-38 section 4).
@@ -584,6 +586,57 @@ The conversation for the chat screen's history.
 - `limit` is 1 to 50 (default 20). Without `before`, the newest turns; with it, the turns older
   than that one. `more` says whether older turns exist. A bad `limit` or `before` is `400`.
 - `/new` starts a new session but hides nothing here.
+
+#### Added by H1a's brief (27 Nov 2026)
+
+Eight notes from [H1a's brief](H1a-interface-routing.md), folded in by the integration owner's leave.
+Each adds to or refines the rules above; where one says otherwise, the note wins. The app relies on
+notes 1, 2 and 6; the others are the server's.
+
+1. **`/me.features` (APP-5 gap G1).** `GET /api/v1/me` gains `"features": [...]`: the AD-38
+   capabilities this server serves now, from the closed set `chat`, `commands`, `confirmations`,
+   `approvals`, `activity`, always in that order. Code writes it from the route groups the server
+   registered; it is not owner information. H1a lists `chat` when a question would be accepted:
+   the chat routes are registered, the ask path is wired and a control connection resolves (note 6).
+   Each later slice adds its entry when it registers its routes. When `features` is present it wins
+   over the app's probes; an app that finds no `features` probes, as before.
+2. **A line starting with `/` before H1c (APP-5 gap G6).** Until H1c serves commands, a line the
+   owner router reads as a command (it starts with `/`, or its first visible character is a slash)
+   is never stored as a question. It answers `200` with
+   `{"kind": "command", "executed": false, "reason": null, "repeated": false, ...}`:
+   - a line the router cannot parse (an unknown or malformed command, control characters):
+     `"category": "invalid_input"`, and `reply` is the sentence Telegram gets for the same refusal;
+   - a line the router parses as a command: `"category": "source_unavailable"`, `"reply": "Commands
+     from the app come in a later update. Use Telegram or the terminal for now."`
+
+   Step 5's secret-shape check runs before this. Only an app session's exact `/approve` line is
+   answered earlier, by step 4, as the table orders. No turn is stored, the ask step is not woken
+   and no model is called.
+3. **A `lan` session's transport message ID** is `app:lan:<client_id>`. The `lan` origin a turn
+   records (N1) is this ID, written by the server from the session. An app turn whose transport ID
+   is not exactly `app:` followed by a 36-character lowercase UUID is treated as `lan` (fail
+   closed). No response carries a transport message ID.
+4. **A secret-shaped line leaves no replay record.** A line refused by step 4 or step 5 is not
+   recorded, not even as a hash. A replay of it is refused again, fresh, with `"repeated": false`.
+   For these lines only, S5 ("nothing is stored") wins over the rule that a replay gets the first
+   outcome with `"repeated": true`.
+5. **Secret shapes are masked on every read.** Before the server returns the `question` and
+   `reply.text` of `GET /api/v1/chat/turns/{turn_id}` and `GET /api/v1/chat/turns`, it runs the
+   same structural check as step 5 and replaces each match with the fixed `[hidden]`. A Telegram
+   turn can hold an `/approve` line inside other text (the router stores such text as a question);
+   the mask keeps "never in any response" true.
+6. **No control connection, no question.** App and terminal turns are stored on the paired Telegram
+   control connection, whether or not the Telegram channel is open. When none resolves (the owner
+   never paired Telegram), a question answers `503 source_unavailable` with the fixed sentence
+   "Pair Telegram first: john onboard telegram.", and nothing is stored. So does a question when the
+   ask path is not wired. The three chat routes are always registered; `features` (note 1) is what
+   tells the app whether asking works. A dedicated local owner connection is the follow-up H1a-2.
+7. **A stored question's replay lasts as long as its turn.** The transport message ID is unique in
+   the conversation, so a replay after a restart or after more than 24 hours still returns the same
+   `turn_id` with `"repeated": true`. The 24-hour in-memory record covers refusals only.
+8. **The in-memory replay record is keyed by the transport message ID** (`app:<client_id>`,
+   `app:lan:<client_id>` or `terminal:<client_id>`). That ID embeds the interface (N8) and, for the
+   app, the origin.
 
 ### The app confirmation code (H1b; R5.1, S2, S11)
 
