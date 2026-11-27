@@ -404,6 +404,10 @@ class Session:
                 self._decide(name, argument)
             case "snooze":
                 self._snooze(argument)
+            case "due" | "rename" | "remind" | "wait" | "step":
+                self._task_edit(name, argument)
+            case "plan":
+                self._plan(argument)
             case "approve":
                 self._approve(argument)
             case "deny":
@@ -815,6 +819,29 @@ class Session:
         if full is not None:
             self._simple("snooze", f"/snooze {full} {when.strip()}", full)
 
+    def _task_edit(self, name: str, argument: str) -> None:
+        """`/due`, `/rename`, `/remind`, `/wait`, `/step` and the task form of `/resume`: the task
+        by the first characters of its ID, then the owner's own words, which the command service
+        reads exactly as the chat does (a time with the D4.10 resolver, a title or a step as
+        typed). Only the task is resolved here; nothing the owner typed after it is read."""
+        typed, _, rest = argument.partition(" ")
+        rest = rest.strip()
+        if not typed or (name in {"due", "rename", "remind", "step"} and not rest):
+            self.failed = True
+            self._ui.note(Marker.FAILED, "Say which task and what.")
+            self._ui.fix(self._ui.fix_copy(f"`/help {name}` shows how."), indent=2)
+            return
+        full = self._resolve("task", typed, self._task_ids(None), "/tasks")
+        if full is not None:
+            self._simple(name, f"/{name} {full}" + (f" {rest}" if rest else ""), full)
+
+    def _plan(self, argument: str) -> None:
+        """`/plan <task>`: the steps with their numbers and states, as the chat words them: the
+        first line carries the marker, each step is one line under it."""
+        full = self._resolve("task", argument, self._task_ids(None), "/tasks")
+        if full is not None:
+            self._send("plan", f"/plan {full}", full)
+
     def _deny(self, argument: str) -> None:
         full = self._resolve(
             "approval", argument, self._approval_ids(), "/inbox", self._approval_picker
@@ -945,6 +972,10 @@ class Session:
             ui.line(t(("Approve: ", Role.MUTED), (line, Role.CMD)), indent=2)
 
     def _pause_resume(self, name: str, argument: str) -> None:
+        if name == "resume" and argument.startswith(("#", "obl_")):
+            # The task form of `/resume` (AD-37): a `#` or `obl_` makes it a task, as in the chat.
+            self._task_edit("resume", argument)
+            return
         sources = [(s.connection_id, s.provider) for s in self._s.status_inputs(False).sources]
         candidates = self._source_candidates(argument, sources)
         if not candidates:

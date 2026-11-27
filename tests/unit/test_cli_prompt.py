@@ -150,7 +150,7 @@ def test_typing_s_lists_the_s_commands_in_help_order() -> None:
 
 
 def test_matching_is_by_prefix_and_ignores_case() -> None:
-    assert [t for t, _ in completions("/ST")] == ["/status"]
+    assert [t for t, _ in completions("/STAT")] == ["/status"]
     assert completions("/zzz") == []
 
 

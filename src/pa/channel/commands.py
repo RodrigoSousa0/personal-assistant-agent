@@ -76,6 +76,8 @@ from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE
 from pa.core.ids import ConnectionId, EntityId, EventId, JobId, OwnerId, new_id
 from pa.core.models import (
+    ERASED_STEP_LABEL,
+    MAX_STEPS_PER_OBLIGATION,
     OWNER_COMMAND_PROVIDER_PREFIX,
     ActionState,
     AnchorProvenance,
@@ -101,14 +103,17 @@ from pa.core.models import (
     OwnerCommandKind,
     RevisionAuthority,
     SourceEvent,
+    StepState,
     TemporalAnchor,
     TemporalPrecision,
     TimeWindow,
     TrustedContext,
+    step_progress,
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.connection import UPDATE_BACKUP_TEXT, UPDATE_RESTART_TEXT
 from pa.db.jobs import JobRepository
+from pa.db.obligation_steps import StepRepository
 from pa.db.obligations import find_ids_by_prefix
 from pa.db.retention import dropped_text_notes
 from pa.db.store import Store
@@ -116,12 +121,21 @@ from pa.memory.conversation import ConversationLog
 from pa.memory.evidence import require_owner_channel
 from pa.memory.feedback import FeedbackService
 from pa.memory.owner_profile import OwnerProfile
-from pa.obligations.reminders import SnoozeProblem, snooze_reminder, snooze_target
+from pa.obligations.reminders import (
+    SnoozeProblem,
+    add_reminder,
+    due_target,
+    follow_up_time,
+    snooze_reminder,
+    snooze_target,
+)
 from pa.obligations.service import (
     COMPLETABLE_STATES,
     ObligationService,
+    clean_owner_title,
     is_open,
 )
+from pa.obligations.steps import StepService, clean_step_text, plan_entries
 from pa.ops.run_status import RuntimeView, read_run_view
 
 _DECIDING = frozenset({OwnerCommandKind.APPROVE, OwnerCommandKind.DENY})
@@ -134,6 +148,7 @@ MAX_TITLE_CHARS = 80
 MAX_NEXT_ACTION_CHARS = 120
 MAX_EVIDENCE_SHOWN = 5
 MAX_ACTIONS_SHOWN = 5
+MAX_STEP_SHOWN_CHARS = 120
 
 # A correction is free text, and the memory contract keys facts by a name, not by text. The
 # `preference.` family is the owner-authority free-text family `FeedbackService` accepts.
@@ -245,16 +260,20 @@ SNOOZE_PROBLEM_TEXT: dict[SnoozeProblem, str] = {
 }
 
 
-def snooze_problem_text(problem: SnoozeProblem, hours: int | None) -> str:
+def snooze_problem_text(problem: SnoozeProblem, hours: int | None, command: str = "snooze") -> str:
     """The fixed sentence for a time that cannot be used. The one question that repeats a number
-    ("14h": clock or wait?) builds it from the integer the reader parsed, never from the text."""
+    ("14h": clock or wait?) builds it from the integer the reader parsed, never from the text.
+    `command` is the owner's own command word (`snooze`, `due`, `remind`, `wait`): the same
+    sentences, with the examples naming the command that was sent."""
     if problem is SnoozeProblem.HOURS_OR_CLOCK and hours is not None:
-        return (
+        text = (
             f"Do you mean {hours:02d}:00 or in {hours} hours? Nothing was changed. Send "
             f"/snooze <id> {hours:02d}:00 for the clock time, or /snooze <id> in {hours} hours "
             "for the wait."
         )
-    return SNOOZE_PROBLEM_TEXT[problem]
+    else:
+        text = SNOOZE_PROBLEM_TEXT[problem]
+    return text if command == "snooze" else text.replace("/snooze", f"/{command}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -574,6 +593,12 @@ class OwnerCommandHandler:
         builder = StyledBuilder()
         number = 0
         handles = task_handles(o.obligation_id for o in (*shown_open, *shown_proposed))
+        progress = {
+            oid: step_progress(found)
+            for oid, found in StepRepository(services.store.db)
+            .steps_by_obligation(ctx, [o.obligation_id for o in (*shown_open, *shown_proposed)])
+            .items()
+        }
         groups = (
             (label("open_tasks"), open_ones, shown_open),
             (label("proposed"), proposed, shown_proposed),
@@ -586,7 +611,13 @@ class OwnerCommandHandler:
             builder.add(heading, Mark.STRONG).add(f" \u00b7 {len(everyone)}")
             for obligation in shown:
                 number += 1
-                _task_entry(builder, number, obligation, handles[obligation.obligation_id])
+                _task_entry(
+                    builder,
+                    number,
+                    obligation,
+                    handles[obligation.obligation_id],
+                    progress.get(obligation.obligation_id, (0, 0)),
+                )
             if len(everyone) > len(shown):
                 builder.add(f"\n+{len(everyone) - len(shown)} {label('more')}")
         # The footer shows each command with a real handle from the list, so the owner can see
@@ -628,6 +659,9 @@ class OwnerCommandHandler:
             return self._complete(ctx, service, obligation, decision, now)
         if decision.kind is ObligationDecisionKind.SNOOZE:
             return self._snooze(ctx, services, obligation, decision, now)
+        edit = self._task_edit(ctx, services, service, obligation, decision, now)
+        if edit is not None:
+            return edit
         if (
             decision.kind is ObligationDecisionKind.DISMISS
             and obligation.state is not ObligationState.PROPOSED
@@ -761,6 +795,323 @@ class OwnerCommandHandler:
         styled = builder.build()
         return CommandResult(executed=True, reply=styled.text, styled=styled)
 
+    # --- the owner's edits of a task and its steps (AD-37 section 2) -------------------------
+
+    def _task_edit(
+        self,
+        ctx: TrustedContext,
+        services: OwnerCommandServices,
+        service: ObligationService,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult | None:
+        """`/due`, `/rename`, `/remind`, `/wait`, `/resume`, `/step` and `/plan`; None for the
+        kinds that are not these. The same refusals as `/done` and `/snooze`: an unknown or foreign
+        ID is "not found" (before this), a task in a state the edit does not fit changes nothing
+        and says what it is, a revision that moved since the read is `stale_revision`, and a time
+        or text that cannot be used is asked about in fixed words. No model, no external effect."""
+        kind = decision.kind
+        handle = task_handle(obligation.obligation_id)
+        try:
+            match kind:
+                case ObligationDecisionKind.DUE:
+                    return self._due(ctx, service, obligation, decision, now)
+                case ObligationDecisionKind.RENAME:
+                    return self._rename(ctx, service, obligation, decision, now)
+                case ObligationDecisionKind.REMIND:
+                    return self._remind(ctx, services, obligation, decision, now)
+                case ObligationDecisionKind.WAIT:
+                    return self._wait(ctx, service, obligation, decision, now)
+                case ObligationDecisionKind.RESUME:
+                    return self._resume(ctx, service, obligation, now)
+                case ObligationDecisionKind.STEP:
+                    return self._step(ctx, services, obligation, decision, now)
+                case ObligationDecisionKind.PLAN:
+                    return self._plan(ctx, services, obligation, now)
+        except PaError as exc:
+            if exc.category is ErrorCategory.STALE_REVISION:
+                raise PaError(
+                    ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
+                ) from exc
+            if exc.category is ErrorCategory.RATE_LIMITED and kind is ObligationDecisionKind.REMIND:
+                return _warning(label("remind_full"), handle)
+            raise
+        return None
+
+    @staticmethod
+    def _finished_or_proposed(obligation: Obligation, why: str) -> CommandResult | None:
+        """The refusal for a task an edit does not fit: a proposed one is accepted first, a
+        finished one is over. `why` is the label of the reason (`cannot_change`, `cannot_wait`)."""
+        oid = obligation.obligation_id
+        if obligation.state is ObligationState.PROPOSED:
+            return _only_proposed(oid)
+        if not is_open(obligation.state):
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label(why)}.",
+                task_handle(oid),
+            )
+        return None
+
+    def _due(
+        self,
+        ctx: TrustedContext,
+        service: ObligationService,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/due <id> <when>`: the owner's words become the task's due, read against the message's
+        own time by the D4.10 resolver, never guessed. Any open state (a proposed task's date can
+        be fixed before it is accepted). The revision moves on purpose: a new due is material."""
+        if not is_open(obligation.state):
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label('cannot_change')}.",
+                task_handle(obligation.obligation_id),
+            )
+        if decision.when is None or decision.sent_at is None:  # the decision's own invariant
+            raise PaError(ErrorCategory.INVALID_INPUT, "a due names when")
+        outcome = due_target(decision.when, sent_at=decision.sent_at, now=now)
+        if outcome.window is None:
+            problem = outcome.problem or SnoozeProblem.UNREADABLE
+            return CommandResult(executed=False, reply=snooze_problem_text(problem, None, "due"))
+        edited = service.reschedule(
+            ctx,
+            obligation.obligation_id,
+            due=outcome.window,
+            expected_revision=obligation.revision,
+            now=now,
+        )
+        handle = task_handle(edited.obligation_id)
+        if edited.revision == obligation.revision:
+            return _warning(label("due_unchanged"), handle)
+        builder = StyledBuilder().add(f"{GLYPHS[Marker.DONE][0]} {label('due_set')} ")
+        builder.due(edited.due).add("\n").add(handle, Mark.CODE)
+        styled = builder.build()
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    def _rename(
+        self,
+        ctx: TrustedContext,
+        service: ObligationService,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/rename <id> <text>`: the owner's own title. The reply names the ID, never the title."""
+        handle = task_handle(obligation.obligation_id)
+        if not is_open(obligation.state):
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label('cannot_change')}.",
+                handle,
+            )
+        try:
+            title = clean_owner_title(decision.text or "")
+        except PaError:
+            return _warning(label("title_refused"), handle)
+        edited = service.rename(
+            ctx,
+            obligation.obligation_id,
+            title=title,
+            expected_revision=obligation.revision,
+            now=now,
+        )
+        if edited.revision == obligation.revision:
+            return _warning(label("title_unchanged"), handle)
+        styled = _short_reply(Marker.DONE, label("renamed"), handle)
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    def _remind(
+        self,
+        ctx: TrustedContext,
+        services: OwnerCommandServices,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/remind <id> <when>`: one more reminder at that time (an instant, or a day at 08:00),
+        by the `/snooze` reading rules. It cancels nothing and the task does not change."""
+        oid = obligation.obligation_id
+        if obligation.state is ObligationState.PROPOSED:
+            return _only_proposed(oid)
+        if obligation.state not in {ObligationState.ACTIVE, ObligationState.WAITING_EXTERNAL}:
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label('cannot_remind')}.",
+                task_handle(oid),
+            )
+        if decision.when is None or decision.sent_at is None:  # the decision's own invariant
+            raise PaError(ErrorCategory.INVALID_INPUT, "a reminder names when")
+        outcome = snooze_target(decision.when, sent_at=decision.sent_at, now=now)
+        if outcome.run_at is None:
+            problem = outcome.problem or SnoozeProblem.UNREADABLE
+            return CommandResult(
+                executed=False, reply=snooze_problem_text(problem, outcome.hours, "remind")
+            )
+        digest = hashlib.sha256(decision.provider_message_id.encode("utf-8")).hexdigest()[:32]
+        added = add_reminder(
+            services.store,
+            ctx,
+            oid,
+            expected_revision=obligation.revision,
+            run_at=outcome.run_at,
+            receipt_key=digest,
+            now=now,
+        )
+        key = "reminder_set" if added.applied else "reminder_replayed"
+        builder = StyledBuilder().add(f"{GLYPHS[Marker.REMINDER][0]} {label(key)} ")
+        builder.moment(added.run_at).add("\n").add(task_handle(oid), Mark.CODE)
+        styled = builder.build()
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    def _wait(
+        self,
+        ctx: TrustedContext,
+        service: ObligationService,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/wait <id> [until <when>]`: the task waits for someone else. The follow-up is at the
+        time given (read by the `/snooze` rules), else three days later at 08:00."""
+        oid = obligation.obligation_id
+        handle = task_handle(oid)
+        if obligation.state is ObligationState.WAITING_EXTERNAL:
+            return _warning(label("already_waiting"), handle)
+        refused = self._finished_or_proposed(obligation, "cannot_wait")
+        if refused is not None:
+            return refused
+        if obligation.state not in {ObligationState.ACTIVE, ObligationState.WAITING_USER}:
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label('cannot_wait')}.", handle
+            )
+        asked = None
+        if decision.when is not None:
+            if decision.sent_at is None:  # the decision's own invariant
+                raise PaError(ErrorCategory.INVALID_INPUT, "a follow-up names when")
+            outcome = snooze_target(decision.when, sent_at=decision.sent_at, now=now)
+            if outcome.run_at is None:
+                problem = outcome.problem or SnoozeProblem.UNREADABLE
+                return CommandResult(
+                    executed=False, reply=snooze_problem_text(problem, outcome.hours, "wait")
+                )
+            asked = outcome.run_at
+        waiting = service.wait_external(
+            ctx, oid, follow_up_at=asked, expected_revision=obligation.revision, now=now
+        )
+        builder = StyledBuilder().add(f"{GLYPHS[Marker.PROGRESS][0]} {label('now_waiting')} ")
+        builder.moment(follow_up_time(now, waiting.due, asked)).add("\n")
+        builder.add(handle, Mark.CODE)
+        styled = builder.build()
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    def _resume(
+        self,
+        ctx: TrustedContext,
+        service: ObligationService,
+        obligation: Obligation,
+        now: datetime,
+    ) -> CommandResult:
+        """`/resume #h`: a task that waits for someone else is back on the owner's list."""
+        oid = obligation.obligation_id
+        if obligation.state is ObligationState.PROPOSED:
+            return _only_proposed(oid)
+        if obligation.state is not ObligationState.WAITING_EXTERNAL:
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, "
+                f"{label('not_waiting_external')}.",
+                task_handle(oid),
+            )
+        resumed = service.resume(ctx, oid, expected_revision=obligation.revision, now=now)
+        styled = _short_reply(Marker.DONE, label("back_active"), task_handle(resumed.obligation_id))
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    def _step(
+        self,
+        ctx: TrustedContext,
+        services: OwnerCommandServices,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/step <id> <n> done|skip` and `/step <id> add <text>`. A step change never moves the
+        task's revision, so nothing else about the task changes. A repeat is a no-op reply."""
+        oid = obligation.obligation_id
+        handle = task_handle(oid)
+        if not is_open(obligation.state):
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label('cannot_change')}.",
+                handle,
+            )
+        steps = StepService(services.store)
+        if decision.step is None:
+            return self._add_step(ctx, steps, obligation, decision.text or "", now)
+        target = decision.step_state or StepState.DONE
+        found = next((s for s in steps.steps(ctx, oid) if s.ordinal == decision.step), None)
+        if found is None:
+            return _warning(label("step_unknown"), handle)
+        change = steps.mark(ctx, oid, decision.step, target, now=now)
+        if not change.changed:
+            key = "step_already_done" if target is StepState.DONE else "step_already_skipped"
+            return _warning(label(key), handle)
+        done, counted = step_progress(steps.steps(ctx, oid))
+        word = "step_marked_done" if target is StepState.DONE else "step_marked_skipped"
+        line = f"{label(word)} ({decision.step})" + (f" \u00b7 {done}/{counted}" if counted else "")
+        styled = _short_reply(Marker.DONE, line, handle)
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    @staticmethod
+    def _add_step(
+        ctx: TrustedContext,
+        steps: StepService,
+        obligation: Obligation,
+        text: str,
+        now: datetime,
+    ) -> CommandResult:
+        oid = obligation.obligation_id
+        handle = task_handle(oid)
+        try:
+            clean_step_text(text)
+        except PaError:
+            return _warning(label("step_text_refused"), handle)
+        if len(steps.steps(ctx, oid)) >= MAX_STEPS_PER_OBLIGATION:
+            return _warning(label("steps_full"), handle)
+        added = steps.add(ctx, oid, text, now=now)
+        styled = _short_reply(Marker.DONE, f"{label('step_added')} ({added.ordinal})", handle)
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    @staticmethod
+    def _plan(
+        ctx: TrustedContext,
+        services: OwnerCommandServices,
+        obligation: Obligation,
+        now: datetime,
+    ) -> CommandResult:
+        """`/plan <id>`: the task's steps, each with its number, words, state and, when the task's
+        due is certain and the step has an offset, the day it is due by; then the progress. A read
+        of stored rows and code labels: no model. It names no title. A typed step is code text; the
+        owner's own step text sits on a line of its own that starts with the marker the minimal
+        mode drops, as it drops the next-step line of `/why`."""
+        steps = StepService(services.store).steps(ctx, obligation.obligation_id)
+        handle = task_handle(obligation.obligation_id)
+        done, counted = step_progress(steps)
+        builder = StyledBuilder().add(f"{WHY_MARK} ").add(label("plan"), Mark.STRONG)
+        if counted:
+            builder.add(f" \u00b7 {done}/{counted}")
+        if not steps:
+            builder.add(f"\n{label('no_steps')}\n")
+            builder.add(f"/step {handle} add <text>", Mark.CODE)
+            return _styled_result(builder.build())
+        for entry in plan_entries(steps, obligation.due):
+            state = label(f"s_step_{entry.state.value}")
+            builder.add(f"\n{entry.ordinal}. {entry.words} \u2014 {state}")
+            if entry.by is not None:
+                builder.add(f" \u00b7 {label('plan_by')} ").date(entry.by)
+            if entry.custom is not None:
+                text = clean_line(entry.custom or ERASED_STEP_LABEL, MAX_STEP_SHOWN_CHARS)
+                builder.add(f"\n{NEXT_STEP_MARK} {text}")
+        builder.add("\n\n").add(handle, Mark.CODE)
+        return _styled_result(builder.build())
+
     @staticmethod
     def _take_back(
         ctx: TrustedContext, service: ObligationService, obligation: Obligation, now: datetime
@@ -803,6 +1154,11 @@ class OwnerCommandHandler:
         dropped = dropped_text_notes(services.store, ctx, [EventId(e) for e in seen])
         builder = StyledBuilder().add(f"{WHY_MARK} ").add(label("why_this_task"), Mark.STRONG)
         builder.add(f"\n{label('state')} \u00b7 {_state_word(obligation.state)}")
+        done, counted = step_progress(
+            StepRepository(services.store.db).list_steps(ctx, obligation.obligation_id)
+        )
+        if counted:
+            builder.add(f"\n{label('steps')} \u00b7 {done}/{counted}")
         count = len(seen)
         noun = label("message" if count == 1 else "messages")
         builder.add(f"\n{label('seen_in')} {count} {noun}")
@@ -1157,8 +1513,15 @@ def _source_line(
     return f"{name} \u00b7 {label('last_read')} {when_plain(connection.last_published_at)}"
 
 
-def _task_entry(builder: StyledBuilder, number: int, obligation: Obligation, handle: str) -> None:
-    """`1. <title>` and, indented, `<due> \u00b7 <id>`. The title is one cleaned line of at most
+def _task_entry(
+    builder: StyledBuilder,
+    number: int,
+    obligation: Obligation,
+    handle: str,
+    progress: tuple[int, int] = (0, 0),
+) -> None:
+    """`1. <title>` and, indented, `<due> \u00b7 <steps done>/<steps> \u00b7 <id>` (the steps only
+    when the task has some that count). The title is one cleaned line of at most
     `MAX_TITLE_LIST_CHARS`; a marker stands for a task that needs the owner."""
     title = one_line(obligation.title) or label("untitled")
     if len(title) > MAX_TITLE_LIST_CHARS:
@@ -1166,7 +1529,10 @@ def _task_entry(builder: StyledBuilder, number: int, obligation: Obligation, han
     marker = _STATE_MARKERS.get(obligation.state)
     glyph = "" if marker is None else f"{GLYPHS[marker][0]} "
     builder.add(f"\n{number}. {glyph}{title}\n   ")
-    builder.due(obligation.due).add(" \u00b7 ").add(handle, Mark.CODE)
+    builder.due(obligation.due).add(" \u00b7 ")
+    if progress[1]:
+        builder.add(f"{progress[0]}/{progress[1]} \u00b7 ")
+    builder.add(handle, Mark.CODE)
 
 
 def _correction_reply(fact: FactReceipt, *, repeat: bool) -> str:

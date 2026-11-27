@@ -438,6 +438,7 @@ def _task_list(
     from pa.cli.views import TaskItem
 
     items = [task for task in tasks if isinstance(task, TaskItem)]
+    with_steps = any(item.steps_total for item in items)
     if ui.profile.compact:
         word_width = max(
             (len(voice.TASK_STATE_WORDS.get(i.state, i.state)) for i in items), default=0
@@ -448,19 +449,26 @@ def _task_list(
                 word = voice.TASK_STATE_WORDS.get(item.state, item.state)
                 head = t(head, "  ", _state_cell(item.state), " " * (word_width - len(word)))
             head = t(head, "  ", _due_cell(ui, item, now))
+            if item.steps_total:
+                head = t(head, "  ", f"{item.steps_done}/{item.steps_total}")
             body = t((hidden, Role.MUTED)) if hidden else t(item.title)
             ui.stacked(head, body)
         return
     columns = [Column("ID")]
     if with_state:
         columns.append(Column("State"))
-    columns += [Column("Due"), Column("Task", flex=True)]
+    columns.append(Column("Due"))
+    if with_steps:
+        columns.append(Column("Steps"))
+    columns.append(Column("Task", flex=True))
     rows: list[list[Text | str]] = []
     for item in items:
         row: list[Text | str] = [t((shown[item.obligation_id], Role.ID))]
         if with_state:
             row.append(_state_cell(item.state))
         row.append(_due_cell(ui, item, now))
+        if with_steps:
+            row.append(f"{item.steps_done}/{item.steps_total}" if item.steps_total else "")
         row.append(t((hidden, Role.MUTED)) if hidden else t(item.title))
         rows.append(row)
     ui.table(columns, rows)
@@ -503,6 +511,8 @@ def draw_why(ui: Ui, view: WhyView, now: datetime) -> None:
         ("Next step", hidden if view.titles_hidden else t(view.next_step or "none")),
         ("Waiting on", waiting),
     ]
+    if view.steps_total:
+        rows.insert(3, ("Steps", t(f"{view.steps_done}/{view.steps_total}")))
     column = max(len(label) for label, _ in rows) + 1
     for label, value in rows:
         ui.line(t((label.ljust(column), Role.MUTED), " ", value), indent=2, hang=2 + column + 1)

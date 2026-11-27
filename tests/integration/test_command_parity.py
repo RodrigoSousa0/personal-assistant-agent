@@ -90,6 +90,13 @@ SAMPLES: dict[str, str] = {
     "done": "/done obl_seed_3",
     # An absolute date: the chat message and the terminal line are sent at different moments.
     "snooze": "/snooze obl_seed_3 2026-11-03 09:00",
+    # TV2-a (AD-37): the owner's edits of a task and its steps, absolute times for the same reason.
+    "due": "/due obl_seed_3 2026-12-20",
+    "rename": "/rename obl_seed_3 A new title",
+    "remind": "/remind obl_seed_3 2026-11-03 09:00",
+    "wait": "/wait obl_seed_3",
+    "step": "/step obl_seed_3 add Call the agent",
+    "plan": "/plan obl_seed_3",
     "approve": f"/approve act_missing sha256:{'0' * 64} nonce_does_not_exist",
     "deny": "/deny act_missing",
     "correct": "/correct my dentist moved to Tuesday",
@@ -116,6 +123,12 @@ VERB_ARGS: dict[str, list[str]] = {
     "dismiss": ["obl_seed_2"],
     "done": ["obl_seed_3"],
     "snooze": ["obl_seed_3", "2026-11-03", "09:00"],
+    "due": ["obl_seed_3", "2026-12-20"],
+    "rename": ["obl_seed_3", "A", "new", "title"],
+    "remind": ["obl_seed_3", "2026-11-03", "09:00"],
+    "wait": ["obl_seed_3"],
+    "step": ["obl_seed_3", "add", "Call", "the", "agent"],
+    "plan": ["obl_seed_3"],
     "approve": ["act_missing", f"sha256:{'0' * 64}", "nonce_does_not_exist"],
     "deny": ["act_missing"],
     "correct": ["my", "dentist", "moved", "to", "Tuesday"],
@@ -613,6 +626,45 @@ def test_a_code_authored_refusal_says_the_same_in_both(
 
     assert refused and text == STALE_TASK_TEXT
     assert local.category == "stale_revision" and local.text.endswith(STALE_TASK_TEXT)
+
+
+def task_state(rig: Rig) -> object:
+    """The state of the open seeded task, from the same read `state_of` makes."""
+    return next(state for oid, state in state_of(rig) if oid == "obl_seed_3")
+
+
+def test_resume_of_a_task_says_the_same_in_the_chat_the_service_and_the_terminal(
+    worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The task form of `/resume` (an `obl_` or a `#`) after a `/wait`, in all three. One word,
+    two readings (a source, a task), told apart by the router alone."""
+    telegram, service, cli = worlds
+    telegram_says(telegram, SAMPLES["wait"])
+    service.local.run(SAMPLES["wait"])
+    john(cli, tmp_path, monkeypatch, "wait", "obl_seed_3")
+    assert state_of(telegram) == state_of(service) == state_of(cli)
+
+    text, refused = telegram_says(telegram, "/resume obl_seed_3")
+    local = service.local.run("/resume obl_seed_3")
+    code, out = john(cli, tmp_path, monkeypatch, "resume", "obl_seed_3")
+
+    assert not refused and local.category is None and code == 0
+    assert same_words(local.text) == same_words(text)
+    assert same_words(reworded("resume", text, None).strip()) in same_words(out)
+    assert state_of(telegram) == state_of(service) == state_of(cli)
+    assert task_state(telegram) == ObligationState.ACTIVE.value
+
+
+def test_the_session_waits_and_resumes_a_task_like_the_chat(
+    worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, cli = worlds
+    _, out = john(
+        cli, tmp_path, monkeypatch, lines=("/wait obl_seed_3", "/resume obl_seed_3", "/quit")
+    )
+    assert "Traceback" not in out and "Waiting for someone else" in out
+    assert "Back on your list" in out
+    assert task_state(cli) == ObligationState.ACTIVE.value
 
 
 def test_snooze_keeps_the_task_and_its_reminder_in_step_in_both(

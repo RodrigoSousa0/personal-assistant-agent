@@ -91,9 +91,11 @@ from pa.channel.owner_router import OwnerChannelConfig
 from pa.channel.owner_text import GLYPHS, Marker, RecordLine
 from pa.channel.result_lines import (
     delete_line,
+    due_line,
     needs_confirmation_line,
     not_done,
     object_line,
+    step_done_line,
     task_added_line,
     window_line,
 )
@@ -103,15 +105,13 @@ from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
     ActionPayload,
     ActionState,
-    AnchorProvenance,
     CapabilityId,
     ConnectionState,
     DispatchOutcome,
     Obligation,
     ObligationState,
     ProposalOrigin,
-    TemporalAnchor,
-    TemporalPrecision,
+    StepState,
     TimeWindow,
     TrustedContext,
 )
@@ -127,9 +127,18 @@ from pa.memory.feedback import FeedbackService
 from pa.memory.note_refs import SHORT_ID_CHARS, resolve_note_ref
 from pa.memory.notes import NoteSource, OwnerNotes
 from pa.memory.notes import clean_text as clean_note_text
-from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, resolve_time
-from pa.obligations.reminders import snooze_reminder
+from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime
+from pa.obligations.reminders import (
+    SnoozeProblem,
+    due_has_passed,
+    due_target,
+    follow_up_time,
+    resolve_owner_words,
+    snooze_reminder,
+    snooze_target,
+)
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_open, is_owner_authored
+from pa.obligations.steps import StepService, step_words
 from pa.ops.setup_steps import command_for_source, fix_copy
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesCaller, SitesService
@@ -281,18 +290,9 @@ def parse_when(text: str, *, label: str = "time", sent_at: datetime | None = Non
 
 
 def _resolve_owner_words(text: str, sent_at: datetime) -> ResolvedTime:
-    """The deterministic resolver (D4.10) on the owner's words, from the message's own time."""
-    anchor = TemporalAnchor(
-        precision=TemporalPrecision.INSTANT,
-        provenance=AnchorProvenance.TRANSPORT_RECEIVED,
-        at=sent_at,
-        zone=OWNER_TIMEZONE,
-    )
-    # The writer is the owner, in Brussels: "10:00" is the 24-hour clock, and "for 1 hour" is a
-    # length, not a second time (both opt-ins; triage leaves them off).
-    return resolve_time(
-        text.strip(), anchor, owner_zone=OWNER_TIMEZONE, assume_24h=True, skip_duration=True
-    )
+    """The deterministic resolver (D4.10) on the owner's words, from the message's own time. The
+    reader is shared with `/due` (`pa.obligations.reminders.resolve_owner_words`)."""
+    return resolve_owner_words(text, sent_at)
 
 
 def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
@@ -1142,12 +1142,205 @@ async def _decide(deps: ToolDeps, obligation: Obligation, accept: bool) -> str:
     )
 
 
+TASK_ACTION_HINT = "action is done, snooze, accept, dismiss, reschedule, wait, resume or step_done"
+
+
+def _time_problem(problem: SnoozeProblem | None, what: str) -> PaError:
+    """A time the owner's words did not make certain, as a typed refusal the model can relay: the
+    category says whether to ask which one it meant or to ask again."""
+    found = problem or SnoozeProblem.UNREADABLE
+    ask = {SnoozeProblem.AMBIGUOUS, SnoozeProblem.REPEATED_HOUR, SnoozeProblem.HOURS_OR_CLOCK}
+    return PaError(
+        ErrorCategory.AMBIGUOUS if found in ask else ErrorCategory.INVALID_INPUT,
+        f"the {what} was not usable ({found.value}): ask the owner for the day and time",
+    )
+
+
+def _words_time(deps: ToolDeps) -> datetime:
+    """The time the owner's message was sent: what their words about a time are read against."""
+    return deps.state.sent_at or deps.env.clock.now()
+
+
+def _owner_due(deps: ToolDeps, until: str) -> TimeWindow:
+    """A new due from the owner's words in `until`. A model-written ISO date goes through the same
+    resolver as any other words, so nothing is taken as an instant unchecked."""
+    now = deps.env.clock.now()
+    # The owner's own message names exactly one certain time: that time, not the model's value
+    # (the 4B model misreads weekdays), as `task_create` does. Same structural rule, no new parsing.
+    owner_due = owner_time(deps, "due")
+    if owner_due is not None:
+        window = _due_at(owner_due)
+        if due_has_passed(window, now):
+            raise _time_problem(SnoozeProblem.PAST, "due")
+        return window
+    outcome = due_target(until, sent_at=_words_time(deps), now=now)
+    if outcome.window is None:
+        raise _time_problem(outcome.problem, "due")
+    return outcome.window
+
+
+def _follow_up_at(deps: ToolDeps, until: str) -> datetime | None:
+    """When a waiting task asks again, from the owner's words in `until`; None for the default
+    (three days later). Read by the `/snooze` rules, as `/wait ... until` reads it."""
+    if not until.strip():
+        return None
+    now = deps.env.clock.now()
+    owner_at = owner_time(deps, "until")  # the owner's own one certain time wins over the model's
+    if owner_at is not None:
+        if owner_at <= ensure_utc(now):
+            raise _time_problem(SnoozeProblem.PAST, "time")
+        return owner_at
+    outcome = snooze_target(until, sent_at=_words_time(deps), now=now)
+    if outcome.run_at is None:
+        raise _time_problem(outcome.problem, "time")
+    return outcome.run_at
+
+
+def _step_number(until: str) -> int:
+    """The step the owner means, as the digits the model put in `until`: a step is named by the
+    number the plan shows. Only structure is checked (one or two ASCII digits)."""
+    text = until.strip()
+    if not (text.isascii() and text.isdigit() and len(text) <= 2):
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, "step_done needs the step number (1 to 20) in until"
+        )
+    return int(text)
+
+
+def _require_state(obligation: Obligation, allowed: frozenset[ObligationState], what: str) -> None:
+    if obligation.state not in allowed:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, f"that task is {obligation.state.value}; it cannot {what}"
+        )
+
+
+_OPEN_FOR_EDIT = frozenset(s for s in ObligationState if is_open(s))
+_CAN_WAIT = frozenset({ObligationState.ACTIVE, ObligationState.WAITING_USER})
+_WAITING = frozenset({ObligationState.WAITING_EXTERNAL})
+
+
+async def _reschedule(deps: ToolDeps, obligation: Obligation, until: str) -> str:
+    _require_state(obligation, _OPEN_FOR_EDIT, "be rescheduled")
+    due = _owner_due(deps, until)
+    moved = await deps.env.blocking(
+        lambda: deps.env.obligations.reschedule(
+            deps.ctx,
+            obligation.obligation_id,
+            due=due,
+            expected_revision=obligation.revision,
+            now=deps.env.clock.now(),
+        )
+    )
+    deps.state.add_effect(due_line("task_rescheduled", moved.title, moved.due, deps.state.language))
+    return "ok: due date changed"
+
+
+async def _wait(deps: ToolDeps, obligation: Obligation, until: str) -> str:
+    _require_state(obligation, _CAN_WAIT, "wait for someone else")
+    asked = _follow_up_at(deps, until)
+    now = deps.env.clock.now()
+    waiting = await deps.env.blocking(
+        lambda: deps.env.obligations.wait_external(
+            deps.ctx,
+            obligation.obligation_id,
+            follow_up_at=asked,
+            expected_revision=obligation.revision,
+            now=now,
+        )
+    )
+    deps.state.add_effect(
+        object_line(
+            "task_waiting",
+            waiting.title,
+            deps.state.language,
+            when=follow_up_time(ensure_utc(now), waiting.due, asked),
+        )
+    )
+    return "ok: waiting for someone else"
+
+
+async def _resume(deps: ToolDeps, obligation: Obligation) -> str:
+    _require_state(obligation, _WAITING, "be resumed")
+    resumed = await deps.env.blocking(
+        lambda: deps.env.obligations.resume(
+            deps.ctx,
+            obligation.obligation_id,
+            expected_revision=obligation.revision,
+            now=deps.env.clock.now(),
+        )
+    )
+    deps.state.add_effect(object_line("task_resumed", resumed.title, deps.state.language))
+    return "ok: back on the list"
+
+
+async def _step_done(deps: ToolDeps, obligation: Obligation, until: str) -> str:
+    number = _step_number(until)
+    _require_state(obligation, _OPEN_FOR_EDIT, "have a step ticked")
+    change = await deps.env.blocking(
+        lambda: StepService(deps.env.store).mark(
+            deps.ctx,
+            obligation.obligation_id,
+            number,
+            StepState.DONE,
+            now=deps.env.clock.now(),
+        )
+    )
+    if not change.changed:
+        return "ok: that step was already done"  # nothing happened, so no line says it did
+    step = change.step
+    deps.state.add_effect(
+        step_done_line(
+            obligation.title,
+            step.ordinal,
+            step_words(step.kind, deps.state.language),
+            step.label,
+            deps.state.language,
+        )
+    )
+    return "ok: step done"
+
+
+def _held_step(deps: ToolDeps, obligation: Obligation, until: str) -> HeldEdit:
+    """A held `step_done`: it pins the step's own ID and revision, as the owner sees the step now,
+    and not the task's revision (a step change never moves it)."""
+    number = _step_number(until)
+    _require_state(obligation, _OPEN_FOR_EDIT, "have a step ticked")
+    step = next(
+        (s for s in StepService(deps.env.store).steps(deps.ctx, obligation.obligation_id)
+         if s.ordinal == number),
+        None,
+    )  # fmt: skip
+    if step is None:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the task has no step with that number")
+    if step.state is StepState.DONE:
+        raise PaError(ErrorCategory.INVALID_INPUT, "that step is already done")
+    line = step_done_line(
+        obligation.title,
+        step.ordinal,
+        step_words(step.kind, deps.state.language),
+        step.label,
+        deps.state.language,
+    )
+    return HeldEdit(
+        kind=EditKind.TASK_STEP_DONE,
+        target=str(obligation.obligation_id),
+        step_id=str(step.step_id),
+        step_revision=str(step.revision),
+        preview=preview_of(line),
+        turn_id=deps.state.turn_id,
+        message_id=deps.state.message_id,
+        derived_from=_derived(deps),
+    )
+
+
 def _held_task(deps: ToolDeps, obligation: Obligation, action: str, until: str) -> HeldEdit:
     """The task change of a tainted turn, checked as the direct path checks it, so the owner is
     never asked to confirm something that cannot happen."""
     language = deps.state.language
     title = obligation.title
     when = ""
+    if action == "step_done":
+        return _held_step(deps, obligation, until)
     if action == "done":
         if obligation.state not in COMPLETABLE_STATES:
             raise PaError(
@@ -1174,8 +1367,29 @@ def _held_task(deps: ToolDeps, obligation: Obligation, action: str, until: str) 
             )
         kind = EditKind.TASK_ACCEPT if accept else EditKind.TASK_DISMISS
         line = object_line("task_accepted" if accept else "task_dismissed", title, language)
+    elif action == "reschedule":
+        _require_state(obligation, _OPEN_FOR_EDIT, "be rescheduled")
+        window = _owner_due(deps, until)
+        when = window.model_dump_json()
+        kind = EditKind.TASK_RESCHEDULE
+        line = due_line("task_rescheduled", title, window, language)
+    elif action == "wait":
+        _require_state(obligation, _CAN_WAIT, "wait for someone else")
+        asked = _follow_up_at(deps, until)
+        when = "" if asked is None else to_text(asked)
+        kind = EditKind.TASK_WAIT
+        line = object_line(
+            "task_waiting",
+            title,
+            language,
+            when=follow_up_time(ensure_utc(deps.env.clock.now()), obligation.due, asked),
+        )
+    elif action == "resume":
+        _require_state(obligation, _WAITING, "be resumed")
+        kind = EditKind.TASK_RESUME
+        line = object_line("task_resumed", title, language)
     else:
-        raise PaError(ErrorCategory.INVALID_INPUT, "action is done, snooze, accept or dismiss")
+        raise PaError(ErrorCategory.INVALID_INPUT, TASK_ACTION_HINT)
     return HeldEdit(
         kind=kind,
         target=str(obligation.obligation_id),
@@ -1191,7 +1405,9 @@ def _held_task(deps: ToolDeps, obligation: Obligation, action: str, until: str) 
 async def task_update(
     ctx: RunContext[ToolDeps],
     task: str,
-    action: Literal["done", "snooze", "accept", "dismiss"],
+    action: Literal[
+        "done", "snooze", "accept", "dismiss", "reschedule", "wait", "resume", "step_done"
+    ],
     until: str = "",
 ) -> str:
     deps = ctx.deps
@@ -1212,7 +1428,15 @@ async def task_update(
             return await _snooze(deps, obligation, until)
         if action in ("accept", "dismiss"):
             return await _decide(deps, obligation, action == "accept")
-        raise PaError(ErrorCategory.INVALID_INPUT, "action is done, snooze, accept or dismiss")
+        if action == "reschedule":
+            return await _reschedule(deps, obligation, until)
+        if action == "wait":
+            return await _wait(deps, obligation, until)
+        if action == "resume":
+            return await _resume(deps, obligation)
+        if action == "step_done":
+            return await _step_done(deps, obligation, until)
+        raise PaError(ErrorCategory.INVALID_INPUT, TASK_ACTION_HINT)
 
     return await guarded(
         ctx, "task_update", {"t": task, "a": action, "u": until}, body, effect=True

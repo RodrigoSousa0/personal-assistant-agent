@@ -51,9 +51,10 @@ from pa.actions.notice_buttons import ButtonKind, NoticeButton, new_button_token
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService, ProposedAction
-from pa.channel.owner_text import Styled
+from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, label, task_handle
 from pa.channel.previews import digest_item, render_reminder_digest, render_reminder_text
 from pa.channel.quiet_hours import QuietHours, is_urgent
+from pa.channel.result_lines import one_line
 from pa.core.canonical import stable_key
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, ObligationId, OwnerId
@@ -81,7 +82,7 @@ from pa.db.codec import to_text
 from pa.db.jobs import JobRepository
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
-from pa.obligations.reminders import is_late, was_due_forms
+from pa.obligations.reminders import is_follow_up_job, is_late, is_waiting_job, was_due_forms
 
 LEASE_FOR = timedelta(minutes=5)
 MAX_ATTEMPTS = 3
@@ -129,6 +130,26 @@ class ReminderReport:
 
 # The buttons of a reminder of one task: finish it, hear about it later, see why.
 REMINDER_BUTTONS = (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
+# The follow-up of a task that waits for someone else has no "later": a snooze is for a task on the
+# owner's list, and the notice itself asks whether to take it back.
+FOLLOW_UP_BUTTONS = (ButtonKind.DONE, ButtonKind.WHY)
+
+
+def render_follow_up_text(obligation: Obligation) -> Styled:
+    """The follow-up notice of a task that waits for someone else (AD-37 section 2): the task, a
+    question whether it is still waiting, and the two commands that answer it, as code. Nothing
+    changes state by itself; the owner answers with `/resume` or `/done`.
+
+        ⏳ Book the flights
+        Still waiting?
+        /resume #859af5  /done #859af5
+    """
+    handle = task_handle(obligation.obligation_id)
+    builder = StyledBuilder().add(f"{GLYPHS[Marker.PROGRESS][0]} ")
+    builder.add(one_line(obligation.title), Mark.STRONG)
+    builder.add(f"\n{label('still_waiting')} {label('follow_up_hint')}\n")
+    builder.add(f"/resume {handle}", Mark.CODE).add("  ").add(f"/done {handle}", Mark.CODE)
+    return builder.build()
 
 
 def notice_buttons(
@@ -257,8 +278,8 @@ def deliver_due_reminders(
         if (
             obligation is None
             or job.obligation_revision is None
-            or obligation.state is not ObligationState.ACTIVE
             or obligation.revision != job.obligation_revision
+            or not _deliverable_in(obligation.state, job.dedupe_key)
         ):
             finish(job, ("suppressed_stale", JobState.SUCCEEDED))
             continue
@@ -290,6 +311,11 @@ def deliver_due_reminders(
     if quiet is not None and due and quiet.contains(clock.now()):
         due, quiet_held = _hold_for_quiet(store, ctx, quiet, worker_id, clock.now(), due)
 
+    # A follow-up asks the owner a question and names two commands, which a digest line (kind and
+    # day only) cannot carry, so it is always sent on its own and never counts towards a digest.
+    follow_ups = [item for item in due if is_follow_up_job(item.job.dedupe_key)]
+    due = [item for item in due if not is_follow_up_job(item.job.dedupe_key)]
+
     cited: list[EvidenceRef] = []
     if len(due) > DIGEST_AFTER:
         due, cited = _sources_of(store, ctx, due, finish)
@@ -304,19 +330,31 @@ def deliver_due_reminders(
         if outcome[0] == "delivered":
             digests += 1
             late += sum(1 for item in due if item.late)
+        singles = follow_ups
     else:
-        for item in due:
-            if send_hold(adapter) is not None:
-                held = True  # the rest keep their leases and are looked at after the hold
-                break
-            try:
-                outcome = _send_single(ctx, actions, outbox, adapter, clock, item)
-            except PaError:
-                outcome = ("failed", JobState.FAILED)
-            finish(item.job, outcome)
-            if outcome[0] == "delivered" and item.late:
-                late += 1
+        singles = [*due, *follow_ups]
+    for item in singles:
+        if send_hold(adapter) is not None:
+            held = True  # the rest keep their leases and are looked at after the hold
+            break
+        try:
+            outcome = _send_single(ctx, actions, outbox, adapter, clock, item)
+        except PaError:
+            outcome = ("failed", JobState.FAILED)
+        finish(item.job, outcome)
+        if outcome[0] == "delivered" and item.late:
+            late += 1
     return ReminderReport(**counts, late=late, digests=digests, held=held, quiet_held=quiet_held)
+
+
+def _deliverable_in(state: ObligationState, dedupe_key: str) -> bool:
+    """Whether a reminder job may be delivered for a task in `state`. A task on the owner's list
+    (`active`) delivers every reminder of its revision. One that waits for someone else delivers
+    only its follow-up and the reminders the owner asked for with `/remind`; the derived and
+    snoozed reminders of any revision are not (AD-37 section 2). No other state delivers one."""
+    if state is ObligationState.ACTIVE:
+        return True
+    return state is ObligationState.WAITING_EXTERNAL and is_waiting_job(dedupe_key)
 
 
 def _hold_for_quiet(
@@ -362,6 +400,18 @@ def _send_single(
     with the other wording. The candidates are therefore every spelling of the same reminder,
     this pass's first, and a conflict with an earlier spelling moves on to the next."""
     now = clock.now()
+    if is_follow_up_job(item.job.dedupe_key):
+        return _send_notice(
+            ctx,
+            actions,
+            outbox,
+            adapter,
+            now,
+            texts=[render_follow_up_text(item.obligation)],
+            intent_key=f"reminder:{item.job.dedupe_key}",
+            pin=item.obligation,
+            buttons=FOLLOW_UP_BUTTONS,
+        )
     # The late label is the dated form whatever day it is: the weekday form was English, and the
     # clock-only form hid which day (D11.8).
     dated = was_due_forms(item.job.run_at)[2]
@@ -377,7 +427,12 @@ def _send_single(
         texts=list(dict.fromkeys(ordered)),
         intent_key=f"reminder:{item.job.dedupe_key}",
         pin=item.obligation,
-        buttons=REMINDER_BUTTONS,
+        # A task that waits for someone else has no reminder to move, so no "later" button.
+        buttons=(
+            REMINDER_BUTTONS
+            if item.obligation.state is ObligationState.ACTIVE
+            else FOLLOW_UP_BUTTONS
+        ),
     )
 
 
