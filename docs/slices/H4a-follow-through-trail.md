@@ -637,6 +637,19 @@ change, list it in the report as a deliberate change.
 - A step history (AD-37 section 5).
 - Showing the H1b app confirmation code, if H1b stores one.
 
+## Decisions (orchestrator, 27 Nov 2026)
+
+D1 to D7 follow the recommendations in this brief: show the stored channel as it is ("terminal or
+app" for `cli`; H1b's `app:`/`terminal:` audit prefixes are read once they exist); the link author
+shows as "not recorded" plus each message's stored sender facts, with no migration 041; chat replies
+that cite the task are listed by time and interface, never text; no quoted text in the Telegram short
+form; no `--trail` flag before H4b; the caps of D6; and the orchestrator adds
+`GET /api/v1/tasks/{id}/trail` and amends APP-api-v1 after H4a merges, before H4b.
+
+The four app-server findings outside H4a (agents view role and task for `prepare-v1` and `plan-v1`
+runs, the contract naming a missing `EpisodeRepository.list_runs`, erased citations dropped silently
+in the task detail) go to the orchestrator's view slice with APP-5's gaps G2, G3 and G4.
+
 ## Implementer report
 
 - Slice / branch / base → head commit:
