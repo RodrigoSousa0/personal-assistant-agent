@@ -519,7 +519,14 @@ and shows no invented data.
     what Rodrigo asked to adopt.
   - Alternative: keep APP-2's board.
 
-**Contract questions for the integration owner, not in APP-5:**
+**Decided by the orchestrator (27 Nov 2026), on Rodrigo's instruction to adapt Studio's design and
+mechanics on the harness in React:** D1 (b) Lagoon as the one accent; D2 no browser notifications;
+D3 the owner's words verbatim; D4 opens Chat; D5 Studio's grouped list with a detail panel. Each
+follows the recommendation above and the Hyaline laws of AD-36 §1; Rodrigo may revisit any of them.
+
+**Contract questions for the integration owner, not in APP-5** (G6 and G1 go to the H1a brief; G2,
+G3 and G4 become a small server-side view slice after H1a; G5 and G7 are not needed, since D2 and D4
+chose neither):
 - G1: `/me.features`.
 - G6: what H1a does with a `/` line before H1c. This needs an answer in the H1a brief.
 - G4: the checks route and its `lan` rule.
