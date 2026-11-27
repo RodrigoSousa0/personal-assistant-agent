@@ -169,6 +169,23 @@ def due_line(
     return builder.record()
 
 
+def step_done_line(
+    title: str | None,
+    ordinal: int,
+    words: str,
+    custom: str | None,
+    language: str | None = None,
+) -> RecordLine:
+    """`✅ Step done: <title> (2: Look at the options)`. A typed step is named by the code's words
+    (`words`); a custom step by the owner's own one line (`custom`), through `one_line`."""
+    name = one_line(custom) if custom is not None else words
+    return (
+        titled(Marker.DONE, "step_marked_done", title, language)
+        .add(f" ({ordinal}: {name})")
+        .record()
+    )
+
+
 def program_footer(name: str, at: datetime, language: str | None = None) -> RecordLine:
     """`From weather, a program you added, 14:32. John AI did not check it.`: the line under a
     reply that quoted another program's answer (AD-29 5.2.6). Written by code from the owner's
@@ -255,6 +272,7 @@ __all__ = [
     "one_line",
     "refusal_line",
     "start_line",
+    "step_done_line",
     "task_added_line",
     "task_changed_line",
     "titled",

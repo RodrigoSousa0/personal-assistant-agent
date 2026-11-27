@@ -568,6 +568,19 @@ def is_follow_up_job(dedupe_key: str) -> bool:
     return dedupe_key.startswith(FOLLOW_UP_KEY_PREFIX)
 
 
+def due_has_passed(due: TimeWindow, now: datetime) -> bool:
+    """Whether a certain, dated due is already over: its instant is at or before `now`, or its
+    last day has ended. An uncertain or undated due is never over (it names no moment)."""
+    anchor = _due_anchor(due, zoneinfo.ZoneInfo(OWNER_TIMEZONE))
+    if anchor is None:
+        return False
+    day, point = anchor
+    end = point or datetime.combine(
+        day + timedelta(days=1), time.min, tzinfo=zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+    ).astimezone(UTC)
+    return end <= ensure_utc(now)
+
+
 def due_day(due: TimeWindow) -> date | None:
     """The day a certain, dated due falls on; None when the due is uncertain or names no date."""
     anchor = _due_anchor(due, zoneinfo.ZoneInfo(OWNER_TIMEZONE))

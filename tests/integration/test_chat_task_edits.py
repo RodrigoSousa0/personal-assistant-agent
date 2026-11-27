@@ -115,7 +115,7 @@ async def test_a_step_is_ticked_by_number_in_a_clean_turn_without_moving_the_tas
     (only,) = steps(rig, oid)
     assert only.state is StepState.DONE and only.revision == 2
     assert task(rig, oid).revision == revision  # no F4 cascade
-    assert "Step done: Call the dentist (1)" in result.text
+    assert "Step done: Call the dentist (1: Find the number)" in result.text
 
 
 async def test_a_step_number_that_is_not_digits_is_a_typed_refusal(rig: ChatRig) -> None:
@@ -305,3 +305,61 @@ async def test_a_held_step_done_is_stale_even_when_the_step_was_ticked_meanwhile
     answer = confirm(rig, edit)
     assert not answer.applied
     assert steps(rig)[1].revision == 2  # the owner's own tick, not a second one
+
+
+# --- review fixes -------------------------------------------------------------------------------
+
+
+async def test_a_held_reschedule_tapped_after_its_time_has_passed_writes_nothing(
+    rig: ChatRig,
+) -> None:
+    edit = await held(rig, "reschedule", "2026-12-20 10:00")
+    before = task(rig)
+    rig.clock.advance(timedelta(days=100))  # the owner taps long after the date
+    answer = confirm(rig, edit)
+    assert not answer.applied
+    after = task(rig)
+    assert (after.due, after.revision) == (before.due, before.revision)
+
+
+async def test_a_step_done_on_a_step_already_done_adds_no_done_line(rig: ChatRig) -> None:
+    oid = own_task(rig)
+    StepService(rig.world.store).add(owner_ctx(), oid, "Find the number", now=rig.clock.now())
+    StepService(rig.world.store).mark(owner_ctx(), oid, 1, StepState.DONE, now=rig.clock.now())
+    script = Script([lambda shown: update(shown, OWN, "step_done", "1"), "ok"])
+    result = await rig.turn(script, "I found the number")
+    assert "Step done" not in result.text
+    assert "already done" in script.shown[1]
+
+
+async def test_a_held_step_done_preview_names_the_step(rig: ChatRig) -> None:
+    typed = await held(rig, "step_done", "2")
+    assert "(2: Look at the options)" in typed.preview
+    StepService(rig.world.store).add(
+        owner_ctx(), rig.world.obligation_id, "Buy a present", now=rig.clock.now()
+    )
+    custom = await held(rig, "step_done", "6")
+    assert "(6: Buy a present)" in custom.preview
+
+
+async def test_the_owners_own_time_wins_over_the_models_for_reschedule_and_wait(
+    rig: ChatRig,
+) -> None:
+    oid = own_task(rig)
+    script = Script(
+        [
+            lambda shown: update(shown, OWN, "reschedule", "2026-12-21 09:00"),
+            "ok",
+        ]
+    )
+    await rig.turn(script, "move the dentist task to 2026-12-20 10:00")
+    due = task(rig, oid).due
+    assert due.end is not None and due.end.isoformat().startswith("2026-12-20T09")
+    script = Script([lambda shown: update(shown, OWN, "wait", "2026-12-05 09:00"), "ok"])
+    await rig.turn(script, "the dentist task waits until 2026-11-30 09:00")
+    jobs = [
+        j
+        for j in rig.world.store.jobs.list_jobs(owner_ctx())
+        if j.dedupe_key.startswith("follow_up:") and j.state.value == "pending"
+    ]
+    assert [j.run_at.isoformat()[:13] for j in jobs] == ["2026-11-30T08"]

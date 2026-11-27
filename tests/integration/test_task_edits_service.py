@@ -1096,3 +1096,19 @@ def test_a_pinned_mark_of_a_step_on_another_task_is_stale(w: World) -> None:
         )
     assert category(raised) is ErrorCategory.STALE_REVISION
     assert StepService(w.store).steps(OWNER_CTX, task.obligation_id)[0].state is StepState.TODO
+
+
+def test_a_due_that_is_already_over_is_refused_and_writes_nothing(w: World) -> None:
+    task = add_task(w)
+    over = TimeWindow(start=T0 - timedelta(hours=1), zone="Europe/Brussels", uncertain=False)
+    with pytest.raises(PaError) as raised:
+        w.obligations.reschedule(
+            OWNER_CTX, task.obligation_id, due=over, expected_revision=1, now=T0
+        )
+    assert category(raised) is ErrorCategory.INVALID_INPUT
+    assert reload(w, task).revision == 1 and reload(w, task).due == task.due
+    day_over = TimeWindow(start_day=date(2026, 10, 23), zone="Europe/Brussels", uncertain=False)
+    with pytest.raises(PaError):
+        w.obligations.reschedule(
+            OWNER_CTX, task.obligation_id, due=day_over, expected_revision=1, now=T0
+        )

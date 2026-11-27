@@ -221,7 +221,10 @@ the task's reminders.
    against the message time: Friday 23 Oct, which has passed, so it is refused. It does not become
    30 Oct.
 6. DST. `/due #h 25 oct 02:30` asks which 02:30. `/due #h 25 oct 02:30 CET` stores 01:30 UTC. The old
-   revision's reminders are cancelled and the new due-day reminder is 25 Oct 08:00 CET (07:00 UTC).
+   revision's reminders are cancelled and the new reminder is an hour before the instant, 25 Oct
+   00:30 UTC (the existing `reminder_time` rule for an instant due). 25 Oct 08:00 CET (07:00 UTC)
+   is the date-only case (`/due #h 25 oct`). Corrected after review: the reviewer confirmed the
+   existing rule is right and the first wording of this item was wrong.
 7. `/rename #h <text>` writes the title, reason `owner_renamed`, revision +1. The memory chunk of
    the old title is dropped (migration 026 trigger). A title over 200 characters is refused.
 8. `/wait #h` moves active to `waiting_external` with one follow-up 3 days later at 08:00 Brussels.
@@ -324,6 +327,8 @@ preparation evidence; a migration backfill of template steps (orchestrator decis
   - `/due` or `/rename` to the same value is a no-op reply, not a new revision. `/step add` is allowed on a proposed task, as the brief says "any open task".
   - A bare `/due` and the other new words get the generic refusal (no bare-command guidance); Telegram's menu was not extended.
   - A `/remind` job of a waiting task shows no "later" button.
+
+**Review fixes.** After the slice and security reviews approved `0d2ef1c`: (1) `reschedule` refuses a due that is already over (`invalid_input`, "that time has passed"), so a held reschedule tapped late writes nothing; (2) a follow-up is never put in a reminders digest, it is sent on its own with its "Still waiting?, /resume, /done" wording; (3) chat `step_done` on a step already done adds no "Step done" line; (4) a held or applied `step_done` line names the step (code words for a typed step, the owner's own one line for a custom one); (5) in a clean turn the owner's own one certain time wins over the model's `until` for `reschedule` and `wait`, through `owner_time` as `task_create` does; (6) acceptance 6 corrected above. Deferred, recorded by the coordinator: a "later" button for a waiting task's `/remind`; bare-command guidance and the Telegram menu for the new commands; `/resume` restoring `active` rather than the earlier state.
 
 ## Review
 

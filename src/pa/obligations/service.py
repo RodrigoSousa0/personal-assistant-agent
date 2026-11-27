@@ -71,6 +71,7 @@ from pa.obligations.reminders import (
     REMIND_KEY_PREFIX,
     carry_reminds,
     carry_snoozes,
+    due_has_passed,
     follow_up_time,
     heads_up_time,
     pending_follow_ups,
@@ -1054,6 +1055,9 @@ class ObligationService:
                     ErrorCategory.INVALID_INPUT,
                     f"a {current.state.value} task cannot be edited",
                 )
+            if due is not None and due != current.due and due_has_passed(due, now):
+                # A held change tapped late must not store a due that is already over.
+                raise PaError(ErrorCategory.INVALID_INPUT, "that time has passed")
             if (title is None or title == current.title) and (due is None or due == current.due):
                 return current  # the same words again: nothing to write, no new revision
             edited = current.model_copy(

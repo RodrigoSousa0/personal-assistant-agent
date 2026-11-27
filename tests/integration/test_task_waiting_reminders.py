@@ -135,3 +135,45 @@ def test_a_normal_reminder_of_an_active_task_is_unchanged(w: World) -> None:
     w.clock.set_wall(T0 + timedelta(days=2))
     report = deliver(w)
     assert (report.delivered, report.suppressed_stale) == (1, 0)
+
+
+def waiting_tasks(w: World, count: int) -> None:
+    from tests.integration.test_task_edits_service import add_task
+
+    for _ in range(count):
+        task = add_task(w)
+        w.obligations.wait_external(
+            OWNER_CTX, task.obligation_id, follow_up_at=None, expected_revision=1, now=T0
+        )
+
+
+def test_a_follow_up_among_many_due_reminders_keeps_its_wording_and_is_not_in_the_digest(
+    w: World,
+) -> None:
+    from tests.integration.test_task_edits_service import add_task
+
+    waiting_tasks(w, 1)
+    for _ in range(4):  # four normal reminders: enough for a digest
+        add_task(w)
+    w.clock.set_wall(T0 + timedelta(days=4))
+
+    report = deliver(w)
+
+    assert report.digests == 1
+    follow = [m.text for m in w.channel.log if "Still waiting?" in m.text]
+    assert len(follow) == 1 and "/resume #" in follow[0] and "/done #" in follow[0]
+    digest = next(m.text for m in w.channel.log if "Still waiting?" not in m.text)
+    assert "Still waiting?" not in digest
+
+
+def test_follow_ups_alone_are_each_sent_on_their_own_even_past_the_digest_size(
+    w: World,
+) -> None:
+    waiting_tasks(w, 4)
+    w.clock.set_wall(T0 + timedelta(days=4))
+
+    report = deliver(w)
+
+    # the world's own task adds one normal reminder: five in all, none of them a digest
+    assert report.digests == 0 and report.delivered == 5
+    assert sum("Still waiting?" in m.text for m in w.channel.log) == 4

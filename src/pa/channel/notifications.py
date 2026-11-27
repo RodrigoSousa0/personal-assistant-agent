@@ -311,6 +311,11 @@ def deliver_due_reminders(
     if quiet is not None and due and quiet.contains(clock.now()):
         due, quiet_held = _hold_for_quiet(store, ctx, quiet, worker_id, clock.now(), due)
 
+    # A follow-up asks the owner a question and names two commands, which a digest line (kind and
+    # day only) cannot carry, so it is always sent on its own and never counts towards a digest.
+    follow_ups = [item for item in due if is_follow_up_job(item.job.dedupe_key)]
+    due = [item for item in due if not is_follow_up_job(item.job.dedupe_key)]
+
     cited: list[EvidenceRef] = []
     if len(due) > DIGEST_AFTER:
         due, cited = _sources_of(store, ctx, due, finish)
@@ -325,18 +330,20 @@ def deliver_due_reminders(
         if outcome[0] == "delivered":
             digests += 1
             late += sum(1 for item in due if item.late)
+        singles = follow_ups
     else:
-        for item in due:
-            if send_hold(adapter) is not None:
-                held = True  # the rest keep their leases and are looked at after the hold
-                break
-            try:
-                outcome = _send_single(ctx, actions, outbox, adapter, clock, item)
-            except PaError:
-                outcome = ("failed", JobState.FAILED)
-            finish(item.job, outcome)
-            if outcome[0] == "delivered" and item.late:
-                late += 1
+        singles = [*due, *follow_ups]
+    for item in singles:
+        if send_hold(adapter) is not None:
+            held = True  # the rest keep their leases and are looked at after the hold
+            break
+        try:
+            outcome = _send_single(ctx, actions, outbox, adapter, clock, item)
+        except PaError:
+            outcome = ("failed", JobState.FAILED)
+        finish(item.job, outcome)
+        if outcome[0] == "delivered" and item.late:
+            late += 1
     return ReminderReport(**counts, late=late, digests=digests, held=held, quiet_held=quiet_held)
 
 

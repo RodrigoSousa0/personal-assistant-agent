@@ -59,8 +59,8 @@ from pa.channel.result_lines import (
     needs_confirmation_line,
     not_done,
     object_line,
+    step_done_line,
     task_added_line,
-    titled,
 )
 from pa.channel.transport_language import DEFAULT_LANGUAGE
 from pa.core.canonical import payload_hash
@@ -82,7 +82,7 @@ from pa.memory.conversation import ConversationLog
 from pa.memory.notes import Note, NoteSource, OwnerNotes
 from pa.obligations.reminders import follow_up_time, snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_open
-from pa.obligations.steps import StepService
+from pa.obligations.steps import StepService, step_words
 from pa.ops.logging import log_activity
 from pa.web.confirm import Binding, ConfirmationBook
 
@@ -240,10 +240,11 @@ def _apply_step(
     found = ObligationService(store).get_obligation(ctx, edit.target)
     if found is None:
         raise PaError(ErrorCategory.STALE_REVISION, "that task no longer exists")
+    step = change.step
     return [
-        titled(Marker.DONE, "step_marked_done", found.title, language)
-        .add(f" ({change.step.ordinal})")
-        .record()
+        step_done_line(
+            found.title, step.ordinal, step_words(step.kind, language), step.label, language
+        )
     ]
 
 

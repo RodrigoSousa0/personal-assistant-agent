@@ -95,8 +95,8 @@ from pa.channel.result_lines import (
     needs_confirmation_line,
     not_done,
     object_line,
+    step_done_line,
     task_added_line,
-    titled,
     window_line,
 )
 from pa.channel.result_lines import unknown_line as unknown_line_for
@@ -130,6 +130,7 @@ from pa.memory.notes import clean_text as clean_note_text
 from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime
 from pa.obligations.reminders import (
     SnoozeProblem,
+    due_has_passed,
     due_target,
     follow_up_time,
     resolve_owner_words,
@@ -137,7 +138,7 @@ from pa.obligations.reminders import (
     snooze_target,
 )
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_open, is_owner_authored
-from pa.obligations.steps import StepService
+from pa.obligations.steps import StepService, step_words
 from pa.ops.setup_steps import command_for_source, fix_copy
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesCaller, SitesService
@@ -1163,7 +1164,16 @@ def _words_time(deps: ToolDeps) -> datetime:
 def _owner_due(deps: ToolDeps, until: str) -> TimeWindow:
     """A new due from the owner's words in `until`. A model-written ISO date goes through the same
     resolver as any other words, so nothing is taken as an instant unchecked."""
-    outcome = due_target(until, sent_at=_words_time(deps), now=deps.env.clock.now())
+    now = deps.env.clock.now()
+    # The owner's own message names exactly one certain time: that time, not the model's value
+    # (the 4B model misreads weekdays), as `task_create` does. Same structural rule, no new parsing.
+    owner_due = owner_time(deps, "due")
+    if owner_due is not None:
+        window = _due_at(owner_due)
+        if due_has_passed(window, now):
+            raise _time_problem(SnoozeProblem.PAST, "due")
+        return window
+    outcome = due_target(until, sent_at=_words_time(deps), now=now)
     if outcome.window is None:
         raise _time_problem(outcome.problem, "due")
     return outcome.window
@@ -1174,7 +1184,13 @@ def _follow_up_at(deps: ToolDeps, until: str) -> datetime | None:
     (three days later). Read by the `/snooze` rules, as `/wait ... until` reads it."""
     if not until.strip():
         return None
-    outcome = snooze_target(until, sent_at=_words_time(deps), now=deps.env.clock.now())
+    now = deps.env.clock.now()
+    owner_at = owner_time(deps, "until")  # the owner's own one certain time wins over the model's
+    if owner_at is not None:
+        if owner_at <= ensure_utc(now):
+            raise _time_problem(SnoozeProblem.PAST, "time")
+        return owner_at
+    outcome = snooze_target(until, sent_at=_words_time(deps), now=now)
     if outcome.run_at is None:
         raise _time_problem(outcome.problem, "time")
     return outcome.run_at
@@ -1269,12 +1285,19 @@ async def _step_done(deps: ToolDeps, obligation: Obligation, until: str) -> str:
             now=deps.env.clock.now(),
         )
     )
+    if not change.changed:
+        return "ok: that step was already done"  # nothing happened, so no line says it did
+    step = change.step
     deps.state.add_effect(
-        titled(Marker.DONE, "step_marked_done", obligation.title, deps.state.language)
-        .add(f" ({change.step.ordinal})")
-        .record()
+        step_done_line(
+            obligation.title,
+            step.ordinal,
+            step_words(step.kind, deps.state.language),
+            step.label,
+            deps.state.language,
+        )
     )
-    return "ok: step done" if change.changed else "ok: that step was already done"
+    return "ok: step done"
 
 
 def _held_step(deps: ToolDeps, obligation: Obligation, until: str) -> HeldEdit:
@@ -1291,10 +1314,12 @@ def _held_step(deps: ToolDeps, obligation: Obligation, until: str) -> HeldEdit:
         raise PaError(ErrorCategory.INVALID_INPUT, "the task has no step with that number")
     if step.state is StepState.DONE:
         raise PaError(ErrorCategory.INVALID_INPUT, "that step is already done")
-    line = (
-        titled(Marker.DONE, "step_marked_done", obligation.title, deps.state.language)
-        .add(f" ({step.ordinal})")
-        .record()
+    line = step_done_line(
+        obligation.title,
+        step.ordinal,
+        step_words(step.kind, deps.state.language),
+        step.label,
+        deps.state.language,
     )
     return HeldEdit(
         kind=EditKind.TASK_STEP_DONE,
