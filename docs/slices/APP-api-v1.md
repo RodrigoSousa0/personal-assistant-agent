@@ -32,7 +32,9 @@ to this file is an orchestrator commit, never part of a slice.
     for a wrong `Host`; 500 `source_unavailable` (an unexpected fault, fixed sentence); 503
     `source_unavailable` (John is starting or stopping, or the store is busy).
   - A message never echoes request text, source text, a path or an exception string.
-  - The AD-38 routes also use 202, 409 with other categories, 410 and 429; see that section.
+  - The AD-38 routes also use 202, 403 for more than the origin rule, 408, 409 with other
+    categories, 410 and 429, with an `error.reason` where the category is not enough; see that
+    section.
 - **Times.** Instants are UTC RFC 3339 with a `Z`, written by the project's `_utc_text`. The app
   shows them in `Europe/Brussels` (the zone is in `/me`). Date-only values are `YYYY-MM-DD`.
 - **Untrusted text.** Text that may come from other people is passed as plain strings, already
@@ -46,7 +48,8 @@ to this file is an orchestrator commit, never part of a slice.
   button token, a keyring value, a device token, or a full prompt or message body beyond the quotes
   named here. Two exceptions: the session token, which appears only in the body of a successful
   `POST /api/v1/session`, and the app confirmation code of AD-38 R5.1, which appears only in the
-  body of a successful `POST /api/v1/approvals/{action_id}/code`.
+  body of a successful `POST /api/v1/approvals/{action_id}/code` or
+  `POST /api/v1/confirmations/{id}/code`.
 
 ## Session (APP-1)
 
@@ -184,34 +187,59 @@ waiting, with preview, expiry and whether an approve line exists. Never the line
 
 **Added by AD-38 H0 (25 November 2026), built in H1a/H1b/H1c/H2a; the activity line in H2b.**
 Frozen so the app's chat, confirmation and approval screens can be built before the routes exist.
-Until the slice that builds a route lands, the server answers it as any path it does not serve:
-`404` for a `GET`, `405` for a `POST`, both `invalid_input`. For the app, this section replaces
-AD-36 section 4's "Chat" and "Approve" (AD-38 section 4).
+Amended the same day by the integration owner's H0 clarifications and by the security review of
+the contract (AD-38 section 1, "H0 clarifications", S1 to S12). Until the slice that builds a
+route lands, the server answers it as any path it does not serve: `404` for a `GET`, `405` for a
+`POST`, both `invalid_input`. For the app, this section replaces AD-36 section 4's "Chat" and
+"Approve" (AD-38 section 4).
 
 | Route | What it is for | Built in |
 |---|---|---|
-| `POST /api/v1/chat/messages` | send one line: a command runs at once, anything else is stored as a question | H1a (questions), H1c (commands) |
+| `POST /api/v1/chat/messages` | send one line: a command runs at once (or is held for a code), anything else is stored as a question | H1a (questions), H1c (commands) |
 | `GET /api/v1/chat/turns/{turn_id}` | read one turn: queued (with its activity line), answered, refused, expired or erased | H1a; `activity` H2b |
 | `GET /api/v1/chat/turns` | the conversation history, all three interfaces | H1a |
-| `GET /api/v1/confirmations` | held edits, site changes and calendar writes waiting for a Yes or No | H1b |
+| `GET /api/v1/confirmations` | every change waiting for the owner's Yes or No | H1b |
+| `POST /api/v1/confirmations/{id}/code` | ask for an app confirmation code for an item confirmed with a code | H1b |
 | `POST /api/v1/confirmations/{id}` | answer one, once, from any interface | H1b |
 | `GET /api/v1/approvals/{action_id}` | the approval card of a background proposal | H1b |
 | `POST /api/v1/approvals/{action_id}/code` | ask for an app confirmation code for that card | H1b |
 | `POST /api/v1/approvals/{action_id}` | approve with the typed code | H1b |
 | `POST /api/v1/approvals/{action_id}/deny` | the owner's standing No | H1b |
-| `POST /api/v1/session` (changed), `GET /api/v1/me` (changed) | the terminal login slot; the session's interface | H2a |
+| `POST /api/v1/session` (changed), `GET /api/v1/me` (changed) | the terminal login slot; the session's interface and origin | H2a |
 
 ### Rules these routes add
 
-- **The same guard.** Every route passes the guard of AD-36 section 3 unchanged: the `Host` check
-  (421), the 16 KiB body cap (413), the origin rule (403), readiness (503) and the bearer token
-  (401). No CORS, no cookie, no WebSocket, no server-sent events. The response headers are the ones
-  the guard already adds (the CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
-  `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on `/api`).
-- **Who is asking.** The owner, the trusted channel (`cli`, AD-36 section 3) and the interface
-  (`app` or `terminal`) come from the session the bearer token names. The interface is written into
-  the session when it is opened ([the terminal session](#the-terminal-session-h2a-r7)). No request
-  field, header or path names an owner, a channel, a chat or an interface.
+- **The guard.** Every route passes the guard of AD-36 section 3: the `Host` check (421), the body
+  cap (413), the origin rule (403), readiness (503) and the bearer token (401). No CORS, no cookie,
+  no WebSocket, no server-sent events. The response headers are the ones the guard already adds
+  (the CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on `/api`). Two changes (S9):
+  - the 16 KiB body cap lives in the guard and counts the bytes actually received, so a chunked
+    body without `Content-Length` is capped too (413 `invalid_input`);
+  - a body not received in full within 10 seconds is answered `408 invalid_input` ("That request
+    took too long.") and nothing is read or written.
+- **Who is asking.** Four things come from the session the bearer token names, all written by the
+  server when the session is opened, never by a request field, header or path:
+  - the owner;
+  - the trusted channel, `cli` (AD-36 section 3);
+  - the **interface**, `app` or `terminal` (see [the terminal session](#the-terminal-session-h2a-r7));
+  - the **origin** (S1): `loopback` for a session opened on the `127.0.0.1` listener, `lan` for a
+    phone's device-token session on the home-network listener (AD-36 section 3 item 2, plain
+    HTTP).
+- **A `lan` session is read-only plus chat questions (S1)**, until TLS is pinned at pairing. It may
+  read every `GET` route and ask questions. It may not ask for or use an app confirmation code,
+  approve, deny, answer a confirmation, or run a command with an effect. Those requests answer
+  `403 permission_denied`, `error.reason: "lan_read_only"`, with a fixed sentence ("Approve on the
+  computer." on the approval routes, "Do this on the computer." elsewhere). The check is code in
+  each handler, before any read of the subject, and it is a row in every check table below; the
+  app also hides those controls when `GET /api/v1/me` says `"origin": "lan"`, but the server never
+  relies on that. A question asked from a `lan` session makes no change on its own: every write
+  its tools would make needs a confirmation, which that session cannot give, so the tool returns
+  the fixed "unavailable here" result (next rule).
+- **A confirmation the asking interface cannot show (S12).** A chat tool that needs a confirmation
+  the interface that asked cannot show (a `lan` session; a terminal with no person at it) returns a
+  fixed "unavailable here" tool result. Nothing is held, and the model is told only that fixed
+  result.
 - **Bodies.** A `POST` body is one JSON object with exactly the fields listed for its route. A
   missing field, a wrong type, an unknown field or a value out of range is `400 invalid_input` with
   a fixed sentence, and nothing is read or written first. (`POST /api/v1/session` keeps its APP-1
@@ -219,9 +247,42 @@ AD-36 section 4's "Chat" and "Approve" (AD-38 section 4).
 - **IDs in paths** are checked for shape before any read: `turn_` and 1 to 18 digits for a turn; 1
   to 80 characters of `A-Z a-z 0-9 _ -` for an action or a confirmation. A bad shape and an unknown
   ID give the same `404`.
-- **Statuses.** These routes also use 202 (a question was stored), 409 with `permission_denied` or
-  `ambiguous` as well as `stale_revision`, 410 `approval_expired` and 429 `rate_limited`. The app
-  branches on `error.category`, never on the status or the message.
+- **Statuses and reasons.** These routes also use 202 (a question was stored), 403
+  `permission_denied` (a `lan` session, a secret-shaped text), 408, 409 with `permission_denied`,
+  `ambiguous` or `stale_revision`, 410 `approval_expired` and 429 `rate_limited`. Where a category
+  alone does not say what to do, the error carries `error.reason`, one of a closed set:
+  `lan_read_only`, `secret_shaped`, `hourly_cap`, `interface_cap`, `queue_full`, `session_rate`,
+  `code_rate`, `too_many_codes`, `already_decided`, `hash_mismatch`, `superseded_or_decided`,
+  `recovery_hold`, `tap_item`. The app branches on `error.category` and `error.reason`, never on the
+  status or the message.
+
+  ```json
+  {"schema": 1, "error": {"category": "rate_limited", "reason": "queue_full", "message": "Five questions are already waiting. Wait for an answer first."}}
+  ```
+- **Repeats are answered, not refused (S4, S7).** A request repeated by the same session after it
+  succeeded (a lost answer, a double tap) gets `200` with `"repeated": true` and the first outcome,
+  never a 409. A real refusal never carries `repeated`.
+- **Idempotency records keep no text (S5).** The record behind a `client_id` keeps the `client_id`,
+  a SHA-256 of the text and the outcome (`executed`, `category`, the `turn_id` of a question). It
+  never keeps command text; a question's text is kept only in the conversation itself. Records
+  live 24 hours.
+- **Secret-shaped text is refused before it is stored or reaches a model (S5).** Before the server
+  stores app or terminal text, or passes it to a model, a structural check looks for three shapes
+  and refuses the whole text with `403 permission_denied`, `error.reason: "secret_shaped"`:
+  - `/approve <id> sha256:<64 hex> <nonce>` anywhere in the text;
+  - a bare `sha256:` followed by 64 hex characters;
+  - a `/sites confirm <code>` line.
+
+  This is a structural secret-shape check of the same kind as detect-secrets, not routing of
+  natural language: it never decides what the owner meant, only that a credential-shaped token
+  must not be stored. Nothing is stored and nothing is logged. The one shape that passes is a
+  terminal session's bare `/approve` command (see the chat route).
+- **Rate limits (S8).**
+  - Questions: the owner's hourly cap (`PA_ASK_RATE_PER_HOUR`, 20 by default, shared by all three
+    interfaces through the database); within it, the app and the terminal together at most half
+    (10 of 20); and at most 5 app and terminal questions queued at once.
+  - Each session: at most 20 `POST` requests a minute (`429`, `session_rate`).
+  - Polling is outside every cap: a `GET` never counts as a question or a `POST`.
 - **Polling, not streaming.** A queued question's reply and its activity are read by polling
   `GET /api/v1/chat/turns/{turn_id}`. Streaming was considered and not taken:
   - a browser `EventSource` cannot send `Authorization: Bearer`, and AD-36 section 3 rules out both
@@ -233,21 +294,48 @@ AD-36 section 4's "Chat" and "Approve" (AD-38 section 4).
   stops at a final state. A poll is a read: it never stores an owner question, never wakes the ask
   step and never calls a model (R3).
 - **Never in any response**, besides the list in the rules above:
-  - a confirmation-book code (a held edit's or a site change's), a `/sites confirm` line, or a
-    calendar or proposal button token;
+  - a confirmation-book code (a held edit's, a site change's, a skill's, a workflow's, a source's),
+    a `/sites confirm` line, or a calendar or proposal button token;
   - the private one-use line a chat turn sends as its own message;
-  - an `Approve:` or `/approve` line in a chat reply, a command reply or an activity line.
+  - an `Approve:` or `/approve` line in a chat reply, a command reply or an activity line;
+  - the SHA-256 of an app confirmation code.
 
-  A payload hash is not a secret (the Telegram approve line shows it) and is returned where named.
-- **Text the server returns** (the owner's question, John's reply, previews, citation labels,
-  command replies) is plain strings, rendered only as text, never as HTML.
+  A payload hash or a change digest is not a secret (the Telegram approve line shows the hash) and
+  is returned where named.
+- **Text the server returns** is plain strings, rendered only as text, never as HTML.
   - The owner's question and John's stored reply are the owner's own conversation and are shown
     whole, as the terminal session shows them: minimal replies change what Telegram sends, not the
     stored conversation.
+  - Command replies follow minimal replies exactly as Telegram's do (S7): with the setting on,
+    `/tasks`, `/why`, `/status` and the others hide titles and quotes.
   - Citation labels follow the untrusted-text rule above: `null` under minimal replies.
-  - **Approval and confirmation card previews are always shown**, minimal replies or not. Code
-    renders them from the typed payload, never from model text, and the owner must never approve
-    or confirm unseen (AD-38 H0 clarification 6).
+  - **Card previews are typed parts, always shown** (S6, AD-38 H0 clarification 6). See
+    [Previews](#previews-typed-parts-s6).
+
+### Previews: typed parts (S6)
+
+Every approval and confirmation card carries `preview`: a list of parts, rendered by code at read
+time from the stored typed payload, never from model prose, and shown whatever the minimal-replies
+setting says, so the owner never approves or confirms unseen.
+
+```json
+"preview": [
+  {"t": "fixed",  "origin": null,          "text": "Move ",                         "altered": false},
+  {"t": "quoted", "origin": "third_party", "text": "Team sync",                     "altered": false},
+  {"t": "fixed",  "origin": null,          "text": " from Tue 24 Nov 14:00 to 15:00", "altered": false}
+]
+```
+
+- `t: "fixed"`: text code wrote (labels, verbs, times and amounts formatted from typed values);
+  `origin` is `null`.
+- `t: "quoted"`: a value that came from somewhere else, with its `origin`: `third_party` (another
+  person's message, an invite, a page), `model` (a value the model filled into a typed field, such
+  as an event title it proposed) or `owner` (the owner's own words). The app boxes a quoted part so
+  it reads as quoted, and may cut it visually; the server cuts it at 200 characters.
+- `altered: true` when cleaning dropped characters from that part (control or invisible characters,
+  a cut at the limit). The app shows that the value was changed.
+- Every field the provider will receive appears in the preview as a part, or is fixed by code (a
+  constant of the capability). H1b proves it with a test over every capability's payload.
 
 ### Chat (H1a; commands H1c)
 
@@ -259,58 +347,92 @@ One line the owner typed.
 {"client_id": "2f1c9a4e-6b0d-4c47-9a53-0d6f1d2a9b7e", "text": "When is my flight to Lisbon?", "language": "pt"}
 ```
 
-- `client_id`: a UUID the app makes for this message (36 characters, lowercase hex and hyphens). A
-  retry of the same message after a lost answer sends the same `client_id` and gets the same turn,
-  so nothing is asked twice. It is an idempotency key only: the server derives the transport
-  message ID from it and the session's interface. It never names an owner, a chat or a turn.
+- `client_id`: a UUID the app makes for this line (36 characters, lowercase hex and hyphens). A
+  retry after a lost answer sends the same `client_id`. It is an idempotency key only. The server
+  derives the transport message ID from it with the interface as a prefix, `app:<client_id>` or
+  `terminal:<client_id>`, for the audit trail (S10). It never names an owner, a chat or a turn.
 - `text`: 1 to 4,096 characters (`MAX_TURN_CHARS`), no NUL.
 - `language`: `"en"`, `"pt"` or `null`, the language the app is shown in. It picks the language of
   code-written fixed lines (the stale-question apology, a "could not finish" line), as Telegram's
   `language_code` does (H1a: "the language from the transport"). It never changes identity, policy
   or what the model may do.
 
+The server handles a line in this order; the first step that answers ends it.
+
+| # | Step | Answer |
+|---|---|---|
+| 1 | the session's `POST` rate | 429 `rate_limited`, `session_rate` |
+| 2 | the body's shape | 400 `invalid_input` |
+| 3 | this `client_id` was seen: the same text hash | the first outcome with `"repeated": true` (below) |
+| 3 | this `client_id` was seen: another text hash | 409 `ambiguous` |
+| 4 | an **app** session's line is the bare `/approve` command, by the router's parsed kind | the command refusal of R4's named exception (below) |
+| 5 | secret-shaped text, unless it is a **terminal** session's bare `/approve` command | 403 `permission_denied`, `secret_shaped`; nothing stored |
+| 6 | a command: see **A command** | 200, or 403 `lan_read_only` for a `lan` session's command with an effect |
+| 7 | a question: see **Anything else is a question** | 202, or 429 for a cap |
+
 **A command** (a line the owner router reads as a command: it starts with `/`) runs at once
 through the same `OwnerRouter` and command handler as Telegram and the terminal. It is not a
 conversation turn. R4 applies: the same reply and the same refusal category in all three
-interfaces, proven by the parity test (H1c).
+interfaces, proven by the parity test (H1c), except for the two named exceptions below.
 
 ```json
-{"schema": 1, "kind": "command", "executed": true, "category": null, "reply": "Done: Pay the electricity bill."}
+{"schema": 1, "kind": "command", "executed": true, "category": null, "reason": null, "repeated": false, "reply": "Done: Pay the electricity bill."}
 ```
 
-- `200` always. `executed: false` with a `category` is a refusal the router answered (no task with
-  that ID, a wrong state, `stale_revision`): an answer, not an HTTP error. `reply` is the router's
-  code-written reply, plain text.
-- A reply that would carry a one-use code carries none. Today that is `/sites add` and
-  `/sites remove`: the proposal is listed in `GET /api/v1/confirmations` (kind `site`) and
-  confirmed there.
+- `200`. `executed: false` with a `category` is a refusal the router answered (no task with that
+  ID, a wrong state, `stale_revision`): an answer, not an HTTP error. `reply` is the router's
+  code-written reply, plain text, with minimal replies applied (S7).
+- **A repeated command** (same `client_id`, same text hash) is not run again: `200` with
+  `"repeated": true`, the first `executed` and `category`, and `"reply": null` (the idempotency
+  record keeps no text). A real refusal always has `"repeated": false`.
+- **A `lan` session** (S1) runs only commands whose parsed kind is in the read-only set (the
+  listings and views: `/tasks`, `/why`, `/inbox`, `/status`, `/sources`, `/skills` and `/sites`
+  without a subcommand, `/help`). Any other command answers `403 permission_denied`,
+  `lan_read_only`. The set is a fixed list of router kinds, and an unlisted kind is refused.
+- A reply that would carry a one-use code carries none. `/sites add` and `/sites remove` make a
+  proposal that is listed in `GET /api/v1/confirmations` (kind `site`) and confirmed there with a
+  code.
 - Only the router's grammar runs here. The `john` verbs outside it (`onboard`, `pairing`, `doctor`,
   `skin`, `service`, `reissue` and the other setup and admin verbs) are not commands of this route
   and get the router's unknown-command reply, as in Telegram. Memory export is never run from the
   API.
-- **A pasted `/approve` line: a named exception to R4** (AD-38 H0 clarification 4).
+- **Named exception to R4, 1: a pasted `/approve` line** (AD-38 H0 clarification 4).
   - In an **app** session, a line the router's grammar reads as the exact
     `/approve <action> <hash> <nonce>` command is refused before it runs:
 
     ```json
-    {"schema": 1, "kind": "command", "executed": false, "category": "permission_denied", "reply": "Approve it with the code on the approval card."}
+    {"schema": 1, "kind": "command", "executed": false, "category": "permission_denied", "reason": null, "repeated": false, "reply": "Approve it with the code on the approval card."}
     ```
 
     Nothing is approved, and the line is never echoed, logged or stored. Accepting it would put a
     nonce in a request body, sent as plain HTTP from a phone (AD-36 section 3, known limit).
-  - A **terminal** session keeps accepting it as the owner's own exact approval, decided once
-    whichever interface spends it (R5.1). It is never echoed, logged or stored in the
-    conversation.
+  - A **terminal** session keeps accepting the bare command as the owner's own exact approval,
+    decided once whichever interface spends it (R5.1). It is never echoed, logged or stored in the
+    conversation. A line with an `/approve` line embedded in other text is refused by step 5 in
+    both interfaces.
+- **Named exception to R4, 2: changes that widen what John reaches or keeps, or erase, need a
+  code in the app** (S2). In an **app** session these commands are not run at once:
+  `/forget chat confirm`, `/skills enable <name>`, `/skills learning on`, and every `/sites`
+  subcommand (`/sites add` and `/sites remove` make a `site` item; `/sites refresh` is held as a
+  `command` item; `/sites confirm <code>` is refused by step 5). The server holds the exact parsed
+  command as a confirmation item with `"confirm_with": "code"` and answers:
 
-**Anything else is a question.** The server stores it as an owner turn in the one owner-wide
-conversation (`ConversationLog.record_owner_message`), with the resource of the session's
-interface: `APP_CHAT_ID = "john-app"` for an app session, `CLI_CHAT_ID = "john-cli"` for a terminal
-session. Then it calls `wake_ask()`. The supervisor's one chat agent configuration answers it under
-the model lock, with the same budget, taint and reply rules as a Telegram turn (R1, R3). The reply
-is stored and read back by the app; it is never sent to Telegram (R2).
+  ```json
+  {"schema": 1, "kind": "held", "confirmation_id": "cnf_9Rt...", "repeated": false, "reply": "Confirm it on the card with a code."}
+  ```
+
+  The owner confirms it in `POST /api/v1/confirmations/{id}` with an app confirmation code. A
+  terminal session runs these commands as Telegram does (R4).
+
+**Anything else is a question.** The server checks the caps, then stores it as an owner turn in
+the one owner-wide conversation (`ConversationLog.record_owner_message`), with the resource of the
+session's interface: `APP_CHAT_ID = "john-app"` for an app session, `CLI_CHAT_ID = "john-cli"` for
+a terminal session. Then it calls `wake_ask()`. The supervisor's one chat agent configuration
+answers it under the model lock, with the same budget, taint and reply rules as a Telegram turn
+(R1, R3). The reply is stored and read back by the app; it is never sent to Telegram (R2).
 
 ```json
-{"schema": 1, "kind": "question", "turn_id": "turn_215", "state": "queued", "poll_after_ms": 1000}
+{"schema": 1, "kind": "question", "turn_id": "turn_215", "state": "queued", "repeated": false, "poll_after_ms": 1000}
 ```
 
 - `202`. `state` is the turn's state now: `queued` for a new question.
@@ -318,14 +440,19 @@ is stored and read back by the app; it is never sent to Telegram (R2).
   one turn at a time per owner, in the order the questions were stored, from all three interfaces,
   as Telegram's questions are answered today. A question sent while an earlier one is unanswered
   is stored all the same, and its state is `queued` until John answers it.
-- The same `client_id` with the same text returns the same `turn_id` (`202`), whatever state the
-  turn is in by then.
+- A repeated question (same `client_id`, same text hash) returns the same `turn_id` with
+  `"repeated": true` (`202`), whatever state the turn is in by then.
+- A question from a `lan` session is allowed (S1); its turn makes no change on its own.
 
-| Status | Category | When |
+| Status | Category, reason | When |
 |---|---|---|
 | 400 | `invalid_input` | the body is not as above; the text is empty, too long or has a NUL; the message was forgotten since |
+| 403 | `permission_denied`, `secret_shaped` | the text holds a secret shape (step 5). Nothing was stored |
 | 409 | `ambiguous` | this `client_id` was already used with other text |
-| 429 | `rate_limited` | the owner's hourly question cap (`PA_ASK_RATE_PER_HOUR`, shared by all three interfaces through the database), the only refusal for asking. Nothing was stored |
+| 429 | `rate_limited`, `hourly_cap` | the owner's hourly cap. Nothing was stored |
+| 429 | `rate_limited`, `interface_cap` | the app and the terminal together already asked 10 questions this hour. Telegram can still ask |
+| 429 | `rate_limited`, `queue_full` | 5 app and terminal questions are already queued |
+| 429 | `rate_limited`, `session_rate` | this session sent more than 20 `POST` requests in a minute |
 | 503 | `source_unavailable` | John cannot store the question now (starting or stopping, or the store busy) |
 
 #### `GET /api/v1/chat/turns/{turn_id}`
@@ -341,6 +468,8 @@ One owner turn and its reply, from any interface (one conversation per owner, R1
  "activity": null, "poll_after_ms": null}
 ```
 
+- The turn must be an owner turn (`role = 'owner'`, S9). The ID of a reply row, an unknown ID or
+  another owner's turn is `404`.
 - `interface` is `telegram`, `terminal` or `app` (`OwnerInterface`), derived by code from the
   question's stored resource (`pa.memory.conversation.interface_of`). A reply's interface is its
   question's.
@@ -373,7 +502,6 @@ One owner turn and its reply, from any interface (one conversation per owner, R1
   `null` until H2b lands.
 - `poll_after_ms`: how long the app waits before polling this turn again. 1,000 while queued in
   the first two minutes, 3,000 until ten minutes, 10,000 after; `null` in a final state.
-- `404` for an unknown turn ID or another owner's.
 
 #### The activity line (H2b)
 
@@ -383,8 +511,9 @@ One owner turn and its reply, from any interface (one conversation per owner, R1
 {"stage": "tool", "tool": "calendar", "calls_used": 2, "calls_cap": 8, "seconds": 4.1, "since": "2026-11-25T09:14:05Z"}
 ```
 
-- `stage` is one of `waiting` (stored; an earlier question or background work holds the model), `model`
-  (a model call is running), `tool` (a tool is running), `writing` (the reply is being stored).
+- `stage` is one of `waiting` (stored; an earlier question or background work holds the model),
+  `model` (a model call is running), `tool` (a tool is running), `writing` (the reply is being
+  stored).
 - `tool` is set only for `stage: "tool"`: one of `calendar`, `tasks`, `notes`, `memory`, `search`,
   `web`, `flights`, `sites`, `skills`, `other`.
 - `calls_used` and `calls_cap` are the episode's model calls (cap 8); `seconds` is its active time
@@ -402,106 +531,177 @@ The conversation for the chat screen's history.
 {"schema": 1, "turns": [{"...": "turn objects as above, without activity and poll_after_ms"}], "more": true}
 ```
 
-- Every owner turn of the owner's conversation, from all three interfaces, each labelled with its
-  `interface`; oldest first within the page.
+- Every owner turn (`role = 'owner'`) of the owner's conversation, from all three interfaces, each
+  labelled with its `interface`; oldest first within the page.
 - `limit` is 1 to 50 (default 20). Without `before`, the newest turns; with it, the turns older
   than that one. `more` says whether older turns exist. A bad `limit` or `before` is `400`.
 - `/new` starts a new session but hides nothing here.
 
-### Confirmations and held edits (H1b; R5.2, R5.3)
+### The app confirmation code (H1b; R5.1, S2, S11)
+
+One mechanism makes an approval, and every change that widens what John reaches or keeps or that
+erases, a deliberate typed act: the owner asks for a code on the card, reads it there and types it
+back. It serves `POST /api/v1/approvals/{action_id}/code` and
+`POST /api/v1/confirmations/{id}/code`.
+
+```json
+{"schema": 1, "subject": "act_...", "code": "K7Q-4MZ", "expires_at": "2026-11-25T09:16:02Z"}
+```
+
+- **The code.** 6 characters drawn with `secrets.choice` from `ABCDEFGHJKMNPQRSTUVWXYZ23456789`
+  (no 0, O, 1, I or L), shown as `XXX-XXX`. Typed back, case, spaces and hyphens are ignored.
+- **Its binding.** The subject (an action ID or a confirmation ID), the payload hash or digest the
+  app sent (which must be the subject's own), and **this session**. The session binding is
+  `pa.appserver`'s: the app and the terminal both act as `cli`, so the channel alone cannot tell
+  them apart.
+- **Its life.** Two minutes, or until the subject's own window ends if that is sooner. Used once.
+- **How many.** At most one live code per subject and session: a new one replaces the old, which
+  stops working. At most 5 live codes per session (`429 rate_limited`, `too_many_codes`) and at
+  most 10 issued per session in 10 minutes (`429 rate_limited`, `code_rate`).
+- **Its storage.** Only its SHA-256, in the server's memory, compared in constant time. The hash is
+  never serialised: never logged, written to disk, put in a response or shown in a `repr`.
+- **When it ends.** It is purged on a decision about its subject in any interface, a deny or a No,
+  its expiry, sign-out, the third wrong try, an erasure of the source or chat its subject came from
+  (S12), and a restart.
+- **Concurrency (S4).** One lock guards the store: the wrong-try counter and the spend. The spend
+  removes the code atomically before the change is made, so two requests with the right code give
+  one change. A second request from the same session for the same subject, while the first is
+  being made, waits for it (at most 5 seconds) and gets its result with `"repeated": true`.
+- **Never for a `lan` session** (S1): `403 permission_denied`, `lan_read_only`.
+- **It is never** the nonce, a part of it or a button token, and nothing about it helps anyone build
+  the `/approve` line.
+- **What it is for.** It is a deliberate-act check, not a second factor. It makes the change a typed
+  act per card, bound to that card and that session, for two minutes. A script holding the session
+  token could read it like the page does; keeping scripts out of the page is the session token's
+  job (the CSP, text-only rendering, the origin rule).
+
+### Confirmations (H1b; R5.2, R5.3, S2, S12)
 
 #### `GET /api/v1/confirmations`
 
-Everything waiting for the owner's Yes or No, whichever interface asked.
+Every change waiting for the owner's Yes or No, whichever interface asked.
 
 ```json
 {"schema": 1, "items": [
-  {"id": "cnf_7Qx...", "kind": "edit", "asked_in": "telegram", "turn_id": "turn_212", "task_id": "obl_...",
-   "preview": "Move the reminder of #3f2a9c to Fri 27 Nov 09:00", "digest": "sha256:...", "expires_at": "2026-11-25T09:24:00Z"},
-  {"id": "act_...", "kind": "calendar", "asked_in": "app", "turn_id": "turn_214", "task_id": null,
-   "preview": "Add 'Dentist' on Mon 30 Nov 10:00", "digest": "sha256:...", "expires_at": "2026-11-25T09:26:00Z"},
-  {"id": "cnf_2Lm...", "kind": "site", "asked_in": "terminal", "turn_id": null, "task_id": null,
-   "preview": "Add docs.example.org to trusted sites", "digest": "sha256:...", "expires_at": "2026-11-25T09:30:00Z"}
+  {"id": "cnf_7Qx...", "kind": "edit", "confirm_with": "tap", "asked_in": "telegram", "turn_id": "turn_212",
+   "task_id": "obl_...", "preview": [{"t": "fixed", "origin": null, "text": "Move the reminder of #3f2a9c to Fri 27 Nov 09:00", "altered": false}],
+   "digest": "sha256:...", "expires_at": "2026-11-25T09:24:00Z"},
+  {"id": "cnf_2Lm...", "kind": "site", "confirm_with": "code", "asked_in": "terminal", "turn_id": null,
+   "task_id": null, "preview": [{"t": "fixed", "origin": null, "text": "Add to trusted sites: ", "altered": false},
+                                {"t": "quoted", "origin": "owner", "text": "docs.example.org", "altered": false}],
+   "digest": "sha256:...", "expires_at": "2026-11-25T09:30:00Z"}
 ]}
 ```
 
-- `kind`:
-  - `edit`: a task or note change asked for in a chat turn that read other people's text, held for
-    the owner (D4.20);
-  - `site`: a trusted-site change (D5.7);
-  - `calendar`: a calendar write from a chat turn that read other people's text, or the delete of
-    an event with guests (a `confirm_token` action, AD-30).
+- `kind`, the complete list (S12), with how each is confirmed in an API session:
+
+  | `kind` | What is held | `confirm_with` |
+  |---|---|---|
+  | `edit` | a task or note change asked for in a chat turn that read other people's text (D4.20) | `tap` |
+  | `calendar` | a calendar write from a chat turn that read other people's text, or the delete of an event with guests (a `confirm_token` action, AD-30) | `tap` |
+  | `site` | a trusted-site change (D5.7): wider egress | `code` |
+  | `command` | an app command held by R4's named exception 2 (`/forget chat confirm`, `/skills enable`, `/skills learning on`, `/sites refresh`) | `code` |
+  | `skill_write` | a chat skill write held for the owner (AD-30 section 14). AD-33 superseded it, so none is listed while chat skill writes stay off | `code` |
+  | `workflow_on` | switching on a tested workflow (AD-33 part 2): wider egress | `code` |
+  | `source_disconnect` | disconnecting a source and what it erases (D11.7b) | `code` |
+  | `skill_undo` | removing a skill John learned (AD-33 Undo); it narrows what John keeps | `tap` |
+
+- `confirm_with` is set by the server from `kind`; the app follows it. A terminal session uses the
+  same rule through the API: it prints the code and reads it back, as its approve-by-ID does.
 - `id` is an opaque server handle. It is never the code the Telegram buttons carry or that
   `/sites confirm` takes, and the app never parses it.
 - `asked_in` is the interface where the change was asked (`OwnerInterface`); `turn_id` the chat
-  turn that held it, or `null` (a command); `task_id` the task it changes, or `null`.
-- `preview` is rendered by code from the held change's typed fields (untrusted parts cleaned,
-  never model text). It is always present, minimal replies or not.
+  turn that held it, or `null` (a command or a background step); `task_id` the task it changes, or
+  `null`.
+- `preview` is a list of typed parts ([Previews](#previews-typed-parts-s6)), always present.
 - `digest` names the exact held change (for `calendar`, the action's payload hash). The app sends
-  it back with the answer, so what runs is what the owner saw.
-- An item can go at any time: answered in another interface, expired, or forgotten by a restart.
-  The list is the truth. The app reads it again after every answer, and when a turn named in
-  `turn_id` reaches a final state.
+  it back, so what runs is what the owner saw.
+- An item can go at any time: answered in another interface, expired, purged by an erasure, or
+  forgotten by a restart (surviving one is optional). The list is the truth. The app reads it
+  again after every answer, and when a turn named in `turn_id` reaches a final state.
+
+#### `POST /api/v1/confirmations/{id}/code`
+
+```json
+{"digest": "sha256:..."}
+```
+
+Answers the [app confirmation code](#the-app-confirmation-code-h1b-r51-s2-s11), with `subject`
+the confirmation ID. Refusals: as rows 1 to 7 of the table below, plus `409 permission_denied`,
+`tap_item` for an item confirmed with a tap, and the two `429`s of the code.
 
 #### `POST /api/v1/confirmations/{id}`
 
 ```json
-{"answer": "yes", "digest": "sha256:..."}
+{"answer": "yes", "digest": "sha256:...", "code": "K7Q4MZ"}
 ```
 
-`answer` is `"yes"` or `"no"`.
+- `answer` is `"yes"` or `"no"`. `code` is required for a `yes` to an item with
+  `"confirm_with": "code"`, and refused (`400`) in every other case. A No needs no code: it changes
+  nothing.
 
 ```json
-{"schema": 1, "id": "cnf_7Qx...", "outcome": "done", "reply": "Reminder moved to Fri 27 Nov 09:00."}
+{"schema": 1, "id": "cnf_7Qx...", "outcome": "done", "repeated": false, "reply": "Reminder moved to Fri 27 Nov 09:00."}
 ```
 
-- `outcome`: `done` (the held edit or site change was applied), `approved` (the calendar write was
-  approved and goes out through the action path; its result shows in the reply record or the
-  task's `actions`), `declined` (nothing changed).
+- `outcome`: `done` (the held change was applied), `approved` (the calendar write was approved and
+  goes out through the action path; its result shows in the reply record or the task's `actions`),
+  `declined` (nothing changed).
 - `reply` is the code-written result line, plain text.
 - **Bound to the owner and the change, once (R5.3).** A change held in one interface can be
-  confirmed in any other. The first answer wins and ends the others. Surviving a restart is
-  optional.
-- **A site change in the app is a tap plus `digest`.** Telegram's rule of typing the code back
-  (D5.7) is replaced in the app by the tap and the digest, because the app is an authenticated
-  owner session (as the terminal's y/N is). The code never leaves the server.
-- A calendar `yes` makes the server issue the app's own confirmation token for that action and
-  spend it in the same request (R5.2: each interface issues its own token, a new one supersedes
-  the old, one decision ends the others). The token never leaves the server. The app and the
-  terminal both act as `cli`, so the channel alone cannot tell them apart; `pa.appserver` binds the
-  app's token to the app session.
+  confirmed in any other. The first answer wins and ends the others.
+- **A site change, like every `code` kind, needs the typed code** (S2). It widens what John reaches,
+  so the app confirms it with the same session-bound, once-only code as an approval card; that is
+  the app's form of Telegram's type-the-code-back (D5.7). The book's own code never leaves the
+  server. The tap stays for `edit`, `calendar` and `skill_undo`.
+- **A calendar `yes`** mints the app's own confirmation token for the action and spends it in one
+  writer transaction (R5.2). Nothing is superseded before that decision; Telegram's buttons keep
+  working until it is recorded. The token never leaves the server.
+- **Mode separation (S3).** This route answers `404` for the ID of an `exact` action (a background
+  proposal is approved only through `POST /api/v1/approvals/{action_id}`).
 
-| Status | Category | When |
+The checks run in this order. The first that fails answers, and nothing after it runs.
+
+| # | Check | Refusal |
 |---|---|---|
-| 400 | `invalid_input` | the body is not as above |
-| 404 | `invalid_input` | unknown ID, another owner's, or one the server no longer holds |
-| 409 | `stale_revision` | `digest` is not the held change (a newer proposal replaced it), or the task or note changed since it was held. Nothing ran |
-| 409 | `permission_denied` | already answered, in this or another interface |
-| 410 | `approval_expired` | past `expires_at` (ten minutes for an edit or a site change; the token's life for a calendar write) |
-| 503 | `source_unavailable` | John is starting or stopping, or the store is busy |
+| 1 | the body and the `id` have the right shape | 400 `invalid_input` / 404 |
+| 2 | the session's origin is `loopback` | 403 `permission_denied`, `lan_read_only` |
+| 3 | the item exists, is this owner's and is not an `exact` action | 404 `invalid_input` |
+| 4 | this session already answered it | `200` with `"repeated": true` and the first outcome |
+| 5 | it was not answered in another session or interface | 409 `permission_denied`, `already_decided` |
+| 6 | it has not expired | 410 `approval_expired` (ten minutes for a book item; the token's life for a calendar write) |
+| 7 | `digest` is the held change's (not replaced by a newer proposal) | 409 `stale_revision` |
+| 8 | for a `yes` to a `code` kind: the code checks of the approval table, rows 7, 8 and 10 | 400 `invalid_input` / 410 `approval_expired` |
+| 9 | the item is removed from the book atomically, under the book's lock (S4); a second request finds it gone and is answered by row 4 or 5 | — |
+| 10 | the change is applied after the removal; a task or note that changed since it was held is not touched | 409 `stale_revision` |
+| — | John is starting or stopping, or the store is busy | 503 `source_unavailable` |
 
 ### Exact approval of a background proposal (H1b, R5.1)
 
 A proposal John made in the background (a calendar move it prepared, for example) is an `exact`
 action. It is approved only by the exact one-use approval of its action ID, payload hash and
 nonce, decided once whichever interface spends it (R5.1). The app never sees the nonce and never
-reissues one. It uses an **app confirmation code**: the owner asks for a code on the approval card,
-reads it there and types it back; only then does the server submit the exact approval through the
-router. There is no one-tap approve.
+reissues one. It uses an [app confirmation code](#the-app-confirmation-code-h1b-r51-s2-s11); only
+after the code checks does the server make the exact approval. There is no one-tap approve.
 
-**How the server spends the exact approval** (AD-38 H0 clarification 1). The clear nonce is kept
-only while the approval request is unsent; after that the database holds only its hash. So:
+**How the server makes the exact approval** (AD-38 H0 clarification 1, S3, S11). Both paths run at
+the last check of the table below, in one writer transaction:
 
-- while the request notice is still unsent, the server submits the stored `/approve` line;
-- otherwise, it spends a one-use token it minted when it issued the app code, in the AD-30 12.2
-  button form, bound to the action ID, the payload hash, the owner and the channel. Minting it
-  supersedes the action's Telegram Confirm button; the typed Telegram line keeps working until one
-  decision is recorded.
+- **the stored line,** only while the approval request notice is unsent and `_verified_line`
+  confirms that the stored line's payload hash and nonce digest are the action's: the server
+  submits that `/approve` line through the router;
+- **otherwise, a token minted at spend time** (the request was sent, or `john reissue` replaced the
+  nonce): a new `ApprovalService` method mints a one-use `cli`-channel token in the AD-30 12.2
+  button form, bound to the action ID, the payload hash, the owner and the channel, and spends it
+  in the same transaction. There is no standing token: asking for a code supersedes nothing, and
+  Telegram's Confirm and Cancel buttons and its typed line keep working until one decision is
+  recorded.
 
-The `ApprovalService` entry point for `cli` in `exact` mode is H1b's change to
-`actions/approvals.py`, owned by the orchestrator. The one-use and payload-hash rules are
-unchanged: this is the approval AGENTS.md describes as "typed or given by the one-use button
-token".
+The method is H1b's change to `actions/approvals.py`, owned by the orchestrator. It takes a proof
+object that only the app-code verifier can build (S3). A policy test pins its one caller (the
+`POST /api/v1/approvals/{action_id}` handler) and that no agent, tool or MCP module can import it.
+The one-use and payload-hash rules are unchanged: this is the approval AGENTS.md describes as
+"typed or given by the one-use button token".
 
 #### `GET /api/v1/approvals/{action_id}`
 
@@ -510,15 +710,19 @@ The approval card of one action awaiting the owner's exact approval (an item of
 
 ```json
 {"schema": 1, "action_id": "act_...", "label": "Move a calendar event", "task_id": "obl_...",
- "preview": "Move 'Team sync' from 14:00 to 15:00 on Tue 24 Nov", "payload_hash": "sha256:...",
- "expires_at": "2026-11-25T09:24:00Z"}
+ "preview": [{"t": "fixed", "origin": null, "text": "Move ", "altered": false},
+             {"t": "quoted", "origin": "third_party", "text": "Team sync", "altered": false},
+             {"t": "fixed", "origin": null, "text": " from Tue 24 Nov 14:00 to 15:00", "altered": false}],
+ "payload_hash": "sha256:...", "expires_at": "2026-11-25T09:24:00Z"}
 ```
 
 - `label` is the capability's code label. `expires_at` is the action's own approval window.
-- `preview` is rendered by code from the action's typed payload, never from model text. Unlike the
-  inbox's, it is always present, minimal replies or not: the owner never approves unseen.
-- `404` for an unknown action, another owner's, or one not awaiting an exact approval. A
-  `confirm_token` calendar write is in `GET /api/v1/confirmations` instead.
+- `preview` is a list of typed parts ([Previews](#previews-typed-parts-s6)). Unlike the inbox's,
+  it is always present, minimal replies or not: the owner never approves unseen.
+- `404` for an unknown action, another owner's, or one not awaiting an exact approval. Mode
+  separation (S3): a `confirm_token` calendar write is `404` here and lives in
+  `GET /api/v1/confirmations`.
+- A `lan` session may read the card; it cannot act on it.
 
 #### `POST /api/v1/approvals/{action_id}/code`
 
@@ -526,33 +730,18 @@ The approval card of one action awaiting the owner's exact approval (an item of
 {"payload_hash": "sha256:..."}
 ```
 
-```json
-{"schema": 1, "action_id": "act_...", "code": "K7Q-4MZ", "expires_at": "2026-11-25T09:16:02Z"}
-```
+Answers the [app confirmation code](#the-app-confirmation-code-h1b-r51-s2-s11), with `subject`
+the action ID. Asking for a code supersedes nothing (S3).
 
-- The code is 6 characters from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no 0, O, 1, I or L), shown as
-  `XXX-XXX`. Typed back, case, spaces and hyphens are ignored.
-- It is bound to the action ID, the payload hash the app sent (which must be the action's) and
-  **this session**. The session binding is `pa.appserver`'s, since the app and the terminal both
-  act as `cli` and the channel alone cannot tell them apart. It lives two minutes, or until the action's own window ends if that is sooner,
-  and it is used once. A new code for the same action and session replaces the old one, which stops
-  working.
-- It is never the nonce, a part of it or a button token, and nothing about it helps anyone build
-  the `/approve` line.
-- The server keeps only its SHA-256, in memory, compared in constant time, and never logs it.
-  Signing out or a restart ends every code.
-- It is a deliberate-act check, not a second factor. It makes approving a typed act per card,
-  bound to that card and that session, for two minutes. A script holding the session token could
-  read it like the page does; keeping scripts out of the page is the session token's job (the CSP,
-  text-only rendering, the origin rule).
-
-| Status | Category | When |
+| Status | Category, reason | When |
 |---|---|---|
 | 400 | `invalid_input` | the body is not as above |
-| 404 | `invalid_input` | as for the card |
-| 409 | `permission_denied` | `payload_hash` is not the action's, or a decision was already recorded in any interface |
+| 403 | `permission_denied`, `lan_read_only` | a `lan` session ("Approve on the computer.") |
+| 404 | `invalid_input` | as for the card (a `confirm_token` action included) |
+| 409 | `permission_denied`, `hash_mismatch` | `payload_hash` is not the action's |
+| 409 | `permission_denied`, `already_decided` | a decision was already recorded, in any interface |
 | 410 | `approval_expired` | the action's own window has passed |
-| 429 | `rate_limited` | more than 10 codes asked by this session in 10 minutes |
+| 429 | `rate_limited`, `too_many_codes` or `code_rate` | the code's per-session limits |
 
 #### `POST /api/v1/approvals/{action_id}`
 
@@ -561,13 +750,10 @@ The approval card of one action awaiting the owner's exact approval (an item of
 ```
 
 ```json
-{"schema": 1, "action_id": "act_...", "state": "ready", "reply": "Approved. John AI will move 'Team sync' and tell you when the calendar shows it."}
+{"schema": 1, "action_id": "act_...", "state": "ready", "repeated": false, "reply": "Approved. John AI will move 'Team sync' and tell you when the calendar shows it."}
 ```
 
 - The body has exactly these two fields; a nonce is never accepted here.
-- Only after every check below passes does the server submit the exact approval of this action ID
-  and payload hash through the owner router, as the owner's decision on the `cli` channel. It is
-  decided once, whichever interface spends it first.
 - `state: "ready"` means approved. The dispatch and its receipt follow in the supervisor; the
   outcome shows in the task's `actions` (`GET /api/v1/tasks/{id}`).
 
@@ -575,17 +761,20 @@ The checks run in this order. The first that fails answers, and nothing after it
 refusal has a fixed sentence; a missing code and a wrong code share one, so no answer says whether
 another session holds a code.
 
-| # | Check | Refusal | The code afterwards |
+| # | Check | Answer | The code afterwards |
 |---|---|---|---|
 | 1 | the body and the `action_id` have the right shape | 400 `invalid_input` / 404 | untouched |
-| 2 | the action exists, is this owner's and is an `exact` action | 404 `invalid_input` | untouched |
-| 3 | it still awaits approval: no decision recorded, not cancelled. **A replayed code** finds the decision its first use recorded | 409 `permission_denied` | spent |
-| 4 | the action's own window is open | 410 `approval_expired` | spent |
-| 5 | this session holds a live code for this action. **A code issued to another session** is not this session's: it is refused as a wrong code, and the other session's code stays usable | 400 `invalid_input` | the other session's: untouched |
-| 6 | the code's two minutes have not passed. **An expired code** (ask for a new one; the action's own window is untouched) | 410 `approval_expired` | spent |
-| 7 | `payload_hash` equals the hash the code was issued for and the action's. **A wrong hash** (open the card again and ask for a new code) | 409 `permission_denied` | spent |
-| 8 | the typed code matches, compared in constant time. **A wrong code** | 400 `invalid_input` | counts; the third wrong try voids it |
-| 9 | the router records the approval | its refusal, typed: 409 `stale_revision` (the task moved on and the action was cancelled), 410 `approval_expired`, 409 `permission_denied` (decided meanwhile, or a recovery hold) | spent |
+| 2 | the session's origin is `loopback` (S1) | 403 `permission_denied`, `lan_read_only` ("Approve on the computer.") | untouched |
+| 3 | the action exists, is this owner's and is an `exact` action; a `confirm_token` action is `404` (mode separation, S3) | 404 `invalid_input` | untouched |
+| 4 | **an identical retry**: this session's own approval of this action already went through (S4) | `200` with `"repeated": true` and the first result; the code is not checked again, its hash is gone | gone |
+| 5 | it still awaits approval: no decision recorded, not cancelled. **A replayed code** from another session finds the decision | 409 `permission_denied`, `already_decided` | purged |
+| 6 | the action's own window is open | 410 `approval_expired` | purged |
+| 7 | this session holds a live code for this action. **A code issued to another session** is not this session's: it is refused as a wrong code, and the other session's code stays usable | 400 `invalid_input` | the other session's: untouched |
+| 8 | the code's two minutes have not passed. **An expired code** (ask for a new one; the action's own window is untouched) | 410 `approval_expired` | purged |
+| 9 | `payload_hash` equals the hash the code was issued for and the action's. **A wrong hash** (open the card again and ask for a new code) | 409 `permission_denied`, `hash_mismatch` | purged |
+| 10 | the typed code matches, compared in constant time, under the store's lock. **A wrong code** | 400 `invalid_input` | counts; the third wrong try purges it |
+| 11 | the code is spent atomically under the lock (S4); a concurrent identical request waits and is answered by row 4 | — | spent |
+| 12 | the exact approval, by the stored verified line or a token minted and spent in one writer transaction | 409 `stale_revision` (the task moved on and the action was cancelled); 410 `approval_expired`; 409 `permission_denied`, `superseded_or_decided` (a decision landed after row 5, or `john reissue` replaced the nonce of the stored line); 409 `permission_denied`, `recovery_hold` | spent |
 
 #### `POST /api/v1/approvals/{action_id}/deny`
 
@@ -594,19 +783,21 @@ another session holds a code.
 ```
 
 ```json
-{"schema": 1, "action_id": "act_...", "state": "denied", "reply": "Not approved. John AI will not propose this again."}
+{"schema": 1, "action_id": "act_...", "state": "denied", "repeated": false, "reply": "Not approved. John AI will not propose this again."}
 ```
 
 The owner's standing No, exactly as `/deny <action>` through the router (H-11: the same change is
-not proposed again). No code: a denial sends nothing. Refusals as for the code request, without
-the 429.
+not proposed again). No code: a denial sends nothing. It purges every app code of the action.
+Refusals as rows 1 to 6 of the approval table (a `lan` session included); an identical retry by the
+same session is answered `200` with `"repeated": true`.
 
 #### `reissue` is never reachable from the API
 
 No route calls `ApprovalService.reissue` or `LocalOwnerChannel.reissue`, for an app session or a
 terminal session, and `reissue` is not in the router grammar the chat route runs. A new approve
 line stays a terminal verb (`john reissue`), run in the terminal's own process on the owner's
-screen. H1b adds a policy test that `pa.appserver` references neither.
+screen. The proof is behavioural (S3): a spy on `ApprovalService.reissue` is installed for the
+whole route test suite, and the suite fails if any request reaches it.
 
 ### The terminal session (H2a, R7)
 
@@ -628,26 +819,31 @@ activity line and the answer. There is never a second model user: `beside_run` i
   reverse.
 - `POST /api/v1/session` keeps its body, `{"code": "<one-time login code>"}`. The server looks for
   the code in both slots, and **the slot that holds it decides the session's interface**, written
-  into the session at redeem time. A field such as `interface` or `slot` in the body is ignored like
-  any other extra field. The answer gains the label:
+  into the session at redeem time. A field such as `interface`, `slot` or `origin` in the body is
+  ignored like any other extra field. The answer gains the labels:
 
   ```json
-  {"schema": 1, "token": "<session token>", "interface": "terminal"}
+  {"schema": 1, "token": "<session token>", "interface": "terminal", "origin": "loopback"}
   ```
-- `GET /api/v1/me` gains `"interface": "app"` or `"terminal"`: the calling session's.
-- A phone's device token (APP-4) is an `app` session.
-- A terminal session's token lives only in the terminal process's memory, is never written to
-  disk, and is signed out (`DELETE /api/v1/session`) when the terminal exits. Its time limits are
-  the APP-1 ones.
+- `GET /api/v1/me` gains `"interface"` (`app` or `terminal`) and `"origin"` (`loopback` or `lan`):
+  the calling session's.
+- A phone's device token (APP-4) opens an `app` session with origin `lan`.
+- **Terminal session limits (S10).** A terminal session ends after 12 hours idle and 24 hours in
+  all (an app session keeps the APP-1 limits). Its token lives only in the terminal process's
+  memory, is never written to disk, and is signed out (`DELETE /api/v1/session`) when the terminal
+  exits.
 
 #### What a terminal session does
 
 - Its questions are stored with `CLI_CHAT_ID`, so their interface is `terminal`: the reply is read
   in the terminal, and the stale apology goes only there (R2).
 - While `john run` runs, its commands go through the same chat route as its questions (R4, AD-38
-  H0 clarification 7), and a pasted `/approve` line is accepted there. The terminal-only verbs,
-  `reissue` and approving by ID with the code's last four characters stay in the terminal's own
-  process and never reach the API.
+  H0 clarification 7). The bare pasted `/approve` command is accepted; an `/approve` line embedded
+  in other text is refused before it is stored (S5). The commands of R4's named exception 2 run as
+  in Telegram. A `code` confirmation kind is confirmed with the code, which the terminal prints and
+  reads back.
+- The terminal-only verbs, `reissue` and approving by ID with the code's last four characters stay
+  in the terminal's own process and never reach the API.
 - **When the API is unavailable**, the terminal says so in one typed sentence
   (`source_unavailable`), never a traceback and never a second model:
   - no `listening.json`, or a process ID in it that is not running;
@@ -660,25 +856,42 @@ activity line and the answer. There is never a second model user: `beside_run` i
 
 ### Server notes for H1a to H2b (the orchestrator's; the app does not rely on them)
 
-- **H1a.** Turn reads join `source_events` on the turn's `event_id` for its resource and call
-  `interface_of`. `_fresh_questions`, `_answer_expired` and `unanswered` select by interface
-  instead of excluding `CLI_CHAT_ID`. `_answer` skips every Telegram send for a `terminal` or `app`
-  turn: the reply, the private line, confirmations, held edits and typing. App and terminal
-  questions join the one owner-first queue, oldest first, like Telegram's.
-- **H1b, the exact approval.** As "How the server spends the exact approval" above: the stored
-  line comes from the unsent notice (`build_inbox_view`), and the token from the new
-  `ApprovalService` entry point. The app codes and their session binding live in `pa.appserver`,
-  beside `Sessions`.
-- **H1c.** The pasted-`/approve` refusal for app sessions is decided on the router's parsed
-  command (its kind), never by matching the text.
-- **H1b, confirmations.** `ConfirmationBook` entries for held edits and site changes bind to
-  (owner, change digest) instead of (owner, channel, chat). The book's code stays on the server,
-  and `id` maps to the entry. Whether pending entries survive a restart is H1b's choice; the
-  contract allows either.
-- **H2a.** A second `LoginCodes` on `login-terminal.json`; `Sessions.open` records the interface
-  with the token's hash, and `Sessions.valid` returns it.
+- **H1a.**
+  - Turn reads require `role = 'owner'`, join `source_events` on the turn's `event_id` for its
+    resource and call `interface_of`.
+  - `_fresh_questions`, `_answer_expired` and `unanswered` select by interface instead of excluding
+    `CLI_CHAT_ID`. `_answer` skips every Telegram send for a `terminal` or `app` turn: the reply,
+    the private line, confirmations, held edits and typing. App and terminal questions join the one
+    owner-first queue, oldest first, like Telegram's.
+  - The secret-shape check, the caps (owner, app and terminal together, queue), the per-session
+    rate and the idempotency record run before `record_owner_message`. The transport message ID is
+    `app:<client_id>` or `terminal:<client_id>`.
+  - The session's origin is recorded with the turn, so the compose step applies the `lan` rule and
+    the "unavailable here" tool result.
+  - The guard counts received body bytes (chunked bodies included) and stops a body read after 10
+    seconds.
+- **H1b, approvals.** The new `ApprovalService` method (mint and spend in one writer transaction,
+  taking the verifier's proof object), its one-caller and no-import policy tests, the
+  mode-separation tests of both routes, the `reissue` spy over the whole route suite, the stored
+  line only after `_verified_line`, and the app-code store in `pa.appserver` beside `Sessions`,
+  with its lock, limits and purges.
+- **H1b, confirmations.** `ConfirmationBook` entries bind to (owner, change digest) instead of
+  (owner, channel, chat). `redeem` takes a lock and finds and removes the entry atomically; the
+  change is applied after the removal. The book and the code store are purged when the source or
+  chat a held item came from is erased. Concurrency tests cover two answers at once, two codes at
+  once and an identical retry. The preview test checks every capability's provider fields against
+  the preview parts.
+- **H1c.** The pasted-`/approve` refusal and R4's named exception 2 are decided on the router's
+  parsed command kind, never by matching text. The `lan` read-only set is a fixed list of router
+  kinds; an unlisted kind is refused. Minimal replies apply to command replies. A repeated command
+  is answered from the idempotency record without running again.
+- **H2a.** A second `LoginCodes` on `login-terminal.json`. `Sessions.open` records the interface
+  and the origin with the token's hash, and `Sessions.valid` returns them. Terminal sessions end
+  after 12 hours idle and 24 hours in all.
 - **H2b.** The activity fields come from the running turn's `ChatBudget` and tool-call records, in
   memory; nothing is stored for them.
+- **APP-4.** The home-network listener opens device-token sessions with origin `lan`; it never
+  opens a `loopback` one.
 
 ## Actions (APP-3) and devices (APP-4)
 
