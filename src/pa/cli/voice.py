@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from pa.channel.conversation_text import no_conversation
+from pa.channel.owner_text import WHY_MARK
 from pa.cli.render import Marker
 from pa.ops.setup_steps import fix_copy
 
@@ -217,6 +218,80 @@ COMMANDS: tuple[CommandSpec, ...] = (
         ),
     ),
     CommandSpec(
+        "due",
+        "<task> <when>",
+        "Change when one of your tasks is due",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        short="Change a task's due date",
+        detail=(
+            "Sets the due date of one of your tasks from the words you give, read from the time "
+            "you typed them, for example /due <task> friday 10:00, /due <task> by 2026-12-20 or "
+            "/due <task> 25 Oct 02:30 CET. John AI asks when a time can mean two things and "
+            "never guesses. The reminders follow the new date."
+        ),
+    ),
+    CommandSpec(
+        "rename",
+        "<task> <text>",
+        "Give one of your tasks another title",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        short="Change a task's title",
+        detail="Changes the title of one of your tasks to the words you type, one line.",
+    ),
+    CommandSpec(
+        "remind",
+        "<task> <when>",
+        "One more reminder for a task, at a time you pick",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        short="Add a reminder",
+        detail=(
+            "Adds one reminder at the time you give, for example /remind <task> tomorrow 15:00. "
+            "It changes nothing else about the task, and a task keeps at most five waiting."
+        ),
+    ),
+    CommandSpec(
+        "wait",
+        "<task>",
+        "A task waits for someone else",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        short="Wait for someone else",
+        detail=(
+            "Parks one of your tasks as waiting for someone else. John AI asks again at the time "
+            "you give (/wait <task> until monday 9:00), else three days later at 08:00. "
+            "/resume <task> takes it back."
+        ),
+    ),
+    CommandSpec(
+        "step",
+        "<task> <step>",
+        "Tick off, skip or add a step of a task",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        short="Tick off or add a step",
+        detail=(
+            "/step <task> 2 done ticks step 2 off, /step <task> 3 skip skips it and "
+            "/step <task> add <text> adds a step of your own. /plan <task> shows the numbers."
+        ),
+    ),
+    CommandSpec(
+        "plan",
+        "<task>",
+        "The steps of a task and how far along it is",
+        GROUPS[0],
+        "task",
+        short="A task's steps",
+        detail="Lists the steps of one task with their numbers and states, and the progress.",
+    ),
+    CommandSpec(
         "approve",
         "<approval>",
         "Approve an action, after you have seen it",
@@ -309,11 +384,14 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(
         "resume",
         "<source>",
-        "Start reading it again",
+        "Start reading it again, or take a waiting task back",
         GROUPS[3],
         "source",
         mutating=True,
-        detail="John AI starts reading a paused source again.",
+        detail=(
+            "John AI starts reading a paused source again. With a task (a # and its ID, as "
+            "/tasks shows it) it brings a task that waits for someone else back to your list."
+        ),
     ),
     CommandSpec(
         "skills",
@@ -491,6 +569,10 @@ class Reply:
 
 
 _ID = r"#?[A-Za-z0-9_.-]+"  # an ID or a task handle (D11.10)
+# The commands that read the owner's words about a time, and every command that edits a task or its
+# steps (AD-37): their refusals are the chat's fixed sentences, so they are shown as written.
+TIMED_TASK_COMMANDS = frozenset({"snooze", "due", "remind", "wait"})
+TASK_EDIT_COMMANDS = frozenset({"due", "rename", "remind", "wait", "resume", "step"})
 
 
 def reword_reply(
@@ -580,9 +662,16 @@ def reword_reply(
         return Reply(
             Marker.DONE, f"Snoozed {match['id']}. John AI will remind you again on {match['when']}."
         )
-    if command == "snooze" and "othing was changed" in text:
+    if command == "plan" and text.startswith(WHY_MARK):
+        # The plan's lines as the chat wrote them; the marker is drawn by the Reply.
+        return Reply(Marker.DONE, text.removeprefix(WHY_MARK).lstrip())
+    if command in TIMED_TASK_COMMANDS and "othing was changed" in text:
         # A time that could not be used, in the chat's own words: nothing moved.
         return Reply(Marker.ATTENTION, text)
+    if command in TASK_EDIT_COMMANDS and "Nothing changed" in text:
+        # The chat's fixed line for an edit that did not fit the task; the ID is its last line.
+        head, _, ident = text.rpartition("\n")
+        return Reply(Marker.SKIPPED, f"{head.removeprefix('⚠️ ')} {ident}".strip())
     if text == "Command recognised; not available yet.":
         return Reply(Marker.ATTENTION, f"/{command} is not available in this session yet.")
     name = source_label or "the source"

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import unicodedata
 import zoneinfo
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -67,11 +68,19 @@ from pa.db.obligations import (
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
 from pa.obligations.reminders import (
+    REMIND_KEY_PREFIX,
+    carry_reminds,
     carry_snoozes,
+    due_has_passed,
+    follow_up_time,
     heads_up_time,
+    pending_follow_ups,
+    pending_reminds,
     pending_snoozes,
     reminder_time,
+    write_follow_up,
 )
+from pa.obligations.steps import seed_template
 
 _CLOSED_STATES = frozenset({ObligationState.CLOSED, ObligationState.CANCELLED})
 
@@ -178,12 +187,26 @@ def decide(
 
 
 def _owner_engaged(conn: sqlite3.Connection, obligation: Obligation) -> bool:
-    """Any sign the owner dealt with this obligation: a snooze job of any state, an event the
-    owner caused (their reasons start with `owner_`), or an approval or confirmation on an action
-    tied to it. The tidy and the sweep never take such a task away from them."""
+    """Any sign the owner dealt with this obligation: a snooze or `/remind` job of any state, a
+    step of their own or one they moved, an event the owner caused (their reasons start with
+    `owner_`), or an approval or confirmation on an action tied to it. The tidy and the sweep
+    never take such a task away from them."""
     owner, ident = obligation.owner_id, obligation.obligation_id
     snooze_prefix = "snooze:" + ident + ":"
+    remind_prefix = f"{REMIND_KEY_PREFIX}{ident}:"
     checks = (
+        (
+            "SELECT 1 FROM jobs WHERE owner_id = ? AND obligation_id = ?"
+            " AND substr(dedupe_key, 1, ?) = ? LIMIT 1",
+            (owner, ident, len(remind_prefix), remind_prefix),
+        ),
+        (
+            # A step the owner added, or one they ticked off or skipped (AD-37 1.3): template and
+            # planner steps that are still to do say nothing about the owner.
+            "SELECT 1 FROM obligation_steps WHERE owner_id = ? AND obligation_id = ?"
+            " AND (origin = 'owner' OR state <> 'todo') LIMIT 1",
+            (owner, ident),
+        ),
         (
             "SELECT 1 FROM jobs WHERE owner_id = ? AND obligation_id = ?"
             " AND substr(dedupe_key, 1, ?) = ? LIMIT 1",
@@ -206,6 +229,23 @@ def _owner_engaged(conn: sqlite3.Connection, obligation: Obligation) -> bool:
         ),
     )
     return any(conn.execute(sql, args).fetchone() is not None for sql, args in checks)
+
+
+MAX_TITLE_CHARS = 200  # the record's own limit
+
+
+def clean_owner_title(text: str) -> str:
+    """The owner's own title (`/rename`): one single-spaced line of 1 to 200 characters. A line
+    break, control or format character (a bidi override hides text on display) is refused, so no
+    title can split or disguise a list line. Nothing reads the words."""
+    if any(unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} for char in text):
+        raise PaError(ErrorCategory.INVALID_INPUT, "a title is one line of plain text")
+    clean = " ".join(text.split())
+    if not clean or len(clean) > MAX_TITLE_CHARS:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, f"a title is one line of 1 to {MAX_TITLE_CHARS} characters"
+        )
+    return clean
 
 
 SYSTEM_CLOSE_REASONS = frozenset({"expired_unanswered", "stale_on_arrival"})
@@ -497,14 +537,36 @@ class ObligationService:
         obligation: Obligation,
         requested_at: datetime,
     ) -> None:
+        """What every new revision leaves behind, in the transaction that wrote it: the kind's
+        template steps when the task is active (AD-37 1.2), and its reminders. The reminders of an
+        older revision are cancelled and the ones this revision needs are derived; the owner's own
+        pending jobs are carried over, because they are their instruction and not derived text:
+        a snooze and a `/remind` job of an active task, a `/remind` job and the follow-up of one
+        that waits for someone else."""
         active = obligation.state is ObligationState.ACTIVE
+        waiting = obligation.state is ObligationState.WAITING_EXTERNAL
+        seed_template(conn, obligation, requested_at)  # a no-op unless the task is active
         carried = pending_snoozes(conn, obligation)  # the owner's snoozes of the older revision
+        carried_reminds = pending_reminds(conn, obligation) if active or waiting else ()
+        carried_follow_ups = pending_follow_ups(conn, obligation) if waiting else ()
         self._repo.cancel_reminders(
             conn,
             obligation.owner_id,
             obligation.obligation_id,
-            obligation.revision if active else None,
+            obligation.revision if active or waiting else None,
         )
+        if waiting:
+            # The task waits for someone else: no derived reminder (the normal ones are only for a
+            # task on the owner's list), but its follow-up and the owner's `/remind` jobs go on.
+            carry_reminds(conn, obligation, carried_reminds, requested_at)
+            for follow_up in carried_follow_ups:
+                write_follow_up(
+                    conn,
+                    obligation,
+                    follow_up_time(requested_at, obligation.due, follow_up.run_at),
+                    requested_at,
+                )
+            return
         if not active or self._repo.has_reminder(
             conn, obligation.owner_id, obligation.obligation_id, obligation.revision
         ):
@@ -541,6 +603,7 @@ class ObligationService:
                 ),
             )
         carry_snoozes(conn, obligation, carried, requested_at)
+        carry_reminds(conn, obligation, carried_reminds, requested_at)
 
     # --- the owner's decision on a proposed obligation ---------------------------------------
 
@@ -922,6 +985,184 @@ class ObligationService:
             self._repo.insert_event(conn, cancelled, current.state, "owner_dismissed", None, ())
             self._repo.cancel_reminders(conn, ctx.owner_id, cancelled.obligation_id, None)
             return cancelled
+
+    # --- the owner edits a task (AD-37 section 2) --------------------------------------------
+
+    def reschedule(
+        self,
+        ctx: TrustedContext,
+        obligation_id: str,
+        *,
+        due: TimeWindow,
+        expected_revision: int,
+        now: datetime,
+    ) -> Obligation:
+        """`/due`: a new due from the owner's words, which the caller read with the temporal
+        resolver. Any open state; the reason is `owner_rescheduled`, the revision moves by one (a
+        new due is material: pending approvals were made for the old one) and the reminders are
+        derived again for the new revision. The due is the same as it was: nothing is written."""
+        return self._edit_details(
+            ctx,
+            obligation_id,
+            expected_revision=expected_revision,
+            now=now,
+            reason="owner_rescheduled",
+            due=due,
+        )
+
+    def rename(
+        self,
+        ctx: TrustedContext,
+        obligation_id: str,
+        *,
+        title: str,
+        expected_revision: int,
+        now: datetime,
+    ) -> Obligation:
+        """`/rename`: the owner's own title, one line of 1 to 200 characters. Any open state; the
+        reason is `owner_renamed` and the revision moves by one. The old title's entry in the
+        memory index is dropped by the schema (migration 026). A title that is not one clean line
+        is `invalid_input` and writes nothing."""
+        return self._edit_details(
+            ctx,
+            obligation_id,
+            expected_revision=expected_revision,
+            now=now,
+            reason="owner_renamed",
+            title=clean_owner_title(title),
+        )
+
+    def _edit_details(
+        self,
+        ctx: TrustedContext,
+        obligation_id: str,
+        *,
+        expected_revision: int,
+        now: datetime,
+        reason: str,
+        title: str | None = None,
+        due: TimeWindow | None = None,
+    ) -> Obligation:
+        require_owner_channel(ctx)
+        with self._store.writer.transaction() as conn:
+            current = self._repo.get(conn, ctx.owner_id, obligation_id)
+            if current is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "unknown obligation")
+            if current.revision != expected_revision:
+                raise PaError(ErrorCategory.STALE_REVISION, "the task changed since it was read")
+            if not is_open(current.state):
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    f"a {current.state.value} task cannot be edited",
+                )
+            if due is not None and due != current.due and due_has_passed(due, now):
+                # A held change tapped late must not store a due that is already over.
+                raise PaError(ErrorCategory.INVALID_INPUT, "that time has passed")
+            if (title is None or title == current.title) and (due is None or due == current.due):
+                return current  # the same words again: nothing to write, no new revision
+            edited = current.model_copy(
+                update={
+                    "title": current.title if title is None else title,
+                    "due": current.due if due is None else due,
+                    "revision": current.revision + 1,
+                    "updated_at": max(ensure_utc(now), current.updated_at),
+                }
+            )
+            self._repo.update_details(conn, edited, current.revision)
+            self._repo.insert_event(conn, edited, current.state, reason, None, ())
+            self._derive_reminder(conn, edited, edited.updated_at)
+            return edited
+
+    def wait_external(
+        self,
+        ctx: TrustedContext,
+        obligation_id: str,
+        *,
+        follow_up_at: datetime | None,
+        expected_revision: int,
+        now: datetime,
+    ) -> Obligation:
+        """`/wait`: the task waits for someone else. An active or `waiting_user` task moves to
+        `waiting_external` (reason `owner_waiting`, revision +1).
+
+        The earlier revision's derived reminders and snoozes are cancelled and the normal
+        reminders are not derived while it waits. Pending `/remind` jobs are kept, carried to the
+        new revision. One follow-up job is written for the new revision: at `follow_up_at` (an
+        instant the caller read from the owner's words) or else three days after `now` at the
+        digest hour, and never later than the due's own reminder when the due is certain. A time
+        that is not ahead is `invalid_input`. A proposed, blocked, finished or already waiting
+        task is `invalid_input`."""
+        require_owner_channel(ctx)
+        if follow_up_at is not None and ensure_utc(follow_up_at) <= ensure_utc(now):
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "a follow-up is for a time that has not come"
+            )
+        with self._store.writer.transaction() as conn:
+            current = self._repo.get(conn, ctx.owner_id, obligation_id)
+            if current is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "unknown obligation")
+            if current.revision != expected_revision:
+                raise PaError(ErrorCategory.STALE_REVISION, "the task changed since it was read")
+            if current.state not in {ObligationState.ACTIVE, ObligationState.WAITING_USER}:
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    f"a {current.state.value} task cannot wait for someone else",
+                )
+            waiting = current.transitioned(
+                TransitionCommand(
+                    obligation_id=current.obligation_id,
+                    expected_revision=expected_revision,
+                    to_state=ObligationState.WAITING_EXTERNAL,
+                    reason="owner_waiting",
+                    requested_at=max(ensure_utc(now), current.updated_at),
+                )
+            )
+            self._repo.update(conn, waiting, current.revision)
+            self._repo.insert_event(conn, waiting, current.state, "owner_waiting", None, ())
+            self._derive_reminder(conn, waiting, waiting.updated_at)
+            write_follow_up(
+                conn, waiting, follow_up_time(ensure_utc(now), waiting.due, follow_up_at), now
+            )
+            return waiting
+
+    def resume(
+        self,
+        ctx: TrustedContext,
+        obligation_id: str,
+        *,
+        expected_revision: int,
+        now: datetime,
+    ) -> Obligation:
+        """`/resume #h`: a task that waits for someone else is back on the owner's list
+        (`waiting_external` to `active`, reason `owner_resumed`, revision +1). The follow-up is
+        cancelled and the normal reminders are derived again; a snooze that `/wait` cancelled does
+        not come back, and pending `/remind` jobs are carried. Any other state is
+        `invalid_input`."""
+        require_owner_channel(ctx)
+        with self._store.writer.transaction() as conn:
+            current = self._repo.get(conn, ctx.owner_id, obligation_id)
+            if current is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "unknown obligation")
+            if current.revision != expected_revision:
+                raise PaError(ErrorCategory.STALE_REVISION, "the task changed since it was read")
+            if current.state is not ObligationState.WAITING_EXTERNAL:
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    f"a {current.state.value} task is not waiting for someone else",
+                )
+            resumed = current.transitioned(
+                TransitionCommand(
+                    obligation_id=current.obligation_id,
+                    expected_revision=expected_revision,
+                    to_state=ObligationState.ACTIVE,
+                    reason="owner_resumed",
+                    requested_at=max(ensure_utc(now), current.updated_at),
+                )
+            )
+            self._repo.update(conn, resumed, current.revision)
+            self._repo.insert_event(conn, resumed, current.state, "owner_resumed", None, ())
+            self._derive_reminder(conn, resumed, resumed.updated_at)
+            return resumed
 
     def cancel_unattended(
         self,

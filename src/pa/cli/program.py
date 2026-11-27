@@ -162,6 +162,12 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "dismiss": "dismiss",
     "done": "done",
     "snooze": "snooze",
+    "due": "due",
+    "rename": "rename",
+    "remind": "remind",
+    "wait": "wait",
+    "step": "step",
+    "plan": "plan",
     "approve": "approve",
     "deny": "deny",
     "correct": "correct",
@@ -263,6 +269,12 @@ _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "dismiss": lambda a: f"/dismiss {a.task}",
     "done": lambda a: f"/done {a.task}",
     "snooze": lambda a: f"/snooze {a.task} {' '.join(a.when)}",
+    "due": lambda a: f"/due {a.task} {' '.join(a.when)}",
+    "rename": lambda a: f"/rename {a.task} {' '.join(a.title)}",
+    "remind": lambda a: f"/remind {a.task} {' '.join(a.when)}",
+    "wait": lambda a: f"/wait {a.task}" + "".join(f" {word}" for word in a.until),
+    "step": lambda a: f"/step {a.task} {' '.join(a.words)}",
+    "plan": lambda a: f"/plan {a.task}",
     "pause": lambda a: f"/pause {a.source}",
     "resume": lambda a: f"/resume {a.source}",
     "correct": lambda a: "/correct " + " ".join(a.text),
@@ -382,6 +394,31 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     snooze.add_argument(
         "when", nargs="+", help="when to remind you, for example tomorrow 9am, in 2 hours or friday"
     )
+    due = commands.add_parser("due", help="change when one of your tasks is due")
+    due.add_argument("task", help="the task ID, or the first characters of it")
+    due.add_argument(
+        "when", nargs="+", help="the new due date, for example friday 10:00 or by 2026-12-20"
+    )
+    rename = commands.add_parser("rename", help="give one of your tasks another title")
+    rename.add_argument("task", help="the task ID, or the first characters of it")
+    rename.add_argument("title", nargs="+", help="the new title")
+    remind = commands.add_parser("remind", help="add one more reminder for one of your tasks")
+    remind.add_argument("task", help="the task ID, or the first characters of it")
+    remind.add_argument(
+        "when", nargs="+", help="when to remind you, for example tomorrow 15:00 or in 2 hours"
+    )
+    wait = commands.add_parser("wait", help="a task waits for someone else")
+    wait.add_argument("task", help="the task ID, or the first characters of it")
+    wait.add_argument(
+        "until", nargs="*", help="optionally: until <when>, for example until monday 9:00"
+    )
+    step = commands.add_parser("step", help="tick off, skip or add a step of a task")
+    step.add_argument("task", help="the task ID, or the first characters of it")
+    step.add_argument(
+        "words", nargs="+", help="<n> done, <n> skip, or add <text>, for example 2 done"
+    )
+    plan = commands.add_parser("plan", help="the steps of a task and how far along it is")
+    plan.add_argument("task", help="the task ID, or the first characters of it")
     correct = commands.add_parser("correct", help="tell John AI something it got wrong")
     correct.add_argument("text", nargs="+", help="what John AI should know")
     for name, text in (("pause", "stop reading a source"), ("resume", "read a source again")):
@@ -469,6 +506,12 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         dismiss,
         done,
         snooze,
+        due,
+        rename,
+        remind,
+        wait,
+        step,
+        plan,
         correct,
         skills,
         memory,

@@ -221,7 +221,10 @@ the task's reminders.
    against the message time: Friday 23 Oct, which has passed, so it is refused. It does not become
    30 Oct.
 6. DST. `/due #h 25 oct 02:30` asks which 02:30. `/due #h 25 oct 02:30 CET` stores 01:30 UTC. The old
-   revision's reminders are cancelled and the new due-day reminder is 25 Oct 08:00 CET (07:00 UTC).
+   revision's reminders are cancelled and the new reminder is an hour before the instant, 25 Oct
+   00:30 UTC (the existing `reminder_time` rule for an instant due). 25 Oct 08:00 CET (07:00 UTC)
+   is the date-only case (`/due #h 25 oct`). Corrected after review: the reviewer confirmed the
+   existing rule is right and the first wording of this item was wrong.
 7. `/rename #h <text>` writes the title, reason `owner_renamed`, revision +1. The memory chunk of
    the old title is dropped (migration 026 trigger). A title over 200 characters is refused.
 8. `/wait #h` moves active to `waiting_external` with one follow-up 3 days later at 08:00 Brussels.
@@ -305,13 +308,27 @@ preparation evidence; a migration backfill of template steps (orchestrator decis
 
 ## Implementer report
 
-- Slice / branch / base → head commit:
+- Slice / branch / base → head commit: TV2-a, `slice/tv2a-task-edits-and-steps`, `23cee0a` → the branch head (one commit, `TV2-a: ...`).
 - Files changed:
-- Contracts consumed / changes requested:
-- Commands run (real output tails):
-- Acceptance evidence (item → test):
-- Failure cases covered / not covered:
+  - New `src/pa/obligations/steps.py`: templates, `StepService` (`mark`, `mark_pinned`, `add`), plan entries.
+  - `obligations/service.py` (four edits, seeding in `_derive_reminder`, carry of `/remind` and the follow-up, `_owner_engaged`), `obligations/reminders.py` (`add_reminder`, `follow_up_time`, `due_target`, shared owner-words reader).
+  - `channel/owner_router.py`, `commands.py`, `notifications.py`, `edit_confirm.py`, `result_lines.py`, `owner_text.py`, `inbound.py`; `agents/chat_tools.py`; `cli/session.py`, `program.py`, `views.py`.
+  - Outside the list, needed by parity and the screens: `cli/voice.py`, `cli/parser.py`, `cli/screens.py`. No `telegram.py` change: `/plan` opens with the `/why` mark, so the existing minimal filter hides the owner's step text. `tap_handler.py` needed none.
+  - Test files: six new (service, commands, waiting reminders, chat edits, views, due target); `test_command_parity.py` and `test_chat_budgets.py` extended; expectations moved by the new command names in `test_cli_screens.py` (`HELP_80`), `test_cli_prompt.py`, `test_cli_voice.py`, `tests/contract/test_telegram_channel.py`, and six snapshots in `tests/snapshots/cli/` (`UPDATE_SNAPSHOTS=1`).
+  - `traceability.toml`: `TV2-a` only.
+- Contracts consumed / changes requested: consumed the frozen contract unchanged; no change to core, migrations, `uv.lock` or action policy; none requested.
+- `task_update` schema changed: yes. Four actions in the enum, no new parameter (the step number rides in `until`). Core schemas 1,967 → 2,000 of 2,000 (+33); skill-read room 747 → 714 (floor 700). A separate `step` integer measured +51 and does not fit. Rerun `tests/local/test_chat_local.py` three times before merge.
+- Commands run: ruff check, ruff format --check, pyright and `pyright --pythonplatform Windows` exit 0 (0 errors). `pytest tests/unit tests/policy tests/contract`: 11 failed, 7,952 passed, 152 skipped, exit 1; the 11 are the known Playwright timeouts (8 workflow replay, 1 browser boundaries, 1 workflow boundaries, 1 probes). The brief's `-k` integration set: 1 failed, 798 passed, 1 skipped, exit 1; the one failure, `test_ask_john.py::test_forget_chat_cancels_and_redacts_an_answer_that_was_not_sent_yet`, fails identically on base `23cee0a` (checked in a scratch worktree). The full `tests/integration` run was started and stopped by the pause at 17% with one early failure (not identified); it did not finish, so it is not verified. `test_traceability.py`: 3 passed.
+- Acceptance evidence (item → test, in `test_task_edits_service.py` unless noted): 1 `test_accepting_a_proposed_travel_task_seeds...`, `..._bill_gets_pay...`, `test_a_link_that_keeps...`, `test_a_reopen_to_active...`; 2 `test_marking_a_step_moves_that_step_only...` and, in `test_task_edit_commands.py`, `test_step_commands_move_one_step_each...`; 3 `test_a_custom_step_is_added...`; 4 `test_plan_lists_every_step...`, `test_plan_calls_no_model...`; 5 `test_due_is_read_against_the_messages_own_time...`; 6 `test_the_repeated_hour_is_asked...`, `test_a_day_due_on_the_day_the_clocks_change...`; 7 `test_rename_*`, `test_rename_drops_the_memory_entry...`; 8 `test_wait_*`, `test_wait_keeps_a_remind_job...`; 9 `test_task_waiting_reminders.py`; 10 `test_remind_*`, `test_five_pending_remind_jobs...`; 11 the three `_swept`/engaged tests; 12 `test_an_active_task_made_without_steps...`; 13 `test_the_three_fenced_edits...`, `test_a_held_*` in `test_chat_task_edits.py`; 14 `test_every_service_method_refuses_a_worker...`, `test_another_owners_task_gets_the_same_reply...`; 15 `test_a_replayed_message_changes_nothing...`; 16 the three erasure tests; 17 `test_minimal_replies_hide...`; 18 `test_a_source_message_with_a_command_in_it...`, `test_injected_text_makes_the_model_ask...`; 19 `test_reschedule_wait_resume_and_step_done_act_directly...`, `test_a_model_written_iso_date...`, `test_task_update_gains_four_actions...`; 20 the `/resume` tests; 21 `test_command_parity.py` (due, rename, remind, wait, step, plan, task-form resume); 22 `test_the_json_of_a_task_with_steps_is_what_it_was`.
+- Failure cases covered / not covered: all the brief names are covered. Mutation checks (change removed, test run, change restored): a waiting task delivering every reminder, owner steps not engaging the owner, templates not seeded, `/due` read against the handling time and a step change moving the task's revision each make a test fail; ignoring the held step's revision was masked by the repository's own compare-and-set, so `test_a_held_step_done_is_stale_even_when_the_step_was_ticked_meanwhile` was added.
 - Limitations, assumptions, open questions:
+  - Acceptance 6 says the new due-day reminder is 25 Oct 08:00 CET (07:00 UTC). For an instant due (02:30 CET) the existing `reminder_time` rule reminds an hour before it (00:30 UTC); 07:00 UTC is what a day due (`/due #h 25 oct`) gives. Both are tested; I kept the existing rule.
+  - The step number rides in `until`; no model-facing text teaches it (`john.agent.md` is out of paths) and the 4B model's use of the new actions is unmeasured.
+  - `/due` or `/rename` to the same value is a no-op reply, not a new revision. `/step add` is allowed on a proposed task, as the brief says "any open task".
+  - A bare `/due` and the other new words get the generic refusal (no bare-command guidance); Telegram's menu was not extended.
+  - A `/remind` job of a waiting task shows no "later" button.
+
+**Review fixes.** After the slice and security reviews approved `0d2ef1c`: (1) `reschedule` refuses a due that is already over (`invalid_input`, "that time has passed"), so a held reschedule tapped late writes nothing; (2) a follow-up is never put in a reminders digest, it is sent on its own with its "Still waiting?, /resume, /done" wording; (3) chat `step_done` on a step already done adds no "Step done" line; (4) a held or applied `step_done` line names the step (code words for a typed step, the owner's own one line for a custom one); (5) in a clean turn the owner's own one certain time wins over the model's `until` for `reschedule` and `wait`, through `owner_time` as `task_create` does; (6) acceptance 6 corrected above. Deferred, recorded by the coordinator: a "later" button for a waiting task's `/remind`; bare-command guidance and the Telegram menu for the new commands; `/resume` restoring `active` rather than the earlier state.
 
 ## Review
 
