@@ -565,11 +565,13 @@ def test_a_crash_looping_start_makes_one_pre_upgrade_backup_and_keeps_the_older_
     try:
         for days in range(6, 0, -1):  # six daily backups, the oldest first
             older.append(create_backup(store, pending.backups, now=NOW - timedelta(days=days)).path)
-        erase_event_body(
-            store, ctx(), EventId("evt_2")
-        )  # the state moves on: they no longer cover it
     finally:
         store.close()
+    # The state moves on, so the older backups no longer cover it. A raw write, not today's code:
+    # the database is one migration behind, and current code must never run against it (DR1c).
+    with closing(sqlite3.connect(pending.db)) as conn:
+        conn.execute("UPDATE source_events SET observed_at = observed_at WHERE event_id = 'evt_2'")
+        conn.commit()
     broken = _broken_last_migration()
     monkeypatch.setattr(connection_module, "load_migrations", lambda: broken)
 
