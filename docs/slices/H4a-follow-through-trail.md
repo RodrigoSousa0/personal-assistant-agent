@@ -523,14 +523,17 @@ neither assumed:
 
 *Caps, length and time*
 
-23. **200 events.** An obligation with 200 revisions, 200 links, 30 runs and 10 actions:
-    - the JSON has all of them, `omitted = 0`, `complete = true`;
+23. **200 events.** (Orchestrator decision, 29 Nov 2026: `MAX_TRAIL_ENTRIES` stays 400. At
+    150 revisions, 150 links, 30 runs and 10 actions the trail is complete with `omitted = 0`; the
+    200/200/30/10 shape (440 entries) checks the cap with an exact `omitted`.) An obligation with
+    200 revisions, 200 links, 30 runs and 10 actions:
+    - the JSON has all of them up to the cap, `omitted` exact, `complete = true`;
     - the terminal shows 40 entries and `… N more` with N exactly the rest;
     - Telegram shows the newest that fit and `… M earlier` with M exactly the rest.
 
     The report quotes the measured build time. *Catches: an unbounded screen; a dishonest count.*
 24. **Telegram worst case.** Five evidence bullets with 40-character senders, a 120-character next
-    step, six pending actions and the item 23 trail:
+    step, six pending actions and the item 23 trail (the 150/150/30/10 shape, orchestrator decision, 29 Nov 2026):
     - the reply is at most `MAX_REPLY_CHARS` and carries no `clip_reply` marker;
     - the handle is the last line;
     - `minimal_reply` drops only the next-step line.
@@ -652,13 +655,260 @@ in the task detail) go to the orchestrator's view slice with APP-5's gaps G2, G3
 
 ## Implementer report
 
-- Slice / branch / base → head commit:
+- Slice / branch / base → head commit: H4a / `slice/h4a-follow-through-trail` / base `8f770e3`
+  (`integration/teacher-improvements`, TV2-a, H0, APP-5 and migration 041 merged) → head: the
+  commit that carries this report (`H4a: add the follow-through trail`; `git log -1`).
 - Files changed:
-- Contracts consumed / changes requested:
-- Commands run (real output tails):
-- Acceptance evidence (item → test):
-- Failure cases covered / not covered:
+  - `src/pa/obligations/trail.py` (new): the frozen `Trail` and 14 entry records, `build_trail`, the
+    closed code tables (run label to role, reason to actor, notice template to kind, reminder key to
+    kind, gap roles, not-recorded facts), `clean_quote`, `abbreviate_hash`, `displayable`.
+  - `src/pa/cli/views.py`: `trail_to_json` and `_entry_json` only; `WhyView`, `build_why_view`,
+    `why_to_json`, `tasks_to_json` untouched.
+  - `src/pa/cli/screens.py`: `draw_trail` and its phrase tables; `draw_why` untouched.
+  - `src/pa/cli/session.py`: `_why` draws the trail after the why screen.
+  - `src/pa/channel/commands.py`: `_why` (trail block before the handle; the evidence bullets'
+    time guarded, see below), `TRAIL_REPLY_BUDGET`, the Telegram trail helpers.
+  - `src/pa/channel/owner_text.py`: 121 `tr_*` keys in `LABELS`, English and Portuguese, nothing
+    else.
+  - `docs/delivery/traceability.toml`: the `H4a` entry.
+  - Tests (all new): `tests/unit/test_trail_tables.py`, `tests/integration/test_trail.py`,
+    `tests/integration/test_trail_erasure.py`, `tests/integration/test_trail_render.py`,
+    `tests/integration/trail_support.py`, `tests/policy/test_trail_boundaries.py`.
+- Contracts consumed / changes requested: consumed as listed in the brief. No change to
+  `src/pa/core/`, migrations, `uv.lock`, action policy, `appserver/`, `cli/parser.py`,
+  `cli/program.py` or `APP-api-v1.md`. Requested of the orchestrator: (1) the route
+  `GET /api/v1/tasks/{id}/trail` (decision D7); (2) decide whether `voice.ACTION_PHRASES["unknown"]`
+  ("sent, never confirmed") and `commands._ACTION_WORDS[UNKNOWN]` ("may have been sent, check it")
+  should stop saying "sent": the existing pending-actions lines of `/why` and `draw_why` use them
+  and sit next to trail lines that say "outcome unknown, not retried" (both outside H4a's paths).
+- Commands run (real output tails; no pipe in any gate):
+  - `uv run ruff check .` → `All checks passed!`, exit 0.
+  - `uv run ruff format --check .` → `1146 files already formatted`, exit 0.
+  - `uv run pyright` → `0 errors, 0 warnings, 0 informations`, exit 0; `--pythonplatform Windows`
+    the same, exit 0.
+  - `uv run pytest tests/unit tests/policy tests/contract -q` → `8151 passed, 152 skipped, 6
+    warnings in 573.24s (0:09:33)`, exit 0 (run after the two fixes below).
+  - `uv run pytest tests/integration -q -k "trail or why or owner_commands or command_parity or
+    telegram_buttons or john_cli_session or owner_cli or task_views_steps or appserver_api or
+    task_handles"` → `551 passed, 5730 deselected in 569.10s`, exit 0.
+  - `uv run pytest tests/integration -q -k "why or trail or obligation or command_parity or cli"`
+    → `731 passed, 1 skipped, 5549 deselected in 688.33s`, exit 0 (the skip is
+    `test_john_memory_cli.py:350`, POSIX permission bits).
+  - `uv run pytest tests/unit/test_traceability.py -q` → `3 passed`, exit 0.
+  - An earlier run of the unit/policy/contract group failed two tests that this slice caused and
+    that are fixed: `test_no_owner_facing_string_says_john_without_ai` (my labels said "John", now
+    "John AI") and `test_no_colour_ansi_hex_or_glyph_literal_outside_the_theme_and_the_art` (glyph
+    literals in `screens.py`, now `\u` escapes).
+- Acceptance evidence (item → test; `T` = `tests/integration/test_trail.py`, `E` =
+  `test_trail_erasure.py`, `R` = `test_trail_render.py`, `U` = `tests/unit/test_trail_tables.py`,
+  `P` = `tests/policy/test_trail_boundaries.py`):
+  1. flagship: `T::test_flagship_trail_joins_every_kind_in_time_order_with_roles_and_abbreviated_hash`,
+     `R::test_the_telegram_reply_holds_the_trail_block_before_the_handle`
+  2. `T::test_another_owners_task_is_none_and_their_rows_never_enter_this_trail`,
+     `T::test_a_worker_context_is_permission_denied`; `/why` equals an unknown ID: the existing
+     `test_owner_commands.py::test_why_for_another_owners_obligation_equals_an_unknown_id` (unchanged,
+     green)
+  3. `T::test_ids_and_revisions_that_share_a_prefix_never_borrow_each_others_rows`
+  4. `T::test_roles_come_from_labels_and_a_digest_run_or_unknown_label_is_never_guessed`,
+     `U::test_labels_map_to_roles_and_an_unknown_label_has_none`
+  5. `T::test_building_never_writes_and_survives_a_writer_holding_the_lock`
+  6. `E::test_an_erased_source_is_shown_as_erased_with_a_redaction_and_no_words`,
+     `R::test_erased_content_leaves_no_word_in_any_form`
+  7. `E::test_a_body_row_shared_with_a_retained_event_is_never_read_for_an_erased_one`
+     (mutation check: with the retention test disabled this test and the two erased-source tests
+     fail)
+  8. `E::test_a_retracted_message_is_deleted_by_the_sender_and_never_quoted`,
+     `E::test_a_message_on_a_revoked_connection_is_source_removed`,
+     `E::test_a_message_whose_text_retention_dropped_is_text_no_longer_kept`
+  9. `E::test_a_span_past_the_end_of_its_body_is_unquotable_not_an_error`,
+     `E::test_a_citation_this_owner_cannot_read_is_unquotable`
+  10. `E::test_redacted_actions_say_content_erased_keep_their_state_and_name_no_notice`
+  11. `E::test_a_hostile_quote_is_one_clean_line_that_still_holds_its_words`,
+      `R::test_a_hostile_quote_is_one_line_in_the_terminal_absent_in_telegram_null_in_minimal_json`
+  12. `E::test_a_reply_that_cited_erased_content_is_blanked_and_not_listed_again`, and the reply text
+      is absent from all forms in `R::test_erased_content_leaves_no_word_in_any_form`
+  13. `T::test_unknown_stays_unknown_and_distinct_from_in_flight_and_not_sent`,
+      `R::test_an_unknown_outcome_reads_unknown_and_not_retried_never_sent_in_all_three_forms`,
+      `U::test_the_unknown_outcome_never_uses_a_word_for_sent_in_either_language`
+  14. `T::test_every_kind_of_decision_is_recorded_with_its_stored_channel`,
+      `R::test_decisions_name_their_stored_channel_and_never_the_terminal_alone`
+  15. `R::test_no_secret_reaches_any_form` (12 planted markers across the Telegram reply, the
+      terminal screen in verbose mode and the JSON)
+  16. `T::test_closed_on_a_receipt_names_the_action_capability_and_phase`
+  17. `T::test_closed_by_the_owner_never_shows_the_transport_key`,
+      `R::test_a_task_the_owner_closed_reads_closed_by_you`
+  18. `T::test_a_receipt_id_that_is_neither_is_unreadable_never_receipt_or_owner`
+  19. `T::test_a_cancel_from_a_contact_is_the_sources_never_the_owners`,
+      `T::test_a_task_the_owner_dismissed_reads_as_the_owners`,
+      `R::test_closure_wording_is_the_owners_or_the_receipts_or_the_sources`
+  20. `T::test_set_aside_by_john_is_the_sweep_and_a_later_message_reopens`
+  21. `T::test_steps_keep_their_origin_and_a_changed_step_shows_when`,
+      `T::test_minimal_replies_hide_the_owners_step_text`
+  22. `T::test_reminders_are_classified_by_the_owners_key_prefixes_with_their_states`,
+      `U::test_the_reminder_prefixes_are_the_owners_and_anything_else_is_derived`
+  23. `T::test_a_few_hundred_events_are_all_kept_when_they_fit_the_view_model_cap`,
+      `T::test_over_the_view_cap_the_head_and_the_newest_are_kept_with_an_exact_count`,
+      `R::test_the_earlier_count_is_exact_and_the_newest_entries_are_the_ones_shown`,
+      `R::test_the_terminal_shows_the_first_five_and_the_newest_thirty_five_with_an_exact_rest`.
+      Deviation, see limitations: 200 + 200 + 30 + 10 is 440 entries, over D6's own cap of 400.
+  24. `R::test_the_trail_fits_the_reply_budget_by_construction_in_the_worst_case`,
+      `R::test_when_no_entry_fits_the_head_says_so_and_names_the_terminal`
+  25. `R::test_the_default_screen_never_says_revision_and_verbose_shows_the_evidence`
+  26. `R::test_the_repeated_hour_is_told_apart_and_ordered_by_instant`,
+      `R::test_the_senders_own_time_and_zone_show_in_the_terminal_and_the_json_keeps_the_zone`
+  27. `R::test_a_provider_time_in_year_9999_is_named_out_of_range_and_why_still_answers`
+  28. `T::test_a_table_past_the_read_cap_marks_the_trail_incomplete`,
+      `T::test_the_first_evidence_ref_is_always_read_even_over_the_cap`,
+      `R::test_a_read_that_hit_its_cap_says_at_least_in_all_three_forms`
+  29. `T::test_every_trail_names_the_four_roles_with_no_run_record_and_no_run_has_one`,
+      `R::test_a_new_task_names_the_gaps_in_all_three_forms`
+  30. `R::test_the_json_has_schema_one_and_one_object_per_entry`,
+      `R::test_why_and_tasks_json_are_what_they_were`; `test_appserver_api.py` is green unchanged;
+      `git diff` shows no change to `why_to_json`, `tasks_to_json`, `WhyView` or `draw_why`
+  31. `R::test_the_session_and_the_telegram_reply_render_the_same_newest_entries`,
+      `R::test_the_why_button_sends_the_command_reply_trail_and_all`,
+      `T::test_the_owners_own_message_names_its_interface`,
+      `T::test_a_reply_that_cited_the_task_is_listed_with_its_questions_interface`
+  32. `P::test_no_model_side_module_imports_the_trail`, `P::test_the_trail_selects_no_secret_column`,
+      `P::test_the_trail_reads_only_and_never_matches_an_id_with_like`,
+      `P::test_the_trail_imports_no_model_or_network_code`, and the self-tests
+      `P::test_the_column_scan_catches_each_forbidden_column`,
+      `P::test_the_import_scan_catches_every_spelling`,
+      `P::test_the_write_and_like_scans_catch_planted_statements`
+  Pins the new lines had to keep: `test_owner_commands.py:443-500`, `test_telegram_buttons.py:221-250`,
+  `test_command_parity.py:427-440`, `test_notice_styling.py:376`, `test_cli_screens.py:406`,
+  `test_appserver_api.py:473` all pass unchanged; no existing test was edited.
+- Failure cases covered / not covered: covered: cross-owner text keys, a worker context, shared
+  ID and revision prefixes, a digest run and unknown labels, a read-only guarantee with a second
+  writer holding the lock, erased, retracted, removed, dropped and unquotable sources, a shared body
+  row, redacted actions with `unknown` kept, hostile quote text, a blanked reply, unknown /
+  in-flight / not-sent outcomes, every decision kind, planted secrets, unreadable receipts, a
+  contact's cancel, a sweep, steps by origin, reminder prefixes, caps (view and read), DST on
+  25 Oct 2026, a year-9999 provider time, the reply budget, minimal mode. Not covered: a Portuguese
+  render of the whole Telegram block (only the label tables are pinned in both languages: the
+  Telegram reply is English because `/why` takes no language today); `edit_interface` and the link
+  author (not stored); an `app:`/`terminal:` decision audit prefix (H1b has not shipped it).
 - Limitations, assumptions, open questions:
+  - **Item 23's numbers overshoot D6.** 200 revisions + 200 links + 30 runs + 10 actions are 440
+    entries and `MAX_TRAIL_ENTRIES` is 400, so "omitted = 0" cannot hold for them. The test of
+    "omitted = 0, complete = true" uses 150 + 150 + 30 + 10; the 200-shape test checks the cap
+    (first 10, newest 390, `omitted` exact). Orchestrator: keep the cap and the shape, or raise one.
+  - **Fixed in `_why`, in scope:** the existing evidence bullets called `StyledBuilder.moment` on a
+    provider time with no range check, so a source observed at year 9999 raised `OverflowError` and
+    wedged `/why` (found by item 27's test). They now say "time out of range".
+  - Reads use one bound JSON array and `json_each(?)` for every ID list instead of the brief's
+    batches of 500 (as `StepRepository.steps_by_obligation` does); no statement text is built from
+    an ID and no list can reach SQLite's variable limit.
+  - The builder reads in one `BEGIN` deferred read transaction on `store.db.reader()` (one
+    snapshot). `ObligationRepository.get(conn, ...)` replaces `ObligationService.get_obligation`
+    inside it (the same owner-scoped read); `build_trail`'s `now` argument is accepted and unused.
+  - Telegram's trail is built with `minimal=True` always, so no source body is read for it;
+    minimal replies hide titles and step text in the terminal as specified.
+  - The Telegram block is English only (`/why` has no language today); every label also exists in
+    Portuguese and is pinned (`U::test_every_trail_label_exists_in_english_and_portuguese`).
+  - A cancelled task's closure entry uses `source` for a window-driven cancel and `unreadable` when
+    no code value explains it; a closed task never shows `source`.
+  - Constants whose owner pulls model code in are copied and pinned: run labels, attempt bound,
+    stage names, `request_key`, `plan_stage`, `clean_quote` (= `commands.clean_line`).
+  - `payload_hash` is None once an action is redacted (an abbreviated hash of erased text would
+    still help a guesser).
+  - Measured (numbers only; Windows laptop, this checkout, cold then warm second build): item 23
+    shape 150/150/30/10 → 359 entries, `omitted` 0, `complete` True, build 42 ms then 15 ms, JSON
+    64,595 bytes, terminal 40 entry lines and "… 319 more" (359 - 40), Telegram reply 1,496
+    characters with 22 trail lines and "… 337 earlier" (359 - 22). Shape 200/200/30/10 → 400
+    entries kept, `omitted` 59, `complete` True, build 38 ms then 57 ms, JSON 68,862 bytes,
+    terminal "… 419 more" (459 - 40), Telegram "… 437 earlier" at 1,496 characters. Item 24's
+    worst case reply: 1,466 characters (limit 1,500), no clip marker, handle last.
+  - The SQL of every read in `trail.py` (all filter `owner_id = ?`; `X` = "ORDER BY ... DESC LIMIT
+    cap+1" and a `COUNT(*)` of the same FROM/WHERE when the table overflowed; no ID is compared
+    with `LIKE`, prefixes use `substr(col, 1, ?) = ?`):
+    - `obligation_events`: `SELECT revision, from_state, to_state, reason, window_id,
+      evidence_json, recorded_at FROM obligation_events WHERE owner_id = ? AND obligation_id = ?`
+      (newest first; revision 1 always read).
+    - `obligation_links`: `SELECT window_id, intent, outcome, revision, recorded_at FROM
+      obligation_links WHERE owner_id = ? AND obligation_id = ?` X.
+    - `obligation_redactions`: `SELECT obligation_revision, source_event_id, recorded_at FROM
+      obligation_redactions WHERE owner_id = ? AND obligation_id = ?` X.
+    - sources: `SELECT e.event_id, e.provider_id, e.event_kind, e.from_me, e.forwarded,
+      e.retention, e.observed_at, e.anchor_json, e.resource_id, e.content_hash, c.provider,
+      c.state AS connection_state, EXISTS (SELECT 1 FROM source_bodies b WHERE b.owner_id =
+      e.owner_id AND b.content_hash = e.content_hash) AS has_body, EXISTS (SELECT 1 FROM
+      source_retractions r WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id) AS retracted
+      FROM source_events e JOIN connections c ON c.owner_id = e.owner_id AND c.connection_id =
+      e.connection_id WHERE e.owner_id = ? AND e.event_id IN (SELECT value FROM json_each(?))`;
+      then, only for an event found retained, with a body row and a readable citation:
+      `validate_evidence(conn, ctx, ref, publishing=False)` and `SELECT body FROM source_bodies
+      WHERE owner_id = ? AND content_hash = ?` with that event's own hash.
+    - runs (each `SELECT r.run_id, r.status, r.prompt_version, r.model_id, r.model_calls,
+      r.started_at, r.ended_at, r.failure_category, r.failure_stage, r.episode_id, e.calls_used,
+      e.max_calls, e.active_ms_used, e.max_active_ms FROM runs r LEFT JOIN episodes e ON
+      e.owner_id = r.owner_id AND e.episode_id = r.episode_id WHERE r.owner_id = ? AND ...`):
+      triage `r.window_id IN (SELECT value FROM json_each(?)) AND substr(r.prompt_version, 1, ?) =
+      ?`; preparation `r.prompt_version = ? AND r.episode_id IN (SELECT value FROM json_each(?))`;
+      preparation stages `r.prompt_version = ? AND (substr(r.failure_stage, 1, ?) = ? OR ... x3)`;
+      planner `r.prompt_version = ? AND substr(r.failure_stage, 1, ?) = ?`. The keys read from
+      these are re-parsed in Python and must equal the owner's exact spelling.
+    - `specialist_runs`: `SELECT request_key, episode_id FROM specialist_runs WHERE owner_id = ?
+      AND substr(request_key, 1, ?) = ?` X.
+    - `preparations`: `SELECT proposal_id, obligation_revision, state, created_at FROM preparations
+      WHERE owner_id = ? AND obligation_id = ?` X.
+    - steps: `StepRepository.steps(conn, owner, obligation_id)` (at most 20).
+    - `jobs`: `SELECT job_id, dedupe_key, run_at, state, obligation_revision, created_at FROM jobs
+      WHERE owner_id = ? AND obligation_id = ? AND kind = 'obligation_reminder'` X.
+    - `actions`: `SELECT action_id, capability, json_extract(payload_json,
+      '$.arguments.template') AS template, origin, approval_mode, state, payload_hash,
+      obligation_revision, redacted, cancel_reason, created_at, expires_at FROM actions WHERE
+      owner_id = ? AND (obligation_id = ? OR task_ref = ?)` X.
+    - ledger, each `WHERE owner_id = ? AND action_id IN (SELECT value FROM json_each(?))` X:
+      `approval_decisions` (action_id, decision, channel, payload_hash, received_at),
+      `confirmation_tokens` (action_id, channel, payload_hash, issued_at, consumed_at, outcome;
+      `AND outcome IS NOT NULL`), `approval_reissues` (reissue_id, action_id, channel,
+      reissued_at), `dispatch_attempts` (action_id, attempt, outcome, failure_category,
+      claimed_at, finished_at), `action_receipts` (action_id, capability, phase, origin, verifier,
+      observed_at).
+    - closure: `SELECT action_id, capability, phase FROM action_receipts WHERE owner_id = ? AND
+      receipt_id = ?`.
+    - chat: `SELECT a.seq, a.created_at, qe.resource_id FROM conversation_turns a JOIN
+      conversation_turns q ON q.owner_id = a.owner_id AND q.seq = a.reply_to_seq JOIN
+      source_events qe ON qe.owner_id = q.owner_id AND qe.event_id = q.event_id WHERE a.owner_id =
+      ? AND a.role = 'assistant' AND EXISTS (SELECT 1 FROM json_each(a.cited_json) j WHERE j.value
+      = ?)` X (value `obligation:<id>`, exact).
+
+### Review fixes (29 Nov 2026, one round, after the four-layer review)
+
+1. Telegram budget floor: `_add_trail` adds nothing when `room` cannot hold the head and the
+   "not recorded" line, so the handle stays last and `clip_reply` never cuts. Tests: no room, the
+   floor, a reply with five evidence lines and five action lines and a long next step, and every
+   room from 0 to 1,500 in English and Portuguese (the block never exceeds its room).
+2. A minimal build decides from stored facts only: no `validate_evidence`, no `SELECT body`. Test
+   uses a traced reader: none for minimal, quote for full.
+3. Boundary scan: relative imports resolved; `agents`, `ingest`, `skills`, `workflows`, `memory`,
+   `ops`, `mcp_client`, `web` and `channel/tap_handler.py` scanned for the module and for
+   `build_trail`, `trail_to_json`, `draw_trail`, `OwnerCommandKind.WHY`; `*` rejected in SQL
+   (`COUNT(*)` allowed); the write check runs over every string literal; `trail.py` never names
+   `writer`. Each rule has a planting self-test. **One existing file trips the scan:**
+   `channel/tap_handler.py` uses `OwnerCommandKind.WHY` (the Why button builds a `/why` command and
+   sends the handler's reply; that is how it gets the trail). I did not allowlist it silently: it is
+   the single entry of `KNOWN_USES` in the test, a test pins that it is still exactly that one name,
+   and any other name in that file fails. Your call whether to keep it.
+4. Backstop: `ValueError`, `KeyError`, `LookupError` and `OverflowError` from the build or wording give
+   one line (`tr_unavailable` en/pt; terminal "Follow-through unavailable: a stored value could not
+   be read.") in both renderers; `PaError` still propagates. Tested by making `build_trail` raise
+   each kind, and a `PaError`.
+5. `_attempt_episodes` marks the build incomplete (`at_least`, not added to what the revisions table
+   already counted) when its window misses revision 1.
+6. Weak tests: literal expected dicts for `why_to_json` and `tasks_to_json`; the parity test checks
+   the newest three entries' Brussels clocks in both forms; the read-only test checks
+   `total_changes == 0` on every reader connection.
+7. Brief items 23 and 24 amended (orchestrator decision, 29 Nov 2026).
+
+Commands (no pipe in the gate): trail files (`test_trail*.py`, `test_trail_tables.py`,
+`test_trail_boundaries.py`) `162 passed in 47.02s`; `test_owner_commands.py`,
+`test_telegram_buttons.py`, `test_command_parity.py` `182 passed in 204.47s`;
+`uv run pytest tests/unit tests/policy -q` `7114 passed, 140 skipped, 6 warnings in 402.56s`,
+exit 0; `uv run ruff check .` exit 0; `uv run ruff format --check .` `1146 files already
+formatted`, exit 0; `uv run pyright` `0 errors, 0 warnings, 0 informations`, exit 0. Contract group
+and the wide integration selection not run, as agreed.
 
 ## Review
 

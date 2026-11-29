@@ -64,6 +64,7 @@ from pa.core.models import ObligationState
 from pa.core.results import PaError
 from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
+from pa.obligations.trail import build_trail
 from pa.ops.tools_catalog import Mark, SkillEntry, SourceEntry, ToolsOverview
 
 __all__ = [
@@ -772,6 +773,17 @@ class Session:
             self._not_found("task", "/tasks")
             return
         screens.draw_why(ui, view, now)
+        # The follow-through trail goes under the why screen (H4a); with minimal replies on
+        # it shows `hidden` for every quote and step text.
+        # An unexpected stored value yields one line; a `PaError` still propagates.
+        try:
+            trail = build_trail(
+                self._s.store, self._s.channel.ctx, full, now, minimal=self._s.minimal
+            )
+            if trail is not None:
+                screens.draw_trail(ui, trail, now)
+        except (ValueError, KeyError, LookupError, OverflowError):
+            screens.draw_trail_unavailable(ui)
 
     def _inbox(self) -> None:
         view, _ = build_inbox_view(

@@ -107,6 +107,7 @@ from pa.core.models import (
     TemporalAnchor,
     TemporalPrecision,
     TimeWindow,
+    TrustedChannel,
     TrustedContext,
     step_progress,
 )
@@ -135,7 +136,28 @@ from pa.obligations.service import (
     clean_owner_title,
     is_open,
 )
-from pa.obligations.steps import StepService, clean_step_text, plan_entries
+from pa.obligations.steps import StepService, clean_step_text, plan_entries, step_words
+from pa.obligations.trail import (
+    ActionEntry,
+    ChatReplyEntry,
+    ClosureEntry,
+    DecisionEntry,
+    DispatchEntry,
+    LinkEntry,
+    PreparationEntry,
+    ReceiptEntry,
+    RedactionEntry,
+    ReminderEntry,
+    RevisionEntry,
+    RunEntry,
+    SourceEntry,
+    StepEntry,
+    TextState,
+    Trail,
+    TrailEntry,
+    build_trail,
+    displayable,
+)
 from pa.ops.run_status import RuntimeView, read_run_view
 
 _DECIDING = frozenset({OwnerCommandKind.APPROVE, OwnerCommandKind.DENY})
@@ -149,6 +171,9 @@ MAX_NEXT_ACTION_CHARS = 120
 MAX_EVIDENCE_SHOWN = 5
 MAX_ACTIONS_SHOWN = 5
 MAX_STEP_SHOWN_CHARS = 120
+# The Telegram command-reply cap (`pa.channel.inbound.MAX_REPLY_CHARS`; a test pins the two
+# equal). The trail block is filled up to it, so `clip_reply` never cuts a reply mid-trail.
+TRAIL_REPLY_BUDGET = 1500
 
 # A correction is free text, and the memory contract keys facts by a name, not by text. The
 # `preference.` family is the owner-authority free-text family `FeedbackService` accepts.
@@ -1163,7 +1188,12 @@ class OwnerCommandHandler:
         noun = label("message" if count == 1 else "messages")
         builder.add(f"\n{label('seen_in')} {count} {noun}")
         for event, at in list(seen.items())[:MAX_EVIDENCE_SHOWN]:
-            builder.add("\n\u2022 ").moment(at)
+            builder.add("\n\u2022 ")
+            if displayable(at):
+                builder.moment(at)
+            else:
+                # A provider time at year 9999 must not raise OverflowError and wedge `/why`.
+                builder.add(label("tr_time_out_of_range"))
             note = dropped.get(EventId(event))
             if note is not None:
                 builder.add(f" \u00b7 {label('no_longer_kept')}")
@@ -1188,7 +1218,13 @@ class OwnerCommandHandler:
                 builder.add(str(action_id), Mark.CODE)
             if len(found) > MAX_ACTIONS_SHOWN:
                 builder.add(f"\n\u2022 +{len(found) - MAX_ACTIONS_SHOWN} {label('more')}")
-        builder.add("\n\n").add(task_handle(obligation.obligation_id), Mark.CODE)
+        # The follow-through trail (H4a): code phrases only, never a quote, a title or a step
+        # text, so the minimal mode (which drops only the next-step line) stays safe.
+        # `minimal=True` means no source body is read for it at all.
+        handle = task_handle(obligation.obligation_id)
+        room = TRAIL_REPLY_BUDGET - builder.length - len(f"\n\n{handle}")
+        builder.append(_trail_block(services.store, ctx, obligation.obligation_id, now, room))
+        builder.add("\n\n").add(handle, Mark.CODE)
         return _styled_result(builder.build())
 
     # --- connection state --------------------------------------------------------------------
@@ -1468,6 +1504,201 @@ _ACTION_WORDS = {
 
 def _action_word(state: ActionState) -> str:
     return _ACTION_WORDS.get(state, "in progress")
+
+
+# --- the follow-through trail, Telegram's short form (H4a) -------------------------------------
+#
+# One line per entry, from code values only: no quote, no title, no custom step text, no ID, no
+# payload hash and no raw state code. A line is `\u2022 <moment> \u00b7 <phrase>`.
+
+
+def _trail_where(channel: TrustedChannel | None) -> str:
+    """Where a decision was given. `cli` is the terminal or the app, which cannot be told apart
+    (both act as the `cli` channel), so it is never rendered as "terminal" alone."""
+    return label(f"tr_ch_{channel.value}") if channel is not None else ""
+
+
+def _trail_action_state(state: ActionState) -> str:
+    # `unknown` never reads as sent: the outcome is not known and it is not retried.
+    if state is ActionState.UNKNOWN:
+        return label("tr_unknown")
+    return label(f"tr_as_{state.value}")
+
+
+def _trail_action(entry: ActionEntry) -> str:
+    what = label(f"tr_act_{entry.capability.value}")
+    if entry.notice is not None:
+        what += f" ({label(f'tr_nk_{entry.notice}')})"
+    head = (
+        f"{what} \u00b7 {label('tr_content_erased')}"
+        if entry.redacted
+        else label("tr_proposed").format(what=what)
+    )
+    return f"{head} \u00b7 {label('tr_now')}: {_trail_action_state(entry.state)}"
+
+
+def _trail_source(entry: SourceEntry) -> str:
+    if entry.interface is not None:
+        words = label("tr_msg_yours").format(where=label(f"tr_if_{entry.interface.value}"))
+    else:
+        words = label("tr_msg_from").format(name=source_name(entry.provider))
+    suffix = {
+        TextState.ERASED: "tr_t_erased",
+        TextState.RETRACTED: "tr_t_retracted",
+        TextState.SOURCE_REMOVED: "tr_t_removed",
+        TextState.DROPPED: "tr_t_dropped",
+        TextState.UNQUOTABLE: "tr_t_unreadable",
+    }.get(entry.text)
+    return words if suffix is None else f"{words} \u00b7 {label(suffix)}"
+
+
+def _trail_revision(entry: RevisionEntry) -> str:
+    state = _state_word(entry.to_state)
+    if entry.from_state is None:
+        return label("tr_created_as").format(state=state)
+    who = label("tr_by").format(who=label(f"tr_by_{entry.actor.value}"))
+    return f"{label('tr_became').format(state=state)} \u00b7 {who}"
+
+
+def _trail_run(entry: RunEntry) -> str:
+    role = label(f"tr_role_{entry.role}" if entry.role else "tr_role_none")
+    calls = f"{entry.model_calls} {label('tr_call' if entry.model_calls == 1 else 'tr_calls')}"
+    status = label(f"tr_rs_{entry.status.value}")
+    return f"{role} \u00b7 {calls} \u00b7 {entry.seconds} s \u00b7 {status}"
+
+
+def _trail_step(entry: StepEntry) -> str:
+    words = label("tr_step").format(n=entry.ordinal, words=step_words(entry.step_kind))
+    text = f"{words} \u00b7 {label(f'tr_so_{entry.origin.value}')}"
+    if entry.state is not StepState.TODO:
+        text += f" \u00b7 {label(f's_step_{entry.state.value}')}"
+    return text
+
+
+def _trail_decision(entry: DecisionEntry) -> str:
+    where = _trail_where(entry.channel)
+    text = label(f"tr_d_{entry.how.value}").format(where=where)
+    if entry.for_this_payload is False:
+        text += f" \u00b7 {label('tr_wrong_payload')}"
+    return text
+
+
+def _trail_dispatch(entry: DispatchEntry) -> str:
+    if entry.outcome is None:
+        return label("tr_disp_in_flight")
+    if entry.outcome == "unknown":
+        return label("tr_unknown")
+    return label(f"tr_disp_{entry.outcome}").format(n=entry.attempt)
+
+
+def _trail_closure(entry: ClosureEntry) -> str:
+    prefix = "tr_close_" if entry.state is ObligationState.CLOSED else "tr_cancel_"
+    return label(prefix + entry.how.value)
+
+
+def _trail_phrase(entry: TrailEntry) -> str:
+    match entry:
+        case SourceEntry():
+            return _trail_source(entry)
+        case LinkEntry():
+            return label(f"tr_link_{entry.outcome.value}")
+        case RevisionEntry():
+            return _trail_revision(entry)
+        case RedactionEntry():
+            return label("tr_redaction")
+        case RunEntry():
+            return _trail_run(entry)
+        case PreparationEntry():
+            return label(f"tr_prep_{entry.state}")
+        case StepEntry():
+            return _trail_step(entry)
+        case ReminderEntry():
+            kind, state = label(f"tr_rem_{entry.reminder.value}"), entry.state.value
+            return f"{kind} \u00b7 {label(f'tr_rem_{state}')}"
+        case ActionEntry():
+            return _trail_action(entry)
+        case DecisionEntry():
+            return _trail_decision(entry)
+        case DispatchEntry():
+            return _trail_dispatch(entry)
+        case ReceiptEntry():
+            return label("tr_rc").format(phase=label(f"tr_ph_{entry.phase}"))
+        case ClosureEntry():
+            return _trail_closure(entry)
+        case ChatReplyEntry():
+            return label("tr_chat").format(where=label(f"tr_if_{entry.interface.value}"))
+
+
+def _trail_line(entry: TrailEntry) -> Styled:
+    builder = StyledBuilder().add("\n\u2022 ")
+    if displayable(entry.at):
+        builder.moment(entry.at)
+    else:
+        builder.add(label("tr_time_out_of_range"))
+    return builder.add(f" \u00b7 {_trail_phrase(entry)}").build()
+
+
+def _trail_unrecorded(trail: Trail) -> str:
+    words = ", ".join(label(f"tr_gap_{gap.role}") for gap in trail.gaps)
+    return f"\n\u2022 {label('tr_not_recorded')}: {words}"
+
+
+# What an unexpected stored value can raise while the trail is built or worded. A `PaError`
+# (permission_denied, for one) is not in this list and still propagates.
+_TRAIL_FAILURES = (ValueError, KeyError, LookupError, OverflowError)
+
+
+def _trail_block(
+    store: Store, ctx: TrustedContext, obligation_id: str, now: datetime, room: int
+) -> Styled:
+    """The trail block of `/why`, or one "trail unavailable" line when a stored value the code
+    did not expect breaks it: the rest of the reply must still answer."""
+    block = StyledBuilder()
+    try:
+        trail = build_trail(store, ctx, obligation_id, now, minimal=True)
+        if trail is not None:
+            _add_trail(block, trail, room)
+    except _TRAIL_FAILURES:
+        return StyledBuilder().add("\n\n" + label("tr_unavailable")).build()
+    return block.build()
+
+
+def _add_trail(builder: StyledBuilder, trail: Trail, room: int) -> None:
+    """The trail block: a head, a count of what is left out, as many of the newest entries as
+    fit in `room` characters (the reply budget minus everything else), and the roles that keep no
+    record. It fits by construction, and the count of what it leaves out is exact, so
+    `clip_reply` never has to cut it. When `room` cannot hold even the head and the last line,
+    nothing is added."""
+    lines = [_trail_line(entry) for entry in reversed(trail.entries)]  # newest first
+    total = len(trail.entries) + trail.omitted
+    at_least = "" if trail.complete else f"{label('tr_at_least')} "
+    noun = label("tr_entry" if total == 1 and trail.complete else "tr_entries")
+    unrecorded = _trail_unrecorded(trail)
+
+    def head(shown: int) -> str:
+        text = f"\n\n{label('tr_trail')} \u00b7 {at_least}{total} {noun}"
+        return text if shown else f"{text} \u00b7 {label('tr_terminal_shows')}"
+
+    def earlier(shown: int) -> str:
+        left = total - shown
+        return f"\n… {at_least}{left} {label('tr_earlier')}" if shown and left else ""
+
+    if len(head(0)) + len(unrecorded) > room:
+        return  # not even the smallest block fits: leave it out, never let the reply be clipped
+    used = [0]
+    for line in lines:
+        used.append(used[-1] + len(line.text))
+    shown = len(lines)
+    while shown > 0:
+        size = len(head(shown)) + len(earlier(shown)) + used[shown] + len(unrecorded)
+        if size <= room:
+            break
+        shown -= 1
+    builder.add(head(shown))
+    builder.add(earlier(shown))
+    for line in reversed(lines[:shown]):  # back into time order
+        builder.append(line)
+    builder.add(unrecorded)
 
 
 def _problem_text(connection: ConnectionStatus, now: datetime) -> str:

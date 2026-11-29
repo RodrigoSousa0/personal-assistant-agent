@@ -1285,8 +1285,10 @@ gap = "AD-38 H3 not started: there is no /stop that ends the owner's turn at the
 
 [tasks."H4a"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
-status = "not_started"
-gap = "AD-38 H4a not started: there is no follow-through trail view model per obligation (source events, link history, revisions, runs with role, calls, seconds and outcome, steps, proposals, approvals, dispatch attempts, receipts, closure), and /why does not render one in the terminal or Telegram."
+status = "fixture_done"
+code = ["src/pa/obligations/trail.py", "src/pa/cli/views.py", "src/pa/cli/screens.py", "src/pa/cli/session.py", "src/pa/channel/commands.py", "src/pa/channel/owner_text.py"]
+tests = ["tests/unit/test_trail_tables.py", "tests/integration/test_trail.py", "tests/integration/test_trail_erasure.py", "tests/integration/test_trail_render.py", "tests/policy/test_trail_boundaries.py"]
+gap = "AD-38 H4a, on synthetic fixtures (branch slice/h4a-follow-through-trail, not yet merged or re-run on the integrated commit): a read-only owner-scoped Trail per obligation (source with its text state, links, revisions with actor, runs with role/calls/seconds/budget, preparations, steps, reminders, actions, decisions, dispatch attempts, receipts, closure, chat replies) that names the four roles with no run record and the three facts nothing stores; /why draws it in the terminal (first 5 and newest 35 of at most 40, exact rest) and in Telegram's short form (no outside words, filled to the 1,500-character reply, exact '... M earlier'); trail_to_json (schema 1) is wired to no route. NOT DONE: the API route GET /api/v1/tasks/{id}/trail and the APP-api-v1 amendment (decision D7, orchestrator, before H4b); the link author, a step's history and an owner edit's interface are not stored (decisions D1 and D2); the chat, owner facts, skill learning and briefing keep no run record."
 
 [tasks."H4b"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
