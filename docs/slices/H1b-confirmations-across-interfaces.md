@@ -1081,6 +1081,15 @@ re-trace result.
 - Not covered: a `connection_hold_refusal` (target-connection) hold has no dedicated test (the obligation-scope fence is tested); the code path is the same helper `reissue` uses.
 - Notes: the unrelated owner-chat write limits (3 per turn, 20 per day) made the confirm race test use one turn id and one simulated day per round. The audit token's clear value is drawn and discarded; its hash is only used for the `hex24` in the provider message ID.
 
+#### S0 review fixes (security review: approve with patches)
+
+- `answer_confirmation_here` takes a keyword-only `proof: InterfaceCodeProof | None = None`. A Yes is refused with `HASH_MISMATCH` (no new member; the route maps it as the hash mismatch) unless the proof names this action, carries this action's payload hash and the same interface, compared in constant time inside the transaction. A No needs none. Tests: `test_a_yes_without_a_proof_with_another_actions_proof_or_a_stale_digest_is_refused` (none, another action's, stale digest, another interface; each writes nothing; the right proof works), `test_a_no_needs_no_proof`.
+- Docstrings: the proof says H1b-C adds the policy test and `pa.appserver.codes`; the module docstring says deny and a calendar No take no code.
+- AD-38 H0 clarification 1: the stored-line bullet is struck and marked superseded by APP note 8; the binding sentence now names session (the owner's own, the app's channel), subject (action) and digest (payload hash).
+- Barrier tests: `race()` catches `BaseException`; `one_receipt` asserts every result is a receipt, a `PaError` or an `InterfaceRefusal` (never None) and exactly one receipt; `test_an_expiry_racing_a_decision_leaves_one_consistent_end` (50 rounds: ends `ready` with one decision row or `expired` with none).
+- `test_a_held_target_connection_is_refused_and_nothing_is_written` covers `connection_hold_refusal` for approve and deny.
+- Checks: contract file plus owner_authority 62 passed; integration `-k "approval or approve or confirm or gateway"` 484 passed; ruff check, ruff format --check and pyright clean.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

@@ -107,21 +107,22 @@ API contract (`docs/slices/APP-api-v1.md`, "AD-38 additions") follows them.
 1. **The exact approval from the app (R5.1).** The clear nonce is kept only while the approval
    request is unsent; after that the database holds only its hash. So the app approves through
    "the exact approval":
-   - while the request notice is still unsent and `_verified_line` confirms it, the stored
-     `/approve` line;
-   - otherwise (the request was sent, or `john reissue` replaced the nonce), a one-use token in the
-     AD-30 12.2 button form, bound to the action ID, the payload hash, the owner and the channel,
-     **minted and spent in one writer transaction at the last check** (corrected by S3). There is
-     no standing token: asking for a code supersedes nothing, and Telegram's Confirm and Cancel
-     keep working until one decision is recorded.
+   - ~~while the request notice is still unsent and `_verified_line` confirms it, the stored
+     `/approve` line;~~ **superseded by APP-api-v1 server note 8 (S0, D6):** the stored-line path
+     and the `line:` audit are removed; the exact approval is always the token below;
+   - the one-use token in the AD-30 12.2 button form, bound to the action ID, the payload hash,
+     the owner and the channel, **minted and spent in one writer transaction at the last check**
+     (corrected by S3). There is no standing token: asking for a code supersedes nothing, and
+     Telegram's Confirm and Cancel keep working until one decision is recorded.
 
    The `ApprovalService` entry point for `cli` in exact mode is H1b's change to
    `actions/approvals.py`, owned by the orchestrator; it takes a proof object only the app-code
    verifier can build. The one-use and payload-hash rules are unchanged. This is the approval
    AGENTS.md describes as "typed or given by the one-use button token".
-   **For the app, the "one-use button token" of AD-30 12.2 is the app confirmation code (bound to
-   session, subject and digest), and the in-transaction `confirmation_tokens` row is only its audit
-   record.** AGENTS.md stays unchanged.
+   **For the app, the "one-use button token" of AD-30 12.2 is the app confirmation code, bound to
+   the session (the owner's own, and the app's channel), the subject (the action) and the digest
+   (the payload hash); the in-transaction `confirmation_tokens` row is only its audit record.**
+   AGENTS.md stays unchanged.
 2. **Where H0's pieces live.** `OwnerInterface` is in `pa.core`. `APP_CHAT_ID` and `interface_of`
    (a turn's interface from its `source_events.resource_id`) are in `memory/conversation.py`,
    because `pa.core` cannot import `memory`. `Turn` has no resource field, so `Turn.interface`

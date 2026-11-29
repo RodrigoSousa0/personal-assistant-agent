@@ -34,6 +34,7 @@ from pa.core.models import (
 from pa.core.results import PaError
 from pa.db.codec import to_text
 from tests.integration.d6_support import (
+    CALENDAR_CONN,
     OTHER,
     OWNER,
     World,
@@ -100,7 +101,12 @@ def proof(proposed: ProposedAction, interface: OwnerInterface = APP) -> Interfac
 
 
 def yes(
-    w: World, p: ProposedAction, *, action_id: str | None = None, payload_hash: str | None = None
+    w: World,
+    p: ProposedAction,
+    *,
+    action_id: str | None = None,
+    payload_hash: str | None = None,
+    proof: InterfaceCodeProof | None = None,
 ) -> ApprovalReceipt | InterfaceRefusal:
     return w.approvals.answer_confirmation_here(
         CLI,
@@ -108,6 +114,9 @@ def yes(
         payload_hash=payload_hash or phash(p),
         approve=True,
         interface=APP,
+        proof=proof
+        if proof is not None
+        else InterfaceCodeProof(action_id or aid(p), payload_hash or phash(p), APP),
         now=w.clock.now(),
     )
 
@@ -350,6 +359,27 @@ def test_in_recovery_every_method_is_refused_and_nothing_is_written(w: World, na
     assert written(w) == (0, 0, 0, 0)
 
 
+def test_a_held_target_connection_is_refused_and_nothing_is_written(w: World) -> None:
+    p = exact(w)  # a move: it targets the calendar connection
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE recovery_state SET recovery_generation = 1, state = 'recovery',"
+            " reason = 'restore', entered_at = ? WHERE singleton = 1",
+            (to_text(w.clock.now()),),
+        )
+        conn.execute(
+            "INSERT INTO recovery_holds (owner_id, scope, scope_id, recovery_generation,"
+            " created_at) VALUES (?, 'connection', ?, 1, ?)",
+            (OWNER, CALENDAR_CONN, to_text(w.clock.now())),
+        )
+    assert w.approvals.approve_exact_by_code(CLI, proof(p), w.clock.now()) is (
+        InterfaceRefusal.RECOVERY_HOLD
+    )
+    assert deny(w, p) is InterfaceRefusal.RECOVERY_HOLD
+    assert action_state(w.store, ActionId(aid(p))) == "awaiting_approval"
+    assert written(w) == (0, 0, 0, 0)
+
+
 def clone_of(w: World, p: ProposedAction, clone_id: str) -> None:
     with w.store.writer.transaction() as conn:
         conn.execute(
@@ -387,6 +417,40 @@ def test_an_effect_already_reserved_is_reserved_and_the_clone_is_cancelled(
     assert result is InterfaceRefusal.RESERVED
     assert action_state(w.store, ActionId("act_injected_clone")) == "cancelled"
     assert count(w.store, "actions", "state IN ('ready', 'dispatching', 'confirmed')") == 1
+
+
+# --- a calendar Yes needs the proof of a spent app code -------------------------------------
+
+
+def test_a_yes_without_a_proof_with_another_actions_proof_or_a_stale_digest_is_refused(
+    w: World,
+) -> None:
+    p = confirm(w, 1)
+    other = confirm(w, 2)
+    bad_proofs = [
+        None,
+        InterfaceCodeProof(aid(other), phash(other), APP),  # another action's proof
+        InterfaceCodeProof(aid(p), "sha256:" + "1" * 64, APP),  # a stale digest
+        InterfaceCodeProof(aid(p), phash(p), TERMINAL),  # issued for another interface
+    ]
+    for bad in bad_proofs:
+        result = w.approvals.answer_confirmation_here(
+            CLI,
+            action_id=aid(p),
+            payload_hash=phash(p),
+            approve=True,
+            interface=APP,
+            proof=bad,
+            now=w.clock.now(),
+        )
+        assert result is InterfaceRefusal.HASH_MISMATCH
+        assert written(w) == (0, 0, 0, 0)
+        assert action_state(w.store, ActionId(aid(p))) == "awaiting_approval"
+    assert isinstance(yes(w, p, proof=InterfaceCodeProof(aid(p), phash(p), APP)), ApprovalReceipt)
+
+
+def test_a_no_needs_no_proof(w: World) -> None:
+    assert isinstance(no(w, confirm(w)), ApprovalReceipt)
 
 
 # --- programming errors -----------------------------------------------------------------------
@@ -476,6 +540,7 @@ def test_a_calendar_yes_is_prefixed_confirm_and_a_no_denies_for_the_cooldown(
         payload_hash=phash(yes_p),
         approve=True,
         interface=interface,
+        proof=InterfaceCodeProof(aid(yes_p), phash(yes_p), interface),
         now=w.clock.now(),
     )
     assert isinstance(receipt, ApprovalReceipt) and receipt.state is ActionState.READY
@@ -565,7 +630,7 @@ def race(w: World, workers: list[Callable[[], object]]) -> list[object]:
         barrier.wait(timeout=10)
         try:
             results[index] = workers[index]()
-        except PaError as exc:
+        except BaseException as exc:  # kept as the result, so an IntegrityError fails the test
             results[index] = exc
 
     threads = [threading.Thread(target=run, args=(i,)) for i in range(len(workers))]
@@ -575,6 +640,16 @@ def race(w: World, workers: list[Callable[[], object]]) -> list[object]:
         thread.join(timeout=60)
     assert not any(thread.is_alive() for thread in threads)
     return results
+
+
+def one_receipt(results: list[object], n: int) -> ApprovalReceipt:
+    """Every result is a receipt, a typed `PaError` or an `InterfaceRefusal` (never None or any
+    other exception); exactly one is a receipt."""
+    for r in results:
+        assert isinstance(r, ApprovalReceipt | PaError | InterfaceRefusal), (n, results)
+    winners = [r for r in results if isinstance(r, ApprovalReceipt)]
+    assert len(winners) == 1, (n, results)
+    return winners[0]
 
 
 def test_one_decision_under_the_line_a_tap_and_each_exact_method(w: World) -> None:
@@ -590,10 +665,9 @@ def test_one_decision_under_the_line_a_tap_and_each_exact_method(w: World) -> No
                 lambda p=p: deny(w, p),
             ],
         )
-        winners = [r for r in results if isinstance(r, ApprovalReceipt)]
-        assert len(winners) == 1, (n, results)
+        winner = one_receipt(results, n)
         assert count(w.store, "approval_decisions", "action_id = ?", aid(p)) == 1
-        expected = "ready" if winners[0].decision is ApprovalDecisionKind.APPROVE else "denied"
+        expected = "ready" if winner.decision is ApprovalDecisionKind.APPROVE else "denied"
         assert action_state(w.store, ActionId(aid(p))) == expected
 
 
@@ -610,10 +684,29 @@ def test_one_decision_under_two_taps_and_each_confirmation_method(w: World) -> N
                 lambda p=p: no(w, p),
             ],
         )
-        winners = [r for r in results if isinstance(r, ApprovalReceipt)]
-        assert len(winners) == 1, (n, results)
+        winner = one_receipt(results, n)
         assert count(w.store, "approval_decisions", "action_id = ?", aid(p)) == 1
-        expected = "ready" if winners[0].decision is ApprovalDecisionKind.APPROVE else "denied"
+        expected = "ready" if winner.decision is ApprovalDecisionKind.APPROVE else "denied"
         assert action_state(w.store, ActionId(aid(p))) == expected
         # The owner-chat write limit is 20 in 24 hours; a day per round keeps it out of the way.
         w.clock.advance(timedelta(hours=25))
+
+
+def test_an_expiry_racing_a_decision_leaves_one_consistent_end(w: World) -> None:
+    for n in range(ROUNDS):
+        p = exact(w, n)
+        late = w.clock.now() + timedelta(minutes=11)
+        results = race(
+            w,
+            [
+                lambda p=p: w.approvals.approve_exact_by_code(CLI, proof(p), w.clock.now()),
+                lambda p=p, at=late: w.approvals.approve_exact_by_code(CLI, proof(p), at),
+            ],
+        )
+        for r in results:
+            assert isinstance(r, ApprovalReceipt | InterfaceRefusal), (n, results)
+        state = action_state(w.store, ActionId(aid(p)))
+        decisions = count(w.store, "approval_decisions", "action_id = ?", aid(p))
+        # Either the decision won (ready, one row) or the expiry did (expired, no row).
+        assert (state, decisions) in {("ready", 1), ("expired", 0)}, (n, state, decisions, results)
+        assert sum(isinstance(r, ApprovalReceipt) for r in results) == decisions

@@ -39,7 +39,9 @@ for ten minutes.
 
 **Decisions from the app and the terminal (AD-38 R5.2, R5.3).** For the app, the one-use button
 token of AD-30 12.2 is the app confirmation code: held in memory by `pa.appserver.codes`, bound to
-the session, the subject and the digest, and spent before one of three methods here runs.
+the session, the subject and the digest. It is spent before an approving call (an exact approve,
+or a calendar Yes) runs; a deny and a calendar No take no code. `pa.appserver.codes` arrives with
+H1b-C; until then nothing builds the proof.
 `approve_exact_by_code`, `answer_confirmation_here` and `deny_exact_here` take the owner's `cli`
 context (the app and the terminal both act as `cli`), re-check every stored fact in one writer
 transaction and write the same `approval_decisions` row the line and the buttons write, with a
@@ -113,8 +115,9 @@ def _exact_mode_problem(action: StoredAction) -> PaError | None:
 class InterfaceCodeProof:
     """That the owner spent an app confirmation code for this subject and digest.
 
-    Built only by `pa.appserver.codes` (a policy test keeps the constructor call there), after the
-    code matched in constant time for the session, the subject and the digest it was issued for.
+    Built only by `pa.appserver.codes` (H1b-C adds the policy test that only that module builds
+    it), after the code matched in constant time for the session, the subject and the digest it
+    was issued for.
     `subject` is an action ID, or a confirmation ID; `digest` is the payload hash or the change
     digest the code was issued for."""
 
@@ -533,11 +536,14 @@ class ApprovalService:
         payload_hash: str,
         approve: bool,
         interface: OwnerInterface,
+        proof: InterfaceCodeProof | None = None,
         now: datetime,
     ) -> ApprovalReceipt | InterfaceRefusal:
         """The Yes or No of a `confirm_token` action (a calendar write that needs a tap), given
-        in the app or the terminal. The route has already spent the app code for a Yes; a No needs
-        none. A No is remembered for `DECLINE_COOLDOWN` only, as a Telegram No is."""
+        in the app or the terminal. A Yes needs the proof of a spent app code: its subject must
+        name this action and its digest and interface must match, or the call is refused with
+        `HASH_MISMATCH` and writes nothing (no caller can approve on an ID and hash alone). A No
+        needs none and is remembered for `DECLINE_COOLDOWN` only, as a Telegram No is."""
         return self._decide_here(
             ctx,
             action_id=action_id,
@@ -546,6 +552,7 @@ class ApprovalService:
             mode=ApprovalMode.CONFIRM_TOKEN,
             approve=approve,
             label="confirm",
+            proof=proof,
             now=now,
         )
 
@@ -582,6 +589,7 @@ class ApprovalService:
         approve: bool,
         label: str,
         now: datetime,
+        proof: InterfaceCodeProof | None = None,
     ) -> ApprovalReceipt | InterfaceRefusal:
         if ctx.channel is not TrustedChannel.CLI or interface not in _INTERFACES:
             # A programming error, never a response: only the app and the terminal call this.
@@ -599,6 +607,7 @@ class ApprovalService:
                 approve=approve,
                 label=label,
                 now=now,
+                proof=proof,
             )
 
     def _decide_here_in(
@@ -613,6 +622,7 @@ class ApprovalService:
         approve: bool,
         label: str,
         now: datetime,
+        proof: InterfaceCodeProof | None = None,
     ) -> ApprovalReceipt | InterfaceRefusal:
         """The one transaction. Order: the owner's action; the recovery fence (stricter than a
         Telegram tap's, which has none: fail closed); mode; still awaiting and undecided; window;
@@ -644,6 +654,13 @@ class ApprovalService:
             set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.EXPIRED, now)
             return InterfaceRefusal.EXPIRED
         if not hmac.compare_digest(payload_hash.encode(), action.payload_hash.encode()):
+            return InterfaceRefusal.HASH_MISMATCH
+        if (
+            approve
+            and mode is ApprovalMode.CONFIRM_TOKEN
+            and not _proof_matches(proof, action, interface)
+        ):
+            # A calendar Yes is never approved on an ID and hash alone; same typed refusal.
             return InterfaceRefusal.HASH_MISMATCH
         if approve:
             if spec_problem(action) is not None:
@@ -838,6 +855,18 @@ def _insert_decision_row(
             to_text(received_at),
         ),
     )
+
+
+def _proof_matches(
+    proof: InterfaceCodeProof | None, action: StoredAction, interface: OwnerInterface
+) -> bool:
+    """Whether `proof` is the spent code of this action, this payload and this interface. Every
+    comparison runs (no early exit on the first difference) and is constant-time."""
+    if proof is None:
+        return False
+    subject_ok = hmac.compare_digest(proof.subject.encode(), action.action_id.encode())
+    digest_ok = hmac.compare_digest(proof.digest.encode(), action.payload_hash.encode())
+    return subject_ok and digest_ok and proof.interface is interface
 
 
 def _insert_spent_audit_token(
