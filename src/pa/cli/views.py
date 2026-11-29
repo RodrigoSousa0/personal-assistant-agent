@@ -64,6 +64,24 @@ from pa.db.obligation_steps import StepRepository
 from pa.db.retention import dropped_text_notes
 from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
+from pa.obligations.trail import (
+    ActionEntry,
+    ChatReplyEntry,
+    ClosureEntry,
+    DecisionEntry,
+    DispatchEntry,
+    LinkEntry,
+    PreparationEntry,
+    ReceiptEntry,
+    RedactionEntry,
+    ReminderEntry,
+    RevisionEntry,
+    RunEntry,
+    SourceEntry,
+    StepEntry,
+    Trail,
+    TrailEntry,
+)
 from pa.ops.config import HOSTED_MODEL_HOST, ModelProvider, RetrievalProfile, Settings
 from pa.ops.doctor import (
     BASE_MODEL,
@@ -330,6 +348,158 @@ def why_to_json(view: WhyView) -> dict[str, object]:
         "waiting_on": [{"action": action, "state": state} for action, state in view.waiting_on],
         "revision": view.revision,
         "texts_dropped": view.texts_dropped,
+    }
+
+
+def _moment_json(value: date | datetime | None) -> str | None:
+    """A trail time for scripts: aware UTC through `_utc_text`, a plain day as its date."""
+    if value is None:
+        return None
+    return _utc_text(value) if isinstance(value, datetime) else value.isoformat()
+
+
+def _entry_json(entry: TrailEntry) -> dict[str, object]:
+    """One trail entry as codes, numbers and instants. `quote` and `label` are already cleaned
+    and null under minimal replies; no nonce, token, approve line, full hash or body is here."""
+    base: dict[str, object] = {"kind": entry.kind.value, "at": _utc_text(entry.at)}
+    match entry:
+        case SourceEntry():
+            return base | {
+                "sent": _moment_json(entry.sent),
+                "source_zone": entry.source_zone,
+                "provider": entry.provider,
+                "interface": None if entry.interface is None else entry.interface.value,
+                "from_owner_account": entry.from_owner_account,
+                "forwarded": entry.forwarded,
+                "event_kind": entry.event_kind,
+                "text": entry.text.value,
+                "quote": entry.quote,
+                "added_in": entry.added_in,
+            }
+        case LinkEntry():
+            return base | {
+                "intent": entry.intent.value,
+                "outcome": entry.outcome.value,
+                "revision": entry.revision,
+                "author": None if entry.author is None else entry.author.value,
+            }
+        case RevisionEntry():
+            return base | {
+                "revision": entry.revision,
+                "from_state": None if entry.from_state is None else entry.from_state.value,
+                "to_state": entry.to_state.value,
+                "reason": entry.reason,
+                "actor": entry.actor.value,
+                "from_message": entry.from_message,
+                "evidence_added": entry.evidence_added,
+            }
+        case RedactionEntry():
+            return base | {"revision": entry.revision, "cause": entry.cause}
+        case RunEntry():
+            budget = entry.budget
+            return base | {
+                "role": entry.role,
+                "label": entry.label,
+                "model_id": entry.model_id,
+                "status": entry.status.value,
+                "failure": entry.failure,
+                "model_calls": entry.model_calls,
+                "seconds": entry.seconds,
+                "revision": entry.revision,
+                "attempt": entry.attempt,
+                "budget": None
+                if budget is None
+                else {
+                    "calls_used": budget.calls_used,
+                    "max_calls": budget.max_calls,
+                    "active_seconds_used": budget.active_seconds_used,
+                    "max_active_seconds": budget.max_active_seconds,
+                },
+            }
+        case PreparationEntry():
+            return base | {"revision": entry.revision, "state": entry.state}
+        case StepEntry():
+            return base | {
+                "ordinal": entry.ordinal,
+                "step_kind": entry.step_kind.value,
+                "origin": entry.origin.value,
+                "state": entry.state.value,
+                "label": entry.label,
+                "label_erased": entry.label_erased,
+                "added_in": entry.added_in,
+                "changed_at": _moment_json(entry.changed_at),
+            }
+        case ReminderEntry():
+            return base | {
+                "reminder": entry.reminder.value,
+                "run_at": _utc_text(entry.run_at),
+                "state": entry.state.value,
+                "revision": entry.revision,
+            }
+        case ActionEntry():
+            return base | {
+                "action_id": entry.action_id,
+                "capability": entry.capability.value,
+                "notice": entry.notice,
+                "origin": entry.origin,
+                "approval_mode": entry.approval_mode.value,
+                "state": entry.state.value,
+                "payload_hash": entry.payload_hash,
+                "revision": entry.revision,
+                "redacted": entry.redacted,
+                "cancel_reason": entry.cancel_reason,
+                "expires_at": _utc_text(entry.expires_at),
+            }
+        case DecisionEntry():
+            return base | {
+                "action_id": entry.action_id,
+                "how": entry.how.value,
+                "channel": None if entry.channel is None else entry.channel.value,
+                "for_this_payload": entry.for_this_payload,
+            }
+        case DispatchEntry():
+            return base | {
+                "action_id": entry.action_id,
+                "attempt": entry.attempt,
+                "outcome": entry.outcome,
+                "failure": entry.failure,
+                "finished_at": _moment_json(entry.finished_at),
+            }
+        case ReceiptEntry():
+            return base | {
+                "action_id": entry.action_id,
+                "capability": entry.capability.value,
+                "phase": entry.phase,
+                "origin": entry.origin,
+                "verifier": entry.verifier,
+            }
+        case ClosureEntry():
+            return base | {
+                "state": entry.state.value,
+                "how": entry.how.value,
+                "action_id": entry.action_id,
+                "capability": None if entry.capability is None else entry.capability.value,
+                "phase": entry.phase,
+            }
+        case ChatReplyEntry():
+            return base | {"interface": entry.interface.value}
+
+
+def trail_to_json(trail: Trail) -> dict[str, object]:
+    """The follow-through trail for scripts and the app's timeline (schema 1). It is wired to no
+    route and no verb yet: the orchestrator adds the API route after H4a (decision D7)."""
+    return {
+        "schema": 1,
+        "id": trail.obligation_id,
+        "state": trail.state.value,
+        "kind": trail.kind,
+        "origin": trail.origin,
+        "revision": trail.revision,
+        "complete": trail.complete,
+        "omitted": trail.omitted,
+        "entries": [_entry_json(entry) for entry in trail.entries],
+        "gaps": [{"role": gap.role, "reason": gap.reason} for gap in trail.gaps],
+        "not_recorded": list(trail.not_recorded),
     }
 
 
