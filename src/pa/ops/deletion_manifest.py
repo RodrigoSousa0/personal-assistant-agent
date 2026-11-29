@@ -351,6 +351,7 @@ class DeletionManifest:
         self._tip_chain = ""
         self._ours_chained = False
         self._holding_lock = False
+        self._reading_only = False  # `would_append`: a read that never writes the mark
         self._chained_any = False
         self._torn_bytes = b""
         self._chained_connections: set[str] = set()
@@ -560,6 +561,14 @@ class DeletionManifest:
         now: datetime,
     ) -> bool:
         """Append unless already recorded; True when a line was written."""
+        items = self.event_items(owner_id, connection_id, provider_id, revision)
+        return self._append(items, now) > 0
+
+    def event_items(
+        self, owner_id: str, connection_id: str, provider_id: str, revision: str
+    ) -> list[tuple[EntryKind, str]]:
+        """The lines `record_event_erased` lists for one revision: the event and its object, plus
+        their principal twins when the directory knows the account. A read."""
         items = [
             (
                 EntryKind.EVENT_ERASED,
@@ -584,7 +593,7 @@ class DeletionManifest:
                     self.principal_object_digest(owner_id, *identity, provider_id),
                 )
             )
-        return self._append(items, now) > 0
+        return items
 
     def record_connection_forgotten(
         self,
@@ -636,6 +645,13 @@ class DeletionManifest:
     ) -> bool:
         """Record a forgotten note: its ID line, and one (source event, normalised text) line per
         source event (OD-10). One batch, one fsync; a note forgotten twice adds nothing."""
+        items = self.note_items(owner_id, note_id, event_ids, normalised_text)
+        return self._append(items, now) > 0
+
+    def note_items(
+        self, owner_id: str, note_id: str, event_ids: Sequence[str], normalised_text: str
+    ) -> list[tuple[EntryKind, str]]:
+        """The lines `record_note_forgotten` lists for one note. A read."""
         items = [(EntryKind.NOTE_FORGOTTEN, self.note_digest(owner_id, note_id))]
         items.extend(
             (
@@ -644,7 +660,20 @@ class DeletionManifest:
             )
             for event_id in dict.fromkeys(event_ids)
         )
-        return self._append(items, now) > 0
+        return items
+
+    def would_append(self, items: Sequence[tuple[EntryKind, str]]) -> bool:
+        """Would `_append` write at least one line for these items? The same "all already
+        present" test it makes, without taking the file lock and without writing: a read of the
+        file as it stands, which the forget preview uses to promise only lines that will be
+        written."""
+        with self._lock:
+            self._reading_only = True  # a refresh must not write the high-water mark
+            try:
+                self._refresh()
+            finally:
+                self._reading_only = False
+            return not all(digest in self._usable.get(kind, ()) for kind, digest in items)
 
     def record_chat_skill_removed(self, owner_id: str, skill_id: str, now: datetime) -> bool:
         items = [(EntryKind.CHAT_SKILL_REMOVED, self.chat_skill_digest(owner_id, skill_id))]
@@ -917,6 +946,7 @@ class DeletionManifest:
         needs one is not off until the next append."""
         if (
             self.read_only
+            or self._reading_only
             or self._mark_store is None
             or mark is not None
             or head is None
