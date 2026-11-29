@@ -100,6 +100,7 @@ __all__ = [
     "register_real_sources",
     "render_chat_rows",
     "requires_secrets",
+    "resolve_chat",
     "set_chat_excluded",
 ]
 
@@ -450,11 +451,9 @@ def chat_rows(data_dir: Path, clock: Clock | None = None) -> tuple[ChatRow, ...]
     return tuple(rows)
 
 
-def set_chat_excluded(data_dir: Path, wanted: str, excluded: bool) -> ChatRow:
-    """Exclude a chat ("never read") or read it again. `wanted` is a reference or its short form
-    and must name exactly one chat. Excluding also blanks the text already logged for the chat;
-    what was read and stored earlier is erased with "forget this chat", which is a separate act.
-    Nothing a message says can call this: it runs from the owner's commands only."""
+def resolve_chat(data_dir: Path, wanted: str) -> ChatRow:
+    """The one chat a reference or its short form names. Read-only: it writes nothing, so a caller
+    can refuse an unknown or ambiguous reference before it takes a lock or changes a file."""
     needle = wanted.strip()
     matches = [
         row for row in chat_rows(data_dir) if needle and (row.ref == needle or row.short == needle)
@@ -465,7 +464,15 @@ def set_chat_excluded(data_dir: Path, wanted: str, excluded: bool) -> ChatRow:
             "that does not name exactly one chat; john sources lists them "
             "(john connect whatsapp --list too)",
         )
-    row = matches[0]
+    return matches[0]
+
+
+def set_chat_excluded(data_dir: Path, wanted: str, excluded: bool) -> ChatRow:
+    """Exclude a chat ("never read") or read it again. `wanted` is a reference or its short form
+    and must name exactly one chat. Excluding also blanks the text already logged for the chat;
+    what was read and stored earlier is erased with "forget this chat", which is a separate act.
+    Nothing a message says can call this: it runs from the owner's commands only."""
+    row = resolve_chat(data_dir, wanted)
     store = ChatExclusions(whatsapp_dir(data_dir))
     current = store.chats
     store.write(current | {row.ref} if excluded else current - {row.ref})

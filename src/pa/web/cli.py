@@ -27,13 +27,22 @@ from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
 from pa.core.models import TrustedChannel, issue_trusted_context
 from pa.core.results import ErrorCategory, PaError
-from pa.db.retention import erase_chat
 from pa.db.store import open_store
 from pa.memory.conversation import CLI_CHAT_ID
 from pa.ops.backup import instance_lock
 from pa.ops.config import Settings
+from pa.ops.forget_preview import (
+    ChatRef,
+    ForgetOutcome,
+    ScopeKind,
+    check_report_strings,
+    erase_chat_checked,
+    preview_erase_chat,
+    render_outcome,
+    render_preview,
+)
 from pa.ops.paths import database_path
-from pa.ops.sources import chat_rows, render_chat_rows, set_chat_excluded
+from pa.ops.sources import ChatRow, chat_rows, render_chat_rows, resolve_chat, set_chat_excluded
 from pa.web.commands import SitesCaller
 from pa.web.wiring import build_sites_service
 
@@ -78,7 +87,11 @@ def add_sources_subcommands(commands: argparse._SubParsersAction[argparse.Argume
             chosen.add_argument(
                 "--forget",
                 action="store_true",
-                help="also erase what was already read from this chat (stop `john run` first)",
+                help="also erase what was already read from this chat (stop `john run` first); "
+                "shows what would be erased and asks first",
+            )
+            chosen.add_argument(
+                "--yes", action="store_true", help="with --forget: do not ask first"
             )
     # The Tools area (D11.7a/b): the same lines as `/sources ...` in the session and the chat.
     for verb, text in (
@@ -169,26 +182,33 @@ def _confirmed(
     return False
 
 
+CONFIRM_EXCLUDE_FORGET = "Answer y to stop reading this chat and erase all of this."
+AGAIN_EXCLUDE_FORGET = "Run the same command again to finish."
+
+
 def _run_chats_command(
-    args: argparse.Namespace, settings: Settings, emit: Callable[[str], None]
+    args: argparse.Namespace,
+    settings: Settings,
+    emit: Callable[[str], None],
+    *,
+    read: Callable[[str], str] = input,
+    interactive: bool = False,
 ) -> int:
-    """`john sources`, `john sources exclude <chat>` and `john sources include <chat>`. Reads and
-    writes only the bridge log and the exclusion list beside it, so it needs no database and
-    works while `john run` is up (the run re-reads the list on every page)."""
+    """`john sources`, `john sources exclude <chat>` and `john sources include <chat>`. Without
+    `--forget` it reads and writes only the bridge log and the exclusion list beside it, so it
+    needs no database and works while `john run` is up (the run re-reads the list on every page).
+    `exclude --forget` previews, asks and erases under the instance lock."""
     try:
+        if args.sources_command == "exclude" and getattr(args, "forget", False):
+            return _exclude_and_forget(args, settings, emit, read=read, interactive=interactive)
         if args.sources_command in ("exclude", "include"):
             row = set_chat_excluded(settings.data_dir, args.chat, args.sources_command == "exclude")
-            forgotten = (
-                _forget_chat(args, settings, row.ref) if getattr(args, "forget", False) else None
-            )
             emit(
                 f"{row.short}: "
                 + ("never read from now on" if row.excluded else "read again from now on")
                 + (
                     ""
                     if not row.excluded
-                    else f"; {forgotten} messages erased"
-                    if forgotten is not None
                     else "; what was already read stays (stop john run, add --forget to erase it)"
                 )
             )
@@ -205,17 +225,25 @@ def _run_chats_command(
     return 0
 
 
-def _forget_chat(args: argparse.Namespace, settings: Settings, chat_ref: str) -> int:
-    """Erase everything read from one chat, with what was derived from it (retention or not).
-    Refused while `john run` holds the database."""
+def _exclude_and_forget(
+    args: argparse.Namespace,
+    settings: Settings,
+    emit: Callable[[str], None],
+    *,
+    read: Callable[[str], str],
+    interactive: bool,
+) -> int:
+    """Resolve, lock, preview, ask; on yes exclude and erase under the same lock (D5, F9).
+    Nothing changes before the owner has seen the preview, and a reference that names no single
+    chat is refused before the lock is taken."""
+    chat: ChatRow = resolve_chat(settings.data_dir, args.chat)
     owner_text = getattr(args, "owner", None) or settings.run_owner
     db: Path = getattr(args, "db", None) or database_path(settings)
     if not owner_text or not db.is_file():
         raise PaError(ErrorCategory.INVALID_INPUT, NO_DATABASE)
     ctx = issue_trusted_context(OwnerId(owner_text), TrustedChannel.CLI, settings.mode)
-    erased = 0
-    # The lock is held for the whole erase, not only checked first: `john run` must not start
-    # between the check and the last deletion.
+    # The lock is held from the preview to the last deletion: `john run` must not start between
+    # the check and the erasure, and the exclusion is written only together with the erasure.
     with ExitStack() as stack:
         try:
             stack.enter_context(instance_lock(db))
@@ -224,12 +252,55 @@ def _forget_chat(args: argparse.Namespace, settings: Settings, chat_ref: str) ->
                 ErrorCategory.PERMISSION_DENIED, "john run is running; stop it first"
             ) from None
         store = stack.enter_context(open_store(db))
-        for connection in store.connections.list_connections(ctx):
-            if connection.provider == WHATSAPP_PROVIDER:
-                erased += erase_chat(store, ctx, connection.connection_id, chat_ref)
+        refs = [
+            ChatRef(c.connection_id, chat.ref)
+            for c in store.connections.list_connections(ctx)
+            if c.provider == WHATSAPP_PROVIDER
+        ]
+        # An over-long report line refuses here, before the exclusion or any row changes.
+        check_report_strings(ScopeKind.CHAT_OF_SOURCE, CONFIRM_EXCLUDE_FORGET, AGAIN_EXCLUDE_FORGET)
+        for ref in refs:
+            preview = preview_erase_chat(store, ctx, ref, confirm=CONFIRM_EXCLUDE_FORGET)
+            emit(render_preview(preview, CONFIRM_EXCLUDE_FORGET))
+        if not refs:
+            emit("No WhatsApp connection holds anything read from this chat.")
+        answer = _confirmed(
+            "Stop reading this chat and erase what was read from it?",
+            assume_yes=bool(getattr(args, "yes", False)),
+            read=read,
+            interactive=interactive,
+            emit=emit,
+        )
+        if answer is None:
+            return 1
+        if not answer:
+            emit("Nothing was changed.")
+            return 0
+        outcomes: list[ForgetOutcome] = []
+        failure: PaError | None = None
+        row = set_chat_excluded(settings.data_dir, chat.ref, True)
+        for ref in refs:
+            try:
+                outcomes.append(
+                    erase_chat_checked(
+                        store,
+                        ctx,
+                        ref,
+                        confirm=CONFIRM_EXCLUDE_FORGET,
+                        again=AGAIN_EXCLUDE_FORGET,
+                    )
+                )
+            except PaError as exc:
+                failure = failure or exc
         # The chat's name is local display data and goes with what was read from the chat.
-        ChatNames(whatsapp_dir(settings.data_dir)).forget(chat_ref, SystemClock().now())
-    return erased
+        ChatNames(whatsapp_dir(settings.data_dir)).forget(chat.ref, SystemClock().now())
+    emit(f"{row.short}: never read from now on")
+    for outcome in outcomes:
+        emit(render_outcome(outcome, AGAIN_EXCLUDE_FORGET))
+    if failure is not None:
+        emit(failure.failure.message)
+        emit(AGAIN_EXCLUDE_FORGET)
+    return 0 if failure is None and all(o.complete for o in outcomes) else 1
 
 
 def run_sources_command(
@@ -241,14 +312,14 @@ def run_sources_command(
     interactive: bool | None = None,
     clock: Clock | None = None,
 ) -> int:
+    tty = sys.stdin.isatty() if interactive is None else interactive
     if args.sources_command in (None, "exclude", "include"):
-        return _run_chats_command(args, settings, emit)
+        return _run_chats_command(args, settings, emit, read=read, interactive=tty)
     owner_text = getattr(args, "owner", None) or settings.run_owner
     db: Path = getattr(args, "db", None) or database_path(settings)
     if not owner_text or not db.is_file():
         emit(NO_DATABASE)
         return 1
-    tty = sys.stdin.isatty() if interactive is None else interactive
     ctx = issue_trusted_context(OwnerId(owner_text), TrustedChannel.CLI, settings.mode)
     with open_store(db) as store:
         service = build_sites_service(store, clock or SystemClock(), settings)

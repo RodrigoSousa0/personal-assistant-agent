@@ -7,7 +7,11 @@ chat, and with `--forget` also erases what was read from it. Synthetic data only
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
@@ -23,7 +27,7 @@ from pa.connectors.neonize_bridge import (
     short_ref,
     whatsapp_dir,
 )
-from pa.connectors.whatsapp import ChatExclusions
+from pa.connectors.whatsapp import ChatExclusions, ChatNames
 from pa.core.canonical import content_hash
 from pa.core.clock import SystemClock
 from pa.core.ids import ConnectionId, EventId
@@ -43,6 +47,7 @@ from pa.core.models import (
 )
 from pa.db.store import open_store
 from pa.ops.config import Settings
+from pa.ops.sources import ChatRow
 from pa.web.cli import CHATS_EXPLAINED, run_sources_command
 from tests.integration.test_onboarding import (
     FAMILY_CHAT,
@@ -177,10 +182,11 @@ def test_exclude_with_forget_erases_what_was_read_from_that_chat_only(rig: Rig) 
             )
 
     code, lines = run(
-        rig.settings, "exclude", short_ref(WORK_CHAT), "--forget", "--db", str(rig.db)
+        rig.settings, "exclude", short_ref(WORK_CHAT), "--forget", "--yes", "--db", str(rig.db)
     )
 
-    assert code == 0 and "1 messages erased" in lines[0], lines
+    assert code == 0 and "never read from now on" in lines[-2], lines
+    assert any("Erased on" in line for line in lines), lines
     with open_store(rig.db) as store:
         work = store.events.get_event(ctx, EventId("evt_sources_0"))
         family = store.events.get_event(ctx, EventId("evt_sources_1"))
@@ -213,7 +219,7 @@ def test_forget_holds_the_instance_lock_for_the_whole_erase(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The check and the erase are one step: `john run` cannot start between them."""
-    import pa.web.cli as cli_module
+    import pa.ops.forget_preview as fp_module
     from pa.ops.run_status import lock_is_held
 
     set_up(rig)
@@ -234,14 +240,16 @@ def test_forget_holds_the_instance_lock_for_the_whole_erase(
         )
     held: list[bool] = []
 
-    def spy(*args: object, **kwargs: object) -> int:
-        held.append(lock_is_held(rig.db))
-        return 0
+    real = fp_module.erase_chat
 
-    monkeypatch.setattr(cli_module, "erase_chat", spy)
+    def spy(*args: Any, **kwargs: Any) -> int:
+        held.append(lock_is_held(rig.db))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fp_module, "erase_chat", spy)
 
     code, lines = run(
-        rig.settings, "exclude", short_ref(WORK_CHAT), "--forget", "--db", str(rig.db)
+        rig.settings, "exclude", short_ref(WORK_CHAT), "--forget", "--yes", "--db", str(rig.db)
     )
 
     assert code == 0, lines
@@ -274,7 +282,296 @@ def test_the_list_shows_names_and_a_placeholder_and_the_name_goes_with_a_forgott
 
     # `--forget` erases what was read from the chat, and its name with it.
     code, lines = run(
-        rig.settings, "exclude", short_ref(WORK_CHAT), "--forget", "--db", str(rig.db)
+        rig.settings, "exclude", short_ref(WORK_CHAT), "--forget", "--yes", "--db", str(rig.db)
     )
     assert code == 0, lines
     assert ChatNames(folder).names() == {}
+
+
+# --- H5a part B3: `exclude --forget` previews, asks, then excludes and erases ---------------------
+
+WA_CONN = ConnectionId("conn_wa_b3")
+
+
+def seed_chats_in_database(rig: Rig) -> None:  # noqa: F811
+    """Two retained messages, one per chat, under one WhatsApp connection."""
+    ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    with open_store(rig.db) as store:
+        store.connections.register_connection(
+            ctx,
+            Connection(
+                connection_id=WA_CONN,
+                owner_id=OWNER,
+                provider="whatsapp",
+                provider_principal="snd_owner",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            START,
+        )
+        for n, chat in enumerate((WORK_CHAT, FAMILY_CHAT)):
+            body = f"{WORDS} {n}"
+            store.events.record_source_event(
+                ctx,
+                SourceEvent(
+                    event_id=EventId(f"evt_b3_{n}"),
+                    owner_id=OWNER,
+                    connection_id=WA_CONN,
+                    connection_generation=1,
+                    provider_id=f"{chat}/m{n}",
+                    revision=f"msg:{n}",
+                    revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+                    event_kind=EventKind.MESSAGE,
+                    provider_principal="snd_owner",
+                    resource_id=chat,
+                    anchor=TemporalAnchor(
+                        precision=TemporalPrecision.INSTANT,
+                        provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+                        at=START,
+                        zone="Europe/Brussels",
+                    ),
+                    observed_at=START + timedelta(minutes=n),
+                    content_hash=content_hash(body),
+                ),
+                body,
+            )
+
+
+def retention_of(rig: Rig, n: int) -> RetentionState:  # noqa: F811
+    ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    with open_store(rig.db) as store:
+        event = store.events.get_event(ctx, EventId(f"evt_b3_{n}"))
+    assert event is not None
+    return event.retention
+
+
+def excluded_chats(rig: Rig) -> frozenset[str]:  # noqa: F811
+    return ChatExclusions(whatsapp_dir(rig.settings.data_dir)).chats
+
+
+def ask(
+    rig: Rig,  # noqa: F811
+    *argv: str,
+    answers: list[str] | None = None,
+    interactive: bool = True,
+    on_read: Callable[[list[str]], None] | None = None,
+) -> tuple[int, list[str]]:
+    """Run `john sources <argv>` with scripted answers. Every printed line is kept in order and a
+    prompt is recorded as `PROMPT: ...`, so a test sees what was on screen when it was asked."""
+    lines: list[str] = []
+    queue = list(answers or [])
+
+    def read(prompt: str) -> str:
+        lines.append(f"PROMPT: {prompt}")
+        if on_read is not None:
+            on_read(lines)
+        return queue.pop(0) if queue else ""
+
+    args = build_parser().parse_args(["sources", *argv, "--db", str(rig.db)])
+    code = run_sources_command(args, rig.settings, lines.append, read=read, interactive=interactive)
+    return code, lines
+
+
+def names_of(rig: Rig) -> dict[str, str]:  # noqa: F811
+    return dict(ChatNames(whatsapp_dir(rig.settings.data_dir)).names())
+
+
+def logged_text(rig: Rig) -> list[str | None]:  # noqa: F811
+    """The text column of the work chat's bridge-log rows, read straight from the file."""
+    with closing(sqlite3.connect(log_path(rig.settings.data_dir))) as conn:
+        found = conn.execute("SELECT text FROM bridge_log WHERE chat_ref = ?", (WORK_CHAT,))
+        return [row[0] for row in found.fetchall()]
+
+
+def name_the_work_chat(rig: Rig) -> None:  # noqa: F811
+    names = ChatNames(whatsapp_dir(rig.settings.data_dir))
+    now = SystemClock().now()
+    names.record(WORK_CHAT, "Work group", now)
+    names.flush(now, force=True)
+
+
+def test_the_preview_is_on_screen_before_the_question_and_nothing_changed_yet(
+    rig: Rig,  # noqa: F811
+) -> None:
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+    seen: list[tuple[int, RetentionState, frozenset[str], list[str | None]]] = []
+
+    def at_prompt(lines: list[str]) -> None:
+        seen.append((len(lines), retention_of(rig, 0), excluded_chats(rig), logged_text(rig)))
+
+    code, lines = ask(
+        rig, "exclude", short_ref(WORK_CHAT), "--forget", answers=["y"], on_read=at_prompt
+    )
+
+    assert code == 0, lines
+    assert len(seen) == 1
+    printed, retention, excluded, logged = seen[0]
+    assert printed >= 2 and lines[printed - 1].startswith("PROMPT:"), lines
+    assert "messages: 1" in "\n".join(lines[: printed - 1]), lines  # the preview came first
+    assert retention is RetentionState.RETAINED
+    assert excluded == frozenset()  # not excluded when the owner is asked
+    assert WORDS in logged  # the bridge log still holds the text when the owner is asked
+    # after the yes: excluded and erased, the other chat untouched
+    assert retention_of(rig, 0) is RetentionState.ERASED
+    assert retention_of(rig, 1) is RetentionState.RETAINED
+    assert excluded_chats(rig) == {WORK_CHAT}
+    assert WORDS not in logged_text(rig)
+
+
+@pytest.mark.parametrize("answer", ["n", "", "no", "maybe"])
+def test_no_changes_nothing_at_all(rig: Rig, answer: str) -> None:  # noqa: F811
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+    name_the_work_chat(rig)
+
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", answers=[answer] * 4)
+
+    assert code == 0 and lines[-1] == "Nothing was changed.", lines
+    assert retention_of(rig, 0) is RetentionState.RETAINED
+    assert excluded_chats(rig) == frozenset()
+    assert WORDS in logged_text(rig)
+    assert names_of(rig) == {WORK_CHAT: "Work group"}
+
+
+def test_yes_excludes_erases_forgets_the_name_and_reports_what_was_read_back(
+    rig: Rig,  # noqa: F811
+) -> None:
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+    name_the_work_chat(rig)
+
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", answers=["yes"])
+
+    assert code == 0, lines
+    assert "Checked afterwards: everything listed above is gone." in "\n".join(lines)
+    assert names_of(rig) == {}
+
+
+def test_the_yes_flag_skips_the_question(rig: Rig) -> None:  # noqa: F811
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", "--yes")
+
+    assert code == 0, lines
+    assert not any(line.startswith("PROMPT:") for line in lines)
+    assert retention_of(rig, 0) is RetentionState.ERASED
+
+
+def test_no_terminal_and_no_yes_changes_nothing(rig: Rig) -> None:  # noqa: F811
+    from pa.web.cli import NO_TERMINAL
+
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+    name_the_work_chat(rig)
+
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", interactive=False)
+
+    assert code == 1 and lines[-1] == NO_TERMINAL, lines
+    assert retention_of(rig, 0) is RetentionState.RETAINED
+    assert excluded_chats(rig) == frozenset()
+    assert WORDS in logged_text(rig)
+    assert names_of(rig) == {WORK_CHAT: "Work group"}
+
+
+@pytest.mark.parametrize("reference", ["chat_000000000000", "  "])
+def test_an_unknown_reference_is_refused_before_the_lock(
+    rig: Rig,  # noqa: F811
+    reference: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pa.web.cli as cli_module
+
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+    taken: list[object] = []
+    monkeypatch.setattr(cli_module, "instance_lock", lambda *a, **k: taken.append(a))
+
+    code, lines = ask(rig, "exclude", reference, "--forget", "--yes")
+
+    assert code == 1 and "exactly one chat" in lines[-1]
+    assert taken == []
+    assert retention_of(rig, 0) is RetentionState.RETAINED
+    assert excluded_chats(rig) == frozenset()
+
+
+def test_an_ambiguous_reference_is_refused_before_the_lock(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pa.ops.sources as sources_module
+    import pa.web.cli as cli_module
+
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+    first, second = sources_module.chat_rows(rig.settings.data_dir)
+    twin = ChatRow(second.ref, first.short, False, 0, False)  # two chats, one short reference
+    monkeypatch.setattr(sources_module, "chat_rows", lambda *a, **k: (first, twin))
+    taken: list[object] = []
+    monkeypatch.setattr(cli_module, "instance_lock", lambda *a, **k: taken.append(a))
+
+    code, lines = ask(rig, "exclude", first.short, "--forget", "--yes")
+
+    assert code == 1 and "exactly one chat" in lines[-1] and taken == []
+    assert retention_of(rig, 0) is RetentionState.RETAINED
+    assert excluded_chats(rig) == frozenset()
+
+
+def test_with_the_lock_held_it_says_so_shows_no_preview_and_changes_nothing(
+    rig: Rig,  # noqa: F811
+) -> None:
+    from pa.ops.backup import instance_lock
+
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+    name_the_work_chat(rig)
+
+    with instance_lock(rig.db):  # what `john run` holds
+        code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", "--yes")
+
+    assert code == 1 and lines == ["john run is running; stop it first"], lines
+    assert retention_of(rig, 0) is RetentionState.RETAINED
+    assert excluded_chats(rig) == frozenset()
+    assert WORDS in logged_text(rig)  # the bridge log text is not blanked either
+    assert names_of(rig) == {WORK_CHAT: "Work group"}
+
+
+def test_exclude_without_forget_keeps_todays_flow_and_never_asks(rig: Rig) -> None:  # noqa: F811
+    seed(rig.settings)
+
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), interactive=False)
+
+    assert code == 0 and "what was already read stays" in lines[0], lines
+    assert excluded_chats(rig) == {WORK_CHAT}
+
+
+def test_an_erasure_that_fails_after_the_yes_says_how_to_finish(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pa.ops.forget_preview as fp_module
+    from pa.core.results import ErrorCategory, PaError
+
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+
+    def boom(*args: object, **kwargs: object) -> int:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "disk trouble")
+
+    monkeypatch.setattr(fp_module, "erase_chat", boom)
+
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", "--yes")
+
+    assert code == 1, lines
+    assert "Run the same command again to finish." in "\n".join(lines)
+    assert retention_of(rig, 0) is RetentionState.RETAINED
