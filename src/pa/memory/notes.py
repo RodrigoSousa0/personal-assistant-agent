@@ -47,6 +47,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.core.tokens import estimate_tokens
 from pa.db.codec import from_text, to_text
+from pa.db.retention import Swept
 from pa.db.store import Store
 from pa.memory.conversation import CHAT_PROVIDER_PREFIX
 from pa.memory.evidence import require_owner_channel
@@ -523,14 +524,7 @@ class OwnerNotes:
         now = ensure_utc(self._clock.now())
         with self._store.db.reader() as conn:
             seen = _row(conn, ctx.owner_id, note_id)
-            event_ids = tuple(
-                r["source_ref"].removeprefix(EVENT_REF_PREFIX)
-                for r in conn.execute(
-                    "SELECT source_ref FROM owner_note_derivations WHERE owner_id = ?"
-                    " AND note_id = ? AND substr(source_ref, 1, ?) = ? ORDER BY source_ref",
-                    (ctx.owner_id, note_id, len(EVENT_REF_PREFIX), EVENT_REF_PREFIX),
-                )
-            )
+            event_ids = note_event_refs(conn, ctx.owner_id, note_id)
         manifest = self._store.deletion_manifest
         if manifest is not None:
             manifest.record_note_forgotten(
@@ -538,14 +532,7 @@ class OwnerNotes:
             )
         with self._store.writer.transaction() as conn:
             row = _row(conn, ctx.owner_id, note_id)
-            now_refs = tuple(
-                r["source_ref"].removeprefix(EVENT_REF_PREFIX)
-                for r in conn.execute(
-                    "SELECT source_ref FROM owner_note_derivations WHERE owner_id = ?"
-                    " AND note_id = ? AND substr(source_ref, 1, ?) = ? ORDER BY source_ref",
-                    (ctx.owner_id, note_id, len(EVENT_REF_PREFIX), EVENT_REF_PREFIX),
-                )
-            )
+            now_refs = note_event_refs(conn, ctx.owner_id, note_id)
             if row["text"] != seen["text"] or now_refs != event_ids:
                 # Edited (or given a source) while the manifest was being written: the lines
                 # listed the old text, so deleting now would leave the new text unlisted. The
@@ -569,6 +556,14 @@ class OwnerNotes:
             )
             _prune_history(conn, ctx.owner_id)
         return _note(row)
+
+    def forget_history(self, conn: sqlite3.Connection, owner_id: OwnerId, note_id: str) -> Swept:
+        """The history rows a forget of `note_id` would blank (`_scrub_history`) and delete
+        (`_prune_history`, after the forget's own history row), read on `conn` and not applied: the
+        forget preview counts them with the helpers `forget` runs."""
+        scrub = _scrub_history(conn, owner_id, note_id, apply=False)
+        prune = _prune_history(conn, owner_id, apply=False, adding_note=note_id)
+        return Swept(scrub.count + prune.count, (*scrub.keys, *prune.keys))
 
     def text_forgotten(self, ctx: TrustedContext, event_id: str, text: str) -> bool:
         """Was a note with this text, written from this message, forgotten? The owner-facts pass
@@ -802,38 +797,100 @@ def _history(
     )
 
 
-def _scrub_history(conn: sqlite3.Connection, owner_id: OwnerId, note_id: str) -> None:
-    """Blank the text in every history row of a note that leaves the list. Eviction and forgetting
-    both keep who, when and the operation, never the text (OD-3)."""
-    conn.execute(
-        "UPDATE owner_note_history SET before_text = NULL, after_text = NULL"
-        " WHERE owner_id = ? AND note_id = ?",
-        (owner_id, note_id),
+def note_event_refs(conn: sqlite3.Connection, owner_id: OwnerId, note_id: str) -> tuple[str, ...]:
+    """The IDs of the source events a note was derived from, in reference order. `forget` reads
+    them twice (before the manifest lines and inside the transaction) and the forget preview reads
+    them once, so the selection is held here."""
+    return tuple(
+        r["source_ref"].removeprefix(EVENT_REF_PREFIX)
+        for r in conn.execute(
+            "SELECT source_ref FROM owner_note_derivations WHERE owner_id = ?"
+            " AND note_id = ? AND substr(source_ref, 1, ?) = ? ORDER BY source_ref",
+            (owner_id, note_id, len(EVENT_REF_PREFIX), EVENT_REF_PREFIX),
+        )
     )
 
 
-def _prune_history(conn: sqlite3.Connection, owner_id: OwnerId) -> None:
+_SCRUB_WHERE = "owner_id = ? AND note_id = ?"
+
+
+def _scrub_history(
+    conn: sqlite3.Connection, owner_id: OwnerId, note_id: str, *, apply: bool = True
+) -> Swept:
+    """Blank the text in every history row of a note that leaves the list. Eviction and forgetting
+    both keep who, when and the operation, never the text (OD-3). Without `apply` the same rows
+    are read as `(seq,)` keys and nothing is written (the forget preview)."""
+    if apply:
+        return Swept(
+            conn.execute(
+                "UPDATE owner_note_history SET before_text = NULL, after_text = NULL WHERE "  # noqa: S608 - constant
+                + _SCRUB_WHERE,
+                (owner_id, note_id),
+            ).rowcount
+        )
+    keys = tuple(
+        (r["seq"],)
+        for r in conn.execute(
+            "SELECT seq FROM owner_note_history WHERE " + _SCRUB_WHERE,  # noqa: S608 - constant
+            (owner_id, note_id),
+        )
+    )
+    return Swept(len(keys), keys)
+
+
+def _prune_history(
+    conn: sqlite3.Connection,
+    owner_id: OwnerId,
+    *,
+    apply: bool = True,
+    adding_note: str | None = None,
+) -> Swept:
     """Keep the last `HISTORY_PER_NOTE` rows of each note and the newest `HISTORY_PER_OWNER` of
     the owner, delete the rest, and drop the derivation rows of a note that no longer exists and
-    has no history left (nothing is left for erasure to scrub)."""
-    conn.execute(
-        "DELETE FROM owner_note_history WHERE owner_id = ? AND seq IN ("
-        " SELECT seq FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY note_id ORDER BY seq DESC)"
-        " AS n FROM owner_note_history WHERE owner_id = ?) WHERE n > ?)",
-        (owner_id, owner_id, HISTORY_PER_NOTE),
-    )
-    conn.execute(
-        "DELETE FROM owner_note_history WHERE owner_id = ? AND seq IN ("
-        " SELECT seq FROM owner_note_history WHERE owner_id = ? ORDER BY seq DESC LIMIT -1"
-        " OFFSET ?)",
-        (owner_id, owner_id, HISTORY_PER_OWNER),
-    )
-    conn.execute(
-        "DELETE FROM owner_note_derivations WHERE owner_id = ?"
-        " AND note_id NOT IN (SELECT note_id FROM owner_notes WHERE owner_id = ?)"
-        " AND note_id NOT IN (SELECT note_id FROM owner_note_history WHERE owner_id = ?)",
-        (owner_id, owner_id, owner_id),
-    )
+    has no history left (nothing is left for erasure to scrub).
+
+    Without `apply` nothing is written: the history rows the two caps would delete are read as
+    `(seq,)` keys, as they would stand after a new row for `adding_note` is appended (a forget
+    appends its own row before it prunes). The derivation rows hold no text and are not read."""
+    if apply:
+        deleted = conn.execute(
+            "DELETE FROM owner_note_history WHERE owner_id = ? AND seq IN ("
+            " SELECT seq FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY note_id"
+            " ORDER BY seq DESC) AS n FROM owner_note_history WHERE owner_id = ?) WHERE n > ?)",
+            (owner_id, owner_id, HISTORY_PER_NOTE),
+        ).rowcount
+        deleted += conn.execute(
+            "DELETE FROM owner_note_history WHERE owner_id = ? AND seq IN ("
+            " SELECT seq FROM owner_note_history WHERE owner_id = ? ORDER BY seq DESC LIMIT -1"
+            " OFFSET ?)",
+            (owner_id, owner_id, HISTORY_PER_OWNER),
+        ).rowcount
+        conn.execute(
+            "DELETE FROM owner_note_derivations WHERE owner_id = ?"
+            " AND note_id NOT IN (SELECT note_id FROM owner_notes WHERE owner_id = ?)"
+            " AND note_id NOT IN (SELECT note_id FROM owner_note_history WHERE owner_id = ?)",
+            (owner_id, owner_id, owner_id),
+        )
+        return Swept(deleted)
+    rows = [
+        (int(r["seq"]), r["note_id"])
+        for r in conn.execute(
+            "SELECT seq, note_id FROM owner_note_history WHERE owner_id = ? ORDER BY seq DESC",
+            (owner_id,),
+        )
+    ]
+    if adding_note is not None:
+        top = max((seq for seq, _ in rows), default=0) + 1
+        rows.insert(0, (top, adding_note))
+    seen: dict[str, int] = {}
+    survivors: list[int] = []
+    gone: list[int] = []
+    for seq, note in rows:  # newest first: the first HISTORY_PER_NOTE of each note stay
+        seen[note] = seen.get(note, 0) + 1
+        (survivors if seen[note] <= HISTORY_PER_NOTE else gone).append(seq)
+    gone.extend(survivors[HISTORY_PER_OWNER:])  # then the newest HISTORY_PER_OWNER overall
+    real = sorted(seq for seq in gone if adding_note is None or seq != rows[0][0])
+    return Swept(len(real), tuple((seq,) for seq in real))
 
 
 def _make_room(

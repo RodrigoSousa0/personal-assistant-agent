@@ -1296,9 +1296,26 @@ gap = "AD-38 H4b not started: the app has no timeline of the follow-through trai
 [tasks."H5a"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
 status = "partial"
-code = ["src/pa/db/migrations/041_erasure_rule_views.sql"]
-tests = ["tests/integration/test_migration_041.py"]
-gap = "AD-38 H5a part A, the contract commit (contract/h5a-erasure-views, base aae4c78, not merged yet): migration 041 adds the views unsent_owner_notices (the unsent notify_owner set that 13 notice triggers of 025, 028, 030, 032, 033 and 039 spelled inline) and memory_page_eligible_sources (a page's sources that retrieval may still use, 007's two page triggers; no body column), recreates those 15 triggers reading them in their original creation order and 040's four last and byte for byte, so SQLite's newest-first firing order matches 040 (decision F1); twin databases at 040 and 041 end identical after every raw erasure scope (event, retraction, obligation redaction, fact, note, site, MCP server, connection forget, all in turn). NOT DONE: part B1 (the reach closure and the forget preview and read-back, the shared selections in retention.py), B2 (memory items name their sources), B3 (exclude --forget previews and asks), C (the forget commands in three interfaces): memory items do not name their sources, and no forget previews what it will reach or reads back afterwards."
+code = [
+  "src/pa/db/migrations/041_erasure_rule_views.sql",
+  "src/pa/db/erasure_reach.py",
+  "src/pa/ops/forget_preview.py",
+  "src/pa/db/retention.py",
+  "src/pa/memory/conversation.py",
+  "src/pa/memory/owner_profile.py",
+  "src/pa/memory/notes.py",
+  "src/pa/ops/deletion_manifest.py",
+]
+tests = [
+  "tests/integration/test_migration_041.py",
+  "tests/integration/forget_world.py",
+  "tests/integration/test_forget_preview_world.py",
+  "tests/integration/test_forget_preview.py",
+  "tests/integration/test_forget_preview_scale.py",
+  "tests/unit/test_forget_preview_render.py",
+  "tests/policy/test_erasure_reach_registry.py",
+]
+gap = "AD-38 H5a part A, the contract commit (contract/h5a-erasure-views, base aae4c78, not merged yet): migration 041 adds the views unsent_owner_notices (the unsent notify_owner set that 13 notice triggers of 025, 028, 030, 032, 033 and 039 spelled inline) and memory_page_eligible_sources (a page's sources that retrieval may still use, 007's two page triggers; no body column), recreates those 15 triggers reading them in their original creation order and 040's four last and byte for byte, so SQLite's newest-first firing order matches 040 (decision F1); twin databases at 040 and 041 end identical after every raw erasure scope (event, retraction, obligation redaction, fact, note, site, MCP server, connection forget, all in turn). Part B1 (branch slice/h5a-b1-erasure-reach, not integrated yet): the shared selections of retention.py, conversation.py, owner_profile.py, notes.py and deletion_manifest.py (provider_object_group, UNSHARED_BODY, retained_sharers, obligations_reached and obligations_reached_many, chat_event_ids, sweep_observation_caches, owner_chat_event_ids, sweep_owner_turns, sweep_profile_pages, sweep_owner_answers, note_event_refs, the apply form of _scrub_history and _prune_history, event_items, note_items, would_append), pa.db.erasure_reach (ErasureStore, reach_of_events, reach_of_note, reach_of_connection, read_back, REACH_OF_TRIGGER) and pa.ops.forget_preview (previews, checked runners, renderers, app models). On a rich two-owner world the preview count per store equals the rows the real erasure changed, for /forget chat, erase_chat, a note forget and a connection forget (the oracle reads every owner table before and after); 10,000 messages cost 15 + 21 x chunks statements, about 1 s. NOT DONE: B2 (memory items name their sources), B3 (exclude --forget previews and asks), C (the forget commands in three interfaces and the ConversationReply result): no command shows a preview yet, memory items do not name their sources, and a note's preview counts the manifest identity line only (its text lines need the note text)."
 
 [tasks."H5b"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"

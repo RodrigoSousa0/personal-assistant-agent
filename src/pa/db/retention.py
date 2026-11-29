@@ -140,14 +140,7 @@ def erase_chat(
     all go, whether or not the bodies were dropped first. Returns how many events were still
     retained; repeating it returns 0. Only the named connection's chat is touched."""
     with store.db.reader() as conn:
-        ids = [
-            EventId(row["event_id"])
-            for row in conn.execute(
-                "SELECT event_id FROM source_events WHERE owner_id = ? AND connection_id = ?"
-                " AND resource_id = ? AND retention = ? ORDER BY seq",
-                (ctx.owner_id, connection_id, resource_id, RetentionState.RETAINED.value),
-            )
-        ]
+        ids = chat_event_ids(conn, ctx, connection_id, resource_id)
     erased = 0
     for event_id in ids:
         event = store.events.get_event(ctx, event_id)
@@ -424,12 +417,139 @@ def dropped_text_notes(
     return found
 
 
-def _staged_research_of(
-    conn: sqlite3.Connection, ctx: TrustedContext, event_id: EventId, row: sqlite3.Row
+# --- the selections an erasure makes, held once (H5a part B1) ---------------------------------
+# The forget preview counts what an erasure will change with these same functions and fragments,
+# so a rule held in Python has one place. Nothing here changes what an erasure selects or writes.
+
+# The most identities one statement binds, as `dropped_text_notes` does.
+CHUNK = 500
+
+
+def provider_object_group(
+    conn: sqlite3.Connection,
+    ctx: TrustedContext,
+    event_id: EventId,
+    connection_id: str,
+    provider_id: str,
+) -> list[sqlite3.Row]:
+    """Every revision of one provider object an erasure of `event_id` marks: the named event
+    always (so its manifest line is written even when it is already erased), the siblings only
+    while still retained."""
+    return conn.execute(
+        "SELECT content_hash, revision FROM source_events WHERE owner_id = ?"
+        " AND connection_id = ? AND provider_id = ? AND (event_id = ? OR retention = ?)",
+        (ctx.owner_id, connection_id, provider_id, event_id, RetentionState.RETAINED.value),
+    ).fetchall()
+
+
+# "No retained event of the owner shares this text": a body row goes only when this holds.
+# Placeholders: owner, content hash, retained value (the erasure binds them in that order).
+UNSHARED_BODY = (
+    "NOT EXISTS (SELECT 1 FROM source_events WHERE owner_id = ?"
+    " AND content_hash = ? AND retention = ?)"
+)
+
+
+def retained_sharers(
+    conn: sqlite3.Connection, ctx: TrustedContext, hashes: Collection[str]
+) -> dict[str, set[str]]:
+    """For each content hash, the retained events of the owner that carry it: the rows
+    `UNSHARED_BODY` looks for, read in chunks for a set of hashes. A hash with no retained event is
+    absent from the result."""
+    wanted = tuple(dict.fromkeys(hashes))
+    found: dict[str, set[str]] = {}
+    for start in range(0, len(wanted), CHUNK):
+        batch = wanted[start : start + CHUNK]
+        marks = ", ".join("?" for _ in batch)
+        for row in conn.execute(
+            "SELECT content_hash, event_id FROM source_events WHERE owner_id = ?"  # noqa: S608 - placeholders only
+            f" AND retention = ? AND content_hash IN ({marks})",
+            (ctx.owner_id, RetentionState.RETAINED.value, *batch),
+        ):
+            found.setdefault(row["content_hash"], set()).add(row["event_id"])
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class Swept:
+    """The result of an owner-wide sweep that can be applied or only counted: how many rows it
+    changes, and (only when counted) their identities."""
+
+    count: int
+    keys: tuple[tuple[object, ...], ...] = ()
+
+
+_OBSERVATION_CHUNKS_WHERE = "owner_id = ? AND corpus = 'observation'"
+_STEP_SNAPSHOTS_WHERE = "owner_id = ?"
+
+
+@dataclass(frozen=True, slots=True)
+class ObservationSweep:
+    """What the owner-wide observation sweep removes: row counts, and (only when counted rather
+    than applied) the identities, so the vectors that follow by cascade can be counted."""
+
+    chunks: int
+    snapshots: int
+    chunk_ids: tuple[str, ...] = ()
+    snapshot_keys: tuple[tuple[str, int], ...] = ()
+
+
+def sweep_observation_caches(
+    conn: sqlite3.Connection, ctx: TrustedContext, *, apply: bool
+) -> ObservationSweep:
+    """Every observation chunk and every honing snapshot of the owner (D5.6f, D5.6c). With
+    `apply` the two deletes run, exactly as `_erase_group` always ran them; without it the same
+    two selections are read and nothing is written."""
+    if apply:
+        chunks = conn.execute(
+            "DELETE FROM retrieval_chunks WHERE " + _OBSERVATION_CHUNKS_WHERE,  # noqa: S608 - constants
+            (ctx.owner_id,),
+        ).rowcount
+        snapshots = conn.execute(
+            "DELETE FROM workflow_step_snapshots WHERE " + _STEP_SNAPSHOTS_WHERE,  # noqa: S608 - constants
+            (ctx.owner_id,),
+        ).rowcount
+        return ObservationSweep(chunks=chunks, snapshots=snapshots)
+    chunk_ids = tuple(
+        r["chunk_id"]
+        for r in conn.execute(
+            "SELECT chunk_id FROM retrieval_chunks WHERE " + _OBSERVATION_CHUNKS_WHERE,  # noqa: S608 - constants
+            (ctx.owner_id,),
+        )
+    )
+    keys = tuple(
+        (r["run_id"], int(r["step_index"]))
+        for r in conn.execute(
+            "SELECT run_id, step_index FROM workflow_step_snapshots WHERE "  # noqa: S608 - constants
+            + _STEP_SNAPSHOTS_WHERE,
+            (ctx.owner_id,),
+        )
+    )
+    return ObservationSweep(len(chunk_ids), len(keys), chunk_ids, keys)
+
+
+def chat_event_ids(
+    conn: sqlite3.Connection, ctx: TrustedContext, connection_id: str, resource_id: str
 ) -> list[EventId]:
-    """The IDs of the research events staged for every revision of every obligation that cites
-    this event or belongs to its chat. Only the IDs: whether they exist is checked by the caller."""
-    obligations = conn.execute(
+    """The retained events of one chat, oldest first: what `erase_chat` erases."""
+    return [
+        EventId(row["event_id"])
+        for row in conn.execute(
+            "SELECT event_id FROM source_events WHERE owner_id = ? AND connection_id = ?"
+            " AND resource_id = ? AND retention = ? ORDER BY seq",
+            (ctx.owner_id, connection_id, resource_id, RetentionState.RETAINED.value),
+        )
+    ]
+
+
+def obligations_reached(
+    conn: sqlite3.Connection, ctx: TrustedContext, event_id: EventId, row: sqlite3.Row
+) -> list[sqlite3.Row]:
+    """`(obligation_id, revision)` of every obligation the erasure of this event reaches: those
+    that cite it and those of its chat that the owner did not create. `row` carries the event's
+    `connection_id` and `resource_id`. The chat-wide part is the view the erasure triggers read
+    (migration 040), so there is no second spelling of the owner-task rule."""
+    return conn.execute(
         "SELECT obligation_id, revision FROM obligations WHERE owner_id = ? AND ("
         # The chat-wide part is the view the erasure triggers read (migration 040): every
         # obligation of this chat that is not a task the owner created.
@@ -440,8 +560,72 @@ def _staged_research_of(
         "  WHERE json_extract(evidence.value, '$.source_event_id') = ?))",
         (ctx.owner_id, ctx.owner_id, row["connection_id"], row["resource_id"], event_id),
     ).fetchall()
+
+
+@dataclass(slots=True)
+class ReachedObligation:
+    """One obligation an erasure of a set of events reaches, and why: the chats of the set it
+    belongs to (and the owner did not create it) and the events of the set it cites."""
+
+    obligation_id: str
+    revision: int
+    chats: set[tuple[str, str]]
+    cited: set[str]
+
+
+def obligations_reached_many(
+    conn: sqlite3.Connection,
+    ctx: TrustedContext,
+    chats: Collection[tuple[str, str]],
+    event_ids: Collection[str],
+) -> dict[str, ReachedObligation]:
+    """`obligations_reached` for a whole set of events in a number of statements that grows with
+    the chunks, not the events: the same two clauses (the chat-wide part through the
+    `chat_erasable_obligations` view, and the citation part), bound by chunks of identities."""
+    found: dict[str, ReachedObligation] = {}
+
+    def entry(row: sqlite3.Row) -> ReachedObligation:
+        return found.setdefault(
+            row["obligation_id"],
+            ReachedObligation(row["obligation_id"], int(row["revision"]), set(), set()),
+        )
+
+    by_connection: dict[str, list[str]] = {}
+    for connection_id, resource_id in dict.fromkeys(chats):
+        by_connection.setdefault(connection_id, []).append(resource_id)
+    for connection_id, resources in by_connection.items():
+        for start in range(0, len(resources), CHUNK):
+            batch = resources[start : start + CHUNK]
+            marks = ", ".join("?" for _ in batch)
+            for row in conn.execute(
+                "SELECT c.obligation_id, c.revision, c.resource_id"  # noqa: S608 - placeholders only
+                " FROM chat_erasable_obligations c WHERE c.owner_id = ? AND c.connection_id = ?"
+                f" AND c.resource_id IN ({marks})",
+                (ctx.owner_id, connection_id, *batch),
+            ):
+                entry(row).chats.add((connection_id, row["resource_id"]))
+    wanted = tuple(dict.fromkeys(event_ids))
+    for start in range(0, len(wanted), CHUNK):
+        batch = wanted[start : start + CHUNK]
+        marks = ", ".join("?" for _ in batch)
+        for row in conn.execute(
+            "SELECT o.obligation_id, o.revision,"  # noqa: S608 - placeholders only
+            " json_extract(evidence.value, '$.source_event_id') AS cited"
+            " FROM obligations o, json_each(o.evidence_json) AS evidence WHERE o.owner_id = ?"
+            f" AND json_extract(evidence.value, '$.source_event_id') IN ({marks})",
+            (ctx.owner_id, *batch),
+        ):
+            entry(row).cited.add(row["cited"])
+    return found
+
+
+def _staged_research_of(
+    conn: sqlite3.Connection, ctx: TrustedContext, event_id: EventId, row: sqlite3.Row
+) -> list[EventId]:
+    """The IDs of the research events staged for every revision of every obligation that cites
+    this event or belongs to its chat. Only the IDs: whether they exist is checked by the caller."""
     found: list[EventId] = []
-    for obligation in obligations:
+    for obligation in obligations_reached(conn, ctx, event_id, row):
         for revision in range(1, int(obligation["revision"]) + 1):
             _, search_id, read_id = research_event_ids(
                 ctx.owner_id, obligation["obligation_id"], revision
@@ -461,11 +645,7 @@ def _erase_group(
     return `(bodies removed, manifest lines)`; the caller owns the transaction."""
     # The named event is always listed (even if already erased, so the manifest line is still
     # written); the siblings only when still retained.
-    group = conn.execute(
-        "SELECT content_hash, revision FROM source_events WHERE owner_id = ?"
-        " AND connection_id = ? AND provider_id = ? AND (event_id = ? OR retention = ?)",
-        (ctx.owner_id, connection_id, provider_id, event_id, RetentionState.RETAINED.value),
-    ).fetchall()
+    group = provider_object_group(conn, ctx, event_id, connection_id, provider_id)
     conn.execute(
         "UPDATE source_events SET retention = ? WHERE owner_id = ? AND connection_id = ?"
         " AND provider_id = ? AND retention <> ?",
@@ -489,18 +669,13 @@ def _erase_group(
     # What a site showed for a request built from the owner's words is a cache that costs one
     # browser run to rebuild: an erase empties it (D5.6f). The workflow index holds code-owned
     # text no message produced, so it stays. Vectors cascade, the FTS copy goes by trigger.
-    conn.execute(
-        "DELETE FROM retrieval_chunks WHERE owner_id = ? AND corpus = 'observation'",
-        (ctx.owner_id,),
-    )
     # The accessibility regions that replays kept for honing are page text of the same kind.
-    conn.execute("DELETE FROM workflow_step_snapshots WHERE owner_id = ?", (ctx.owner_id,))
+    sweep_observation_caches(conn, ctx, apply=True)
     removed = 0
     for body_hash in {g["content_hash"] for g in group}:
         removed += conn.execute(
-            "DELETE FROM source_bodies WHERE owner_id = ? AND content_hash = ?"
-            " AND NOT EXISTS (SELECT 1 FROM source_events WHERE owner_id = ?"
-            " AND content_hash = ? AND retention = ?)",
+            "DELETE FROM source_bodies WHERE owner_id = ? AND content_hash = ? AND "  # noqa: S608 - constant fragment
+            + UNSHARED_BODY,
             (
                 ctx.owner_id,
                 body_hash,

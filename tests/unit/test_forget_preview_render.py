@@ -1,0 +1,163 @@
+"""H5a part B1, acceptance items 18 and 19 and the shape of the typed records: the words of a forget
+preview are code-written from closed vocabularies, fit a Telegram reply whatever the counts, and
+never depend on a setting. No database: the records are built by hand. Every fixture is synthetic.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from pa.channel.inbound import MAX_REPLY_CHARS, clip_reply
+from pa.core.results import ErrorCategory
+from pa.db.erasure_reach import ErasureStore, KeptReason, ReadBack
+from pa.ops import forget_preview as fp
+
+NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+BIG = 9_999_999
+
+
+def full_preview(kind: fp.ScopeKind, manifest: fp.ManifestState) -> fp.ErasurePreview:
+    return fp.ErasurePreview(
+        kind=kind,
+        counts={s: BIG for s in ErasureStore},
+        kept={r: BIG for r in KeptReason},
+        not_reached=tuple(fp.NotReached),
+        manifest=manifest,
+        computed_at=NOW,
+        held_confirmations=BIG,
+    )
+
+
+def outcome(
+    preview: fp.ErasurePreview,
+    *,
+    failure: ErrorCategory | None,
+    left: dict[ErasureStore, int],
+    stray: int = 0,
+) -> fp.ForgetOutcome:
+    back = ReadBack(left, {r: BIG for r in KeptReason}, stray, True)
+    return fp.ForgetOutcome(preview, back, failure, NOW)
+
+
+def worst_cases() -> list[tuple[str, str]]:
+    texts: list[tuple[str, str]] = []
+    for kind in fp.ScopeKind:
+        for state in fp.ManifestState:
+            preview = full_preview(kind, state)
+            texts.append((f"preview {kind} {state}", fp.render_preview(preview)))
+            everything_left = {s: BIG for s in ErasureStore}
+            texts.append(
+                (
+                    f"success {kind} {state}",
+                    fp.render_outcome(outcome(preview, failure=None, left={})),
+                )
+            )
+            texts.append(
+                (
+                    f"partial {kind} {state}",
+                    fp.render_outcome(
+                        outcome(
+                            preview, failure=ErrorCategory.SOURCE_UNAVAILABLE, left=everything_left
+                        )
+                    ),
+                )
+            )
+            texts.append(
+                (
+                    f"verifier {kind} {state}",
+                    fp.render_outcome(
+                        outcome(
+                            preview,
+                            failure=ErrorCategory.VERIFIER_FAILED,
+                            left=everything_left,
+                            stray=BIG,
+                        )
+                    ),
+                )
+            )
+            texts.append(
+                (
+                    f"arrived {kind} {state}",
+                    fp.render_outcome(outcome(preview, failure=None, left={}, stray=BIG)),
+                )
+            )
+    return texts
+
+
+def test_the_limit_is_under_what_the_inbound_loop_clips() -> None:
+    """Item 18: `PREVIEW_LIMIT <= MAX_REPLY_CHARS`, so `clip_reply` is only a guard."""
+    assert fp.PREVIEW_LIMIT <= MAX_REPLY_CHARS
+
+
+@pytest.mark.parametrize(("name", "text"), worst_cases())
+def test_the_worst_case_fits_and_clip_reply_returns_it_unchanged(name: str, text: str) -> None:
+    """Item 18: every store, every kept reason and every not-reached item at 9,999,999, in the
+    preview and in each after-report, is at most `PREVIEW_LIMIT`, without any cut."""
+    assert len(text) <= fp.PREVIEW_LIMIT, (name, len(text))
+    assert "more lines not shown" not in text, name
+    assert clip_reply(text) == text, name
+
+
+def test_a_tiny_limit_drops_whole_store_lines_and_keeps_the_head_the_tail_and_the_confirm() -> None:
+    """Item 18: with a tiny injected limit the head, the not-reached line and the confirm line
+    stay, whole store lines go from the bottom, and the cut says how many."""
+    preview = full_preview(fp.ScopeKind.CHAT, fp.ManifestState.NOW)
+    plain = fp.render_preview(preview).split("\n")
+    store_lines = [line for line in plain if line.startswith("·")]
+    text = fp.render_preview(preview, limit=700)
+    lines = text.split("\n")
+    assert lines[0] == plain[0]  # the head
+    assert lines[-1] == fp.CONFIRM_CHAT
+    assert any(line.startswith("Not reached:") for line in lines)
+    kept_store_lines = [line for line in lines if line.startswith("·")]
+    assert kept_store_lines == store_lines[: len(kept_store_lines)]  # a prefix: the bottom went
+    dropped = len(store_lines) - len(kept_store_lines)
+    assert dropped > 0
+    assert f"+{dropped} more lines not shown" in lines
+    assert len(text) <= 700
+
+
+def test_the_preview_is_the_same_text_whatever_the_minimal_replies_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Item 19: the renderer reads no setting; counts carry no personal text, so the confirm is
+    never made unseen."""
+    preview = full_preview(fp.ScopeKind.CHAT, fp.ManifestState.NOW)
+    plain = fp.render_preview(preview)
+    for value in ("1", "true", "minimal"):
+        monkeypatch.setenv("PA_MINIMAL_REPLIES", value)
+        assert fp.render_preview(preview) == plain
+    assert fp.CONFIRM_CHAT in plain
+
+
+def test_only_stores_above_zero_are_named_and_an_empty_preview_says_so() -> None:
+    preview = fp.ErasurePreview(
+        fp.ScopeKind.CHAT,
+        {ErasureStore.MESSAGES: 2, ErasureStore.NOTES: 0},
+        {},
+        (fp.NotReached.BACKUPS,),
+        fp.ManifestState.AT_NEXT_START,
+        NOW,
+    )
+    text = fp.render_preview(preview)
+    assert "messages: 2" in text and "notes" not in text
+    assert "listed at the next start" in text
+    empty = fp.ErasurePreview(fp.ScopeKind.CHAT, {}, {}, (), fp.ManifestState.AT_NEXT_START, NOW)
+    assert empty.empty
+    assert fp.render_outcome(fp.ForgetOutcome(empty, None, None, NOW)).startswith(
+        "Nothing was stored"
+    )
+
+
+def test_the_app_models_are_closed_names_and_integers() -> None:
+    preview = full_preview(fp.ScopeKind.NOTE, fp.ManifestState.AT_CONFIRM)
+    model = fp.preview_to_json(preview)
+    assert json.loads(json.dumps(model)) == model
+    assert set(model["counts"]) == {s.value for s in ErasureStore}  # type: ignore[arg-type]
+    assert model["manifest"] == "at_confirm"
+    parts = fp.preview_parts(preview, confirm="Send /memory forget abc123 confirm to do it.")
+    assert parts[-1]["text"] == "Send /memory forget abc123 confirm to do it."
+    assert all(p["t"] == "fixed" and p["origin"] is None and p["altered"] is False for p in parts)

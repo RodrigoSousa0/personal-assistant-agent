@@ -560,6 +560,14 @@ class DeletionManifest:
         now: datetime,
     ) -> bool:
         """Append unless already recorded; True when a line was written."""
+        items = self.event_items(owner_id, connection_id, provider_id, revision)
+        return self._append(items, now) > 0
+
+    def event_items(
+        self, owner_id: str, connection_id: str, provider_id: str, revision: str
+    ) -> list[tuple[EntryKind, str]]:
+        """The lines `record_event_erased` lists for one revision: the event and its object, plus
+        their principal twins when the directory knows the account. A read."""
         items = [
             (
                 EntryKind.EVENT_ERASED,
@@ -584,7 +592,7 @@ class DeletionManifest:
                     self.principal_object_digest(owner_id, *identity, provider_id),
                 )
             )
-        return self._append(items, now) > 0
+        return items
 
     def record_connection_forgotten(
         self,
@@ -636,6 +644,13 @@ class DeletionManifest:
     ) -> bool:
         """Record a forgotten note: its ID line, and one (source event, normalised text) line per
         source event (OD-10). One batch, one fsync; a note forgotten twice adds nothing."""
+        items = self.note_items(owner_id, note_id, event_ids, normalised_text)
+        return self._append(items, now) > 0
+
+    def note_items(
+        self, owner_id: str, note_id: str, event_ids: Sequence[str], normalised_text: str
+    ) -> list[tuple[EntryKind, str]]:
+        """The lines `record_note_forgotten` lists for one note. A read."""
         items = [(EntryKind.NOTE_FORGOTTEN, self.note_digest(owner_id, note_id))]
         items.extend(
             (
@@ -644,7 +659,16 @@ class DeletionManifest:
             )
             for event_id in dict.fromkeys(event_ids)
         )
-        return self._append(items, now) > 0
+        return items
+
+    def would_append(self, items: Sequence[tuple[EntryKind, str]]) -> bool:
+        """Would `_append` write at least one line for these items? The same "all already
+        present" test it makes, without taking the file lock and without writing: a read of the
+        file as it stands, which the forget preview uses to promise only lines that will be
+        written."""
+        with self._lock:
+            self._refresh()
+            return not all(digest in self._usable.get(kind, ()) for kind, digest in items)
 
     def record_chat_skill_removed(self, owner_id: str, skill_id: str, now: datetime) -> bool:
         items = [(EntryKind.CHAT_SKILL_REMOVED, self.chat_skill_digest(owner_id, skill_id))]

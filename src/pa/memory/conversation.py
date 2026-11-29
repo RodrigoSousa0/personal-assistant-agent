@@ -45,7 +45,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text, to_text
 from pa.db.jobs import JobRepository
-from pa.db.retention import erase_event_body
+from pa.db.retention import Swept, erase_event_body
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
 
@@ -939,26 +939,52 @@ class ConversationLog:
         a message whose turn row is already gone is still scrubbed."""
         require_owner_channel(ctx)
         with self._store.db.reader() as conn:
-            ids = [
-                EventId(r["event_id"])
-                for r in conn.execute(
-                    "SELECT event_id FROM source_events WHERE owner_id = ? AND retention = ?"
-                    " AND substr(provider_id, 1, ?) = ?",
-                    (
-                        ctx.owner_id,
-                        RetentionState.RETAINED.value,
-                        len(CHAT_PROVIDER_PREFIX),
-                        CHAT_PROVIDER_PREFIX,
-                    ),
-                ).fetchall()
-            ]
+            ids = owner_chat_event_ids(conn, ctx)
         for event_id in ids:
             erase_event_body(self._store, ctx, event_id)
         with self._store.writer.transaction() as conn:
             # Belt and braces: the trigger already removed these; nothing of the conversation
             # may remain if a turn somehow outlived its event.
-            conn.execute("DELETE FROM conversation_turns WHERE owner_id = ?", (ctx.owner_id,))
+            sweep_owner_turns(conn, ctx, apply=True)
         return len(ids)
+
+
+def owner_chat_event_ids(conn: sqlite3.Connection, ctx: TrustedContext) -> list[EventId]:
+    """The retained events of the owner's chat (the reserved provider prefix), in storage order:
+    what `/forget chat` erases one by one. Held here once so the forget preview selects the same
+    events."""
+    return [
+        EventId(r["event_id"])
+        for r in conn.execute(
+            "SELECT event_id FROM source_events WHERE owner_id = ? AND retention = ?"
+            " AND substr(provider_id, 1, ?) = ?",
+            (
+                ctx.owner_id,
+                RetentionState.RETAINED.value,
+                len(CHAT_PROVIDER_PREFIX),
+                CHAT_PROVIDER_PREFIX,
+            ),
+        ).fetchall()
+    ]
+
+
+def sweep_owner_turns(conn: sqlite3.Connection, ctx: TrustedContext, *, apply: bool) -> Swept:
+    """Every conversation turn of the owner, whatever its event (`/forget chat`'s last step).
+    With `apply` the delete runs as it always did; without it the same rows are read as
+    `(seq, role)` keys and nothing is written."""
+    if apply:
+        return Swept(
+            conn.execute(
+                "DELETE FROM conversation_turns WHERE owner_id = ?", (ctx.owner_id,)
+            ).rowcount
+        )
+    keys = tuple(
+        (r["seq"], r["role"])
+        for r in conn.execute(
+            "SELECT seq, role FROM conversation_turns WHERE owner_id = ?", (ctx.owner_id,)
+        )
+    )
+    return Swept(len(keys), keys)
 
 
 def stale_cutoff(now: datetime, minutes: int = 10) -> datetime:

@@ -814,6 +814,15 @@ scope × store table with the preview count and the oracle count side by side; t
 - Failure cases covered / not covered:
 - Limitations, assumptions, open questions:
 
+### Implementer report, Part B1 (branch `slice/h5a-b1-erasure-reach`, base `8f770e3`)
+
+- **Slice / branch / base:** H5a part B1, `slice/h5a-b1-erasure-reach`, cut from `8f770e3` (integration/teacher-improvements with Part A).
+- **Files changed:** `src/pa/db/retention.py` (shared selections; `erase_chat`, `_erase_group`, `_staged_research_of` call them); `src/pa/db/erasure_reach.py` (new: stores, reach functions, read-back, `REACH_OF_TRIGGER`); `src/pa/ops/forget_preview.py` (new: previews, checked runners, renderers, app models); `src/pa/memory/conversation.py` (`owner_chat_event_ids`, `sweep_owner_turns`, the `forget_all` hunk only); `src/pa/memory/owner_profile.py` (the two sweeps, two thin methods); `src/pa/memory/notes.py` (`note_event_refs`, `apply` form of the history helpers, `OwnerNotes.forget_history`); `src/pa/ops/deletion_manifest.py` (`event_items`, `note_items`, `would_append`); `docs/delivery/traceability.toml` (H5a); tests `tests/integration/forget_world.py`, `test_forget_preview_world.py`, `test_forget_preview.py`, `test_forget_preview_scale.py`, `tests/unit/test_forget_preview_render.py`, `tests/policy/test_erasure_reach_registry.py`.
+- **Contracts consumed / changes requested:** none to `pa.core`, migrations, `uv.lock` or policy. Two deviations: (1) `preview_forget_note(store, ctx, notes, note_id)` takes the `OwnerNotes` instance and `OwnerNotes.forget_history` is a new public method, because `tests/policy/test_evaluation_closure.py` forbids modules reachable from `pa.evaluation` from importing `pa.memory.notes`, and `OwnerProfile` reaches `forget_preview`; part C passes its `OwnerNotes`. (2) A note preview counts only the manifest identity line; the per-source text lines need the note's text, which B1 may not read. Store row 20 is counted as Part A's implementer said (032 cancels briefings on event erasure only).
+- **Acceptance evidence:** measured scale constants K = 15, C = 21 (435 statements for 10,000 messages, about 1 s; a quadratic set rebuild found by that test cost 7.7 s before the fix); worst-case lengths over 60 cases: preview 1,289, success 1,259, partial 1,293, arrived 1,310, verifier-failed 1,341 characters, limit 1,400. Item-to-test names are in the implementer's report message.
+- **Failure cases covered / not covered:** all in the brief's list; not covered: the minimal-replies path through the transports (part C).
+- **Limitations:** unsent actions aimed at a forgotten connection (trigger 020) are a named uncounted class; the firing order inside one erasure is replayed in memory and confirmed by the oracle on the world; within a provider object revision order is assumed to be update order; task titles and due labels are compared inside SQL to decide "will change", never returned; `pa.db.erasure_reach` repeats the `pa_research:` prefix (a test pins it).
+
 ## Review
 
 - Verdict: approve · changes required · blocked
