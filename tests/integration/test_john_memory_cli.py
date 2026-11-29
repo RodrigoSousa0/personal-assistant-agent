@@ -46,7 +46,11 @@ def test_show_lists_entries_source_usage(
     for note in (pinned, modelled, profile):
         assert f"#{short_id(note.note_id)}" in out
         assert note.text in out
-    assert "pinned" in out and "from your message 2026-10-27" in out and "evictable" in out
+    assert (
+        "pinned" in out
+        and "from your message in Telegram, 2026-10-27" in out
+        and "evictable" in out
+    )
     notes_used = len(PINNED) + len(MODELLED)
     assert re.search(rf"\[\d+% \S+ {notes_used}/{CAPS[NoteKind.NOTE]:,} chars\]", out)
     assert re.search(rf"\[\d+% \S+ {len(PROFILE)}/{CAPS[NoteKind.PROFILE]:,} chars\]", out)
