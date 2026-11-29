@@ -728,6 +728,8 @@ provenance maps to `third_party` (the least trusted). Callers pass the target's 
 closed account label as fixed text. Labels are `en` and `pt` tables (unknown language falls back
 to `en`); owner-facing strings say "John AI" (`test_owner_visible_errors` found a bare "John").
 
+Review fixes (round 1): (1) `source_disconnect_parts(account)` takes the closed `AccountLabel` enum values (gmail, google_calendar, whatsapp) and raises `invalid_input` for a display name or email; (2) a window reads "from X", "by Y", "from X to Y" and "approx. " when uncertain, en and pt; (3) `text_origin` and `title_origin` are now required arguments (no default), pinned by `test_origins_are_required_arguments`; (4) language tests: same keys in both tables, every kind in pt, unknown-language fallback, 25 Oct 2026 `02:30 CEST` and `02:30 CET`. Checks: card parts and owner-visible-error tests 122 passed, ruff, format and pyright clean.
+
 ## H1b-C — confirmations
 
 **Paths:** `src/pa/channel/held_changes.py` (new); `src/pa/appserver/codes.py` (new);

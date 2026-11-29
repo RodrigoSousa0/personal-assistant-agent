@@ -171,6 +171,10 @@ _LABELS: Mapping[str, Mapping[str, str]] = MappingProxyType(
             "workflow_steps": ", steps: ",
             "skill_undo": "Undo skill: ",
             "sep": ", ",
+            "win_from": "from ",
+            "win_by": "by ",
+            "win_to": " to ",
+            "win_approx": "approx. ",
         },
         "pt": {
             "move": "Mover ",
@@ -205,6 +209,10 @@ _LABELS: Mapping[str, Mapping[str, str]] = MappingProxyType(
             "workflow_steps": ", passos: ",
             "skill_undo": "Desfazer competência: ",
             "sep": ", ",
+            "win_from": "de ",
+            "win_by": "até ",
+            "win_to": " a ",
+            "win_approx": "aprox. ",
         },
     }
 )
@@ -275,7 +283,7 @@ def action_parts(
     capability: CapabilityId,
     arguments: Mapping[str, Any],
     *,
-    title_origin: Origin = Origin.THIRD_PARTY,
+    title_origin: Origin,
     language: str = "en",
 ) -> list[Part]:
     """The parts of a calendar write's card. `title_origin` is the least trusted origin of the
@@ -369,19 +377,27 @@ def _when_parts(when: str, language: str) -> list[Part]:
     except (ValueError, ValidationError) as exc:
         raise PaError(ErrorCategory.INVALID_INPUT, "the time is not a timestamp or window") from exc
     parts: list[Part] = []
-    pieces: list[str] = []
-    if window.start:
-        pieces.append(format_event_time(window.start))
-    if window.end:
-        pieces.append(format_event_time(window.end))
-    start_day: date | None = window.start_day
-    end_day: date | None = window.end_day
-    if start_day:
-        pieces.append(start_day.isoformat())
-    if end_day:
-        pieces.append(end_day.isoformat())
-    if pieces:
-        parts.append(fixed_part(" - ".join(pieces)))
+    first: str | None = None
+    last: str | None = None
+    if window.start or window.end:
+        first = format_event_time(window.start) if window.start else None
+        last = format_event_time(window.end) if window.end else None
+    else:
+        start_day: date | None = window.start_day
+        end_day: date | None = window.end_day
+        first = start_day.isoformat() if start_day else None
+        last = end_day.isoformat() if end_day else None
+    text = ""
+    if first and last:
+        text = f"{_label('win_from', language)}{first}{_label('win_to', language)}{last}"
+    elif first:
+        text = f"{_label('win_from', language)}{first}"
+    elif last:
+        text = f"{_label('win_by', language)}{last}"
+    if window.uncertain:
+        text = f"{_label('win_approx', language)}{text}"
+    if text:
+        parts.append(fixed_part(text))
     if window.label:
         if parts:
             parts.append(fixed_part(" "))
@@ -395,7 +411,7 @@ def edit_parts(
     edit: HeldEdit,
     *,
     subject: Quoted | None = None,
-    text_origin: Origin = Origin.MODEL,
+    text_origin: Origin,
     language: str = "en",
 ) -> list[Part]:
     """The parts of a held edit's card. `subject` is the target's title or text read by code from
@@ -473,9 +489,32 @@ def site_parts(
     return parts
 
 
-def source_disconnect_parts(account_label: str, *, language: str = "en") -> list[Part]:
-    """`account_label` is the closed label code gives an account, never free text."""
-    return [fixed_part(f"{_label('disconnect', language)}{account_label}")]
+class AccountLabel(StrEnum):
+    """The closed set of accounts a disconnect card may name. A provider's display name or an
+    email address is never one of them."""
+
+    GMAIL = "gmail"
+    GOOGLE_CALENDAR = "google_calendar"
+    WHATSAPP = "whatsapp"
+
+
+_ACCOUNT_NAMES: Mapping[AccountLabel, str] = MappingProxyType(
+    {
+        AccountLabel.GMAIL: "Gmail",
+        AccountLabel.GOOGLE_CALENDAR: "Google Calendar",
+        AccountLabel.WHATSAPP: "WhatsApp",
+    }
+)
+
+
+def source_disconnect_parts(account: str, *, language: str = "en") -> list[Part]:
+    """`account` must be one of `AccountLabel`; anything else (a display name, an email) raises,
+    because the shown name is fixed text that code wrote."""
+    try:
+        label = AccountLabel(account)
+    except ValueError as exc:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the account is not a known label") from exc
+    return [fixed_part(f"{_label('disconnect', language)}{_ACCOUNT_NAMES[label]}")]
 
 
 def workflow_on_parts(

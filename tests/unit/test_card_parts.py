@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -89,7 +90,11 @@ def test_b1_fixed_fields_never_appear_in_the_text(cap: CapabilityId) -> None:
 
 def test_b1_notify_owner_has_no_card() -> None:
     with pytest.raises(PaError) as err:
-        cp.action_parts(CapabilityId.NOTIFY_OWNER, {"template": "x", "text": "y"})
+        cp.action_parts(
+            CapabilityId.NOTIFY_OWNER,
+            {"template": "x", "text": "y"},
+            title_origin=Origin.MODEL,
+        )
     assert err.value.category is ErrorCategory.INVALID_INPUT
     assert CapabilityId.NOTIFY_OWNER not in cp.FIXED_BY_CODE
 
@@ -137,7 +142,7 @@ def _edit(kind: EditKind) -> HeldEdit:
 
 @pytest.mark.parametrize("kind", list(EditKind))
 def test_b2_every_edit_kind_renders(kind: EditKind) -> None:
-    parts = cp.edit_parts(_edit(kind), subject=SUBJECT)
+    parts = cp.edit_parts(_edit(kind), subject=SUBJECT, text_origin=Origin.MODEL)
     assert parts and all(isinstance(p, Part) for p in parts)
     assert any(p.t == "fixed" and p.text.strip() for p in parts)
 
@@ -148,7 +153,7 @@ def test_b2_the_renderer_table_is_exactly_the_edit_kinds() -> None:
 
 def test_b2_edit_needing_a_subject_without_one_raises() -> None:
     with pytest.raises(PaError):
-        cp.edit_parts(_edit(EditKind.TASK_DONE))
+        cp.edit_parts(_edit(EditKind.TASK_DONE), text_origin=Origin.MODEL)
 
 
 def test_b2_unknown_edit_kind_raises() -> None:
@@ -158,7 +163,7 @@ def test_b2_unknown_edit_kind_raises() -> None:
         when = ""
 
     with pytest.raises(PaError):
-        cp.edit_parts(Fake(), subject=SUBJECT)  # type: ignore[arg-type]  # deliberately wrong
+        cp.edit_parts(Fake(), subject=SUBJECT, text_origin=Origin.MODEL)  # type: ignore[arg-type]  # deliberately wrong
 
 
 def test_b2_site_renders_every_field() -> None:
@@ -176,7 +181,7 @@ def test_b2_site_renders_every_field() -> None:
 
 
 def test_b2_other_kinds_render() -> None:
-    assert "Mail account" in _text(cp.source_disconnect_parts("Mail account"))
+    assert "Gmail" in _text(cp.source_disconnect_parts("gmail"))
     workflow = cp.workflow_on_parts(
         name="Weekly review", version=3, goal="Plan the week", steps=("Collect", "Plan")
     )
@@ -248,7 +253,7 @@ def test_b3_origins_reach_the_parts() -> None:
     )
     assert _origins(note) == {"model"}
     source_task = cp.Quoted("Pay invoice", cp.origin_of(ValueSource.SOURCE_TASK_TITLE))
-    done = cp.edit_parts(_edit(EditKind.TASK_DONE), subject=source_task)
+    done = cp.edit_parts(_edit(EditKind.TASK_DONE), subject=source_task, text_origin=Origin.MODEL)
     assert _origins(done) == {"third_party"}
 
 
@@ -327,7 +332,7 @@ def test_b5_model_prose_never_reaches_a_part() -> None:
         message_id=marker,
         turn_id=marker,
     )
-    parts = cp.edit_parts(edit, subject=SUBJECT)
+    parts = cp.edit_parts(edit, subject=SUBJECT, text_origin=Origin.MODEL)
     assert all(marker not in p.text for p in parts)
 
 
@@ -353,6 +358,7 @@ def test_window_json_for_a_due_time_renders_typed_values() -> None:
     parts = cp.edit_parts(
         HeldEdit(kind=EditKind.TASK_RESCHEDULE, target="t", revision="1", when=when),
         subject=SUBJECT,
+        text_origin=Origin.MODEL,
     )
     assert "2026-12-01 10:00" in _text(parts)
 
@@ -365,5 +371,134 @@ def test_window_label_is_quoted_third_party() -> None:
     parts = cp.edit_parts(
         HeldEdit(kind=EditKind.TASK_RESCHEDULE, target="t", revision="1", when=when),
         subject=SUBJECT,
+        text_origin=Origin.MODEL,
     )
     assert any(p.t == "quoted" and p.text == "Natal" and p.origin == "third_party" for p in parts)
+
+
+# --- review fixes --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["Work Mail (Alice)", "alice@example.org", "Gmail ", ""])
+def test_disconnect_account_must_be_a_closed_label(name: str) -> None:
+    with pytest.raises(PaError) as err:
+        cp.source_disconnect_parts(name)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.parametrize("label", list(cp.AccountLabel))
+def test_every_closed_account_label_renders_in_both_languages(label: cp.AccountLabel) -> None:
+    for language in ("en", "pt"):
+        parts = cp.source_disconnect_parts(label.value, language=language)
+        assert [p.t for p in parts] == ["fixed"]
+
+
+def _window(**fields: Any) -> str:
+    base: dict[str, Any] = {
+        "start": None,
+        "end": None,
+        "start_day": None,
+        "end_day": None,
+        "zone": None,
+        "label": None,
+        "uncertain": False,
+    }
+    return json.dumps({**base, **fields})
+
+
+def _window_text(language: str = "en", **fields: Any) -> str:
+    edit = HeldEdit(kind=EditKind.TASK_RESCHEDULE, target="t", revision="1", when=_window(**fields))
+    return _text(cp.edit_parts(edit, subject=SUBJECT, text_origin=Origin.MODEL, language=language))
+
+
+def test_window_start_only_end_only_and_both_read_differently() -> None:
+    start = _window_text(start="2026-12-01T09:00:00Z")
+    end = _window_text(end="2026-12-01T09:00:00Z")
+    both = _window_text(start="2026-12-01T09:00:00Z", end="2026-12-02T09:00:00Z")
+    assert "from 2026-12-01 10:00" in start and " by " not in start
+    assert " by 2026-12-01 10:00" in end and "from" not in end
+    assert "from 2026-12-01 10:00 to 2026-12-02 10:00" in both
+    assert len({start, end, both}) == 3
+
+
+def test_window_date_only_and_uncertain() -> None:
+    both = _window_text(start_day="2026-12-24", end_day="2026-12-26")
+    assert "from 2026-12-24 to 2026-12-26" in both
+    assert " by 2026-12-24" in _window_text(end_day="2026-12-24")
+    assert "approx. from 2026-12-24" in _window_text(start_day="2026-12-24", uncertain=True)
+    assert "approx. " in _window_text(label="Natal", uncertain=True)
+    assert "approx." not in _window_text(start_day="2026-12-24")
+
+
+def test_window_labels_in_portuguese() -> None:
+    both = _window_text("pt", start_day="2026-12-24", end_day="2026-12-26")
+    assert "de 2026-12-24 a 2026-12-26" in both
+    assert "até 2026-12-24" in _window_text("pt", end_day="2026-12-24")
+    assert "aprox. " in _window_text("pt", start_day="2026-12-24", uncertain=True)
+
+
+def test_origins_are_required_arguments() -> None:
+    for fn, name in ((cp.edit_parts, "text_origin"), (cp.action_parts, "title_origin")):
+        param = inspect.signature(fn).parameters[name]
+        assert param.default is inspect.Parameter.empty, name
+    with pytest.raises(TypeError):
+        cp.edit_parts(_edit(EditKind.TASK_DONE), subject=SUBJECT)  # type: ignore[call-arg]  # required
+    cap = CapabilityId.CALENDAR_CREATE_EVENT
+    with pytest.raises(TypeError):
+        cp.action_parts(cap, ARGS[cap])  # type: ignore[call-arg]  # origin is required
+
+
+def test_language_tables_have_the_same_keys() -> None:
+    en, pt = cp._LABELS["en"], cp._LABELS["pt"]  # pins the private tables
+    assert set(en) == set(pt)
+    assert all(en[k] and pt[k] for k in en)
+
+
+def _every_kind(language: str) -> dict[str, list[Part]]:
+    out: dict[str, list[Part]] = {
+        c.value: cp.action_parts(c, ARGS[c], title_origin=Origin.MODEL, language=language)
+        for c in CALENDAR
+    }
+    for kind in EditKind:
+        out[kind.value] = cp.edit_parts(
+            _edit(kind), subject=SUBJECT, text_origin=Origin.MODEL, language=language
+        )
+    out["site"] = cp.site_parts(
+        host="a.example.org",
+        host_source=ValueSource.CHAT_SITE_HOST,
+        scheme="https",
+        start_path="/",
+        prefixes=("/",),
+        refresh_hours=6,
+        language=language,
+    )
+    out["disconnect"] = cp.source_disconnect_parts("gmail", language=language)
+    out["workflow"] = cp.workflow_on_parts(
+        name="n", version=2, goal="g", steps=("s",), language=language
+    )
+    out["skill_undo"] = cp.skill_undo_parts("k", language=language)
+    return out
+
+
+def test_every_kind_renders_in_portuguese_with_other_fixed_text_than_english() -> None:
+    en, pt = _every_kind("en"), _every_kind("pt")
+    assert en.keys() == pt.keys()
+    for key in en:
+        fixed_en = [p.text for p in en[key] if p.t == "fixed"]
+        fixed_pt = [p.text for p in pt[key] if p.t == "fixed"]
+        assert fixed_pt and fixed_en != fixed_pt, key
+        quoted_en = [p.text for p in en[key] if p.t == "quoted"]
+        assert quoted_en == [p.text for p in pt[key] if p.t == "quoted"]
+
+
+def test_unknown_language_falls_back_to_english() -> None:
+    assert _every_kind("xx") == _every_kind("en")
+    assert _every_kind("") == _every_kind("en")
+
+
+def test_repeated_hour_on_25_october_2026_names_the_zone() -> None:
+    cap = CapabilityId.CALENDAR_DELETE_EVENT
+    summer = _text(_calendar(cap, {**ARGS[cap], "start": "2026-10-25T00:30:00Z"}))
+    winter = _text(_calendar(cap, {**ARGS[cap], "start": "2026-10-25T01:30:00Z"}))
+    assert "2026-10-25 02:30 CEST" in summer
+    assert "2026-10-25 02:30 CET" in winter
