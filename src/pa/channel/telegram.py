@@ -270,7 +270,16 @@ HOLD_STOPPED = "Telegram rejected the bot token; messages wait until it is repla
 # Notices the voice never rewrites (D4.18): the chat agent's own answer, and the requests whose
 # codes and wording are the security record of what the owner approves.
 VOICE_EXEMPT = frozenset(
-    {"owner_answer", APPROVAL_TEMPLATE, CONFIRMATION_TEMPLATE, "sites_proposal", "briefing"}
+    {
+        "owner_answer",
+        APPROVAL_TEMPLATE,
+        CONFIRMATION_TEMPLATE,
+        "sites_proposal",
+        "briefing",
+        # A forget preview or report states what was erased and what is left; a rewrite could drop
+        # "Not finished" or swap two counts, so the owner reads the code's text (H5a).
+        "forget_report",
+    }
 )
 # `(text, unavailable)` for a notice and its template: the checked rewrite, or None.
 Voice = Callable[[str, str], tuple[str | None, bool]]

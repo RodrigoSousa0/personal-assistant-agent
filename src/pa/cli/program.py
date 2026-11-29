@@ -1109,6 +1109,15 @@ def _dispatch(
         return _help(args, ui)
     if name == "sites" and (getattr(args, "allow_http", False) or args.every is not None):
         return _sites_with_options(args, settings, ui, seams, read)
+    if name == "memory" and args.action != "forget" and (args.confirm or args.yes):
+        # `confirm` and `--yes` answer a forget's question; on another action they would be
+        # silently ignored, so say so instead.
+        ui.error(
+            "`confirm` and `--yes` only go with `john memory forget <id>`.",
+            None,
+            ui.fix_copy("`john memory forget <id> confirm`"),
+        )
+        return 2
     world = open_world(args, settings, ui, seams)
     if world is None:
         return 0 if name == "session" else 1

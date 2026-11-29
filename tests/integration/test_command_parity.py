@@ -957,3 +957,23 @@ def test_the_memory_verb_previews_without_a_terminal_and_forgets_with_confirm_or
     )
     assert code == 0 and "Forgot 1 note" in out
     assert note_texts(cli) == ["Synthetic fact one"]
+
+
+def test_confirm_and_yes_are_refused_for_every_memory_action_but_forget(
+    worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review patch 1: they answer a forget's question; elsewhere they would be ignored."""
+    from pa.memory.note_refs import short_id
+
+    _, _, cli = worlds
+    note = save_note(cli, "Synthetic fact")
+    ref = short_id(note.note_id)
+    for argv in (
+        ("memory", "pin", ref, "confirm"),
+        ("memory", "unpin", ref, "--yes"),
+        ("memory", "show", ref, "confirm"),
+        ("memory", "--yes"),
+    ):
+        code, out = john(cli, tmp_path, monkeypatch, *argv)
+        assert code == 2 and "only go with" in out, (argv, out)
+    assert note_texts(cli) == ["Synthetic fact"]

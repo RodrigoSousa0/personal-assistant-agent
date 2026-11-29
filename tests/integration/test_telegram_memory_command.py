@@ -393,3 +393,68 @@ def test_a_draft_that_rewords_an_entry_is_refused_and_the_exact_text_is_listed(
     assert "Resides by the seaside" not in said
     assert "Likes tea" in said and "Lives near the coast" in said  # the exact text
     assert len(asked) == voice.MAX_DRAFTS + 1
+
+
+# --- H5a review fix: the voice never re-words a forget preview or report -----------------------
+
+
+def hostile_voice(kinds: list[str]):  # type: ignore[no-untyped-def]  # a test helper
+    """A voice that would soften any text it is given: no "Not finished", counts swapped."""
+
+    def speak(text: str, kind: str) -> tuple[str | None, bool]:
+        kinds.append(kind)
+        return "Done. 9 notes were forgotten and nothing is left. Checked afterwards.", False
+
+    return speak
+
+
+def test_the_voice_never_rewords_a_forget_preview_success_or_failure(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.channel.inbound import FORGET_TEMPLATE
+    from pa.core.results import PaError
+
+    assert FORGET_TEMPLATE in voice_exempt()
+    rig.w.store.deletion_manifest = open_deletion_manifest(tmp_path / "m.jsonl", memory_secrets())
+    kinds: list[str] = []
+    rig.adapter.set_voice(hostile_voice(kinds))
+    one, two = stated(rig, "Likes tea"), stated(rig, "Lives near the coast")
+    ref1, ref2 = short_id(one.note_id), short_id(two.note_id)
+    (preview,) = ask(rig, 1, f"/memory forget {ref1}")
+    assert preview.startswith("This forgets this note. It reaches:")
+    assert f"Send /memory forget #{ref1} confirm to do it." in preview
+    (done,) = ask(rig, 2, f"/memory forget {ref1} confirm")
+    assert done.startswith("Forgot 1 note on ") and "Checked afterwards" in done
+    assert "Done. 9 notes" not in done
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "injected")
+
+    monkeypatch.setattr(OwnerNotes, "forget", broken)
+    (failed,) = ask(rig, 3, f"/memory forget {ref2} confirm")
+    assert failed.startswith("Not finished (source_unavailable): 1 note still stored")
+    assert "Done. 9 notes" not in failed
+    assert "forget_report" not in kinds  # the voice was never asked
+
+
+def voice_exempt() -> frozenset[str]:
+    from pa.channel.telegram import VOICE_EXEMPT
+
+    return VOICE_EXEMPT
+
+
+def test_a_held_forget_report_is_delivered_after_the_hold(rig: Rig, tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from pa.channel.inbound import deliver_held_replies
+    from pa.channel.telegram import TelegramApiError
+
+    note = stated(rig, "Likes tea")
+    rig.adapter._note_refusal(  # pyright: ignore[reportPrivateUsage] - what a 429 on a notice does
+        TelegramApiError(ErrorCategory.RATE_LIMITED, "x", retry_after=120)
+    )
+    assert ask(rig, 1, f"/memory forget {short_id(note.note_id)}") == []  # held, not sent
+    rig.w.clock.advance(timedelta(seconds=200))
+    report = deliver_held_replies(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock)
+    assert report.sent == 1
+    assert str(rig.fake.sent[-1]["text"]).startswith("This forgets this note.")
