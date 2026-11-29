@@ -424,6 +424,11 @@ export const en = {
   browserForget: "To erase the conversation, in Telegram or the terminal:",
   signOutClear: "Sign out and clear this browser",
   shortcutHint: "Search anywhere with {keys}.",
+  originUnknown: "Unknown source",
+  lineHidden: "(line not shown)",
+  sourceNeedsFixing: "{name} needs fixing",
+  aSourceNeedsFixing: "A source needs fixing",
+  focusWaitingTitle: "Something is waiting for your answer",
 } as const
 
 export type Strings = { [K in keyof typeof en]: string }

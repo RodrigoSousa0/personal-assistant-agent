@@ -6,7 +6,7 @@ import { ALL, failure, isUuidV4, mockApi, ok, posts, renderApp, withFeatures } f
 // Acceptance 6 and 7: Done, Snooze, Accept and Dismiss, waiting and working.
 
 const COMMANDS = withFeatures(["chat", "commands"])
-const rowOf = (title: string) => screen.getByText(title, { selector: "a" }).closest("li") as HTMLElement
+const rowOf = (title: string) => screen.getByText(title, { selector: "a bdi" }).closest("li") as HTMLElement
 
 describe("with the commands route waiting", () => {
   test("Done, Snooze, Accept and Dismiss are disabled, show the commands line, and send nothing", async () => {
@@ -120,7 +120,7 @@ describe("with the commands route on", () => {
     expect(await screen.findByText("Done.")).toBeInTheDocument()
   })
 
-  test("a network failure is retried with the same client_id", async () => {
+  test("a command is never retried by the app: a network failure shows Retry, which resends the same client_id", async () => {
     let attempt = 0
     const { calls } = mockApi({
       ...COMMANDS,
@@ -133,13 +133,17 @@ describe("with the commands route on", () => {
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
     fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
+    const retry = await screen.findByRole("button", { name: "Retry" })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(posts(calls)).toHaveLength(1) // no hidden retry
+    fireEvent.click(retry)
     expect(await screen.findByText("Done: Pay the electricity bill.")).toBeInTheDocument()
     const ids = posts(calls).map((c) => (c.body as { client_id: string }).client_id)
     expect(ids).toHaveLength(2)
     expect(ids[0]).toBe(ids[1])
   })
 
-  test("a 503 is retried with the same client_id, and gives up after three retries with a line", async () => {
+  test("a 503 on a command sends once, then Retry sends the same client_id", async () => {
     const { calls } = mockApi({
       ...COMMANDS,
       "POST /chat/messages": failure(503, "source_unavailable", "John is starting."),
@@ -148,8 +152,10 @@ describe("with the commands route on", () => {
     await screen.findByText("Pay the electricity bill")
     fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
     expect(await screen.findByText("John could not take that now. Try again in a moment.")).toBeInTheDocument()
+    expect(posts(calls)).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(posts(calls)).toHaveLength(2))
     const ids = new Set(posts(calls).map((c) => (c.body as { client_id: string }).client_id))
-    expect(posts(calls)).toHaveLength(4)
     expect(ids.size).toBe(1)
   })
 

@@ -1,6 +1,7 @@
 import { useState } from "react"
 import type { PreviewPart } from "@/api/types"
 import { useI18n, type Key } from "@/i18n"
+import { lookup } from "@/lib/lookup"
 
 const FOLD_AT = 240
 
@@ -15,15 +16,16 @@ function Quoted({ part }: { part: PreviewPart }) {
   const [full, setFull] = useState(false)
   const long = part.text.length > FOLD_AT
   const shown = long && !full ? `${part.text.slice(0, FOLD_AT)}…` : part.text
-  const origin = part.origin === null ? undefined : originKeys[part.origin]
+  // An origin the app does not know (or none) is said to be unknown, never left unlabeled.
+  const origin = lookup(originKeys, part.origin) ?? "originUnknown"
   return (
     <span
       data-part="quoted"
       data-origin={part.origin ?? "unknown"}
       className="mx-0.5 inline-block max-w-full rounded-md border border-line-strong bg-accent-soft px-2 py-1 align-baseline break-words whitespace-pre-wrap"
     >
-      {origin ? <span className="hy-meta block">{t(origin)}</span> : null}
-      <span>{shown}</span>
+      <span className="hy-meta block">{t(origin)}</span>
+      <bdi>{shown}</bdi>
       {part.altered ? <span className="hy-meta block text-warning">{t("partAltered")}</span> : null}
       {long ? (
         <button
@@ -53,7 +55,7 @@ export function PreviewParts({ parts }: { parts: PreviewPart[] }) {
           <Quoted key={index} part={part} />
         ) : (
           <span key={index} className="whitespace-pre-wrap">
-            {part.text}
+            <bdi>{part.text}</bdi>
             {part.altered ? <span className="hy-meta text-warning"> {t("partAltered")}</span> : null}
           </span>
         ),

@@ -25,8 +25,8 @@ export function Shell({ children }: { children: ReactNode }) {
   const route = useRoute()
   const reduced = useReducedMotion()
   const { t } = useI18n()
-  const { me } = useApp()
-  const attention = me.data?.needs_attention ?? 0
+  const { needs } = useApp()
+  const attention = needs ?? 0
   // A pushed screen (a More page, a task on a phone) has its own heading and a way back.
   const hideTitle = route.sub !== null && (route.place === "more" || (route.place === "tasks" && layout !== "desktop"))
 

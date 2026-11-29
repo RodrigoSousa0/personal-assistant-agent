@@ -20,7 +20,11 @@ const views: {
     empty: ok({ ...today, sections: today.sections.map((s) => ({ ...s, items: [] })) }),
     emptyText: "John will show things here when they come up.",
     // Today also lists the approvals and the tasks John suggested.
-    also: { "/tasks": ok({ ...tasks, tasks: [] }), "/inbox": ok({ ...inbox, items: [] }) },
+    also: {
+      "/tasks": ok({ ...tasks, tasks: [] }),
+      "/inbox": ok({ ...inbox, items: [] }),
+      "/sources": ok({ ...sources, sources: [] }),
+    },
   },
   {
     name: "Tasks",

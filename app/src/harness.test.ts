@@ -93,7 +93,7 @@ describe("requests", () => {
     await expect(ask("/done obl_x", "en")).rejects.toBeInstanceOf(ApiError)
   })
 
-  test("retries a network failure and a 503 up to three times with the same body", async () => {
+  test("retries a question after a network failure or a 503, up to three times, with the same body", async () => {
     timing.retryMs = 0
     let tries = 0
     const { calls } = mockApi({
@@ -101,12 +101,25 @@ describe("requests", () => {
         tries += 1
         if (tries === 1) throw new TypeError("down")
         if (tries <= 3) return failure(503, "source_unavailable", "x")
-        return ok({ schema: 1, kind: "command", executed: true, category: null, reason: null, repeated: false, reply: "ok" })
+        return ok({ schema: 1, kind: "question", turn_id: "turn_1", state: "queued", repeated: false, poll_after_ms: 1000 })
       },
     })
-    await expect(sendLine("/done obl_x", "en")).resolves.toMatchObject({ kind: "command" })
+    await expect(sendLine("What is on tomorrow?", "en")).resolves.toMatchObject({ kind: "question" })
     expect(calls).toHaveLength(4)
     expect(new Set(calls.map((c) => (c.body as { client_id: string }).client_id)).size).toBe(1)
+  })
+
+  test("never retries a command line by itself, whatever fails", async () => {
+    for (const failing of [
+      () => {
+        throw new TypeError("down")
+      },
+      () => failure(503, "source_unavailable", "x"),
+    ]) {
+      const { calls } = mockApi({ "POST /chat/messages": failing })
+      await expect(sendLine("/done obl_x", "en")).rejects.toBeInstanceOf(ApiError)
+      expect(calls).toHaveLength(1)
+    }
   })
 
   test("does not retry a refusal", async () => {

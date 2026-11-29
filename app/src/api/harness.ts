@@ -92,6 +92,20 @@ export const command = {
   forgetChatConfirm: (): string => "/forget chat confirm",
 } as const
 
+/**
+ * A structural check for the shapes the server refuses as secrets (contract, step 5): an
+ * `/approve` command, `sha256:` and 64 hex digits, a `/sites confirm` or `/sources confirm` line.
+ * It looks at shapes, never at meaning. A line like this is refused here, before any request, so
+ * it is neither sent nor stored nor echoed.
+ */
+export function secretShaped(text: string): boolean {
+  return (
+    /(^|\s)\/approve(\s|$)/i.test(text) ||
+    /sha256:[0-9a-f]{64}/i.test(text) ||
+    /\/(sites|sources)\s+confirm(\s|$)/i.test(text)
+  )
+}
+
 // --- sending ----------------------------------------------------------------------------------
 
 function wait(ms: number): Promise<void> {
@@ -131,7 +145,11 @@ export async function sendLine(
   id: string = clientId(),
 ): Promise<ChatAnswer> {
   const body = { client_id: id, text, language }
-  const answer = await withRetry(() => api<unknown>("/chat/messages", { method: "POST", json: body }))
+  const call = () => api<unknown>("/chat/messages", { method: "POST", json: body })
+  // A question is safe to repeat: the same `client_id` returns the first outcome. A command line is
+  // never repeated by the app on its own (no hidden retries in a write path, AGENTS.md); the owner
+  // taps Retry, which sends the same `client_id`.
+  const answer = text.startsWith("/") ? await call() : await withRetry(call)
   return checkedAnswer(answer)
 }
 

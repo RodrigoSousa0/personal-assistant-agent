@@ -6,7 +6,7 @@ export interface ToastInput {
   /** Rendered as a text node: replies from John and from the router are never markup. */
   text: string
   tone?: "default" | "danger"
-  action?: { label: string; href: string }
+  action?: { label: string; href?: string; onClick?: () => void }
 }
 
 interface ToastValue {
@@ -51,10 +51,21 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           >
             <div className="hy-toast__body">
               <p className="hy-toast__title break-words">{toast.text}</p>
-              {toast.action ? (
+              {toast.action?.href ? (
                 <a href={toast.action.href} className="hy-secondary underline underline-offset-4" onClick={dismiss}>
                   {toast.action.label}
                 </a>
+              ) : toast.action ? (
+                <button
+                  type="button"
+                  className="hy-secondary w-fit underline underline-offset-4"
+                  onClick={() => {
+                    dismiss()
+                    toast.action?.onClick?.()
+                  }}
+                >
+                  {toast.action.label}
+                </button>
               ) : null}
             </div>
             <button type="button" className="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm" onClick={dismiss} aria-label={t("dismissToast")}>

@@ -99,7 +99,7 @@ describe("the detail", () => {
     const panel = await screen.findByRole("complementary", { name: "Task" })
     expect(await within(panel).findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
     expect(screen.getByText("Pay the electricity bill")).toBeInTheDocument()
-    expect(screen.getByText("Christmas trip to Lisbon", { selector: "a" }).closest("li")).toHaveAttribute("aria-current", "true")
+    expect(screen.getByText("Christmas trip to Lisbon", { selector: "a bdi" }).closest("li")).toHaveAttribute("aria-current", "true")
   })
 
   test("at 375px it is a pushed screen with a way back", async () => {

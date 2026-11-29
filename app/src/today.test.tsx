@@ -1,6 +1,6 @@
 import { fireEvent, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
-import { approvalCard, inbox, tasks, today } from "@/api/fixtures"
+import { approvalCard, inbox, sources, tasks, today } from "@/api/fixtures"
 import type { Task, Today } from "@/api/types"
 import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
 
@@ -15,6 +15,7 @@ afterEach(() => {
 })
 
 const none = { ...inbox, items: [] }
+const healthy = { ...sources, sources: [] }
 const sectionsOf = (patch: Record<string, Today["sections"][number]["items"]>): Today => ({
   ...today,
   sections: today.sections.map((s) => ({ ...s, items: patch[s.kind] ?? [] })),
@@ -69,7 +70,7 @@ describe("the focus card", () => {
     expect(within(due).getByText("Pay the electricity bill")).toBeInTheDocument()
     second.unmount()
 
-    mockApi({ "/inbox": ok(none), "/tasks": ok(noProposals([])), "/today": ok(sectionsOf({})) })
+    mockApi({ "/inbox": ok(none), "/tasks": ok(noProposals([])), "/today": ok(sectionsOf({})), "/sources": ok(healthy) })
     renderApp("#/today")
     const quiet = await screen.findByTestId("focus-card")
     expect(quiet).not.toHaveAttribute("data-focus")
@@ -153,6 +154,7 @@ describe("Needs you", () => {
     expect(within(section).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       expect.stringContaining("Approve moving"),
       expect.stringContaining("Christmas trip"),
+      expect.stringContaining("Gmail needs fixing"),
     ])
   })
 
@@ -163,7 +165,7 @@ describe("Needs you", () => {
       handle: `#p${i}0000`,
       title: `Suggested thing ${i}`,
     }))
-    mockApi({ "/tasks": ok({ ...tasks, tasks: proposals }) })
+    mockApi({ "/tasks": ok({ ...tasks, tasks: proposals }), "/sources": ok(healthy) })
     renderApp("#/today")
     await screen.findByTestId("focus-card")
     expect(within(needs()).getAllByRole("listitem")).toHaveLength(10)
@@ -178,17 +180,20 @@ describe("Needs you", () => {
   })
 
   test("says plainly when nothing needs the owner", async () => {
-    mockApi({ "/inbox": ok(none), "/tasks": ok(noProposals(tasks.tasks)), "/today": ok(sectionsOf({})) })
+    mockApi({ "/inbox": ok(none), "/tasks": ok(noProposals(tasks.tasks)), "/today": ok(sectionsOf({})), "/sources": ok(healthy) })
     renderApp("#/today")
     await screen.findByTestId("focus-card")
     expect(within(needs()).getByText("Nothing needs you right now.")).toBeInTheDocument()
   })
 
-  test("names the blind spot beside Needs you when a source is failing", async () => {
+  test("names the blind spot in Needs you, one line per source that needs fixing, with no source text", async () => {
     mockApi()
     renderApp("#/today")
     await screen.findByTestId("focus-card")
-    expect(within(needs()).getByText(/John cannot see 1 of your sources/)).toBeInTheDocument()
+    const line = within(needs()).getByTestId("need-source")
+    expect(line).toHaveTextContent("Gmail needs fixing")
+    expect(within(line).getByRole("link")).toHaveAttribute("href", "#/more/sources")
+    expect(line).not.toHaveTextContent("sign-in expired")
     expect(screen.getByRole("heading", { name: /^John cannot see/ })).toBeInTheDocument()
     expect(screen.getByText("Gmail: sign-in expired")).toBeInTheDocument()
   })

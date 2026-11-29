@@ -9,11 +9,13 @@ import {
   type ReactNode,
 } from "react"
 import { ApiError } from "@/api/client"
-import { clientId, isFinal, pollTurn, sendLine } from "@/api/harness"
+import { clientId, isFinal, pollTurn, secretShaped, sendLine } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
 import type { ChatAnswer, Turn } from "@/api/types"
 import { refreshAll } from "@/api/useResource"
 import { useI18n, type Key, type T } from "@/i18n"
+import { useApp } from "@/lib/app-context"
+import { lookup } from "@/lib/lookup"
 import { useFeatures } from "./features"
 import { useToasts } from "./toasts"
 
@@ -67,7 +69,7 @@ const refusedKeys: Record<string, Key> = {
 
 /** The fixed line for a turn that ended without an answer. Code-written, so the app writes it. */
 export function refusedLine(t: T, category: string | null): string {
-  return t(category !== null && refusedKeys[category] ? (refusedKeys[category] as Key) : "turnRefused")
+  return t(lookup(refusedKeys, category) ?? "turnRefused")
 }
 
 /**
@@ -79,6 +81,7 @@ export function refusedLine(t: T, category: string | null): string {
 export function ChatProvider({ children }: { children: ReactNode }) {
   const { t, language } = useI18n()
   const { features } = useFeatures()
+  const { lan } = useApp()
   const toasts = useToasts()
   const [known, setKnown] = useState<Record<string, Turn>>({})
   const [local, setLocal] = useState<LocalEntry[]>([])
@@ -113,9 +116,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const tr = tRef.current
     const reply =
       answer.reply ?? (answer.kind === "held" ? tr("heldLine") : executed ? tr("doneLine") : tr("couldNotLine"))
+    // A command the server refused as not allowed (a secret shape it caught that the app did not)
+    // is never shown back: the thread keeps a fixed placeholder, not what was typed.
+    const hidden = answer.kind === "command" && !answer.executed && answer.category === "permission_denied"
     setLocal((now) => [
       ...now.filter((entry) => entry.id !== id),
-      { id, text, reply, executed, heldId: answer.kind === "held" ? answer.confirmation_id : null },
+      {
+        id,
+        text: hidden ? tr("lineHidden") : text,
+        reply,
+        executed,
+        heldId: answer.kind === "held" ? answer.confirmation_id : null,
+      },
     ])
     refreshAll()
   }, [])
@@ -151,6 +163,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     async (text: string, source: Source): Promise<boolean> => {
       const body = text.trim()
       if (body === "" || body.length > MAX_LINE || features.chat !== "on") return false
+      // A line with the shape of a secret never leaves the app: refused here, nothing is sent,
+      // stored or echoed, and the field is cleared (the line is taken, so the caller clears it).
+      if (secretShaped(body)) {
+        const line = tRef.current("refSecret")
+        setNotice({ kind: "error", text: line, retryable: false })
+        if (source !== "chat") toasts.push({ text: line, tone: "danger" })
+        return true
+      }
+      // A `lan` session reads and asks; it never runs a command.
+      if (lan && body.startsWith("/")) {
+        const line = tRef.current("refLan")
+        setNotice({ kind: "error", text: line, retryable: false })
+        if (source !== "chat") toasts.push({ text: line, tone: "danger" })
+        return false
+      }
       // A `/` line is a command. It is sent only while the commands route answers: before that,
       // it would reach the model as a question (gap G6).
       if (body.startsWith("/") && features.commands !== "on") {
@@ -159,7 +186,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
       return attempt(body, source, clientId())
     },
-    [attempt, features.chat, features.commands],
+    [attempt, features.chat, features.commands, lan, toasts],
   )
 
   const retry = useCallback(async (): Promise<boolean> => {

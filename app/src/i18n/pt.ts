@@ -408,4 +408,9 @@ export const pt: Strings = {
   browserForget: "Para apagar a conversa, no Telegram ou no terminal:",
   signOutClear: "Terminar sessão e limpar este navegador",
   shortcutHint: "Pesquisa em qualquer lado com {keys}.",
+  originUnknown: "Origem desconhecida",
+  lineHidden: "(linha não mostrada)",
+  sourceNeedsFixing: "{name} precisa de correção",
+  aSourceNeedsFixing: "Uma fonte precisa de correção",
+  focusWaitingTitle: "Algo está à espera da tua resposta",
 }

@@ -25,7 +25,7 @@ const eyebrows: Record<Focus["kind"], Key> = {
  * the ring, which empties as time runs out; a date-only due shows its day and no ring, never an
  * invented time. The beam turns only around an open approval, and not under reduced motion.
  */
-export function FocusCard(props: { focus: Focus | null; onReview: (actionId: string) => void }) {
+export function FocusCard(props: { focus: Focus | null; waiting?: number; onReview: (actionId: string) => void }) {
   const { t, language, zone } = useI18n()
   const { lan } = useApp()
   const { features } = useFeatures()
@@ -35,6 +35,9 @@ export function FocusCard(props: { focus: Focus | null; onReview: (actionId: str
   const left = useCountdown(deadline ?? "")
 
   if (focus === null) {
+    // Nothing to put first, but something below (a held change, a source to fix) still waits: the
+    // card never says "nothing needs you" while the list below it has rows.
+    const something = (props.waiting ?? 0) > 0
     return (
       <section className="hy-glass hy-glass--card hy-pad--sm hy-cell gap-4 md:p-5" aria-labelledby="focus-title" data-testid="focus-card">
         <span className="hy-list__icon hy-list__icon--positive" aria-hidden="true">
@@ -42,9 +45,9 @@ export function FocusCard(props: { focus: Focus | null; onReview: (actionId: str
         </span>
         <div className="hy-stack gap-1">
           <h2 className="hy-title" id="focus-title">
-            {t("todayEmptyTitle")}
+            {something ? t("focusWaitingTitle") : t("todayEmptyTitle")}
           </h2>
-          <p className="hy-secondary">{t("todayEmptyBody")}</p>
+          {something ? null : <p className="hy-secondary">{t("todayEmptyBody")}</p>}
         </div>
       </section>
     )

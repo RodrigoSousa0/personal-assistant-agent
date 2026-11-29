@@ -781,6 +781,25 @@ uv run ruff check . ; uv run ruff format --check .
     tap targets 48px. Pattern and screenshot rows were judged from the images above.
   - **Build hashes:** from `build_info.py` after the final build (read the file, not this page).
 
+**Review fixes.** Security review: (1) `send()` refuses a secret shape locally (`/approve`,
+`sha256:` plus 64 hex in either case, `/sites confirm`, `/sources confirm`): no request, the
+`refSecret` line, the field cleared, nothing echoed; a command the server refuses as
+`permission_denied` is stored as a fixed placeholder, never the typed text; quick add and the
+palette use the same path. (2) A `lan` session sends no `/` line (`refLan`). (3) `ConfirmationCard`
+voids its code when the item's digest changes. (4) Only questions are retried automatically; a
+command is sent once and a lost answer or 503 shows Retry (in the composer or a toast), which
+resends the same `client_id`. (5) Untrusted inline text is wrapped in `<bdi>`; a quoted part with no
+origin reads "Unknown source" (en, pt). (6) `lookup()` (own keys only) serves every table keyed by a
+server string. (7) `makeT` expands parameters in one pass. Slice review: (8) "Needs you" gains one
+"<name> needs fixing" line per failing source (names from `/sources`, one unnamed line per digest
+entry if it is unread; not from `/status.problems`, which names areas, not sources); the header, the
+nav badge and the tab title use that list's length, `/me.needs_attention` only until the lists load,
+and a state with only a held change says "Something is waiting for your answer". The Sources page
+now shares the app-level `/sources` read. (9) The pt test waits for a settled marker. The tests are
+in `review-fixes.test.tsx`, with the retry tests in `actions.test` and `harness.test` rewritten.
+After the fixes: `npm test` 26 files, 291 tests, exit 0; typecheck, build and check-build exit 0;
+the four Python files 249 passed.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

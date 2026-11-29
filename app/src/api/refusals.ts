@@ -1,4 +1,5 @@
 import type { Key, T } from "@/i18n"
+import { lookup } from "@/lib/lookup"
 import type { ApiError } from "./client"
 
 /** Where a refusal came from: the approval routes say "Approve on the computer." for a `lan`
@@ -34,10 +35,10 @@ const byCategory: Record<string, Key> = {
  */
 export function refusalKey(error: ApiError, context: RefusalContext = "other"): Key {
   if (error.reason === "lan_read_only") return context === "approval" ? "refLanApproval" : "refLan"
-  const reason = error.reason === null ? undefined : byReason[error.reason]
+  const reason = lookup(byReason, error.reason)
   if (reason) return reason
   if (error.category === "invalid_input") return context === "code" ? "refWrongCode" : "refInvalid"
-  return byCategory[error.category] ?? "refGeneral"
+  return lookup(byCategory, error.category) ?? "refGeneral"
 }
 
 export function refusalText(t: T, error: ApiError, context: RefusalContext = "other"): string {

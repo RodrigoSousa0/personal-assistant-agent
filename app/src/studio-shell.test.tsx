@@ -1,6 +1,6 @@
 import { fireEvent, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, test, vi } from "vitest"
-import { me } from "@/api/fixtures"
+import { inbox, me, sources, tasks } from "@/api/fixtures"
 import { setViewport } from "@/test/environment"
 import { mockApi, ok, renderApp } from "@/test/helpers"
 
@@ -77,7 +77,12 @@ describe("shell and header", () => {
     expect(document.title).toBe("(3) John AI")
     first.unmount()
 
-    mockApi({ "/me": ok({ ...me, needs_attention: 0 }) })
+    // The count is the length of the Needs you list: nothing waiting means none.
+    mockApi({
+      "/inbox": ok({ ...inbox, items: [] }),
+      "/tasks": ok({ ...tasks, tasks: [] }),
+      "/sources": ok({ ...sources, sources: [] }),
+    })
     renderApp("#/today")
     expect(await screen.findByRole("heading", { level: 1, name: "You are all caught up" })).toBeInTheDocument()
     expect(document.title).toBe("John AI")

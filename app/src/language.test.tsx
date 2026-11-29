@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
 import { me } from "@/api/fixtures"
 import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
@@ -64,8 +64,9 @@ describe("language", () => {
       for (const hash of hashes) {
         mockApi(features.length ? withFeatures(features, { language: "pt" }) : { "/me": ok({ ...me, language: "pt" }) })
         const view = renderApp(hash)
-        await screen.findByTestId("header")
-        await new Promise((resolve) => setTimeout(resolve, 40))
+        // Settled: the Portuguese chrome is up (language arrives with /me) and no skeleton is left.
+        await screen.findByRole("navigation", { name: "Áreas principais" })
+        await waitFor(() => expect(screen.queryByRole("status", { name: /^(Loading|A carregar)$/ })).toBeNull())
         const text = document.body.textContent ?? ""
         for (const phrase of english) expect(text, `${hash}: ${phrase}`).not.toContain(phrase)
         view.unmount()

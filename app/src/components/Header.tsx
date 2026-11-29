@@ -36,10 +36,9 @@ export function searchHint(): string {
  */
 export function Header(props: { place: Place; hideTitle: boolean }) {
   const { t, language, zone } = useI18n()
-  const { me, today, theme, setTheme, openPalette } = useApp()
+  const { me, today, needs, theme, setTheme, openPalette } = useApp()
   const features = useFeatures()
   const now = useNow(60_000)
-  const needs = me.data?.needs_attention ?? null
   const date = today.data?.date ?? now.toISOString()
 
   const eyebrow =

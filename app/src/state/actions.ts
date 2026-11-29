@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react"
 import { ApiError } from "@/api/client"
-import { sendLine } from "@/api/harness"
+import { clientId, sendLine } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
 import type { ChatAnswer } from "@/api/types"
 import { refreshAll } from "@/api/useResource"
@@ -18,7 +18,7 @@ export interface Actions {
   lan: boolean
   busy: boolean
   /** Sends one command line built by `harness.command`. Never called while `enabled` is false. */
-  run: (text: string) => Promise<ChatAnswer | null>
+  run: (text: string, id?: string) => Promise<ChatAnswer | null>
 }
 
 /**
@@ -36,12 +36,12 @@ export function useActions(): Actions {
   const enabled = features.commands === "on" && !lan
 
   const run = useCallback(
-    async (text: string): Promise<ChatAnswer | null> => {
+    async (text: string, id: string = clientId()): Promise<ChatAnswer | null> => {
       if (!enabled || running.current) return null
       running.current = true
       setBusy(true)
       try {
-        const answer = await sendLine(text, language)
+        const answer = await sendLine(text, language, id)
         if (answer.kind === "command") {
           // A replayed command has no reply text (the server keeps none): say it plainly.
           const line = answer.reply ?? (answer.executed ? t("doneLine") : t("couldNotLine"))
@@ -53,7 +53,14 @@ export function useActions(): Actions {
         return answer
       } catch (error) {
         const api = error instanceof ApiError ? error : new ApiError(0, "source_unavailable", "")
-        toasts.push({ text: refusalText(t, api), tone: "danger" })
+        // The app never repeats a command by itself. After a lost answer or a 503 the owner taps
+        // Retry, which sends the same `client_id`: if the first one did arrive, its outcome returns.
+        const again = api.status === 0 || api.status === 503
+        toasts.push({
+          text: refusalText(t, api),
+          tone: "danger",
+          action: again ? { label: t("retry"), onClick: () => void run(text, id) } : undefined,
+        })
         return null
       } finally {
         running.current = false

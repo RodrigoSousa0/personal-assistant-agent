@@ -53,7 +53,7 @@ describe("untrusted text", () => {
     }
     mockApi({ "/tasks/obl_trip01": ok(detail) })
     const { container } = renderApp("#/tasks/obl_trip01")
-    const blockquote = (await screen.findByText(new RegExp("see <b>this</b> now"), { selector: "blockquote p" })).closest(
+    const blockquote = (await screen.findByText(new RegExp("see <b>this</b> now"), { selector: "blockquote p bdi" })).closest(
       "blockquote",
     ) as HTMLElement
     expect(blockquote.textContent).toContain(quote)

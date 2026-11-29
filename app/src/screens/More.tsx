@@ -20,6 +20,7 @@ import { Badge, DataView, EmptyState, PageTitle } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
+import { lookup } from "@/lib/lookup"
 import { hrefFor, type MoreSub } from "@/lib/route"
 import { useToasts } from "@/state/toasts"
 
@@ -108,7 +109,7 @@ function SourceRow({ source }: { source: Source }) {
 
 function SourcesScreen() {
   const { t } = useI18n()
-  const resource = useResource<Sources>("/sources")
+  const { sources: resource } = useApp()
   return (
     <>
       <Back />
@@ -218,8 +219,8 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
       <h3 className="hy-label text-ink-muted">{title}</h3>
       <ul className="hy-list">
         {rows.map((row, index) => {
-          const area = areaKeys[row.area]
-          const code = codeKeys[row.code]
+          const area = lookup(areaKeys, row.area)
+          const code = lookup(codeKeys, row.code)
           return (
             <li key={`${row.area}-${row.code}-${index}`} className="hy-list__row items-start">
               <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
@@ -268,7 +269,7 @@ function StatusScreen() {
                 <dd>{data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone, language) : t("neverActive")}</dd>
                 {Object.entries(data.tasks).map(([name, count]) => (
                   <div key={name} className="contents">
-                    <dt>{t(taskCountKeys[name] ?? "countOther")}</dt>
+                    <dt>{t(lookup(taskCountKeys, name) ?? "countOther")}</dt>
                     <dd className="hy-num">{count}</dd>
                   </div>
                 ))}

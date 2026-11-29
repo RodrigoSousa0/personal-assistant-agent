@@ -12,7 +12,7 @@ import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatDue, formatTime } from "@/lib/format"
 import { hrefFor } from "@/lib/route"
-import { needsYou, pickFocus, taskFor } from "@/lib/today"
+import { failingSources, needsYou, pickFocus, taskFor } from "@/lib/today"
 import { formatLeft, useCountdown } from "@/lib/useNow"
 import { MAX_LINE, useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
@@ -93,6 +93,21 @@ function ApprovalNeed(props: { approval: InboxItem; open: boolean; onToggle: () 
   )
 }
 
+/** "Gmail needs fixing": the name is the source's own label, shown as text, with no other source text. */
+function SourceLine({ name }: { name: string | null }) {
+  const { t } = useI18n()
+  if (name === null) return <>{t("aSourceNeedsFixing")}</>
+  const marker = "\u0000"
+  const [before = "", after = ""] = t("sourceNeedsFixing", { name: marker }).split(marker)
+  return (
+    <>
+      {before}
+      <bdi>{name}</bdi>
+      {after}
+    </>
+  )
+}
+
 function QuickAdd() {
   const { t } = useI18n()
   const { features } = useFeatures()
@@ -156,12 +171,12 @@ function TaskRow(props: { item: TodayItem; task: Task | null; hintId: string }) 
 
 export function TodayScreen() {
   const { t, language, zone } = useI18n()
-  const { today, tasks, inbox, confirmations, lan } = useApp()
+  const { today, tasks, inbox, sources, confirmations, lan } = useApp()
   const { features } = useFeatures()
   const [openApproval, setOpenApproval] = useState<string | null>(null)
   const needsRef = useRef<HTMLElement>(null)
 
-  const needs = needsYou(inbox.data, tasks.data, confirmations.data)
+  const needs = needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data))
   const focus = pickFocus(inbox.data, tasks.data, today.data)
 
   return (
@@ -183,7 +198,7 @@ export function TodayScreen() {
           <>
             {tasks.status === "error" || inbox.status === "error" ? <PartialNote /> : null}
             <QuickAdd />
-            <FocusCard focus={focus} onReview={review} />
+            <FocusCard focus={focus} waiting={needs.length} onReview={review} />
             <Timeline
               date={data.date}
               zone={zone}
@@ -211,6 +226,19 @@ export function TodayScreen() {
                         <ConfirmationCard item={need.item} />
                       </div>
                     </li>
+                  ) : need.kind === "source" ? (
+                    <li key={need.key} className="hy-list__row flex-wrap items-center gap-3" data-testid="need-source">
+                      <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
+                        <Eye />
+                      </span>
+                      <div className="hy-list__body min-w-0">
+                        <a href={hrefFor("more", "sources")} className="font-medium underline-offset-4 hover:underline">
+                          <SourceLine name={need.name} />
+                        </a>
+                        <br />
+                        <span className="hy-meta">{t("blindSpot")}</span>
+                      </div>
+                    </li>
                   ) : (
                     <li key={need.key} className="hy-list__row flex-wrap items-center gap-3">
                       <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
@@ -229,12 +257,6 @@ export function TodayScreen() {
                 )}
               </ul>
               {inbox.data && inbox.data.more > 0 ? <p className="hy-meta">{t("moreApprovals", { n: inbox.data.more })}</p> : null}
-              {blind.length > 0 ? (
-                <p className="hy-banner hy-banner--warning" role="status">
-                  <TriangleAlert aria-hidden="true" />
-                  <span className="hy-banner__body">{t("blindSpotNeeds", { n: blind.length })}</span>
-                </p>
-              ) : null}
               {lan ? <Waiting feature="lan" /> : features.commands !== "on" && needs.some((n) => n.kind === "proposal") ? (
                 <Waiting feature="commands" handle={tasks.data?.tasks.find((x) => x.state === "proposed")?.handle} id={hintId} />
               ) : null}

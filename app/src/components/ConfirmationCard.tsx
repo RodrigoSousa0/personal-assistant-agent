@@ -26,12 +26,14 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
   const { lan } = useApp()
   const toasts = useToasts()
   const left = useCountdown(item.expires_at)
-  const [issued, setIssued] = useState<CodeAnswer | null>(null)
+  const [issued, setIssued] = useState<{ answer: CodeAnswer; digest: string } | null>(null)
   const [typed, setTyped] = useState("")
   const [problem, setProblem] = useState<string | null>(null)
   const [done, setDone] = useState<{ text: string; yes: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const byCode = item.confirm_with === "code"
+  // A code is bound to the digest it was asked for. If the held change was replaced, it is void.
+  const live = issued !== null && issued.digest === item.digest ? issued.answer : null
 
   if (done !== null) {
     return (
@@ -66,7 +68,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
   const getCode = () =>
     run(async () => {
       try {
-        setIssued(await confirmationCode(item.id, item.digest))
+        setIssued({ answer: await confirmationCode(item.id, item.digest), digest: item.digest })
         setTyped("")
       } catch (error) {
         fail(error)
@@ -112,13 +114,13 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
       ) : (
         <div className="hy-stack gap-3">
           {byCode ? (
-            <CodeStep issued={issued} typed={typed} onTyped={setTyped} onGet={() => void getCode()} disabled={false} busy={busy} />
+            <CodeStep issued={live} typed={typed} onTyped={setTyped} onGet={() => void getCode()} disabled={false} busy={busy} />
           ) : null}
           <div className="hy-row gap-2">
             <button
               type="button"
               className="hy-btn hy-btn--primary min-h-12 md:min-h-0"
-              disabled={busy || (byCode && (issued === null || typed.length < 6))}
+              disabled={busy || (byCode && (live === null || typed.length < 6))}
               onClick={() => void reply("yes")}
             >
               {t("yes")}

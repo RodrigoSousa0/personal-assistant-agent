@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react"
-import type { Confirmations, Inbox, Me, Tasks, Today } from "@/api/types"
+import type { Confirmations, Inbox, Me, Sources, Tasks, Today } from "@/api/types"
 import type { Resource } from "@/api/useResource"
 import type { Theme } from "./theme"
 
@@ -8,6 +8,10 @@ export interface AppContextValue {
   today: Resource<Today>
   tasks: Resource<Tasks>
   inbox: Resource<Inbox>
+  sources: Resource<Sources>
+  /** How many things need the owner: the length of the "Needs you" list, so the header, the
+   * badge, the tab title and the list always agree. `/me.needs_attention` only until it loads. */
+  needs: number | null
   /** Held changes; never read (stays loading) while the confirmations route is waiting. */
   confirmations: Resource<Confirmations>
   theme: Theme

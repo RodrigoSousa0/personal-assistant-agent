@@ -10,7 +10,7 @@ export function Text({ value }: { value: string | null | undefined }) {
   return value === null || value === undefined ? (
     <span className="text-ink-muted italic">{t("hidden")}</span>
   ) : (
-    <>{value}</>
+    <bdi>{value}</bdi>
   )
 }
 

@@ -3,6 +3,7 @@ import type {
   Confirmations,
   Inbox,
   InboxItem,
+  Sources,
   Task,
   Tasks,
   Today,
@@ -16,6 +17,7 @@ export type NeedItem =
   | { kind: "approval"; key: string; approval: InboxItem }
   | { kind: "proposal"; key: string; task: Task }
   | { kind: "held"; key: string; item: ConfirmationItem }
+  | { kind: "source"; key: string; name: string | null }
 
 /**
  * "Needs you" is built from the sources of truth, not from `/today.waiting`: that list holds at
@@ -27,17 +29,19 @@ export function needsYou(
   inbox: Inbox | null,
   tasks: Tasks | null,
   confirmations: Confirmations | null,
+  failing: (string | null)[] = [],
 ): NeedItem[] {
-  const approvals = [...(inbox?.items ?? [])]
+  const approvals = [...(Array.isArray(inbox?.items) ? inbox.items : [])]
     .sort((a, b) => a.expires_at.localeCompare(b.expires_at))
     .map((approval): NeedItem => ({ kind: "approval", key: `approval-${approval.id}`, approval }))
-  const held = (confirmations?.items ?? []).map(
+  const held = (Array.isArray(confirmations?.items) ? confirmations.items : []).map(
     (item): NeedItem => ({ kind: "held", key: `held-${item.id}`, item }),
   )
-  const proposals = (tasks?.tasks ?? [])
+  const proposals = (Array.isArray(tasks?.tasks) ? tasks.tasks : [])
     .filter((task) => task.state === "proposed")
     .map((task): NeedItem => ({ kind: "proposal", key: `proposal-${task.id}`, task }))
-  return [...approvals, ...held, ...proposals]
+  const sources = failing.map((name, index): NeedItem => ({ kind: "source", key: `source-${index}`, name }))
+  return [...approvals, ...held, ...proposals, ...sources]
 }
 
 export type Focus =
@@ -112,4 +116,19 @@ export function groupTasks(tasks: Task[], today: Today | null, inbox: Inbox | nu
     tasks: name === "approval" ? [] : tasks.filter((task) => groupOf(task) === name),
     approvals: name === "approval" ? (inbox?.items ?? []) : [],
   })).filter((group) => group.tasks.length + group.approvals.length > 0)
+}
+
+/**
+ * The sources that need fixing, one entry each: by name from `/sources` when it is read, else one
+ * unnamed entry per line the digest lists. "Needs you" names the blind spot beside what waits.
+ */
+export function failingSources(sources: Sources | null, today: Today | null): (string | null)[] {
+  if (Array.isArray(sources?.sources)) {
+    return sources.sources.filter((s) => s.state === "failing").map((s) => s.name)
+  }
+  return section2(today, "sources").map(() => null)
+}
+
+function section2(today: Today | null, kind: string): TodayItem[] {
+  return today?.sections.find((s) => s.kind === kind)?.items ?? []
 }

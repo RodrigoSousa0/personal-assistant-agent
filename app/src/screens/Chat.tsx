@@ -9,6 +9,7 @@ import { Text } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
+import { lookup } from "@/lib/lookup"
 import { hrefFor } from "@/lib/route"
 import { MAX_LINE, refusedLine, useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
@@ -36,7 +37,7 @@ export function activityLine(t: T, activity: Activity): string {
         ? t("actModel")
         : activity.stage === "writing"
           ? t("actWriting")
-          : t(toolKeys[activity.tool ?? "other"] ?? "toolOther")
+          : t(lookup(toolKeys, activity.tool) ?? "toolOther")
   const parts = [stage]
   if (activity.calls_used !== null && activity.calls_cap !== null) {
     parts.push(t("steps", { used: activity.calls_used, cap: activity.calls_cap }))
@@ -99,7 +100,9 @@ function Reply({ turn }: { turn: Turn }) {
         <MessageCircle />
       </span>
       <div className="hy-msg__body">
-        <p className={`break-words whitespace-pre-wrap${turn.state === "answered" ? "" : " text-ink-muted"}`}>{text}</p>
+        <p className={`break-words whitespace-pre-wrap${turn.state === "answered" ? "" : " text-ink-muted"}`}>
+          <bdi>{text}</bdi>
+        </p>
         {turn.state === "answered" && turn.reply && turn.reply.citations.length > 0 ? (
           <ul className="hy-row gap-2" aria-label={t("citations")}>
             {turn.reply.citations.map((citation, index) => (
@@ -128,7 +131,7 @@ function Asked({ turn }: { turn: Turn }) {
     <div className="hy-stack gap-1">
       <div className="hy-msg hy-msg--user">
         <div className="hy-msg__body break-words whitespace-pre-wrap">
-          {turn.question === null ? <span className="text-ink-muted">{t("turnErased")}</span> : turn.question}
+          {turn.question === null ? <span className="text-ink-muted">{t("turnErased")}</span> : <bdi>{turn.question}</bdi>}
         </div>
       </div>
       <p className="hy-meta text-right">
@@ -242,14 +245,18 @@ export function ChatScreen() {
               return (
                 <div key={entry.id} className="hy-stack gap-3" data-testid="local-entry">
                   <div className="hy-msg hy-msg--user">
-                    <div className="hy-msg__body break-words whitespace-pre-wrap">{entry.text}</div>
+                    <div className="hy-msg__body break-words whitespace-pre-wrap">
+                      <bdi>{entry.text}</bdi>
+                    </div>
                   </div>
                   <div className="hy-msg">
                     <span className="hy-msg__mark" aria-hidden="true">
                       <MessageCircle />
                     </span>
                     <div className="hy-msg__body">
-                      <p className={`break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>{entry.reply}</p>
+                      <p className={`break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
+                        <bdi>{entry.reply}</bdi>
+                      </p>
                       {held ? <ConfirmationCard item={held} /> : null}
                     </div>
                   </div>

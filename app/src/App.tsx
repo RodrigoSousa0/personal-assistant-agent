@@ -2,7 +2,7 @@ import { MotionConfig } from "motion/react"
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 import { clearToken, endSession, readToken, setUnauthorizedHandler } from "@/api/client"
 import { startSession, type SessionStart } from "@/api/session"
-import type { Confirmations, Inbox, Me, Tasks, Today } from "@/api/types"
+import type { Confirmations, Inbox, Me, Sources, Tasks, Today } from "@/api/types"
 import { refreshAll, useResource } from "@/api/useResource"
 import { ErrorBoundary } from "@/components/ErrorBoundary"
 import { Palette } from "@/components/Palette"
@@ -11,6 +11,7 @@ import { SignedOut } from "@/components/SignedOut"
 import { I18nProvider } from "@/i18n"
 import { AppContext, type AppContextValue } from "@/lib/app-context"
 import { useRoute, type MoreSub } from "@/lib/route"
+import { failingSources, needsYou } from "@/lib/today"
 import { clearPreferences, useAppearance, writePlace } from "@/lib/theme"
 import { ChatProvider } from "@/state/chat"
 import { FeaturesProvider, useFeatures } from "@/state/features"
@@ -57,6 +58,7 @@ function Workspace({ me, appearance, signOut }: WorkspaceProps) {
   const today = useResource<Today>("/today")
   const tasks = useResource<Tasks>("/tasks")
   const inbox = useResource<Inbox>("/inbox")
+  const sources = useResource<Sources>("/sources")
   const confirmations = useResource<Confirmations>(features.confirmations === "on" ? "/confirmations" : null)
   const [palette, setPalette] = useState<{ opener: Element | null } | null>(null)
 
@@ -75,7 +77,13 @@ function Workspace({ me, appearance, signOut }: WorkspaceProps) {
   }, [openPalette])
 
   // The tab title carries the count, so it is visible without opening the app.
-  const waiting = me.data?.needs_attention ?? 0
+  // One count, from the list the Today screen shows. Until the lists have loaded, the server's.
+  const listed =
+    inbox.data !== null && tasks.data !== null
+      ? needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data)).length
+      : null
+  const needs = listed ?? me.data?.needs_attention ?? null
+  const waiting = needs ?? 0
   useEffect(() => {
     document.title = waiting > 0 ? `(${waiting}) John AI` : "John AI"
   }, [waiting])
@@ -88,13 +96,15 @@ function Workspace({ me, appearance, signOut }: WorkspaceProps) {
       today,
       tasks,
       inbox,
+      sources,
+      needs,
       confirmations,
       ...appearance,
       signOut,
       openPalette,
       lan: me.data?.origin === "lan",
     }),
-    [me, today, tasks, inbox, confirmations, appearance, signOut, openPalette],
+    [me, today, tasks, inbox, sources, needs, confirmations, appearance, signOut, openPalette],
   )
 
   return (
