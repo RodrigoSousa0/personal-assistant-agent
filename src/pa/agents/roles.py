@@ -119,7 +119,7 @@ OWNER_FACTS = RoleCard(
     purpose="Tool-free, typed reading of one owner chat message for durable facts, run in the "
     "background after the reply (D4.17f). Its guidance is `owner-facts.agent.md`.",
     # Pinned against the template's content hash by tests/unit/test_owner_facts_template.py.
-    prompt_version="owner-facts-agent-3c074ee56e44",
+    prompt_version="owner-facts-agent-0f2c0eec92cd",
     thinking=False,  # a typed list of at most six short items; thinking only spends the budget
     max_output_tokens=384,
     request_limit=1,  # one call; a bad answer is never repaired or asked again

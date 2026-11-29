@@ -89,12 +89,23 @@ class _Lenient(BaseModel):
 
 
 class RawFactItem(_Lenient):
-    # The wire shape: plain strings. The limits are stated in the descriptions and enforced per
-    # item by `validate_items`, so an over-long text or an unknown key costs that item only. A
+    # The wire shape: plain strings in Python, so an over-long text or an unknown value costs that
+    # item only (`validate_items`, D4.19b). The closed sets of `kind` and `key` are also listed as
+    # `enum` in the JSON schema the model sees: a local model decodes against that schema, and
+    # without the list the 4B model wrote "kind note" (the template's wording) for `kind`, so
+    # every "remember ..." was skipped (29 Nov 2026, found by the real-model chat runs). A
     # comment, not a docstring: a docstring is sent to the model as the schema description.
 
-    kind: Annotated[str, Field(description="profile or note")]
-    key: Annotated[str, Field(description=", ".join(key.value for key in FactKey))]
+    kind: Annotated[
+        str, Field(description="profile or note", json_schema_extra={"enum": ["profile", "note"]})
+    ]
+    key: Annotated[
+        str,
+        Field(
+            description=", ".join(key.value for key in FactKey),
+            json_schema_extra={"enum": [key.value for key in FactKey]},
+        ),
+    ]
     text: Annotated[str, Field(description=f"at most {MAX_FACT_CHARS} characters")]
 
     @model_validator(mode="before")

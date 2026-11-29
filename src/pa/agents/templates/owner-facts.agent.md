@@ -31,6 +31,6 @@ You read one message the owner wrote and list the durable facts they state about
 - kind profile: who the owner is. kind note: any other lasting preference or routine.
 - key: name, age, language, study, home_city, nationality, preference or other. Why: the same key replaces an older value.
 - language: only the language the owner asks replies in; not one they speak or do not speak, nor a nationality.
-- text: one short statement in the owner's language, as the owner meant it. Why: it is shown back to them.
+- text: one short statement in the same language as the owner's message, as the owner meant it. Why: it is shown back to them.
 
 Return only JSON: {"items": [{"kind": ..., "key": ..., "text": ...}]}.
