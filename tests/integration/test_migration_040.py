@@ -709,6 +709,9 @@ def test_a_040_that_fails_after_the_backfill_rolls_back_whole_and_can_be_applied
     assert _triggers(at_039) == old_bodies  # the 037 and 038 triggers are in place
 
     monkeypatch.undo()
+    # The real files up to 040 only: a later migration (041 recreates these four triggers) would
+    # otherwise be applied too, and this test is about 040.
+    monkeypatch.setattr(db_connection, "load_migrations", lambda: real[:40])
     migrate(at_039)
     assert schema_version(at_039) == 40
     origins = _origins(at_039)

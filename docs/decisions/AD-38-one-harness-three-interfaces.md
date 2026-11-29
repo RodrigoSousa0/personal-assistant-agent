@@ -249,7 +249,7 @@ named in the trail as such, never invented.
 | H3 | `/stop`: ends the owner's turn at the next model-call boundary, never during a dispatch claim; recorded as a fixed chat plan outcome, with no change to `RunStatus` | `ops/runtime.py`, `agents/chat.py` | H2b | none |
 | H4a | The follow-through trail as one view model per obligation (source events, link history, revisions, runs with role, calls, seconds and outcome, steps, proposals, approvals, dispatch attempts, receipts, closure); `/why` renders it in the terminal and Telegram | `obligations/trail.py` (new), `channel/commands.py`, `cli/views.py` | TV2-a merged | none |
 | H4b | The trail as a timeline in the app | `app/` (Andrei) | H4a | none |
-| H5a | Explain and forget: every memory item names its sources; a per-store dry run of what erasure will reach, before it runs, in all three interfaces; a read-back afterwards | `db/retention.py`, `ops/memory_view.py` | MEM-1 merged | none |
+| H5a | Explain and forget: every memory item names its sources; a per-store dry run of what erasure will reach, before it runs, in all three interfaces; a read-back afterwards | `db/retention.py`, `ops/memory_view.py` | MEM-1 merged | migration 041 (two views) |
 | H5b | Forgetting a note offers to forget the owner message it came from (MEM-1 security finding M1) | `memory/notes.py`, `agents/chat_tools.py` | MEM-1, TV2-a merged | none |
 | H6 | Evidence: the development evaluation on the local model (the conditions marked ready; the planner condition later), numbers in `john status` and the app | evaluation (read), status view | owner gate: the integration owner's GPU run | none |
 

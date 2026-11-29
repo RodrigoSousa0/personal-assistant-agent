@@ -315,25 +315,41 @@ def test_it_is_the_next_migration_after_038_and_the_schema_version_follows() -> 
     assert migrations[38].name == "039_erase_unsent_owner_replies.sql"
 
 
-def test_a_fresh_database_has_the_five_triggers_with_their_exact_bodies(
-    head: sqlite3.Connection,
-) -> None:
-    """Pins each trigger's table, event, WHEN guard and body: a trigger on the wrong table, a
-    missing guard, NEW in a DELETE trigger, or a body that drifted from the others (a lost state, a
-    lost owner or template filter) fails here."""
-    assert schema_version(head) == SUPPORTED_SCHEMA_VERSION
-    assert head.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-    found = {
+def _five_triggers(conn: sqlite3.Connection) -> dict[str, str]:
+    return {
         r["name"]: r["sql"]
-        for r in head.execute(
+        for r in conn.execute(
             "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"
             " AND name GLOB 'erase_unsent_owner_replies_*'"
         )
     }
+
+
+def test_a_fresh_database_has_the_five_triggers_with_their_exact_bodies(
+    head: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """Pins each trigger's table, event, WHEN guard and body: a trigger on the wrong table, a
+    missing guard, NEW in a DELETE trigger, or a body that drifted from the others (a lost state, a
+    lost owner or template filter) fails here. The bodies are pinned as 039 wrote them; migration
+    041 recreates the five with the unsent-notice set read from a view, and its own test pins that
+    only that clause changed. At the head, each keeps its table, event and guard."""
+    at_039 = _at(tmp_path / "at39.db", 39)
+    try:
+        assert schema_version(at_039) == 39
+        found = _five_triggers(at_039)
+    finally:
+        at_039.close()
     assert set(found) == set(TRIGGERS)
     for name, (header, owner) in TRIGGERS.items():
         sql = _sql_only(found[name])
         assert sql == f"CREATE TRIGGER {name} {header} BEGIN {BODY.format(owner=owner)} END", name
+
+    assert schema_version(head) == SUPPORTED_SCHEMA_VERSION
+    assert head.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    at_head = _five_triggers(head)
+    assert set(at_head) == set(TRIGGERS)
+    for name, (header, _owner) in TRIGGERS.items():
+        assert _sql_only(at_head[name]).startswith(f"CREATE TRIGGER {name} {header} BEGIN "), name
 
 
 def test_the_template_the_triggers_match_is_the_one_the_reply_paths_write() -> None:
