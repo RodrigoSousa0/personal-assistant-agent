@@ -1295,8 +1295,10 @@ gap = "AD-38 H4b not started: the app has no timeline of the follow-through trai
 
 [tasks."H5a"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
-status = "not_started"
-gap = "AD-38 H5a not started: memory items do not name their sources, and there is no per-store dry run of what erasure will reach before it runs, nor a read-back afterwards, in the three interfaces."
+status = "partial"
+code = ["src/pa/db/migrations/041_erasure_rule_views.sql"]
+tests = ["tests/integration/test_migration_041.py"]
+gap = "AD-38 H5a part A, the contract commit (contract/h5a-erasure-views, base aae4c78, not merged yet): migration 041 adds the views unsent_owner_notices (the unsent notify_owner set that 13 notice triggers of 025, 028, 030, 032, 033 and 039 spelled inline) and memory_page_eligible_sources (a page's sources that retrieval may still use, 007's two page triggers; no body column), recreates those 15 triggers reading them in their original creation order and 040's four last and byte for byte, so SQLite's newest-first firing order matches 040 (decision F1); twin databases at 040 and 041 end identical after every raw erasure scope (event, retraction, obligation redaction, fact, note, site, MCP server, connection forget, all in turn). NOT DONE: part B1 (the reach closure and the forget preview and read-back, the shared selections in retention.py), B2 (memory items name their sources), B3 (exclude --forget previews and asks), C (the forget commands in three interfaces): memory items do not name their sources, and no forget previews what it will reach or reads back afterwards."
 
 [tasks."H5b"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
