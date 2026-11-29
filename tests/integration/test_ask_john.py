@@ -815,7 +815,7 @@ async def test_forget_chat_cancels_and_redacts_an_answer_that_was_not_sent_yet(
         ) == [(1,)]
 
         (done,) = await say_and_wait(world, "/forget chat confirm")
-        assert done.startswith("Done.")
+        assert done.startswith("Erased on")
         await world.vt.run_for(timedelta(minutes=2))  # the retry passes find nothing to send
 
     assert action_text_rows(world) == []

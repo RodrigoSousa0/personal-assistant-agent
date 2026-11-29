@@ -432,10 +432,13 @@ def test_forget_needs_a_yes_or_no_without_a_terminal_and_takes_yes(
 ) -> None:
     code, out = call(rig, monkeypatch, "forget", "chat")
     assert code == 1 and "This needs a yes or no from you." in out and "--yes" in out
-    code, out = call(rig, monkeypatch, "forget", "chat", "--yes")
-    assert code == 0 and "erased" in out
     code, out = call(rig, monkeypatch, "forget", "chat", tty=True, lines=("n",))
     assert code == 0 and "Nothing was erased." in out
+    code, out = call(rig, monkeypatch, "forget", "chat", "--yes")
+    assert code == 0 and "Erased on" in out and "Checked afterwards" in out
+    # With nothing left stored there is nothing to ask about.
+    code, out = call(rig, monkeypatch, "forget", "chat", tty=True, lines=("n",))
+    assert code == 0 and "Nothing to erase yet" in out
 
 
 def test_a_verb_without_an_owner_or_database_says_it_is_not_set_up(

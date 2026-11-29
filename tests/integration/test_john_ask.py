@@ -245,7 +245,7 @@ def test_forget_chat_erases_what_the_cli_stored(
     channel = _channel(cli)
     assert "/forget chat confirm" in channel.run("/forget chat").text
     assert len(cli.turns()) == 2  # asking erased nothing
-    assert channel.run("/forget chat confirm").text.startswith("Done.")
+    assert channel.run("/forget chat confirm").text.startswith("Erased on")
     assert cli.turns() == []
     assert world.query("SELECT count(*) FROM source_bodies WHERE body LIKE '%meeting today%'") == [
         (0,)

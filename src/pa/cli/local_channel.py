@@ -256,7 +256,9 @@ class LocalOwnerChannel:
         text = reply.text
         if reply.listing and self._memory_voice is not None:
             text = self._memory_voice(text) or text
-        refused = ErrorCategory.INVALID_INPUT.value if reply.refused else None
+        refused = None
+        if reply.refused:
+            refused = (reply.category or ErrorCategory.INVALID_INPUT).value
         return LocalResult(text, refused, kind=ReplyKind.MEMORY)
 
     def _tools_request(self, request: ToolsRequest) -> LocalResult:
@@ -288,8 +290,13 @@ class LocalOwnerChannel:
                 kind=ReplyKind.CONVERSATION,
                 nothing_to_do=True,
             )
-        text = self._conversation.handle(self.ctx, request.action)
-        return LocalResult(text, kind=ReplyKind.CONVERSATION)
+        reply = self._conversation.handle(self.ctx, request.action)
+        return LocalResult(
+            reply.text,
+            None if reply.category is None else reply.category.value,
+            kind=ReplyKind.CONVERSATION,
+            nothing_to_do=reply.nothing_to_do,
+        )
 
     def confirm_pending(self) -> list[str]:
         """Put the confirmations the last answer asked for to the owner (a `y/N` prompt) and

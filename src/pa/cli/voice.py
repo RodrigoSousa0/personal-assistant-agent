@@ -401,8 +401,9 @@ COMMANDS: tuple[CommandSpec, ...] = (
         short="What John AI remembers about you",
         detail=(
             "Lists everything John AI remembers about you, each with a short ID. /memory forget "
-            "<id> removes one, /memory pin <id> keeps it for good and /memory unpin <id> lets it "
-            "go again. `john memory export --out <file.md>` writes a copy on this computer."
+            "<id> shows what removing one reaches and asks first, /memory pin <id> keeps it for "
+            "good and /memory unpin <id> lets it go again. `john memory export --out "
+            "<file.md>` writes a copy on this computer."
         ),
     ),
     CommandSpec(
@@ -437,7 +438,8 @@ COMMANDS: tuple[CommandSpec, ...] = (
         mutating=True,
         detail=(
             "Erases what John AI stored from your chat: your messages, its replies, what you told "
-            "it about yourself and the profile built from that. It asks first."
+            "it about yourself and the profile built from that. It first shows how much of each "
+            "that reaches and what it cannot reach, asks, and afterwards reads back what is left."
         ),
     ),
     CommandSpec(
@@ -553,6 +555,10 @@ class Reply:
 
 
 _ID = r"#?[A-Za-z0-9_.-]+"  # an ID or a task handle (D11.10)
+# How `pa.ops.forget_preview.render_outcome` opens a report of a forget that failed or could not be
+# read back; a test pins both against that renderer.
+REPORT_PREFIXES = ("Not finished (", "Could not check afterwards")
+_REPORT_COMMANDS = frozenset({"forget", "forget_confirm", "memory", "memory_forget"})
 # The commands that read the owner's words about a time, and every command that edits a task or its
 # steps (AD-37): their refusals are the chat's fixed sentences, so they are shown as written.
 TIMED_TASK_COMMANDS = frozenset({"snooze", "due", "remind", "wait"})
@@ -681,10 +687,11 @@ def reword_reply(
         # no instead.
         head, ask, _ = text.partition("\nConfirm within")
         return Reply(Marker.ATTENTION if ask else Marker.DONE, head)
-    if text.startswith("This erases everything I stored"):
-        # The chat ends with the exact line to send; the session asks instead.
-        head, _, _ = text.partition(" Send /forget chat confirm")
-        return Reply(Marker.ATTENTION, head)
+    if command in {"forget", "memory_forget"}:
+        # The preview: every line but the last, which is the chat's exact line to send (the
+        # session asks instead). Structural, so no count is ever dropped with it.
+        head, _, _ = text.rpartition("\n")
+        return Reply(Marker.ATTENTION, head or text)
     if command == "skills" and text.startswith("\u2713 "):
         return Reply(Marker.DONE, text.removeprefix("\u2713 "))  # the marker is drawn by the Reply
     if text.startswith(("✅ Correction recorded", "✅ Correction already recorded")):
@@ -717,7 +724,11 @@ def _reword_refusal(
         return Reply(
             Marker.FAILED, "John AI does not understand that.", "`/help sites` shows how.", category
         )
-    if command == "memory" and message.startswith("Not done: "):
+    if command in _REPORT_COMMANDS and message.startswith(REPORT_PREFIXES):
+        # A forget that did not finish: its text holds the counts and what is left (H5a F3), so it
+        # is shown as written, not as the category's fixed sentence.
+        return Reply(Marker.FAILED, message, None, category)
+    if command in {"memory", "memory_forget"} and message.startswith("Not done: "):
         # The memory view words its own refusals (fixed sentences that never hold a note).
         return Reply(Marker.FAILED, message.removeprefix("Not done: "), None, category)
     if command == "skills" and message.startswith("\u2717 "):

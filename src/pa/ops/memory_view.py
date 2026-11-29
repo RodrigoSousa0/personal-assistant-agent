@@ -44,6 +44,12 @@ from pa.memory.source_labels import (
 )
 from pa.ops.backup import ensure_outside_repository
 from pa.ops.deletion_manifest import DeletionManifest
+from pa.ops.forget_preview import (
+    forget_note_checked,
+    preview_forget_note,
+    render_outcome,
+    render_preview,
+)
 from pa.skills.registry import SkillRegistry
 
 __all__ = [
@@ -83,6 +89,9 @@ class MemoryReply:
     text: str
     refused: bool = False
     listing: bool = False
+    # Set when a forget's confirm failed: the text then carries the counts (H5a F3), and the
+    # transports send it as it is instead of the category's fixed sentence.
+    category: ErrorCategory | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +99,14 @@ class MemoryEntry:
     note: Note
     from_message: bool  # at least one source message
     sources: tuple[SourceLabel, ...] = ()  # where it came from, labels only (H5a B2)
+
+
+def _confirm_line(note_id: str) -> str:
+    return f"Send /memory forget #{short_id(note_id)} confirm to do it."
+
+
+def _again_line(note_id: str) -> str:
+    return f"Send /memory forget #{short_id(note_id)} confirm again to finish."
 
 
 def _day(value: datetime) -> str:
@@ -163,7 +180,7 @@ class MemoryView:
         match action:
             case "show":
                 return MemoryReply(self.render(ctx), listing=True)
-            case "forget" | "pin" | "unpin":
+            case "forget" | "forget_confirm" | "pin" | "unpin":
                 return self._act(ctx, action, argument)
         raise PaError(ErrorCategory.INVALID_INPUT, "not a memory command")
 
@@ -172,10 +189,31 @@ class MemoryView:
         try:
             note_id = resolve_note_ref([n.note_id for n in self._notes.list(ctx)], ref)
             if action == "forget":
+                # Step one changes nothing: not a row, and not the deletion record either, which
+                # `_manifest_ready` would attach to the store. The confirm opens it.
+                confirm = _confirm_line(note_id)
+                preview = preview_forget_note(
+                    self._store, ctx, self._notes, note_id, confirm=confirm
+                )
+                return MemoryReply(render_preview(preview, confirm))
+            if action == "forget_confirm":
                 if not self._manifest_ready(ctx):
                     return MemoryReply(_NO_MANIFEST, refused=True)
-                self._notes.forget(ctx, note_id, turn_id=turn)
-                return MemoryReply(f"Forgotten: #{short_id(note_id)}.")
+                confirm, again = _confirm_line(note_id), _again_line(note_id)
+                outcome = forget_note_checked(
+                    self._store,
+                    ctx,
+                    self._notes,
+                    note_id,
+                    turn_id=turn,
+                    confirm=confirm,
+                    again=again,
+                )
+                return MemoryReply(
+                    render_outcome(outcome, again),
+                    refused=outcome.failure is not None,
+                    category=outcome.failure,
+                )
             if action == "pin":
                 changed = self._notes.pin(ctx, note_id, turn_id=turn)
                 word = "Already pinned" if changed.unchanged else "Pinned"

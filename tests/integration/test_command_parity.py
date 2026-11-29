@@ -61,6 +61,7 @@ from pa.memory.conversation import ConversationLog
 from pa.memory.feedback import FeedbackService
 from pa.memory.identity import IdentityService
 from pa.memory.owner_profile import OwnerProfile
+from pa.ops.deletion_manifest import open_deletion_manifest
 from pa.ops.onboarding import OWNER_ENTITY_NAME
 from tests.cli_support import make_ui
 from tests.integration.d6_support import (
@@ -308,6 +309,14 @@ def build(tmp_path: Path, name: str) -> Rig:
     seed_obligation(w, 1, "First proposed", day(date(2026, 11, 7)), state=ObligationState.PROPOSED)
     seed_obligation(w, 2, "Second proposed", day(date(2026, 11, 8)), state=ObligationState.PROPOSED)
     seed_obligation(w, 3, "Open task", day(date(2026, 11, 9)))
+    # One stored chat message, so `/forget chat` has something to preview and a question to ask.
+    log.record_owner_message(
+        ctx,
+        connection_id=str(TG_CONN),
+        chat_id=CONTROL_CHAT,
+        provider_message_id="pm_old",
+        text="remember the blue folder",
+    )
     return Rig(w, secrets, log, adapter, loop, local, w.store.db.path)
 
 
@@ -489,27 +498,22 @@ def test_forget_confirm_is_the_same_exact_line_in_both(
     """The chat asks for `/forget chat confirm`; the session takes that line at once, asks yes or
     no after `/forget chat`, and the verb takes `--yes`. All erase the same things."""
     telegram, service, cli = worlds
-    for rig in (telegram, service, cli):
-        rig.log.record_owner_message(
-            issue_trusted_context(OWNER, TrustedChannel.OWNER_CHAT, RuntimeMode.PERSONAL),
-            connection_id=str(TG_CONN),
-            chat_id=CONTROL_CHAT,
-            provider_message_id="pm_old",
-            text="remember the blue folder",
-        )
     ask_text, _ = telegram_says(telegram, "/forget chat")
-    assert "/forget chat confirm" in ask_text
+    assert ask_text.endswith("/forget chat confirm to do it.")
     assert (
         telegram.log.count(
             issue_trusted_context(OWNER, TrustedChannel.OWNER_CHAT, RuntimeMode.PERSONAL)
         )
         == 1
     )
-    done_text, _ = telegram_says(telegram, "/forget chat confirm")
+    done_text, refused = telegram_says(telegram, "/forget chat confirm")
+    assert not refused and done_text.startswith("Erased on")
     code, out = john(cli, tmp_path, monkeypatch, "forget", "chat", "--yes")
-    assert code == 0 and done_text.split(".")[0] in out
+    assert code == 0
+    for line in done_text.splitlines():  # the terminal shows every line of the after-report
+        assert same_words(line) in same_words(out), line
     again = service.local.run("/forget chat confirm")
-    assert again.text == done_text
+    assert again.text == done_text  # the same words as Telegram's, from the same state
     for rig in (telegram, service, cli):
         ctx = issue_trusted_context(OWNER, TrustedChannel.OWNER_CHAT, RuntimeMode.PERSONAL)
         assert rig.log.count(ctx) == 0
@@ -718,3 +722,258 @@ def test_the_tools_verbs_and_the_session_show_the_facts_the_chat_shows(
             assert "Gmail" in shown and "WhatsApp" in shown and "cannot see" in shown
         else:
             assert "John AI context" in shown
+
+
+# --- H5a part C: forget in three interfaces (AD-38 R4) --------------------------------------------
+
+
+def owner_ctx() -> Any:
+    return issue_trusted_context(OWNER, TrustedChannel.OWNER_CHAT, RuntimeMode.PERSONAL)
+
+
+def more_messages(rig: Rig, count: int) -> None:
+    """Chat messages beyond the one `build` stores, so a half-way failure has something left."""
+    for index in range(count):
+        rig.log.record_owner_message(
+            owner_ctx(),
+            connection_id=str(TG_CONN),
+            chat_id=CONTROL_CHAT,
+            provider_message_id=f"pm_more_{index}",
+            text=f"another synthetic note {index}",
+        )
+
+
+def fail_on_second_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The erasure of the second chat message raises: the first is gone, the rest stay."""
+    from pa.core.results import PaError
+    from pa.memory import conversation
+
+    original = conversation.erase_event_body
+    seen: dict[int, int] = {}  # per database: each world fails on its own second erasure
+
+    def flaky(store: Any, ctx: Any, event_id: Any) -> Any:
+        seen[id(store)] = seen.get(id(store), 0) + 1
+        if seen[id(store)] == 2:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "injected")
+        return original(store, ctx, event_id)
+
+    monkeypatch.setattr(conversation, "erase_event_body", flaky)
+
+
+def test_forget_chat_preview_and_report_are_the_same_in_telegram_and_the_terminal(
+    worlds: tuple[Rig, Rig, Rig],
+) -> None:
+    """Item 31: one product. The preview and the after-report are the same text from `InboundLoop`
+    and from `LocalOwnerChannel`, they carry counts, and the ask changes nothing."""
+    telegram, service, _ = worlds
+    more_messages(telegram, 2)
+    more_messages(service, 2)
+    asked, refused = telegram_says(telegram, "/forget chat")
+    local = service.local.run("/forget chat")
+    assert not refused and local.category is None and not local.nothing_to_do
+    assert local.text == asked
+    assert asked.startswith("This erases everything I stored from our chat. It reaches:")
+    assert "messages: 3" in asked and "Not reached:" in asked
+    assert asked.endswith("Send /forget chat confirm to do it.")
+    assert telegram.log.count(owner_ctx()) == service.log.count(owner_ctx()) == 3  # nothing erased
+    done, refused = telegram_says(telegram, "/forget chat confirm")
+    local_done = service.local.run("/forget chat confirm")
+    assert not refused and local_done.category is None
+    assert local_done.text == done and done.startswith("Erased on")
+    assert "Checked afterwards: everything listed above is gone." in done
+    assert telegram.log.count(owner_ctx()) == service.log.count(owner_ctx()) == 0
+
+
+def test_an_empty_forget_says_there_is_nothing_to_erase_and_asks_nothing(
+    worlds: tuple[Rig, Rig, Rig],
+) -> None:
+    from pa.channel.conversation_text import NO_CHAT_FORGET_TEXT
+
+    telegram, service, _ = worlds
+    for rig in (telegram, service):
+        rig.local.run("/forget chat confirm")  # the message the world stored is erased
+    asked, refused = telegram_says(telegram, "/forget chat")
+    local = service.local.run("/forget chat")
+    assert asked == local.text == NO_CHAT_FORGET_TEXT and not refused
+    assert local.nothing_to_do  # the terminal asks no question
+    again, _ = telegram_says(telegram, "/forget chat confirm")
+    assert again.startswith("Nothing was stored that this reaches, so nothing changed.")
+    assert service.local.run("/forget chat confirm").text == again
+
+
+def test_a_forget_that_fails_half_way_reaches_the_owner_with_its_counts(
+    worlds: tuple[Rig, Rig, Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 32 (F3): Telegram sends the after-report with its counts as a refusal, never the
+    category's fixed sentence; the terminal's result carries that text and the category."""
+    telegram, service, _ = worlds
+    more_messages(telegram, 2)
+    more_messages(service, 2)
+    fail_on_second_erasure(monkeypatch)
+    text, refused = telegram_says(telegram, "/forget chat confirm")
+    local = service.local.run("/forget chat confirm")
+    fixed = _refusal_text(ErrorCategory.SOURCE_UNAVAILABLE)
+    assert refused and text != fixed
+    assert text.startswith("Not finished (source_unavailable): 1 of 3 messages erased; 2 still")
+    assert "Send /forget chat confirm again to finish." in text
+    assert local.refused and local.category == ErrorCategory.SOURCE_UNAVAILABLE.value
+    assert local.text == text and local.kind is ReplyKind.CONVERSATION
+    assert telegram.log.count(owner_ctx()) == 2  # the first message is gone, two stay
+
+
+def test_the_terminal_flow_shows_the_preview_asks_and_reports(
+    worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 33: `/forget chat` in the session shows the preview lines, asks y/N, and on yes shows
+    the after-report; only the confirm line is dropped from the preview."""
+    telegram, _, cli = worlds
+    asked, _ = telegram_says(telegram, "/forget chat")
+    *counts, confirm = asked.splitlines()
+    _, out = john(cli, tmp_path, monkeypatch, lines=("/forget chat", "y", "/quit"))
+    assert "Traceback" not in out
+    for line in counts:
+        assert same_words(line) in same_words(out), line
+    assert "Send /forget chat confirm" not in out and confirm not in out
+    assert "Erase it?" in out
+    assert out.index("Erase it?") < out.index("Erased on")
+    assert "Checked afterwards: everything listed above is gone." in same_words(out).replace(
+        "\n", " "
+    )
+    assert cli.log.count(owner_ctx()) == 0
+
+
+def test_the_terminal_shows_a_half_way_failure_with_its_counts(
+    worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, cli = worlds
+    more_messages(cli, 2)
+    fail_on_second_erasure(monkeypatch)
+    _, out = john(cli, tmp_path, monkeypatch, lines=("/forget chat", "y", "/quit"))
+    flat = same_words(out)
+    assert "Not finished (source_unavailable): 1 of 3 messages erased; 2 still stored" in flat
+    assert voice.error_copy("source_unavailable")[0] not in out  # not the fixed sentence
+    assert "\nx " in out
+
+
+def test_a_forwarded_or_quoted_forget_confirm_is_refused_and_erases_nothing(
+    worlds: tuple[Rig, Rig, Rig],
+) -> None:
+    """Item 34 for the chat: the confirm is a command like every other."""
+    telegram, _, _ = worlds
+    refused_text = _refusal_text(ErrorCategory.PERMISSION_DENIED)
+    for flags in ({"forwarded": True}, {"quoted_message_id": "pm_q"}, {"edited": True}):
+        before = len(telegram.adapter.log)
+        telegram.loop.process(msg("/forget chat confirm", connection_id=TG_CONN, **flags))
+        assert len(telegram.adapter.log) == before + 1
+        assert telegram.adapter.log[-1].text == refused_text
+    assert telegram.log.count(owner_ctx()) == 1
+
+
+def save_note(rig: Rig, text: str) -> Any:
+    from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+
+    return (
+        OwnerNotes(rig.w.store, rig.w.clock)
+        .save(
+            owner_ctx(), kind=NoteKind.NOTE, text=text, source=NoteSource.OWNER_STATED, turn_id="t"
+        )
+        .note
+    )
+
+
+def note_texts(rig: Rig) -> list[str]:
+    from pa.memory.notes import OwnerNotes
+
+    return [n.text for n in OwnerNotes(rig.w.store, rig.w.clock).list(owner_ctx())]
+
+
+def test_note_forget_is_the_same_two_steps_in_the_chat_and_the_terminal(
+    worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 34: `/memory forget <id>` previews and changes nothing; the confirm forgets and
+    reports; the terminal asks y/N between them and shows the same lines but the confirm line."""
+    from pa.memory.note_refs import short_id
+
+    telegram, service, cli = worlds
+    for rig in (telegram, service):  # a personal-mode forget is recorded: the record is attached
+        rig.w.store.deletion_manifest = open_deletion_manifest(
+            rig.db.parent / "m.jsonl",
+            rig.secrets,  # pyright: ignore[reportArgumentType]
+        )
+    notes = {id(rig): save_note(rig, "Likes synthetic tea") for rig in (telegram, service, cli)}
+    ref = short_id(notes[id(telegram)].note_id)
+
+    # The two worlds draw their own random IDs: compare the text with the ID masked.
+    def masked(text: str, rig: Rig) -> str:
+        return text.replace(short_id(notes[id(rig)].note_id), "ID")
+
+    asked, refused = telegram_says(telegram, f"/memory forget {ref}")
+    local = service.local.run(f"/memory forget {short_id(notes[id(service)].note_id)}")
+    assert not refused and local.category is None and local.kind is ReplyKind.MEMORY
+    assert masked(local.text, service) == masked(asked, telegram)
+    assert asked.startswith("This forgets this note. It reaches:")
+    assert "Likes synthetic tea" not in asked
+    assert note_texts(telegram) == note_texts(service) == ["Likes synthetic tea"]  # nothing yet
+    *lines, _confirm = asked.splitlines()
+    cli_ref = short_id(notes[id(cli)].note_id)
+    _, out = john(cli, tmp_path, monkeypatch, lines=(f"/memory forget {cli_ref}", "n", "/quit"))
+    assert "Forget it?" in out and "Nothing was forgotten." in out
+    assert note_texts(cli) == ["Likes synthetic tea"]
+    for line in lines:
+        if "deletion record" in line:
+            continue  # the chat has the record attached, the terminal opens it at the confirm
+        assert same_words(masked(line, telegram)) in same_words(masked(out, cli)), line
+    assert "confirm to do it" not in out
+    done, refused = telegram_says(telegram, f"/memory forget {ref} confirm")
+    local_done = service.local.run(f"/memory forget {short_id(notes[id(service)].note_id)} confirm")
+    assert not refused and done.startswith("Forgot 1 note on ")
+    assert masked(local_done.text, service) == masked(done, telegram)
+    assert note_texts(telegram) == note_texts(service) == []
+    _, out = john(cli, tmp_path, monkeypatch, lines=(f"/memory forget {cli_ref}", "y", "/quit"))
+    assert "Forgot 1 note on " in out and note_texts(cli) == []
+    assert "Traceback" not in out
+
+
+def test_the_memory_verb_previews_without_a_terminal_and_forgets_with_confirm_or_yes(
+    worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`john memory forget <id>` shows the preview and a script that cannot answer changes nothing;
+    `... confirm` and `--yes` are the explicit yes (the exact chat line and the flag)."""
+    from pa.memory.note_refs import short_id
+
+    _, _, cli = worlds
+    first, second, third = (save_note(cli, f"Synthetic fact {n}") for n in ("one", "two", "three"))
+    code, out = john(cli, tmp_path, monkeypatch, "memory", "forget", short_id(first.note_id))
+    assert code == 1 and "This forgets this note" in out and "yes or no" in out
+    assert len(note_texts(cli)) == 3
+    code, out = john(cli, tmp_path, monkeypatch, "memory", "forget", "deadbeef")
+    assert code == 1 and "no memory has that ID" in out and "Forget it?" not in out
+    code, out = john(
+        cli, tmp_path, monkeypatch, "memory", "forget", short_id(second.note_id), "confirm"
+    )
+    assert code == 0 and "Forgot 1 note" in out
+    code, out = john(
+        cli, tmp_path, monkeypatch, "memory", "forget", short_id(third.note_id), "--yes"
+    )
+    assert code == 0 and "Forgot 1 note" in out
+    assert note_texts(cli) == ["Synthetic fact one"]
+
+
+def test_confirm_and_yes_are_refused_for_every_memory_action_but_forget(
+    worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review patch 1: they answer a forget's question; elsewhere they would be ignored."""
+    from pa.memory.note_refs import short_id
+
+    _, _, cli = worlds
+    note = save_note(cli, "Synthetic fact")
+    ref = short_id(note.note_id)
+    for argv in (
+        ("memory", "pin", ref, "confirm"),
+        ("memory", "unpin", ref, "--yes"),
+        ("memory", "show", ref, "confirm"),
+        ("memory", "--yes"),
+    ):
+        code, out = john(cli, tmp_path, monkeypatch, *argv)
+        assert code == 2 and "only go with" in out, (argv, out)
+    assert note_texts(cli) == ["Synthetic fact"]

@@ -85,7 +85,11 @@ def forget_chat(rig: ChatRig) -> str:
         control_connection_id=CONTROL_CONN,
         owner_entity=rig.env.owner_entity,
     )
-    return ConversationCommands(rig.log, profile).handle(rig.ctx, ConversationAction.FORGET_CONFIRM)
+    reply = ConversationCommands(rig.log, profile).handle(
+        rig.ctx, ConversationAction.FORGET_CONFIRM
+    )
+    assert not reply.refused
+    return reply.text
 
 
 def chat_message(rig: ChatRig, key: str, body: str, resource: str) -> EventId:

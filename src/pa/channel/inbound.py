@@ -71,6 +71,7 @@ from pa.channel.fallback_text import fallback
 from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
 from pa.channel.owner_router import (
     AssistantEcho,
+    ConversationAction,
     ConversationRequest,
     HelpRequest,
     MemoryAction,
@@ -117,6 +118,9 @@ REPLY_WINDOW = timedelta(minutes=1)
 MAX_REPLIES_PER_WINDOW = 10
 MAX_REPLY_CHARS = 1500
 REPLY_TEMPLATE = "owner_reply"
+# Forget previews and reports: code-written counts the voice must never re-word. Also listed in
+# `pa.channel.telegram.VOICE_EXEMPT` (a test pins the two equal).
+FORGET_TEMPLATE = "forget_report"
 # What a minimal-reply channel gets for `/memory`: the memories are never put in the chat there.
 MEMORY_POINTER = "Your saved memories are listed on your computer: run john memory."
 MEMORY_TOO_LONG = (
@@ -459,8 +463,14 @@ class OwnerChannelLoop:
         except PaError as exc:
             return self._reply(message, _refusal_for(exc), now, refused=True)
         if not reply.listing:
+            forgetting = request.action in (MemoryAction.FORGET, MemoryAction.FORGET_CONFIRM)
             return self._reply(
-                message, reply.text, now, refused=reply.refused, commands=reply.refused
+                message,
+                reply.text,
+                now,
+                refused=reply.refused,
+                commands=reply.refused,
+                template=FORGET_TEMPLATE if forgetting else REPLY_TEMPLATE,
             )
         pieces = split_listing(reply.text)
         # One reply stays in hand for the line that says the list was cut short.
@@ -559,7 +569,17 @@ class OwnerChannelLoop:
             reply = commands.handle(self._ctx, request.action)
         except PaError as exc:
             return self._reply(request.message, _refusal_for(exc), now, refused=True)
-        return self._reply(request.message, reply, now, refused=False)
+        # A failed confirm is a refusal that keeps its counts: the text is sent as it is, never
+        # replaced by the category's fixed sentence (H5a F3).
+        return self._reply(
+            request.message,
+            reply.text,
+            now,
+            refused=reply.refused,
+            template=(
+                REPLY_TEMPLATE if request.action is ConversationAction.NEW else FORGET_TEMPLATE
+            ),
+        )
 
     def _admit_question(self, now: datetime) -> bool:
         """The hourly cap on accepted questions. The database is asked first, so the cap is one
@@ -920,16 +940,16 @@ def deliver_held_replies(
         store,
         ctx.owner_id,
         now,
-        "json_extract(payload_json, '$.arguments.template') = ? AND created_at <= ?"
+        "json_extract(payload_json, '$.arguments.template') IN (?, ?) AND created_at <= ?"
         " AND target_connection_id = ?",
-        (REPLY_TEMPLATE, to_text(now - HELD_MAX_AGE), adapter.connection_id),
+        (REPLY_TEMPLATE, FORGET_TEMPLATE, to_text(now - HELD_MAX_AGE), adapter.connection_id),
     )
     if send_hold(adapter) is not None:
         return HeldReplyReport(held=True, dropped=dropped)
     with store.db.reader() as conn:
         found = conn.execute(
             "SELECT action_id, state FROM actions WHERE owner_id = ? AND capability = ?"
-            " AND json_extract(payload_json, '$.arguments.template') = ?"
+            " AND json_extract(payload_json, '$.arguments.template') IN (?, ?)"
             " AND ((state = ? ) OR (state = ? AND attempts < ?)) AND updated_at <= ?"
             " AND target_connection_id = ?"
             " ORDER BY updated_at, action_id LIMIT ?",
@@ -937,6 +957,7 @@ def deliver_held_replies(
                 ctx.owner_id,
                 CapabilityId.NOTIFY_OWNER.value,
                 REPLY_TEMPLATE,
+                FORGET_TEMPLATE,
                 ActionState.READY.value,
                 ActionState.KNOWN_NOT_SENT.value,
                 MAX_ATTEMPTS,

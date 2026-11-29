@@ -247,7 +247,11 @@ def _memory_line(a: argparse.Namespace) -> str:
     """`/memory`, or `/memory forget|pin|unpin <id>`: the chat's own grammar. Export, history and
     `--counts` are data for this computer and never reach the router."""
     action = getattr(a, "action", None) or "show"
-    return "/memory" if action == "show" else f"/memory {action} {getattr(a, 'target', '') or ''}"
+    if action == "show":
+        return "/memory"
+    line = f"/memory {action} {getattr(a, 'target', '') or ''}"
+    # `john memory forget <id> confirm` is the chat's exact confirm line (H5a, D3).
+    return f"{line} confirm" if action == "forget" and getattr(a, "confirm", None) else line
 
 
 def _mcp_line(a: argparse.Namespace) -> str:
@@ -438,7 +442,8 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         "memory",
         help="what John AI remembers about you: show, forget, pin, export",
         description="Without a word it shows everything John AI remembers about you. Verbs: "
-        "forget <id>, pin <id> (keep it for good), unpin <id>, history, and export --out <file> "
+        "forget <id> (shows what it reaches, then asks), pin <id> (keep it for good), "
+        "unpin <id>, history, and export --out <file> "
         "(a Markdown copy on this computer; it stays outside erasure). --counts prints numbers "
         "only.",
     )
@@ -449,6 +454,10 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         choices=("show", "forget", "pin", "unpin", "history", "export"),
     )
     memory.add_argument("target", nargs="?", help="the memory's ID, from `john memory`")
+    memory.add_argument(
+        "confirm", nargs="?", choices=("confirm",), help="skip the question (forget only)"
+    )
+    memory.add_argument("--yes", action="store_true", help="skip the question (forget only)")
     memory.add_argument("--counts", action="store_true", help="numbers only, no text")
     memory.add_argument("--out", type=Path, help="where export writes the Markdown file")
     tools = commands.add_parser("tools", help="everything John AI uses, on one screen")
@@ -1100,6 +1109,15 @@ def _dispatch(
         return _help(args, ui)
     if name == "sites" and (getattr(args, "allow_http", False) or args.every is not None):
         return _sites_with_options(args, settings, ui, seams, read)
+    if name == "memory" and args.action != "forget" and (args.confirm or args.yes):
+        # `confirm` and `--yes` answer a forget's question; on another action they would be
+        # silently ignored, so say so instead.
+        ui.error(
+            "`confirm` and `--yes` only go with `john memory forget <id>`.",
+            None,
+            ui.fix_copy("`john memory forget <id> confirm`"),
+        )
+        return 2
     world = open_world(args, settings, ui, seams)
     if world is None:
         return 0 if name == "session" else 1
