@@ -1141,6 +1141,90 @@ was not.
   - No Playwright test was in the selections I ran. The H4a, H5a part A and APP-5 paths were not
     touched; `forget_all` is untouched.
 
+### Review fixes
+
+Fix round after the blind, edge, acceptance and security reviews. New commit `27d0031` (head of
+the branch with the report commit below it); the five part commits are unchanged.
+
+1. **The `lan` write through the chats search.** `search(scope="chats")` touched the notes it showed
+   whenever edits were on, without asking the turn's limits. Both note touches now go through one
+   helper, `chat_tools.touch_notes(env, ctx, state, ids)`, which checks `edits_enabled` and
+   `limits.writes`; `ChatAgent._touch_rendered_notes` calls it too. A policy test
+   (`test_notes_are_touched_from_one_helper_that_checks_the_turns_limits`) pins that every
+   `<x>.notes.touch(...)` in `src/pa` is inside that helper. An integration test
+   (`test_c4_a_lan_search_of_the_chats_returning_notes_writes_nothing`) runs a `lan` turn whose model
+   calls `search(scope="chats")` over a seeded digest note: the whole-database dump and the writer's
+   `total_changes` are unchanged, and the same turn without the limit does change them.
+   **Re-check of the other allowed tools:** I read the bodies and ran them under the same dump
+   check. `calendar_read` reads through `AgendaReader` (readers only). `skill` view reads the
+   shipped skill table, `get_chat_skill` and, for an owner-added program, `view_server`: no writer.
+   `search` scopes `messages`, `memory`, `tasks` and `sites` read through `EvidenceRetriever`,
+   `AskRetrieval`, `_open_tasks` and `ReferenceReader`; the only `writer` in the retrieval module is
+   `rebuild`, which search never calls. Found: no other write. Tests
+   `test_c4_every_other_allowed_tool_also_leaves_the_database_unchanged` (memory, messages, tasks,
+   sites, calendar_read, skill view) show an unchanged dump and `total_changes` for each.
+2. **A terminal session with `lan` origin.** `Sessions.open(interface=TERMINAL, origin=LAN)` raises
+   `ValueError`, and `_post` answers `403 origin` for such a session if one is ever forged. Test
+   `test_fix2_a_terminal_session_with_lan_origin_is_refused_by_both_layers` (the second layer is
+   shown with a patched `Sessions.info`).
+3. **A `PaError` from the store.** `post_message` maps it to a typed 503: `connection_moved` ("The
+   Telegram connection just changed. Send it again.") when the category is `source_unavailable` (the
+   control connection is gone), `store_busy` otherwise. Tests: a connection that vanishes between
+   the lookup and the store, and a store that refuses with another category.
+4. **No replay record for a secret-shaped line.** `records.put` is skipped when `secret_shaped(text)`;
+   a terminal `/approve` leaves no digest and its replay answers fresh (`repeated: false`). Test
+   `test_fix4_*`.
+5. **Citation labels** go through `mask_secrets`. Test `test_e16_a_label_that_holds_a_secret_shape_is_masked`
+   (a note holding a `sha256:` shape and a confirmation code reads `keep [hidden] and [hidden] somewhere`).
+6. **Replay while Telegram is paused.** A stored question's replay uses the record's turn ID and
+   `turn_view` before it needs a connection, so it answers `202`, `repeated: true` while the
+   connection is paused; a new question still gets `telegram_paused`. Test `test_fix6_*`. Limit:
+   with the memory empty (a restart) and the connection paused, the log lookup has no connection to
+   search, so the replay then gets the 503; the record covers the common case.
+7. **Masking variants.** The `/approve`, `/sites confirm` and `/sources confirm` words match in any
+   case with any whitespace between the parts (a tab, a newline, a no-break space), the nonce may
+   follow any whitespace, and the confirm code's two halves may be split by any whitespace. Both
+   `secret_shaped` and `mask_secrets` use the same scan. Parametrised unit test
+   `test_b1_echoed_variants_are_masked_whole_and_the_two_functions_agree`. The cost: a newline right
+   after a hash makes the next word read as the nonce and be masked too (over-masking, never a leak).
+8. **Docs.** The `ChatRecords` docstring now says the record only saves a read and the database
+   transaction of `record_interface_question` enforces idempotency. The brief's B1 and B3 and the
+   B3 test say three shapes: the whole `/approve` line, a bare hash, the confirm codes.
+9. **Tests the reviews marked weak or missing**:
+   - E16: `test_e16_citations_keep_order_and_labels_show_no_phone_number_or_address` seeds a source
+     whose chat and sender are a phone number and another whose are an email address; the labels
+     are `Demo chat, <date>` and neither value is in any response. **What forgetting a note does:**
+     migration 030's trigger erases every reply that cited it, so after the forget that turn reads
+     `erased` with `reply: null`; the "note gone, the other two remain" case is shown by
+     `test_e16_a_citation_whose_source_no_longer_exists_is_left_out_in_order` (a reply citing a
+     source that does not exist) and by a second reply that cites only the two sources and keeps both.
+   - C6: `test_c6_the_settle_backstop_never_creates_a_confirmation_without_a_way_to_show_it` calls
+     `settle_calendar_action` with `confirm=False` on an `awaiting_approval` action and gets
+     `UNAVAILABLE_HERE`, no confirmation and the record line.
+   - A2: `test_a2_a_body_that_trickles_inside_the_timeout_and_never_completes_is_408`.
+   - `test_fix9_a_replay_of_an_erased_question_is_400_forgotten` (a real `erase_event_body`).
+   - `test_fix9_the_replay_record_lives_exactly_24_hours` (present at 23:59:59, gone at 24:00:00).
+   - `test_fix9_the_queue_refuses_at_five_waiting_and_accepts_at_four`.
+
+Commands run (one group at a time, real tails):
+
+```
+new and changed files (api_lines, body guard, auth, chat boundaries, turn limits, chat routes)
+                                             -> 407 passed in 95.03s
+uv run ruff check .                          -> All checks passed!                      exit 0
+uv run ruff format --check .                 -> 1145 files already formatted            exit 0
+uv run pyright                               -> 0 errors, 0 warnings, 0 informations    exit 0
+uv run pytest tests/unit tests/policy -q     -> 7122 passed, 140 skipped in 274.76s     exit 0
+uv run pytest tests/integration -q -k "chat or appserver or turn_limits or interface_routing or delivery"
+                                             -> 1149 passed, 5208 deselected in 774.75s  exit 0
+uv run pytest tests/unit/test_cli_prompt.py -q  -> 37 passed, 1 skipped in 20.46s       exit 0
+```
+
+The contract group and the Windows pyright were skipped this round, as asked. Deferred as listed by
+the integration owner: terminal expiry (H2a), the body cap against multibyte text (H2a), a stale
+control connection after a re-pair (H1a-2), `lan` text in later packs (APP-4), uncapped history label
+queries, the two "no ask" representations.
+
 ## Review
 
 - Verdict: approve · changes required · blocked
