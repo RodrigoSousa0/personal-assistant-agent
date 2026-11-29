@@ -1071,6 +1071,25 @@ re-trace result.
 - Failure cases covered / not covered:
 - Limitations, assumptions, open questions:
 
+### S0 implementer report (contract/h1b-approvals)
+
+- Slice / branch / base: S0, `contract/h1b-approvals`, base `0164ddd` (the integration tip moved to `5aaf4d4` afterwards; docs and a test-only fix, none in S0's paths).
+- Files changed: `src/pa/actions/approvals.py` (C1), `tests/integration/test_interface_approvals_contract.py` (new), `tests/policy/test_owner_authority.py` (`CONFIRMATION_NAMES` +3), `docs/slices/APP-api-v1.md` (C2 notes, in "Server notes"), `docs/decisions/AD-38-one-harness-three-interfaces.md` (C3 row and clarification sentence), `docs/delivery/traceability.toml` (`H1b` entry kept as one entry, status `partial`).
+- Contracts: no change requested; no migration, core, policy or lock change.
+- Commands (real tails): integration subset `505 passed, 6126 deselected in 343.92s`; `tests/unit tests/policy` `7314 passed, 140 skipped`; `ruff check .` All checks passed; `ruff format --check .` 1166 files already formatted; `pyright` 0 errors; traceability test 3 passed.
+- Acceptance (item to test, all in `test_interface_approvals_contract.py` unless named): unknown and other owner's action: `test_an_unknown_or_another_owners_action_is_unknown_and_writes_nothing`; wrong mode both ways: `test_each_method_refuses_the_other_mode_and_writes_nothing`; hash mismatch: `test_a_wrong_payload_hash_is_hash_mismatch_...`; already decided (line, tap, each method, not awaiting): `test_a_decided_action_is_already_decided_...`, `test_an_action_that_is_no_longer_awaiting_...`, `test_a_typed_line_decision_...`, `test_a_tap_made_first_...`; expired and set expired: `test_after_the_window_it_is_expired_...`; spec change expires an approve: `test_a_changed_policy_version_...`; stale and cancelled, deny unaffected: `test_a_moved_obligation_is_stale_...`, `test_a_moved_obligation_does_not_stop_a_deny`; recovery hold writes nothing: `test_in_recovery_every_method_is_refused_...`; reserved: `test_an_effect_already_reserved_is_reserved_...`; programming errors: `test_a_context_that_is_not_the_cli_...`, `test_telegram_is_not_an_interface_...`; audit prefixes, born-spent token, decision `payload_hash`, `nonce_hash` unchanged, no `approval_reissues`, `rejection_controls` until (None for exact deny, cooldown for a calendar No): the three `test_an_exact_approval_...`, `test_a_calendar_yes_...`, `test_an_exact_deny_...`; Telegram's token unspent until the decision and refused after: `test_telegrams_button_stays_unspent_...`; docstring sentence: `test_the_audit_token_is_documented_as_an_audit_record_only`; concurrency (barrier, 50 rounds each, four threads, exactly one winner and one decision row): `test_one_decision_under_the_line_a_tap_and_each_exact_method`, `test_one_decision_under_two_taps_and_each_confirmation_method`; `CONFIRMATION_NAMES`: `tests/policy/test_owner_authority.py` passes with the names added.
+- Not covered: a `connection_hold_refusal` (target-connection) hold has no dedicated test (the obligation-scope fence is tested); the code path is the same helper `reissue` uses.
+- Notes: the unrelated owner-chat write limits (3 per turn, 20 per day) made the confirm race test use one turn id and one simulated day per round. The audit token's clear value is drawn and discarded; its hash is only used for the `hex24` in the provider message ID.
+
+#### S0 review fixes (security review: approve with patches)
+
+- `answer_confirmation_here` takes a keyword-only `proof: InterfaceCodeProof | None = None`. A Yes is refused with `HASH_MISMATCH` (no new member; the route maps it as the hash mismatch) unless the proof names this action, carries this action's payload hash and the same interface, compared in constant time inside the transaction. A No needs none. Tests: `test_a_yes_without_a_proof_with_another_actions_proof_or_a_stale_digest_is_refused` (none, another action's, stale digest, another interface; each writes nothing; the right proof works), `test_a_no_needs_no_proof`.
+- Docstrings: the proof says H1b-C adds the policy test and `pa.appserver.codes`; the module docstring says deny and a calendar No take no code.
+- AD-38 H0 clarification 1: the stored-line bullet is struck and marked superseded by APP note 8; the binding sentence now names session (the owner's own, the app's channel), subject (action) and digest (payload hash).
+- Barrier tests: `race()` catches `BaseException`; `one_receipt` asserts every result is a receipt, a `PaError` or an `InterfaceRefusal` (never None) and exactly one receipt; `test_an_expiry_racing_a_decision_leaves_one_consistent_end` (50 rounds: ends `ready` with one decision row or `expired` with none).
+- `test_a_held_target_connection_is_refused_and_nothing_is_written` covers `connection_hold_refusal` for approve and deny.
+- Checks: contract file plus owner_authority 62 passed; integration `-k "approval or approve or confirm or gateway"` 484 passed; ruff check, ruff format --check and pyright clean.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

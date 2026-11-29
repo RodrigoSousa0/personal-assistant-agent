@@ -1065,6 +1065,31 @@ activity line and the answer. There is never a second model user: `beside_run` i
   chat a held item came from is erased. Concurrency tests cover two answers at once, two codes at
   once and an identical retry. The preview test checks every capability's provider fields against
   the preview parts.
+- **H1b, S0 notes (29 Nov 2026; they amend the routes above where they differ).**
+  1. A `calendar` item's `id` is its action ID (D2).
+  2. A held change kept in memory is unknown after a restart: `404`, not `409 already_decided`. The
+     `409` of N6 holds for calendar items and approvals, which are stored.
+  3. A repeated answer (`"repeated": true`) carries `"reply": null` (D7).
+  4. `asked_in` of a background item (`workflow_on`, `skill_undo`) is `telegram`, where its notice
+     went.
+  5. Deny checks `payload_hash`: a wrong one is `409 permission_denied`, `hash_mismatch` (D10).
+  6. A newer proposal of the same change keeps the item's `id`; an answer with the old `digest` is
+     `409 stale_revision` (row 7; D11).
+  7. `command` items, the two forget confirms and `/memory forget <id> confirm` come with H1c (D3,
+     D4); H1c's brief amends the lines that mention them. Until then the list never holds a
+     `command` item.
+  8. The exact approval is always the token minted and spent at row 12. The stored-line path of
+     "How the server makes the exact approval" and the `line:` audit are removed (D6).
+  9. An approved write or approval goes out on the supervisor's next outbox pass. The approval
+     reply is "Approved; it goes out on the next pass." (it replaces the example's "will move ...
+     and tell you when the calendar shows it"). An action whose window passes first ends `expired`,
+     never sent.
+  10. A same-session request that waits more than 5 s for an identical one answers
+      `409 permission_denied`, `already_decided`. Nine wrong codes in 10 minutes in one session give
+      `429 code_rate` until the window passes. A code whose decision failed on an infrastructure
+      error (`503`) stays usable.
+  11. Five wrong typed codes in Telegram (`/sites confirm`, `/sources confirm`) void the owner's
+      pending items of that book, app-held ones included (fail closed).
 - **H1c.** The pasted-`/approve` refusal and R4's named exception 2 are decided on the router's
   parsed command kind, never by matching text. Exception 2's rule part is checked by a test that
   finds every command handler that issues a confirmation-book code and fails if its kind is not
