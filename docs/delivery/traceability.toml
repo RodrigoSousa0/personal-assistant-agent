@@ -1307,3 +1307,30 @@ gap = "AD-38 H5b not started: forgetting a note does not offer to forget the own
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
 status = "not_started"
 gap = "AD-38 H6 not started (owner gate: the integration owner's GPU run): the development evaluation has not run on the local model, and john status and the app show no evaluation numbers."
+
+[tasks."APP-5"]
+decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
+status = "fixture_done"
+code = [
+    "app/src/api/harness.ts",
+    "app/src/api/client.ts",
+    "app/src/state/chat.tsx",
+    "app/src/state/actions.ts",
+    "app/src/state/features.tsx",
+    "app/src/lib/today.ts",
+    "app/src/components/ApprovalCard.tsx",
+    "app/src/components/ConfirmationCard.tsx",
+    "app/src/components/PreviewParts.tsx",
+    "app/src/screens/Today.tsx",
+    "app/src/screens/Chat.tsx",
+    "app/src/screens/Tasks.tsx",
+    "app/src/screens/Memory.tsx",
+    "app/src/screens/More.tsx",
+    "src/pa/appserver/build_info.py",
+]
+tests = [
+    "tests/unit/test_app_build.py",
+    "tests/policy/test_appserver_boundaries.py",
+    "tests/integration/test_appserver_api.py",
+]
+gap = "Andrei's John Studio design and mechanics adapted into the React app (AD-36 stack) on the harness (AD-38), brief docs/slices/APP-5-studio-on-the-harness.md: Today (focus card, day timeline, Needs you with one count everywhere), Tasks (grouped list and detail panel), Chat, Memory, More, the Ctrl/Cmd+K palette, Lagoon as the one accent; reads the existing /api/v1 views; every action and the chat stay in a fixed waiting state until their H-route answers (/me.features), through one client module; no John data in browser storage; pasted secrets refused before sending; commands never retried automatically; lan sessions send no effect. Verified with Vitest (291 tests in app/, not run by pytest) and the build-hash check. Waits for H1a (chat), H1b (approvals, confirmations), H1c (task and memory actions), H2a (/me origin and interface), H2b (activity line); server-side gaps G2 (due_soon), G3 (recently closed), G4 (checks route) and the agents-view role and task fields go to the orchestrator's view slice. No real Edge window or phone checked yet (owner gates)."
