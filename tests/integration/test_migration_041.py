@@ -533,7 +533,17 @@ def _seed(conn: sqlite3.Connection) -> None:
 
 # --- helpers --------------------------------------------------------------------------------------
 
-_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
+# The columns that triggers stamp with the wall clock (`strftime(..., 'now')`), as of 041. The
+# twins run the same erasure a few milliseconds apart, so only these may differ, and only where
+# the trigger wrote the time: a value the fixture wrote stays compared.
+WALL_CLOCK = {
+    ("obligation_redactions", "recorded_at"),  # 040 record_obligation_redaction
+    ("owner_note_history", "at"),  # 030 erase_owner_notes_on_event_erasure, _on_retraction
+    ("chat_skill_history", "at"),  # 029 erase_chat_skills_on_event_erasure, _on_retraction
+    ("skill_catalog_heads", "updated_at"),  # 012 erase_skill_derivatives
+    ("skill_activation_audit", "recorded_at"),  # 012 erase_skill_derivatives
+}
+FIXTURE_TIMES = {STAMP, LATER}
 
 
 def _migration(version: int) -> Migration:
@@ -566,9 +576,9 @@ def _all_rows(
 ) -> dict[str, list[Row]]:
     """Every row of every table but `skip`, sorted (some tables are WITHOUT ROWID). FTS virtual
     tables are left out; their shadow tables are ordinary tables and are compared. With
-    `mask_times`, a timestamp value is replaced by a marker: triggers stamp redaction and erase
-    rows with the wall clock, which differs between the twins by a few milliseconds. The version
-    rows are skipped by default: the twins differ there by design."""
+    `mask_times`, a value in a `WALL_CLOCK` column that the fixture did not write is replaced by a
+    marker; every other value, timestamps included, is compared as stored. The version rows are
+    skipped by default: the twins differ there by design."""
     tables = [
         r[0]
         for r in conn.execute(
@@ -578,15 +588,20 @@ def _all_rows(
         if r[0] not in skip
     ]
 
-    def cell(value: object) -> object:
-        if mask_times and isinstance(value, str) and _TIME.fullmatch(value):
-            return "<time>"
-        return value
-
     found: dict[str, list[Row]] = {}
     for table in tables:
         cursor = conn.execute(f'SELECT * FROM "{table}"')  # noqa: S608  # names from sqlite_master
-        found[table] = sorted((tuple(cell(v) for v in r) for r in cursor), key=repr)
+        clock = [mask_times and (table, column[0]) in WALL_CLOCK for column in cursor.description]
+        found[table] = sorted(
+            (
+                tuple(
+                    "<wall clock>" if masked and value not in FIXTURE_TIMES else value
+                    for masked, value in zip(clock, row, strict=True)
+                )
+                for row in cursor
+            ),
+            key=repr,
+        )
     return found
 
 
@@ -795,21 +810,31 @@ def test_a_held_notice_the_erasure_reaches_ends_as_it_ends_at_040(
                 assert _action(conn, action) == (kept, 1, None, None), action.action_id
 
 
-def test_a_notice_trigger_created_after_040s_four_would_change_the_outcome(
-    twins: tuple[sqlite3.Connection, sqlite3.Connection],
+# The notice triggers on `source_events.retention`, the event 040's four fire on, and the template
+# whose held notice each one cancels when it fires before `erase_action_payloads`.
+OUT_OF_ORDER = {
+    "erase_cited_replies_on_event_erasure": "owner_answer",  # 025
+    "erase_unsent_briefing_notices": "briefing",  # 032
+    "erase_unsent_owner_replies_on_event_erasure": "owner_reply",  # 039
+}
+
+
+@pytest.mark.parametrize("name", list(OUT_OF_ORDER))
+def test_a_notice_trigger_created_after_040s_four_turns_the_twins_red(
+    twins: tuple[sqlite3.Connection, sqlite3.Connection], name: str
 ) -> None:
-    """The twin test sees the firing order: recreated once more, 039's event trigger is newer than
-    040's four, fires first, and cancels a held command reply that 040 keeps as `known_not_sent`.
-    This is the change F1 prevents by recreating 040's four last."""
+    """The twin test sees the firing order: recreated once more, each notice trigger on the erased
+    event is newer than 040's four, fires first, and cancels a held notice of its template that
+    040 keeps as `known_not_sent`. This is the change F1 prevents by recreating 040's four last."""
     at_40, at_41 = twins
-    name = "erase_unsent_owner_replies_on_event_erasure"
     (sql,) = at_41.execute("SELECT sql FROM sqlite_master WHERE name = ?", (name,)).fetchone()
-    at_41.execute(f"DROP TRIGGER {name}")  # a fixed name, not input
+    at_41.execute(f"DROP TRIGGER {name}")  # a name from OUT_OF_ORDER, not input
     at_41.execute(sql)
     for conn in twins:
         _run(conn, SCOPES["erase_event"])
 
-    held = Action(OWNER, "notify_owner", "owner_reply", "known_not_sent", "cites")
+    assert _all_rows(at_41) != _all_rows(at_40)
+    held = Action(OWNER, "notify_owner", OUT_OF_ORDER[name], "known_not_sent", "cites")
     assert _action(at_40, held) == ("known_not_sent", 1, None, None)
     assert _action(at_41, held) == ("cancelled", 1, None, None)
 
@@ -826,6 +851,52 @@ def test_the_19_triggers_keep_their_creation_order_with_040s_four_last(
     assert after[-len(LAST_FOUR) :] == list(LAST_FOUR)
     assert [n for n in after if n not in RECREATED] == [n for n in before if n not in RECREATED]
     assert sorted(after) == sorted(before)
+
+
+# The tables of the erasure events whose triggers may cancel owner notices (H5a store 20).
+NOTICE_EVENT_TABLES = (
+    "source_events",
+    "source_retractions",
+    "obligation_redactions",
+    "fact_changes",
+    "owner_notes",
+    "web_sites",
+    "mcp_servers",
+)
+_WRITES_ACTIONS = re.compile(r"\bUPDATE\s+actions\b", re.IGNORECASE)
+
+
+def test_at_the_head_040s_four_are_newer_than_every_notice_trigger(tmp_path: Path) -> None:
+    """F1 at the newest schema, whatever migrations come after 041. On a fully migrated database,
+    each of 040's four has a higher `sqlite_master` rowid (it was created later, so SQLite fires it
+    first) than every trigger on an erasure event that writes `actions`, found by its SQL, not by a
+    list. A later migration that recreates a notice trigger must recreate 040's four after it.
+
+    Within the four, `erase_action_payloads` must also stay newer than
+    `record_obligation_redaction`: the redaction row it inserts fires 025's and 039's
+    obligation-redaction triggers, which would otherwise cancel a held notice first."""
+    conn = connect(tmp_path / "head.db")
+    try:
+        migrate(conn)
+        triggers = conn.execute(
+            "SELECT rowid, name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger'"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    rowid_of = {name: rowid for rowid, name, _, _ in triggers}
+    notices = {
+        name: rowid
+        for rowid, name, table, sql in triggers
+        if table in NOTICE_EVENT_TABLES
+        and name not in LAST_FOUR
+        and _WRITES_ACTIONS.search(re.sub(r"--[^\n]*", "", sql))
+    }
+    # Not vacuous: the 13 notice triggers of 025 to 039 are among those found.
+    assert set(notices) >= set(VIEW_READERS) - {"erase_memory_pages", "forget_connection_pages"}
+    oldest_of_four = min(rowid_of[name] for name in LAST_FOUR)
+    assert {name: rowid for name, rowid in notices.items() if rowid > oldest_of_four} == {}
+    assert rowid_of["erase_action_payloads"] > rowid_of["record_obligation_redaction"]
 
 
 # --- A3: the recreated bodies ---------------------------------------------------------------------
