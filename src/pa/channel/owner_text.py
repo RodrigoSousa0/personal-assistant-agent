@@ -1178,6 +1178,8 @@ REASON: dict[str, dict[str, str]] = {
         "verifier_failed": "I could not confirm the result — check it",
         "needs_confirmation": "needs your confirmation",
         "declined": "declined",
+        # An interface that cannot write or confirm (AD-38 N1, S12).
+        "unavailable_here": "not from here: use the computer or Telegram",
         # Why the owner-facts pass could not keep something (D4.19c); never the item's text.
         "facts_invalid": "too long or not valid",
         "facts_budget_exhausted": "memory is full of lines you set",
@@ -1202,6 +1204,7 @@ REASON: dict[str, dict[str, str]] = {
         "verifier_failed": "não consegui confirmar o resultado — confirma",
         "needs_confirmation": "precisa da tua confirmação",
         "declined": "recusado",
+        "unavailable_here": "não daqui: use o computador ou o Telegram",
         "facts_invalid": "demasiado longo ou inválido",
         "facts_budget_exhausted": "a memória está cheia de linhas definidas por ti",
         "facts_verifier_failed": "não consegui ler",

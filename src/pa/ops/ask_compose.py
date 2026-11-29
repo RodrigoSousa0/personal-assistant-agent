@@ -23,6 +23,7 @@ from pa.agents.ask_reference import ReferenceReader
 from pa.agents.ask_sources import SourceStatusReader
 from pa.agents.chat import ChatAgent, ChatResult
 from pa.agents.chat_context import ChatContextReader
+from pa.agents.chat_state import TurnLimits
 from pa.agents.chat_tools import CalendarPort, ChatEnv
 from pa.agents.evidence import Retriever
 from pa.agents.role_tools import ChatBudget
@@ -133,6 +134,7 @@ async def answer_chat(
     language: str | None,
     minimal: bool,
     on_activity: Callable[[str, str | None], None] | None = None,
+    limits: TurnLimits | None = None,
 ) -> ChatResult:
     """Run the chat agent on one stored owner turn (Telegram and the terminal both store the
     question first, so the turn has its `turn_id`, its session and its event before the first
@@ -151,4 +153,5 @@ async def answer_chat(
         minimal=minimal,
         budget=budget,
         on_activity=on_activity,
+        limits=limits,
     )

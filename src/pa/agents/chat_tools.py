@@ -61,7 +61,7 @@ from pa.actions.calendar_events import (
     prepare_calendar_delete,
 )
 from pa.actions.outbox import Outbox
-from pa.actions.policy import POLICY_REVISION, spec_for
+from pa.actions.policy import POLICY_REVISION, approval_mode_for, spec_for
 from pa.actions.proposals import ActionService, ProposedAction
 from pa.agents.ask_memory import AskRetrieval
 from pa.agents.ask_reference import ReferenceReader, question_terms
@@ -105,6 +105,7 @@ from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
     ActionPayload,
     ActionState,
+    ApprovalMode,
     CapabilityId,
     ConnectionState,
     DispatchOutcome,
@@ -373,6 +374,38 @@ def args_hash(args: dict[str, object]) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
+# The one result of a tool that this turn's interface may not run or finish (AD-38 N1, S12). A
+# fixed sentence, never model or owner text; the owner's own record line is `not_done`.
+UNAVAILABLE_HERE = (
+    "unavailable here: nothing was changed or held; tell the owner this cannot be done from"
+    " where they asked"
+)
+
+
+def unavailable_here(deps: ToolDeps) -> str:
+    """The "unavailable here" result, with its record line for the owner. The line is added as an
+    effect and not through `refuse`, so a later success of the same tool does not erase it."""
+    deps.state.add_effect(not_done("unavailable_here", deps.state.language))
+    return UNAVAILABLE_HERE
+
+
+def needs_unavailable_confirmation(
+    deps: ToolDeps, capability: CapabilityId, *, guests: bool
+) -> bool:
+    """True when this turn cannot show a confirmation and the policy says this calendar write
+    would need one. The policy function is read, never copied, so the two cannot disagree."""
+    state = deps.state
+    if state.limits.confirm:
+        return False
+    mode = approval_mode_for(
+        spec_for(capability),
+        ProposalOrigin.OWNER_CHAT,
+        tainted=state.tainted,
+        has_other_attendees=guests,
+    )
+    return mode is ApprovalMode.CONFIRM_TOKEN
+
+
 # The two web tools: their results are public web text, not the owner's data.
 WEB_TEXT_TOOLS = frozenset({"web_search", "web_read"})
 
@@ -390,6 +423,11 @@ async def guarded(
     blocks the tool for the rest of the turn."""
     state = ctx.deps.state
     state.tool_calls += 1
+    if state.allowed_tools is not None and tool not in state.allowed_tools:
+        # Deny by default in a read-only turn, before the body and whatever the taint.
+        state.trace(tool, "unavailable_here")
+        state.refuse(tool, not_done("unavailable_here", state.language))
+        return UNAVAILABLE_HERE
     if tool in state.blocked:
         state.trace(tool, "blocked")
         return "error: blocked - not again this turn; tell the owner what happened and ask"
@@ -503,7 +541,10 @@ def hold_for_owner(deps: ToolDeps, edit: HeldEdit) -> str:
     """Put a task or note change from a tainted turn to the owner for one tap (D4.20). The
     transport shows `edit.preview` with Yes and No buttons; the model never sees the code and the
     change happens only on the owner's tap (`pa.channel.edit_confirm`). At most
-    `MAX_HELD_EDITS` a turn, across tasks and notes; past that the change is refused, typed."""
+    `MAX_HELD_EDITS` a turn, across tasks and notes; past that the change is refused, typed.
+    An interface that cannot show the confirmation holds nothing (`TurnLimits.confirm`)."""
+    if not deps.state.limits.confirm:
+        return unavailable_here(deps)
     if len(deps.state.edits) >= MAX_HELD_EDITS:
         raise PaError(
             ErrorCategory.RATE_LIMITED,
@@ -696,6 +737,10 @@ async def settle_calendar_action(
     action_id = proposed.proposal.action_id
     current = proposed.state
     if current is ActionState.AWAITING_APPROVAL:
+        if not state.limits.confirm:
+            # The pre-checks make this unreachable; if policy and pre-check ever disagree, no
+            # confirmation is created for an interface that cannot show it.
+            return unavailable_here(deps)
         # The token is minted when the transport shows the buttons (`pa.channel.confirmations`),
         # not here: nothing on the agent's side ever holds one, and the request is the action ID
         # alone, so what the transport shows is the preview stored with the action.
@@ -775,6 +820,8 @@ async def calendar_create(
         now = deps.env.clock.now()
         if first < ensure_utc(now) - timedelta(minutes=5):
             raise PaError(ErrorCategory.INVALID_INPUT, "that time is already in the past")
+        if needs_unavailable_confirmation(deps, CapabilityId.CALENDAR_CREATE_EVENT, guests=False):
+            return unavailable_here(deps)
         seq = deps.state.next_seq("calendar_create")
         intent = f"chat_create:{deps.env.control_connection_id}:{deps.state.message_id}:{seq}"
         payload = calendar_create_payload(
@@ -855,6 +902,8 @@ async def calendar_move(ctx: RunContext[ToolDeps], event: str, start: str, end: 
             return seen.etag, seen.other_attendees is not False
 
         etag, guests = await deps.env.blocking(live)
+        if needs_unavailable_confirmation(deps, CapabilityId.CALENDAR_MOVE_EVENT, guests=guests):
+            return unavailable_here(deps)
         payload = _move_payload(deps, row, etag, first, last)
         proposed = await deps.env.blocking(
             lambda: deps.env.actions.propose(
@@ -886,7 +935,7 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
         row = await deps.env.blocking(lambda: read_event_to_change(deps, ref))
         now = deps.env.clock.now()
 
-        def prepare() -> ProposedAction:
+        def prepare() -> ProposedAction | None:
             prepared = prepare_calendar_delete(
                 deps.ctx.owner_id,
                 adapter,
@@ -896,6 +945,10 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
                 known_title=row.title,
                 known_start=row.start,
             )
+            if needs_unavailable_confirmation(
+                deps, CapabilityId.CALENDAR_DELETE_EVENT, guests=prepared.has_other_attendees
+            ):
+                return None
             return deps.env.actions.propose(
                 deps.ctx,
                 prepared.payload,
@@ -909,6 +962,8 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
             )
 
         proposed = await deps.env.blocking(prepare)
+        if proposed is None:
+            return unavailable_here(deps)
         line = delete_line(proposed.proposal.payload, deps.state.language)
         return await settle_calendar_action(deps, proposed, adapter, success_line=line)
 
@@ -1967,6 +2022,8 @@ async def site_add(ctx: RunContext[ToolDeps]) -> str:
 
     async def body() -> str:
         edits_required(deps)
+        if not deps.state.limits.confirm:
+            return unavailable_here(deps)  # it always issues a one-use code
         env = deps.env
         if env.sites is None:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "trusted sites are not available here")
