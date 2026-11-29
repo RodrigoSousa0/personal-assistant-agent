@@ -858,6 +858,16 @@ scope × store table with the preview count and the oracle count side by side; t
 - **Deviation:** `source_labels` holds its own `EVENT_REF_PREFIX = "event:"` (pinned equal to the notes one) because importing `pa.memory.notes` made `tests/policy/test_evaluation_closure.py` fail (voice is reachable from the evaluation).
 - **Notes:** the listing still prints the empty text when there are no notes, even with digest lines (unchanged behaviour). A non-pinned note with no source keeps `saved <date>, evictable`, which cannot arise today (model notes require a source).
 
+#### Review fixes (Part B2, second commit)
+
+- **Out-of-range source time:** `label_sources` takes the first of `source_created_at`, `anchor.at`, `observed_at` whose year is in 1900..2200 (a local `_SANE_YEARS`, pinned equal to `pa.cli.render._SANE_YEARS`); none sane reads `date unknown` (not the gone phrase; `SourceLabel.live` now says a source exists). `text()`, the summary's newest date and the sort key are guarded and catch `OverflowError` and `ValueError`. Tests: `test_an_absurd_source_time_never_breaks_the_memory_view[9999|1]` (listing, digest summary, export), `test_a_sane_time_is_preferred_to_an_absurd_one`, `test_the_local_sane_band_equals_the_renderers`.
+- **Provider names:** a provider not in `SOURCE_NAMES` reads `source` in labels (`source_name` unchanged for its other callers). `test_a_hostile_provider_string_never_reaches_a_label` (ESC, U+202E, newline).
+- **Empty `()`:** the export falls back to `from sources that are gone` when a line has no labels. This is defensive: the store cannot produce a digest line without sources, so there is no test for it.
+- **Channel guard:** `require_owner_channel` first in `label_sources`; `test_labels_are_refused_outside_an_owner_channel`.
+- **Body guard:** `test_no_label_statement_selects_a_body_column` traces every statement on the reader connection and asserts none uses the `body` column while labels render (the existence `EXISTS` on `source_bodies` is allowed); `test_labels_never_read_a_body` stays.
+- **Traceability:** B1 stated as merged at `8a8b840`; the prefix and sane-year copies are noted.
+- **Commands (one group at a time):** the three named files `66 passed, 1 skipped`; `test_memory_sources.py` `23 passed`; `tests/integration -k memory` `234 passed, 1 skipped, 6314 deselected`; `tests/policy` `424 passed`; ruff check `All checks passed!`; ruff format `1163 files already formatted`; pyright `0 errors, 0 warnings, 0 informations`. The full unit group was not re-run.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

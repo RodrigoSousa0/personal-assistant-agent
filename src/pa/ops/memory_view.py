@@ -361,7 +361,7 @@ class MemoryView:
 
         def where(d: DigestEntry) -> str:
             sources = [labels[f"{EVENT_REF_PREFIX}{e}"] for e in d.derived_from]
-            return escape_markdown(render_sources(sources))
+            return escape_markdown(render_sources(sources) or "from sources that are gone")
 
         out += [f"- {d.kind.value}: {escape_markdown(d.text)} ({where(d)})" for d in digest] or [
             "_none_"

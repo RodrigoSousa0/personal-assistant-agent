@@ -26,8 +26,10 @@ from pa.core.models import OwnerInterface, RetentionState, TrustedContext
 from pa.db.codec import event_from_row
 from pa.db.store import Store
 from pa.memory.conversation import CHAT_PROVIDER_PREFIX, interface_of
+from pa.memory.evidence import require_owner_channel
 
 __all__ = [
+    "DATE_UNKNOWN",
     "GONE",
     "SOURCE_NAMES",
     "SourceLabel",
@@ -53,7 +55,12 @@ SOURCE_NAMES = {
 # Equal to `pa.memory.notes.EVENT_REF_PREFIX` (pinned by a test): this module is reached from
 # `pa.cli.voice`, so it must not import a chat module (`tests/policy/test_evaluation_closure`).
 EVENT_REF_PREFIX = "event:"
+# Equal to `pa.cli.render._SANE_YEARS` (pinned by a test): provider instants are untrusted and a
+# year outside this band can overflow `astimezone`.
+_SANE_YEARS = range(1900, 2201)
 GONE = "a source that is gone"
+DATE_UNKNOWN = "date unknown"
+_UNKNOWN_PROVIDER = "source"
 _KEPT_NO_LONGER = "text no longer kept"
 _BRUSSELS = ZoneInfo(OWNER_TIMEZONE)
 _BATCH = 400
@@ -62,6 +69,29 @@ _INTERFACE_WORDS = {
     OwnerInterface.TERMINAL: "the terminal",
     OwnerInterface.APP: "the app",
 }
+
+
+def _sane(value: datetime) -> bool:
+    return value.tzinfo is not None and value.year in _SANE_YEARS
+
+
+def _day(value: datetime | None) -> str | None:
+    """The Brussels date of `value`, or None when it is missing or cannot be converted."""
+    if value is None or not _sane(value):
+        return None
+    try:
+        return value.astimezone(_BRUSSELS).date().isoformat()
+    except (OverflowError, ValueError):
+        return None
+
+
+def _stamp(value: datetime | None) -> float:
+    if value is None or not _sane(value):
+        return 0.0
+    try:
+        return value.timestamp()
+    except (OverflowError, ValueError, OSError):
+        return 0.0
 
 
 def source_name(provider: str) -> str:
@@ -79,19 +109,20 @@ class SourceLabel:
 
     ref: str
     phrase: str
-    at: datetime | None = None
+    at: datetime | None = None  # None: no sane date (or gone)
     chat: str | None = None
     text_kept: bool = True
+    live: bool = False  # the source exists, is not retracted and is the owner's
 
     @property
     def gone(self) -> bool:
-        return self.at is None
+        return not self.live
 
     def text(self) -> str:
         """The label as one fragment: `your message in Telegram, 2026-10-26`."""
-        if self.at is None:
+        if not self.live:
             return self.phrase
-        parts = [self.phrase, self.at.astimezone(_BRUSSELS).date().isoformat()]
+        parts = [self.phrase, _day(self.at) or DATE_UNKNOWN]
         if not self.text_kept:
             parts.append(_KEPT_NO_LONGER)
         return ", ".join(parts)
@@ -116,6 +147,7 @@ def label_sources(
 ) -> dict[str, SourceLabel]:
     """A label for each reference in `refs` (every one gets an entry), by one read per 400
     events. Reads only flags, dates and existence; never a body."""
+    require_owner_channel(ctx)
     out = {ref: SourceLabel(ref, GONE) for ref in refs}
     wanted = {
         ref.removeprefix(EVENT_REF_PREFIX): ref for ref in out if ref.startswith(EVENT_REF_PREFIX)
@@ -129,11 +161,19 @@ def label_sources(
                 if row["retention"] != RetentionState.RETAINED.value or row["retracted"]:
                     continue
                 event = event_from_row(row)
-                at = event.source_created_at or event.anchor.at or event.observed_at
+                at = next(
+                    (
+                        c
+                        for c in (event.source_created_at, event.anchor.at, event.observed_at)
+                        if c is not None and _sane(c)
+                    ),
+                    None,
+                )
                 if row["owner_turn"] and event.provider_id.startswith(CHAT_PROVIDER_PREFIX):
                     phrase = f"your message in {_INTERFACE_WORDS[interface_of(event.resource_id)]}"
                 else:
-                    name = source_name(row["conn_provider"] or "source")
+                    # Only a name the code knows: a provider string never reaches a label raw.
+                    name = SOURCE_NAMES.get(row["conn_provider"] or "", _UNKNOWN_PROVIDER)
                     phrase = (
                         f"your {name} message" if event.from_me else f"a contact's {name} message"
                     )
@@ -143,6 +183,7 @@ def label_sources(
                     at,
                     f"{event.connection_id}/{event.resource_id}",
                     bool(row["has_text"]),
+                    True,
                 )
     return out
 
@@ -151,7 +192,7 @@ def render_sources(labels: Sequence[SourceLabel], *, shown: int = 2) -> str:
     """`from A; B and 1 more`: newest first, at most `shown` named. Empty for no labels."""
     if not labels:
         return ""
-    ordered = sorted(labels, key=lambda s: (s.at is None, -(s.at.timestamp() if s.at else 0)))
+    ordered = sorted(labels, key=lambda s: (s.gone, s.at is None, -_stamp(s.at)))
     named = "; ".join(s.text() for s in ordered[:shown])
     rest = len(ordered) - shown
     return f"from {named}" + (f" and {rest} more" if rest > 0 else "")
@@ -168,19 +209,17 @@ class SourceSummary:
             return "from sources that are gone"
         chats = f"{self.chats} chat" + ("" if self.chats == 1 else "s")
         messages = f"{self.messages} message" + ("" if self.messages == 1 else "s")
-        newest = (
-            ""
-            if self.newest is None
-            else (f", newest {self.newest.astimezone(_BRUSSELS).date().isoformat()}")
-        )
+        day = _day(self.newest)
+        newest = "" if day is None else f", newest {day}"
         return f"from {chats}, {messages}{newest}"
 
 
 def summarise_sources(labels: Sequence[SourceLabel]) -> SourceSummary:
     """Counts over the sources that still exist: distinct chats, messages, the newest date."""
-    live = [s for s in labels if s.at is not None]
+    live = [s for s in labels if s.live]
+    dated = [s.at for s in live if s.at is not None and _day(s.at) is not None]
     return SourceSummary(
         chats=len({s.chat for s in live}),
         messages=len(live),
-        newest=max((s.at for s in live if s.at is not None), default=None),
+        newest=max(dated, key=_stamp, default=None),
     )

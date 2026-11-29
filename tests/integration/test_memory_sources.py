@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import itertools
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,6 +50,8 @@ from tests.integration.conversation_support import (
 from tests.integration.memory_view_support import STATED, MemoryWorld
 
 WA = ConnectionId("conn_wa_contacts")
+HOSTILE_PARTS = (chr(27), chr(0x202E), chr(10))
+HOSTILE = f"evil{chr(27)}[31m{chr(0x202E)}provider{chr(10)}line"
 _n = itertools.count(1)
 
 
@@ -87,14 +90,21 @@ def owner_turn(w: MemoryWorld, sent: datetime, chat: str = "chat_owner_control")
     return f"event:{turn.event_id}"
 
 
-def wa_event(w: MemoryWorld, sent: datetime, *, from_me: bool, chat: str = "thread_a") -> str:
+def wa_event(
+    w: MemoryWorld,
+    sent: datetime,
+    *,
+    from_me: bool,
+    chat: str = "thread_a",
+    conn: ConnectionId = WA,
+) -> str:
     n = next(_n)
     event_id = EventId(f"event_wa_{n:04d}")
     body = f"synthetic contact words {n}"
     event = SourceEvent(
         event_id=event_id,
         owner_id=OWNER,
-        connection_id=WA,
+        connection_id=conn,
         connection_generation=1,
         provider_id=f"object_{n:04d}",
         revision="revision_one",
@@ -356,3 +366,116 @@ def test_the_local_event_prefix_equals_the_notes_one() -> None:
 
 def test_render_sources_is_empty_without_labels() -> None:
     assert render_sources(()) == ""
+
+
+# --- review fixes --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("year", [9999, 1])
+def test_an_absurd_source_time_never_breaks_the_memory_view(
+    world: MemoryWorld, tmp_path: Path, year: int
+) -> None:
+    ref = wa_event(world, datetime(year, 12, 31, 23, 59, 59, tzinfo=UTC), from_me=False)
+    model_note(world, "Likes tea", (ref,))
+    digest(world, DigestKind.PLAN, "Dinner on Friday", (ref,))
+    out = view(world).render(world.ctx)
+    assert "from a contact's WhatsApp message, date unknown, evictable" in out
+    assert "plan 1, from 1 chat, 1 message" in out and "newest" not in out
+    assert "source that is gone" not in out
+    target = tmp_path.parent / f"{tmp_path.name}_abs{year}" / "memory.md"
+    target.parent.mkdir()
+    view(world).export(world.ctx, target)
+    assert "date unknown" in target.read_text(encoding="utf-8")
+
+
+def test_a_sane_time_is_preferred_to_an_absurd_one(world: MemoryWorld) -> None:
+    n = next(_n)
+    event_id = EventId(f"event_mix_{n}")
+    event = SourceEvent(
+        event_id=event_id,
+        owner_id=OWNER,
+        connection_id=WA,
+        connection_generation=1,
+        provider_id=f"object_mix_{n}",
+        revision="revision_one",
+        revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+        event_kind=EventKind.MESSAGE,
+        provider_principal="principal_wa",
+        resource_id="thread_a",
+        source_created_at=datetime(9999, 1, 1, tzinfo=UTC),
+        anchor=TemporalAnchor(
+            precision=TemporalPrecision.INSTANT,
+            provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+            at=at(25, 10),
+            zone="Europe/Brussels",
+        ),
+        observed_at=at(25, 10),
+        content_hash=content_hash("words"),
+    )
+    world.cw.store.events.record_source_event(world.ctx, event, "words")
+    assert text_of(world, f"event:{event_id}") == "a contact's WhatsApp message, 2026-10-25"
+
+
+def test_the_local_sane_band_equals_the_renderers() -> None:
+    from pa.cli.render import _SANE_YEARS
+
+    assert source_labels._SANE_YEARS == _SANE_YEARS
+
+
+def test_a_hostile_provider_string_never_reaches_a_label(world: MemoryWorld) -> None:
+    hostile = ConnectionId("conn_hostile")
+    world.cw.store.connections.register_connection(
+        owner_ctx(),
+        Connection(
+            connection_id=hostile,
+            owner_id=OWNER,
+            provider=HOSTILE,
+            provider_principal="principal_x",
+            state=ConnectionState.ACTIVE,
+            generation=1,
+        ),
+        T0,
+    )
+    ref = wa_event(world, at(25, 10), from_me=False, conn=hostile)
+    label = text_of(world, ref)
+    assert label == "a contact's source message, 2026-10-25"
+    assert all(bad not in label for bad in HOSTILE_PARTS)
+
+
+def test_no_label_statement_selects_a_body_column(
+    world: MemoryWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+
+    ref = owner_turn(world, at(25, 10))
+    wa = wa_event(world, at(25, 10), from_me=False)
+    model_note(world, "Likes tea", (ref, wa))
+    digest(world, DigestKind.PERSON, "Ana", (wa,))
+    statements: list[str] = []
+    db = world.cw.store.db
+    original = type(db).reader
+
+    @contextlib.contextmanager
+    def traced(self: object) -> Iterator[object]:
+        with original(self) as conn:  # type: ignore[arg-type]  # a test seam on the real method
+            conn.set_trace_callback(statements.append)
+            yield conn
+
+    monkeypatch.setattr(type(db), "reader", traced)
+    out = view(world).render(world.ctx)
+    assert "your message in Telegram" in out and "a contact's WhatsApp message" in out
+    selects = [q for q in statements if "source_events" in q]
+    assert selects, "the labels were not read through the traced connection"
+    for statement in statements:
+        flat = " ".join(statement.split()).lower()
+        # `exists (select 1 from source_bodies ...)` is allowed; the column itself is not.
+        assert not re.search(r"body", flat), statement
+
+
+def test_labels_are_refused_outside_an_owner_channel(world: MemoryWorld) -> None:
+    from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
+    from pa.core.results import PaError
+
+    worker = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+    with pytest.raises(PaError):
+        label_sources(world.cw.store, worker, ["event:evt_x"])
