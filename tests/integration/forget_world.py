@@ -560,7 +560,49 @@ def _seed(c: sqlite3.Connection) -> None:
             )
             for source in sources:
                 c.execute("INSERT INTO memory_page_sources VALUES (?, ?, ?)", (owner, page, source))
+        # Before the actions exist: a retraction cancels every unsent owner notice (039).
+        c.execute(
+            "INSERT INTO source_retractions VALUES (?, ?, ?, ?)",
+            (owner, f"evt_b2{sfx}", f"evt_b1{sfx}", STAMP),
+        )
         _actions(c, owner, sfx, ctrl, wa)
+        _bookkeeping(c, owner, sfx, wa)
+
+
+def _bookkeeping(c: sqlite3.Connection, owner: str, sfx: str, wa: str) -> None:
+    """Rows in tables the oracle excludes, tied to chat A where that makes sense: if an erasure
+    changed one of them by mistake the oracle's "unchanged" check would see it."""
+    c.execute(
+        "INSERT INTO obligation_events VALUES (?, ?, 1, NULL, 'active', 'SENTINEL-task reason',"
+        " ?, '[]', ?)",
+        (owner, f"obl_a{sfx}", f"win_a{sfx}", STAMP),
+    )
+    c.execute(
+        "INSERT INTO obligation_links VALUES (?, ?, 'upsert', 'created', ?, 1, ?)",
+        (owner, f"win_a{sfx}", f"obl_a{sfx}", STAMP),
+    )
+    c.execute(
+        "INSERT INTO window_events VALUES (?, ?, 0, ?)", (f"win_a{sfx}", owner, f"evt_a1{sfx}")
+    )
+    c.execute(
+        "INSERT INTO event_routes VALUES (?, ?, 'skipped', 'not mail', ?)",
+        (owner, f"evt_a2{sfx}", STAMP),
+    )
+    c.execute(
+        "INSERT INTO sent_messages VALUES (?, ?, ?, 'pm_fw', ?, ?)",
+        (owner, wa, CHAT_A, f"act_ans_confirmed{sfx}", STAMP),
+    )
+    c.execute("INSERT INTO owner_command_receipts VALUES (?, 'tg:1:1', ?)", (owner, STAMP))
+    c.execute(
+        "INSERT INTO mcp_servers (owner_id, name, transport, program, args_json, program_sha256,"
+        " env_json, secret_env_json, added_at) VALUES (?, 'notes-srv', 'stdio',"
+        " 'synthetic-server', '[]', ?, '{}', '[]', ?)",
+        (owner, HASH, STAMP),
+    )
+    c.execute(
+        "INSERT INTO feedback_receipts VALUES (?, 'fk_fw', 'fact', ?, ?, 1, ?)",
+        (owner, HASH, f"fact_free{sfx}", STAMP),
+    )
 
 
 def _action(
@@ -995,6 +1037,61 @@ def oracle_counts(store: Store, before: Snapshot, after: Snapshot) -> Counter[Er
     b, a = pair("web_sites", ("host",))
     out[ErasureStore.WEB_SITES] += len(set(b) - set(a))
     return Counter({s: n for s, n in out.items() if n})
+
+
+# Excluded tables the world holds no row of for the owner before the erasure, each with the reason.
+# They read as *unchecked*: for them "unchanged" proves nothing, so the test lists them apart and
+# asserts they really are empty (the list cannot go stale) rather than counting them as passing.
+_TRIGGER_WRITTEN = "written only by the erasure trigger itself; checked through its cause"
+_TOO_HEAVY = (
+    "needs a gateway, approval, recovery, MCP, workflow-discovery or model run to hold a row; no "
+    "erasure trigger or sweep names it"
+)
+UNSEEDED: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "chat_skill_history",
+            "obligation_redactions",
+            "skill_activation_audit",
+            "context_buffers",
+            "preparations",
+            "specialist_runs",
+        ),
+        _TRIGGER_WRITTEN,
+    ),
+    **dict.fromkeys(
+        (
+            "action_receipts",
+            "approval_decisions",
+            "approval_reissues",
+            "confirmation_tokens",
+            "dispatch_attempts",
+            "episode_skill_pins",
+            "fact_supersessions",
+            "job_watermarks",
+            "jobs",
+            "mcp_calls",
+            "mcp_tools",
+            "recovery_action_holds",
+            "recovery_holds",
+            "recovery_skipped_notices",
+            "refused_deletes",
+            "rejection_controls",
+            "retraction_effects",
+            "skill_learning_policy",
+            "skill_reviews",
+            "skill_validation_reports",
+            "source_cursors",
+            "source_heads",
+            "source_sync_state",
+            "workflow_candidate_origins",
+            "workflow_discovery_traces",
+            "workflow_honing_attempts",
+            "workflow_ladder_requests",
+        ),
+        _TOO_HEAVY,
+    ),
+}
 
 
 def compare_counts(

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import pytest
 
 from pa.channel.inbound import MAX_REPLY_CHARS, clip_reply
-from pa.core.results import ErrorCategory
+from pa.core.results import ErrorCategory, PaError
 from pa.db.erasure_reach import ErasureStore, KeptReason, ReadBack
 from pa.ops import forget_preview as fp
 
@@ -223,3 +223,58 @@ def test_the_app_models_are_closed_names_and_integers() -> None:
     parts = fp.preview_parts(preview, confirm="Send /memory forget abc123 confirm to do it.")
     assert parts[-1]["text"] == "Send /memory forget abc123 confirm to do it."
     assert all(p["t"] == "fixed" and p["origin"] is None and p["altered"] is False for p in parts)
+
+
+def test_every_counted_store_is_named_by_some_group() -> None:
+    """A store the reach counts but no group names would be erased silently: the preview would not
+    show it and a survivor would give `verifier_failed` with no line saying what is left."""
+    named = {store for _, members in fp._GROUPS for store, _ in members}  # pyright: ignore[reportPrivateUsage]
+    assert named == set(ErasureStore) - {ErasureStore.MANIFEST_LINES}
+
+
+def test_a_surviving_skill_version_is_named_in_the_report() -> None:
+    preview = fp.ErasurePreview(
+        fp.ScopeKind.CHAT,
+        {ErasureStore.MESSAGES: 2, ErasureStore.SKILL_VERSIONS: 3},
+        {},
+        (fp.NotReached.BACKUPS,),
+        fp.ManifestState.NOW,
+        NOW,
+    )
+    assert "skill versions: 3" in fp.render_preview(preview)
+    left = {ErasureStore.SKILL_VERSIONS: 1}
+    text = fp.render_outcome(outcome(preview, failure=ErrorCategory.VERIFIER_FAILED, left=left))
+    assert "skill versions: 1" in text and text.startswith("Not finished (verifier_failed)")
+
+
+def test_contact_names_are_named_as_not_reached_in_the_chat_scopes() -> None:
+    """`entities.display_name` stays after an erasure; the owner is told."""
+    for kind in (fp.ScopeKind.CHAT, fp.ScopeKind.CHAT_OF_SOURCE, fp.ScopeKind.CONNECTION):
+        assert fp.NotReached.CONTACT_NAMES in fp._NOT_REACHED_BY_SCOPE[kind]  # pyright: ignore[reportPrivateUsage]
+        assert "names you confirmed" in fp.render_preview(full_preview(kind, fp.ManifestState.NOW))
+    assert fp.NotReached.CONTACT_NAMES not in fp._NOT_REACHED_BY_SCOPE[fp.ScopeKind.NOTE]  # pyright: ignore[reportPrivateUsage]
+
+
+def test_an_empty_preview_never_prints_zero_of_zero_and_never_claims_an_erasure() -> None:
+    empty = fp.ErasurePreview(
+        fp.ScopeKind.CHAT, {}, {}, (fp.NotReached.BACKUPS,), fp.ManifestState.NOW, NOW
+    )
+    failed = fp.render_outcome(
+        fp.ForgetOutcome(empty, ReadBack({}, {}, 0, None), ErrorCategory.SOURCE_UNAVAILABLE, NOW)
+    )
+    assert "0 of 0" not in failed and failed.startswith(
+        "Not finished (source_unavailable): the erasure"
+    )
+    arrived = fp.render_outcome(fp.ForgetOutcome(empty, ReadBack({}, {}, 2, None), None, NOW))
+    assert "Erased on" not in arrived and arrived.startswith("After the erasure (2026-11-28):")
+    assert "2 messages arrived meanwhile" in arrived
+
+
+def test_a_too_long_line_is_refused_before_anything_runs() -> None:
+    """Review 4: the check the runners make first."""
+    fp.check_report_strings(fp.ScopeKind.CHAT, fp.CONFIRM_CHAT, fp.AGAIN_CHAT)
+    with pytest.raises(PaError) as caught:
+        fp.check_report_strings(fp.ScopeKind.CHAT, again="x" * 2000)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    with pytest.raises(PaError):
+        fp.check_report_strings(fp.ScopeKind.NOTE, confirm="y" * 2000)

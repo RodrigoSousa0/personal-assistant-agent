@@ -82,6 +82,7 @@ class NotReached(StrEnum):
     SOURCE_MESSAGE = "source_message"
     HELD_CONFIRMATIONS = "held_confirmations"
     CHAT_NAMES = "chat_names"
+    CONTACT_NAMES = "contact_names"
     BRIDGE_LOG = "bridge_log"
     REBUILT_CACHES = "rebuilt_caches"
 
@@ -91,6 +92,7 @@ _NOT_REACHED_BY_SCOPE: dict[ScopeKind, tuple[NotReached, ...]] = {
         NotReached.BACKUPS,
         NotReached.TELEGRAM_COPY,
         NotReached.EXPORTS,
+        NotReached.CONTACT_NAMES,
         NotReached.HELD_CONFIRMATIONS,
         NotReached.REBUILT_CACHES,
     ),
@@ -98,6 +100,7 @@ _NOT_REACHED_BY_SCOPE: dict[ScopeKind, tuple[NotReached, ...]] = {
         NotReached.BACKUPS,
         NotReached.CHAT_NAMES,
         NotReached.BRIDGE_LOG,
+        NotReached.CONTACT_NAMES,
         NotReached.HELD_CONFIRMATIONS,
         NotReached.REBUILT_CACHES,
     ),
@@ -109,6 +112,7 @@ _NOT_REACHED_BY_SCOPE: dict[ScopeKind, tuple[NotReached, ...]] = {
     ),
     ScopeKind.CONNECTION: (
         NotReached.BACKUPS,
+        NotReached.CONTACT_NAMES,
         NotReached.HELD_CONFIRMATIONS,
         NotReached.REBUILT_CACHES,
     ),
@@ -292,11 +296,17 @@ def _forget_chat_reach(store: Store, ctx: TrustedContext) -> ErasureReach:
 
 
 def preview_forget_chat(
-    store: Store, ctx: TrustedContext, *, held: Held | None = None, now: datetime | None = None
+    store: Store,
+    ctx: TrustedContext,
+    *,
+    held: Held | None = None,
+    now: datetime | None = None,
+    confirm: str | None = None,
 ) -> ErasurePreview:
     """`/forget chat`: every retained owner chat message and what is built from it, plus the two
     owner-wide sweeps `forget_chat` runs even when there is no message left."""
     require_owner_channel(ctx)
+    check_report_strings(ScopeKind.CHAT, confirm=confirm)
     reach = _forget_chat_reach(store, ctx)
     return _preview(
         store,
@@ -329,10 +339,12 @@ def preview_erase_chat(
     *,
     held: Held | None = None,
     now: datetime | None = None,
+    confirm: str | None = None,
 ) -> ErasurePreview:
     """`john sources exclude <chat> --forget` for one connection: every retained message of the
     chat (`erase_chat`) and what is built from it."""
     require_owner_channel(ctx)
+    check_report_strings(ScopeKind.CHAT_OF_SOURCE, confirm=confirm)
     reach = _erase_chat_reach(store, ctx, chat)
     scope = ErasureScope(ScopeKind.CHAT_OF_SOURCE, chat.connection_id, chat.resource_id)
     return _preview(
@@ -348,11 +360,13 @@ def preview_forget_note(
     *,
     held: Held | None = None,
     now: datetime | None = None,
+    confirm: str | None = None,
 ) -> ErasurePreview:
     """Forgetting one note. An unknown note is `invalid_input`, as `OwnerNotes.forget` says. `notes`
     gives the history selections `forget` itself uses and must belong to `store`; this module does
     not import `pa.memory.notes`, which `tests/policy/test_evaluation_closure.py` keeps out of
     what `pa.evaluation` reaches."""
+    check_report_strings(ScopeKind.NOTE, confirm=confirm)
     reach = _read(store, _note_reach(store, ctx, notes, note_id))
     return _preview(
         store,
@@ -372,10 +386,12 @@ def preview_forget_connection(
     *,
     held: Held | None = None,
     now: datetime | None = None,
+    confirm: str | None = None,
 ) -> ErasurePreview:
     """Forgetting a connection (`set_connection_state(..., FORGOTTEN)`). A reader only: no command
     runs it (D6)."""
     require_owner_channel(ctx)
+    check_report_strings(ScopeKind.CONNECTION, confirm=confirm)
     reach = _read(store, lambda conn: reach_of_connection(conn, ctx, connection_id))
     return _preview(
         store,
@@ -432,10 +448,14 @@ def forget_chat_checked(
     *,
     held: Held | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    confirm: str | None = None,
+    again: str | None = None,
 ) -> ForgetOutcome:
     """`/forget chat confirm`: preview again (a message stored since the ask is erased and
-    counted), run `OwnerProfile.forget_chat` unchanged, read back."""
+    counted), run `OwnerProfile.forget_chat` unchanged, read back. `confirm` and `again` are the
+    lines the caller will print; they are checked against the worst case before anything runs."""
     require_owner_channel(ctx)
+    check_report_strings(ScopeKind.CHAT, confirm, again)
     reach = _forget_chat_reach(store, ctx)
     preview = _preview(
         store, ctx, reach, ScopeKind.CHAT, ErasureScope(ScopeKind.CHAT), held, clock()
@@ -458,10 +478,13 @@ def erase_chat_checked(
     *,
     held: Held | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    confirm: str | None = None,
+    again: str | None = None,
 ) -> ForgetOutcome:
     """`john sources exclude <chat> --forget` for one connection: preview again, `erase_chat`
-    unchanged, read back."""
+    unchanged, read back. The caller's lines are checked before anything runs."""
     require_owner_channel(ctx)
+    check_report_strings(ScopeKind.CHAT_OF_SOURCE, confirm, again)
     reach = _erase_chat_reach(store, ctx, chat)
     scope = ErasureScope(ScopeKind.CHAT_OF_SOURCE, chat.connection_id, chat.resource_id)
     preview = _preview(store, ctx, reach, ScopeKind.CHAT_OF_SOURCE, scope, held, clock())
@@ -487,11 +510,14 @@ def forget_note_checked(
     turn_id: str,
     held: Held | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    confirm: str | None = None,
+    again: str | None = None,
 ) -> ForgetOutcome:
     """A note forget: preview again, `OwnerNotes.forget` unchanged, read back. Personal data is
     never forgotten without the deletion record (a restored backup would bring the note back), so
     in personal mode with no manifest attached this refuses before anything changes, as the memory
-    view's `_NO_MANIFEST` does."""
+    view's `_NO_MANIFEST` does. The caller's lines are checked before anything runs."""
+    check_report_strings(ScopeKind.NOTE, confirm, again)
     if ctx.mode is RuntimeMode.PERSONAL and store.deletion_manifest is None:
         raise PaError(
             ErrorCategory.SOURCE_UNAVAILABLE,
@@ -562,6 +588,7 @@ _GROUPS: tuple[tuple[str, tuple[tuple[ErasureStore, str], ...]], ...] = (
             (ErasureStore.PAGES_ERASED, "pages"),
             (ErasureStore.CHAT_SKILLS, "skills I wrote"),
             (ErasureStore.SKILLS_SUSPENDED, "skills off"),
+            (ErasureStore.SKILL_VERSIONS, "skill versions"),
         ),
     ),
     (
@@ -602,6 +629,7 @@ _NOT_REACHED_WORDS = {
     NotReached.SOURCE_MESSAGE: "the note's source message",
     NotReached.HELD_CONFIRMATIONS: "app confirmations",
     NotReached.CHAT_NAMES: "saved chat names",
+    NotReached.CONTACT_NAMES: "names you confirmed",
     NotReached.BRIDGE_LOG: "the bridge log",
     NotReached.REBUILT_CACHES: "prepared work (rebuilt)",
 }
@@ -751,7 +779,12 @@ def render_outcome(
     note = preview.kind is ScopeKind.NOTE
     tail: list[str] = []
     if outcome.failure is None:
-        head = [f"Forgot 1 note on {day}:" if note else f"Erased on {day}:"]
+        if note:
+            head = [f"Forgot 1 note on {day}:"]
+        elif preview.empty:
+            head = [f"After the erasure ({day}):"]  # nothing was listed, so nothing is claimed
+        else:
+            head = [f"Erased on {day}:"]
         body = _store_lines(_erased_counts(outcome))
         manifest = _manifest_line(preview)
         if manifest:
@@ -769,10 +802,16 @@ def render_outcome(
         else:
             total = preview.count(ErasureStore.MESSAGES)
             still = outcome.left.get(ErasureStore.MESSAGES, 0)
-            head = [
-                f"Not finished ({outcome.failure.value}): {total - still} of {total} messages "
-                f"erased; {still} still stored" + built.format("them")
-            ]
+            if total:
+                head = [
+                    f"Not finished ({outcome.failure.value}): {total - still} of {total} "
+                    f"messages erased; {still} still stored" + built.format("them")
+                ]
+            else:
+                head = [
+                    f"Not finished ({outcome.failure.value}): the erasure could not finish"
+                    + built.format("them")
+                ]
     if back.stored_since_preview and not note:
         tail.append(f"{back.stored_since_preview} messages arrived meanwhile and are stored.")
     elif outcome.failure is None and not back.left:
@@ -786,6 +825,41 @@ def render_outcome(
     if again_line and (outcome.failure is not None or back.stored_since_preview):
         tail.append(again_line)
     return _fit(head, body, tail, limit)
+
+
+def _worst_preview(kind: ScopeKind, manifest: ManifestState) -> ErasurePreview:
+    big = 9_999_999
+    return ErasurePreview(
+        kind=kind,
+        counts={s: big for s in ErasureStore},
+        kept={r: big for r in KeptReason},
+        not_reached=tuple(NotReached),
+        manifest=manifest,
+        computed_at=datetime.now(UTC),
+        held_confirmations=big,
+    )
+
+
+def check_report_strings(
+    kind: ScopeKind, confirm: str | None = None, again: str | None = None
+) -> None:
+    """Refuse (`invalid_input`) a confirm or again line that cannot fit beside the worst-case report
+    of this scope. Runs before an erasure so the report that follows it can always be written: a
+    line too long would otherwise raise after the data was gone."""
+    try:
+        for state in ManifestState:
+            preview = _worst_preview(kind, state)
+            render_preview(preview, confirm)
+            back = ReadBack(
+                {s: 9_999_999 for s in ErasureStore},
+                {r: 9_999_999 for r in KeptReason},
+                9_999_999,
+                True,
+            )
+            worst = ForgetOutcome(preview, back, ErrorCategory.VERIFIER_FAILED, preview.computed_at)
+            render_outcome(worst, again)
+    except ValueError as exc:
+        raise PaError(ErrorCategory.INVALID_INPUT, "a report line is too long to print") from exc
 
 
 # --- the app ------------------------------------------------------------------------------------

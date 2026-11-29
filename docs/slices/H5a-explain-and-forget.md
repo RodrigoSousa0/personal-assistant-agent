@@ -840,6 +840,15 @@ scope × store table with the preview count and the oracle count side by side; t
 - **13 Traceability:** Part A is stated as merged at `8f770e3`.
 - **Commands (real tails, one group at a time):** `ruff check .` exit 0; `ruff format --check .` 1147 files already formatted; `pyright` 0 errors; B1 files plus the registry: `136 passed`; `tests/integration -k "erasure or forget or retention or retract or notes or memory or deletion_manifest or skill"`: `961 passed, 2 skipped`; `tests/unit tests/policy`: `1 failed, 7094 passed` (the failure was an `owner_visible=True` literal in the new refusal, removed; `test_owner_visible_errors` plus the preview tests then `83 passed`). The contract group was skipped as asked.
 
+#### Review fixes, round 2 (Part B1, third commit)
+
+- **Skill versions shown:** "skill versions" is in the memory group; `test_every_counted_store_is_named_by_some_group` fails when a counted store has no line; `test_a_surviving_skill_version_is_named_in_the_report`.
+- **Excluded-tables oracle not vacuous:** the world now holds rows in `obligation_events`, `obligation_links`, `window_events`, `event_routes`, `sent_messages`, `owner_command_receipts`, `source_retractions`, `feedback_receipts` and `mcp_servers` (the retraction is seeded before the actions, because a retraction cancels every unsent notice). The test asserts the tables with no row before the erasure are exactly `UNSEEDED` (33, each with a reason: written only by the erasure trigger, or too heavy to seed), so those read as unchecked; every other excluded table held rows.
+- **Edge reports:** an empty preview whose erasure raised says "the erasure could not finish" (no "0 of 0"); an empty preview with messages arriving afterwards opens with "After the erasure (date):", not "Erased on".
+- **No report lost after the data is gone:** `check_report_strings(kind, confirm, again)` renders the worst case of the scope with the caller's lines and raises `invalid_input` before anything runs; every preview takes `confirm=` and every `*_checked` runner `confirm=` and `again=`. `test_a_too_long_report_line_refuses_before_any_row_changes` (all four previews and three runners, rows unchanged).
+- **Contact names:** `NotReached.CONTACT_NAMES` ("names you confirmed") in the chat, chat-of-source and connection scopes, pinned in a render test.
+- **Commands (one group at a time):** B1 files plus the registry test `142 passed`; `tests/unit tests/policy` `7100 passed, 140 skipped` (whole group, exit 0); `ruff check .` passes; `ruff format --check .` 1147 files already formatted; `pyright` 0 errors.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

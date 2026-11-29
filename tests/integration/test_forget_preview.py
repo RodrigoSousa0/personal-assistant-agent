@@ -886,3 +886,33 @@ def test_every_scope_renders_without_text_in_its_preview_and_outcome(tmp_path: P
                 assert word not in text, (scope.name, word)
         _only_closed_values(preview, scope.name)
         _only_closed_values(outcome, scope.name)
+
+
+def test_a_too_long_report_line_refuses_before_any_row_changes(tmp_path: Path) -> None:
+    """Review 4: `render_outcome` runs after the erasure, so a caller's line that cannot fit is
+    refused up front with `invalid_input`, every row unchanged, in the previews and the runners."""
+    world = build_world(tmp_path / "w.db")
+    before = snapshot(world.store, OWNER)
+    long = "z" * 2000
+    chat = fp.ChatRef(ConnectionId(WA), CHAT_A)
+    calls = (
+        lambda: fp.forget_chat_checked(world.store, world.ctx, profile_of(world), again=long),
+        lambda: fp.forget_chat_checked(world.store, world.ctx, profile_of(world), confirm=long),
+        lambda: fp.erase_chat_checked(world.store, world.ctx, chat, again=long),
+        lambda: fp.forget_note_checked(
+            world.store, world.ctx, notes_of(world), "note_free", turn_id="t", again=long
+        ),
+        lambda: fp.preview_forget_chat(world.store, world.ctx, confirm=long),
+        lambda: fp.preview_erase_chat(world.store, world.ctx, chat, confirm=long),
+        lambda: fp.preview_forget_note(
+            world.store, world.ctx, notes_of(world), "note_free", confirm=long
+        ),
+        lambda: fp.preview_forget_connection(
+            world.store, world.ctx, ConnectionId(WA), confirm=long
+        ),
+    )
+    for call in calls:
+        with pytest.raises(PaError) as caught:
+            call()
+        assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert snapshot(world.store, OWNER) == before

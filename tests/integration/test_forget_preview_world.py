@@ -47,6 +47,7 @@ from tests.integration.forget_world import (
     OTHER,
     OWNER,
     STORE_OF_TABLE,
+    UNSEEDED,
     WA,
     Snapshot,
     World,
@@ -219,6 +220,13 @@ def test_an_excluded_table_changes_only_by_cascade_or_not_at_all(
     bookkeeping or cascade of a mapped store that is non-zero in this scope (or, for the
     connection's own tables, in the connection scope). `EXCLUDED_TABLES` is read here."""
     run = reach_and_oracle(tmp_path, scope)
+    # A table can only prove "unchanged" if it held rows: the ones that hold none are named, with
+    # their reason, in UNSEEDED and read as unchecked; the list must match the world exactly.
+    empty = {t for t in EXCLUDED_TABLES if not run.before_a.get(t)}
+    assert empty == set(UNSEEDED), sorted(empty ^ set(UNSEEDED))
+    assert all(UNSEEDED.values())
+    checked = set(EXCLUDED_TABLES) - set(UNSEEDED)
+    assert {"obligation_events", "sent_messages", "owner_command_receipts"} <= checked
     changed: dict[str, str] = {}
     for table, (reason, causes) in EXCLUDED_TABLES.items():
         if run.before_a.get(table) == run.after_a.get(table):
