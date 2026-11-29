@@ -13,6 +13,8 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+
 from pa.core.ids import OwnerId
 from pa.core.models import ObligationState
 from pa.db.codec import to_text
@@ -665,3 +667,30 @@ def build_flagship(w: World) -> tuple[str, str]:
     add_receipt(w, "rcpt_move", action_id, minutes=845)
     close_with_receipt(w, "rcpt_move", minutes=850)
     return action_id, str(proposed.proposal.payload_hash)
+
+
+# --- watching the reader --------------------------------------------------------------------------
+
+
+def trace_readers(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[Any]]:
+    """Make every `Database.reader()` connection record the statements it runs and keep itself,
+    so a test can look at what a build executed and at each connection's `total_changes`, read
+    just before it closes. Returns both lists."""
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+
+    from pa.db.connection import Database
+
+    statements: list[str] = []
+    changes: list[int] = []
+    original = Database.reader
+
+    @contextmanager
+    def traced(self: Database) -> Iterator[Any]:
+        with original(self) as conn:
+            conn.set_trace_callback(statements.append)
+            yield conn
+            changes.append(conn.total_changes)
+
+    monkeypatch.setattr(Database, "reader", traced)
+    return statements, changes

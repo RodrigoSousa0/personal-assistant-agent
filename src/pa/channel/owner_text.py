@@ -938,6 +938,7 @@ LABELS: dict[str, dict[str, str]] = {
         # H4a: the words of the follow-through trail (Telegram short form).
         "tr_trail": "Trail",
         "tr_entry": "entry",
+        "tr_unavailable": "Trail unavailable",
         "tr_time_out_of_range": "time out of range",
         "tr_entries": "entries",
         "tr_earlier": "earlier",
@@ -1281,6 +1282,7 @@ LABELS: dict[str, dict[str, str]] = {
         # H4a: the words of the follow-through trail (Telegram short form).
         "tr_trail": "Percurso",
         "tr_entry": "entrada",
+        "tr_unavailable": "Percurso indisponível",
         "tr_time_out_of_range": "hora fora do intervalo",
         "tr_entries": "entradas",
         "tr_earlier": "anteriores",

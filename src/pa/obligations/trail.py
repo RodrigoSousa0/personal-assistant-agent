@@ -537,6 +537,12 @@ class _Read:
     unread: int = 0
     complete: bool = True
 
+    def at_least(self, missing: int) -> None:
+        """Mark the build incomplete with at least `missing` unread, without adding to what a
+        table already counted: the same revisions can be missed by two reads."""
+        self.unread = max(self.unread, missing)
+        self.complete = False
+
     def short(self, missing: int) -> None:
         self.unread += max(missing, 1)
         self.complete = False
@@ -832,6 +838,9 @@ def _text_state(
         return TextState.SOURCE_REMOVED, None
     if not row["has_body"]:
         return TextState.DROPPED, None
+    if minimal:
+        # Stored facts only: a minimal build reads no body and runs no evidence check.
+        return TextState.KEPT, None
     try:
         event, _ = validate_evidence(conn, ctx, ref, publishing=False)
         body = conn.execute(
@@ -843,7 +852,7 @@ def _text_state(
         span = ref.quote(body["body"])
     except PaError:
         return TextState.UNQUOTABLE, None
-    return TextState.KEPT, None if minimal else clean_quote(span)
+    return TextState.KEPT, clean_quote(span)
 
 
 # --- runs -----------------------------------------------------------------------------------------
@@ -970,6 +979,9 @@ def _attempt_episodes(
     possible key of every revision would have (a failed attempt keeps no claim)."""
     episodes: dict[str, tuple[int, int]] = {}
     first_revision = max(revision - read.cap + 1, 1)
+    if first_revision > 1:
+        # The older revisions' attempts are not looked for: say so instead of claiming all.
+        read.at_least(first_revision - 1)
     for rev in range(first_revision, revision + 1):
         for attempt in range(1, MAX_PREPARE_ATTEMPTS + 2):
             key = request_key(obligation_id, rev, attempt)

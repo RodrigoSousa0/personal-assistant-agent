@@ -1221,11 +1221,9 @@ class OwnerCommandHandler:
         # The follow-through trail (H4a): code phrases only, never a quote, a title or a step
         # text, so the minimal mode (which drops only the next-step line) stays safe.
         # `minimal=True` means no source body is read for it at all.
-        trail = build_trail(services.store, ctx, obligation.obligation_id, now, minimal=True)
         handle = task_handle(obligation.obligation_id)
-        if trail is not None:
-            room = TRAIL_REPLY_BUDGET - builder.length - len(f"\n\n{handle}")
-            _add_trail(builder, trail, room)
+        room = TRAIL_REPLY_BUDGET - builder.length - len(f"\n\n{handle}")
+        builder.append(_trail_block(services.store, ctx, obligation.obligation_id, now, room))
         builder.add("\n\n").add(handle, Mark.CODE)
         return _styled_result(builder.build())
 
@@ -1645,11 +1643,32 @@ def _trail_unrecorded(trail: Trail) -> str:
     return f"\n\u2022 {label('tr_not_recorded')}: {words}"
 
 
+# What an unexpected stored value can raise while the trail is built or worded. A `PaError`
+# (permission_denied, for one) is not in this list and still propagates.
+_TRAIL_FAILURES = (ValueError, KeyError, LookupError, OverflowError)
+
+
+def _trail_block(
+    store: Store, ctx: TrustedContext, obligation_id: str, now: datetime, room: int
+) -> Styled:
+    """The trail block of `/why`, or one "trail unavailable" line when a stored value the code
+    did not expect breaks it: the rest of the reply must still answer."""
+    block = StyledBuilder()
+    try:
+        trail = build_trail(store, ctx, obligation_id, now, minimal=True)
+        if trail is not None:
+            _add_trail(block, trail, room)
+    except _TRAIL_FAILURES:
+        return StyledBuilder().add("\n\n" + label("tr_unavailable")).build()
+    return block.build()
+
+
 def _add_trail(builder: StyledBuilder, trail: Trail, room: int) -> None:
     """The trail block: a head, a count of what is left out, as many of the newest entries as
     fit in `room` characters (the reply budget minus everything else), and the roles that keep no
     record. It fits by construction, and the count of what it leaves out is exact, so
-    `clip_reply` never has to cut it."""
+    `clip_reply` never has to cut it. When `room` cannot hold even the head and the last line,
+    nothing is added."""
     lines = [_trail_line(entry) for entry in reversed(trail.entries)]  # newest first
     total = len(trail.entries) + trail.omitted
     at_least = "" if trail.complete else f"{label('tr_at_least')} "
@@ -1664,6 +1683,8 @@ def _add_trail(builder: StyledBuilder, trail: Trail, room: int) -> None:
         left = total - shown
         return f"\n… {at_least}{left} {label('tr_earlier')}" if shown and left else ""
 
+    if len(head(0)) + len(unrecorded) > room:
+        return  # not even the smallest block fits: leave it out, never let the reply be clipped
     used = [0]
     for line in lines:
         used.append(used[-1] + len(line.text))

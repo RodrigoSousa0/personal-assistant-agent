@@ -9,6 +9,7 @@ names the defect it catches.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -82,6 +83,7 @@ from tests.integration.trail_support import (
     many,
     run_sql,
     set_obligation,
+    trace_readers,
 )
 
 NOW = datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
@@ -320,11 +322,14 @@ def test_roles_come_from_labels_and_a_digest_run_or_unknown_label_is_never_guess
 # --- 5. read only -------------------------------------------------------------------------------
 
 
-def test_building_never_writes_and_survives_a_writer_holding_the_lock(w: World) -> None:
+def test_building_never_writes_and_survives_a_writer_holding_the_lock(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """*Catches: a hidden write in a read path.* The database's change counter does not move,
     and a second connection holding `BEGIN IMMEDIATE` does not block the build."""
     add_run(w, "run_triage", "triage-v1.3", window_id="win_1", minutes=1)
     add_action(w, "act_notice", task_ref=w.obligation_id, minutes=3)
+    _, changes = trace_readers(monkeypatch)
     other = connect(w.store.db.path)
     try:
         before = other.execute("PRAGMA data_version").fetchone()[0]
@@ -336,6 +341,7 @@ def test_building_never_writes_and_survives_a_writer_holding_the_lock(w: World) 
         other.close()
     assert trail.entries
     assert before == after
+    assert changes and all(count == 0 for count in changes)
 
 
 # --- 13. unknown is never sent ------------------------------------------------------------------
@@ -798,3 +804,47 @@ def test_the_owners_own_message_names_its_interface(w: World) -> None:
     assert sources["evt_owner_0"].interface is OwnerInterface.TELEGRAM
     assert sources["evt_owner_1"].interface is OwnerInterface.TERMINAL
     assert sources["evt_owner_2"].interface is OwnerInterface.APP
+
+
+# --- review fixes -------------------------------------------------------------------------------
+
+
+def test_a_minimal_build_decides_from_stored_facts_and_reads_no_body(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Catches: a body read for a build that shows no words.* A minimal build runs no statement
+    that selects `body` and never calls `validate_evidence`; a full build still quotes."""
+    import pa.obligations.trail as module
+
+    statements, _ = trace_readers(monkeypatch)
+    real = module.validate_evidence
+    calls: list[int] = []
+
+    def counting(*args: object, **kwargs: object) -> object:
+        calls.append(1)
+        return real(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+
+    monkeypatch.setattr(module, "validate_evidence", counting)
+
+    minimal = trail_of(w, minimal=True)
+
+    reads_body = [x for x in statements if re.search(r"\bSELECT\s+body\b", x, re.IGNORECASE)]
+    assert reads_body == [] and calls == []
+    source = of_kind(minimal, SourceEntry)[0]
+    assert source.text.value == "kept" and source.quote is None
+
+    full = trail_of(w, minimal=False)
+
+    assert calls and any(re.search(r"\bSELECT\s+body\b", x, re.IGNORECASE) for x in statements)
+    assert of_kind(full, SourceEntry)[0].quote == "Synth"
+
+
+def test_the_attempt_window_that_misses_revision_one_makes_the_trail_incomplete(w: World) -> None:
+    """*Catches: a claim of completeness after the walk over revisions stopped short.*"""
+    set_obligation(w, revision=60)
+
+    short = trail_of(w, read_cap=10)
+    whole = trail_of(w)
+
+    assert short.complete is False and short.omitted >= 50
+    assert whole.complete is True and whole.omitted == 0

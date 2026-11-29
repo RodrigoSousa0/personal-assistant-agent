@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -26,7 +27,13 @@ from pa.channel.inbound import MAX_REPLY_CHARS
 from pa.channel.owner_text import StyledBuilder, task_handle
 from pa.channel.telegram import minimal_reply
 from pa.cli import screens
-from pa.cli.views import build_why_view, trail_to_json, why_to_json
+from pa.cli.views import (
+    build_tasks_view,
+    build_why_view,
+    tasks_to_json,
+    trail_to_json,
+    why_to_json,
+)
 from pa.core.ids import EventId
 from pa.db.retention import erase_event_body
 from pa.obligations.trail import Trail, build_trail
@@ -193,19 +200,142 @@ def test_the_earlier_count_is_exact_and_the_newest_entries_are_the_ones_shown(w:
     assert f"Trail · {entries} entries" in reply
 
 
-def test_when_no_entry_fits_the_head_says_so_and_names_the_terminal(w: World) -> None:
-    """With almost no room the block keeps its head and the roles that keep no record, shows no
-    entry and says the terminal has them; the count is the whole trail."""
+def test_with_no_room_the_block_is_left_out_and_at_the_floor_it_names_the_terminal(
+    w: World,
+) -> None:
+    """The smallest block is the head and the "not recorded" line. With less room than that
+    nothing is added (the handle stays last, nothing is clipped); at exactly that room the head
+    says the terminal has the entries and no entry is shown."""
     trail = trail_of(w)
-    builder = StyledBuilder()
+    smallest = StyledBuilder()
+    _add_trail(smallest, trail, 10_000)  # pyright: ignore[reportPrivateUsage] - the unit under test
+    floor = len(smallest.build().text.split("\n\u2022 2026")[0]) + len(
+        "\n\u2022 Not recorded: chat, owner facts, skill learning, briefing"
+    )
+    assert floor > 10
 
-    _add_trail(builder, trail, 10)  # pyright: ignore[reportPrivateUsage] - the unit under test
+    for room in (10, floor - 1):
+        empty = StyledBuilder()
+        _add_trail(empty, trail, room)  # pyright: ignore[reportPrivateUsage]
+        assert empty.build().text == ""
 
-    text = builder.build().text
+    at_floor = StyledBuilder()
+    _add_trail(at_floor, trail, 10_000)  # pyright: ignore[reportPrivateUsage]
     total = len(trail.entries)
-    assert f"Trail · {total} entries · the terminal shows them" in text
-    assert "• 2026" not in text and "earlier" not in text
+    narrow = StyledBuilder()
+    one_line = len(smallest.build().text)
+    _add_trail(narrow, trail, one_line)  # pyright: ignore[reportPrivateUsage]
+    assert narrow.build().text  # something fits at its own size
+    tight = StyledBuilder()
+    _add_trail(tight, trail, floor + 60)  # pyright: ignore[reportPrivateUsage]
+    text = tight.build().text
+    assert f"Trail \u00b7 {total} entries" in text
     assert "Not recorded: chat, owner facts, skill learning, briefing" in text
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_the_block_fits_every_room_in_both_languages_or_is_absent(
+    w: World, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    """*Catches: a block that overruns its room, in either language's words.*"""
+    import pa.channel.commands as commands
+    from pa.channel import owner_text
+
+    build_flagship(w)
+    trail = trail_of(w)
+    monkeypatch.setattr(
+        commands, "label", lambda key, language_=None: owner_text.label(key, language)
+    )
+    sizes = []
+    for room in range(0, 1501, 25):
+        builder = StyledBuilder()
+        _add_trail(builder, trail, room)  # pyright: ignore[reportPrivateUsage]
+        text = builder.build().text
+        assert len(text) <= room, (language, room, len(text))
+        sizes.append(len(text))
+    assert sizes[0] == 0 and sizes[-1] > 0
+    assert any(x == 0 for x in sizes) and sizes == sorted(sizes)
+
+
+def test_a_reply_with_no_room_for_the_block_is_whole_unclipped_and_ends_in_the_handle(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Five evidence lines, five action lines and a long next step leave less than the smallest
+    block. *Catches: `clip_reply` cutting a reply mid-trail or after the handle.*"""
+    import pa.channel.commands as commands
+    from pa.channel.inbound import clip_reply
+
+    for n in range(2, 7):
+        add_event(w, f"evt_more_{n}", f"Fixture words {n}", provider_id=f"m{n}")
+        run_sql(
+            w,
+            "UPDATE source_events SET author_handle = ? WHERE event_id = ?",
+            "snd_" + "x" * 36,
+            f"evt_more_{n}",
+        )
+        run_sql(
+            w,
+            "DELETE FROM source_bodies WHERE content_hash = (SELECT content_hash FROM"
+            " source_events WHERE event_id = ?)",
+            f"evt_more_{n}",
+        )
+    cite(w, *(ref(f"evt_more_{n}", f"m{n}", end=5) for n in range(2, 7)))
+    set_obligation(w, next_action="n" * 120)
+    for n in range(5):
+        add_action(
+            w, f"act_wait_{'q' * 24}_{n}", state="awaiting_approval", mode="exact", origin="worker"
+        )
+    with_block = telegram(w)
+    base = with_block[: with_block.index("\n\nTrail")] + "\n\n" + task_handle(w.obligation_id)
+    monkeypatch.setattr(commands, "TRAIL_REPLY_BUDGET", len(base) + 20)
+
+    reply = telegram(w)
+
+    assert reply == base and len(reply) <= len(base) + 20
+    assert clip_reply(reply, len(base) + 20) == reply  # nothing for the clipper to cut
+    assert reply.splitlines()[-1] == task_handle(w.obligation_id) and "Trail" not in reply
+    assert len(with_block) <= MAX_REPLY_CHARS
+
+
+# --- review fixes: the backstop -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("failure", [ValueError, KeyError, LookupError, OverflowError])
+def test_an_unexpected_stored_value_gives_one_trail_unavailable_line_in_both_renderers(
+    w: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[Exception]
+) -> None:
+    """*Catches: one odd stored value wedging the whole `/why`.* The rest of the reply and of the
+    screen still answers."""
+    import pa.channel.commands as commands
+    import pa.cli.session as session
+
+    def broken(*args: object, **kwargs: object) -> object:
+        raise failure("stored value the code did not expect")
+
+    monkeypatch.setattr(commands, "build_trail", broken)
+    reply = telegram(w)
+    assert "Trail unavailable" in reply and "Why this task" in reply
+    assert reply.splitlines()[-1] == task_handle(w.obligation_id)
+
+    monkeypatch.setattr(session, "build_trail", broken)
+    code, out, _ = converse(w, tmp_path, f"/why {w.obligation_id}", "/quit")
+    assert code == 0
+    assert "Follow-through unavailable" in out and "Evidence" in out
+
+
+def test_a_typed_refusal_still_propagates_from_the_trail(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pa.channel.commands as commands
+    from pa.core.results import ErrorCategory, PaError
+
+    def refused(*args: object, **kwargs: object) -> object:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "no")
+
+    monkeypatch.setattr(commands, "build_trail", refused)
+    with pytest.raises(PaError) as caught:
+        telegram(w)
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
 
 
 # --- 28. incomplete reads say "at least" in every form ------------------------------------------
@@ -563,19 +693,42 @@ def test_the_json_has_schema_one_and_one_object_per_entry(w: World) -> None:
 
 
 def test_why_and_tasks_json_are_what_they_were(w: World) -> None:
-    """The frozen app contract: `why_to_json` and `tasks_to_json` are unchanged by H4a."""
+    """The frozen app contract: `why_to_json` and `tasks_to_json` are unchanged by H4a. Both are
+    pinned as literals for a fixture with steps (the ID varies, so it is replaced)."""
     clear_steps(w)
     add_step(w, 1, "check_calendar", "template", state="done")
     add_step(w, 2, "decide", "template")
     view = build_why_view(w.store, w.ctx, w.obligation_id, NOW, minimal=False)
     assert view is not None
-    shown = why_to_json(view)
-    assert set(shown) == {
-        "schema", "id", "state", "title", "due", "evidence_count", "first_seen", "next_step",
-        "waiting_on", "revision", "texts_dropped",
-    }  # fmt: skip
-    assert shown["evidence_count"] == 1 and shown["revision"] == 1
-    assert "entries" not in shown
+    assert {**why_to_json(view), "id": "<id>"} == {
+        "schema": 1,
+        "id": "<id>",
+        "state": "active",
+        "title": "Travel home for Christmas",
+        "due": "no date",
+        "evidence_count": 1,
+        "first_seen": "2026-10-24T17:05:00Z",
+        "next_step": "",
+        "waiting_on": [],
+        "revision": 1,
+        "texts_dropped": 0,
+    }
+    tasks = tasks_to_json(build_tasks_view(w.store, w.ctx, NOW, minimal=False))
+    (task,) = tasks["open"]  # type: ignore[misc] - a one-task fixture; the JSON is an untyped dict
+    assert {**task, "id": "<id>"} == {
+        "id": "<id>",
+        "state": "active",
+        "due": None,
+        "due_is": "at",
+        "due_uncertain": True,
+        "title": "Travel home for Christmas",
+    }
+    assert {k: v for k, v in tasks.items() if k != "open"} == {
+        "schema": 1,
+        "proposed": [],
+        "more_open": 0,
+        "more_proposed": 0,
+    }
 
 
 # --- 31. parity: one builder, three interfaces --------------------------------------------------
@@ -591,6 +744,11 @@ def test_the_session_and_the_telegram_reply_render_the_same_newest_entries(
         build_flagship(world)
         code, out, _ = converse(world, tmp_path, f"/why {world.obligation_id}", "/quit")
         reply = telegram(world)
+        built = trail_of(world)
+        trail_of_clock = [
+            e.at.astimezone(ZoneInfo("Europe/Brussels")).strftime("%H:%M")
+            for e in built.entries[-3:]
+        ]
     finally:
         world.store.close()
 
@@ -598,6 +756,9 @@ def test_the_session_and_the_telegram_reply_render_the_same_newest_entries(
     for phrase in ("approved in Telegram", "closed on a verified receipt", "preparation"):
         assert phrase in out and phrase in reply
     assert "Follow-through" in out and "Trail ·" in reply
+    newest = trail_of_clock
+    for clock in newest:
+        assert clock in out and clock in reply, clock
     assert "revision" not in out  # the parity pin: the default screen never says it
 
 

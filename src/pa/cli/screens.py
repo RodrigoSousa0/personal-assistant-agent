@@ -674,6 +674,7 @@ _TRAIL_GAPS = {
     "skill_learner": "skill learning",
     "briefer": "briefing",
 }
+_TRAIL_UNAVAILABLE = "Follow-through unavailable: a stored value could not be read."
 _TRAIL_NOT_RECORDED = {
     "link_author": "who wrote each link",
     "step_history": "a step's earlier states",
@@ -877,6 +878,12 @@ def _trail_closure(entry: ClosureEntry) -> str:
         if entry.phase is not None:
             words += f" \u00b7 {_TRAIL_PHASES[entry.phase]}"
     return words
+
+
+def draw_trail_unavailable(ui: Ui) -> None:
+    """One line in place of the trail when a stored value the code did not expect broke it."""
+    ui.blank()
+    ui.para(_TRAIL_UNAVAILABLE, indent=2, muted=True)
 
 
 def draw_trail(ui: Ui, trail: Trail, now: datetime) -> None:

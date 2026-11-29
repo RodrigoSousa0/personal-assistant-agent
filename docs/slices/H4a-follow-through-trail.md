@@ -523,14 +523,17 @@ neither assumed:
 
 *Caps, length and time*
 
-23. **200 events.** An obligation with 200 revisions, 200 links, 30 runs and 10 actions:
-    - the JSON has all of them, `omitted = 0`, `complete = true`;
+23. **200 events.** (Orchestrator decision, 29 Nov 2026: `MAX_TRAIL_ENTRIES` stays 400. At
+    150 revisions, 150 links, 30 runs and 10 actions the trail is complete with `omitted = 0`; the
+    200/200/30/10 shape (440 entries) checks the cap with an exact `omitted`.) An obligation with
+    200 revisions, 200 links, 30 runs and 10 actions:
+    - the JSON has all of them up to the cap, `omitted` exact, `complete = true`;
     - the terminal shows 40 entries and `… N more` with N exactly the rest;
     - Telegram shows the newest that fit and `… M earlier` with M exactly the rest.
 
     The report quotes the measured build time. *Catches: an unbounded screen; a dishonest count.*
 24. **Telegram worst case.** Five evidence bullets with 40-character senders, a 120-character next
-    step, six pending actions and the item 23 trail:
+    step, six pending actions and the item 23 trail (the 150/150/30/10 shape, orchestrator decision, 29 Nov 2026):
     - the reply is at most `MAX_REPLY_CHARS` and carries no `clip_reply` marker;
     - the handle is the last line;
     - `minimal_reply` drops only the next-step line.
@@ -870,6 +873,42 @@ in the task detail) go to the orchestrator's view slice with APP-5's gaps G2, G3
       source_events qe ON qe.owner_id = q.owner_id AND qe.event_id = q.event_id WHERE a.owner_id =
       ? AND a.role = 'assistant' AND EXISTS (SELECT 1 FROM json_each(a.cited_json) j WHERE j.value
       = ?)` X (value `obligation:<id>`, exact).
+
+### Review fixes (29 Nov 2026, one round, after the four-layer review)
+
+1. Telegram budget floor: `_add_trail` adds nothing when `room` cannot hold the head and the
+   "not recorded" line, so the handle stays last and `clip_reply` never cuts. Tests: no room, the
+   floor, a reply with five evidence lines and five action lines and a long next step, and every
+   room from 0 to 1,500 in English and Portuguese (the block never exceeds its room).
+2. A minimal build decides from stored facts only: no `validate_evidence`, no `SELECT body`. Test
+   uses a traced reader: none for minimal, quote for full.
+3. Boundary scan: relative imports resolved; `agents`, `ingest`, `skills`, `workflows`, `memory`,
+   `ops`, `mcp_client`, `web` and `channel/tap_handler.py` scanned for the module and for
+   `build_trail`, `trail_to_json`, `draw_trail`, `OwnerCommandKind.WHY`; `*` rejected in SQL
+   (`COUNT(*)` allowed); the write check runs over every string literal; `trail.py` never names
+   `writer`. Each rule has a planting self-test. **One existing file trips the scan:**
+   `channel/tap_handler.py` uses `OwnerCommandKind.WHY` (the Why button builds a `/why` command and
+   sends the handler's reply; that is how it gets the trail). I did not allowlist it silently: it is
+   the single entry of `KNOWN_USES` in the test, a test pins that it is still exactly that one name,
+   and any other name in that file fails. Your call whether to keep it.
+4. Backstop: `ValueError`, `KeyError`, `LookupError` and `OverflowError` from the build or wording give
+   one line (`tr_unavailable` en/pt; terminal "Follow-through unavailable: a stored value could not
+   be read.") in both renderers; `PaError` still propagates. Tested by making `build_trail` raise
+   each kind, and a `PaError`.
+5. `_attempt_episodes` marks the build incomplete (`at_least`, not added to what the revisions table
+   already counted) when its window misses revision 1.
+6. Weak tests: literal expected dicts for `why_to_json` and `tasks_to_json`; the parity test checks
+   the newest three entries' Brussels clocks in both forms; the read-only test checks
+   `total_changes == 0` on every reader connection.
+7. Brief items 23 and 24 amended (orchestrator decision, 29 Nov 2026).
+
+Commands (no pipe in the gate): trail files (`test_trail*.py`, `test_trail_tables.py`,
+`test_trail_boundaries.py`) `162 passed in 47.02s`; `test_owner_commands.py`,
+`test_telegram_buttons.py`, `test_command_parity.py` `182 passed in 204.47s`;
+`uv run pytest tests/unit tests/policy -q` `7114 passed, 140 skipped, 6 warnings in 402.56s`,
+exit 0; `uv run ruff check .` exit 0; `uv run ruff format --check .` `1146 files already
+formatted`, exit 0; `uv run pyright` `0 errors, 0 warnings, 0 informations`, exit 0. Contract group
+and the wide integration selection not run, as agreed.
 
 ## Review
 
