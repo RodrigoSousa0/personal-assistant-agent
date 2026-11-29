@@ -20,12 +20,19 @@ import pytest
 from pa.agents.chat import LAN_READ_TOOLS, ChatResult
 from pa.agents.chat_flights import SKILL_TOOL_NAMES, skill_tools
 from pa.agents.chat_state import TurnLimits, TurnState
-from pa.agents.chat_tools import TOOL_NAMES, UNAVAILABLE_HERE, ToolDeps, core_tools, guarded
+from pa.agents.chat_tools import (
+    TOOL_NAMES,
+    UNAVAILABLE_HERE,
+    ToolDeps,
+    core_tools,
+    guarded,
+    settle_calendar_action,
+)
 from pa.agents.chat_web import web_tools
 from pa.core.ids import EpisodeId, new_id
 from pa.core.models import EpisodeBudget
 from pa.web.search import SKILL_NAME as WEB_SKILL
-from tests.integration.chat_support import Call, ChatRig, Script, make_rig
+from tests.integration.chat_support import Call, ChatRig, Script, make_rig, seed_digest
 from tests.integration.test_chat_agent import FRIDAY, action_rows, alias_of
 
 pytestmark = pytest.mark.anyio
@@ -394,3 +401,60 @@ def test_the_defaults_are_todays_behaviour() -> None:
     state = TurnState("turn_x", "msg_x", NOW)
     assert state.limits == TurnLimits() and state.allowed_tools is None
     assert ToolDeps  # the tools' dependency type is the one the limits travel in
+
+
+async def test_c4_a_lan_search_of_the_chats_returning_notes_writes_nothing(rig: ChatRig) -> None:
+    """The chats search used to touch the notes it showed (`last_used_at`) in any turn with edits
+    on, `lan` included. A turn that may not write leaves the whole database as it found it."""
+    source = rig.message("trip", "Ana: the flight to Lisbon is on 23 December")
+    seed_digest(rig, "Family flight to Lisbon on 23 December", [source])
+    search = Call("search", {"q": "Lisbon flight", "scope": "chats"})
+    before, before_changes = dump(rig), changes(rig)
+    script = Script([search, "ok"])
+    await run(rig, script, LAN)
+
+    assert "Lisbon" in script.shown[1]  # the digest notes really came back
+    assert dump(rig) == before and changes(rig) == before_changes
+    await run(rig, Script([search, "ok"]), None)  # the same turn without the limit touches them
+    assert changes(rig) > before_changes
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        Call("search", {"q": "tea", "scope": "memory"}),
+        Call("search", {"q": "lunch Ana Friday", "scope": "messages"}),
+        Call("search", {"q": "tasks", "scope": "tasks"}),
+        Call("search", {"q": "docs", "scope": "sites"}),
+        Call("calendar_read", {"day": FRIDAY, "days": 7}),
+        Call("skill", {"action": "view", "name": "flight-search"}),
+    ],
+    ids=["memory", "messages", "tasks", "sites", "calendar_read", "skill_view"],
+)
+async def test_c4_every_other_allowed_tool_also_leaves_the_database_unchanged(
+    rig: ChatRig, call: Call
+) -> None:
+    before, before_changes = dump(rig), changes(rig)
+    await run(rig, Script([call, "ok"]), LAN)
+
+    assert dump(rig) == before and changes(rig) == before_changes
+
+
+async def test_c6_the_settle_backstop_never_creates_a_confirmation_without_a_way_to_show_it() -> (
+    None
+):
+    from pa.core.models import ActionState
+
+    state = TurnState("turn_x", "msg_x", NOW)
+    state.limits = NO_CONFIRM
+    proposed = SimpleNamespace(
+        state=ActionState.AWAITING_APPROVAL,
+        proposal=SimpleNamespace(action_id="act_synthetic", preview="Add: Dentist"),
+    )
+    deps = SimpleNamespace(state=state, env=SimpleNamespace())
+    result = await settle_calendar_action(
+        cast("Any", deps), cast("Any", proposed), cast("Any", object()), success_line="done"
+    )
+
+    assert result == UNAVAILABLE_HERE
+    assert state.confirmations == [] and any(NOT_FROM_HERE in line for line in state.effects)

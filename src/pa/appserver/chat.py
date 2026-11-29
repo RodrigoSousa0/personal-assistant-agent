@@ -39,6 +39,7 @@ from pa.cli import voice
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import ConnectionId
 from pa.core.models import OwnerInterface, TrustedContext
+from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text
 from pa.db.store import Store
 from pa.memory.conversation import (
@@ -117,8 +118,9 @@ class ChatRecords:
     """The in-memory replay record, keyed by transport message ID. It keeps the SHA-256 of the
     text and the first outcome, never text, for 24 hours and at most 10,000 entries (oldest
     dropped first). It holds stored questions and command replies only: never a refusal, a cap, a
-    409, a 400 or a 503, so no cached refusal can block a later retry. Used from the event loop
-    with no `await` between a check and its set."""
+    409, a 400 or a 503, so no cached refusal can block a later retry. It is a convenience
+    that saves a read, never the guarantee: two posts of one question can both miss it, and the
+    database transaction of `record_interface_question` is what makes them one turn."""
 
     def __init__(self) -> None:
         self._seen: OrderedDict[str, _Record] = OrderedDict()
@@ -366,6 +368,8 @@ def _citations(d: ChatDeps, reply: Turn, hidden: bool) -> list[dict[str, object]
         label, task_id = (
             (None, ident if kind == "task" else None) if hidden else _label(d, raw_kind, ident)
         )
+        if label is not None:
+            label = mask_secrets(label)  # a note or a title may hold a code or a hash
         out.append(
             {
                 "kind": kind,
@@ -497,12 +501,20 @@ def chat_routes(
             return await _post(request)
         except sqlite3.Error:
             return error_response(503, "store_busy")
+        except PaError as exc:
+            # The store refused for a reason the lookups did not see (the control connection was
+            # forgotten between them and the write, a source erased meanwhile): a typed 503, never
+            # a 500. A vanished connection is "the connection changed"; anything else is busy.
+            moved = exc.category is ErrorCategory.SOURCE_UNAVAILABLE
+            return error_response(503, "connection_moved" if moved else "store_busy")
 
     async def _post(request: Request) -> Response:
         token = bearer_token(header_values(request.scope, b"authorization"))
         info = sessions.info(token)  # re-read: the session may have closed since the guard
         if token is None or info is None:
             return error_response(401, "signin")
+        if info.interface is OwnerInterface.TERMINAL and info.origin is SessionOrigin.LAN:
+            return error_response(403, "origin")  # no such session is opened; refused if it is
         now = d.clock.now()
         if d.rates.exceeded(token, now):
             return error_response(429, "session_rate")
@@ -522,31 +534,35 @@ def chat_routes(
                 return error_response(409, "ambiguous")
             if seen.kind == "command":
                 return command_reply(seen.category, None, True)
-        found = None
-        if seen is None or seen.turn_id is not None:
-            lookup = await blocking(d.connection) if d.ask_wired else None
-            if (
-                lookup is not None
-                and lookup.state is InterfaceState.OK
-                and lookup.connection_id is not None
-            ):
+        # A stored question's replay lasts as long as its turn, whatever the connection's state
+        # is now: the record's turn ID first, then the log through the control connection.
+        view = None
+        if seen is not None and seen.turn_id is not None:
+            seq = _turn_seq(seen.turn_id)
+            if seq is not None:
+                view = await blocking(lambda: d.log.turn_view(d.ctx, seq))
+        if view is None and d.ask_wired:
+            lookup = await blocking(d.connection)
+            if lookup.state is InterfaceState.OK and lookup.connection_id is not None:
                 where = str(lookup.connection_id)
                 found = await blocking(
                     lambda: d.log.find_transport_message(
-                        d.ctx,
-                        connection_id=where,
-                        provider_message_id=transport,
+                        d.ctx, connection_id=where, provider_message_id=transport
                     )
                 )
-        if found is not None:
-            if _digest(found.text) != digest:
+                if found is not None:
+                    view = await blocking(lambda: d.log.turn_view(d.ctx, found.seq))
+        if view is not None:
+            if _digest(view.owner.text) != digest:
                 return error_response(409, "ambiguous")
-            view = await blocking(lambda: d.log.turn_view(d.ctx, found.seq))
-            if view is not None:
-                state, _ = _state(d, view, now)
-                return question_reply(
-                    202, found.turn_id, state, True, _poll_after(state, found.created_at, now)
-                )
+            state, _ = _state(d, view, now)
+            return question_reply(
+                202,
+                view.owner.turn_id,
+                state,
+                True,
+                _poll_after(state, view.owner.created_at, now),
+            )
         verdict = describe_line(text, d.ctx.owner_id, d.clock)
         terminal = info.interface is OwnerInterface.TERMINAL
         if verdict.kind is LineKind.APPROVE and not terminal:
@@ -558,7 +574,10 @@ def chat_routes(
                 category, reply = "invalid_input", verdict.refusal
             else:
                 category, reply = "source_unavailable", LATER_UPDATE
-            d.records.put(transport, _Record(digest, "command", category, None, now))
+            if not secret_shaped(text):
+                # A terminal `/approve` is secret-shaped: no digest of its id, hash and nonce is
+                # kept in memory either, so its replay is evaluated again.
+                d.records.put(transport, _Record(digest, "command", category, None, now))
             return command_reply(category, reply, False)
         # A question: the checks that make a typed 503 of a store that cannot take it.
         if not d.ask_wired:

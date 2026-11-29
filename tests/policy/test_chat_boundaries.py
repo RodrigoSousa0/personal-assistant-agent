@@ -449,3 +449,34 @@ def test_the_old_routing_names_are_found_in_every_shape() -> None:
         "detect_language",
         "plain_action",
     }
+
+
+def test_notes_are_touched_from_one_helper_that_checks_the_turns_limits() -> None:
+    """AD-38 N1: a read-only (`lan`) turn writes nothing, so no tool may touch notes on its own.
+    Every `<x>.notes.touch(...)` in the source is inside `touch_notes`, which checks
+    `limits.writes` (and that edits are on) before it writes."""
+    found: list[tuple[str, str]] = []
+    for path in sorted(PA.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions: dict[int, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                for child in ast.walk(node):
+                    functions[id(child)] = node.name
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "touch"
+                and isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr == "notes"
+            ):
+                found.append((path.relative_to(PA).as_posix(), functions.get(id(node), "")))
+    assert found == [("agents/chat_tools.py", "touch_notes")], found
+    helper = next(
+        n
+        for n in ast.walk(tree_of("agents/chat_tools.py"))
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "touch_notes"
+    )
+    checked = {a.attr for a in ast.walk(helper) if isinstance(a, ast.Attribute)}
+    assert {"edits_enabled", "limits", "writes"} <= checked

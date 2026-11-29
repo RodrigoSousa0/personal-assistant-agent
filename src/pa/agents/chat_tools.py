@@ -1535,6 +1535,22 @@ def _chat_note_row(entry: DigestEntry) -> tuple[str, tuple[str, ...]]:
     return " | ".join(parts), refs
 
 
+async def touch_notes(
+    env: ChatEnv, ctx: TrustedContext, state: TurnState, note_ids: list[str]
+) -> None:
+    """Mark notes as used (`last_used_at`, which orders eviction): the one place a chat turn
+    touches notes. It writes only where edits are on and the turn may write at all, so a read-only
+    (`lan`) turn leaves the database as it found it however it came by the notes (AD-38 N1). Its
+    own short write, never inside a transaction or a model call; a failure is logged by class name
+    and the turn goes on, the cost being one stale timestamp."""
+    if not note_ids or not env.edits_enabled or not state.limits.writes:
+        return
+    try:
+        await env.blocking(lambda: env.notes.touch(ctx, note_ids))
+    except Exception as exc:
+        logger.warning("note touch failed: %s", type(exc).__name__)
+
+
 async def _search_chats(deps: ToolDeps, text: str) -> str:
     """What John kept from chats after the raw text was dropped (MEM-1, lane B). Every digest line
     was written by a model that read other people's messages, so any row taints the turn, whether
@@ -1581,11 +1597,7 @@ async def _search_chats(deps: ToolDeps, text: str) -> str:
     shown = lines_that_fit([line for line, _ in rows])
     result = data_block(deps, "search chats", clip_shown(state, rows))
     touched = note_ids[: max(0, shown - 1)]  # the first row is the head
-    if touched and env.edits_enabled:
-        try:
-            await env.blocking(lambda: env.notes.touch(deps.ctx, touched))
-        except Exception as exc:
-            logger.warning("chat note touch failed: %s", type(exc).__name__)
+    await touch_notes(env, deps.ctx, state, touched)
     return result
 
 

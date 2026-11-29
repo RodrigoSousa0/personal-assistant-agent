@@ -3,10 +3,12 @@
 It lives in `channel`, not in `appserver`, because the app server may import neither `re` nor the
 router's connectors. Two checks, both structural:
 
-- `secret_shaped` / `mask_secrets` find the two credential shapes by plain string scanning: a
-  payload hash and a confirmation-book code. They are the same kind of check as detect-secrets:
-  they never decide what the owner meant, only that a credential-shaped token must not be stored,
-  logged or shown again. Exactly these shapes, no other.
+- `secret_shaped` / `mask_secrets` find three credential shapes by plain string scanning: a whole
+  `/approve <id> sha256:<hash> <nonce>` line, a bare payload hash, and a confirmation-book code
+  (`/sites confirm` or `/sources confirm`). The command words match in any case with any whitespace
+  between the parts. They are the same kind of check as detect-secrets: they never decide what the
+  owner meant, only that a credential-shaped token must not be stored, logged or shown again.
+  Exactly these shapes, no other.
 - `line_kind` asks the owner router's own grammar whether a line is a command, the exact
   approval line or a question. The router is run as a parser only (a throwaway replay store, no
   sent-message lookup), so the line kind is never a second opinion on language.
@@ -35,8 +37,9 @@ HIDDEN = "[hidden]"
 
 _HASH_PREFIX = "sha256:"
 _HASH_HEX_CHARS = 64
-_CONFIRM_MARKERS = ("/sites confirm ", "/sources confirm ")
-_APPROVE_MARKER = "/approve "
+# Written as words, matched in any case with any whitespace between them (see `_words_end`).
+_CONFIRM_WORDS = (("/sites", "confirm"), ("/sources", "confirm"))
+_APPROVE_WORDS = ("/approve",)
 _HEX = frozenset(string.hexdigits)
 _CODE_HALF = 4  # a confirmation code is 4 + 4 letters or digits, shown with a hyphen or a space
 
@@ -70,44 +73,76 @@ def _token_end(text: str, start: int) -> int:
     return end
 
 
+def _skip_space(text: str, start: int) -> int:
+    end = start
+    while end < len(text) and text[end].isspace():
+        end += 1
+    return end
+
+
+def _words_end(text: str, start: int, words: tuple[str, ...]) -> int | None:
+    """The index after `words` written from `start`, case-insensitively and with any whitespace
+    between them, plus the whitespace run that must follow the last one; None when they are not
+    there. The tolerant match is for echoed variants, so nothing is left unmasked by a capital
+    letter or a doubled space."""
+    pos = start
+    for word in words:
+        if text[pos : pos + len(word)].lower() != word:
+            return None
+        pos += len(word)
+        after = _skip_space(text, pos)
+        if after == pos:
+            return None
+        pos = after
+    return pos
+
+
 def _approve_end(text: str, start: int) -> int | None:
     """The end of `/approve <id> sha256:<64 hex> [<nonce>]` starting at `start`: the whole line,
-    the one-use nonce included, because the hash alone is not the secret and the nonce is. A line
+    the one-use nonce included, because the hash alone is not the secret and the nonce is. The
+    command word is matched in any case and the parts may be separated by any whitespace. A line
     with no hash after the ID is not this shape."""
-    if not text.startswith(_APPROVE_MARKER, start):
+    begin = _words_end(text, start, _APPROVE_WORDS)
+    if begin is None:
         return None
-    begin = start + len(_APPROVE_MARKER)
     id_end = _token_end(text, begin)
-    if id_end == begin or text[id_end : id_end + 1] != " ":
+    if id_end == begin:
         return None
-    hash_end = _hash_end(text, id_end + 1)
+    hash_start = _skip_space(text, id_end)
+    if hash_start == id_end:
+        return None
+    hash_end = _hash_end(text, hash_start)
     if hash_end is None:
         return None
-    nonce_end = _token_end(text, hash_end + 1) if text[hash_end : hash_end + 1] == " " else hash_end
-    return nonce_end if nonce_end > hash_end + 1 else hash_end
+    nonce_start = _skip_space(text, hash_end)
+    if nonce_start == hash_end:
+        return hash_end
+    nonce_end = _token_end(text, nonce_start)
+    return nonce_end if nonce_end > nonce_start else hash_end
 
 
 def _confirm_end(text: str, start: int) -> int | None:
-    """The end of a `/sites confirm <code>` or `/sources confirm <code>` starting at `start`."""
-    for marker in _CONFIRM_MARKERS:
-        if not text.startswith(marker, start):
+    """The end of a `/sites confirm <code>` or `/sources confirm <code>` starting at `start`
+    (any case, any whitespace between the words)."""
+    for words in _CONFIRM_WORDS:
+        begin = _words_end(text, start, words)
+        if begin is None:
             continue
-        begin = start + len(marker)
-        end = begin
-        while end < len(text) and not text[end].isspace():
-            end += 1
+        end = _token_end(text, begin)
         if end == begin:
             return None  # a marker with no token is not a code
         token = text[begin:end]
-        second = text[end + 1 : end + 1 + _CODE_HALF]
+        second_start = _skip_space(text, end)
+        second_end = second_start + _CODE_HALF
+        second = text[second_start:second_end]
         if (
             len(token) == _CODE_HALF
             and token.isalnum()
-            and text[end : end + 1] == " "
+            and second_start > end
             and len(second) == _CODE_HALF
             and second.isalnum()
         ):
-            end += 1 + _CODE_HALF  # the code's second half, after the space it is shown with
+            end = second_end  # the code's second half, after the space it is shown with
         return end
     return None
 

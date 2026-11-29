@@ -54,7 +54,14 @@ from pa.agents.chat_context import fenced, local_text, strip_special
 from pa.agents.chat_flights import SKILL_OF, SKILL_READ_TOOLS, SKILL_TOOL_NAMES, skill_tools
 from pa.agents.chat_mcp import mcp_tools
 from pa.agents.chat_state import TurnLimits, TurnState, same_words
-from pa.agents.chat_tools import READ_TOOLS, TOOL_NAMES, ChatEnv, ToolDeps, core_tools
+from pa.agents.chat_tools import (
+    READ_TOOLS,
+    TOOL_NAMES,
+    ChatEnv,
+    ToolDeps,
+    core_tools,
+    touch_notes,
+)
 from pa.agents.chat_web import WEB_READ_TOOLS, WEB_SKILL_OF, WEB_TOOL_NAMES, web_tools
 from pa.agents.context_budget import CHAT_BUDGET
 from pa.agents.hosted_wait import FALLBACK_KEY, HostedWait
@@ -538,16 +545,8 @@ class ChatAgent:
         are on: promotion and evaluation runs write nothing. A held edit still reads the notes it
         rendered, so a turn that only proposes one touches them too. A failure is logged by class
         name and the turn goes on; the cost is one stale timestamp."""
-        env = self._env
-        if not env.edits_enabled or not state.limits.writes:
-            return  # a read-only turn (a `lan` session) leaves the database as it found it
         ids = [ref.removeprefix("note:") for ref in state.supplied if ref.startswith("note:")]
-        if not ids:
-            return
-        try:
-            await env.blocking(lambda: env.notes.touch(ctx, ids))
-        except Exception as exc:
-            logger.warning("note touch failed: %s", type(exc).__name__)
+        await touch_notes(self._env, ctx, state, ids)
 
     async def _report_facts(
         self, ctx: TrustedContext, state: TurnState, before_seq: int | None, language: str | None

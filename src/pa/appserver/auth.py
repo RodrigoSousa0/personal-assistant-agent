@@ -212,6 +212,8 @@ class Sessions:
         interface: OwnerInterface = OwnerInterface.APP,
         origin: SessionOrigin = SessionOrigin.LOOPBACK,
     ) -> str:
+        if interface is OwnerInterface.TERMINAL and origin is SessionOrigin.LAN:
+            raise ValueError("a terminal session is never a lan session")
         token = secrets.token_urlsafe(32)
         now = self._clock.now()
         self._seen[_sha256(token)] = (now, now, SessionInfo(interface, origin))

@@ -14,7 +14,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -34,9 +34,11 @@ from pa.appserver.chat import (
 from pa.appserver.server import create_app
 from pa.appserver.views import ViewDeps
 from pa.core.clock import VirtualClock
+from pa.core.ids import ConnectionId
 from pa.core.models import OwnerInterface, RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.memory.conversation import (
     API_APP_PREFIX,
+    API_TERMINAL_PREFIX,
     APP_CHAT_ID,
     CLI_CHAT_ID,
     LAN_APP_PREFIX,
@@ -864,14 +866,72 @@ def test_e15_secret_shapes_in_a_stored_question_or_reply_read_as_hidden(chat: Ch
 HEX_UP = HEX.upper()
 
 
-def test_e16_citations_keep_order_drop_forgotten_sources_and_label_without_handles(
-    chat: Chat,
-) -> None:
+def put_source(chat: Chat, key: str, *, resource: str, author: str | None) -> str:
+    """A message of another person in the D6 world, with a phone number or an email address as
+    its chat and its sender: the label of a citation must show neither."""
+    from pa.core.canonical import content_hash
+    from pa.core.ids import EventId
+    from pa.core.models import (
+        AnchorProvenance,
+        EventKind,
+        RevisionAuthority,
+        SourceEvent,
+        TemporalAnchor,
+        TemporalPrecision,
+    )
+    from tests.integration.d6_support import ctx as fixture_ctx
+
+    event_id = EventId(f"evt_h1a_{key}")
+    body = f"synthetic words {key}"
+    chat.w.store.events.record_source_event(
+        fixture_ctx(),
+        SourceEvent(
+            event_id=event_id,
+            owner_id=OWNER,
+            connection_id=SOURCE_CONN,
+            connection_generation=1,
+            provider_id=f"msg_h1a_{key}",
+            revision="1",
+            revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+            event_kind=EventKind.MESSAGE,
+            provider_principal="principal_1",
+            resource_id=resource,
+            author_handle=author,
+            anchor=TemporalAnchor(
+                precision=TemporalPrecision.INSTANT,
+                provenance=AnchorProvenance.CONVENTION,
+                at=chat.w.clock.now(),
+                zone="Europe/Brussels",
+            ),
+            observed_at=chat.w.clock.now(),
+            content_hash=content_hash(body),
+        ),
+        body,
+    )
+    return f"event:{event_id}"
+
+
+def stored_app_turn(chat: Chat, text: str = "what do you know") -> Any:
+    return chat.log.record_owner_message(
+        owner_ctx(),
+        connection_id=str(CONTROL_CONN),
+        chat_id=APP_CHAT_ID,
+        provider_message_id=f"{API_APP_PREFIX}{cid()}",
+        text=text,
+    )
+
+
+def test_e16_citations_keep_order_and_labels_show_no_phone_number_or_address(chat: Chat) -> None:
     from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 
     client = chat.client()
     owner = owner_ctx()
-    change = OwnerNotes(chat.w.store, chat.w.clock).save(
+    phone = "+00 000 000 777"
+    address = "someone@example.test"
+    by_phone = put_source(chat, "phone", resource=phone, author=phone)
+    by_mail = put_source(chat, "mail", resource=address, author=address)
+    notes = OwnerNotes(chat.w.store, chat.w.clock)
+    change = notes.save(
         owner,
         kind=NoteKind.NOTE,
         text="Prefers window seats",
@@ -879,33 +939,66 @@ def test_e16_citations_keep_order_drop_forgotten_sources_and_label_without_handl
         turn_id="turn_seed",
     )
     note_ref = f"note:{change.note.note_id}"
-    turn = chat.log.record_owner_message(
-        owner,
-        connection_id=str(CONTROL_CONN),
-        chat_id=APP_CHAT_ID,
-        provider_message_id=f"{API_APP_PREFIX}{cid()}",
-        text="what do you know",
-    )
-    cited = ("event:evt_1", note_ref, "obligation:" + str(chat.w.obligation_id))
+    turn = stored_app_turn(chat)
+    cited = (by_phone, note_ref, by_mail, "obligation:" + str(chat.w.obligation_id))
     chat.log.record_reply(owner, turn, "Here.", cited=cited, plan={"outcome": "answered"})
 
-    reply = client.get(f"/api/v1/chat/turns/{turn.turn_id}").json()["reply"]
-    kinds = [c["kind"] for c in reply["citations"]]
-    assert kinds == ["message", "note", "task"]
-    message = reply["citations"][0]
-    assert message["label"].startswith("Demo chat, ") and message["task_id"] is None
-    assert reply["citations"][2]["task_id"] == str(chat.w.obligation_id)
-    assert reply["citations"][1]["label"] == "Prefers window seats"
+    raw = client.get(f"/api/v1/chat/turns/{turn.turn_id}")
+    reply = raw.json()["reply"]
+    assert [c["kind"] for c in reply["citations"]] == ["message", "note", "message", "task"]
+    labels = [c["label"] for c in reply["citations"]]
+    assert labels[0].startswith("Demo chat, ") and labels[2].startswith("Demo chat, ")
+    assert labels[1] == "Prefers window seats"
+    assert reply["citations"][3]["task_id"] == str(chat.w.obligation_id)
+    for blob in (raw.text, client.get("/api/v1/chat/turns").text):
+        assert "000 000 777" not in blob and "someone@example.test" not in blob
     chat.state["minimal"] = True
     hidden = client.get(f"/api/v1/chat/turns/{turn.turn_id}").json()
-    assert [c["label"] for c in hidden["reply"]["citations"]] == [None, None, None]
+    assert [c["label"] for c in hidden["reply"]["citations"]] == [None] * 4
     assert hidden["question"] == "what do you know" and hidden["reply"]["text"] == "Here."
     chat.state["minimal"] = False
-    OwnerNotes(chat.w.store, chat.w.clock).forget(
-        owner, str(change.note.note_id), turn_id="turn_forget"
+    # Forgetting a note erases every reply that cited it (migration 030's trigger), so the turn
+    # reads erased; a reply that cites only what remains keeps its citations.
+    notes.forget(owner, str(change.note.note_id), turn_id="turn_forget")
+    gone = client.get(f"/api/v1/chat/turns/{turn.turn_id}").json()
+    assert gone["state"] == "erased" and gone["reply"] is None
+    kept = stored_app_turn(chat, "and the others")
+    chat.log.record_reply(
+        owner, kept, "Others.", cited=(by_phone, by_mail), plan={"outcome": "answered"}
     )
-    after = client.get(f"/api/v1/chat/turns/{turn.turn_id}").json()
-    assert after["state"] in {"answered", "erased"}
+    again = client.get(f"/api/v1/chat/turns/{kept.turn_id}").json()["reply"]["citations"]
+    assert [c["kind"] for c in again] == ["message", "message"]
+
+
+def test_e16_a_citation_whose_source_no_longer_exists_is_left_out_in_order(chat: Chat) -> None:
+    owner = owner_ctx()
+    first = put_source(chat, "one", resource="chat_a", author=None)
+    second = put_source(chat, "two", resource="chat_b", author=None)
+    turn = stored_app_turn(chat)
+    cited = (first, "note:note_that_was_never_there", second)
+    chat.log.record_reply(owner, turn, "Here.", cited=cited, plan={"outcome": "answered"})
+
+    found = chat.client().get(f"/api/v1/chat/turns/{turn.turn_id}").json()["reply"]["citations"]
+    assert [c["kind"] for c in found] == ["message", "message"]
+
+
+def test_e16_a_label_that_holds_a_secret_shape_is_masked(chat: Chat) -> None:
+    from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+
+    owner = owner_ctx()
+    text = f"keep sha256:{HEX} and /sites confirm ABCD-EFGH somewhere"
+    change = OwnerNotes(chat.w.store, chat.w.clock).save(
+        owner, kind=NoteKind.NOTE, text=text, source=NoteSource.OWNER_STATED, turn_id="turn_seed"
+    )
+    turn = stored_app_turn(chat)
+    chat.log.record_reply(
+        owner, turn, "Here.", cited=(f"note:{change.note.note_id}",), plan={"outcome": "answered"}
+    )
+    raw = chat.client().get(f"/api/v1/chat/turns/{turn.turn_id}")
+
+    label = raw.json()["reply"]["citations"][0]["label"]
+    assert label == "keep [hidden] and [hidden] somewhere"
+    assert HEX not in raw.text and "ABCD-EFGH" not in raw.text
 
 
 def test_e16_at_most_twenty_citations_are_returned(chat: Chat) -> None:
@@ -1074,3 +1167,126 @@ def test_a_server_built_without_chat_deps_still_registers_the_routes(chat: Chat)
     assert client.get("/api/v1/chat/turns/turn_1").status_code == 404
     assert client.get("/api/v1/me").json()["features"] == []
     assert post(client, text="").status_code == 400
+
+
+# --- review fixes ------------------------------------------------------------------------------
+
+
+def test_fix2_a_terminal_session_with_lan_origin_is_refused_by_both_layers(chat: Chat) -> None:
+    from pa.appserver.auth import SessionInfo
+
+    with pytest.raises(ValueError, match="terminal session is never a lan session"):
+        chat.sessions.open(interface=OwnerInterface.TERMINAL, origin=SessionOrigin.LAN)
+    client = chat.client(OwnerInterface.TERMINAL)
+    token = client.headers["Authorization"].removeprefix("Bearer ")
+    real_info = chat.sessions.info
+    forged = SessionInfo(OwnerInterface.TERMINAL, SessionOrigin.LAN)  # a session that cannot exist
+    chat.sessions.info = lambda t: forged if t == token else real_info(t)  # type: ignore[method-assign]
+    before = chat.counts()
+    response = post(client)
+
+    assert response.status_code == 403 and chat.counts() == before and chat.wakes == []
+
+
+def test_fix3_a_connection_that_vanishes_after_the_lookup_is_a_typed_503(chat: Chat) -> None:
+    client = chat.client()
+    before = chat.counts()
+    chat.state["connection"] = InterfaceConnection(InterfaceState.OK, ConnectionId("conn_gone"))
+    response = post(client)
+
+    assert response.status_code == 503 and error_of(response)["category"] == "source_unavailable"
+    assert error_of(response)["message"] == "The Telegram connection just changed. Send it again."
+    assert chat.counts() == before and chat.wakes == []
+
+
+def test_fix3_any_other_refusal_of_the_store_is_a_typed_busy_503(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.core.results import ErrorCategory, PaError
+
+    def refuse(self: ConversationLog, *args: Any, **kwargs: Any) -> Any:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "synthetic refusal")
+
+    monkeypatch.setattr(ConversationLog, "record_interface_question", refuse)
+    response = post(chat.client())
+
+    assert response.status_code == 503
+    assert error_of(response)["message"] == "John could not store that. Try again."
+
+
+def test_fix4_a_terminal_approve_leaves_no_record_and_its_replay_is_evaluated_again(
+    chat: Chat,
+) -> None:
+    client = chat.client(OwnerInterface.TERMINAL)
+    key = cid()
+    first = post(client, EXACT_APPROVE, client_id=key).json()
+    again = post(client, EXACT_APPROVE, client_id=key).json()
+
+    assert len(chat.deps.records) == 0  # no digest of the id, hash and nonce in memory
+    assert first["repeated"] is False and again["repeated"] is False
+    assert first["category"] == again["category"]
+
+
+def test_fix6_a_replay_of_a_stored_question_survives_a_paused_connection(chat: Chat) -> None:
+    client = chat.client()
+    key = cid()
+    first = post(client, client_id=key).json()
+    chat.state["connection"] = InterfaceConnection(InterfaceState.PAUSED)
+    again = post(client, client_id=key)
+
+    assert again.status_code == 202
+    assert again.json()["turn_id"] == first["turn_id"] and again.json()["repeated"] is True
+    fresh = post(client, "a new question")  # a new question still needs the connection
+    assert fresh.status_code == 503 and "paused or revoked" in error_of(fresh)["message"]
+
+
+def test_fix9_a_replay_of_an_erased_question_is_400_forgotten(chat: Chat) -> None:
+    from pa.db.retention import erase_event_body
+
+    client = chat.client()
+    key = cid()
+    first = post(client, client_id=key).json()
+    view = chat.log.turn_view(chat.deps.ctx, int(first["turn_id"].removeprefix("turn_")))
+    assert view is not None and view.owner.event_id is not None
+    erase_event_body(chat.w.store, chat.w.ctx, view.owner.event_id)
+    again = post(client, client_id=key)
+
+    assert again.status_code == 400
+    assert error_of(again)["message"] == "That message was forgotten."
+
+
+def test_fix9_the_replay_record_lives_exactly_24_hours() -> None:
+    from pa.appserver.chat import ChatRecords, _Record  # pyright: ignore[reportPrivateUsage]
+
+    start = datetime(2026, 11, 27, 8, 0, tzinfo=UTC)
+    records = ChatRecords()
+    records.put("app:x", _Record("digest", "question", None, "turn_1", start))
+
+    assert records.get("app:x", start + timedelta(hours=24) - timedelta(seconds=1)) is not None
+    assert records.get("app:x", start + timedelta(hours=24)) is None
+    assert len(records) == 0  # and the expired entry is dropped
+
+
+def test_fix9_the_queue_refuses_at_five_waiting_and_accepts_at_four(chat: Chat) -> None:
+    from pa.memory.conversation import QuestionCaps, QuestionResult
+
+    def ask(n: int) -> QuestionResult:
+        caps = QuestionCaps(
+            per_hour=50,
+            cap_window=timedelta(hours=1),
+            queue_window=timedelta(hours=1),
+            queue_max=5,
+            now=chat.w.clock.now(),
+        )
+        return chat.log.record_interface_question(
+            owner_ctx(),
+            connection_id=str(CONTROL_CONN),
+            chat_id=CLI_CHAT_ID,
+            provider_message_id=f"{API_TERMINAL_PREFIX}{cid()}",
+            text=f"waiting {n}",
+            caps=caps,
+        ).result
+
+    assert [ask(n) for n in range(5)] == [QuestionResult.STORED] * 5  # the fifth, with four waiting
+    assert ask(5) is QuestionResult.QUEUE_FULL  # the sixth, with five waiting
+    assert chat.turns() == 5

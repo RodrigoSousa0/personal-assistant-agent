@@ -292,12 +292,14 @@ tests/integration/test_appserver_api.py tests/policy/test_appserver_boundaries.p
 (`tests/policy/test_appserver_boundaries.py:121-143`).
 
 1. **`secret_shaped(text)` and `mask_secrets(text)`**, by plain string scanning, no `re`:
-   - `sha256:` followed by 64 hexadecimal characters, lowercase or uppercase, anywhere (this covers
-     every `/approve` line, which carries one);
-   - `/sites confirm ` or `/sources confirm ` followed by a token, anywhere in the text (the token
-     is a confirmation-book code, N3).
+   - a whole `/approve <id> sha256:<64 hex> <nonce>` line, anywhere in the text, nonce included
+     (the one-use nonce is the secret; the hash alone is not);
+   - `sha256:` followed by 64 hexadecimal characters, lowercase or uppercase, anywhere;
+   - `/sites confirm` or `/sources confirm` followed by a token (or the code's two halves), anywhere
+     in the text (the token is a confirmation-book code, N3).
 
-   Exactly these shapes. `mask_secrets` replaces each match with `[hidden]`. It also hides a
+   The command words match in any case with any whitespace between the parts, so an echoed variant
+   is masked whole. Exactly these three shapes. `mask_secrets` replaces each match with `[hidden]`. It also hides a
    legitimate `sha256:` value that a reply quotes (a payload hash shown on purpose): accepted,
    because a hash is never needed in a chat read and the mask must not guess which ones are safe.
 2. **`line_kind(text, owner_id, clock) -> LineKind`** (`QUESTION`, `COMMAND`, `APPROVE`): runs
@@ -323,7 +325,7 @@ tests/integration/test_appserver_api.py tests/policy/test_appserver_boundaries.p
   "what time is it", "approve that" → `QUESTION`. *Catches: a command, or a disguised one, read as a
   question.*
 - **B3. Structure.** `api_lines` imports no `re`, holds no phrase list (it is in `CHAT_MODULES`), and
-  a policy test pins its shapes to exactly the two above. *Catches: the check growing into
+  a policy test pins its shapes to exactly the three above. *Catches: the check growing into
   language routing.*
 
 **Evidence:** `uv run pytest tests/unit/test_api_lines.py tests/policy -q`, unpiped.

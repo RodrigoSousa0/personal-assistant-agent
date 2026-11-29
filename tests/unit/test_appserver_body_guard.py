@@ -158,6 +158,25 @@ async def test_a2_a_body_that_never_completes_is_refused_as_too_slow() -> None:
 
 
 @pytest.mark.anyio
+async def test_a2_a_body_that_trickles_inside_the_timeout_and_never_completes_is_408() -> None:
+    """Bytes keep arriving, so no single read stalls: only the whole-body limit ends it."""
+    guard, stub, token = make(timeout=0.3)
+    sent: list[Message] = []
+
+    async def receive() -> Message:
+        await anyio.sleep(0.05)
+        return chunk(b"x", True)
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    await guard(scope(token), receive, send)
+
+    assert status_of(sent) == 408
+    assert stub.calls == 0
+
+
+@pytest.mark.anyio
 async def test_a3_a_disconnect_mid_body_sends_nothing_and_runs_nothing() -> None:
     guard, stub, token = make()
     sent = await drive(guard, scope(token), [chunk(b'{"a":', True), {"type": "http.disconnect"}])
