@@ -1256,6 +1256,21 @@ queries, the two "no ask" representations.
     test is the evidence);
   - `view_server` and the retrieval read paths are to be traced at APP-4;
   - the label queries on history are uncapped.
+- **Automated security review after merge (29 Nov 2026), named follow-ups, not yet fixed:**
+  1. **Mask before clipping (real, fix first).** `appserver/chat.py` `_label` clips a note,
+     title or predicate with `clean_line(..., MAX_LABEL)` before `mask_secrets`. A hash cut below
+     64 hex digits, or a code split by the clip, is no longer recognised, so part of it is served.
+     Fix: `clean_line(mask_secrets(text), MAX_LABEL)`, with a test for a hash that straddles the
+     clip.
+  2. **The masker and the router can disagree on whitespace.** `api_lines._words_end` accepts any
+     whitespace, newlines included, while the router accepts one space. Over-masking is harmless,
+     but once `/approve <id> sha256:` is seen the masker should hide the rest of the line, so no
+     nonce variant falls outside the span. Tie the span to the router's own parse.
+  3. **No replay record for secret-shaped lines.** This was chosen on purpose in the fix round, so
+     that no digest of the nonce stays in memory. A replayed terminal `/approve` is evaluated
+     again, and that is safe today because H1a executes no command from the API. When command
+     execution reaches the API, key the replay record on a value that does not derive from the
+     nonce, or rely on the one-use nonce being consumed atomically.
 - **Verified vs assumed:**
   - Reviewers ran the targeted files only, because the machine was shared.
   - The implementer ran:
