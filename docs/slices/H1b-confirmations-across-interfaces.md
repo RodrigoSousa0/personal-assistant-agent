@@ -709,6 +709,27 @@ only, so it runs in parallel with H1b-A.
 
 **Evidence:** `uv run pytest tests/unit/test_card_parts.py -q`, unpiped.
 
+## H1b-B implementer report
+
+Branch `slice/h1b-b-card-parts`. New: `src/pa/channel/card_parts.py`, `tests/unit/test_card_parts.py`
+(55 tests); `docs/delivery/traceability.toml` H1b code and test lists appended.
+
+| Item | Test |
+|---|---|
+| B1 | `test_b1_every_provider_field_is_shown_or_fixed_by_code`, `test_b1_each_shown_field_really_changes_the_rendering`, `test_b1_fixed_fields_never_appear_in_the_text`, `test_b1_notify_owner_has_no_card`, `test_b1_missing_or_extra_argument_raises` |
+| B2 | `test_b2_every_edit_kind_renders`, `test_b2_the_renderer_table_is_exactly_the_edit_kinds`, `test_b2_unknown_edit_kind_raises`, `test_b2_site_renders_every_field`, `test_b2_other_kinds_render`, `test_b2_no_command_renderer_here` |
+| B3 | `test_b3_origin_of_each_source`, `test_b3_least_trusted_wins`, `test_b3_origins_reach_the_parts`, `test_b3_fixed_parts_carry_no_origin_and_are_never_altered`, `test_window_label_is_quoted_third_party` |
+| B4 | `test_b4_long_workflow_step_and_max_title_appear_whole`, `test_b4_bidi_control_is_marked_altered_on_that_part_only`, `test_b4_cleaning_that_empties_a_value_is_marked`, `test_b4_to_dict_is_the_contract_shape` |
+| B5 | `test_b5_model_prose_never_reaches_a_part`, `test_b5_renderers_take_no_reply_argument` |
+
+Design notes. Origin is chosen by `ValueSource` through one table (`ORIGIN_OF_SOURCE`); unknown
+provenance maps to `third_party` (the least trusted). Callers pass the target's title or text as
+`Quoted(value, origin)`; no renderer reads `HeldEdit.preview`. `source_disconnect_parts` shows the
+closed account label as fixed text. Labels are `en` and `pt` tables (unknown language falls back
+to `en`); owner-facing strings say "John AI" (`test_owner_visible_errors` found a bare "John").
+
+Review fixes (round 1): (1) `source_disconnect_parts(account)` takes the closed `AccountLabel` enum values (gmail, google_calendar, whatsapp) and raises `invalid_input` for a display name or email; (2) a window reads "from X", "by Y", "from X to Y" and "approx. " when uncertain, en and pt; (3) `text_origin` and `title_origin` are now required arguments (no default), pinned by `test_origins_are_required_arguments`; (4) language tests: same keys in both tables, every kind in pt, unknown-language fallback, 25 Oct 2026 `02:30 CEST` and `02:30 CET`. Checks: card parts and owner-visible-error tests 122 passed, ruff, format and pyright clean.
+
 ## H1b-C — confirmations
 
 **Paths:** `src/pa/channel/held_changes.py` (new); `src/pa/appserver/codes.py` (new);
