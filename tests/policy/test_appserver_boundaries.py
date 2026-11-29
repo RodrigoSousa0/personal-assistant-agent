@@ -1,4 +1,7 @@
-"""The app server is read-only, loopback-only and owner-blind (AD-36, slice APP-1).
+"""The app server is loopback-only and owner-blind, with one write (AD-36, AD-38 H1a).
+
+It reads, and its one store write is `ConversationLog.record_interface_question`, called from the
+chat route that stores a question (every other change goes through the supervisor).
 
 Structural checks over `src/pa/appserver/`: the route table is exactly the contract and every
 route is behind the guard; the modules import no model, provider, shell or browser code; owner
@@ -40,6 +43,11 @@ READS = {
     "/api/v1/agents",
     "/api/v1/sources",
 }
+CHAT = {
+    "/api/v1/chat/messages": {"POST"},
+    "/api/v1/chat/turns": {"GET"},
+    "/api/v1/chat/turns/{turn_id}": {"GET"},
+}
 
 
 def parse(name: str) -> ast.Module:
@@ -79,9 +87,11 @@ def test_the_route_table_is_exactly_the_documented_reads_the_session_and_the_sta
         assert isinstance(route, Route)
         table.setdefault(route.path, set()).update((route.methods or set()) - {"HEAD"})
 
-    assert set(table) == READS | {"/api/v1/session", "/{path:path}"}
+    assert set(table) == READS | set(CHAT) | {"/api/v1/session", "/{path:path}"}
     for path in READS:
         assert table[path] == {"GET"}, path
+    for path, methods in CHAT.items():
+        assert table[path] == methods, path
     assert table["/api/v1/session"] == {"POST", "DELETE"}
     assert table["/{path:path}"] == {"GET"}  # the static files and the client routes
 
@@ -94,8 +104,8 @@ def test_every_api_route_and_method_without_a_cookie_is_refused_by_the_guard(met
         raise_server_exceptions=False,
     )
     session_writes = {("POST", "/api/v1/session"), ("DELETE", "/api/v1/session")}
-    for path in sorted(READS | {"/api/v1/session", "/api/v1/nope"}):
-        concrete = path.replace("{task_id}", "obl_x")
+    for path in sorted(READS | set(CHAT) | {"/api/v1/session", "/api/v1/nope"}):
+        concrete = path.replace("{task_id}", "obl_x").replace("{turn_id}", "turn_1")
         response = client.request(method, concrete)
         if (method, concrete) in session_writes:
             assert response.status_code in {204, 401, 415}, (method, concrete)
@@ -105,7 +115,7 @@ def test_every_api_route_and_method_without_a_cookie_is_refused_by_the_guard(met
             assert wrong_host.status_code == 421, (method, concrete)
 
 
-def test_only_the_session_route_accepts_anything_but_get() -> None:
+def test_only_the_session_routes_and_the_chat_post_accept_anything_but_get() -> None:
     app = build_app()
     writers = {
         route.path
@@ -113,7 +123,7 @@ def test_only_the_session_route_accepts_anything_but_get() -> None:
         if isinstance(route, Route) and (route.methods or set()) - {"GET", "HEAD"}
     }
 
-    assert writers == {"/api/v1/session"}
+    assert writers == {"/api/v1/session", "/api/v1/chat/messages"}
 
 
 # --- structure of the package --------------------------------------------------------------------
@@ -205,7 +215,7 @@ def test_every_clock_read_goes_through_the_injected_clock() -> None:
         ("time", "time"),
         ("time", "monotonic"),
     }
-    for name in ("auth.py", "views.py", "api.py", "server.py"):
+    for name in ("auth.py", "views.py", "api.py", "server.py", "chat.py"):
         for node in ast.walk(parse(name)):
             if (
                 isinstance(node, ast.Call)
@@ -234,6 +244,30 @@ def test_only_the_cli_channel_is_ever_named_and_the_owner_is_never_read_from_a_r
         text = MODULES[name].read_text(encoding="utf-8")
         assert "TrustedChannel.OWNER_CHAT" not in text and "TrustedChannel.WORKER" not in text
         assert "issue_trusted_context" not in text, f"{name} would make its own context"
+
+
+def test_the_only_store_write_is_the_conversation_logs_interface_question() -> None:
+    """E18: every call on the conversation log in the package is a read, bar one, and that one is
+    made from the chat route's question handler and nowhere else."""
+    reads = {"find_transport_message", "turn_view", "history", "live_cited"}
+    writes: list[tuple[str, int]] = []
+    for name in MODULES:
+        for node in ast.walk(parse(name)):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr == "log"
+            ):
+                if node.func.attr in reads:
+                    continue
+                assert node.func.attr == "record_interface_question", (name, node.func.attr)
+                writes.append((name, node.lineno))
+        assert not {n for n in names_called(parse(name)) if n.startswith("record_")} - {
+            "record_interface_question"
+        }, name
+    assert [name for name, _ in writes] == ["chat.py"]
+    assert not names_called(parse("chat.py")) & {"run", "transaction"}
 
 
 def test_no_sql_string_of_the_app_writes() -> None:

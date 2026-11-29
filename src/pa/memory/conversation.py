@@ -23,6 +23,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from enum import StrEnum
 
 from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
@@ -203,6 +204,50 @@ class Exchange:
 
     owner: Turn
     reply: Turn | None
+
+
+@dataclass(frozen=True, slots=True)
+class TurnView:
+    """An owner turn joined to its event (so it knows its interface) and its reply, if any."""
+
+    owner: Turn
+    reply: Turn | None
+
+
+class QuestionResult(StrEnum):
+    """What `record_interface_question` decided, by explicit reads and never by an error's
+    category (`_insert_owner_turn` raises `INVALID_INPUT` for a conflict and for an erased
+    message alike)."""
+
+    STORED = "stored"
+    EXISTING = "existing"  # the same question, stored before: a replay, never counted
+    CONFLICT = "conflict"  # the message ID was used for other text
+    ERASED = "erased"  # the message was forgotten since
+    PAUSED = "paused"  # the control connection is not active
+    MOVED = "moved"  # its generation changed between the read and the transaction
+    HOURLY_CAP = "hourly_cap"
+    INTERFACE_CAP = "interface_cap"
+    QUEUE_FULL = "queue_full"
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionCaps:
+    """The limits a stored app or terminal question is checked against, all read from the
+    database inside the writer transaction that stores it: `per_hour` owner questions in
+    `cap_window` (any interface), half of that for the app and the terminal together, and at
+    most `queue_max` of their questions waiting newer than `queue_window`."""
+
+    per_hour: int
+    cap_window: timedelta
+    queue_window: timedelta
+    queue_max: int
+    now: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionOutcome:
+    result: QuestionResult
+    turn: Turn | None = None
 
 
 def _turn(row: sqlite3.Row) -> Turn:
@@ -883,6 +928,178 @@ class ConversationLog:
             routed,
             telegram,
         )
+
+    def record_interface_question(
+        self,
+        ctx: TrustedContext,
+        *,
+        connection_id: str,
+        chat_id: str,
+        provider_message_id: str,
+        text: str,
+        caps: QuestionCaps,
+    ) -> QuestionOutcome:
+        """Store a question the app or the terminal asked, with its caps, in ONE writer
+        transaction (the app server's only write). Validates like `record_owner_message`, then
+        decides by explicit reads: a replay of the same text is `EXISTING` (never counted against a
+        cap), other text under the same message ID is `CONFLICT`, an erased message is `ERASED`, a
+        connection that is not active or whose generation moved is `PAUSED` or `MOVED`, then the
+        hourly, the interface and the queue caps in that order, else the turn is inserted
+        (`STORED`). Two concurrent calls at the last free slot store exactly one, because the
+        writer transaction serialises the count and the insert."""
+        event, at = self._owner_event(
+            ctx,
+            connection_id=connection_id,
+            chat_id=chat_id,
+            provider_message_id=provider_message_id,
+            text=text,
+            session_id=None,
+            sent_at=None,
+        )
+        with self._store.writer.transaction() as conn:
+            seen = conn.execute(
+                "SELECT retention, content_hash FROM source_events WHERE owner_id = ?"
+                " AND event_id = ?",
+                (ctx.owner_id, event.event_id),
+            ).fetchone()
+            if seen is not None:
+                if seen["retention"] != RetentionState.RETAINED.value:
+                    return QuestionOutcome(QuestionResult.ERASED)
+                if seen["content_hash"] != event.content_hash:
+                    return QuestionOutcome(QuestionResult.CONFLICT)
+                row = conn.execute(
+                    "SELECT * FROM conversation_turns WHERE owner_id = ? AND event_id = ?"
+                    " AND role = 'owner'",
+                    (ctx.owner_id, event.event_id),
+                ).fetchone()
+                if row is not None:
+                    return QuestionOutcome(
+                        QuestionResult.EXISTING, self._joined_turn(conn, ctx, row["seq"])
+                    )
+            now_row = conn.execute(
+                "SELECT state, generation FROM connections WHERE owner_id = ?"
+                " AND connection_id = ?",
+                (ctx.owner_id, connection_id),
+            ).fetchone()
+            if now_row is None or now_row["state"] != "active":
+                return QuestionOutcome(QuestionResult.PAUSED)
+            if now_row["generation"] != event.connection_generation:
+                return QuestionOutcome(QuestionResult.MOVED)
+            refused = self._cap_refusal(conn, ctx, caps)
+            if refused is not None:
+                return QuestionOutcome(refused)
+            turn = self._insert_owner_turn(conn, ctx, event, text, provider_message_id, None, at)
+            return QuestionOutcome(QuestionResult.STORED, self._joined_turn(conn, ctx, turn.seq))
+
+    @staticmethod
+    def _cap_refusal(
+        conn: sqlite3.Connection, ctx: TrustedContext, caps: QuestionCaps
+    ) -> QuestionResult | None:
+        """The first cap the next question would break, in order, or None."""
+        since = to_text(ensure_utc(caps.now - caps.cap_window))
+        total = conn.execute(
+            "SELECT count(*) FROM conversation_turns WHERE owner_id = ? AND role = 'owner'"
+            " AND created_at >= ?",
+            (ctx.owner_id, since),
+        ).fetchone()[0]
+        if total >= caps.per_hour:
+            return QuestionResult.HOURLY_CAP
+        api = conn.execute(
+            "SELECT count(*) FROM conversation_turns o JOIN source_events ev"
+            " ON ev.owner_id = o.owner_id AND ev.event_id = o.event_id"
+            " WHERE o.owner_id = ? AND o.role = 'owner' AND o.created_at >= ?"
+            " AND ev.resource_id IN (?, ?)",
+            (ctx.owner_id, since, APP_CHAT_ID, CLI_CHAT_ID),
+        ).fetchone()[0]
+        if api >= max(1, caps.per_hour // 2):
+            return QuestionResult.INTERFACE_CAP
+        waiting = conn.execute(
+            "SELECT count(*) FROM conversation_turns o JOIN source_events ev"
+            " ON ev.owner_id = o.owner_id AND ev.event_id = o.event_id"
+            " WHERE o.owner_id = ? AND o.role = 'owner' AND o.created_at >= ?"
+            " AND NOT EXISTS (SELECT 1 FROM conversation_turns r WHERE r.reply_to_seq = o.seq)"
+            " AND (ev.resource_id = ? OR (ev.resource_id = ?"
+            " AND substr(o.provider_message_id, 1, ?) = ?))",
+            (
+                ctx.owner_id,
+                to_text(ensure_utc(caps.now - caps.queue_window)),
+                APP_CHAT_ID,
+                CLI_CHAT_ID,
+                len(API_TERMINAL_PREFIX),
+                API_TERMINAL_PREFIX,
+            ),
+        ).fetchone()[0]
+        if waiting >= caps.queue_max:
+            return QuestionResult.QUEUE_FULL
+        return None
+
+    @staticmethod
+    def _joined_turn(conn: sqlite3.Connection, ctx: TrustedContext, seq: int) -> Turn:
+        row = conn.execute(
+            "SELECT o.*, ev.resource_id AS resource_id, ev.connection_id AS connection_id"
+            " FROM conversation_turns o JOIN source_events ev ON ev.owner_id = o.owner_id"
+            " AND ev.event_id = o.event_id WHERE o.owner_id = ? AND o.seq = ?",
+            (ctx.owner_id, seq),
+        ).fetchone()
+        return _turn(row)
+
+    def find_transport_message(
+        self, ctx: TrustedContext, *, connection_id: str, provider_message_id: str
+    ) -> Turn | None:
+        """`find_message`'s digest lookup, joined to the event: the owner turn stored for this
+        transport message ID on this control connection, if any. A transport message ID is
+        therefore unique per control connection."""
+        digest = stable_key("owner_chat", ctx.owner_id, connection_id, provider_message_id)[:32]
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT seq FROM conversation_turns WHERE owner_id = ? AND event_id = ?"
+                " AND role = 'owner'",
+                (ctx.owner_id, f"evt_ownerchat_{digest}"),
+            ).fetchone()
+            return None if row is None else self._joined_turn(conn, ctx, row["seq"])
+
+    def turn_view(self, ctx: TrustedContext, seq: int) -> TurnView | None:
+        """The owner turn `seq` of this owner (a reply row's seq, another owner's and an unknown
+        one give None), joined to its event, with its reply."""
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT seq FROM conversation_turns WHERE owner_id = ? AND seq = ?"
+                " AND role = 'owner' AND event_id IS NOT NULL",
+                (ctx.owner_id, seq),
+            ).fetchone()
+            if row is None:
+                return None
+            return self._view(conn, ctx, [seq])[0]
+
+    def history(
+        self, ctx: TrustedContext, before_seq: int | None, limit: int
+    ) -> tuple[tuple[TurnView, ...], bool]:
+        """The owner's turns from all interfaces: the newest `limit` older than `before_seq`,
+        oldest first, and whether an older one exists. A new session hides nothing."""
+        limit = max(1, min(limit, 50))
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT seq FROM conversation_turns WHERE owner_id = ? AND role = 'owner'"
+                " AND event_id IS NOT NULL AND seq < ? ORDER BY seq DESC LIMIT ?",
+                (ctx.owner_id, before_seq if before_seq is not None else 1 << 62, limit + 1),
+            ).fetchall()
+            more = len(rows) > limit
+            seqs = sorted(r["seq"] for r in rows[:limit])
+            return tuple(self._view(conn, ctx, seqs)), more
+
+    def _view(
+        self, conn: sqlite3.Connection, ctx: TrustedContext, seqs: list[int]
+    ) -> list[TurnView]:
+        out: list[TurnView] = []
+        for seq in seqs:
+            owner = self._joined_turn(conn, ctx, seq)
+            reply = conn.execute(
+                "SELECT * FROM conversation_turns WHERE owner_id = ? AND reply_to_seq = ?"
+                " AND role = 'assistant'",
+                (ctx.owner_id, seq),
+            ).fetchone()
+            out.append(TurnView(owner, None if reply is None else _turn(reply)))
+        return out
 
     def owner_questions_since(self, ctx: TrustedContext, since: datetime) -> int:
         """How many questions the owner asked since `since`, in any channel: the hourly cap that

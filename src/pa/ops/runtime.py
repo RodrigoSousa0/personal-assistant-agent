@@ -59,7 +59,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import anyio
 from anyio.abc import TaskGroup
@@ -88,6 +88,7 @@ from pa.channel.consent_notice import deliver_consent_notice
 from pa.channel.edit_confirm import ChatEdits, HeldEdit, present_edit
 from pa.channel.inbound import (
     ANSWER_TEMPLATE,
+    ASK_WINDOW,
     HELD_MAX_AGE,
     STALE_QUESTION_AFTER,
     deliver_held_replies,
@@ -818,19 +819,10 @@ class _IdleBackoff:
         return min(max(base, IDLE_CAP_S), base * 2 ** min(self._idle_passes - 1, 16))
 
 
-class InterfaceState(StrEnum):
-    """What `Supervisor.interface_connection` found for the app and the terminal (AD-38 D1 = A)."""
-
-    OK = "ok"
-    NONE = "none"  # no Telegram connection at all
-    PAUSED = "paused"  # one exists, none is active
-    AMBIGUOUS = "ambiguous"  # several are active and no open channel says which
-
-
-@dataclass(frozen=True, slots=True)
-class InterfaceConnection:
-    state: InterfaceState
-    connection_id: ConnectionId | None = None
+if TYPE_CHECKING:
+    # Not imported at run time: the app's views pull in the terminal's view models, and a
+    # module-level import would make a cycle through `pa.cli`.
+    from pa.appserver.chat import ChatDeps, InterfaceConnection
 
 
 def _need[T](value: T | None) -> T:
@@ -1505,6 +1497,33 @@ class Supervisor:
             with contextlib.suppress(OSError):
                 marker.unlink(missing_ok=True)
 
+    def chat_deps(self) -> ChatDeps | None:
+        """What the app server's chat routes need, from this supervisor (None without an ask
+        path, so the routes answer `no_ask`). The owner is the supervisor's, with the terminal's
+        context (the app acts as `cli`); the cap and the queue numbers are the ask step's own."""
+        from pa.appserver.chat import ChatDeps
+
+        ask = self._ask
+        if ask is None:
+            return None
+        s = self._settings
+        return ChatDeps(
+            log=ask.log,
+            store=self.store,
+            ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
+            clock=self._clock,
+            connection=self.interface_connection,
+            recovering=self.store.recovery.is_recovering,
+            wake=self.wake_ask,
+            note_language=self._api_languages.note,
+            minimal=self._app_minimal,
+            per_hour=s.ask_rate_per_hour,
+            cap_window=ASK_WINDOW,
+            queue_window=EXPIRED_REPLY_WINDOW,
+            stale_after=ask.stale_after,
+            expired_after=EXPIRED_REPLY_WINDOW,
+        )
+
     def _build_app(self) -> Any:
         # Imported here: the app's views pull in the terminal's view models, which the other loops
         # do not need, and a module-level import would make a cycle through `pa.cli`.
@@ -1531,6 +1550,7 @@ class Supervisor:
             sessions=Sessions(self._clock),
             port=s.app_port,
             ready=lambda: not self._stopping,
+            chat=self.chat_deps(),
         )
 
     async def _heartbeat_step(self) -> float:
@@ -3007,6 +3027,8 @@ class Supervisor:
         The open channel's connection when it is active; else the one active Telegram connection;
         `NONE` with no Telegram connection at all, `PAUSED` when one exists and none is active,
         `AMBIGUOUS` when several are active and no open channel chooses (the owner re-pairs)."""
+        from pa.appserver.chat import InterfaceConnection, InterfaceState
+
         found = self.store.connections.list_connections(self._ask_ctx, provider=INTERFACE_PROVIDER)
         if not found:
             return InterfaceConnection(InterfaceState.NONE)

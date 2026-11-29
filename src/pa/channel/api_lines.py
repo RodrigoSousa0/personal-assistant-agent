@@ -15,8 +15,10 @@ router's connectors. Two checks, both structural:
 from __future__ import annotations
 
 import string
+from dataclasses import dataclass
 from enum import StrEnum
 
+from pa.channel.inbound import refusal_for
 from pa.channel.owner_router import (
     InMemorySeenMessages,
     OwnerChannelConfig,
@@ -27,13 +29,14 @@ from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import OwnerCommand, OwnerCommandKind
-from pa.core.results import PaError
+from pa.core.results import ErrorCategory, PaError
 
 HIDDEN = "[hidden]"
 
 _HASH_PREFIX = "sha256:"
 _HASH_HEX_CHARS = 64
 _CONFIRM_MARKERS = ("/sites confirm ", "/sources confirm ")
+_APPROVE_MARKER = "/approve "
 _HEX = frozenset(string.hexdigits)
 _CODE_HALF = 4  # a confirmation code is 4 + 4 letters or digits, shown with a hyphen or a space
 
@@ -58,6 +61,30 @@ def _hash_end(text: str, start: int) -> int | None:
     while end < len(text) and text[end] in _HEX:
         end += 1
     return end if end - start - len(_HASH_PREFIX) >= _HASH_HEX_CHARS else None
+
+
+def _token_end(text: str, start: int) -> int:
+    end = start
+    while end < len(text) and not text[end].isspace():
+        end += 1
+    return end
+
+
+def _approve_end(text: str, start: int) -> int | None:
+    """The end of `/approve <id> sha256:<64 hex> [<nonce>]` starting at `start`: the whole line,
+    the one-use nonce included, because the hash alone is not the secret and the nonce is. A line
+    with no hash after the ID is not this shape."""
+    if not text.startswith(_APPROVE_MARKER, start):
+        return None
+    begin = start + len(_APPROVE_MARKER)
+    id_end = _token_end(text, begin)
+    if id_end == begin or text[id_end : id_end + 1] != " ":
+        return None
+    hash_end = _hash_end(text, id_end + 1)
+    if hash_end is None:
+        return None
+    nonce_end = _token_end(text, hash_end + 1) if text[hash_end : hash_end + 1] == " " else hash_end
+    return nonce_end if nonce_end > hash_end + 1 else hash_end
 
 
 def _confirm_end(text: str, start: int) -> int | None:
@@ -91,7 +118,9 @@ def _spans(text: str) -> list[tuple[int, int]]:
     while i < len(text):
         end = _hash_end(text, i) if text[i] in "sS" else None
         if end is None and text[i] == "/":
-            end = _confirm_end(text, i)
+            end = _approve_end(text, i)
+            if end is None:
+                end = _confirm_end(text, i)
         if end is None:
             i += 1
         else:
@@ -120,11 +149,25 @@ def mask_secrets(text: str) -> str:
     return "".join(parts)
 
 
+@dataclass(frozen=True, slots=True)
+class LineVerdict:
+    """What the router's grammar says of a line: its kind, and the sentence the router would
+    refuse it with (Telegram's own) when it cannot parse it, else None."""
+
+    kind: LineKind
+    refusal: str | None = None
+
+
 def line_kind(text: str, owner_id: OwnerId, clock: Clock) -> LineKind:
+    """The kind of `text` through the router's grammar (see `describe_line`)."""
+    return describe_line(text, owner_id, clock).kind
+
+
+def describe_line(text: str, owner_id: OwnerId, clock: Clock) -> LineVerdict:
     """Read `text` through the router's grammar. Plain words are a `QUESTION`, the exact approval
     line is `APPROVE`, and everything else (every other command, unknown or malformed `/` text,
     anything the router refuses or cannot build) is a `COMMAND`, so a disguised command never
-    reaches the model."""
+    reaches the model. A line the router refuses carries the router's own refusal sentence."""
     config = OwnerChannelConfig(
         owner_id=owner_id,
         owner_handle=_HANDLE,
@@ -142,13 +185,25 @@ def line_kind(text: str, owner_id: OwnerId, clock: Clock) -> LineKind:
             text=text,
         )
         routed = router.route(message)
-    except (PaError, ValueError):
-        return LineKind.COMMAND
+    except PaError as exc:
+        return LineVerdict(LineKind.COMMAND, refusal_for(exc))
+    except ValueError:  # the line could not even be built into a message
+        return LineVerdict(
+            LineKind.COMMAND, refusal_for(PaError(ErrorCategory.INVALID_INPUT, "unreadable"))
+        )
     if isinstance(routed, OwnerQuestion):
-        return LineKind.QUESTION
+        return LineVerdict(LineKind.QUESTION)
     if isinstance(routed, OwnerCommand) and routed.kind is OwnerCommandKind.APPROVE:
-        return LineKind.APPROVE
-    return LineKind.COMMAND
+        return LineVerdict(LineKind.APPROVE)
+    return LineVerdict(LineKind.COMMAND)
 
 
-__all__ = ["HIDDEN", "LineKind", "line_kind", "mask_secrets", "secret_shaped"]
+__all__ = [
+    "HIDDEN",
+    "LineKind",
+    "LineVerdict",
+    "describe_line",
+    "line_kind",
+    "mask_secrets",
+    "secret_shaped",
+]

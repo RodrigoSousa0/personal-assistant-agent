@@ -79,6 +79,16 @@ def test_b1_a_whole_confirmation_code_with_a_middle_space_is_masked_with_its_sec
     assert mask_secrets("go /sites confirm ABCD EFGH now") == f"go {HIDDEN} now"
 
 
+def test_b1_an_approve_line_is_masked_whole_with_its_nonce() -> None:
+    line = f"/approve act_1 sha256:{HEX} nonce_value_123"
+
+    assert mask_secrets(f"before {line} after") == f"before {HIDDEN} after"
+    on_lines = "before\n" + line + "\nafter"
+    assert mask_secrets(on_lines) == "before\n" + HIDDEN + "\nafter"
+    assert mask_secrets(f"/approve act_1 sha256:{HEX_UPPER}") == HIDDEN  # no nonce typed
+    assert mask_secrets("/approve act_1 and nothing else") == "/approve act_1 and nothing else"
+
+
 def test_b1_a_longer_hex_run_is_masked_whole() -> None:
     assert mask_secrets(f"sha256:{HEX}ff end") == f"{HIDDEN} end"
 
@@ -163,3 +173,4 @@ def test_b3_api_lines_imports_no_re_and_holds_exactly_the_two_shapes() -> None:
     assert not imported & {"re", "fnmatch", "difflib", "regex"}
     markers = {s for s in strings if "confirm" in s or "sha256" in s}
     assert markers == {"sha256:", "/sites confirm ", "/sources confirm "}
+    assert "/approve " in strings  # the approve line is the contract's first shape
