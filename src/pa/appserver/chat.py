@@ -307,6 +307,14 @@ def _date_label(moment: datetime) -> str:
     return f"{local.day} {local:%b}"
 
 
+def _owner_label(text: str) -> str:
+    """The owner's own words as a label: controls go first (a zero-width character could split a
+    hash so the masker misses it and the cleaner then joins it), then secret shapes are hidden on
+    the whole text, and only then is it clipped (a hash cut short is no longer recognised)."""
+    whole = clean_line(text, len(text) + 1)
+    return clean_line(mask_secrets(whole), MAX_LABEL)
+
+
 def _label(d: ChatDeps, kind: str, ident: str) -> tuple[str | None, str | None]:
     """`(label, task_id)` of one reference, from reader queries. Message labels are the source's
     name and date, never its handle (R14); a task's title and a note's text are the owner's own
@@ -332,19 +340,19 @@ def _label(d: ChatDeps, kind: str, ident: str) -> tuple[str | None, str | None]:
                 "SELECT title FROM obligations WHERE owner_id = ? AND obligation_id = ?",
                 (owner, ident),
             ).fetchone()
-            return (None if row is None else clean_line(row["title"], MAX_LABEL)), ident
+            return (None if row is None else _owner_label(row["title"])), ident
         if kind == "note":
             row = conn.execute(
                 "SELECT text FROM owner_notes WHERE owner_id = ? AND note_id = ?", (owner, ident)
             ).fetchone()
-            return None if row is None else clean_line(row["text"], MAX_LABEL), None
+            return None if row is None else _owner_label(row["text"]), None
         if kind == "fact":
             row = conn.execute(
                 "SELECT predicate FROM fact_changes WHERE owner_id = ? AND fact_id = ?",
                 (owner, ident),
             ).fetchone()
             return (
-                None if row is None else clean_line(row["predicate"].replace("_", " "), MAX_LABEL),
+                None if row is None else _owner_label(row["predicate"].replace("_", " ")),
                 None,
             )
     if kind == "reference":

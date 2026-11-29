@@ -100,8 +100,10 @@ def _words_end(text: str, start: int, words: tuple[str, ...]) -> int | None:
 def _approve_end(text: str, start: int) -> int | None:
     """The end of `/approve <id> sha256:<64 hex> [<nonce>]` starting at `start`: the whole line,
     the one-use nonce included, because the hash alone is not the secret and the nonce is. The
-    command word is matched in any case and the parts may be separated by any whitespace. A line
-    with no hash after the ID is not this shape."""
+    command word is matched in any case and the parts may be separated by any whitespace. The
+    token after the hash is hidden even when punctuation, not a space, joins it (`sha256:…,nonce`):
+    the router would not parse that, but a reader could rebuild the line from it. A line with no
+    hash after the ID is not this shape."""
     begin = _words_end(text, start, _APPROVE_WORDS)
     if begin is None:
         return None
@@ -115,8 +117,6 @@ def _approve_end(text: str, start: int) -> int | None:
     if hash_end is None:
         return None
     nonce_start = _skip_space(text, hash_end)
-    if nonce_start == hash_end:
-        return hash_end
     nonce_end = _token_end(text, nonce_start)
     return nonce_end if nonce_end > nonce_start else hash_end
 

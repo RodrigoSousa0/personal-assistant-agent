@@ -97,6 +97,7 @@ def test_b1_an_approve_line_is_masked_whole_with_its_nonce() -> None:
         f"/approve   act_1   sha256:{HEX}   nonce_value_123",
         f"/approve act_1 sha256:{HEX}\nnonce_value_123",
         f"/approve act_1 sha256:{HEX_UPPER}\u00a0nonce_value_123",
+        f"/approve act_1 sha256:{HEX},nonce_value_123",  # punctuation, not a space
         "/SITES CONFIRM ABCD-EFGH",
         "/Sources   Confirm\tABC123",
         "/sites\nconfirm ABCD EFGH",

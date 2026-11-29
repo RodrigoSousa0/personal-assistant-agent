@@ -1001,6 +1001,38 @@ def test_e16_a_label_that_holds_a_secret_shape_is_masked(chat: Chat) -> None:
     assert HEX not in raw.text and "ABCD-EFGH" not in raw.text
 
 
+def test_e16_a_hash_cut_by_the_label_clip_or_split_by_a_hidden_character_is_masked(
+    chat: Chat,
+) -> None:
+    """Masking runs before the clip and after the controls are gone: a hash that straddles the
+    120-character clip, or one split by a zero-width character the cleaner removes, never shows a
+    run of its digits (post-merge security review, 29 Nov 2026)."""
+    from pa.appserver.chat import _owner_label  # pyright: ignore[reportPrivateUsage] - the seam under test
+    from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+
+    owner = owner_ctx()
+    straddle = "x " * 50 + f"sha256:{HEX}"  # the hash starts at 107, the clip falls at 119
+    change = OwnerNotes(chat.w.store, chat.w.clock).save(
+        owner,
+        kind=NoteKind.NOTE,
+        text=straddle,
+        source=NoteSource.OWNER_STATED,
+        turn_id="turn_seed",
+    )
+    turn = stored_app_turn(chat)
+    chat.log.record_reply(
+        owner, turn, "Here.", cited=(f"note:{change.note.note_id}",), plan={"outcome": "answered"}
+    )
+    raw = chat.client().get(f"/api/v1/chat/turns/{turn.turn_id}")
+
+    label = raw.json()["reply"]["citations"][0]["label"]
+    assert "[hidden]" in label and HEX[:8] not in raw.text
+    # Notes refuse a zero-width character, but a task title or a fact need not: the label rule
+    # itself must hold for any stored text.
+    split = _owner_label(f"code sha256:{HEX[:30]}​{HEX[30:]} end")
+    assert split == "code [hidden] end"
+
+
 def test_e16_at_most_twenty_citations_are_returned(chat: Chat) -> None:
     owner = owner_ctx()
     turn = chat.log.record_owner_message(

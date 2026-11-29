@@ -1256,7 +1256,10 @@ queries, the two "no ask" representations.
     test is the evidence);
   - `view_server` and the retrieval read paths are to be traced at APP-4;
   - the label queries on history are uncapped.
-- **Automated security review after merge (29 Nov 2026), named follow-ups, not yet fixed:**
+- **Automated security review after merge (29 Nov 2026).** Items 1 and 2 are fixed by the orchestrator:
+  `_owner_label` cleans, then masks, then clips, with a route test whose hash straddles the clip, a
+  mutation check and a zero-width split case; the approve shape also hides a nonce joined by
+  punctuation. Item 3 stays a named follow-up.
   1. **Mask before clipping (real, fix first).** `appserver/chat.py` `_label` clips a note,
      title or predicate with `clean_line(..., MAX_LABEL)` before `mask_secrets`. A hash cut below
      64 hex digits, or a code split by the clip, is no longer recognised, so part of it is served.
