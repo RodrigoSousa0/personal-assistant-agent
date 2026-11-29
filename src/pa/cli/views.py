@@ -1276,9 +1276,9 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
             VRow(
                 Marker.ATTENTION,
                 "Approvals",
-                f"{i.unconfirmed} sent but never confirmed (John AI will not retry)",
+                f"{i.unconfirmed} outcome unknown (John AI will not retry)",
                 (f"Check the result yourself, then run {where}",),
-                detail_compact=f"{i.unconfirmed} sent, never confirmed",
+                detail_compact=f"{i.unconfirmed} outcome unknown",
                 fix_compact=(f"Check it yourself: {where}",),
                 area="actions",
                 code="unconfirmed",
@@ -1289,10 +1289,10 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
             VRow(
                 Marker.ATTENTION,
                 "Approvals",
-                f"{i.unconfirmed_by_hand} sent but cannot be looked up; check by hand"
+                f"{i.unconfirmed_by_hand} outcome unknown and cannot be looked up; check by hand"
                 " (John AI will not retry)",
                 ("Check the result yourself",),
-                detail_compact=f"{i.unconfirmed_by_hand} sent, check by hand",
+                detail_compact=f"{i.unconfirmed_by_hand} unknown, check by hand",
                 fix_compact=("Check it yourself",),
                 area="actions",
                 code="unconfirmed_by_hand",
@@ -1781,7 +1781,7 @@ def build_banner_view(i: StatusInputs) -> BannerView:
         rows.append(
             BannerRow(
                 Marker.ATTENTION,
-                plural(i.unconfirmed, "action") + " sent, never confirmed",
+                plural(i.unconfirmed, "action") + " with outcome unknown",
                 fix="`/inbox`",
             )
         )
@@ -1789,7 +1789,7 @@ def build_banner_view(i: StatusInputs) -> BannerView:
         rows.append(
             BannerRow(
                 Marker.ATTENTION,
-                plural(i.unconfirmed_by_hand, "action") + " sent, check by hand",
+                plural(i.unconfirmed_by_hand, "action") + " unknown, check by hand",
                 fix="`/inbox`",
             )
         )

@@ -61,7 +61,7 @@ ACTION_PHRASES = {
     "dispatching": "sending",
     "confirmed": "sent and confirmed",
     "known_not_sent": "not sent",
-    "unknown": "sent, never confirmed",
+    "unknown": "outcome unknown, not retried",
     "denied": "refused",
     "expired": "expired without an answer",
     "cancelled": "cancelled",
@@ -871,7 +871,7 @@ ACTION_LOG: dict[str, tuple[Marker, str]] = {
     "ready": (Marker.DONE, "approved, ready to send"),
     "confirmed": (Marker.DONE, "sent and confirmed"),
     "known_not_sent": (Marker.ATTENTION, "not sent"),
-    "unknown": (Marker.ATTENTION, "sent, never confirmed"),
+    "unknown": (Marker.ATTENTION, "outcome unknown, not retried"),
     "denied": (Marker.SKIPPED, "refused"),
     "expired": (Marker.SKIPPED, "expired without an answer"),
 }
@@ -908,7 +908,7 @@ ACTIVITY_PHRASES: dict[tuple[str, str], tuple[Marker, str]] = {
     ("action", "awaiting_approval"): (Marker.ATTENTION, "waiting for approval"),
     ("action", "approved"): (Marker.DONE, "approved, ready to send"),
     ("action", "sent"): (Marker.DONE, "sent and confirmed"),
-    ("action", "unknown"): (Marker.ATTENTION, "sent, never confirmed"),
+    ("action", "unknown"): (Marker.ATTENTION, "outcome unknown, not retried"),
     # MCP servers the owner added (D11.7e). `{src}` is the server's name, `{tool}` the tool; no
     # argument and no output is ever logged.
     ("mcp", "added"): (Marker.DONE, "{src}: added by you"),

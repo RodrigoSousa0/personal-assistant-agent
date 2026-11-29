@@ -1313,7 +1313,7 @@ def test_p6_john_status_shows_the_same_two_counts_as_slash_status() -> None:
     view = build_status_view(replace(problem_inputs(), unconfirmed=1, unconfirmed_by_hand=60))
     shown = repr(view)
     assert "60" in shown and "check by hand" in shown
-    assert "1 sent but never confirmed" in shown  # the ones John can still check
+    assert "1 outcome unknown" in shown  # the ones John can still check
 
 
 # --- review round 3 -------------------------------------------------------------------------

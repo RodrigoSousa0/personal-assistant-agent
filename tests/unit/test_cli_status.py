@@ -81,7 +81,7 @@ Telegram
 Tasks
   ✓ Open               2
   ✓ Proposed tasks     none waiting
-  ! Approvals          1 sent but never confirmed (John AI will not retry)
+  ! Approvals          1 outcome unknown (John AI will not retry)
       → Check the result yourself, then run john why 3f2a9c
 """
 
@@ -107,7 +107,7 @@ Telegram
 Tasks
   ✓ Open               2
   ✓ Proposed tasks     none waiting
-  ! Approvals          1 sent, never confirmed
+  ! Approvals          1 outcome unknown
       → Check it yourself: john why 3f2a9c
 """
 
@@ -282,3 +282,33 @@ def test_verbose_adds_internal_names_only_there() -> None:
 def test_glyph_sets_are_the_same_width_per_marker() -> None:
     for name in ("done", "failed", "attention", "todo", "skipped"):
         assert len(getattr(UNICODE, name)) == len(getattr(ASCII, name)) == 1
+
+
+def test_an_unknown_outcome_is_never_called_sent() -> None:
+    """`unknown` means nobody knows whether the effect happened (AGENTS.md: outcomes are
+    `confirmed`, `known_not_sent` or `unknown`), so no terminal phrase for it may say "sent". The
+    `/why` trail says "outcome unknown, not retried" and the screens around it must agree."""
+    import re
+
+    from pa.cli import voice
+    from pa.cli.views import build_banner_view
+
+    sent = re.compile(r"\bsent\b", re.IGNORECASE)
+    phrases = [
+        voice.ACTION_PHRASES["unknown"],
+        voice.ACTION_LOG["unknown"][1],
+        voice.ACTIVITY_PHRASES[("action", "unknown")][1],
+    ]
+    inputs = replace(problem_inputs(), unconfirmed=1, unconfirmed_by_hand=2)
+    view = build_status_view(inputs)
+    actions = [row for _, rows in view.blocks for row in rows if row.area == "actions"]
+    assert {row.code for row in actions} >= {"unconfirmed", "unconfirmed_by_hand"}
+    for row in actions:
+        if row.code.startswith("unconfirmed"):
+            phrases += [row.detail, row.detail_compact or ""]
+    phrases += [row.text for row in build_banner_view(inputs).rows if "check by hand" in row.text]
+    phrases += [row.text for row in build_banner_view(inputs).rows if "outcome" in row.text]
+    assert len(phrases) == 3 + 4 + 2
+    for phrase in phrases:
+        assert "unknown" in phrase, phrase
+        assert not sent.search(phrase), phrase
