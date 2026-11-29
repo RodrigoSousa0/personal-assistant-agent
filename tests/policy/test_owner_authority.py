@@ -74,6 +74,9 @@ CONFIRMATION_NAMES = {
     "issue_proposal_button",
     "consume_confirmation",
     "decline_confirmation",
+    "approve_exact_by_code",
+    "answer_confirmation_here",
+    "deny_exact_here",
 }
 
 

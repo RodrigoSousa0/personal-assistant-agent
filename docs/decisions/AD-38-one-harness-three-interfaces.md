@@ -119,6 +119,9 @@ API contract (`docs/slices/APP-api-v1.md`, "AD-38 additions") follows them.
    `actions/approvals.py`, owned by the orchestrator; it takes a proof object only the app-code
    verifier can build. The one-use and payload-hash rules are unchanged. This is the approval
    AGENTS.md describes as "typed or given by the one-use button token".
+   **For the app, the "one-use button token" of AD-30 12.2 is the app confirmation code (bound to
+   session, subject and digest), and the in-transaction `confirmation_tokens` row is only its audit
+   record.** AGENTS.md stays unchanged.
 2. **Where H0's pieces live.** `OwnerInterface` is in `pa.core`. `APP_CHAT_ID` and `interface_of`
    (a turn's interface from its `source_events.resource_id`) are in `memory/conversation.py`,
    because `pa.core` cannot import `memory`. `Turn` has no resource field, so `Turn.interface`
@@ -249,7 +252,7 @@ named in the trail as such, never invented.
 |---|---|---|---|---|
 | H0 | Merge `integration/john-app`; `OwnerInterface` (`telegram`, `terminal`, `app`) in `pa.core`; `APP_CHAT_ID` and `interface_of` (a turn's interface from its resource) in `memory/conversation.py`; the R5 app confirmation code in the API contract (`docs/slices/APP-api-v1.md`); the handoff updated | `pa.core`, `memory/conversation.py` constants, docs | adoption of this record | this is the contract; no migration |
 | H1a | Routing: `Turn.interface` from the turn's resource; questions selected and answered by interface (`_fresh_questions`, `_answer_expired`, `unanswered`), no Telegram send for terminal or app turns, the ask path without a paired Telegram channel, one agent configuration with the turn's chat ID, `_channel_text` naming the interface, a reply read by turn ID in the API, the language from the transport | `ops/runtime.py` (ask section), `memory/conversation.py`, `agents/chat_context.py`, `appserver/api.py` (chat routes) | H0, MEM-1 merged | none |
-| H1b | Confirmations across interfaces (R5.2, R5.3): held edits and sites bound to owner and change; the app's exact-approval code; `reissue` unreachable from the app | `channel/edit_confirm.py`, `channel/tap_handler.py`, `web/`, `appserver/` | H0, TV2-a merged, after H1a | `actions/approvals.py` and policy, if touched |
+| H1b | Confirmations across interfaces (R5.2, R5.3): held edits and sites bound to owner and change; the app's exact-approval code; `reissue` unreachable from the app | `channel/edit_confirm.py`, `channel/tap_handler.py`, `web/`, `appserver/` | H0, TV2-a merged, after H1a | S0: `actions/approvals.py` (three methods, the proof and the refusal enum), APP-api-v1 notes; no migration. Split into H1b-A to H1b-D. |
 | H1c | Parity test on three interfaces, and the app's command path (`LocalOwnerChannel` inside the supervisor) | `tests/integration/test_command_parity.py`, `appserver/` | H1a | none |
 | H2a | The terminal as a client of the running harness (R7): `john` and `john ask` through the API, the terminal login slot, the typed refusal when the API is unavailable, `beside_run` retired | `cli/lazy_ask.py`, `cli/ask.py`, `appserver/auth.py` | H1a | none |
 | H2b | One activity stream: code-written stage lines from run and episode records ("reading your calendar", "drafting the reply") to the interface that asked | `appserver/`, `ops/runtime.py` | H1a, H2a | none |
