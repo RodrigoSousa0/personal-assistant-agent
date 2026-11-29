@@ -49,6 +49,19 @@ MAX_TRACE = 24  # the stored plan keeps the first calls of a turn
 
 
 @dataclass(frozen=True, slots=True)
+class TurnLimits:
+    """What the interface that asked can do with this turn's answer (AD-38 N1, S12).
+
+    `writes` false is a read-only turn (a `lan` session): only the local read tools run and
+    nothing is written, held or confirmed. `confirm` false means the interface cannot show a
+    confirmation (a button pair or a y/N prompt), so a write that would need one is refused as
+    "unavailable here" instead of being created and lost. The defaults are today's behaviour."""
+
+    writes: bool = True
+    confirm: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class AliasEntry:
     ref: str  # `event:<id>`, `obligation:<id>` or `note:<id>`
     label: str  # a short code-written description, shown when the alias is replayed
@@ -71,6 +84,10 @@ class TurnState:
     # Random per turn: the marker of the fence around untrusted text, so that text
     # cannot close it.
     fence: str = field(default_factory=lambda: secrets.token_hex(4))
+    limits: TurnLimits = field(default_factory=TurnLimits)
+    # When set, only these tools run; every other one answers "unavailable here" before its body
+    # (deny by default, so a tool added later is closed in a read-only turn). None: no limit.
+    allowed_tools: frozenset[str] | None = None
     taint_reasons: list[str] = field(default_factory=list)
     aliases: dict[str, AliasEntry] = field(default_factory=dict)
     supplied: dict[str, None] = field(default_factory=dict)  # refs the pack/tools put in front
@@ -350,6 +367,7 @@ __all__ = [
     "MAX_CITED",
     "MAX_TEXT_CALL_REASKS",
     "AliasEntry",
+    "TurnLimits",
     "TurnState",
     "aliases_from_plan",
     "same_words",

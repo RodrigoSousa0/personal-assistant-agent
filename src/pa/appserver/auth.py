@@ -17,11 +17,14 @@ import json
 import secrets
 from collections import OrderedDict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 
 from pa.connectors.whatsapp import write_private
 from pa.core.clock import Clock
+from pa.core.models import OwnerInterface
 from pa.ops.file_lock import LockBusy, exclusive_file_lock
 
 LOGIN_TTL = timedelta(minutes=2)
@@ -47,25 +50,72 @@ SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
 )
 API_PREFIX = "/api"
 
-# The bodies of every error. Fixed sentences: nothing a request said is ever echoed.
-_ERRORS: dict[str, tuple[str, str]] = {
-    "signin": ("permission_denied", "Sign in with john app."),
-    "not_found": ("invalid_input", "Not found."),
-    "method": ("invalid_input", "That is not allowed here."),
-    "host": ("invalid_input", "Open John AI from its own address."),
-    "origin": ("permission_denied", "That request did not come from John AI."),
-    "type": ("invalid_input", "Send JSON."),
-    "large": ("invalid_input", "That request is too large."),
-    "starting": ("source_unavailable", "John is starting or stopping."),
-    "busy": ("source_unavailable", "John could not read that. Try again."),
-    "failed": ("source_unavailable", "John could not answer that."),
+# The bodies of every error: `kind -> (category, message, reason)`. Fixed sentences: nothing a
+# request said is ever echoed. The table is closed; `reason` is one of the contract's closed set
+# (`APP-api-v1.md`, "Statuses and reasons") or None where the category says enough.
+_ERRORS: dict[str, tuple[str, str, str | None]] = {
+    "signin": ("permission_denied", "Sign in with john app.", None),
+    "not_found": ("invalid_input", "Not found.", None),
+    "method": ("invalid_input", "That is not allowed here.", None),
+    "host": ("invalid_input", "Open John AI from its own address.", None),
+    "origin": ("permission_denied", "That request did not come from John AI.", None),
+    "type": ("invalid_input", "Send JSON.", None),
+    "large": ("invalid_input", "That request is too large.", None),
+    "starting": ("source_unavailable", "John is starting or stopping.", None),
+    "busy": ("source_unavailable", "John could not read that. Try again.", None),
+    "failed": ("source_unavailable", "John could not answer that.", None),
+    "slow": ("invalid_input", "That request took too long.", None),
+    "bad_body": ("invalid_input", "That request is not valid.", None),
+    "forgotten": ("invalid_input", "That message was forgotten.", None),
+    "secret_shaped": (
+        "permission_denied",
+        "That text holds a code or a hash, so it was not sent.",
+        "secret_shaped",
+    ),
+    "ambiguous": ("ambiguous", "That message ID was already used for other text.", None),
+    "session_rate": ("rate_limited", "Too many requests. Wait a minute.", "session_rate"),
+    "hourly_cap": (
+        "rate_limited",
+        "You asked the most questions an hour allows. Try later.",
+        "hourly_cap",
+    ),
+    "interface_cap": (
+        "rate_limited",
+        "The app and the terminal asked their share this hour. Telegram can still ask.",
+        "interface_cap",
+    ),
+    "queue_full": (
+        "rate_limited",
+        "Five questions are already waiting. Wait for an answer first.",
+        "queue_full",
+    ),
+    "no_telegram": ("source_unavailable", "Pair Telegram first: john onboard telegram.", None),
+    "telegram_paused": (
+        "source_unavailable",
+        "The Telegram connection is paused or revoked. Fix it with john telegram status.",
+        None,
+    ),
+    "recovery": (
+        "source_unavailable",
+        "John is in recovery. Finish it in the terminal first.",
+        "recovery_hold",
+    ),
+    "connection_moved": (
+        "source_unavailable",
+        "The Telegram connection just changed. Send it again.",
+        None,
+    ),
+    "no_ask": ("source_unavailable", "John cannot answer questions in this setup.", None),
+    "store_busy": ("source_unavailable", "John could not store that. Try again.", None),
 }
 
 
 def error_body(kind: str) -> bytes:
-    category, message = _ERRORS[kind]
-    document = {"schema": 1, "error": {"category": category, "message": message}}
-    return json.dumps(document, separators=(",", ":")).encode("utf-8")
+    category, message, reason = _ERRORS[kind]
+    error = {"category": category, "message": message}
+    if reason is not None:
+        error["reason"] = reason
+    return json.dumps({"schema": 1, "error": error}, separators=(",", ":")).encode("utf-8")
 
 
 def _sha256(text: str) -> str:
@@ -132,38 +182,70 @@ class LoginCodes:
         return digest
 
 
+class SessionOrigin(StrEnum):
+    """Where a session signed in from. `lan` is the later LAN listener (APP-4); a `lan` session
+    never writes (AD-38 N1)."""
+
+    LOOPBACK = "loopback"
+    LAN = "lan"
+
+
+@dataclass(frozen=True)
+class SessionInfo:
+    interface: OwnerInterface
+    origin: SessionOrigin
+
+
 class Sessions:
     """Signed-in browsers, by the hash of their bearer token. A token lives 30 days from its last
-    use and 90 days in all, whatever its use."""
+    use and 90 days in all, whatever its use. Each keeps the interface and origin it was opened
+    for (the app on loopback unless the opener says otherwise)."""
 
     def __init__(self, clock: Clock) -> None:
         self._clock = clock
-        self._seen: OrderedDict[str, tuple[datetime, datetime]] = OrderedDict()  # (made, last use)
+        # (made, last use, what it was opened for)
+        self._seen: OrderedDict[str, tuple[datetime, datetime, SessionInfo]] = OrderedDict()
 
-    def open(self) -> str:
+    def open(
+        self,
+        *,
+        interface: OwnerInterface = OwnerInterface.APP,
+        origin: SessionOrigin = SessionOrigin.LOOPBACK,
+    ) -> str:
+        if interface is OwnerInterface.TERMINAL and origin is SessionOrigin.LAN:
+            raise ValueError("a terminal session is never a lan session")
         token = secrets.token_urlsafe(32)
         now = self._clock.now()
-        self._seen[_sha256(token)] = (now, now)
+        self._seen[_sha256(token)] = (now, now, SessionInfo(interface, origin))
         while len(self._seen) > MAX_SESSIONS:
             self._seen.popitem(last=False)  # the one idle the longest
         return token
 
-    def valid(self, token: str | None) -> bool:
-        """True while the token is inside both limits; using it renews the idle one."""
+    def _live(self, token: str | None, *, renew: bool) -> SessionInfo | None:
         if not token or len(token) > MAX_CODE_CHARS:
-            return False
+            return None
         key = _sha256(token)
         found = self._seen.get(key)
         if found is None:
-            return False
-        made, last = found
+            return None
+        made, last, info = found
         now = self._clock.now()
         if now - last >= SESSION_IDLE or now - made >= SESSION_MAX:
             del self._seen[key]
-            return False
-        self._seen[key] = (made, now)
-        self._seen.move_to_end(key)
-        return True
+            return None
+        if renew:
+            self._seen[key] = (made, now, info)
+            self._seen.move_to_end(key)
+        return info
+
+    def valid(self, token: str | None) -> bool:
+        """True while the token is inside both limits; using it renews the idle one."""
+        return self._live(token, renew=True) is not None
+
+    def info(self, token: str | None) -> SessionInfo | None:
+        """The session's interface and origin while it is live, without renewing the idle limit.
+        The origin was set by the server when the session opened, never by a request."""
+        return self._live(token, renew=False)
 
     def close(self, token: str | None) -> None:
         if token:

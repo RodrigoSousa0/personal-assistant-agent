@@ -139,6 +139,7 @@ def test_the_core_schemas_stay_at_the_ceiling_that_forced_progressive_disclosure
     """The point of the skill: the 11 core tools are 1,997 of the 2,000 tokens, so a twelfth could
     not be added to them. Measured, not assumed."""
     assert 1_900 <= schema_tokens(tool_definitions()) <= SCHEMA_BUDGET
+    assert schema_tokens(tool_definitions()) == SCHEMA_BUDGET  # H1a adds nothing (AD-38)
 
 
 @pytest.mark.parametrize("skill", shipped_skills(), ids=lambda s: s.name)

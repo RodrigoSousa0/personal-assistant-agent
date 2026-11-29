@@ -59,7 +59,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import anyio
 from anyio.abc import TaskGroup
@@ -69,6 +69,7 @@ from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter, send_hold
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.agents.chat import ChatAgent, ChatOutcome, fallback
+from pa.agents.chat_state import TurnLimits
 from pa.agents.hosted_wait import WaitReason
 from pa.agents.llm import model_wait
 from pa.agents.owner_facts import PassState, run_owner_facts_pass
@@ -87,6 +88,7 @@ from pa.channel.consent_notice import deliver_consent_notice
 from pa.channel.edit_confirm import ChatEdits, HeldEdit, present_edit
 from pa.channel.inbound import (
     ANSWER_TEMPLATE,
+    ASK_WINDOW,
     HELD_MAX_AGE,
     STALE_QUESTION_AFTER,
     deliver_held_replies,
@@ -124,6 +126,7 @@ from pa.core.models import (
     EpisodeBudget,
     Job,
     JobState,
+    OwnerInterface,
     PublishReceipt,
     RuntimeMode,
     SourceSyncState,
@@ -152,7 +155,11 @@ from pa.ingest.triage_job import (
 )
 from pa.memory.chunk_index import ChunkIndex
 from pa.memory.chunks import Corpus
-from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Turn
+from pa.memory.conversation import (
+    ConversationLog,
+    Turn,
+    turn_origin,
+)
 from pa.memory.dense import EmbedReport
 from pa.memory.memory_index import MemoryIndex
 from pa.memory.notes import OwnerNotes
@@ -223,7 +230,8 @@ _LOG = logging.getLogger(__name__)
 
 # Providers that are never a sync source. The Telegram connection is the control channel:
 # its messages are commands, so they must never be staged as source events.
-NON_SYNC_PROVIDERS = frozenset({"telegram"})
+INTERFACE_PROVIDER = "telegram"  # the provider of the control connection
+NON_SYNC_PROVIDERS = frozenset({INTERFACE_PROVIDER})
 _GOOGLE_PROVIDERS = frozenset({"gmail", CALENDAR_PROVIDER})
 # Providers whose adapters raise fixed sentences only (never source text): a failure may show one.
 _FIXED_TEXT_PROVIDERS = _GOOGLE_PROVIDERS | {"whatsapp"}
@@ -811,6 +819,12 @@ class _IdleBackoff:
         return min(max(base, IDLE_CAP_S), base * 2 ** min(self._idle_passes - 1, 16))
 
 
+if TYPE_CHECKING:
+    # Not imported at run time: the app's views pull in the terminal's view models, and a
+    # module-level import would make a cycle through `pa.cli`.
+    from pa.appserver.chat import ChatDeps, InterfaceConnection
+
+
 def _need[T](value: T | None) -> T:
     """A component the start-up order guarantees; None here is a programming error."""
     if value is None:
@@ -943,11 +957,20 @@ class Supervisor:
         self._honing_state = HoningState()
         self._sites: SitesService | None = None
         self._web: WebServices | None = None
-        self._chat_agent: ChatAgent | None = None
-        # The transport language of a stored question (Telegram `from.language_code`), for the
-        # fixed texts code writes itself. `_start` binds it to the channel's own map when the
-        # channel has one; English until then, after a restart and for a message it never saw.
-        self.language_for: Callable[[Turn], str | None] = lambda turn: None
+        # One chat agent per (control connection, chat) a turn carries: the Telegram chat, the
+        # app's resource, the terminal's. All are built from the one `ChatParts` (AD-38 R1) and
+        # all are dropped when the channel is reopened.
+        self._chat_agents: dict[tuple[str, str], ChatAgent] = {}
+        # The language the app server noted for an app or terminal question, by transport
+        # message ID. A rebind of the Telegram channel never touches it.
+        self._api_languages = TransportLanguages()
+        # The ask task starts once, from `_serve`, whether or not a channel is open.
+        self._ask_started = False
+        # The transport language of a stored Telegram question (`from.language_code`), for the
+        # fixed texts code writes itself. `_bind_language` points it at the channel's own map
+        # when the channel has one; English until then, after a restart and for a message it
+        # never saw.
+        self._telegram_language: Callable[[Turn], str | None] = lambda turn: None
         self._confirmations: ConfirmationPort | None = None
         # The adapter the cached port was built for: a turn that took another channel (a reopen
         # in the middle of it) never reuses a port that sends through the wrong adapter.
@@ -1215,7 +1238,6 @@ class Supervisor:
             return CHANNEL_OPEN_RETRY_S
         # Whatever waited for the channel says so no more.
         self.health.clear("prepare")
-        self.health.clear("ask")
         self._start_channel_tasks(_need(self._tg))
         return None
 
@@ -1229,7 +1251,6 @@ class Supervisor:
         if self._prepare is not None:
             tg.start_soon(self._forever, "prepare", self._prepare_step)
         if self._ask is not None:
-            tg.start_soon(self._forever, "ask", self._ask_step)
             if self._ask.owner_facts:
                 tg.start_soon(self._forever, "owner_facts", self._facts_step)
             if self._ask.skill_undos is not None:
@@ -1298,7 +1319,7 @@ class Supervisor:
                 self._undelivered.clear()
         # Every cache that holds the old adapter is built again from the new one: the chat agent
         # (its tools send through the adapter) and the confirmation cards.
-        self._chat_agent = None
+        self._chat_agents.clear()
         self._confirmations = None
         self._confirmations_adapter = None
         self._prepared = False
@@ -1312,14 +1333,22 @@ class Supervisor:
             new.adapter.chat_id,
         )
 
+    def language_for(self, turn: Turn) -> str | None:
+        """The transport language of a stored question: the channel's map for a Telegram turn,
+        the API map (noted by the app server) for an app or terminal turn. It picks fixed lines
+        and the pack's language line, never identity, policy or what the model may do."""
+        if turn.interface in (OwnerInterface.APP, OwnerInterface.TERMINAL):
+            return self._api_languages.lookup(turn.provider_message_id or "")
+        return self._telegram_language(turn)
+
     def _bind_language(self, channel: OwnerChannelPort) -> None:
         """Code-written fallback text follows the language the transport reported for the
         question (Telegram's `language_code`, kept in memory by message ID)."""
         if isinstance(channel, LanguagePort):
             lookup = channel.languages.lookup
-            self.language_for = lambda turn: lookup(turn.provider_message_id or "")
+            self._telegram_language = lambda turn: lookup(turn.provider_message_id or "")
         else:
-            self.language_for = lambda turn: None
+            self._telegram_language = lambda turn: None
 
     def _bind_research(self, store: Store) -> None:
         """Build the flight research over this process's store and cache. It holds no embedder:
@@ -1373,6 +1402,11 @@ class Supervisor:
                 if self._triage is not None and self._retention.digest_providers:
                     tg.start_soon(self._forever, "digest", self._digest_step)
                 tg.start_soon(self._forever, "retention", self._retention_step)
+            if self._ask is not None and not self._ask_started:
+                # Not tied to the channel: an app or terminal question is answered without one
+                # (AD-38 R7); a Telegram question waits for it.
+                self._ask_started = True
+                tg.start_soon(self._forever, "ask", self._ask_step)
             if self._channel is not None:
                 self._start_channel_tasks(tg)
             elif self._parts.owner_channel is not None:
@@ -1380,8 +1414,6 @@ class Supervisor:
                 tg.start_soon(self._forever, "owner_channel", self._open_channel_step)
                 if self._prepare is not None:
                     self.health.note("prepare", "waiting for the owner channel")
-                if self._ask is not None:
-                    self.health.note("ask", "waiting for the owner channel")
             if self._honing is not None:
                 # Not tied to the channel either: a candidate is stored without one and announced
                 # by the first pass after it opens.
@@ -1465,6 +1497,33 @@ class Supervisor:
             with contextlib.suppress(OSError):
                 marker.unlink(missing_ok=True)
 
+    def chat_deps(self) -> ChatDeps | None:
+        """What the app server's chat routes need, from this supervisor (None without an ask
+        path, so the routes answer `no_ask`). The owner is the supervisor's, with the terminal's
+        context (the app acts as `cli`); the cap and the queue numbers are the ask step's own."""
+        from pa.appserver.chat import ChatDeps
+
+        ask = self._ask
+        if ask is None:
+            return None
+        s = self._settings
+        return ChatDeps(
+            log=ask.log,
+            store=self.store,
+            ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
+            clock=self._clock,
+            connection=self.interface_connection,
+            recovering=self.store.recovery.is_recovering,
+            wake=self.wake_ask,
+            note_language=self._api_languages.note,
+            minimal=self._app_minimal,
+            per_hour=s.ask_rate_per_hour,
+            cap_window=ASK_WINDOW,
+            queue_window=EXPIRED_REPLY_WINDOW,
+            stale_after=ask.stale_after,
+            expired_after=EXPIRED_REPLY_WINDOW,
+        )
+
     def _build_app(self) -> Any:
         # Imported here: the app's views pull in the terminal's view models, which the other loops
         # do not need, and a module-level import would make a cycle through `pa.cli`.
@@ -1491,6 +1550,7 @@ class Supervisor:
             sessions=Sessions(self._clock),
             port=s.app_port,
             ready=lambda: not self._stopping,
+            chat=self.chat_deps(),
         )
 
     async def _heartbeat_step(self) -> float:
@@ -2198,12 +2258,18 @@ class Supervisor:
 
     # --- the owner's questions (D4.11) ------------------------------------------------------
 
-    def _fresh_questions(self, deps: AskDeps, limit: int) -> tuple[Turn, ...]:
-        """Stored questions without a reply that are still worth answering, oldest first. A
-        question older than `stale_after` (a long outage) gets no late answer."""
+    def _fresh_questions(
+        self, deps: AskDeps, limit: int, channel: OwnerChannelPort | None
+    ) -> tuple[Turn, ...]:
+        """Stored questions without a reply that are still worth answering, oldest first, across
+        the three interfaces. A question older than `stale_after` (a long outage) gets no late
+        answer. `channel` is the one the caller captured, never the live attribute (AD-38 R7):
+        with none, Telegram questions are not offered (they wait), app and terminal ones are. A
+        `CliAsk` terminal turn (`cli_<hex>`) is never offered: that process answers it."""
         since = self._clock.now() - deps.stale_after
-        # The John AI CLI answers its own questions in the terminal: never one on Telegram.
-        return deps.log.unanswered(self._ask_ctx, since, limit, exclude_chats=(CLI_CHAT_ID,))
+        return deps.log.unanswered(
+            self._ask_ctx, since, limit, routed=True, telegram=channel is not None
+        )
 
     async def _owner_first(self) -> None:
         """Background model work (triage, preparation) lets a waiting question go first: while
@@ -2211,11 +2277,12 @@ class Supervisor:
         while the ask step itself is failing, so it can never starve the background work. What
         already holds the lock is not interrupted (one GPU job at a time, no preemption)."""
         deps = self._ask
-        if deps is None or self._channel is None:
+        if deps is None:
             return
+        channel = self._channel  # captured once: the whole wait looks through the same state
         waited = 0.0
         while waited < ASK_YIELD_MAX_S and not self._stopping and not self.health.failing("ask"):
-            waiting = await self._parts.blocking(lambda: self._fresh_questions(deps, 1))
+            waiting = await self._parts.blocking(lambda: self._fresh_questions(deps, 1, channel))
             if not waiting:
                 return
             await self._sleep(ASK_YIELD_S)
@@ -2259,15 +2326,16 @@ class Supervisor:
         crash loses nothing (an unanswered question is found again) and an answered question is
         never asked twice (the reply is stored before it is sent)."""
         deps = _need(self._ask)
-        channel = _need(self._channel)
+        channel = self._channel  # captured once; None is a closed Telegram channel
         # A fresh event before the look, so a question stored after the look still wakes the wait.
         wake = self._ask_wake = anyio.Event()
         if self.store.recovery.is_recovering():
             return ASK_IDLE_S  # like reminders and notices, held back during a recovery fence
         with self._work():
-            await self._retry_undelivered(channel)
+            if channel is not None:
+                await self._retry_undelivered(channel)  # Telegram answers only (DR1b)
             await self._answer_expired(deps, channel)
-            pending = await self._parts.blocking(lambda: self._fresh_questions(deps, 1))
+            pending = await self._parts.blocking(lambda: self._fresh_questions(deps, 1, channel))
             answered = True
             if pending:
                 answered = await self._answer(deps, channel, pending[0])
@@ -2297,8 +2365,9 @@ class Supervisor:
             return held
         self._model_open("owner_facts")
         wake = self._facts_wake = anyio.Event()
+        channel = self._channel
         await self._owner_first()
-        if await self._parts.blocking(lambda: self._fresh_questions(deps, 1)):
+        if await self._parts.blocking(lambda: self._fresh_questions(deps, 1, channel)):
             return ASK_YIELD_S  # a question still waits: this pass is not worth the owner's time
         with self._work():
             outcome = await run_owner_facts_pass(
@@ -2336,7 +2405,7 @@ class Supervisor:
         self._model_open("skill_learner")
         channel = self._channel
         await self._owner_first()
-        if await self._parts.blocking(lambda: self._fresh_questions(deps, 1)):
+        if await self._parts.blocking(lambda: self._fresh_questions(deps, 1, channel)):
             return ASK_YIELD_S  # a question still waits: this pass is not worth the owner's time
         with self._work():
             outcome = await run_skill_learner_pass(
@@ -2379,8 +2448,9 @@ class Supervisor:
         deps = self._ask
         if deps is None or deps.skill_undos is None:
             return SKILL_WORK_CHECK_S
+        channel = self._channel
         await self._owner_first()
-        if await self._parts.blocking(lambda: self._fresh_questions(deps, 1)):
+        if await self._parts.blocking(lambda: self._fresh_questions(deps, 1, channel)):
             return ASK_YIELD_S  # a question still waits: the owner's turn comes first
         if self._settings.mode is RuntimeMode.PERSONAL:
             registry = SkillRegistry(self.store, self._clock)
@@ -2417,11 +2487,16 @@ class Supervisor:
         self.health.ok("workflow_offers")
         return WORKFLOW_OFFER_CHECK_S
 
-    async def _answer_expired(self, deps: AskDeps, channel: OwnerChannelPort) -> None:
+    async def _answer_expired(self, deps: AskDeps, channel: OwnerChannelPort | None) -> None:
         """Questions too old to answer (the machine slept, or the model work ahead of them took
-        too long) used to vanish without a word. One fixed reply says so for all of them: no
-        model, and the reply is stored first, so a restart cannot send it twice. Only the last
-        day's questions are apologised for, and never the terminal's own (`CLI_CHAT_ID`)."""
+        too long) used to vanish without a word. The reply says so with no model, and is stored
+        first, so a restart cannot send it twice. Only the last day's questions are apologised
+        for, and never a `CliAsk` terminal turn (its process answers it).
+
+        The apology goes only to where the question was asked. Telegram turns get one message in
+        the transport language of the newest Telegram turn of the batch; with no channel they are
+        not selected, so no apology is stored that nobody is sent. An app or terminal turn gets the
+        apology stored as its own reply in its own transport language, and nothing is sent."""
         now = self._clock.now()
         blocking = self._parts.blocking
         expired = await blocking(
@@ -2430,37 +2505,58 @@ class Supervisor:
                 before=now - deps.stale_after,
                 since=now - EXPIRED_REPLY_WINDOW,
                 limit=EXPIRED_REPLY_BATCH,
-                exclude_chats=(CLI_CHAT_ID,),
+                routed=True,
+                telegram=channel is not None,
             )
         )
         if not expired:
             return
-        # The transport's language for that message if the channel keeps one (Telegram sends
-        # the sender's language code and forgets it with the process), else English. The text is
-        # never guessed from the owner's words.
-        message_id = expired[-1].provider_message_id or ""
-        language = (
-            channel.languages.lookup(message_id) or DEFAULT_LANGUAGE
-            if isinstance(channel, LanguagePort)
-            else DEFAULT_LANGUAGE
-        )
-        text = fallback("stale", language)
-        sent = [
+        telegram_turns = [t for t in expired if t.interface is OwnerInterface.TELEGRAM]
+        if telegram_turns and channel is not None:
+            # The transport's language for that message if the channel keeps one (Telegram sends
+            # the sender's language code and forgets it with the process), else English. The text
+            # is never guessed from the owner's words.
+            message_id = telegram_turns[-1].provider_message_id or ""
+            language = (
+                channel.languages.lookup(message_id) or DEFAULT_LANGUAGE
+                if isinstance(channel, LanguagePort)
+                else DEFAULT_LANGUAGE
+            )
+            text = fallback("stale", language)
+            sent = [
+                await blocking(
+                    lambda turn=turn: deps.log.record_reply(
+                        self._ask_ctx, turn, text, plan={"outcome": "expired"}
+                    )
+                )
+                for turn in telegram_turns
+            ]
+            if any(reply is not None for reply in sent):
+                await self._deliver(channel, telegram_turns[-1].provider_message_id or "", text)
+        for turn in expired:
+            if turn.interface not in (OwnerInterface.APP, OwnerInterface.TERMINAL):
+                continue
+            own = fallback("stale", self.language_for(turn) or DEFAULT_LANGUAGE)
             await blocking(
-                lambda turn=turn: deps.log.record_reply(
-                    self._ask_ctx, turn, text, plan={"outcome": "expired"}
+                lambda turn=turn, own=own: deps.log.record_reply(
+                    self._ask_ctx, turn, own, plan={"outcome": "expired"}
                 )
             )
-            for turn in expired
-        ]
-        if any(reply is not None for reply in sent):
-            await self._deliver(channel, expired[-1].provider_message_id or "", text)
 
-    async def _answer(self, deps: AskDeps, channel: OwnerChannelPort, turn: Turn) -> bool:
+    async def _answer(self, deps: AskDeps, channel: OwnerChannelPort | None, turn: Turn) -> bool:
         """Answer one stored question. False when the model did not take it and nothing was
-        done for it (voice on): no reply is stored, so the next look asks again."""
+        done for it (voice on): no reply is stored, so the next look asks again.
+
+        A Telegram turn takes the path it always had, through the channel the caller captured.
+        An app or terminal turn is answered the same way and its reply is stored, never sent:
+        no typing, no outbox action, nothing that could reach Telegram (AD-38 R2). A turn whose
+        interface is unknown (a reader that did not join) is recorded and sent nowhere."""
         blocking = self._parts.blocking
-        typing = channel if isinstance(channel, TypingPort) else None
+        interface = turn.interface
+        if interface is None:
+            return await self._record_unrouted(deps, turn)
+        outbound = _need(channel) if interface is OwnerInterface.TELEGRAM else None
+        typing = outbound if isinstance(outbound, TypingPort) else None
         composed: _Composed | None = None
         failure: Exception | None = None
         # The episode belongs to the answer, not to the compose step, so a failure can say how
@@ -2515,6 +2611,14 @@ class Supervisor:
             # and nothing is sent.
             await blocking(lambda: deps.log.erase_reply(self._ask_ctx, turn))
             return True
+        if outbound is None:
+            if final.confirmations or final.edits or final.private_text:
+                # Part C's limits make this unreachable; if it ever happens nothing is sent and
+                # the line carries no content.
+                log_activity("chat", "interface_dropped")
+            self._facts_wake.set()
+            return True
+        channel = outbound
         await self._deliver(
             channel,
             turn.provider_message_id or "",
@@ -2535,6 +2639,17 @@ class Supervisor:
         await self._show_confirmations(channel, turn, final.confirmations)
         await self._show_edits(channel, turn, final.edits)
         self._facts_wake.set()  # the reply is out: the owner's message may now be read for facts
+        return True
+
+    async def _record_unrouted(self, deps: AskDeps, turn: Turn) -> bool:
+        """A turn whose interface is unknown is never answered by a model and never sent: its
+        reply is the fixed "could not finish" line, stored, with a content-free activity line."""
+        log_activity("chat", "interface_unknown")
+        text = fallback("unreliable", self.language_for(turn))
+        plan: dict[str, object] = {"outcome": "unreliable", "reason": "interface_unknown"}
+        await self._parts.blocking(
+            lambda: deps.log.record_reply(self._ask_ctx, turn, text, plan=plan)
+        )
         return True
 
     # --- the voice (D4.18) --------------------------------------------------------------------
@@ -2844,7 +2959,11 @@ class Supervisor:
         """One owner turn through the chat agent (AD-30): the same path the `john` session takes.
         The question is already stored, so the turn has its ID before the first tool call."""
         parts = deps.chat_agent
-        agent = self._chat_agent_for(deps, parts)
+        agent = self._chat_agent_for(deps, parts, turn)
+        # A `lan` turn writes nothing; only Telegram can show a confirmation (H1b widens it).
+        limits = TurnLimits(
+            writes=turn_origin(turn) != "lan", confirm=turn.interface is OwnerInterface.TELEGRAM
+        )
         async with self.model_lock:
             self.health.model_starting()  # a real question is about to reach the model
             result = await answer_chat(
@@ -2854,6 +2973,7 @@ class Supervisor:
                 budget=budget,
                 language=self.language_for(turn),
                 minimal=deps.minimal_replies,
+                limits=limits,
             )
         self.health.set_model(
             "unavailable" if result.outcome is ChatOutcome.MODEL_UNAVAILABLE else "resident"
@@ -2871,27 +2991,58 @@ class Supervisor:
             result.edits,
         )
 
-    def _chat_agent_for(self, deps: AskDeps, parts: ChatParts) -> ChatAgent:
-        """The chat agent for the paired control chat, built once from the channel's trusted
-        configuration (never from a message)."""
-        channel = _need(self._channel)
-        if self._chat_agent is None:
+    def _chat_agent_for(self, deps: AskDeps, parts: ChatParts, turn: Turn) -> ChatAgent:
+        """The chat agent for this turn's chat and connection, built from the one `ChatParts`
+        (model, store, owner entity, sites) and cached by that pair. The pair is the turn's own
+        stored resource and connection, never a message field, so a task, a held-edit preview, a
+        calendar intent key and a command the model runs all carry the chat the question came
+        from: the Telegram chat, the app's, the terminal's."""
+        chat_id, connection_id = turn.resource_id, turn.connection_id
+        if chat_id is None or connection_id is None:
+            raise RuntimeError("a turn is answered only after its event was joined")
+        key = (connection_id, chat_id)
+        agent = self._chat_agents.get(key)
+        if agent is None:
             from pa.ops.onboarding import find_owner_entity  # local: onboarding imports this module
 
-            adapter = channel.adapter
             entity = find_owner_entity(self.store, self._ask_ctx)
-            self._chat_agent = parts.agent(
+            agent = parts.agent(
                 deps.model,
                 self._clock,
                 self.store,
                 owner_id=self._ask_ctx.owner_id,
-                control_connection_id=ConnectionId(adapter.connection_id),
-                control_chat_id=adapter.chat_id,
+                control_connection_id=ConnectionId(connection_id),
+                control_chat_id=chat_id,
                 owner_entity=entity if entity is not None else EntityId("no_owner_entity_yet"),
                 blocking=self._parts.blocking,
                 sites=self._sites,
             )
-        return self._chat_agent
+            self._chat_agents[key] = agent
+        return agent
+
+    def interface_connection(self) -> InterfaceConnection:
+        """The control connection an app or terminal question is stored on (AD-38 D1 = A): the
+        Telegram connection, whether or not the channel is open. Blocking (a store read).
+
+        The open channel's connection when it is active; else the one active Telegram connection;
+        `NONE` with no Telegram connection at all, `PAUSED` when one exists and none is active,
+        `AMBIGUOUS` when several are active and no open channel chooses (the owner re-pairs)."""
+        from pa.appserver.chat import InterfaceConnection, InterfaceState
+
+        found = self.store.connections.list_connections(self._ask_ctx, provider=INTERFACE_PROVIDER)
+        if not found:
+            return InterfaceConnection(InterfaceState.NONE)
+        active = [c for c in found if c.state is ConnectionState.ACTIVE]
+        channel = self._channel
+        if channel is not None:
+            wanted = ConnectionId(channel.adapter.connection_id)
+            if any(c.connection_id == wanted for c in active):
+                return InterfaceConnection(InterfaceState.OK, wanted)
+        if len(active) == 1:
+            return InterfaceConnection(InterfaceState.OK, active[0].connection_id)
+        if not active:
+            return InterfaceConnection(InterfaceState.PAUSED)
+        return InterfaceConnection(InterfaceState.AMBIGUOUS)
 
     async def _index_step(self) -> float:
         """Chunk what sync published and give each chunk a vector (hybrid profile only).

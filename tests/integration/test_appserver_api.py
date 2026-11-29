@@ -426,6 +426,7 @@ ME_KEYS = {
     "run_state",
     "approvals_waiting",
     "needs_attention",
+    "features",
 }
 TASK_KEYS = {
     "id",
@@ -460,6 +461,7 @@ def test_me_has_exactly_the_documented_keys(rig: Rig, api_client: TestClient) ->
     assert me["schema"] == 1 and me["zone"] == "Europe/Brussels"
     assert me["provider"] == "local" and me["run_state"] == "running"
     assert me["minimal_replies"] is False and me["language"] is None
+    assert me["features"] == []  # this rig wires no ask path: nothing is advertised
     assert re_hex12(me["build"])
     assert me["approvals_waiting"] == 1
     # one approval, one proposed task and one failing source

@@ -53,8 +53,15 @@ from pa.agents.agent_template import AgentTemplate, john_template
 from pa.agents.chat_context import fenced, local_text, strip_special
 from pa.agents.chat_flights import SKILL_OF, SKILL_READ_TOOLS, SKILL_TOOL_NAMES, skill_tools
 from pa.agents.chat_mcp import mcp_tools
-from pa.agents.chat_state import TurnState, same_words
-from pa.agents.chat_tools import READ_TOOLS, TOOL_NAMES, ChatEnv, ToolDeps, core_tools
+from pa.agents.chat_state import TurnLimits, TurnState, same_words
+from pa.agents.chat_tools import (
+    READ_TOOLS,
+    TOOL_NAMES,
+    ChatEnv,
+    ToolDeps,
+    core_tools,
+    touch_notes,
+)
 from pa.agents.chat_web import WEB_READ_TOOLS, WEB_SKILL_OF, WEB_TOOL_NAMES, web_tools
 from pa.agents.context_budget import CHAT_BUDGET
 from pa.agents.hosted_wait import FALLBACK_KEY, HostedWait
@@ -408,6 +415,12 @@ def read_facts_report(
 # --- the agent ----------------------------------------------------------------------------------
 
 
+# The tools a read-only (`lan`) turn may run: the local reads and the view-only `skill` tool. Web
+# and program tools send data out or write a call record, and every other tool writes, so a tool
+# added later is closed here until someone puts it in this set (deny by default, AD-38 R3).
+LAN_READ_TOOLS: frozenset[str] = frozenset({"calendar_read", "search", "skill"})
+
+
 def build_agent(
     model: Model,
     template: AgentTemplate,
@@ -532,16 +545,8 @@ class ChatAgent:
         are on: promotion and evaluation runs write nothing. A held edit still reads the notes it
         rendered, so a turn that only proposes one touches them too. A failure is logged by class
         name and the turn goes on; the cost is one stale timestamp."""
-        env = self._env
-        if not env.edits_enabled:
-            return
         ids = [ref.removeprefix("note:") for ref in state.supplied if ref.startswith("note:")]
-        if not ids:
-            return
-        try:
-            await env.blocking(lambda: env.notes.touch(ctx, ids))
-        except Exception as exc:
-            logger.warning("note touch failed: %s", type(exc).__name__)
+        await touch_notes(self._env, ctx, state, ids)
 
     async def _report_facts(
         self, ctx: TrustedContext, state: TurnState, before_seq: int | None, language: str | None
@@ -580,6 +585,7 @@ class ChatAgent:
         minimal: bool = False,
         budget: ChatBudget | None = None,
         on_activity: Callable[[str, str | None], None] | None = None,
+        limits: TurnLimits | None = None,
     ) -> ChatResult:
         """Answer one owner message. Raises only for a failure before any model call (the pack
         could not be built); after a model call every failure is a result, so a turn that already
@@ -592,6 +598,10 @@ class ChatAgent:
             language=language,
             on_activity=on_activity,
         )
+        if limits is not None:
+            state.limits = limits
+            if not limits.writes:
+                state.allowed_tools = LAN_READ_TOOLS
         chat_budget = budget if budget is not None else ChatBudget(episode)
         pack = await env.blocking(
             lambda: env.context.build(
@@ -634,7 +644,7 @@ class ChatAgent:
         tick = self._clock.monotonic()
         try:
             remaining = max(1.0, chat_budget.episode.remaining_ms / 1000)
-            limits = UsageLimits(
+            usage = UsageLimits(
                 request_limit=max(
                     1,
                     min(
@@ -644,13 +654,13 @@ class ChatAgent:
                 ),
                 tool_calls_limit=CHAT.tool_calls_limit,
             )
-            state.request_cap = limits.request_limit
+            state.request_cap = usage.request_limit
             with capture_run_messages() as captured, fail_after(remaining):
                 result = await agent.run(
                     prompt,
                     deps=deps,
                     model_settings=CHAT.settings(timeout_s=min(60.0, remaining)),
-                    usage_limits=limits,
+                    usage_limits=usage,
                 )
             model_text = result.output
         except UsageLimitExceeded:

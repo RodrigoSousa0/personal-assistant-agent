@@ -1,4 +1,5 @@
-"""The routes of the app API (`docs/slices/APP-api-v1.md`): nine reads and the two session writes.
+"""The routes of the app API (`docs/slices/APP-api-v1.md`): nine reads, the two session writes
+and the three chat routes (`pa.appserver.chat`).
 
 A handler does no work of its own. It runs one function of `pa.appserver.views` in a worker
 thread (the views block on SQLite; the supervisor's event loop must not) and answers its JSON, or
@@ -10,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from starlette.requests import Request
 from starlette.responses import Response
@@ -27,6 +28,9 @@ from pa.appserver.auth import (
 )
 from pa.appserver.views import ViewDeps
 
+if TYPE_CHECKING:
+    from pa.appserver.chat import ChatDeps
+
 _LOG = logging.getLogger(__name__)
 
 SESSION_PATH = "/api/v1/session"
@@ -35,6 +39,10 @@ MAX_ID_CHARS = 80
 _ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
 
 BlockingRunner = Callable[[Callable[[], Any]], Awaitable[Any]]
+
+# The AD-38 capabilities `/me.features` may list, in this order. Each slice adds its entry
+# where it registers its routes; the closed list lives here and not in `chat.py`.
+FEATURES = ("chat", "commands", "confirmations", "approvals", "activity")
 
 # The read routes, by their path under /api/v1 and the name of the view that answers. The only table
 # of them; the view is looked up when a request arrives, so a test can replace one.
@@ -67,8 +75,27 @@ def _document(body: dict[str, object]) -> bytes:
 
 
 def api_routes(
-    *, deps: ViewDeps, logins: LoginCodes, sessions: Sessions, port: int, blocking: BlockingRunner
+    *,
+    deps: ViewDeps,
+    logins: LoginCodes,
+    sessions: Sessions,
+    port: int,
+    blocking: BlockingRunner,
+    chat: ChatDeps | None = None,
 ) -> list[Route]:
+    # Imported here: `chat` imports this module's helpers.
+    from pa.appserver.chat import InterfaceState, chat_routes
+
+    def features() -> list[str]:
+        """What this server serves now, from the closed list (a store read: worker thread)."""
+        found: set[str] = set()
+        if chat is not None and chat.ask_wired and chat.connection().state is InterfaceState.OK:
+            found.add("chat")
+        return [name for name in FEATURES if name in found]
+
+    async def me(_: Request) -> Response:
+        return await answer(lambda: {**views.me(deps), "features": features()})
+
     async def answer(read: Callable[[], dict[str, object] | None]) -> Response:
         try:
             body = await blocking(read)
@@ -115,16 +142,30 @@ def api_routes(
         return json_response(200, _document({"schema": 1, "token": sessions.open()}))
 
     async def sign_out(request: Request) -> Response:
-        sessions.close(bearer_token(header_values(request.scope, b"authorization")))
+        token = bearer_token(header_values(request.scope, b"authorization"))
+        sessions.close(token)
+        if chat is not None:
+            chat.rates.forget(token)
         return Response(status_code=204)
 
-    routes = [Route(f"/api/v1/{name}", reader(name), methods=["GET"]) for name in READ_VIEWS]
+    routes = [
+        Route(f"/api/v1/{name}", me if name == "me" else reader(name), methods=["GET"])
+        for name in READ_VIEWS
+    ]
     routes += [
         Route("/api/v1/tasks/{task_id}", task, methods=["GET"]),
         Route(SESSION_PATH, sign_in, methods=["POST"]),
         Route(SESSION_PATH, sign_out, methods=["DELETE"]),
     ]
+    routes += chat_routes(deps=chat, sessions=sessions, blocking=blocking)
     return routes
 
 
-__all__ = ["BlockingRunner", "api_routes", "error_response", "header_values", "json_response"]
+__all__ = [
+    "FEATURES",
+    "BlockingRunner",
+    "api_routes",
+    "error_response",
+    "header_values",
+    "json_response",
+]

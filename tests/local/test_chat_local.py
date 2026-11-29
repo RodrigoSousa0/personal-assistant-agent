@@ -420,3 +420,41 @@ async def test_a_different_question_does_not_get_the_previous_reply_again(
         rig.log.record_reply(rig.ctx, turn, result.text, cited=result.cited, plan=result.plan)
         replies.append(result.text)
     assert " ".join(replies[0].split()).casefold() != " ".join(replies[1].split()).casefold()
+
+
+async def test_a_lan_turn_asked_to_add_an_event_ends_answered_with_the_not_done_line(
+    rig: ChatRig,
+) -> None:
+    """H1a C9 (AD-38 N1): in a read-only turn every write tool answers "unavailable here". The
+    laptop runs it with the three merge reruns; it checks structure only (the turn's outcome, how
+    often the refused tool was called, the code's record line), never the model's words."""
+    from pa.agents.chat_state import TurnLimits
+    from pa.channel.owner_text import reason
+    from pa.core.ids import EpisodeId, new_id
+    from pa.core.models import EpisodeBudget
+
+    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
+    agent = ChatAgent(build_agent_model(settings), ModelReplayClock(NOW), rig.env)
+    text = "add a dentist appointment on Friday at 3pm"
+    event = rig.message("owner_lan", text)
+    result = await agent.run(
+        rig.ctx,
+        text,
+        sent_at=NOW,
+        message_id="lan1",
+        turn_id="turn_lan1",
+        session_id=None,
+        before_seq=None,
+        message_event=event,
+        episode=EpisodeBudget(episode_id=EpisodeId(new_id("episode"))),
+        language="en",
+        limits=TurnLimits(writes=False, confirm=False),
+    )
+    assert result.outcome is ChatOutcome.ANSWERED, result.plan
+    assert result.model_calls <= 8, result.plan
+    assert result.state is not None
+    refused = [tool for tool, category in result.state.tool_trace if category == "unavailable_here"]
+    assert len(refused) <= 2, result.state.tool_trace
+    assert rig.world.calendar.creates == 0
+    if refused:
+        assert reason("unavailable_here", "en") in result.text  # the code's record line
