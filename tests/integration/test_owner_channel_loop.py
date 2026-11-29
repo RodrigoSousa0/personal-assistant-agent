@@ -852,7 +852,7 @@ def test_new_and_forget_chat_change_only_the_conversation_and_the_confirmation_i
     assert "/forget chat confirm" in w.channel.log[-1].text and log.count(owner_ctx()) == 1
 
     loop.process(qmsg(w, "/forget chat confirm"))
-    assert w.channel.log[-1].text.startswith("Done.") and log.count(owner_ctx()) == 0
+    assert w.channel.log[-1].text.startswith("Erased on") and log.count(owner_ctx()) == 0
 
 
 def test_a_loop_without_conversation_still_answers_plain_words_with_the_help_text(

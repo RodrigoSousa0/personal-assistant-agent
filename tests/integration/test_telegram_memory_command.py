@@ -122,14 +122,17 @@ def test_forget_via_telegram_records_manifest(rig: Rig, tmp_path: Path) -> None:
     secrets = memory_secrets()
     rig.w.store.deletion_manifest = open_deletion_manifest(tmp_path / "m.jsonl", secrets)
     gone, kept = stated(rig, "Likes tea"), stated(rig, "Lives near the coast")
-    (reply,) = ask(rig, 1, f"/memory forget {short_id(gone.note_id)}")
-    assert f"#{short_id(gone.note_id)}" in reply and "Likes tea" not in reply
+    (preview,) = ask(rig, 1, f"/memory forget {short_id(gone.note_id)}")
+    assert "Likes tea" not in preview  # counts and a confirm line, never the note
+    assert len(notes_of(rig).list(owner_ctx())) == 2  # the first step changes nothing
+    (reply,) = ask(rig, 2, f"/memory forget {short_id(gone.note_id)} confirm")
+    assert "Forgot 1 note" in reply and "Likes tea" not in reply
     assert [n.text for n in notes_of(rig).list(owner_ctx())] == [kept.text]
     manifest = open_deletion_manifest(tmp_path / "m.jsonl", secrets)
     assert manifest.is_note_forgotten(OWNER, gone.note_id)
     assert not manifest.is_note_forgotten(OWNER, kept.note_id)
     # The stored copy of the answer holds an ID only; a view that listed the note keeps no text.
-    ask(rig, 2, "/memory")
+    ask(rig, 3, "/memory")
     with rig.w.store.db.reader() as conn:
         left = conn.execute(
             "SELECT count(*) FROM actions WHERE payload_json LIKE '%Lives near the coast%'"
@@ -138,11 +141,63 @@ def test_forget_via_telegram_records_manifest(rig: Rig, tmp_path: Path) -> None:
     assert left == 0  # redacted when settled: the stored view holds no note text
 
 
+def rows_snapshot(rig: Rig) -> list[tuple[object, ...]]:
+    """Every row of the tables a note forget could touch, to prove the first step changes none."""
+    out: list[tuple[object, ...]] = []
+    with rig.w.store.db.reader() as conn:
+        for statement in (
+            "SELECT * FROM owner_notes ORDER BY 1",
+            "SELECT * FROM owner_note_history ORDER BY 1",
+            "SELECT * FROM owner_note_derivations ORDER BY 1",
+        ):
+            out.extend((statement, *tuple(r)) for r in conn.execute(statement))
+    return out
+
+
+def test_the_first_step_of_a_note_forget_changes_no_row_and_shows_the_preview(
+    rig: Rig, tmp_path: Path
+) -> None:
+    """Item 34: the first line previews the note (its replies, unsent answers, command replies and
+    the source message it does not reach) and changes nothing, rows identical; no deletion record
+    is opened or written either."""
+    secrets = memory_secrets()
+    manifest_path = tmp_path / "m.jsonl"
+    rig.w.store.deletion_manifest = open_deletion_manifest(manifest_path, secrets)
+    note = stated(rig, "Likes tea")
+    before = rows_snapshot(rig)
+    size = manifest_path.stat().st_size if manifest_path.exists() else 0
+    (preview,) = ask(rig, 1, f"/memory forget {short_id(note.note_id)}")
+    assert preview.startswith("This forgets this note. It reaches:")
+    assert "Likes tea" not in preview
+    assert f"Send /memory forget #{short_id(note.note_id)} confirm to do it." in preview
+    assert "Not reached:" in preview and "message" in preview.split("Not reached:")[1]
+    after = rows_snapshot(rig)
+    assert after == before
+    assert (manifest_path.stat().st_size if manifest_path.exists() else 0) == size
+    assert not open_deletion_manifest(manifest_path, secrets).is_note_forgotten(OWNER, note.note_id)
+
+
+def test_a_forwarded_or_quoted_confirm_is_refused_and_the_note_stays(rig: Rig) -> None:
+    """Item 34: a confirm is a command like every other; one that was forwarded, quoted or edited
+    is refused and forgets nothing."""
+    note = stated(rig, "Likes tea")
+    line = f"/memory forget {short_id(note.note_id)} confirm"
+    refused = REFUSAL_TEXT[ErrorCategory.PERMISSION_DENIED]
+    forwarded = ask(
+        rig, 1, line, forward_origin={"type": "user", "sender_user": user(OTHER_USER_ID)}
+    )
+    quoted = ask(rig, 2, line, reply_to_message={"message_id": 1})
+    assert forwarded == [refused] and quoted == [refused]
+    assert [n.text for n in notes_of(rig).list(owner_ctx())] == ["Likes tea"]
+
+
 def test_forget_unknown_id_is_refused_with_a_fixed_line(rig: Rig) -> None:
     stated(rig, "Likes tea")
     (reply,) = ask(rig, 1, "/memory forget deadbeef")
     assert "no memory has that ID" in reply
     assert [n.text for n in notes_of(rig).list(owner_ctx())] == ["Likes tea"]
+    (confirm,) = ask(rig, 2, "/memory forget deadbeef confirm")
+    assert "no memory has that ID" in confirm
 
 
 def test_pin_and_unpin_via_telegram(rig: Rig) -> None:
@@ -267,6 +322,7 @@ def test_a_held_piece_keeps_no_note_text_and_a_later_forget_leaves_no_trace(
     rig.adapter.set_voice(None)
     rig.adapter._cooldown_until = 0.0  # pyright: ignore[reportPrivateUsage]
     ask(rig, 2, f"/memory forget {short_id(note.note_id)}")
+    ask(rig, 3, f"/memory forget {short_id(note.note_id)} confirm")
     assert notes_of(rig).list(owner_ctx()) == ()
     assert stored_text_rows(rig, SECRET_TEXT) == 0
 

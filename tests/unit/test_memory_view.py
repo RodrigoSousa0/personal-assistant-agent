@@ -241,3 +241,36 @@ def test_a_typed_ref_may_be_short_but_the_chat_needs_the_length_the_view_shows()
     with pytest.raises(PaError) as caught:
         resolve_note_ref(IDS, "9e8d", min_chars=8)
     assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+# --- H5a part C: the two-step forget -------------------------------------------------------
+
+
+def test_the_confirm_is_its_own_exact_line() -> None:
+    result = routed("/memory forget 3fa2c1d0 confirm")
+    assert isinstance(result, MemoryRequest)
+    assert (result.action, result.argument) == (MemoryAction.FORGET_CONFIRM, "3fa2c1d0")
+    # A note whose short ID is the word "confirm" still gets the preview, not a confirm.
+    bare = routed("/memory forget confirm")
+    assert isinstance(bare, MemoryRequest) and bare.action is MemoryAction.FORGET
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/memory forget abcd1234 confirm now",
+        "/memory forget abcd1234  confirm",
+        "/memory forget abcd1234 Confirm",
+        "/memory forget abcd1234 confirm ",
+        "/memory forget a b confirm",
+        "/memory pin abcd1234 confirm",
+        "please /memory forget abcd1234 confirm",
+    ],
+)
+def test_a_confirm_with_anything_around_it_is_not_a_confirm(line: str) -> None:
+    try:
+        result = routed(line)
+    except PaError as caught:
+        assert caught.category is ErrorCategory.INVALID_INPUT
+        return
+    assert not (isinstance(result, MemoryRequest) and result.action is MemoryAction.FORGET_CONFIRM)

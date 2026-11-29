@@ -38,7 +38,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from pa.actions.approvals import ApprovalService
-from pa.channel.conversation_text import FORGET_ASK_TEXT, FORGOT_TEXT, NEW_TEXT
+from pa.channel.conversation_text import NEW_TEXT, NO_CHAT_FORGET_TEXT
 from pa.channel.owner_router import (
     MAX_CORRECTION_CHARS,
     ConversationAction,
@@ -158,6 +158,7 @@ from pa.obligations.trail import (
     build_trail,
     displayable,
 )
+from pa.ops.forget_preview import render_outcome, render_preview
 from pa.ops.run_status import RuntimeView, read_run_view
 
 _DECIDING = frozenset({OwnerCommandKind.APPROVE, OwnerCommandKind.DENY})
@@ -400,30 +401,52 @@ def due_text(window: TimeWindow) -> str:
     return due_plain(window)
 
 
+@dataclass(frozen=True, slots=True)
+class ConversationReply:
+    """What `/new` and `/forget chat [confirm]` answer, typed (H5a F3): a confirm that fails
+    half-way is a refusal that still carries its counts, so a transport sends `text` with
+    `refused` and never replaces it with the category's fixed sentence. `nothing_to_do` marks a
+    forget whose preview found nothing to erase (the terminal then asks no question)."""
+
+    text: str
+    refused: bool = False
+    category: ErrorCategory | None = None
+    nothing_to_do: bool = False
+
+
 class ConversationCommands:
     """`/new` and `/forget chat [confirm]` (D4.11). They change the conversation memory only and
-    reply with fixed text; nothing the owner typed is echoed.
+    reply with code-written text; nothing the owner typed is echoed.
 
-    Erasing goes through `OwnerProfile.forget_chat`: every stored chat message through the
-    ordinary erasure path, which removes the turns, the facts and the profile page that rested
-    on them. Questions still waiting for an answer go with their turns, so none is answered
-    from erased text."""
+    `/forget chat` changes nothing: it answers the counts the erasure would reach and what it
+    cannot. `/forget chat confirm` previews again, erases through `OwnerProfile.forget_chat` (every
+    stored chat message through the ordinary erasure path, which removes the turns, the facts and
+    the profile page that rested on them), reads back, and answers what was erased and what is
+    left. Questions still waiting for an answer go with their turns, so none is answered from
+    erased text."""
 
     def __init__(self, log: ConversationLog, profile: OwnerProfile) -> None:
         self._log = log
         self._profile = profile
 
-    def handle(self, ctx: TrustedContext, action: ConversationAction) -> str:
+    def handle(self, ctx: TrustedContext, action: ConversationAction) -> ConversationReply:
         require_owner_channel(ctx)
         match action:
             case ConversationAction.NEW:
                 self._log.start_session(ctx)
-                return NEW_TEXT
+                return ConversationReply(NEW_TEXT)
             case ConversationAction.FORGET_ASK:
-                return FORGET_ASK_TEXT
+                preview = self._profile.preview_forget_chat(ctx)
+                if preview.empty:
+                    return ConversationReply(NO_CHAT_FORGET_TEXT, nothing_to_do=True)
+                return ConversationReply(render_preview(preview))
             case ConversationAction.FORGET_CONFIRM:
-                self._profile.forget_chat(ctx)
-                return FORGOT_TEXT
+                outcome = self._profile.forget_chat_checked(ctx)
+                return ConversationReply(
+                    render_outcome(outcome),
+                    refused=outcome.failure is not None,
+                    category=outcome.failure,
+                )
 
 
 class OwnerCommandHandler:

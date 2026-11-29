@@ -559,7 +559,9 @@ class OwnerChannelLoop:
             reply = commands.handle(self._ctx, request.action)
         except PaError as exc:
             return self._reply(request.message, _refusal_for(exc), now, refused=True)
-        return self._reply(request.message, reply, now, refused=False)
+        # A failed confirm is a refusal that keeps its counts: the text is sent as it is, never
+        # replaced by the category's fixed sentence (H5a F3).
+        return self._reply(request.message, reply.text, now, refused=reply.refused)
 
     def _admit_question(self, now: datetime) -> bool:
         """The hourly cap on accepted questions. The database is asked first, so the cap is one

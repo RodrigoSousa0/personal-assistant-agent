@@ -395,3 +395,72 @@ def test_demo_providers_are_never_called_fixture_and_duplicates_are_numbered() -
         "Demo chat 1",
         "Demo chat 2",
     ]
+
+
+# --- H5a part C: the forget preview and report in the terminal ----------------------------
+
+PREVIEW_LINES = [
+    "This erases everything I stored from our chat. It reaches:",
+    "· messages: 3",
+    "· your turns: 3; replies: 2",
+    "Not reached: backups made before now keep it until they rotate out.",
+]
+CONFIRM_LINE = "Send /forget chat confirm to do it."
+
+
+@pytest.mark.parametrize("command", ["forget", "memory_forget"])
+def test_the_voice_keeps_every_preview_line_and_drops_only_the_confirm_line(command: str) -> None:
+    """Item 33: the terminal asks y/N itself, so the last line (the chat's exact confirm) goes
+    and every other line, counts included, stays."""
+    text = "\n".join([*PREVIEW_LINES, CONFIRM_LINE])
+    reply = voice.reword_reply(command, text)
+    assert reply.marker is Marker.ATTENTION
+    assert reply.text.splitlines() == PREVIEW_LINES
+    assert "confirm" not in reply.text
+
+
+def test_a_preview_of_one_line_is_not_emptied() -> None:
+    assert voice.reword_reply("forget", CONFIRM_LINE).text == CONFIRM_LINE
+
+
+@pytest.mark.parametrize("command", ["forget_confirm", "memory", "forget"])
+def test_a_failed_forget_shows_its_counts_not_the_categorys_fixed_sentence(command: str) -> None:
+    """F3 in the terminal: the after-report of a half-way failure is the refusal's text."""
+    report = "Not finished (source_unavailable): 1 of 3 messages erased; 2 still stored."
+    reply = voice.reword_reply(command, report, category="source_unavailable")
+    assert reply.marker is Marker.FAILED and reply.text == report
+    assert reply.category == "source_unavailable"
+    fixed = voice.error_copy("source_unavailable")[0]
+    assert fixed not in reply.text
+
+
+def test_the_report_prefixes_are_the_ones_the_renderer_writes() -> None:
+    """The voice recognises a failed report by how `render_outcome` opens it; if the renderer's
+    words change, this fails instead of the counts silently disappearing."""
+    from datetime import UTC, datetime
+
+    from pa.core.results import ErrorCategory
+    from pa.db.erasure_reach import ErasureStore, ReadBack
+    from pa.ops.forget_preview import (
+        ErasurePreview,
+        ForgetOutcome,
+        ManifestState,
+        ScopeKind,
+        render_outcome,
+    )
+
+    now = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
+    preview = ErasurePreview(
+        ScopeKind.CHAT, {ErasureStore.MESSAGES: 3}, {}, (), ManifestState.AT_NEXT_START, now
+    )
+    unread = render_outcome(
+        ForgetOutcome(preview, None, ErrorCategory.SOURCE_UNAVAILABLE, now), "again"
+    )
+    left = ReadBack({ErasureStore.MESSAGES: 2}, {}, 0, True)
+    partial = render_outcome(
+        ForgetOutcome(preview, left, ErrorCategory.SOURCE_UNAVAILABLE, now), "again"
+    )
+    for text in (unread, partial):
+        assert text.startswith(voice.REPORT_PREFIXES)
+        reply = voice.reword_reply("forget_confirm", text, category="source_unavailable")
+        assert reply.text == text

@@ -86,10 +86,10 @@ def test_forget_by_id_removes_and_records_manifest(
     gone = world.model(MODELLED)
     secrets = memory_secrets()
     code, out = john(
-        world, tmp_path, monkeypatch, secrets, "memory", "forget", short_id(gone.note_id)
+        world, tmp_path, monkeypatch, secrets, "memory", "forget", short_id(gone.note_id), "--yes"
     )
     assert code == 0, out
-    assert f"#{short_id(gone.note_id)}" in out and MODELLED not in out  # a record line, no text
+    assert "Forgot 1 note" in out and MODELLED not in out  # the counts, no text
     assert world.texts() == {PINNED} and keep.text in world.texts()
     manifest = open_deletion_manifest(tmp_path / MANIFEST_FILE_NAME, secrets)
     assert manifest.is_note_forgotten(OWNER, gone.note_id)  # D4.19e: it cannot come back

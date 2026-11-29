@@ -14,6 +14,8 @@ from pa.channel.owner_router import (
     ConversationRequest,
     HelpRequest,
     InMemorySeenMessages,
+    MemoryAction,
+    MemoryRequest,
     ObligationDecision,
     ObligationDecisionKind,
     OwnerChannelConfig,
@@ -776,3 +778,17 @@ def test_a_snooze_from_anyone_else_is_source_content_and_a_repeat_is_refused() -
     first = msg("/snooze obl_1 tomorrow", provider_message_id="pm_snooze")
     assert isinstance(r.route(first), ObligationDecision)
     assert category_of(r, first) is ErrorCategory.PERMISSION_DENIED
+
+
+@pytest.mark.parametrize(
+    "flags", [{"forwarded": True}, {"quoted_message_id": "pm_q"}, {"edited": True}]
+)
+def test_a_forwarded_quoted_or_edited_note_forget_confirm_is_refused(
+    flags: dict[str, Any],
+) -> None:
+    """H5a part C: the confirm of `/memory forget <id>` is refused like every command."""
+    line = "/memory forget 3fa2c1d0 confirm"
+    assert category_of(router(), msg(line, **flags)) is ErrorCategory.PERMISSION_DENIED
+    routed_line = router().route(msg(line))
+    assert isinstance(routed_line, MemoryRequest)
+    assert routed_line.action is MemoryAction.FORGET_CONFIRM

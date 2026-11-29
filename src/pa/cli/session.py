@@ -422,7 +422,7 @@ class Session:
             case "skills":
                 self._skills(argument)
             case "memory":
-                self._simple("memory", f"/memory {argument}".strip(), argument)
+                self._memory(argument)
             case "sites":
                 self._sites(argument)
             case "tools":
@@ -554,7 +554,7 @@ class Session:
         ui = self._ui
         words = argument.lower().split()
         if words == ["chat", "confirm"]:
-            self._send("forget", "/forget chat confirm", "")
+            self._send("forget_confirm", "/forget chat confirm", "")
             return
         if words != ["chat"]:
             self.failed = True
@@ -576,7 +576,37 @@ class Session:
         if not self._confirm("Erase it?", default=False):
             ui.note(Marker.SKIPPED, "Nothing was erased.")
             return
-        self._send("forget", "/forget chat confirm", "")
+        self._send("forget_confirm", "/forget chat confirm", "")
+
+    def _memory(self, argument: str) -> None:
+        """`/memory ...`. `forget <id>` is two steps, as in the chat: the preview changes nothing,
+        then the question, then `/memory forget <id> confirm` (which, typed as that exact line,
+        runs at once). Everything else is sent as typed."""
+        words = argument.split()
+        if len(words) != 2 or words[0].lower() != "forget":
+            self._simple("memory", f"/memory {argument}".strip(), argument)
+            return
+        ui = self._ui
+        ref = words[1]
+        if self._menu_pick:
+            self._echo(f"/memory forget {ref}")
+            self._menu_pick = False
+        result = self._s.channel.run(f"/memory forget {ref}")
+        reply = voice.reword_reply("memory_forget", result.text, category=result.category)
+        screens.draw_reply(ui, reply)
+        self._cache.at = -1.0
+        if result.refused:
+            self.failed = True
+            return
+        if not (self._assume_yes or self._interactive or self._ui.in_session):
+            # A verb run without a terminal is not answered by guessing (spec 5.2).
+            self.failed = True
+            screens.draw_not_a_terminal(ui)
+            return
+        if not self._confirm("Forget it?", default=False):
+            ui.note(Marker.SKIPPED, "Nothing was forgotten.")
+            return
+        self._send("memory", f"/memory forget {ref} confirm", ref)
 
     def _sites(self, argument: str) -> None:
         """`/sites ...`. Listing, confirming and refreshing are sent as typed. `add` and `remove`
