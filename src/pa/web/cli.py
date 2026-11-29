@@ -16,6 +16,7 @@ Output holds hosts and counts only, never page text.
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -34,6 +35,7 @@ from pa.ops.config import Settings
 from pa.ops.forget_preview import (
     ChatRef,
     ForgetOutcome,
+    NotReached,
     ScopeKind,
     check_report_strings,
     erase_chat_checked,
@@ -184,6 +186,8 @@ def _confirmed(
 
 CONFIRM_EXCLUDE_FORGET = "Answer y to stop reading this chat and erase all of this."
 AGAIN_EXCLUDE_FORGET = "Run the same command again to finish."
+# What this command removes besides the database, so the report need not call it "not reached".
+ALSO_REMOVED = frozenset({NotReached.CHAT_NAMES, NotReached.BRIDGE_LOG})
 
 
 def _run_chats_command(
@@ -258,10 +262,12 @@ def _exclude_and_forget(
             if c.provider == WHATSAPP_PROVIDER
         ]
         # An over-long report line refuses here, before the exclusion or any row changes.
-        check_report_strings(ScopeKind.CHAT_OF_SOURCE, CONFIRM_EXCLUDE_FORGET, AGAIN_EXCLUDE_FORGET)
+        check_report_strings(
+            ScopeKind.CHAT_OF_SOURCE, CONFIRM_EXCLUDE_FORGET, AGAIN_EXCLUDE_FORGET, ALSO_REMOVED
+        )
         for ref in refs:
             preview = preview_erase_chat(store, ctx, ref, confirm=CONFIRM_EXCLUDE_FORGET)
-            emit(render_preview(preview, CONFIRM_EXCLUDE_FORGET))
+            emit(render_preview(preview, CONFIRM_EXCLUDE_FORGET, also_removed=ALSO_REMOVED))
         if not refs:
             emit("No WhatsApp connection holds anything read from this chat.")
         answer = _confirmed(
@@ -277,30 +283,53 @@ def _exclude_and_forget(
             emit("Nothing was changed.")
             return 0
         outcomes: list[ForgetOutcome] = []
-        failure: PaError | None = None
-        row = set_chat_excluded(settings.data_dir, chat.ref, True)
-        for ref in refs:
-            try:
-                outcomes.append(
-                    erase_chat_checked(
-                        store,
-                        ctx,
-                        ref,
-                        confirm=CONFIRM_EXCLUDE_FORGET,
-                        again=AGAIN_EXCLUDE_FORGET,
+        problems: list[str] = []
+        removed: set[NotReached] = set()
+        shown_name = chat.short
+        # Every failure after the yes is collected and reported with the way to finish; the
+        # report of what did happen is always printed.
+        try:
+            shown_name = set_chat_excluded(settings.data_dir, chat.ref, True).short
+            removed.add(NotReached.BRIDGE_LOG)
+        except (PaError, OSError, sqlite3.Error) as exc:
+            problems.append(_problem_text(exc, "The exclusion could not be written completely."))
+        if not problems:
+            for ref in refs:
+                try:
+                    outcomes.append(
+                        erase_chat_checked(
+                            store,
+                            ctx,
+                            ref,
+                            confirm=CONFIRM_EXCLUDE_FORGET,
+                            again=AGAIN_EXCLUDE_FORGET,
+                        )
                     )
-                )
-            except PaError as exc:
-                failure = failure or exc
-        # The chat's name is local display data and goes with what was read from the chat.
-        ChatNames(whatsapp_dir(settings.data_dir)).forget(chat.ref, SystemClock().now())
-    emit(f"{row.short}: never read from now on")
+                except (PaError, OSError, sqlite3.Error) as exc:
+                    problems.append(_problem_text(exc, "An erasure could not finish."))
+        # The chat's name goes with what was read from the chat, but only after every erasure
+        # succeeded, and its own failure can never hide the report.
+        if not problems and all(o.complete for o in outcomes):
+            try:
+                ChatNames(whatsapp_dir(settings.data_dir)).forget(chat.ref, SystemClock().now())
+                removed.add(NotReached.CHAT_NAMES)
+            except (PaError, OSError, sqlite3.Error):
+                problems.append("The chat's saved name could not be removed.")
+    if NotReached.BRIDGE_LOG in removed:
+        emit(f"{shown_name}: never read from now on")
     for outcome in outcomes:
-        emit(render_outcome(outcome, AGAIN_EXCLUDE_FORGET))
-    if failure is not None:
-        emit(failure.failure.message)
-        emit(AGAIN_EXCLUDE_FORGET)
-    return 0 if failure is None and all(o.complete for o in outcomes) else 1
+        emit(render_outcome(outcome, also_removed=frozenset(removed)))
+    for problem in problems:
+        emit(problem)
+    finished = not problems and all(o.complete for o in outcomes)
+    if not finished:
+        emit(AGAIN_EXCLUDE_FORGET)  # once, after every report
+    return 0 if finished else 1
+
+
+def _problem_text(exc: BaseException, fallback: str) -> str:
+    """Code-rendered text; an OS or database error carries paths, so it is not echoed."""
+    return exc.failure.message if isinstance(exc, PaError) else fallback
 
 
 def run_sources_command(

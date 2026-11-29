@@ -691,9 +691,24 @@ def _kept_line(kept: Mapping[KeptReason, int]) -> str | None:
     return "Kept: " + "; ".join(parts) if parts else None
 
 
-def _not_reached_line(preview: ErasurePreview) -> str:
+# Local stores a caller removes besides the database (`john sources exclude --forget` blanks the
+# logged text and removes the chat's saved name). Only these two can be named as removed.
+_ALSO_WORDS = {
+    NotReached.CHAT_NAMES: "the chat's saved name",
+    NotReached.BRIDGE_LOG: "the logged text of this chat",
+}
+
+
+def _also_removed_line(removed: frozenset[NotReached]) -> str | None:
+    parts = [word for item, word in _ALSO_WORDS.items() if item in removed]
+    return "Also removed: " + "; ".join(parts) + "." if parts else None
+
+
+def _not_reached_line(preview: ErasurePreview, removed: frozenset[NotReached] = frozenset()) -> str:
     parts = []
     for item in preview.not_reached:
+        if item in removed:
+            continue
         word = _NOT_REACHED_WORDS[item]
         if item is NotReached.HELD_CONFIRMATIONS and preview.held_confirmations:
             word = f"{word} ({preview.held_confirmations})"
@@ -724,7 +739,11 @@ def _fit(head: list[str], lines: list[Line], tail: list[str], limit: int) -> str
 
 
 def render_preview(
-    preview: ErasurePreview, confirm: str | None = None, *, limit: int = PREVIEW_LIMIT
+    preview: ErasurePreview,
+    confirm: str | None = None,
+    *,
+    limit: int = PREVIEW_LIMIT,
+    also_removed: frozenset[NotReached] = frozenset(),
 ) -> str:
     """The preview as the owner reads it: a head, one line per store group above zero, the kept
     line, the not-reached line, and the confirm line (`CONFIRM_CHAT` for `/forget chat`)."""
@@ -732,7 +751,15 @@ def render_preview(
     manifest = _manifest_line(preview)
     if manifest:
         lines.append(manifest)
-    tail = [line for line in (_kept_line(preview.kept), _not_reached_line(preview)) if line]
+    tail = [
+        line
+        for line in (
+            _kept_line(preview.kept),
+            _also_removed_line(also_removed),
+            _not_reached_line(preview, also_removed),
+        )
+        if line
+    ]
     tail_confirm = (
         confirm
         if confirm is not None
@@ -754,26 +781,34 @@ _NOTE_STORES = (ErasureStore.NOTES, ErasureStore.PROFILE_LINES, ErasureStore.DIG
 
 
 def render_outcome(
-    outcome: ForgetOutcome, again: str | None = None, *, limit: int = PREVIEW_LIMIT
+    outcome: ForgetOutcome,
+    again: str | None = None,
+    *,
+    limit: int = PREVIEW_LIMIT,
+    also_removed: frozenset[NotReached] = frozenset(),
 ) -> str:
     """The after-report. Only what the read-back saw is stated: what was erased (counts, then the
     day in Europe/Brussels), what is left and why, and, when it did not finish, how to finish
     (`again`, the command that runs the forget once more; `AGAIN_CHAT` for `/forget chat`). When
-    the read-back did not run, it says so and prints no number."""
+    the read-back did not run, it says so and prints no number. `also_removed` names the local
+    stores the caller really removed besides the database; only those are claimed, and they leave
+    the not-reached line."""
     preview = outcome.preview
     day = to_owner_local(outcome.finished_at).date().isoformat()
     again_line = (
         again if again is not None else (AGAIN_CHAT if preview.kind is ScopeKind.CHAT else None)
     )
     back = outcome.read_back
-    not_reached = _not_reached_line(preview)
+    not_reached = _not_reached_line(preview, also_removed)
+    also = _also_removed_line(also_removed)
     if back is None:
         why = f" ({outcome.failure.value})" if outcome.failure is not None else ""
         head = [
             f"Could not check afterwards{why}, so I cannot say what was erased "
             "or what is still stored."
         ]
-        return _fit(head, [], [not_reached, *([again_line] if again_line else [])], limit)
+        fixed = [*([also] if also else []), not_reached, *([again_line] if again_line else [])]
+        return _fit(head, [], fixed, limit)
     if outcome.failure is None and preview.empty and back.clean:
         return f"Nothing was stored that this reaches, so nothing changed. ({day})"
     note = preview.kind is ScopeKind.NOTE
@@ -821,6 +856,8 @@ def render_outcome(
         tail.append(kept)
     if back.epoch_moved is False:
         tail.append("Prepared work was not set aside as expected.")
+    if also:
+        tail.append(also)
     tail.append(not_reached)
     if again_line and (outcome.failure is not None or back.stored_since_preview):
         tail.append(again_line)
@@ -841,7 +878,10 @@ def _worst_preview(kind: ScopeKind, manifest: ManifestState) -> ErasurePreview:
 
 
 def check_report_strings(
-    kind: ScopeKind, confirm: str | None = None, again: str | None = None
+    kind: ScopeKind,
+    confirm: str | None = None,
+    again: str | None = None,
+    also_removed: frozenset[NotReached] = frozenset(),
 ) -> None:
     """Refuse (`invalid_input`) a confirm or again line that cannot fit beside the worst-case report
     of this scope. Runs before an erasure so the report that follows it can always be written: a
@@ -849,7 +889,7 @@ def check_report_strings(
     try:
         for state in ManifestState:
             preview = _worst_preview(kind, state)
-            render_preview(preview, confirm)
+            render_preview(preview, confirm, also_removed=also_removed)
             back = ReadBack(
                 {s: 9_999_999 for s in ErasureStore},
                 {r: 9_999_999 for r in KeptReason},
@@ -857,7 +897,7 @@ def check_report_strings(
                 True,
             )
             worst = ForgetOutcome(preview, back, ErrorCategory.VERIFIER_FAILED, preview.computed_at)
-            render_outcome(worst, again)
+            render_outcome(worst, again, also_removed=also_removed)
     except ValueError as exc:
         raise PaError(ErrorCategory.INVALID_INPUT, "a report line is too long to print") from exc
 

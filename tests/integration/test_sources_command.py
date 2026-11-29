@@ -45,6 +45,7 @@ from pa.core.models import (
     TrustedChannel,
     issue_trusted_context,
 )
+from pa.core.results import PaError
 from pa.db.store import open_store
 from pa.ops.config import Settings
 from pa.ops.sources import ChatRow
@@ -554,7 +555,29 @@ def test_exclude_without_forget_keeps_todays_flow_and_never_asks(rig: Rig) -> No
     assert excluded_chats(rig) == {WORK_CHAT}
 
 
-def test_an_erasure_that_fails_after_the_yes_says_how_to_finish(
+# --- review fixes: every failure after the yes is reported, the lines are true, the gaps closed ---
+
+
+def register_second_connection(rig: Rig) -> ConnectionId:  # noqa: F811
+    ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    second = ConnectionId("conn_wa_b3_second")
+    with open_store(rig.db) as store:
+        store.connections.register_connection(
+            ctx,
+            Connection(
+                connection_id=second,
+                owner_id=OWNER,
+                provider="whatsapp",
+                provider_principal="snd_owner_2",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            START,
+        )
+    return second
+
+
+def test_a_failed_erasure_leaves_the_exclusion_and_the_name_and_the_rerun_finishes(
     rig: Rig,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -564,14 +587,225 @@ def test_an_erasure_that_fails_after_the_yes_says_how_to_finish(
     set_up(rig)
     seed(rig.settings)
     seed_chats_in_database(rig)
+    name_the_work_chat(rig)
+    real = fp_module.erase_chat
 
     def boom(*args: object, **kwargs: object) -> int:
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "disk trouble")
 
     monkeypatch.setattr(fp_module, "erase_chat", boom)
-
     code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", "--yes")
 
     assert code == 1, lines
-    assert "Run the same command again to finish." in "\n".join(lines)
+    assert lines[-1] == "Run the same command again to finish."
     assert retention_of(rig, 0) is RetentionState.RETAINED
+    assert excluded_chats(rig) == {WORK_CHAT}  # the exclusion stands
+    assert names_of(rig) == {WORK_CHAT: "Work group"}  # the name goes only after a full erasure
+
+    monkeypatch.setattr(fp_module, "erase_chat", real)
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", "--yes")  # the rerun
+
+    assert code == 0, lines
+    assert retention_of(rig, 0) is RetentionState.ERASED
+    assert names_of(rig) == {}
+
+
+def test_a_database_error_while_blanking_the_log_is_reported_and_the_rerun_finishes(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pa.connectors.neonize_bridge import BridgeLog as Log
+
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+    name_the_work_chat(rig)
+    real = Log.scrub_chat
+
+    def boom(self: Log, chat_ref: str) -> int:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Log, "scrub_chat", boom)
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", "--yes")
+
+    assert code == 1, lines
+    assert "Run the same command again to finish." in lines[-1]
+    assert "never read from now on" not in "\n".join(lines)  # nothing is claimed that failed
+    assert "locked" not in "\n".join(lines)  # the raw error text is not echoed
+    assert excluded_chats(rig) == {WORK_CHAT}  # the list was written before the blanking failed
+    assert retention_of(rig, 0) is RetentionState.RETAINED
+
+    monkeypatch.setattr(Log, "scrub_chat", real)
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", "--yes")
+
+    assert code == 0, lines
+    assert retention_of(rig, 0) is RetentionState.ERASED
+    assert WORDS not in logged_text(rig)
+    assert names_of(rig) == {}
+
+
+def test_a_failed_name_removal_never_hides_the_report_and_the_rerun_finishes(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+    name_the_work_chat(rig)
+    real = ChatNames.forget
+
+    def boom(self: ChatNames, *args: object, **kwargs: object) -> None:
+        raise OSError("names file is locked")
+
+    monkeypatch.setattr(ChatNames, "forget", boom)
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", "--yes")
+
+    text = "\n".join(lines)
+    assert code == 1, lines
+    assert "Erased on" in text  # the after-report of the erasure that did finish
+    assert "The chat's saved name could not be removed." in text
+    assert lines[-1] == "Run the same command again to finish."
+    assert "locked" not in text
+    assert "Also removed: the logged text of this chat." in text.split("Erased on")[1]
+    assert "saved name" not in text.split("Erased on")[1].split("Also removed")[1].split("\n")[0]
+    assert retention_of(rig, 0) is RetentionState.ERASED
+    assert names_of(rig) == {WORK_CHAT: "Work group"}
+
+    monkeypatch.setattr(ChatNames, "forget", real)
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", "--yes")
+
+    assert code == 0, lines
+    assert names_of(rig) == {}
+
+
+def test_with_two_connections_a_failure_on_the_first_still_erases_the_second(
+    rig: Rig,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pa.ops.forget_preview as fp_module
+    from pa.core.results import ErrorCategory, PaError
+
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+    name_the_work_chat(rig)
+    second = register_second_connection(rig)
+    real = fp_module.erase_chat
+    calls: list[ConnectionId] = []
+
+    def first_fails(store: Any, ctx: Any, connection_id: ConnectionId, resource: str) -> int:
+        calls.append(connection_id)
+        if len(calls) == 1:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "disk trouble")
+        return real(store, ctx, connection_id, resource)
+
+    monkeypatch.setattr(fp_module, "erase_chat", first_fails)
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", "--yes")
+
+    assert code == 1, lines
+    assert len(calls) == 2 and second in calls  # the second connection was still tried
+    assert sum("This erases the messages" in line for line in lines) == 2  # one preview each
+    assert lines[-1] == "Run the same command again to finish."
+    assert names_of(rig) == {WORK_CHAT: "Work group"}  # not removed after a partial failure
+
+
+def test_with_no_whatsapp_connection_it_says_so_asks_and_only_excludes(
+    rig: Rig,  # noqa: F811
+) -> None:
+    set_up(rig)
+    seed(rig.settings)
+    name_the_work_chat(rig)
+
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", answers=["y"])
+
+    assert code == 0, lines
+    assert "No WhatsApp connection holds anything read from this chat." in lines[0]
+    assert any(line.startswith("PROMPT:") for line in lines)
+    assert excluded_chats(rig) == {WORK_CHAT}
+    assert WORDS not in logged_text(rig)
+    assert names_of(rig) == {}
+
+
+def test_an_already_excluded_chat_is_still_previewed_erased_and_reported(
+    rig: Rig,  # noqa: F811
+) -> None:
+    set_up(rig)
+    seed(rig.settings)
+    seed_chats_in_database(rig)
+    code, _ = ask(rig, "exclude", short_ref(WORK_CHAT), interactive=False)
+    assert code == 0 and excluded_chats(rig) == {WORK_CHAT}
+
+    code, lines = ask(rig, "exclude", short_ref(WORK_CHAT), "--forget", "--yes")
+
+    assert code == 0, lines
+    assert "messages: 1" in lines[0]
+    assert retention_of(rig, 0) is RetentionState.ERASED
+    assert excluded_chats(rig) == {WORK_CHAT}
+
+
+def worst_preview_of_source() -> Any:
+    from datetime import UTC, datetime
+
+    from pa.ops import forget_preview as fp
+
+    return fp.ErasurePreview(
+        kind=fp.ScopeKind.CHAT_OF_SOURCE,
+        counts={fp.ErasureStore.MESSAGES: 1},
+        kept={},
+        not_reached=tuple(fp.NotReached),
+        manifest=fp.ManifestState.NOW,
+        computed_at=datetime.now(UTC),
+    )
+
+
+def test_the_not_reached_line_is_true_for_this_command_and_unchanged_by_default() -> None:
+    from pa.ops import forget_preview as fp
+
+    preview = worst_preview_of_source()
+    plain = fp.render_preview(preview)
+    both = frozenset({fp.NotReached.CHAT_NAMES, fp.NotReached.BRIDGE_LOG})
+    stated = fp.render_preview(preview, also_removed=both)
+
+    assert "saved chat names" in plain and "the bridge log" in plain
+    assert "Also removed" not in plain
+    assert "saved chat names" not in stated and "the bridge log" not in stated
+    assert "Also removed: the chat's saved name; the logged text of this chat." in stated
+    assert "backups made before now" in stated  # the rest of the line stays
+
+
+def test_the_after_report_claims_only_what_the_command_removed() -> None:
+    from datetime import UTC, datetime
+
+    from pa.core.results import ErrorCategory
+    from pa.ops import forget_preview as fp
+
+    preview = worst_preview_of_source()
+    back = fp.ReadBack({}, {}, 0, True)
+    done = fp.ForgetOutcome(preview, back, None, datetime.now(UTC))
+    log_only = frozenset({fp.NotReached.BRIDGE_LOG})
+    both = frozenset({fp.NotReached.BRIDGE_LOG, fp.NotReached.CHAT_NAMES})
+
+    assert "Also removed" not in fp.render_outcome(done)
+    only_log = fp.render_outcome(done, also_removed=log_only)
+    assert "Also removed: the logged text of this chat." in only_log
+    assert "saved chat names" in only_log  # still not reached, so still said
+    assert "saved chat names" not in fp.render_outcome(done, also_removed=both)
+    unchecked = fp.ForgetOutcome(
+        preview, None, ErrorCategory.SOURCE_UNAVAILABLE, preview.computed_at
+    )
+    assert "Also removed: the logged text of this chat." in fp.render_outcome(
+        unchecked, also_removed=log_only
+    )
+
+
+def test_the_worst_case_report_fits_with_the_also_removed_line() -> None:
+    from pa.ops import forget_preview as fp
+    from pa.web.cli import AGAIN_EXCLUDE_FORGET, ALSO_REMOVED, CONFIRM_EXCLUDE_FORGET
+
+    fp.check_report_strings(
+        fp.ScopeKind.CHAT_OF_SOURCE, CONFIRM_EXCLUDE_FORGET, AGAIN_EXCLUDE_FORGET, ALSO_REMOVED
+    )
+    with pytest.raises(PaError):
+        fp.check_report_strings(
+            fp.ScopeKind.CHAT_OF_SOURCE, "x" * 1500, AGAIN_EXCLUDE_FORGET, ALSO_REMOVED
+        )
