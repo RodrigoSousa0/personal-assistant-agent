@@ -951,7 +951,10 @@ def _ask_builder(
         # Telegram (H5b D5). None in fixture mode, without a keyring or when the record cannot be
         # read: the tool then refuses a forget in personal mode instead of skipping the record.
         if store.deletion_manifest is None:
-            store.deletion_manifest = _deletion_manifest(settings, secrets)
+            opened = _deletion_manifest(settings, secrets)
+            if opened is not None:
+                opened.attach_directory(store.connections.identity_of)  # the principal twins
+            store.deletion_manifest = opened
         deps, closer = factory(settings, owner, store, secrets)
         if deps is None:
             return None

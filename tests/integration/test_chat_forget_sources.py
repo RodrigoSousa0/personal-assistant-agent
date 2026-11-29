@@ -148,6 +148,7 @@ async def test_without_the_record_a_personal_mode_chat_forget_refuses_and_change
     assert history_ops(rig) == before
     assert "Forgot:" not in result.text and "Still stored" not in result.text
     assert "error: source_unavailable" in script.shown[1]
+    assert "run john doctor to see why" in script.shown[1]  # a way out of the refusal
     assert "❌ Not done:" in result.text
     assert event_state(rig, source) == "retained"
 

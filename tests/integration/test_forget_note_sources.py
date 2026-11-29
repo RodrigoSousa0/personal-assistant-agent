@@ -321,7 +321,7 @@ def test_the_also_line_names_other_memory_and_the_pinned_note(tmp_path: Path) ->
     world = make(tmp_path)
     preview = _preview(world)
     assert preview.also[ErasureStore.NOTES] == 2  # Q and R; never N itself
-    assert preview.also_pinned == 1  # Q
+    assert preview.also_pinned == {ErasureStore.NOTES: 1}  # Q
     assert preview.also[ErasureStore.PROFILE_LINES] == 1
     assert preview.also[ErasureStore.FACTS] == 1
     assert preview.also[ErasureStore.CHAT_SKILLS] == 1
@@ -1199,7 +1199,7 @@ def test_the_record_holds_the_note_and_the_messages_and_a_restored_backup_loses_
     shutil.copy(world.path, backup)
     view, ctx = view_of(world)
     asked = view.handle(ctx, "forget_sources", NOTE_N)
-    counted = int(asked.text.split("deletion record: ")[1].split(" ")[0])
+    counted = int(asked.text.split("deletion record: at least ")[1].split(" ")[0])
     assert view.handle(ctx, "forget_sources_confirm", NOTE_N).text.startswith("Forgot 1 note and")
     manifest = open_deletion_manifest(tmp_path / "live" / "m.jsonl", secrets)
     assert manifest.is_note_forgotten(OWNER, NOTE_N)
@@ -1380,3 +1380,122 @@ def test_missing_event_lines_of_a_failed_checkpoint_are_rebuilt_at_the_next_open
     assert not manifest.has_event(*args)  # the lines were never written
     assert reconcile_manifest(world.store, manifest, NOW) >= 1
     assert manifest.has_event(*args)
+
+
+# --- review round: pins per store, unreadable stores, the record's floor and twins ----------------
+
+
+def _pin(world: World, *note_ids: str) -> None:
+    with world.store.writer.transaction() as c:
+        for note_id in note_ids:
+            c.execute(
+                "UPDATE owner_notes SET source = 'owner_stated' WHERE owner_id = ? AND note_id = ?",
+                (OWNER, note_id),
+            )
+
+
+def _only(world: World, keep: set[str]) -> None:
+    with world.store.writer.transaction() as c:
+        for note_id in {NOTE_P, NOTE_Q, NOTE_R} - keep:
+            c.execute(
+                "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?", (OWNER, note_id)
+            )
+
+
+def test_a_pinned_profile_line_alone_is_named_on_the_profile_line(tmp_path: Path) -> None:
+    world = make(tmp_path)
+    _only(world, {NOTE_P})
+    _pin(world, NOTE_P)
+    preview = _preview(world)
+    assert preview.also_pinned == {ErasureStore.PROFILE_LINES: 1}
+    shown = render_preview(preview, CONFIRM).split(chr(10))
+    line = next(x for x in shown if x.startswith("Also built"))
+    assert "profile lines 1 (1 pinned)" in line and "other notes" not in line
+    outcome = run(world)
+    assert outcome.complete
+    report = render_outcome(outcome, AGAIN)
+    assert "profile lines 1 (1 pinned)" in report and "other notes" not in report
+
+
+def test_a_pinned_profile_line_with_an_ordinary_note_pins_only_the_profile_line(
+    tmp_path: Path,
+) -> None:
+    world = make(tmp_path)
+    _only(world, {NOTE_P, NOTE_R})
+    _pin(world, NOTE_P)
+    preview = _preview(world)
+    assert preview.also_pinned == {ErasureStore.PROFILE_LINES: 1}
+    text = render_preview(preview, CONFIRM)
+    assert "other notes 1;" in text and "(1 pinned)" in text
+    assert "other notes 1 (1 pinned)" not in text and "profile lines 1 (1 pinned)" in text
+    assert "profile lines 1 (1 pinned)" in render_outcome(run(world), AGAIN)
+
+
+def test_an_unreadable_store_while_checking_for_stranded_messages_is_not_called_stranded(
+    tmp_path: Path,
+) -> None:
+    world = make(tmp_path)
+    failing = _fails_on_call(2, PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the store failed"))
+    real = OwnerNotes.owner_sources
+    calls: list[int] = []
+
+    def flaky(
+        self: OwnerNotes, conn: sqlite3.Connection, owner_id: OwnerId, note_id: str
+    ) -> object:
+        calls.append(1)
+        if len(calls) >= 4:  # preview, the read before erasing, the rescan, then the check
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(self, conn, owner_id, note_id)
+
+    with (
+        patch.object(forget_preview, "erase_event_body", failing),
+        patch.object(OwnerNotes, "owner_sources", flaky),
+    ):
+        outcome = run(world)
+    assert len(calls) == 4
+    text = render_outcome(outcome, AGAIN)
+    assert outcome.read_back is None and not outcome.stranded
+    assert text.startswith("Could not check afterwards (source_unavailable)")
+    assert "no longer tied" not in text
+
+
+def test_an_unexpected_exception_still_runs_the_final_checkpoint(tmp_path: Path) -> None:
+    world = make(tmp_path)
+    calls: list[int] = []
+    real = world.store.writer.checkpoint
+
+    def counted() -> bool:
+        calls.append(1)
+        return real()
+
+    def crash(*_a: object, **_k: object) -> bool:
+        raise RuntimeError("an unexpected failure")
+
+    with (
+        patch.object(world.store.writer, "checkpoint", counted),
+        patch.object(forget_preview, "erase_event_body", crash),
+        pytest.raises(RuntimeError),
+    ):
+        run(world)
+    assert calls == [1]
+
+
+def test_the_record_line_count_is_a_floor_and_says_so(tmp_path: Path) -> None:
+    world = make(tmp_path)
+    world.store.deletion_manifest = open_deletion_manifest(tmp_path / "m.jsonl", memory_secrets())
+    text = render_preview(_preview(world), CONFIRM)
+    assert "deletion record: at least 3 entries listed now" in text
+
+
+def test_events_erased_from_the_terminal_get_their_principal_twin_lines(tmp_path: Path) -> None:
+    from pa.ops.deletion_manifest import EntryKind
+
+    world = make(tmp_path)
+    personal = issue_trusted_context(
+        OwnerId(OWNER), TrustedChannel.OWNER_CHAT, RuntimeMode.PERSONAL
+    )
+    manifest = open_deletion_manifest(tmp_path / "m.jsonl", memory_secrets())
+    view, _ = view_of(world, lambda: manifest)  # opened without a directory, as the terminal does
+    assert view.handle(personal, "forget_sources_confirm", NOTE_N).text.startswith("Forgot 1 note")
+    kinds = {e.kind for e in manifest.entries()}
+    assert EntryKind.PRINCIPAL_EVENT_ERASED in kinds and EntryKind.EVENT_ERASED in kinds

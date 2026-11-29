@@ -1783,7 +1783,8 @@ async def _forget_note(deps: ToolDeps, note: str) -> str:
         # bring the note back. Nothing changed, and the refusal is an ordinary tool result.
         raise PaError(
             ErrorCategory.SOURCE_UNAVAILABLE,
-            "the erasure record could not be opened, so nothing was forgotten",
+            "the erasure record could not be opened, so nothing was forgotten; "
+            "run john doctor to see why",
         )
     offered = await env.blocking(lambda: _offered_sources(deps, note_id))
     gone = await env.blocking(lambda: env.notes.forget(deps.ctx, note_id, turn_id=state.turn_id))

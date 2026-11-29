@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import sqlite3
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -74,6 +75,7 @@ _NO_MANIFEST = (
     "Run john doctor to see why."
 )
 _AMBIGUOUS = "Not done: that ID starts more than one memory; write more of it."
+_STORE_UNREADABLE = "Not done: the memory could not be read, so nothing was changed."
 _NO_SOURCE_LEFT = "Not done: no message of yours that this came from is still stored."
 _WAY_OUT = (
     "To forget one, send /memory forget <id> (or tell me in chat); /memory pin <id> keeps "
@@ -284,8 +286,13 @@ class MemoryView:
         preview changes nothing and opens no record; the confirm opens it first."""
         turn = f"memory_view:{ctx.channel.value}"
         try:
-            current = [n.note_id for n in self._notes.list(ctx)]
-            gone = [n for n in self._notes.forgotten_with_sources(ctx) if n not in current]
+            try:
+                current = [n.note_id for n in self._notes.list(ctx)]
+                gone = [n for n in self._notes.forgotten_with_sources(ctx) if n not in current]
+            except sqlite3.Error:
+                return MemoryReply(
+                    _STORE_UNREADABLE, refused=True, category=ErrorCategory.SOURCE_UNAVAILABLE
+                )
             note_id = resolve_note_ref([*current, *gone], ref)
             is_current = note_id in current
             confirm, again = _sources_confirm_line(note_id), _sources_again_line(note_id)
@@ -334,7 +341,12 @@ class MemoryView:
         """True when a forget will be recorded in the deletion manifest. Personal data is never
         forgotten without that record: a restored backup would bring the note back."""
         if self._store.deletion_manifest is None and self._manifest is not None:
-            self._store.deletion_manifest = self._manifest()
+            opened = self._manifest()
+            if opened is not None:
+                # As `reapply_deletions` does: without the directory an event erased from here
+                # would get no principal-twin lines.
+                opened.attach_directory(self._store.connections.identity_of)
+            self._store.deletion_manifest = opened
         return self._store.deletion_manifest is not None or ctx.mode is not RuntimeMode.PERSONAL
 
     # --- reads ----------------------------------------------------------------------------

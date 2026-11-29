@@ -328,7 +328,7 @@ def combined(
         also=also
         if also is not None
         else {ErasureStore.NOTES: 2, ErasureStore.FACTS: 1, ErasureStore.CHAT_SKILLS: 1},
-        also_pinned=pinned,
+        also_pinned={ErasureStore.NOTES: pinned} if pinned else {},
     )
 
 
@@ -342,7 +342,7 @@ def test_the_combined_preview_reads_as_the_brief_shows_it() -> None:
         "Also built on these messages, and erased with them: other notes 2 (1 pinned); "
         "facts 1; skills I wrote 1."
     ) in lines
-    assert "· deletion record: 3 entries listed now" in lines
+    assert "· deletion record: at least 3 entries listed now" in lines
     assert any(line.startswith("Not reached:") for line in lines[:-1])
 
 

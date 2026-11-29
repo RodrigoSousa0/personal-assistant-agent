@@ -734,6 +734,19 @@ the offer line); the list of files changed.
   2. `ErasureReach.pinned`, `ForgetOutcome.halted_at_note`, `note_stored`, `stranded`, and `OwnerNotes.unoffered_sources` are additions beyond the brief's list (all defaulted).
   3. The held tap of a tainted turn is untouched (H1b).
 
+### Review fixes (round 1)
+
+1. Pins are counted per store (`ErasurePreview.also_pinned` is a mapping) and "(N pinned)" is printed on the item that has them, in the preview and the after-report. Tests: a pinned profile line alone; a pinned profile line with an ordinary note.
+2. A `sqlite3.Error` while re-reading the sources for the stranded check now makes the result "could not be checked" (no read-back), never "stranded". Test added.
+3. `check_report_strings` also measures the stranded failure shape. Measured worst case of the new scope: 1,397 characters (limit 1,400); also line 282; note scope with the offer line 1,312.
+4. Item 31, last bullet: after the ask builder ran, the combined preview counts record lines ("at least N entries") instead of "listed at confirm". Test added.
+5. The record count is worded "at least N entries" and pinned in the render and integration tests.
+6. The chat refusal in personal mode adds "run john doctor to see why" (tool schema and description unchanged; the SHA test is green).
+7. The ask builder and `MemoryView._manifest_ready` call `attach_directory(store.connections.identity_of)` on the record they open. Test: a terminal-side erasure writes the principal-twin lines.
+8. The final checkpoint runs in a `finally` (an unexpected exception propagates after it); `_act_sources` has a `sqlite3.Error` arm around the notes listing. Test for the checkpoint added.
+
+Checks: H5b files and render tests 663 passed then 2 expectation updates, 54 passed in the main file; `-k` integration selection 1025 passed, 2 skipped; unit and policy 7364 passed, 140 skipped; ruff check, ruff format --check and pyright clean.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

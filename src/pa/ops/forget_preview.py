@@ -169,7 +169,7 @@ class ErasurePreview:
     sources_offered: int = 0
     note_present: bool = False
     also: Mapping[ErasureStore, int] = field(default_factory=dict)
-    also_pinned: int = 0
+    also_pinned: Mapping[ErasureStore, int] = field(default_factory=dict)
 
     def count(self, store: ErasureStore) -> int:
         return self.counts.get(store, 0)
@@ -670,6 +670,13 @@ def _sources_preview(
             n -= 1  # the note itself is not "other memory"
         if n > 0:
             also[kind_store] = n
+    # A pin never protects a note from the erasure of its source: count the pinned ones in the
+    # store each belongs to, so the line names the pin on the item it is on.
+    pinned: dict[ErasureStore, int] = {}
+    for kind_store in _NOTE_STORES:
+        ids = {i[0] for i in reach.identities.get(kind_store, frozenset())} - {note_id}
+        if ids & reach.pinned:
+            pinned[kind_store] = len(ids & reach.pinned)
     state = ManifestState.AT_CONFIRM
     manifest = store.deletion_manifest
     if manifest is not None:
@@ -709,7 +716,7 @@ def _sources_preview(
         sources_offered=len(reach.named),
         note_present=present,
         also=also,
-        also_pinned=len(reach.pinned),
+        also_pinned=pinned,
     )
 
 
@@ -762,31 +769,35 @@ def forget_note_sources_checked(
     failure: ErrorCategory | None = None
     halted = False
     late: list[str] = []
+    # The checkpoint runs whatever happens above, an unexpected exception included (it then
+    # propagates after the WAL is scrubbed): a retry must not leave erased text in the log.
     try:
-        if preview.note_present:
-            notes.forget(ctx, note_id, turn_id=turn_id)
-    except (PaError, sqlite3.Error) as exc:
-        failure, halted = _failure_of(exc), True
-    if not halted:
-        # A message the note gained after the preview is not erased (nobody saw it listed), but it
-        # is read now, before the first erasure deletes the note's derivation rows, so the
-        # read-back can still report it.
         try:
-            with store.db.reader() as conn:
-                now = [str(e) for e in notes.owner_sources(conn, ctx.owner_id, note_id)]
-            late = [e for e in now if e not in set(reach.named)]
-            for event_id in reach.named:
-                try:
-                    erase_event_body(store, ctx, EventId(event_id))
-                except (PaError, sqlite3.Error) as exc:
-                    failure = _failure_of(exc)
-                    break
-        except sqlite3.Error as exc:
-            failure = _failure_of(exc)
-    try:
-        store.writer.checkpoint()
-    except (PaError, sqlite3.Error) as exc:
-        failure = failure or _failure_of(exc)
+            if preview.note_present:
+                notes.forget(ctx, note_id, turn_id=turn_id)
+        except (PaError, sqlite3.Error) as exc:
+            failure, halted = _failure_of(exc), True
+        if not halted:
+            # A message the note gained after the preview is not erased (nobody saw it
+            # listed), but it is read now, before the first erasure deletes the note's derivation
+            # rows, so the read-back can still report it.
+            try:
+                with store.db.reader() as conn:
+                    now = [str(e) for e in notes.owner_sources(conn, ctx.owner_id, note_id)]
+                late = [e for e in now if e not in set(reach.named)]
+                for event_id in reach.named:
+                    try:
+                        erase_event_body(store, ctx, EventId(event_id))
+                    except (PaError, sqlite3.Error) as exc:
+                        failure = _failure_of(exc)
+                        break
+            except sqlite3.Error as exc:
+                failure = _failure_of(exc)
+    finally:
+        try:
+            store.writer.checkpoint()
+        except (PaError, sqlite3.Error) as exc:
+            failure = failure or _failure_of(exc)
     back: ReadBack | None = None
     try:
         with store.db.reader() as conn:
@@ -813,7 +824,10 @@ def forget_note_sources_checked(
             with store.db.reader() as conn:
                 stranded = not notes.owner_sources(conn, ctx.owner_id, note_id)
         except sqlite3.Error:
-            stranded = True
+            # Whether anything leads to the rest is unknown: say the result could not be checked,
+            # never that the messages are no longer tied to a note.
+            back = None
+            failure = failure or ErrorCategory.SOURCE_UNAVAILABLE
     stored = False
     if halted:
         try:
@@ -969,21 +983,26 @@ _ALSO_LABELS = (
 )
 
 
-def _also_built_line(also: Mapping[ErasureStore, int], pinned: int) -> str | None:
+def _also_built_line(
+    also: Mapping[ErasureStore, int], pinned: Mapping[ErasureStore, int]
+) -> str | None:
     """What else rests on the messages and goes with them. A pin never protects a note from its
     source's erasure, so pinned ones are counted by name. Never cut by `_fit`."""
     parts = []
     for store, label in _ALSO_LABELS:
         n = also.get(store, 0)
         if n:
-            note = f" ({pinned} pinned)" if store is ErasureStore.NOTES and pinned else ""
+            held = min(n, pinned.get(store, 0))
+            note = f" ({held} pinned)" if held else ""
             parts.append(f"{label} {n}{note}")
     if not parts:
         return None
     return "Also built on these messages, and erased with them: " + "; ".join(parts) + "."
 
 
-def _erased_also(outcome: ForgetOutcome) -> tuple[dict[ErasureStore, int], int]:
+def _erased_also(
+    outcome: ForgetOutcome,
+) -> tuple[dict[ErasureStore, int], dict[ErasureStore, int]]:
     """The `also` counts as erased: each store's count less what the read-back still found."""
     preview = outcome.preview
     erased = {
@@ -991,7 +1010,9 @@ def _erased_also(outcome: ForgetOutcome) -> tuple[dict[ErasureStore, int], int]:
         for s, n in preview.also.items()
         if max(0, n - outcome.left.get(s, 0))
     }
-    pinned = min(preview.also_pinned, erased.get(ErasureStore.NOTES, 0))
+    pinned = {
+        s: min(n, erased.get(s, 0)) for s, n in preview.also_pinned.items() if erased.get(s, 0)
+    }
     return erased, pinned
 
 
@@ -1030,7 +1051,10 @@ def _manifest_line(preview: ErasurePreview) -> Line | None:
         preview.kind, "messages"
     )
     if lines:
-        return (_MANIFEST_RANK, f"· deletion record: {lines} {unit} {word}")
+        # The note's text lines (one per source message) need the note's text, which a preview
+        # never reads: the count is a floor.
+        least = "at least " if preview.kind is ScopeKind.NOTE_SOURCES else ""
+        return (_MANIFEST_RANK, f"· deletion record: {least}{lines} {unit} {word}")
     return (_MANIFEST_RANK, f"· deletion record: {word}")
 
 
@@ -1281,7 +1305,7 @@ def _worst_preview(kind: ScopeKind, manifest: ManifestState) -> ErasurePreview:
         sources_offered=big if combined else 0,
         note_present=combined,
         also={s: big for s in ALSO_STORES} if combined else {},
-        also_pinned=big if combined else 0,
+        also_pinned={s: big for s in _NOTE_STORES} if combined else {},
     )
 
 
@@ -1322,6 +1346,16 @@ def check_report_strings(
                     note_stored=True,
                 )
                 render_outcome(halted, again, also_removed=also_removed, offer=offer)
+                # Stopped half way with a full body, and `STRANDED_LINE` where the again line
+                # would be: the longest failure shape.
+                stranded = ForgetOutcome(
+                    preview,
+                    back,
+                    ErrorCategory.SOURCE_UNAVAILABLE,
+                    preview.computed_at,
+                    stranded=True,
+                )
+                render_outcome(stranded, again, also_removed=also_removed, offer=offer)
                 gone = replace(preview, note_present=False)
                 render_preview(gone, confirm, also_removed=also_removed, offer=offer)
                 render_outcome(

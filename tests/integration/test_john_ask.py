@@ -610,3 +610,44 @@ def test_a_record_that_is_already_attached_is_left_alone(tmp_path: Path) -> None
     attached = open_deletion_manifest(tmp_path / "other.jsonl", secrets)
     seen = _built_agent_sees(tmp_path, RuntimeMode.PERSONAL, secrets, attached)
     assert seen == [attached, attached]
+
+
+def test_after_the_ask_builder_ran_the_note_preview_counts_record_lines_not_listed_at_confirm(
+    tmp_path: Path,
+) -> None:
+    """Item 31, last bullet: in a terminal session where the builder attached the record, the
+    combined preview counts its lines now instead of saying `listed at confirm`."""
+    from datetime import UTC, datetime
+
+    from pa.cli.program import _ask_builder  # pyright: ignore[reportPrivateUsage]
+    from pa.core.clock import SystemClock, VirtualClock
+    from pa.ops.config import Settings
+    from pa.ops.memory_view import MemoryView
+    from tests.integration.forget_world import NOTE_N, add_note_sources, build_world
+    from tests.integration.telegram_support import memory_secrets
+
+    world = build_world(tmp_path / "w.db")
+    add_note_sources(world.store)
+    store = world.store
+    settings = Settings(_env_file=None, mode=RuntimeMode.PERSONAL, data_dir=tmp_path)  # pyright: ignore[reportCallIssue] - runtime-only argument
+    ctx = issue_trusted_context(world.ctx.owner_id, TrustedChannel.OWNER_CHAT, RuntimeMode.PERSONAL)
+    view = MemoryView(store, VirtualClock(datetime(2026, 11, 28, 12, 0, tzinfo=UTC)))
+    try:
+        before = view.handle(ctx, "forget_sources", NOTE_N).text
+        assert "deletion record: listed at confirm" in before
+        build = _ask_builder(
+            settings,
+            world.ctx.owner_id,
+            store,
+            memory_secrets(),
+            ctx,
+            SystemClock(),
+            CONTROL,
+            ProgramSeams(ask_deps=lambda *_a: (None, lambda: None)),
+            tmp_path / "w.db",
+        )
+        assert build() is None
+        after = view.handle(ctx, "forget_sources", NOTE_N).text
+        assert "listed at confirm" not in after and "deletion record: at least " in after
+    finally:
+        store.close()
