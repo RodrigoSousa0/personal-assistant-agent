@@ -912,12 +912,61 @@ and the wide integration selection not run, as agreed.
 
 ## Review
 
-- Verdict: approve · changes required · blocked
-- Findings (severity, file:line, failure scenario, fix):
-- Verified vs assumed:
+- **Verdict:** approve. Blind, edge, acceptance and security layers all approved on `2a82b3c`, with
+  no blocking finding. One fix round followed (`99d3e42`).
+- **Findings, all fixed in `99d3e42`:**
+  - patch (blind, edge), `commands._add_trail`: the Telegram block had no floor, so a long base
+    reply could push the handle past 1,500 characters and `clip_reply` would cut it. Now the block
+    is left out when the head plus the "not recorded" line do not fit.
+  - patch (security), `trail._text_state`: the minimal build read every cited body through
+    `validate_evidence` and then discarded it. Now it decides from stored facts only. Under
+    minimal, an unquotable span reads "kept", because no quote is shown either way.
+  - patch (security), `tests/policy/test_trail_boundaries.py`: the scan covered direct imports in
+    five packages only, missed `SELECT *`, and checked writes only in strings that contained
+    SELECT, FROM or WHERE. Now:
+    - it resolves relative imports, scans `ops`, `mcp_client`, `web` and `tap_handler.py`, and
+      looks for the trail names;
+    - it rejects `*` and checks writes in every literal;
+    - every rule has a planting self-test.
+    - The Why button in `tap_handler.py` (`OwnerCommandKind.WHY`) is the one known use. It is an
+      owner tap, never the model, so it is kept by orchestrator decision, and a test pins it as the
+      only one.
+  - patch (security, edge): an unexpected stored value now gives one typed "trail unavailable"
+    line in both `_why` renderers. `PaError` still propagates.
+  - patch (edge), `_attempt_episodes`: a revision window that misses revision 1 now marks the
+    build incomplete.
+  - patch (acceptance): `why_to_json` and `tasks_to_json` are pinned by literal dicts, the parity
+    test compares Brussels clocks, and the read-only test checks `total_changes`.
+  - Item 23 against D6: the cap stays at 400. Items 23 and 24 were amended (orchestrator decision,
+    29 Nov 2026).
+- **Deferred, named follow-ups:**
+  - **The unknown-outcome wording** (orchestrator follow-up): `voice.ACTION_PHRASES["unknown"]`
+    ("sent, never confirmed") and `commands._ACTION_WORDS[UNKNOWN]` ("may have been sent, check
+    it") sit on the same `/why` screen as the trail's "outcome unknown, not retried". The first
+    claims an effect nobody knows happened. Change both, and extend
+    `test_the_unknown_outcome_never_uses_a_word_for_sent` over the whole screen.
+  - **The D7 route** `GET /api/v1/tasks/{id}/trail`:
+    - it must take `minimal` from the owner's setting and stay behind the owner session;
+    - `trail_to_json` shows more than the default terminal (full action ID, `reason`, `model_id`,
+      provider, zone), none of it secret.
+  - **Scans that grow with the data** (`_chat_replies` over the owner's assistant turns, `_runs`
+    `substr` filters, `_actions` `OR`): add an index only if measured slow. The item 23 shape
+    built in 38 to 57 ms.
+  - **Shared triage runs:** one triage run that touched several tasks shows on each task's trail.
+    That is intended ("runs that touched the task").
+  - **`omitted` is a lower bound** when runs come from several capped queries. The renderers already
+    say "at least".
+- **Verified vs assumed:**
+  - Read by the orchestrator: the fix diff (`commands.py`, `trail.py`).
+  - The reviewers ran only the trail files and the pins, because the machine was shared.
+  - The implementer's full unit, policy and contract groups (`8151 passed`) and the integration
+    selections (`731 passed`) ran on `2a82b3c`. The fix round ran unit and policy (`7114 passed`).
 
 ## Integration (orchestrator)
 
-- Merged as commit:
-- Checks on the integrated commit:
-- Ledger updated (`docs/delivery/status.md`): human minutes, AI elapsed, GPU time, provider waits
+- **Merged as commit** `19546c7` on `integration/teacher-improvements`.
+- **Checks on the integrated commit:**
+  - trail files `162 passed in 53.81s`, exit 0;
+  - `uv run ruff check .` `All checks passed!`.
+  - The full gate runs once the H1a and H5a part B1 merges are in.
+- **Ledger updated** (`docs/delivery/status.md`): at the wave's record step.
