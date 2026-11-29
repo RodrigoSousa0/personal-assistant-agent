@@ -409,10 +409,17 @@ async def test_the_planner_runs_after_the_specialists_run_row_is_completed(tmp_p
             EpisodeRepository(opened.db).get_or_create_keyed(owner_ctx, key, T0).calls_used
             == used + 1
         )
-        kinds = [
-            s.kind for s in StepRepository(opened.db).list_steps(owner_ctx, task.obligation_id)
+        steps = StepRepository(opened.db).list_steps(owner_ctx, task.obligation_id)
+        # The deadline template (TV2-a) is there before the planner; the planner adds only the
+        # kinds the task does not have yet, so its `confirm` is not added twice.
+        assert [s.kind for s in steps if s.origin is StepOrigin.TEMPLATE] == [
+            StepKind.SUBMIT,
+            StepKind.CONFIRM,
         ]
-        assert kinds == [StepKind.RESEARCH, StepKind.BOOK, StepKind.CONFIRM]
+        assert [s.kind for s in steps if s.origin is StepOrigin.PLANNER] == [
+            StepKind.RESEARCH,
+            StepKind.BOOK,
+        ]
 
 
 async def test_a_replayed_publication_with_no_specialist_row_is_planned_too(store: Store) -> None:
@@ -867,7 +874,8 @@ async def test_a_failed_planner_does_not_stop_the_prepared_notice_and_it_is_sent
         "SELECT status, failure_category FROM runs WHERE prompt_version = 'plan-v1'",
     )
     assert rows == [("failed", "verifier_failed")]
-    assert query(rig.db, "SELECT COUNT(*) FROM obligation_steps") == [(0,)]
+    # A failed planner adds nothing; the deadline template's steps (TV2-a) are not its own.
+    assert query(rig.db, "SELECT COUNT(*) FROM obligation_steps WHERE origin = 'planner'") == [(0,)]
     assert query(rig.db, "SELECT status FROM runs WHERE prompt_version = 'prepare-v1'") == [
         ("completed",)
     ]
