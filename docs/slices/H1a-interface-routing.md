@@ -999,13 +999,145 @@ Expected to stay green unchanged: `tests/integration/test_runtime_robustness.py:
 
 ## Implementer report
 
-- Slice / branch / base → head commit (the five part commits):
-- Files changed:
-- Contracts consumed / changes requested:
-- Commands run (real output tails):
-- Acceptance evidence (item → test):
-- Failure cases covered / not covered:
-- Limitations, assumptions, open questions:
+Written by the implementer. Nothing here is claimed that was not run; "not verified" marks what
+was not.
+
+- **Slice / branch / base → head (the five part commits)**: `slice/h1a-interface-routing`, cut from
+  `bf918fb`. Commits in order: A guard `8c04968`, B lines `eb20856`, C limits `4958c86`, D routing
+  `9c7aad5`, E routes `46ab344`. A sixth, docs-only commit records this report.
+- **Files changed**, per part:
+  - **A**: `appserver/server.py` (the guard reads the body: byte count, `body_timeout_s`, disconnect,
+    a replayed `receive`), `appserver/auth.py` (`_ERRORS` as `(category, message, reason)` with the 15
+    new kinds, `SessionOrigin`, `SessionInfo`, `Sessions.open(interface, origin)`, `Sessions.info`),
+    `tests/unit/test_appserver_body_guard.py` (new), `tests/unit/test_appserver_auth.py` (A5).
+  - **B**: `channel/api_lines.py` (new: `secret_shaped`, `mask_secrets`, `line_kind`),
+    `channel/inbound.py` (`refusal_for`, the old name kept), `tests/unit/test_api_lines.py` (new),
+    `tests/policy/test_chat_boundaries.py` (`channel/api_lines.py` in `CHAT_MODULES`).
+  - **C**: `agents/chat_state.py` (`TurnLimits`, `TurnState.limits`, `allowed_tools`),
+    `agents/chat.py` (`LAN_READ_TOOLS`, `run(limits=)`, no note touch when writes are off),
+    `ops/ask_compose.py` (`answer_chat(limits=)`), `agents/chat_tools.py` (`UNAVAILABLE_HERE`,
+    `guarded`, `hold_for_owner`, the calendar and `site_add` pre-checks, the
+    `settle_calendar_action` backstop), `channel/owner_text.py` (`REASON["unavailable_here"]`),
+    `tests/integration/test_turn_limits.py` (new), `tests/unit/test_chat_budgets.py` (one
+    assertion), `tests/local/test_chat_local.py` (C9).
+  - **D**: `memory/conversation.py` (`Turn.resource_id`, `connection_id`, `interface`; `turn_origin`;
+    the transport-ID constants; `unanswered` and `expired_unanswered` with `routed` and `telegram`;
+    the `lan` exclusion in `facts_pending` and `learn_turns`), `ops/runtime.py` (the ask section),
+    `agents/chat_context.py` (`_channel_text`), `channel/inbound.py` (`_admit_question` counts the
+    database first), `tests/integration/test_interface_routing.py` (new),
+    `test_delivery_reliability.py` (test 12 uses `_chat_agents`).
+  - **E**: `appserver/chat.py` (new: the three routes, `ChatDeps`, `ChatRecords`, `SessionRates`,
+    `InterfaceState`, `InterfaceConnection`, the turn JSON), `appserver/api.py` (`FEATURES`, the `/me`
+    wrapper, a `chat` parameter, sign-out forgets the rate entry), `appserver/server.py`
+    (`create_app(chat=)`), `appserver/__init__.py`, `channel/api_lines.py` (`describe_line`),
+    `memory/conversation.py` (`record_interface_question`, `find_transport_message`, `turn_view`,
+    `history`, `QuestionCaps`, `QuestionResult`, `TurnView`), `ops/runtime.py` (`interface_connection`,
+    `chat_deps`, `_build_app`), `docs/delivery/traceability.toml` (the `H1a` entry only),
+    `tests/integration/test_chat_routes.py` (new), `test_appserver_api.py` (`features`),
+    `tests/policy/test_appserver_boundaries.py`.
+- **Contracts consumed / changes requested**: none changed and none requested. No migration, no
+  `pa.core`, `uv.lock` or action-policy change; `OwnerInterface`, `TrustedChannel`, `ErrorCategory`,
+  `interface_of`, `APP_CHAT_ID`, `CLI_CHAT_ID` and `approval_mode_for` are read as they are. Four
+  deliberate deviations from the brief's wording:
+  1. `Supervisor.interface_connection` is public (not `_interface_connection`), because `ChatDeps`
+     carries it to the app server; `Supervisor.chat_deps()` builds the deps and `_build_app` uses it.
+     `InterfaceState` and `InterfaceConnection` live in `appserver/chat.py`.
+  2. `mask_secrets` hides a whole `/approve <id> sha256:<hash> <nonce>` line. Masking only the hash
+     left the one-use nonce visible (found by the E15 test), so the approve line is one of three
+     shapes: the approve line, a bare `sha256:` + 64 hex, and a `/sites` or `/sources confirm <code>`.
+  3. `api_lines.describe_line` returns the router's own refusal sentence with the kind (the G6 reply
+     needs it); `line_kind` is a thin wrapper.
+  4. `create_app(chat=None)` registers the three routes as an "unwired" set: a question answers `503
+     no_ask`, the history is empty and a turn is `404` (the policy suite builds the app with no deps).
+- **New `Supervisor` fields and methods**: `_chat_agents` (replaces `_chat_agent`), `_api_languages`
+  (a second `TransportLanguages`), `_ask_started`, `_telegram_language` (what `language_for` was;
+  `language_for` is now a method that picks the map by interface); methods `interface_connection`,
+  `chat_deps`, `_record_unrouted`; constant `INTERFACE_PROVIDER`. `_owner_first` keeps its signature
+  and captures `self._channel` once itself. `_deliver`, `_redeliver`, `_settle_answer` and
+  `_retry_undelivered` are byte-identical to `bf918fb` (each body extracted from both revisions and
+  compared).
+- **Commands run** (real tails, on the final tree `46ab344`):
+
+  ```
+  uv run ruff check .                          -> All checks passed!                      exit 0
+  uv run ruff format --check .                 -> 1145 files already formatted            exit 0
+  uv run pyright                               -> 0 errors, 0 warnings, 0 informations    exit 0
+  uv run pyright --pythonplatform Windows      -> 0 errors, 0 warnings, 0 informations    exit 0
+  uv run pytest tests/unit tests/policy tests/contract -q
+                                               -> 1 failed, 8169 passed, 152 skipped in 586.69s   exit 1
+  uv run pytest tests/unit/test_cli_prompt.py -q          -> 37 passed, 1 skipped in 22.22s
+  uv run pytest tests/integration/test_interface_routing.py tests/integration/test_turn_limits.py
+        tests/integration/test_chat_routes.py -q          -> 144 passed in 200.08s            exit 0
+  uv run pytest tests/integration -q -k "supervisor or runtime or ask or chat or telegram or appserver or delivery or end_to_end"
+                                               -> 2002 passed, 4337 deselected in 3104.36s (0:51:44)   exit 0
+  ```
+
+  The one failure of the unit group is `tests/unit/test_cli_prompt.py::test_history_never_keeps_free_text_approvals_or_codes`
+  (a terminal key-reading check in a module H1a does not touch): it passed alone and with its whole
+  file straight after, and failed once while the machine was loaded. Not an H1a change, but the
+  group did not end at exit 0, so it is reported, not hidden.
+
+  Per part, before its commit: A 270 passed (body guard, auth, appserver API, boundaries); B 415
+  passed (unit and policy); C 470 passed (budgets, compose, confirmations, edits, task edits, policy)
+  and `test_turn_limits.py` 47 passed; D 568 passed (the thirteen files of D's evidence list, 836 s);
+  E 218 passed (`test_chat_routes.py` earlier 109, `test_appserver_api.py`, `test_api_lines.py`,
+  `test_traceability.py`) and 223 (routes and the two policy files). Measured schema total: 2,000
+  of 2,000 (`test_c8_*` and the added assertion in `test_chat_budgets.py` assert it equals 2,000).
+- **Acceptance evidence** (item → test):
+  - A1 `unit/test_appserver_body_guard.py::test_a1_*` (chunked 16 KiB + 1 gives 413, exactly 16 KiB
+    passes, the `Content-Length` refusal, a GET still reaches its route); A2 `test_a2_*`; A3
+    `test_a3_*`; A4 `test_a4_*` (every kind, closed categories and reasons, the table equals the
+    listed kinds); A5 `unit/test_appserver_auth.py::test_a5_*`.
+  - B1 `unit/test_api_lines.py::test_b1_*`; B2 `test_b2_*`; B3 `test_b3_*` and
+    `policy/test_chat_boundaries.py`.
+  - C1 `integration/test_turn_limits.py::test_c1_*` (every write tool, every `task_update` action,
+    `flight_search`, and the unlimited control); C2 `test_c2_*`; C3 `test_c3_*`; C4 `test_c4_*` (a
+    whole-database dump and the writer's `total_changes`, clean and tainted, with a control that
+    shows the note touch writes without the limit); C5 `test_c5_*`; C6 `test_c6_*`; C7 the four named
+    chat suites, unchanged and green; C8 `test_c8_*`; C9
+    `local/test_chat_local.py::test_a_lan_turn_asked_to_add_an_event_ends_answered_with_the_not_done_line`,
+    **written, collected, not run** (the integration owner's, with the three merge reruns; the gap is
+    recorded here and in the ledger entry).
+  - D1 to D20 `integration/test_interface_routing.py::test_d1_*` to `test_d20_*` (D16 is two tests:
+    the transport-ID shape table through `turn_origin`, the `routed` selection and the
+    `facts_pending` / `learn_turns` fragment; D18 is two tests, in the Telegram loop harness); D2 and
+    DR1b: `test_delivery_reliability.py` passes with only test 12 changed.
+  - E1 `integration/test_chat_routes.py::test_e1_*` (two: injected deps, and the real supervisor
+    through `chat_deps`); E2 `test_e2_*`; E3 `test_e3_*`; E4 `test_e4_*`; E5 `test_e5_*` (replay,
+    restart, app and terminal, the lan ID, re-pair, two at once); E6 `test_e6_*`; E7 `test_e7_*` (two
+    real supervisors, a restart, a `lan` turn that stays read-only); E8 `test_e8_*`; E9 `test_e9_*`;
+    E10 `test_e10_*` (order, concurrent last slot); E11 `test_e11_*`; E12 `test_e12_*`; E13
+    `test_e13_*` and the no-deps app; E14 `test_e14_*`; E15 `test_e15_*`; E16 `test_e16_*`; E17
+    `test_e17_*`; E18 `test_e18_*` and `policy/test_appserver_boundaries.py` (the route table, the
+    one write, the injected clock).
+- **Failure cases covered / not covered**: duplicate delivery (E5, D18), a crash between storing and
+  answering (E7), a foreign or reply-row turn (E8), injected `/approve` and confirm lines (B1, E2,
+  E3, E15), stale questions and the per-interface apology (D5 to D7, E9), a channel opening mid-step
+  (D11), a held Telegram answer beside app answers (D12), an erased source (D13), `lan` writes
+  tainted and clean (C1, C2, E7), caps and their concurrency (E10), a slow, oversized or abandoned
+  body (A1 to A3). Not covered, with the reason:
+  - C3's owner-added **program** tool is covered by the deny-by-default test (C5) with a fake
+    program tool name through the real `guarded`, not by a fake MCP service end to end. The web
+    tools are covered end to end with a configured fake search that records any call.
+  - C6's `settle_calendar_action` backstop is unreachable by construction (the pre-checks catch the
+    case first); it has no direct test.
+  - E8's "another owner" is a stored turn of the second owner of the D6 world read through this
+    owner's context.
+  - "The test fails without the change" was **not** shown item by item: tests were written first for
+    A and B, and with the code for C to E. The C4 control, D12 and D17 show tests that bite.
+- **Limitations, assumptions, open questions**:
+  - The model-facing strings (`UNAVAILABLE_HERE`, the app line in the pack) are not reproven on the
+    local model; the three `tests/local/test_chat_local.py` reruns and C9 are the integration owner's
+    (lessons, 8 Nov). Not verified.
+  - Activity lines (none holds text): a `lan` refusal is the existing activity callback's `(tool,
+    "unavailable_here")`; a G6 reply writes none; a dropped result is `chat interface_dropped`; an
+    unjoined turn is `chat interface_unknown`.
+  - `/me.features` lists `chat` after one worker-thread read of `interface_connection`; a missing or
+    paused Telegram connection removes it.
+  - The E7 restart test sets `run_shutdown_grace_s` to 1 on its rig, because the first supervisor
+    stops with a model call open.
+  - No Playwright test was in the selections I ran. The H4a, H5a part A and APP-5 paths were not
+    touched; `forget_all` is untouched.
 
 ## Review
 
