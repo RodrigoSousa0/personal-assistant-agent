@@ -395,7 +395,8 @@ def every_response_blob(rig: Rig, client: TestClient) -> list[bytes]:
     page, as one list (never a re-serialised JSON of one route)."""
     paths = [f"/api/v1/{name}" for name in ROUTES]
     paths += [f"/api/v1/tasks/{task_id}" for task_id in rig.task_ids.values()]
-    paths += ["/", "/api/v1/tasks/obl_nope", "/api/v1/zzz"]
+    paths += [f"/api/v1/tasks/{task_id}/trail" for task_id in rig.task_ids.values()]
+    paths += ["/", "/api/v1/tasks/obl_nope", "/api/v1/tasks/obl_nope/trail", "/api/v1/zzz"]
     blobs: list[bytes] = []
     for path in paths:
         response = client.get(path)
@@ -787,7 +788,7 @@ UNAUTH = {
 }
 
 
-@pytest.mark.parametrize("name", [*ROUTES, "tasks/obl_x", "zzz", "session"])
+@pytest.mark.parametrize("name", [*ROUTES, "tasks/obl_x", "tasks/obl_x/trail", "zzz", "session"])
 def test_every_api_path_without_a_cookie_is_the_same_401_and_with_one_it_is_not(
     rig: Rig, name: str
 ) -> None:
@@ -2500,3 +2501,72 @@ def test_john_app_never_asks_the_default_browser(
     monkeypatch.delenv("ProgramFiles(x86)", raising=False)
     assert not hasattr(app_module, "webbrowser")  # the BROWSER variable would pick the program
     assert app_module.open_app_window("http://127.0.0.1:1/#login=x") is False
+
+
+# --- the follow-through trail route (H4a decision D7) ---------------------------------------------
+
+
+def test_the_trail_route_is_exactly_the_builder_that_why_uses(
+    rig: Rig, api_client: TestClient
+) -> None:
+    from pa.cli.views import trail_to_json
+    from pa.obligations.trail import build_trail
+
+    d = rig.deps
+    rig.state["minimal"] = False
+    trail = build_trail(d.store, d.ctx, rig.task_ids["marker"], d.clock.now(), minimal=False)
+    assert trail is not None
+
+    got = get_json(api_client, f"/api/v1/tasks/{rig.task_ids['marker']}/trail")
+    assert got == json.loads(json.dumps(trail_to_json(trail)))
+    assert got["schema"] == 1 and got["id"] == rig.task_ids["marker"]
+    assert any(entry.get("quote") and MARK["quote"] in entry["quote"] for entry in got["entries"])
+
+
+def test_under_minimal_replies_the_trail_sends_no_quote_and_no_step_text(rig: Rig) -> None:
+    client = rig.sign_in()
+    path = f"/api/v1/tasks/{rig.task_ids['marker']}/trail"
+    rig.state["minimal"] = False
+    shown = get_json(client, path)
+    rig.state["minimal"] = True  # read on the next request
+
+    hidden = client.get(path)
+    assert hidden.status_code == 200
+    assert MARK["quote"] not in hidden.text and MARK["title"] not in hidden.text
+    body = hidden.json()
+    assert [e["kind"] for e in body["entries"]] == [e["kind"] for e in shown["entries"]]
+    assert any(e["kind"] == "source" for e in body["entries"])
+    for entry in body["entries"]:
+        if entry["kind"] == "source":
+            assert entry["quote"] is None  # the source's text, never sent under minimal
+        if entry["kind"] == "step":
+            assert entry["label"] in (None, "")  # the step's text (a run's label is a code)
+
+
+@pytest.mark.parametrize(
+    "task_id", ["obl_" + "0" * 32, "obl_other_owner", "%00", "..%2f..%2fetc", "x" * 10_000, "a b"]
+)
+def test_unknown_other_and_malformed_ids_get_one_identical_404_on_the_trail(
+    rig: Rig, api_client: TestClient, task_id: str
+) -> None:
+    with rig.w.store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO owners (owner_id, created_at) VALUES (?, ?)",
+            (d6.OTHER, to_text(T0)),
+        )
+        conn.execute(
+            "INSERT INTO obligations (obligation_id, owner_id, creation_key, connection_id,"
+            " resource_id, kind, title, state, tentative, due_json, evidence_json, revision,"
+            " closure, created_at, updated_at) VALUES ('obl_other_owner', ?, 'sha256:other', ?,"
+            " 'chat_other', 'other', 'Other owners secret task', 'active', 0, ?, '[]', 1,"
+            " 'owner_verified', ?, ?)",
+            (d6.OTHER, d6.OTHER_CONN, '{"uncertain": true}', to_text(T0), to_text(T0)),
+        )
+    reference = api_client.get("/api/v1/tasks/obl_" + "f" * 32 + "/trail")
+    twin = api_client.get(f"/api/v1/tasks/{rig.task_ids['marker']}/trail")
+    got = api_client.get(f"/api/v1/tasks/{task_id}/trail")
+
+    assert twin.status_code == 200  # the positive twin
+    assert reference.status_code == 404 and got.status_code == 404
+    assert got.content == reference.content
+    assert "Other owners secret task" not in got.text

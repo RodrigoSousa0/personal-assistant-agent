@@ -486,8 +486,8 @@ def _entry_json(entry: TrailEntry) -> dict[str, object]:
 
 
 def trail_to_json(trail: Trail) -> dict[str, object]:
-    """The follow-through trail for scripts and the app's timeline (schema 1). It is wired to no
-    route and no verb yet: the orchestrator adds the API route after H4a (decision D7)."""
+    """The follow-through trail for scripts and the app's timeline (schema 1), served as
+    `GET /api/v1/tasks/{id}/trail` (decision D7)."""
     return {
         "schema": 1,
         "id": trail.obligation_id,

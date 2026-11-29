@@ -137,6 +137,52 @@ Exactly `status_to_json(build_status_view(gather_status_inputs(...)))` from `pa.
   `outcome` is `confirmed`, `known_not_sent`, `unknown` or `null` while not dispatched. `receipt` is
   a code-rendered line, or `null`.
 
+### `GET /api/v1/tasks/{id}/trail`
+
+Added 29 Nov 2026 (H4a decision D7). The follow-through trail: the chain from the message that
+created a task to the receipt that closed it. It is exactly `trail_to_json(build_trail(...))` from
+`pa.cli.views` and `pa.obligations.trail`, the same builder `/why` uses in the terminal and in
+Telegram.
+
+```json
+{"schema": 1, "id": "obl_...", "state": "closed", "kind": "travel", "origin": "source",
+ "revision": 4, "complete": true, "omitted": 0,
+ "entries": [
+   {"kind": "source", "at": "2026-11-20T21:14:03Z", "sent": "2026-11-20T21:13:58Z",
+    "source_zone": "Europe/Brussels", "provider": "whatsapp", "interface": null,
+    "from_owner_account": false, "forwarded": false, "event_kind": "message", "text": "kept",
+    "quote": "vamos a Lisboa no Natal?", "added_in": 1},
+   {"kind": "revision", "at": "2026-11-20T21:14:09Z", "revision": 1, "from_state": null,
+    "to_state": "proposed", "reason": "created", "actor": "source", "from_message": true,
+    "evidence_added": 1},
+   {"kind": "action", "at": "2026-11-22T09:58:00Z", "action_id": "act_...",
+    "capability": "calendar_move_event", "notice": null, "origin": "...", "approval_mode": "...",
+    "state": "confirmed", "payload_hash": "sha256:3f2a9c1b0d4e", "revision": 3,
+    "redacted": false, "cancel_reason": null, "expires_at": "2026-11-23T09:58:00Z"},
+   {"kind": "receipt", "at": "2026-11-22T10:00:00Z", "action_id": "act_...",
+    "capability": "calendar_move_event", "phase": "...", "origin": "...", "verifier": "..."},
+   {"kind": "closure", "at": "2026-11-22T10:00:01Z", "state": "closed", "how": "receipt",
+    "action_id": "act_...", "capability": "calendar_move_event", "phase": "..."}],
+ "gaps": [{"role": "...", "reason": "..."}],
+ "not_recorded": ["..."]}
+```
+
+- `entries` are in time order, one object per entry. Each has `kind` (`source`, `link`,
+  `revision`, `redaction`, `run`, `preparation`, `step`, `reminder`, `action`, `decision`,
+  `dispatch`, `receipt`, `closure`, `chat_reply`) and `at`; the other keys depend on the kind
+  (`_entry_json` in `pa.cli.views` is the reference).
+- At most 400 entries: the first 10 and the newest 390. `omitted` counts what was left out, and
+  `complete` is false when a read hit its cap, in which case `omitted` is a lower bound.
+- `text` says what happened to a source's words: `kept`, `erased`, `retracted`, `source_removed`,
+  `dropped` or `unquotable`. Only `kept` ever has a `quote`.
+- `quote` (a source's words) and a step's `label` are cleaned. Both are `null` under minimal
+  replies, and then the builder reads no source body at all.
+- `payload_hash` is abbreviated (`sha256:` plus 12 hex digits) and `null` once the action is
+  redacted. There is never a nonce, a token, an approve line, a full hash or a body.
+- An `unknown` outcome reads as unknown, never as sent.
+- Errors: an unknown ID, another owner's ID and a malformed ID all get the same `404 not_found`,
+  as for `GET /api/v1/tasks/{id}`. A read that fails gives `503 busy` (database) or `500 failed`.
+
 ### `GET /api/v1/inbox`
 
 Exactly `inbox_to_json(build_inbox_view(...)[0])` from `pa.cli.views` (schema 1): approvals

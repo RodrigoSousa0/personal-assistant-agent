@@ -37,6 +37,7 @@ from pa.cli.views import (
     inbox_to_json,
     plain_fix,
     status_to_json,
+    trail_to_json,
     why_to_json,
 )
 from pa.core.clock import OWNER_TIMEZONE, Clock
@@ -51,12 +52,23 @@ from pa.memory.evidence import validate_evidence
 from pa.memory.note_refs import short_id
 from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.obligations.service import ObligationService, is_open
+from pa.obligations.trail import build_trail
 from pa.ops.config import ModelProvider, Settings
 from pa.ops.memory_view import MemoryView
 from pa.ops.run_status import RuntimeView
 from pa.skills.registry import SkillRegistry
 
-__all__ = ["ViewDeps", "agents", "inbox", "me", "memory", "sources", "status", "task_detail"]
+__all__ = [
+    "ViewDeps",
+    "agents",
+    "inbox",
+    "me",
+    "memory",
+    "sources",
+    "status",
+    "task_detail",
+    "task_trail",
+]
 
 MAX_RUNS = 100
 MAX_TITLE = 200
@@ -408,6 +420,15 @@ def _actions(d: ViewDeps, obligation_id: str) -> list[dict[str, object]]:
             }
         )
     return out
+
+
+def task_trail(d: ViewDeps, obligation_id: str) -> dict[str, object] | None:
+    """The task's follow-through trail (H4a, decision D7): exactly
+    `trail_to_json(build_trail(...))`, the same builder `/why` uses in the terminal and Telegram.
+    None for an unknown ID or another owner's (one answer for both). Under the minimal-replies
+    setting the builder reads no source body and sends no quote or step text."""
+    trail = build_trail(d.store, d.ctx, obligation_id, d.clock.now(), minimal=d.minimal())
+    return None if trail is None else trail_to_json(trail)
 
 
 def task_detail(d: ViewDeps, obligation_id: str) -> dict[str, object] | None:

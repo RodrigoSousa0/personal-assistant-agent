@@ -120,6 +120,12 @@ def api_routes(
             return error_response(404, "not_found")  # not a task ID: no read, the same answer
         return await answer(lambda: views.task_detail(deps, task_id))
 
+    async def trail(request: Request) -> Response:
+        task_id: str = request.path_params["task_id"]
+        if not task_id or len(task_id) > MAX_ID_CHARS or not set(task_id) <= _ID_CHARS:
+            return error_response(404, "not_found")  # not a task ID: no read, the same answer
+        return await answer(lambda: views.task_trail(deps, task_id))
+
     async def sign_in(request: Request) -> Response:
         kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if kind != "application/json":
@@ -154,6 +160,7 @@ def api_routes(
     ]
     routes += [
         Route("/api/v1/tasks/{task_id}", task, methods=["GET"]),
+        Route("/api/v1/tasks/{task_id}/trail", trail, methods=["GET"]),
         Route(SESSION_PATH, sign_in, methods=["POST"]),
         Route(SESSION_PATH, sign_out, methods=["DELETE"]),
     ]

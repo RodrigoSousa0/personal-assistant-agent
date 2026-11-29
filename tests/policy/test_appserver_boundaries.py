@@ -38,6 +38,7 @@ READS = {
     "/api/v1/today",
     "/api/v1/tasks",
     "/api/v1/tasks/{task_id}",
+    "/api/v1/tasks/{task_id}/trail",
     "/api/v1/inbox",
     "/api/v1/memory",
     "/api/v1/agents",
