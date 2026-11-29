@@ -171,7 +171,14 @@ owner).** Each is written out in the contract's "AD-38 additions"; one line each
   an identical retry by the same session is answered with `repeated: true`, not 409.
 - **S5.** A structural secret-shape check (like detect-secrets, not language routing) refuses
   approve lines, bare `sha256:` hashes and `/sites confirm` lines before anything is stored or sent
-  to a model; idempotency records keep no command text.
+  to a model; idempotency records keep no command text. Since H1a (29 Nov 2026) there are three
+  shapes: the whole `/approve` line (so the one-use nonce is hidden with its hash), a bare hash,
+  and the `/sites confirm` and `/sources confirm` codes. They match in any case and with any
+  whitespace, and a secret-shaped line keeps no replay record, not even a digest. **APP-4 start
+  condition:** before any `lan` listener opens, `lan` turns must be fenced in `recent` and
+  `related` recall, and the owner's-own-words validators (`owner_profile._own_chat_message`,
+  `notes`, `memory_index`) must exclude them as the owner-facts pass and the skill learner already
+  do.
 - **S6.** Previews are typed parts (`fixed` or `quoted`, with `origin` and `altered`), rendered at
   read time from the stored payload; every provider field is in the preview or fixed by code.
 - **S7.** Command replies follow minimal replies; a repeated command gets `repeated: true`, distinct

@@ -1227,12 +1227,47 @@ queries, the two "no ask" representations.
 
 ## Review
 
-- Verdict: approve · changes required · blocked
-- Findings (severity, file:line, failure scenario, fix):
-- Verified vs assumed:
+- **Verdict:** approve, after one fix round (`27d0031`) and a re-review of it.
+  - On `55dcfb7`, acceptance and security approved, and blind and edge asked for changes.
+- **Main finding (blind, confirmed by the orchestrator):** a `lan` turn wrote note `last_used_at`.
+  `search(scope="chats")` called `notes.touch` without checking `limits.writes`. The security
+  review missed it.
+  - Both touches now go through `chat_tools.touch_notes`, which checks `edits_enabled` and
+    `limits.writes`.
+  - A policy test keeps every `notes.touch` call inside that helper.
+  - A database-dump test runs every `lan`-allowed tool and finds no change.
+- **Other fixes in `27d0031`:**
+  - a terminal session with `lan` origin is refused in `Sessions.open` and `_post`;
+  - a `PaError` from the store gives a typed 503;
+  - a secret-shaped line keeps no replay record;
+  - citation labels are masked;
+  - a replay while Telegram is paused gives `202 repeated`;
+  - the masking matches in any case and with any whitespace;
+  - the weak tests were replaced (E16, C6, A2, `400 forgotten`, the TTL boundary, the queue at 5
+    and 6).
+- **Deferred:**
+  - terminal expiry of 12 h idle and 24 h total (S10) goes to H2a;
+  - the 16 KiB body cap against 4,096 multibyte characters goes to H2a's client and a contract
+    note;
+  - a stale control connection on a Telegram turn after a re-pair goes to H1a-2;
+  - the `lan` text in packs and the owner's-own-words validators is an APP-4 start condition,
+    recorded in AD-38 S5;
+  - the policy test for note touches matches only `<x>.notes.touch(` (defence in depth; the dump
+    test is the evidence);
+  - `view_server` and the retrieval read paths are to be traced at APP-4;
+  - the label queries on history are uncapped.
+- **Verified vs assumed:**
+  - Reviewers ran the targeted files only, because the machine was shared.
+  - The implementer ran:
+    - unit and policy, `7122 passed`;
+    - integration, `-k "chat or appserver or turn_limits or interface_routing or delivery"`,
+      `1149 passed`;
+    - ruff, format and pyright clean.
+  - C9 and the three `test_chat_local.py` runs are not run yet. They need the owner's GPU.
 
 ## Integration (orchestrator)
 
-- Merged as commit:
+- Merged as commit `9957f7e` on `integration/teacher-improvements`; fast checks on the tip:
+  `ruff check` clean, the H1a, trail and chat policy files `322 passed`. The full gate is pending.
 - Checks on the integrated commit (incl. `-m local_model`, three runs of `test_chat_local.py`, C9):
 - Ledger updated (`docs/delivery/status.md`): human minutes, AI elapsed, GPU time, provider waits
