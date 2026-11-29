@@ -21,6 +21,10 @@ from dataclasses import dataclass
 from pa.channel.conversation_text import no_conversation
 from pa.channel.owner_text import WHY_MARK
 from pa.cli.render import Marker
+
+# Moved to `pa.memory.source_labels` so `pa.memory` never imports `pa.cli`; re-exported here.
+from pa.memory.source_labels import SOURCE_NAMES as SOURCE_NAMES
+from pa.memory.source_labels import source_name as source_name
 from pa.ops.setup_steps import fix_copy
 
 PROPOSED = "proposed"
@@ -66,26 +70,6 @@ ACTION_PHRASES = {
     "expired": "expired without an answer",
     "cancelled": "cancelled",
 }
-
-SOURCE_NAMES = {
-    "gmail": "Gmail",
-    "google_calendar": "Google Calendar",
-    "whatsapp": "WhatsApp",
-    "telegram": "Telegram",
-    # Synthetic providers of the demo mode: the word "fixture" is internal.
-    "chat_fixture": "Demo chat",
-    "calendar_fixture": "Demo calendar",
-    "fake_mail": "Demo mail",
-    "mail_fixture": "Demo mail",
-}
-
-
-def source_name(provider: str) -> str:
-    known = SOURCE_NAMES.get(provider)
-    if known:
-        return known
-    words = provider.replace("_", " ").replace("fixture", "demo").strip()
-    return words.capitalize() or "Source"
 
 
 def number_duplicates(names: list[str]) -> list[str]:

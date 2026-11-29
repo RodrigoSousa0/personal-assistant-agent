@@ -22,7 +22,7 @@ import contextlib
 import os
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -32,10 +32,16 @@ from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.models import RuntimeMode, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
-from pa.memory.digest import digest_items
+from pa.memory.digest import DigestEntry, digest_items
 from pa.memory.evidence import require_owner_channel
 from pa.memory.note_refs import ENTRY_SEPARATOR, resolve_note_ref, short_id
-from pa.memory.notes import CAPS, Note, NoteKind, NoteSource, OwnerNotes
+from pa.memory.notes import CAPS, EVENT_REF_PREFIX, Note, NoteKind, NoteSource, OwnerNotes
+from pa.memory.source_labels import (
+    SourceLabel,
+    label_sources,
+    render_sources,
+    summarise_sources,
+)
 from pa.ops.backup import ensure_outside_repository
 from pa.ops.deletion_manifest import DeletionManifest
 from pa.skills.registry import SkillRegistry
@@ -83,6 +89,7 @@ class MemoryReply:
 class MemoryEntry:
     note: Note
     from_message: bool  # at least one source message
+    sources: tuple[SourceLabel, ...] = ()  # where it came from, labels only (H5a B2)
 
 
 def _day(value: datetime) -> str:
@@ -96,12 +103,12 @@ def _usage(chars: int, kind: NoteKind) -> str:
 
 def _label(entry: MemoryEntry) -> str:
     note = entry.note
+    where = render_sources(entry.sources)
     if note.source is NoteSource.OWNER_STATED:
-        return "pinned"
-    when = _day(note.created_at)
-    return (
-        f"from your message {when}, evictable" if entry.from_message else f"saved {when}, evictable"
-    )
+        return f"pinned{ENTRY_SEPARATOR}{where or 'you stated it'}"
+    if where:
+        return f"{where}, evictable"
+    return f"saved {_day(note.created_at)}, evictable"
 
 
 def escape_markdown(text: str) -> str:
@@ -199,9 +206,12 @@ class MemoryView:
     # --- reads ----------------------------------------------------------------------------
 
     def _entries(self, ctx: TrustedContext) -> list[MemoryEntry]:
+        notes = self._notes.list(ctx)
+        refs = {n.note_id: self._notes.sources_of(ctx, n.note_id) for n in notes}
+        labels = label_sources(self._store, ctx, {r for rs in refs.values() for r in rs})
         return [
-            MemoryEntry(n, bool(self._notes.sources_of(ctx, n.note_id)))
-            for n in self._notes.list(ctx)
+            MemoryEntry(n, bool(refs[n.note_id]), tuple(labels[r] for r in refs[n.note_id]))
+            for n in notes
         ]
 
     def entries(self, ctx: TrustedContext) -> tuple[MemoryEntry, ...]:
@@ -234,10 +244,17 @@ class MemoryView:
     def _beside(self, ctx: TrustedContext) -> list[str]:
         """The digest, the skills and the history, as counts and names (never digest text)."""
         lines: list[str] = []
-        digest = Counter(d.kind.value for d in digest_items(self._store, ctx, limit=500))
-        if digest:
-            parts = ", ".join(f"{kind} {count}" for kind, count in sorted(digest.items()))
-            lines.append(f"Read from your chats: {sum(digest.values())} lines ({parts}).")
+        items = digest_items(self._store, ctx, limit=500)
+        if items:
+            labels = self._digest_labels(ctx, items)
+            parts = []
+            for kind in sorted({d.kind.value for d in items}):
+                of_kind = [d for d in items if d.kind.value == kind]
+                summary = summarise_sources(
+                    [labels[f"{EVENT_REF_PREFIX}{e}"] for d in of_kind for e in d.derived_from]
+                )
+                parts.append(f"{kind} {len(of_kind)}, {summary.text()}")
+            lines.append(f"Read from your chats: {len(items)} lines ({'; '.join(parts)}).")
         skills = SkillRegistry(self._store, self._clock).chat_skills(ctx)
         if skills:
             named = ", ".join(f"{s.name} {'on' if s.enabled else 'off'}" for s in skills)
@@ -246,6 +263,13 @@ class MemoryView:
         if history:
             lines.append(f"History: {len(history)} changes kept.")
         return lines
+
+    def _digest_labels(
+        self, ctx: TrustedContext, items: Sequence[DigestEntry]
+    ) -> dict[str, SourceLabel]:
+        return label_sources(
+            self._store, ctx, {f"{EVENT_REF_PREFIX}{e}" for d in items for e in d.derived_from}
+        )
 
     def counts(self, ctx: TrustedContext) -> str:
         """Numbers only: no note, key, skill name or digest text."""
@@ -324,7 +348,8 @@ class MemoryView:
             out += [f"## {title}", ""]
             chosen = [e for e in entries if e.note.kind is kind]
             out += [
-                f"- `{short_id(e.note.note_id)}` ({_label(e)}) {escape_markdown(e.note.text)}"
+                f"- `{short_id(e.note.note_id)}` ({escape_markdown(_label(e))}) "
+                f"{escape_markdown(e.note.text)}"
                 for e in chosen
             ] or ["_none_"]
             out.append("")
@@ -332,7 +357,15 @@ class MemoryView:
         # people's chats said is not the owner's own statement.
         out += ["## Read from your chats (never imported)", ""]
         digest = digest_items(self._store, ctx, limit=500)
-        out += [f"- {d.kind.value}: {escape_markdown(d.text)}" for d in digest] or ["_none_"]
+        labels = self._digest_labels(ctx, digest)
+
+        def where(d: DigestEntry) -> str:
+            sources = [labels[f"{EVENT_REF_PREFIX}{e}"] for e in d.derived_from]
+            return escape_markdown(render_sources(sources))
+
+        out += [f"- {d.kind.value}: {escape_markdown(d.text)} ({where(d)})" for d in digest] or [
+            "_none_"
+        ]
         out.append("")
         return "\n".join(out)
 

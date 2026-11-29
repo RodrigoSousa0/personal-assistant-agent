@@ -37,7 +37,7 @@ IDS = [
 LISTING = (
     "Notes [3% — 40/2,200 chars]\n"
     "#3fa2c1d0 · pinned · Lives near the coast\n"
-    "#9e8d7c6b · from your message 2026-10-27, evictable · Likes tea\n"
+    "#9e8d7c6b · from your message in Telegram, 2026-10-27, evictable · Likes tea\n"
     "To forget one, send /memory forget <id> (or tell me in chat)."
 )
 
@@ -150,7 +150,7 @@ def test_every_entry_id_and_usage_figure_is_an_exact_piece() -> None:
 
 def test_a_draft_that_drops_or_invents_an_entry_is_refused() -> None:
     dropped = LISTING.replace(
-        "#9e8d7c6b · from your message 2026-10-27, evictable · Likes tea\n", ""
+        "#9e8d7c6b · from your message in Telegram, 2026-10-27, evictable · Likes tea\n", ""
     )
     assert usable(LISTING, "Here is what I keep.\n" + dropped) is None
     missing, _ = differences(LISTING, "Here is what I keep.\n" + dropped)

@@ -849,6 +849,15 @@ scope × store table with the preview count and the oracle count side by side; t
 - **Contact names:** `NotReached.CONTACT_NAMES` ("names you confirmed") in the chat, chat-of-source and connection scopes, pinned in a render test.
 - **Commands (one group at a time):** B1 files plus the registry test `142 passed`; `tests/unit tests/policy` `7100 passed, 140 skipped` (whole group, exit 0); `ruff check .` passes; `ruff format --check .` 1147 files already formatted; `pyright` 0 errors.
 
+## Implementer report, Part B2 (`slice/h5a-memory-sources`)
+
+- **Files:** `src/pa/memory/source_labels.py` (new: `SOURCE_NAMES`, `source_name`, `SourceLabel`, `label_sources`, `render_sources`, `summarise_sources`), `src/pa/cli/voice.py` (import and re-export only), `src/pa/ops/memory_view.py` (`MemoryEntry.sources`, `_label`, digest summary, export), `tests/integration/test_memory_sources.py` (new), `docs/delivery/traceability.toml` (H5a entry).
+- **Pins edited on purpose (F7):** `tests/unit/test_memory_view.py` (listing literal and dropped-entry line) and `tests/integration/test_john_memory_cli.py:49` now say `from your message in Telegram, 2026-10-27`.
+- **Labels:** one read per 400 events (flags, dates, existence only; no body column is selected). Owner turn = owner conversation turn under an owner-command provider id, interface from `interface_of`; otherwise `your <Provider> message` (`from_me`) or `a contact's <Provider> message`. Erased, retracted, unknown, other-owner and non-event refs all read `a source that is gone`. Date is the source's instant in Europe/Brussels.
+- **Item map:** 24 `test_owner_message_dates_follow_brussels...`, `test_the_label_dates_the_source_not_the_note`, `test_terminal_and_app_turns_name_their_interface`, `test_whatsapp_labels_tell_the_owner_from_a_contact`, `test_a_source_whose_text_was_dropped_says_so`, `test_three_sources_show_two_and_one_more`; 25 `test_labels_never_read_a_body`, `test_gone_sources_all_read_the_same`; 26 `test_digest_summary_counts_chats_messages_and_newest_without_digest_text`, `test_export_lines_carry_escaped_labels`; 27 `test_pinned_notes_with_and_without_a_source` plus the three edited pins; 28 `test_no_memory_module_imports_cli`, `test_voice_re_exports_the_moved_names`, `test_the_local_event_prefix_equals_the_notes_one`.
+- **Deviation:** `source_labels` holds its own `EVENT_REF_PREFIX = "event:"` (pinned equal to the notes one) because importing `pa.memory.notes` made `tests/policy/test_evaluation_closure.py` fail (voice is reachable from the evaluation).
+- **Notes:** the listing still prints the empty text when there are no notes, even with digest lines (unchanged behaviour). A non-pinned note with no source keeps `saved <date>, evictable`, which cannot arise today (model notes require a source).
+
 ## Review
 
 - Verdict: approve · changes required · blocked
