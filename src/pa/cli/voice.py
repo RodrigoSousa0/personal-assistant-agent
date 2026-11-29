@@ -401,9 +401,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
         short="What John AI remembers about you",
         detail=(
             "Lists everything John AI remembers about you, each with a short ID. /memory forget "
-            "<id> shows what removing one reaches and asks first, /memory pin <id> keeps it for "
-            "good and /memory unpin <id> lets it go again. `john memory export --out "
-            "<file.md>` writes a copy on this computer."
+            "<id> shows what removing one reaches and asks first; when it came from your own "
+            "messages, /memory forget <id> messages shows what erasing them too reaches. "
+            "/memory pin <id> keeps it for good and /memory unpin <id> lets it go again. "
+            "`john memory export --out <file.md>` writes a copy on this computer."
         ),
     ),
     CommandSpec(

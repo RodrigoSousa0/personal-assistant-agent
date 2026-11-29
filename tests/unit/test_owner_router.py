@@ -792,3 +792,70 @@ def test_a_forwarded_quoted_or_edited_note_forget_confirm_is_refused(
     routed_line = router().route(msg(line))
     assert isinstance(routed_line, MemoryRequest)
     assert routed_line.action is MemoryAction.FORGET_CONFIRM
+
+
+@pytest.mark.parametrize(
+    ("line", "action", "argument"),
+    [
+        ("/memory forget 3fa2c1d0 messages", MemoryAction.FORGET_SOURCES, "3fa2c1d0"),
+        ("/memory forget #3fa2c1d0 messages", MemoryAction.FORGET_SOURCES, "#3fa2c1d0"),
+        (
+            "/memory forget 3fa2c1d0 messages confirm",
+            MemoryAction.FORGET_SOURCES_CONFIRM,
+            "3fa2c1d0",
+        ),
+        ("/memory forget #3fa2c1d0 confirm", MemoryAction.FORGET_CONFIRM, "#3fa2c1d0"),
+        ("/memory forget #3fa2c1d0", MemoryAction.FORGET, "#3fa2c1d0"),
+    ],
+)
+def test_the_two_messages_lines_are_exact_grammar_lines(
+    line: str, action: MemoryAction, argument: str
+) -> None:
+    """H5b design 4: `messages` and `messages confirm` are two more exact lines after H5a's; the
+    plain confirm keeps its meaning."""
+    routed = router().route(msg(line))
+    assert isinstance(routed, MemoryRequest)
+    assert routed.action is action and routed.argument == argument
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/memory forget 3fa2c1d0 messages now",
+        "/memory forget 3fa2c1d0 messages confirm now",
+        "/memory forget 3fa2c1d0 confirm messages",
+        "/memory forget 3fa2c1d0 messages  confirm",
+        "/memory forget 3fa2c1d0  messages",
+        "/memory forget 3fa2c1d0 Messages",
+        "/memory forget 3fa2c1d0 messages\n/memory forget 3fa2c1d0 messages confirm",
+        "please /memory forget 3fa2c1d0 messages confirm",
+        " /memory forget 3fa2c1d0 messages confirm",
+        "/memory forget 3fa2c1d0 messages confirm\nyes",
+    ],
+)
+def test_a_padded_or_reordered_messages_line_is_not_a_memory_command(text: str) -> None:
+    result: Any
+    try:
+        result = router().route(msg(text))
+    except PaError as exc:
+        assert exc.category is ErrorCategory.INVALID_INPUT
+        return
+    assert not (
+        isinstance(result, MemoryRequest)
+        and result.action in (MemoryAction.FORGET_SOURCES, MemoryAction.FORGET_SOURCES_CONFIRM)
+    )
+
+
+@pytest.mark.parametrize(
+    "flags", [{"forwarded": True}, {"quoted_message_id": "pm_q"}, {"edited": True}]
+)
+def test_a_forwarded_quoted_or_edited_messages_forget_is_refused(flags: dict[str, Any]) -> None:
+    for line in ("/memory forget 3fa2c1d0 messages", "/memory forget 3fa2c1d0 messages confirm"):
+        assert category_of(router(), msg(line, **flags)) is ErrorCategory.PERMISSION_DENIED
+
+
+def test_a_messages_forget_from_anyone_else_is_source_content() -> None:
+    other = router().route(
+        msg("/memory forget 3fa2c1d0 messages confirm", sender_handle=CONTACT_HANDLE)
+    )
+    assert isinstance(other, SourceContent)

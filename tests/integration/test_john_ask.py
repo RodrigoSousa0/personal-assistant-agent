@@ -539,3 +539,115 @@ def test_the_hourly_cap_counts_the_questions_asked_in_telegram_too(
         )
     assert cli.say(QUESTION) == fallback("rate", "en")
     assert models.calls == []
+
+
+# --- H5b D5: a forget in the terminal's chat is recorded like one in Telegram ----------------
+
+
+def _built_agent_sees(tmp_path: Path, mode: RuntimeMode, secrets: Any, manifest: Any) -> list[Any]:
+    """What `store.deletion_manifest` is at the moment the ask builder builds the chat agent."""
+    from pa.cli.program import _ask_builder  # pyright: ignore[reportPrivateUsage]
+    from pa.core.clock import SystemClock
+    from pa.ops.config import Settings
+
+    settings = Settings(_env_file=None, mode=mode, data_dir=tmp_path)  # pyright: ignore[reportCallIssue] - runtime-only argument
+    store = open_store(tmp_path / "pa.db")
+    seen: list[Any] = []
+
+    def factory(_s: Any, _o: Any, built_on: Store, _secrets: Any) -> tuple[None, Any]:
+        seen.append(built_on.deletion_manifest)
+        return None, lambda: None
+
+    ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, mode)
+    store.deletion_manifest = manifest
+    try:
+        build = _ask_builder(
+            settings,
+            OWNER,
+            store,
+            secrets,
+            ctx,
+            SystemClock(),
+            CONTROL,
+            ProgramSeams(ask_deps=factory),
+            tmp_path / "pa.db",
+        )
+        assert build() is None  # the factory built no agent: only the order of events is read
+        seen.append(store.deletion_manifest)
+    finally:
+        store.close()
+    return seen
+
+
+def test_the_ask_builder_attaches_the_deletion_record_before_the_chat_agent_is_built(
+    tmp_path: Path,
+) -> None:
+    """Item 31: `open_world` opens the terminal's store without the record, so a chat forget would
+    write no `note_forgotten` line; the builder attaches it first (personal mode, a keyring)."""
+    from tests.integration.telegram_support import memory_secrets
+
+    seen = _built_agent_sees(tmp_path, RuntimeMode.PERSONAL, memory_secrets(), None)
+    assert seen[0] is not None and seen[1] is seen[0]
+
+
+def test_without_a_keyring_or_in_fixture_mode_the_builder_attaches_nothing(tmp_path: Path) -> None:
+    from tests.integration.telegram_support import memory_secrets
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert _built_agent_sees(tmp_path / "a", RuntimeMode.PERSONAL, None, None) == [None, None]
+    assert _built_agent_sees(tmp_path / "b", RuntimeMode.FIXTURE, memory_secrets(), None) == [
+        None,
+        None,
+    ]
+
+
+def test_a_record_that_is_already_attached_is_left_alone(tmp_path: Path) -> None:
+    from pa.ops.deletion_manifest import open_deletion_manifest
+    from tests.integration.telegram_support import memory_secrets
+
+    secrets = memory_secrets()
+    attached = open_deletion_manifest(tmp_path / "other.jsonl", secrets)
+    seen = _built_agent_sees(tmp_path, RuntimeMode.PERSONAL, secrets, attached)
+    assert seen == [attached, attached]
+
+
+def test_after_the_ask_builder_ran_the_note_preview_counts_record_lines_not_listed_at_confirm(
+    tmp_path: Path,
+) -> None:
+    """Item 31, last bullet: in a terminal session where the builder attached the record, the
+    combined preview counts its lines now instead of saying `listed at confirm`."""
+    from datetime import UTC, datetime
+
+    from pa.cli.program import _ask_builder  # pyright: ignore[reportPrivateUsage]
+    from pa.core.clock import SystemClock, VirtualClock
+    from pa.ops.config import Settings
+    from pa.ops.memory_view import MemoryView
+    from tests.integration.forget_world import NOTE_N, add_note_sources, build_world
+    from tests.integration.telegram_support import memory_secrets
+
+    world = build_world(tmp_path / "w.db")
+    add_note_sources(world.store)
+    store = world.store
+    settings = Settings(_env_file=None, mode=RuntimeMode.PERSONAL, data_dir=tmp_path)  # pyright: ignore[reportCallIssue] - runtime-only argument
+    ctx = issue_trusted_context(world.ctx.owner_id, TrustedChannel.OWNER_CHAT, RuntimeMode.PERSONAL)
+    view = MemoryView(store, VirtualClock(datetime(2026, 11, 28, 12, 0, tzinfo=UTC)))
+    try:
+        before = view.handle(ctx, "forget_sources", NOTE_N).text
+        assert "deletion record: listed at confirm" in before
+        build = _ask_builder(
+            settings,
+            world.ctx.owner_id,
+            store,
+            memory_secrets(),
+            ctx,
+            SystemClock(),
+            CONTROL,
+            ProgramSeams(ask_deps=lambda *_a: (None, lambda: None)),
+            tmp_path / "w.db",
+        )
+        assert build() is None
+        after = view.handle(ctx, "forget_sources", NOTE_N).text
+        assert "listed at confirm" not in after and "deletion record: at least " in after
+    finally:
+        store.close()

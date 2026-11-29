@@ -178,3 +178,23 @@ def test_a_record_title_is_one_clean_line_inside_the_bar(bad: str) -> None:
         assert len(str(line).splitlines()) == 1
         assert bad not in str(line)
         assert "Plan B" in str(line)
+
+
+# --- H5b: the line under a chat forget of a note that came from the owner's own message -----------
+
+
+def test_the_source_stays_line_is_one_fixed_line_with_the_short_id_only() -> None:
+    from pa.channel.result_lines import source_stays_line
+
+    line = source_stays_line("3fa2c1d0")
+    assert str(line) == (
+        "⏳ Still stored: the message it came from · /memory forget #3fa2c1d0 messages"
+    )
+    command = "/memory forget #3fa2c1d0 messages"
+    (span,) = [s for s in line.spans if s.mark is Mark.CODE]
+    assert str(line)[span.start : span.end] == command  # the command is the code span (tap to copy)
+    pt = source_stays_line("3fa2c1d0", "pt")
+    assert str(pt) == (
+        "⏳ Ainda guardada: a mensagem de onde veio · /memory forget #3fa2c1d0 messages"
+    )
+    assert "\n" not in str(line) and "\n" not in str(pt)

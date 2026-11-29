@@ -5,7 +5,10 @@ never depend on a setting. No database: the records are built by hand. Every fix
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import typing
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -278,3 +281,233 @@ def test_a_too_long_line_is_refused_before_anything_runs() -> None:
     assert caught.value.category is ErrorCategory.INVALID_INPUT
     with pytest.raises(PaError):
         fp.check_report_strings(fp.ScopeKind.NOTE, confirm="y" * 2000)
+
+
+# --- H5b: a note and the owner's own messages it came from ------------------------------------
+
+SOURCES_CONFIRM = "Send /memory forget #3fa2c1d0 messages confirm to do it."
+SOURCES_AGAIN = "Send /memory forget #3fa2c1d0 messages confirm again to finish."
+OFFER = (
+    "It came from 2 of your messages, which stay stored. To see what erasing them too reaches, "
+    "send /memory forget #3fa2c1d0 messages."
+)
+
+
+def combined(
+    *,
+    present: bool = True,
+    offered: int = 2,
+    counts: dict[ErasureStore, int] | None = None,
+    also: dict[ErasureStore, int] | None = None,
+    pinned: int = 1,
+    state: fp.ManifestState = fp.ManifestState.NOW,
+) -> fp.ErasurePreview:
+    return fp.ErasurePreview(
+        kind=fp.ScopeKind.NOTE_SOURCES,
+        counts=counts
+        or {
+            ErasureStore.MESSAGES: 2,
+            ErasureStore.MESSAGE_TEXTS: 2,
+            ErasureStore.TURNS: 2,
+            ErasureStore.NOTES: 3,
+            ErasureStore.HISTORY_ROWS: 6,
+            ErasureStore.MANIFEST_LINES: 3,
+        },
+        kept={},
+        not_reached=(
+            fp.NotReached.BACKUPS,
+            fp.NotReached.TELEGRAM_COPY,
+            fp.NotReached.EXPORTS,
+            fp.NotReached.HELD_CONFIRMATIONS,
+            fp.NotReached.REBUILT_CACHES,
+        ),
+        manifest=state,
+        computed_at=NOW,
+        sources_offered=offered,
+        note_present=present,
+        also=also
+        if also is not None
+        else {ErasureStore.NOTES: 2, ErasureStore.FACTS: 1, ErasureStore.CHAT_SKILLS: 1},
+        also_pinned={ErasureStore.NOTES: pinned} if pinned else {},
+    )
+
+
+def test_the_combined_preview_reads_as_the_brief_shows_it() -> None:
+    lines = fp.render_preview(combined(), SOURCES_CONFIRM).split("\n")
+    assert lines[0] == (
+        "This forgets this note and erases the 2 messages of yours it came from. It reaches:"
+    )
+    assert lines[-1] == SOURCES_CONFIRM
+    assert (
+        "Also built on these messages, and erased with them: other notes 2 (1 pinned); "
+        "facts 1; skills I wrote 1."
+    ) in lines
+    assert "· deletion record: at least 3 entries listed now" in lines
+    assert any(line.startswith("Not reached:") for line in lines[:-1])
+
+
+def test_a_forgotten_notes_preview_has_no_note_head_and_one_message_is_singular() -> None:
+    text = fp.render_preview(combined(present=False, offered=1), SOURCES_CONFIRM)
+    assert text.startswith(
+        "This erases the 1 message of yours that a forgotten note came from. It reaches:"
+    )
+
+
+def test_the_also_line_is_absent_when_nothing_else_rests_on_the_messages() -> None:
+    text = fp.render_preview(combined(also={}, pinned=0), SOURCES_CONFIRM)
+    assert "Also built" not in text
+
+
+def test_the_combined_outcomes_say_what_ran() -> None:
+    preview = combined()
+    done = fp.render_outcome(outcome(preview, failure=None, left={}), SOURCES_AGAIN)
+    assert done.startswith("Forgot 1 note and erased 2 messages on 2026-11-28:")
+    assert "Also built on these messages, and erased with them: other notes 2 (1 pinned)" in done
+    gone = fp.render_outcome(outcome(combined(present=False), failure=None, left={}), SOURCES_AGAIN)
+    assert gone.startswith("Erased 2 messages on 2026-11-28:")
+    half = fp.render_outcome(
+        outcome(
+            preview,
+            failure=ErrorCategory.SOURCE_UNAVAILABLE,
+            left={ErasureStore.MESSAGES: 1, ErasureStore.MESSAGE_TEXTS: 1, ErasureStore.TURNS: 1},
+        ),
+        SOURCES_AGAIN,
+    )
+    assert half.split("\n")[0] == (
+        "Not finished (source_unavailable): the note is forgotten; 1 of 2 messages erased; "
+        "1 still stored with what was built from them:"
+    )
+    assert half.endswith(SOURCES_AGAIN)
+
+
+def test_a_failure_at_the_note_step_prints_no_body_and_a_stranded_run_no_again_line() -> None:
+    preview = combined()
+    back = ReadBack(dict(preview.counts), {}, 0, True)
+    stopped = fp.ForgetOutcome(
+        preview, back, ErrorCategory.SOURCE_UNAVAILABLE, NOW, halted_at_note=True, note_stored=True
+    )
+    text = fp.render_outcome(stopped, SOURCES_AGAIN)
+    assert text.split("\n")[0] == (
+        "Not finished (source_unavailable): 1 note still stored; nothing else changed."
+    )
+    assert not any(line.startswith("· ") for line in text.split("\n"))
+    assert "Also built" not in text and "Prepared work" not in text
+    gone = fp.ForgetOutcome(
+        preview, back, ErrorCategory.INVALID_INPUT, NOW, halted_at_note=True, note_stored=False
+    )
+    assert "the note is already gone; nothing else changed." in fp.render_outcome(gone)
+    stranded = fp.ForgetOutcome(
+        preview,
+        ReadBack({ErasureStore.MESSAGES: 1}, {}, 0, True),
+        ErrorCategory.SOURCE_UNAVAILABLE,
+        NOW,
+        stranded=True,
+    )
+    text = fp.render_outcome(stranded, SOURCES_AGAIN)
+    assert fp.STRANDED_LINE in text and SOURCES_AGAIN not in text
+
+
+def test_the_worst_combined_reports_fit_the_limit_and_clip_reply_keeps_them() -> None:
+    """Item 22: every store, the also line and its pinned count at 9,999,999 and every not-reached
+    member, in the preview and in each after-report, with the real confirm and again lines."""
+    for state in fp.ManifestState:
+        worst = fp._worst_preview(fp.ScopeKind.NOTE_SOURCES, state)  # pyright: ignore[reportPrivateUsage]
+        everything = {s: BIG for s in ErasureStore}
+        stray = ReadBack(everything, {r: BIG for r in KeptReason}, BIG, True)
+        texts = [
+            fp.render_preview(worst, SOURCES_CONFIRM),
+            fp.render_preview(replace(worst, note_present=False), SOURCES_CONFIRM),
+            fp.render_outcome(outcome(worst, failure=None, left={}), SOURCES_AGAIN),
+            fp.render_outcome(
+                outcome(worst, failure=ErrorCategory.VERIFIER_FAILED, left=everything, stray=BIG),
+                SOURCES_AGAIN,
+            ),
+            fp.render_outcome(
+                fp.ForgetOutcome(
+                    worst,
+                    stray,
+                    ErrorCategory.SOURCE_UNAVAILABLE,
+                    NOW,
+                    halted_at_note=True,
+                    note_stored=True,
+                ),
+                SOURCES_AGAIN,
+            ),
+            fp.render_outcome(
+                fp.ForgetOutcome(
+                    worst, stray, ErrorCategory.SOURCE_UNAVAILABLE, NOW, stranded=True
+                ),
+                SOURCES_AGAIN,
+            ),
+            fp.render_outcome(
+                fp.ForgetOutcome(worst, None, ErrorCategory.SOURCE_UNAVAILABLE, NOW), SOURCES_AGAIN
+            ),
+        ]
+        for text in texts:
+            assert len(text) <= fp.PREVIEW_LIMIT, (state, len(text))
+            assert clip_reply(text) == text
+    fp.check_report_strings(fp.ScopeKind.NOTE_SOURCES, SOURCES_CONFIRM, SOURCES_AGAIN)
+
+
+def test_the_note_scope_with_the_offer_line_fits_too() -> None:
+    """Item 22: the note preview and after-report carry the caller's offer line above the confirm
+    line, at the worst counts, and the check accepts it."""
+    note_confirm = "Send /memory forget #3fa2c1d0 confirm to do it."
+    note_again = "Send /memory forget #3fa2c1d0 confirm again to finish."
+    big_offer = OFFER.replace("2 of", "9999999 of")
+    fp.check_report_strings(fp.ScopeKind.NOTE, note_confirm, note_again, offer=big_offer)
+    for state in fp.ManifestState:
+        worst = full_preview(fp.ScopeKind.NOTE, state)
+        text = fp.render_preview(worst, note_confirm, offer=big_offer)
+        assert len(text) <= fp.PREVIEW_LIMIT and clip_reply(text) == text
+        lines = text.split("\n")
+        assert lines[-1] == note_confirm and lines[-2] == big_offer
+        report = fp.render_outcome(
+            outcome(
+                worst,
+                failure=ErrorCategory.VERIFIER_FAILED,
+                left={s: BIG for s in ErasureStore},
+                stray=BIG,
+            ),
+            note_again,
+            offer=big_offer,
+        )
+        assert len(report) <= fp.PREVIEW_LIMIT and big_offer in report
+    with pytest.raises(PaError):
+        fp.check_report_strings(fp.ScopeKind.NOTE, note_confirm, offer="x" * 2000)
+
+
+def test_with_a_tiny_limit_the_fixed_lines_stay_and_store_lines_go_from_the_bottom() -> None:
+    preview = fp._worst_preview(fp.ScopeKind.NOTE_SOURCES, fp.ManifestState.NOW)  # pyright: ignore[reportPrivateUsage]
+    plain = fp.render_preview(preview, SOURCES_CONFIRM, offer=OFFER, limit=100_000).split("\n")
+    fixed = [line for line in plain if not line.startswith("· ")]
+    limit = len("\n".join(fixed)) + 60
+    text = fp.render_preview(preview, SOURCES_CONFIRM, limit=limit, offer=OFFER)
+    lines = text.split("\n")
+    assert lines[0] == plain[0] and lines[-1] == SOURCES_CONFIRM and OFFER in lines
+    assert any(line.startswith("Also built on these messages") for line in lines)
+    assert any(line.startswith("Not reached:") for line in lines)
+    dropped = len([line for line in plain if line.startswith("· ")]) - len(
+        [line for line in lines if line.startswith("· ")]
+    )
+    assert dropped > 0 and f"+{dropped} more lines not shown" in lines
+    assert len(text) <= limit
+
+
+def test_no_preview_or_outcome_field_holds_text_from_the_database() -> None:
+    """Item 23: the records carry enums, counts and flags. A field typed `str` would be a way for
+    stored text to reach a report."""
+    for cls in (fp.ErasurePreview, fp.ForgetOutcome):
+        hints = typing.get_type_hints(cls)
+        for f in dataclasses.fields(cls):
+            assert "str" not in str(hints[f.name]).replace("StrEnum", ""), (cls.__name__, f.name)
+
+
+def test_the_after_report_uses_the_brussels_date() -> None:
+    """Item 25: 24 Oct 2026 22:30 UTC is 00:30 on 25 Oct in Brussels, the night the clocks go
+    back."""
+    finished = datetime(2026, 10, 24, 22, 30, tzinfo=UTC)
+    done = fp.ForgetOutcome(combined(), ReadBack({}, {}, 0, True), None, finished)
+    assert fp.render_outcome(done, SOURCES_AGAIN).startswith(
+        "Forgot 1 note and erased 2 messages on 2026-10-25:"
+    )

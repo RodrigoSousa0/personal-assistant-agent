@@ -159,6 +159,18 @@ def object_line(
     return builder.record()
 
 
+def source_stays_line(short_id: str, language: str | None = None) -> RecordLine:
+    """`⏳ Still stored: the message it came from · /memory forget #3fa2c1d0 messages`: written
+    under a chat forget of a note that came from the owner's own message. The forget erased the
+    note only; the command previews erasing the message too. `short_id` is the note's handle
+    (hex), never text."""
+    builder = start_line(
+        Marker.PROGRESS,
+        f"{label('still_stored', language)}: {label('source_message', language)} · ",
+    )
+    return builder.add(f"/memory forget #{short_id} messages", Mark.CODE).record()
+
+
 def due_line(
     label_key: str, title: str | None, due: TimeWindow, language: str | None = None
 ) -> RecordLine:

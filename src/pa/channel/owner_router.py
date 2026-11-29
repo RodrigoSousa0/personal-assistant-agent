@@ -211,6 +211,9 @@ class MemoryAction(StrEnum):
     SHOW = "show"  # /memory
     FORGET = "forget"  # /memory forget <id>: the preview, changes nothing (H5a, D3)
     FORGET_CONFIRM = "forget_confirm"  # /memory forget <id> confirm: forgets and reads back
+    # H5b: the same note, and the owner's own messages it came from. The preview changes nothing.
+    FORGET_SOURCES = "forget_sources"  # /memory forget <id> messages
+    FORGET_SOURCES_CONFIRM = "forget_sources_confirm"  # /memory forget <id> messages confirm
     PIN = "pin"  # /memory pin <id>
     UNPIN = "unpin"  # /memory unpin <id>
 
@@ -226,6 +229,14 @@ _MEMORY_GRAMMAR: tuple[tuple[MemoryAction, re.Pattern[str]], ...] = (
     (
         MemoryAction.FORGET_CONFIRM,
         re.compile(rf"/memory forget (?P<argument>{_MEMORY_REF}) confirm"),
+    ),
+    (
+        MemoryAction.FORGET_SOURCES,
+        re.compile(rf"/memory forget (?P<argument>{_MEMORY_REF}) messages"),
+    ),
+    (
+        MemoryAction.FORGET_SOURCES_CONFIRM,
+        re.compile(rf"/memory forget (?P<argument>{_MEMORY_REF}) messages confirm"),
     ),
     (MemoryAction.PIN, re.compile(rf"/memory pin (?P<argument>{_MEMORY_REF})")),
     (MemoryAction.UNPIN, re.compile(rf"/memory unpin (?P<argument>{_MEMORY_REF})")),

@@ -723,13 +723,29 @@ the offer line); the list of files changed.
 
 ## Implementer report
 
-- Slice / branch / base → head commit:
-- Files changed:
-- Contracts consumed / changes requested:
-- Commands run (real output tails):
-- Acceptance evidence (item → test):
-- Failure cases covered / not covered:
+- Slice / branch / base → head commit: H5b / `slice/h5b-forget-note-sources` / base `3e42ee8` → the commit that carries this report.
+- Files changed: `src/pa/memory/notes.py` (`owner_chat_sources`, `owner_sources`, `unoffered_sources`, `forgotten_with_sources`, `records_forgets`), `src/pa/db/erasure_reach.py` (`reach_of_note_sources`, `_close` kwargs `note_at` and `merge_history`, `ErasureReach.pinned`), `src/pa/ops/forget_preview.py` (scope, runner, words, `STRANDED_LINE`), `src/pa/ops/memory_view.py`, `owner_router.py`, `inbound.py`, `cli/program.py`, `cli/session.py`, `cli/voice.py`, `agents/chat_tools.py` (`_forget_note`), `channel/result_lines.py`, `channel/owner_text.py`, `docs/delivery/traceability.toml`; tests in the list of the brief plus the two new files.
+- Contracts consumed / changes requested: none changed (no core, migration, lock or policy edit). One premise of the brief is false, see the first limitation.
+- Commands run (real output tails): own and changed files `690 passed in 202.53s` (exit 0), then two more tests added and run: `2 passed`; the `-k` integration selection `1018 passed, 2 skipped, 5634 deselected in 728.01s` (exit 0); `tests/recovery tests/contract` `1302 passed, 12 skipped` (exit 0); `tests/unit tests/policy` `7364 passed, 140 skipped, 6 warnings in 305.05s` (exit 0); `ruff check .` All checks passed; `ruff format --check .` 1166 files already formatted; `pyright` and `pyright --pythonplatform Windows` 0 errors; `test_traceability` 3 passed. No `-m local_model`, no `tests/local`, nothing started in the background at the end.
+- Acceptance evidence (item → test): items 1 to 33 are mapped in the final reply to the test names (files `test_forget_note_sources.py`, `test_chat_forget_sources.py`, `test_telegram_memory_command.py`, `test_command_parity.py`, `test_john_ask.py`, `test_forget_preview_render.py`, `test_cli_voice.py`, `test_owner_router.py`). Measured worst cases (limit 1,400): new scope preview 1,361, success 1,386, partial 1,381, stranded 1,267, step-3 failure 534, not read back 395; also line 248; offer line 135; note scope with the offer line: preview 1,312, after-report 1,306.
+- Failure cases covered / not covered: all named cases covered. Item 12 second half and item 13(b) are changed (see limitations).
 - Limitations, assumptions, open questions:
+  1. **Premise of D3 and items 9, 12, 13(b) is false for notes with more than one source.** The event-erasure trigger (030) deletes every derivation row of every note that cites the erased message, forgotten notes included. After the first message is erased the note no longer leads to the others. So a stop after the first message cannot be finished by the again line, a source added after the preview cannot be found afterwards, and 13(b) cannot "erase M2 only". Implemented: the run reads the offered messages before the first erasure; resolution of a forgotten note uses its `forget` or `erase` history row only (derivations not required, so a repeated confirm is harmless: "Nothing was stored that this reaches"); a half-way stop or a late message sets `ForgetOutcome.stranded` and the report ends with `The rest is no longer tied to a note; /forget chat shows what erasing all your messages reaches.` instead of the again line. A stop at the first message keeps the again line working. Decision needed whether to accept this or add a way to keep the link (a change to trigger 030 or to the derivation rows, which is outside this slice).
+  2. `ErasureReach.pinned`, `ForgetOutcome.halted_at_note`, `note_stored`, `stranded`, and `OwnerNotes.unoffered_sources` are additions beyond the brief's list (all defaulted).
+  3. The held tap of a tainted turn is untouched (H1b).
+
+### Review fixes (round 1)
+
+1. Pins are counted per store (`ErasurePreview.also_pinned` is a mapping) and "(N pinned)" is printed on the item that has them, in the preview and the after-report. Tests: a pinned profile line alone; a pinned profile line with an ordinary note.
+2. A `sqlite3.Error` while re-reading the sources for the stranded check now makes the result "could not be checked" (no read-back), never "stranded". Test added.
+3. `check_report_strings` also measures the stranded failure shape. Measured worst case of the new scope: 1,397 characters (limit 1,400); also line 282; note scope with the offer line 1,312.
+4. Item 31, last bullet: after the ask builder ran, the combined preview counts record lines ("at least N entries") instead of "listed at confirm". Test added.
+5. The record count is worded "at least N entries" and pinned in the render and integration tests.
+6. The chat refusal in personal mode adds "run john doctor to see why" (tool schema and description unchanged; the SHA test is green).
+7. The ask builder and `MemoryView._manifest_ready` call `attach_directory(store.connections.identity_of)` on the record they open. Test: a terminal-side erasure writes the principal-twin lines.
+8. The final checkpoint runs in a `finally` (an unexpected exception propagates after it); `_act_sources` has a `sqlite3.Error` arm around the notes listing. Test for the checkpoint added.
+
+Checks: H5b files and render tests 663 passed then 2 expectation updates, 54 passed in the main file; `-k` integration selection 1025 passed, 2 skipped; unit and policy 7364 passed, 140 skipped; ruff check, ruff format --check and pyright clean.
 
 ## Review
 

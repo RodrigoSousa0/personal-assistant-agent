@@ -463,7 +463,12 @@ class OwnerChannelLoop:
         except PaError as exc:
             return self._reply(message, _refusal_for(exc), now, refused=True)
         if not reply.listing:
-            forgetting = request.action in (MemoryAction.FORGET, MemoryAction.FORGET_CONFIRM)
+            forgetting = request.action in (
+                MemoryAction.FORGET,
+                MemoryAction.FORGET_CONFIRM,
+                MemoryAction.FORGET_SOURCES,
+                MemoryAction.FORGET_SOURCES_CONFIRM,
+            )
             return self._reply(
                 message,
                 reply.text,
