@@ -46,7 +46,9 @@ from pa.ops.backup import ensure_outside_repository
 from pa.ops.deletion_manifest import DeletionManifest
 from pa.ops.forget_preview import (
     forget_note_checked,
+    forget_note_sources_checked,
     preview_forget_note,
+    preview_forget_note_sources,
     render_outcome,
     render_preview,
 )
@@ -72,6 +74,7 @@ _NO_MANIFEST = (
     "Run john doctor to see why."
 )
 _AMBIGUOUS = "Not done: that ID starts more than one memory; write more of it."
+_NO_SOURCE_LEFT = "Not done: no message of yours that this came from is still stored."
 _WAY_OUT = (
     "To forget one, send /memory forget <id> (or tell me in chat); /memory pin <id> keeps "
     "it for good and /memory unpin <id> lets it go again."
@@ -107,6 +110,30 @@ def _confirm_line(note_id: str) -> str:
 
 def _again_line(note_id: str) -> str:
     return f"Send /memory forget #{short_id(note_id)} confirm again to finish."
+
+
+def _sources_confirm_line(note_id: str) -> str:
+    return f"Send /memory forget #{short_id(note_id)} messages confirm to do it."
+
+
+def _sources_again_line(note_id: str) -> str:
+    return f"Send /memory forget #{short_id(note_id)} messages confirm again to finish."
+
+
+def _offer_line(note_id: str, count: int) -> str:
+    """Points a note forget at the erasure of the owner's own messages it came from. Built here,
+    where the short ID is known: `ErasurePreview` carries only the count."""
+    return (
+        f"It came from {count} of your messages, which stay stored. To see what erasing them "
+        f"too reaches, send /memory forget #{short_id(note_id)} messages."
+    )
+
+
+def _no_source_line(note_id: str) -> str:
+    return (
+        "Not done: this note did not come from a message of yours; "
+        f"/memory forget #{short_id(note_id)} confirm forgets it."
+    )
 
 
 def _day(value: datetime) -> str:
@@ -182,6 +209,8 @@ class MemoryView:
                 return MemoryReply(self.render(ctx), listing=True)
             case "forget" | "forget_confirm" | "pin" | "unpin":
                 return self._act(ctx, action, argument)
+            case "forget_sources" | "forget_sources_confirm":
+                return self._act_sources(ctx, action, argument)
         raise PaError(ErrorCategory.INVALID_INPUT, "not a memory command")
 
     def _act(self, ctx: TrustedContext, action: str, ref: str) -> MemoryReply:
@@ -193,9 +222,19 @@ class MemoryView:
                 # `_manifest_ready` would attach to the store. The confirm opens it.
                 confirm = _confirm_line(note_id)
                 preview = preview_forget_note(
-                    self._store, ctx, self._notes, note_id, confirm=confirm
+                    self._store,
+                    ctx,
+                    self._notes,
+                    note_id,
+                    confirm=confirm,
+                    offer=lambda n: _offer_line(note_id, n),
                 )
-                return MemoryReply(render_preview(preview, confirm))
+                offer = _offer_line(note_id, preview.sources_offered)
+                return MemoryReply(
+                    render_preview(
+                        preview, confirm, offer=offer if preview.sources_offered else None
+                    )
+                )
             if action == "forget_confirm":
                 if not self._manifest_ready(ctx):
                     return MemoryReply(_NO_MANIFEST, refused=True)
@@ -208,9 +247,13 @@ class MemoryView:
                     turn_id=turn,
                     confirm=confirm,
                     again=again,
+                    offer=lambda n: _offer_line(note_id, n),
                 )
+                offered = outcome.preview.sources_offered
                 return MemoryReply(
-                    render_outcome(outcome, again),
+                    render_outcome(
+                        outcome, again, offer=_offer_line(note_id, offered) if offered else None
+                    ),
                     refused=outcome.failure is not None,
                     category=outcome.failure,
                 )
@@ -231,6 +274,59 @@ class MemoryView:
                 return MemoryReply(_NOT_FOUND, refused=True)
             if exc.category in (ErrorCategory.INVALID_INPUT, ErrorCategory.PERMISSION_DENIED):
                 # The sentences of `OwnerNotes` are fixed text that never holds a note.
+                return MemoryReply(f"Not done: {exc.failure.message}.", refused=True)
+            raise
+
+    def _act_sources(self, ctx: TrustedContext, action: str, ref: str) -> MemoryReply:
+        """`/memory forget <id> messages [confirm]` (H5b): the same note, and the owner's own
+        messages it came from. The ID is resolved among the current notes and the forgotten ones,
+        so the line a note-only forget (or the chat tool) printed still works afterwards. The
+        preview changes nothing and opens no record; the confirm opens it first."""
+        turn = f"memory_view:{ctx.channel.value}"
+        try:
+            current = [n.note_id for n in self._notes.list(ctx)]
+            gone = [n for n in self._notes.forgotten_with_sources(ctx) if n not in current]
+            note_id = resolve_note_ref([*current, *gone], ref)
+            is_current = note_id in current
+            confirm, again = _sources_confirm_line(note_id), _sources_again_line(note_id)
+            if action == "forget_sources":
+                preview = preview_forget_note_sources(
+                    self._store, ctx, self._notes, note_id, confirm=confirm
+                )
+                if preview.sources_offered == 0:
+                    text = _no_source_line(note_id) if is_current else _NO_SOURCE_LEFT
+                    return MemoryReply(text, refused=True)
+                return MemoryReply(render_preview(preview, confirm))
+            if not self._manifest_ready(ctx):
+                return MemoryReply(_NO_MANIFEST, refused=True)
+            if is_current:
+                with self._store.db.reader() as conn:
+                    offered = self._notes.owner_sources(conn, ctx.owner_id, note_id)
+                if not offered:
+                    return MemoryReply(_no_source_line(note_id), refused=True)
+            outcome = forget_note_sources_checked(
+                self._store,
+                ctx,
+                self._notes,
+                note_id,
+                turn_id=turn,
+                confirm=confirm,
+                again=again,
+            )
+            return MemoryReply(
+                render_outcome(outcome, again),
+                refused=outcome.failure is not None,
+                category=outcome.failure,
+            )
+        except PaError as exc:
+            if exc.category is ErrorCategory.AMBIGUOUS:
+                return MemoryReply(_AMBIGUOUS, refused=True)
+            if (
+                exc.category is ErrorCategory.INVALID_INPUT
+                and exc.failure.message == "unknown note"
+            ):
+                return MemoryReply(_NOT_FOUND, refused=True)
+            if exc.category in (ErrorCategory.INVALID_INPUT, ErrorCategory.PERMISSION_DENIED):
                 return MemoryReply(f"Not done: {exc.failure.message}.", refused=True)
             raise
 

@@ -458,3 +458,217 @@ def test_a_held_forget_report_is_delivered_after_the_hold(rig: Rig, tmp_path: Pa
     report = deliver_held_replies(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock)
     assert report.sent == 1
     assert str(rig.fake.sent[-1]["text"]).startswith("This forgets this note.")
+
+
+# --- H5b: forgetting a note offers to erase the owner's own messages it came from ----------------
+
+
+def from_message(r: Rig, text: str, message_id: str) -> tuple[Note, str]:
+    """A note resting on a real owner chat turn from the paired chat, and that turn's event ID."""
+    from pa.memory.conversation import ConversationLog
+    from tests.integration.telegram_support import USER_ID
+    from tests.integration.test_telegram_loop import CONN
+
+    turn = ConversationLog(r.w.store, r.w.clock).record_owner_message(
+        owner_ctx(),
+        connection_id=CONN,
+        chat_id=str(USER_ID),
+        provider_message_id=message_id,
+        text=text,
+    )
+    note = (
+        notes_of(r)
+        .save(
+            owner_ctx(),
+            kind=NoteKind.NOTE,
+            text=f"Remembers: {message_id}",
+            source=NoteSource.MODEL_FROM_MESSAGE,
+            turn_id="t",
+            derived_from=(f"event:{turn.event_id}",),
+        )
+        .note
+    )
+    return note, str(turn.event_id)
+
+
+def retention_of(r: Rig, event_id: str) -> str:
+    with r.w.store.db.reader() as conn:
+        return str(
+            conn.execute(
+                "SELECT retention FROM source_events WHERE event_id = ?", (event_id,)
+            ).fetchone()[0]
+        )
+
+
+def offer_for(note: Note, count: int) -> str:
+    return (
+        f"It came from {count} of your messages, which stay stored. To see what erasing them "
+        f"too reaches, send /memory forget #{short_id(note.note_id)} messages."
+    )
+
+
+def test_a_note_forget_offers_the_message_in_the_preview_and_the_report(
+    rig: Rig, tmp_path: Path
+) -> None:
+    """Item 26: the offer line sits above the confirm line and again in the after-report, only for
+    a note that came from the owner's own message; the plain confirm forgets the note only."""
+    rig.w.store.deletion_manifest = open_deletion_manifest(tmp_path / "m.jsonl", memory_secrets())
+    note, event_id = from_message(rig, "I take my tea without sugar", "pm_1")
+    pinned = stated(rig, "Lives near the coast")
+    ref = short_id(note.note_id)
+    (preview,) = ask(rig, 1, f"/memory forget {ref}")
+    lines = preview.split("\n")
+    assert lines[-1] == f"Send /memory forget #{ref} confirm to do it."
+    assert lines[-2] == offer_for(note, 1)
+    (done,) = ask(rig, 2, f"/memory forget {ref} confirm")
+    assert done.startswith("Forgot 1 note on ") and offer_for(note, 1) in done
+    assert retention_of(rig, event_id) == "retained"  # the message stays
+    # the command in the offer works now that the note is gone
+    (again,) = ask(rig, 3, f"/memory forget #{ref} messages")
+    assert again.startswith("This erases the 1 message of yours that a forgotten note came from.")
+    # a pinned note with no source shows neither line
+    (preview2,) = ask(rig, 4, f"/memory forget {short_id(pinned.note_id)}")
+    assert "It came from" not in preview2
+    (done2,) = ask(rig, 5, f"/memory forget {short_id(pinned.note_id)} confirm")
+    assert done2.startswith("Forgot 1 note on ") and "It came from" not in done2
+
+
+def test_the_messages_command_previews_then_erases_note_and_message_and_records_both(
+    rig: Rig, tmp_path: Path
+) -> None:
+    """Items 17 and 27: the preview changes nothing and is counts only; the confirm forgets the
+    note and erases the message, reads it back, and the deletion record holds both."""
+    secrets = memory_secrets()
+    path = tmp_path / "m.jsonl"
+    rig.w.store.deletion_manifest = open_deletion_manifest(path, secrets)
+    note, event_id = from_message(rig, "I take my tea without sugar", "pm_1")
+    ref = short_id(note.note_id)
+    before = rows_snapshot(rig)
+    size = path.stat().st_size if path.exists() else 0
+    (preview,) = ask(rig, 1, f"/memory forget #{ref} messages")
+    assert preview.startswith(
+        "This forgets this note and erases the 1 message of yours it came from. It reaches:"
+    )
+    assert preview.endswith(f"Send /memory forget #{ref} messages confirm to do it.")
+    assert "tea" not in preview and "sugar" not in preview
+    assert rows_snapshot(rig) == before and retention_of(rig, event_id) == "retained"
+    assert (path.stat().st_size if path.exists() else 0) == size
+    (done,) = ask(rig, 2, f"/memory forget #{ref} messages confirm")
+    assert done.startswith("Forgot 1 note and erased 1 message on ")
+    assert "Checked afterwards: everything listed above is gone." in done
+    assert retention_of(rig, event_id) == "erased"
+    assert notes_of(rig).list(owner_ctx()) == ()
+    manifest = open_deletion_manifest(path, secrets)
+    assert manifest.is_note_forgotten(OWNER, note.note_id)
+    with rig.w.store.db.reader() as conn:
+        provider = conn.execute(
+            "SELECT connection_id, provider_id FROM source_events WHERE event_id = ?",
+            (event_id,),
+        ).fetchone()
+    assert manifest.has_event(OWNER, provider["connection_id"], provider["provider_id"], "1")
+    # a repeated confirm is harmless
+    (repeat,) = ask(rig, 3, f"/memory forget #{ref} messages confirm")
+    assert repeat.startswith("Nothing was stored that this reaches, so nothing changed.")
+
+
+def test_a_note_with_no_message_of_the_owner_is_refused_under_the_messages_command(
+    rig: Rig,
+) -> None:
+    note = stated(rig, "Likes tea")
+    ref = short_id(note.note_id)
+    refusal = (
+        "Not done: this note did not come from a message of yours; "
+        f"/memory forget #{ref} confirm forgets it."
+    )
+    before = rows_snapshot(rig)
+    assert ask(rig, 1, f"/memory forget #{ref} messages") == [refusal]
+    assert ask(rig, 2, f"/memory forget #{ref} messages confirm") == [refusal]
+    assert rows_snapshot(rig) == before
+    (unknown,) = ask(rig, 3, "/memory forget deadbeef messages")
+    assert "no memory has that ID" in unknown
+
+
+def test_a_forwarded_quoted_edited_or_padded_messages_confirm_changes_nothing(
+    rig: Rig,
+) -> None:
+    """Item 28: like every command, the confirm must be the owner's own line, exactly."""
+    note, event_id = from_message(rig, "I take my tea without sugar", "pm_1")
+    ref = short_id(note.note_id)
+    line = f"/memory forget #{ref} messages confirm"
+    refused = REFUSAL_TEXT[ErrorCategory.PERMISSION_DENIED]
+    forwarded = ask(
+        rig, 1, line, forward_origin={"type": "user", "sender_user": user(OTHER_USER_ID)}
+    )
+    quoted = ask(rig, 2, line, reply_to_message={"message_id": 1})
+    assert forwarded == [refused] and quoted == [refused]
+    rig.fake.pending.append(
+        {
+            "update_id": 3,
+            "edited_message": message(3003, line, date=rig.date, edit_date=rig.date + 5),
+        }
+    )
+    rig.poller.poll_once(0)
+    assert str(rig.fake.sent[-1]["text"]) == refused
+    for padded in (f"{line} now", f"please {line}", f"{line}\nyes", f" {line}"):
+        ask(rig, 10 + len(padded), padded)
+        assert retention_of(rig, event_id) == "retained", padded
+    assert [n.note_id for n in notes_of(rig).list(owner_ctx())] == [note.note_id]
+
+
+def test_a_redelivered_messages_confirm_runs_once(rig: Rig) -> None:
+    note, event_id = from_message(rig, "I take my tea without sugar", "pm_1")
+    line = f"/memory forget #{short_id(note.note_id)} messages confirm"
+    first = ask(rig, 1, line)
+    assert len(first) == 1 and first[0].startswith("Forgot 1 note and erased 1 message")
+    assert retention_of(rig, event_id) == "erased"
+    rig.fake.pending.append(
+        {"update_id": 1, "message": message(1001, line, date=rig.date)}
+    )  # the same update, delivered again
+    before = len(rig.fake.sent)
+    rig.poller.poll_once(0)
+    assert len(rig.fake.sent) == before  # no second run, no second reply
+
+
+def test_the_voice_is_never_asked_about_a_messages_preview_or_report(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 29: counts are never re-worded, a failure keeps its "Not finished" head and counts."""
+    from pa.core.results import PaError
+
+    rig.w.store.deletion_manifest = open_deletion_manifest(tmp_path / "m.jsonl", memory_secrets())
+    kinds: list[str] = []
+    rig.adapter.set_voice(hostile_voice(kinds))
+    note, _ = from_message(rig, "I take my tea without sugar", "pm_1")
+    second, _ = from_message(rig, "I live near the coast", "pm_2")
+    ref1, ref2 = short_id(note.note_id), short_id(second.note_id)
+    (preview,) = ask(rig, 1, f"/memory forget #{ref1} messages")
+    assert preview.startswith("This forgets this note and erases")
+    (done,) = ask(rig, 2, f"/memory forget #{ref1} messages confirm")
+    assert done.startswith("Forgot 1 note and erased 1 message") and "Done. 9 notes" not in done
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "injected")
+
+    monkeypatch.setattr(OwnerNotes, "forget", broken)
+    (failed,) = ask(rig, 3, f"/memory forget #{ref2} messages confirm")
+    assert failed.startswith(
+        "Not finished (source_unavailable): 1 note still stored; nothing else changed."
+    )
+    assert "forget_report" not in kinds
+
+
+def test_minimal_replies_do_not_change_a_messages_preview(tmp_path: Path) -> None:
+    from tests.integration.test_telegram_loop import build_rig
+
+    texts: list[str] = []
+    for index, minimal in enumerate((False, True)):
+        (tmp_path / str(index)).mkdir()
+        built = build_rig(tmp_path / str(index), minimal=minimal)
+        try:
+            note, _ = from_message(built, "I take my tea without sugar", "pm_1")
+            (preview,) = ask(built, 1, f"/memory forget #{short_id(note.note_id)} messages")
+            texts.append(preview.replace(short_id(note.note_id), "ID"))
+        finally:
+            built.client.close()
+            built.w.store.close()
+    assert texts[0] == texts[1] and "messages confirm" in texts[0]

@@ -36,7 +36,7 @@ from datetime import datetime
 from enum import StrEnum
 
 from pa.core.clock import Clock, VirtualClock, ensure_utc
-from pa.core.ids import OwnerId, new_id
+from pa.core.ids import EventId, OwnerId, new_id
 from pa.core.models import (
     RetentionState,
     RuntimeMode,
@@ -47,7 +47,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.core.tokens import estimate_tokens
 from pa.db.codec import from_text, to_text
-from pa.db.retention import Swept
+from pa.db.retention import CHUNK, Swept
 from pa.db.store import Store
 from pa.memory.conversation import CHAT_PROVIDER_PREFIX
 from pa.memory.evidence import require_owner_channel
@@ -428,26 +428,79 @@ class OwnerNotes:
         refs = self.sources_of(ctx, note_id)
         if not refs:
             return False
-        events = [ref.removeprefix(EVENT_REF_PREFIX) for ref in refs]
+        events = {ref.removeprefix(EVENT_REF_PREFIX) for ref in refs}
         if any(not ref.startswith(EVENT_REF_PREFIX) for ref in refs):
             return False
         with self._store.db.reader() as conn:
-            found = conn.execute(
-                "SELECT COUNT(DISTINCT e.event_id) FROM source_events e JOIN conversation_turns t"  # noqa: S608 - placeholders only
-                " ON t.owner_id = e.owner_id AND t.event_id = e.event_id AND t.role = 'owner'"
-                " WHERE e.owner_id = ? AND e.retention = ? AND substr(e.provider_id, 1, ?) = ?"
-                " AND NOT EXISTS (SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
-                " AND r.event_id = e.event_id)"
-                f" AND e.event_id IN ({','.join('?' for _ in events)})",
-                (
-                    ctx.owner_id,
-                    RetentionState.RETAINED.value,
-                    len(CHAT_PROVIDER_PREFIX),
-                    CHAT_PROVIDER_PREFIX,
-                    *events,
-                ),
-            ).fetchone()[0]
-        return found == len(set(events))
+            found = owner_chat_sources(conn, ctx.owner_id, note_id)
+        return len(found) == len(events)
+
+    def owner_sources(
+        self, conn: sqlite3.Connection, owner_id: OwnerId, note_id: str
+    ) -> tuple[EventId, ...]:
+        """The owner's own chat messages the note rests on (`owner_chat_sources`), read on `conn`.
+        The forget preview calls it inside its snapshot; `pa.ops` may not import this module's
+        functions (`tests/policy/test_evaluation_closure.py`), as with `forget_history`."""
+        return owner_chat_sources(conn, owner_id, note_id)
+
+    def unoffered_sources(self, conn: sqlite3.Connection, owner_id: OwnerId, note_id: str) -> int:
+        """How many of the note's sources are still stored but are not the owner's own chat
+        messages (a contact's message, a digest source): what the combined forget cannot offer, so
+        its report may say the note's source message is not reached. An erased source is not
+        counted."""
+        refs = [
+            r["source_ref"]
+            for r in conn.execute(
+                "SELECT source_ref FROM owner_note_derivations WHERE owner_id = ? AND note_id = ?",
+                (owner_id, note_id),
+            )
+        ]
+        events = tuple(
+            dict.fromkeys(
+                r.removeprefix(EVENT_REF_PREFIX) for r in refs if r.startswith(EVENT_REF_PREFIX)
+            )
+        )
+        stored: set[str] = set()
+        for start in range(0, len(events), CHUNK):
+            batch = events[start : start + CHUNK]
+            stored.update(
+                r["event_id"]
+                for r in conn.execute(
+                    "SELECT event_id FROM source_events WHERE owner_id = ? AND retention = ?"  # noqa: S608 - placeholders only
+                    f" AND event_id IN ({','.join('?' for _ in batch)})",
+                    (owner_id, RetentionState.RETAINED.value, *batch),
+                )
+            )
+        offered = set(owner_chat_sources(conn, owner_id, note_id))
+        other_kinds = sum(1 for r in set(refs) if not r.startswith(EVENT_REF_PREFIX))
+        return other_kinds + len(stored - offered)
+
+    def forgotten_with_sources(self, ctx: TrustedContext) -> tuple[str, ...]:
+        """The owner's notes that were forgotten or erased (not evicted): the IDs `/memory forget
+        <id> messages` still resolves after the note is gone, so its again line and a repeated
+        confirm have a note to find. Their history rows are the record (`_prune_history` keeps the
+        last 20 per note and 1,000 per owner); the derivation rows are not required, because the
+        erasure trigger of any one source deletes every derivation row of every note that cites it,
+        so a note whose first message is erased has none left."""
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            return tuple(
+                r["note_id"]
+                for r in conn.execute(
+                    "SELECT DISTINCT h.note_id FROM owner_note_history h WHERE h.owner_id = ?"
+                    " AND h.op IN ('forget', 'erase') AND NOT EXISTS (SELECT 1 FROM owner_notes n"
+                    " WHERE n.owner_id = h.owner_id AND n.note_id = h.note_id)"
+                    " ORDER BY h.note_id",
+                    (ctx.owner_id,),
+                )
+            )
+
+    def records_forgets(self, ctx: TrustedContext) -> bool:
+        """True when a forget through this service is recorded in the deletion record: one is
+        attached to its store, or the mode is not personal. Read only: nothing is attached or
+        opened (the rule of `MemoryView._manifest_ready`)."""
+        require_owner_channel(ctx)
+        return self._store.deletion_manifest is not None or ctx.mode is not RuntimeMode.PERSONAL
 
     def add_sources(self, ctx: TrustedContext, note_id: str, derived_from: Sequence[str]) -> None:
         """Add sources to a digest line (never remove one): the line now also rests on them, so
@@ -814,6 +867,39 @@ def note_event_refs(conn: sqlite3.Connection, owner_id: OwnerId, note_id: str) -
             (owner_id, note_id, len(EVENT_REF_PREFIX), EVENT_REF_PREFIX),
         )
     )
+
+
+def owner_chat_sources(
+    conn: sqlite3.Connection, owner_id: OwnerId, note_id: str
+) -> tuple[EventId, ...]:
+    """The distinct source events of a note that are the owner's own chat messages: the derivation
+    row is `event:<id>` of this owner, the event is retained and not retracted, its provider ID has
+    the reserved prefix only `ConversationLog` writes, and an owner turn names it. Structure only:
+    no body is read, so what a message says never decides whether it is offered. The travel feed's
+    `owner_message_only` and the forget preview's offer both use this one selection."""
+    events = tuple(dict.fromkeys(note_event_refs(conn, owner_id, note_id)))
+    found: set[str] = set()
+    for start in range(0, len(events), CHUNK):
+        batch = events[start : start + CHUNK]
+        found.update(
+            r["event_id"]
+            for r in conn.execute(
+                "SELECT DISTINCT e.event_id FROM source_events e JOIN conversation_turns t"  # noqa: S608 - placeholders only
+                " ON t.owner_id = e.owner_id AND t.event_id = e.event_id AND t.role = 'owner'"
+                " WHERE e.owner_id = ? AND e.retention = ? AND substr(e.provider_id, 1, ?) = ?"
+                " AND NOT EXISTS (SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
+                " AND r.event_id = e.event_id)"
+                f" AND e.event_id IN ({','.join('?' for _ in batch)})",
+                (
+                    owner_id,
+                    RetentionState.RETAINED.value,
+                    len(CHAT_PROVIDER_PREFIX),
+                    CHAT_PROVIDER_PREFIX,
+                    *batch,
+                ),
+            )
+        )
+    return tuple(EventId(e) for e in events if e in found)
 
 
 _SCRUB_WHERE = "owner_id = ? AND note_id = ?"

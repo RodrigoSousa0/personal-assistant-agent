@@ -583,15 +583,17 @@ class Session:
         then the question, then `/memory forget <id> confirm` (which, typed as that exact line,
         runs at once). Everything else is sent as typed."""
         words = argument.split()
-        if len(words) != 2 or words[0].lower() != "forget":
+        sources = len(words) == 3 and words[2] == "messages"  # H5b: the note and its messages
+        if not (len(words) == 2 or sources) or words[0].lower() != "forget":
             self._simple("memory", f"/memory {argument}".strip(), argument)
             return
         ui = self._ui
         ref = words[1]
+        scope = " messages" if sources else ""
         if self._menu_pick:
-            self._echo(f"/memory forget {ref}")
+            self._echo(f"/memory forget {ref}{scope}")
             self._menu_pick = False
-        result = self._s.channel.run(f"/memory forget {ref}")
+        result = self._s.channel.run(f"/memory forget {ref}{scope}")
         reply = voice.reword_reply("memory_forget", result.text, category=result.category)
         screens.draw_reply(ui, reply)
         self._cache.at = -1.0
@@ -603,10 +605,11 @@ class Session:
             self.failed = True
             screens.draw_not_a_terminal(ui)
             return
-        if not self._confirm("Forget it?", default=False):
-            ui.note(Marker.SKIPPED, "Nothing was forgotten.")
+        question = "Forget it and erase the messages?" if sources else "Forget it?"
+        if not self._confirm(question, default=False):
+            ui.note(Marker.SKIPPED, "Nothing was erased." if sources else "Nothing was forgotten.")
             return
-        self._send("memory", f"/memory forget {ref} confirm", ref)
+        self._send("memory", f"/memory forget {ref}{scope} confirm", ref)
 
     def _sites(self, argument: str) -> None:
         """`/sites ...`. Listing, confirming and refreshing are sent as typed. `add` and `remove`

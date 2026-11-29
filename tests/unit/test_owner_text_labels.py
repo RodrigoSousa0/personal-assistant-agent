@@ -32,3 +32,10 @@ def test_every_facts_reason_exists_in_en_and_pt(key: str) -> None:
 def test_the_more_label_takes_a_count() -> None:
     assert label("more_saved", "en").format(n=2) == "+2 more (john memory)"
     assert label("more_saved", "pt").format(n=2) == "+2 mais (john memory)"
+
+
+@pytest.mark.parametrize("key", ("still_stored", "source_message"))
+def test_the_chat_forget_pointer_words_exist_in_en_and_pt(key: str) -> None:
+    """H5b: the record line under a chat forget of a note from the owner's own message."""
+    assert LABELS["en"][key] and LABELS["pt"][key]
+    assert label(key, "en") != label(key, "pt")

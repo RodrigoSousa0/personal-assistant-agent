@@ -1112,3 +1112,106 @@ def unmapped_tables(store: Store) -> list[str]:
     with store.db.reader() as conn:
         names = tables_with_owner(conn)
     return [n for n in names if n not in STORE_OF_TABLE and n not in EXCLUDED_TABLES]
+
+
+# --- H5b: a note that rests on the owner's own messages ----------------------------------------
+
+NOTE_N = "note_3fa2c1d0n1"  # the note that is forgotten; owner B has a note with the same ID
+NOTE_P = "note_3fa2c1d0p1"  # a profile line from M1
+NOTE_Q = "note_3fa2c1d0q1"  # a pinned note from M1
+NOTE_R = "note_3fa2c1d0r1"  # a note from M2
+SHORT_N = "3fa2c1d0"  # the short ID of every note above; the commands use the longer ones
+M1_TEXT = "SENTINEL-body source one, from the paired chat"
+M2_TEXT = "SENTINEL-body source two, from the terminal"
+
+
+def source_ids(sfx: str = "") -> tuple[str, str]:
+    return f"evt_m1{sfx}", f"evt_m2{sfx}"
+
+
+def _owner_turn(c: sqlite3.Connection, owner: str, event_id: str, cited: list[str]) -> None:
+    cur = c.execute(
+        "INSERT INTO conversation_turns (owner_id, session_id, role, text, event_id, created_at)"
+        " VALUES (?, 'ses_fw', 'owner', 'SENTINEL-reply question', ?, ?)",
+        (owner, event_id, STAMP),
+    )
+    c.execute(
+        "INSERT INTO conversation_turns (owner_id, session_id, role, text, reply_to_seq,"
+        " cited_json, plan_json, created_at) VALUES (?, 'ses_fw', 'assistant',"
+        ' \'SENTINEL-reply answer\', ?, ?, \'{"outcome":"answered","tainted":false}\', ?)',
+        (owner, cur.lastrowid, json.dumps(cited), STAMP),
+    )
+
+
+def add_note_sources(store: Store, *, sources: tuple[str, ...] = ("m1", "m2")) -> None:
+    """Add, for both owners, a note N resting on owner chat turns M1 (Telegram) and M2 (terminal),
+    and everything else that rests on them (design 5 of the H5b brief). The base world is
+    untouched: new IDs only, and the notes of the two owners share their IDs."""
+    with store.writer.transaction() as c:
+        for owner, ctrl, sfx in ((OWNER, CTRL, ""), (OTHER, OTHER_CTRL, "_b")):
+            _seed_note_sources(c, owner, ctrl, sfx, sources)
+
+
+def _seed_note_sources(
+    c: sqlite3.Connection, owner: str, ctrl: str, sfx: str, sources: tuple[str, ...]
+) -> None:
+    m1, m2 = source_ids(sfx)
+    event(c, owner, m1, ctrl, f"owner_command:chat:m1{sfx}", CTRL_CHAT, M1_TEXT)
+    event(c, owner, m2, ctrl, f"owner_command:chat:m2{sfx}", CLI_CHAT, M2_TEXT)
+    event(c, owner, f"evt_m3{sfx}", ctrl, f"owner_command:chat:m3{sfx}", CTRL_CHAT, None)
+    _owner_turn(c, owner, m1, [f"event:{m1}", f"note:{NOTE_N}"])
+    _owner_turn(c, owner, m2, [f"note:{NOTE_R}"])
+    # a later turn whose reply cited M1: blanked, not deleted
+    _owner_turn(c, owner, f"evt_m3{sfx}", [f"event:{m1}", f"note:{NOTE_N}"])
+    refs = tuple({"m1": m1, "m2": m2}[s] for s in sources)
+    note(c, owner, NOTE_N, "note", "model_from_message", refs, history=2)
+    note(c, owner, NOTE_P, "profile", "model_from_message", (m1,), history=1)
+    note(c, owner, NOTE_Q, "note", "owner_stated", (m1,), history=1)
+    note(c, owner, NOTE_R, "note", "model_from_message", (m2,), history=1)
+    # a task the owner made in the turn of M1: its evidence cites the message
+    c.execute(
+        "INSERT INTO obligations (obligation_id, owner_id, creation_key, connection_id,"
+        " resource_id, kind, title, state, tentative, due_json, evidence_json, revision,"
+        " next_action, closure, receipt_id, created_at, updated_at, origin)"
+        " VALUES (?, ?, ?, ?, ?, 'other', 'SENTINEL-task title', 'active', 0, ?, ?, 1,"
+        " 'SENTINEL-task next', 'owner_verified', NULL, ?, ?, 'owner')",
+        (
+            f"obl_t{sfx}",
+            owner,
+            f"sha256:{91:032x}{ord(owner[-1]):032x}",
+            ctrl,
+            CTRL_CHAT,
+            json.dumps({"end": LATER, "zone": "Europe/Brussels", "label": "Friday"}),
+            json.dumps([reference(m1, "owner_command:chat:m1")]),
+            STAMP,
+            STAMP,
+        ),
+    )
+    c.execute(
+        "INSERT INTO chat_skills (owner_id, name, skill_id, description, body, version,"
+        " content_hash, turn_id, written_in_tainted_turn, created_at, updated_at)"
+        " VALUES (?, 'skill_m1', ?, 'SENTINEL-note d', 'SENTINEL-note b', 1, ?, 't', 0, ?, ?)",
+        (owner, f"sk_m1{sfx}", HASH, STAMP, STAMP),
+    )
+    c.execute(
+        "INSERT INTO chat_skill_derivations VALUES (?, ?, ?)", (owner, f"sk_m1{sfx}", f"event:{m1}")
+    )
+    c.execute("INSERT INTO fact_slots VALUES (?, 'ent_fw', 'plays', 1, ?)", (owner, STAMP))
+    c.execute(
+        "INSERT INTO fact_changes (fact_id, owner_id, subject_id, predicate, revision,"
+        " mutation_key, payload_hash, operation, observed_at, recorded_at, payload_json, erased)"
+        " VALUES (?, ?, 'ent_fw', 'plays', 1, ?, ?, 'assert', ?, ?, '{\"v\": 1}', 0)",
+        (f"fact_m1{sfx}", owner, f"m_fact_m1{sfx}", HASH, STAMP, STAMP),
+    )
+    c.execute("INSERT INTO fact_supports VALUES (?, ?, ?)", (owner, f"fact_m1{sfx}", m1))
+    # unsent notices of every template, in the states an erasure treats differently
+    for name, template, state, cites in (
+        ("ans_ready", "owner_answer", "ready", None),
+        ("ans_kns_m1", "owner_answer", "known_not_sent", m1),
+        ("rep_ready", "owner_reply", "ready", None),
+        ("rep_kns", "owner_reply", "known_not_sent", None),
+        ("rep_kns_m1", "owner_reply", "known_not_sent", m1),
+        ("brief_ready", "briefing", "ready", None),
+        ("item_awaiting", "briefing_item", "awaiting_approval", None),
+    ):
+        _action(c, owner, f"act_m_{name}{sfx}", "notify_owner", template, state, cites=cites)

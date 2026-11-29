@@ -250,8 +250,30 @@ def _memory_line(a: argparse.Namespace) -> str:
     if action == "show":
         return "/memory"
     line = f"/memory {action} {getattr(a, 'target', '') or ''}"
-    # `john memory forget <id> confirm` is the chat's exact confirm line (H5a, D3).
-    return f"{line} confirm" if action == "forget" and getattr(a, "confirm", None) else line
+    # `john memory forget <id> [messages] [confirm]` is the chat's own line (H5a D3, H5b): the
+    # words go through as typed, in the one order the grammar knows.
+    if action == "forget":
+        words = [w for w in (getattr(a, "confirm", None), getattr(a, "last", None)) if w]
+        return " ".join([line, *words])
+    return line
+
+
+MEMORY_FORGET_WORDS: tuple[tuple[str, ...], ...] = (
+    (),
+    ("confirm",),
+    ("messages",),
+    ("messages", "confirm"),
+)
+
+
+def _memory_words(a: argparse.Namespace) -> tuple[str, ...]:
+    return tuple(w for w in (getattr(a, "confirm", None), getattr(a, "last", None)) if w)
+
+
+def _answered(a: argparse.Namespace) -> bool:
+    """`--yes`, or a `confirm` word typed with the verb: the question is skipped. `messages` alone
+    only chooses the scope, so it is never an answer."""
+    return bool(getattr(a, "yes", False)) or "confirm" in _memory_words(a)
 
 
 def _mcp_line(a: argparse.Namespace) -> str:
@@ -455,7 +477,14 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     )
     memory.add_argument("target", nargs="?", help="the memory's ID, from `john memory`")
     memory.add_argument(
-        "confirm", nargs="?", choices=("confirm",), help="skip the question (forget only)"
+        "confirm",
+        nargs="?",
+        choices=("confirm", "messages"),
+        help="forget only: `messages` also erases the messages the note came from; `confirm` "
+        "skips the question",
+    )
+    memory.add_argument(
+        "last", nargs="?", choices=("confirm",), help="skip the question (after `messages`)"
     )
     memory.add_argument("--yes", action="store_true", help="skip the question (forget only)")
     memory.add_argument("--counts", action="store_true", help="numbers only, no text")
@@ -916,6 +945,13 @@ def _ask_builder(
         from pa.channel.confirmations import CliConfirmations, calendar_writers
         from pa.cli.ask import CliAsk
 
+        # The chat agent's `memory` tool forgets at once and `OwnerNotes.forget` writes the deletion
+        # record only when one is attached to the store; `open_world` opens the terminal's store
+        # without it. Attach it before the agent is built, so a forget in chat is recorded as in
+        # Telegram (H5b D5). None in fixture mode, without a keyring or when the record cannot be
+        # read: the tool then refuses a forget in personal mode instead of skipping the record.
+        if store.deletion_manifest is None:
+            store.deletion_manifest = _deletion_manifest(settings, secrets)
         deps, closer = factory(settings, owner, store, secrets)
         if deps is None:
             return None
@@ -1109,13 +1145,17 @@ def _dispatch(
         return _help(args, ui)
     if name == "sites" and (getattr(args, "allow_http", False) or args.every is not None):
         return _sites_with_options(args, settings, ui, seams, read)
-    if name == "memory" and args.action != "forget" and (args.confirm or args.yes):
-        # `confirm` and `--yes` answer a forget's question; on another action they would be
-        # silently ignored, so say so instead.
+    if name == "memory" and (
+        (args.action != "forget" and (args.confirm or args.last or args.yes))
+        or (args.action == "forget" and _memory_words(args) not in MEMORY_FORGET_WORDS)
+    ):
+        # `confirm`, `messages` and `--yes` belong to a forget's question; on another action, or in
+        # another order, they would be silently ignored, so say so instead.
         ui.error(
-            "`confirm` and `--yes` only go with `john memory forget <id>`.",
+            "`confirm`, `messages` and `--yes` only go with `john memory forget <id>`, as "
+            "`[messages] [confirm]`.",
             None,
-            ui.fix_copy("`john memory forget <id> confirm`"),
+            ui.fix_copy("`john memory forget <id> messages confirm`"),
         )
         return 2
     world = open_world(args, settings, ui, seams)
@@ -1154,7 +1194,9 @@ def _dispatch(
             line,
             read,
             interactive=_stdin_tty(seams),
-            assume_yes=bool(getattr(args, "yes", False)) or bool(getattr(args, "confirm", None)),
+            assume_yes=_answered(args)
+            if name == "memory"
+            else (bool(getattr(args, "yes", False)) or bool(getattr(args, "confirm", None))),
             remove_google_signin=bool(getattr(args, "remove_google_signin", False)),
         )
     finally:

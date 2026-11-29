@@ -310,6 +310,9 @@ class ErasureReach:
     manifest_lines: tuple[tuple[str, str, str], ...] = ()
     epoch_before: int | None = None
     named: tuple[str, ...] = ()
+    # Note IDs among the reached notes that are pinned (`owner_stated`): a pin never protects a
+    # note from the erasure of its source, so a preview of the combined scope names them.
+    pinned: frozenset[str] = frozenset()
 
     def count(self, store: ErasureStore) -> int:
         return len(self.identities.get(store, ()))
@@ -606,9 +609,18 @@ def _close(
     connection_id: str | None = None,
     note_id: str | None = None,
     history: Swept | None = None,
+    note_at: int = 1,
+    merge_history: bool = False,
 ) -> tuple[dict[ErasureStore, set[Identity]], dict[KeptReason, set[Identity]]]:
     """Follow the fan-out of the events in `plan` (and of the scope's own removal, for a note or a
-    connection) to a fixed point and return the identities per store."""
+    connection) to a fixed point and return the identities per store.
+
+    A note removed together with events (H5b) needs two things the other scopes do not: the note's
+    removal fires before the first event, so `note_at=0` puts it strictly before position 1 (the
+    trigger of an unsent reply and the trigger of an erased event reach a `known_not_sent` notice
+    in an order that decides its end state); and `merge_history` adds the history rows of every
+    other note the events delete to the removed note's own scrub-and-prune keys, which `history`
+    alone would hide."""
     owner = ctx.owner_id
     out: dict[ErasureStore, set[Identity]] = defaultdict(set)
     kept: dict[KeptReason, set[Identity]] = defaultdict(set)
@@ -829,7 +841,7 @@ def _close(
         at = event_refs[row["source_ref"]]
         note_first[row["note_id"]] = min(note_first.get(row["note_id"], at), at)
     if note_id is not None:
-        note_first[note_id] = 1
+        note_first[note_id] = note_at
     existing_notes = {
         r["note_id"]: r["kind"]
         for r in snap.chunked(
@@ -856,6 +868,16 @@ def _close(
     note_refs = {f"note:{n}": note_first[n] for n in existing_notes}
     if history is not None:
         history_keys: set[Identity] = set(history.keys)
+        if merge_history:
+            history_keys |= {
+                (int(r["seq"]),)
+                for r in snap.chunked(
+                    "SELECT seq FROM owner_note_history WHERE owner_id = ?"
+                    " AND note_id IN ({marks})",
+                    [n for n in note_first if n != note_id],
+                    before=(owner,),
+                )
+            }
     else:
         history_keys = {
             (int(r["seq"]),)
@@ -1090,7 +1112,9 @@ def _close(
         ob_first=ob_first,
         extras=extras,
         answer_touch=first_touch,
-        reply_touch=1 if (fired or note_id is not None) else _NEVER,
+        reply_touch=(
+            (note_at if note_id is not None else 1) if (fired or note_id is not None) else _NEVER
+        ),
         briefing_touch=1 if fired else _NEVER,
     )
     if connection_id is not None:
@@ -1320,6 +1344,66 @@ def reach_of_note(
             snap, ctx, plan, extras=ReachExtras(), note_id=note_id, history=rows_of_history
         )
     return _finish("note", plan, out, kept, epoch, ())
+
+
+def reach_of_note_sources(
+    conn: sqlite3.Connection,
+    ctx: TrustedContext,
+    note_id: str,
+    sources: Callable[[sqlite3.Connection], Sequence[str]],
+    *,
+    history: Callable[[sqlite3.Connection], Swept] | None,
+    after_first_select: Callable[[], None] | None = None,
+) -> ErasureReach:
+    """The reach of forgetting a note and then erasing the messages it came from (H5b): the note's
+    removal first (when it still exists), then `erase_event_body` on each of `sources` in order,
+    in one snapshot. `sources` selects the offered event IDs on the snapshot; `history` is the note
+    module's scrub-and-prune read (`None` for a note that is already gone, which has no removal).
+    `named` holds the sources, so `read_back` can tell a source stored since the preview. Writes
+    nothing."""
+    with Snapshot(conn, after_first_select) as snap:
+        exists = bool(
+            snap.all(
+                "SELECT note_id FROM owner_notes WHERE owner_id = ? AND note_id = ?",
+                (ctx.owner_id, note_id),
+            )
+        )
+        epoch = _epoch(snap, ctx)
+        swept = history(snap.conn) if exists and history is not None else None
+        named = [str(e) for e in sources(snap.conn)]
+        snap.selected()
+        plan = _plan_events(snap, ctx, named, skip_erased=False)
+        out, kept = _close(
+            snap,
+            ctx,
+            plan,
+            extras=ReachExtras(),
+            note_id=note_id if exists else None,
+            history=swept,
+            note_at=0,
+            merge_history=swept is not None,
+        )
+        reached = [n for s in _NOTE_STORE.values() for (n,) in out.get(s, ())]
+        pinned = {
+            r["note_id"]
+            for r in snap.chunked(
+                "SELECT note_id FROM owner_notes WHERE owner_id = ? AND source = 'owner_stated'"
+                " AND note_id IN ({marks})",
+                [str(n) for n in reached if n != note_id],
+                before=(ctx.owner_id,),
+            )
+        }
+    finished = _finish("note_sources", plan, out, kept, epoch, named)
+    return ErasureReach(
+        scope=finished.scope,
+        identities=finished.identities,
+        kept=finished.kept,
+        events=finished.events,
+        manifest_lines=finished.manifest_lines,
+        epoch_before=finished.epoch_before,
+        named=finished.named,
+        pinned=frozenset(pinned),
+    )
 
 
 def reach_of_connection(

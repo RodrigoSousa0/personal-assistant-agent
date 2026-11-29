@@ -1342,8 +1342,35 @@ gap = "AD-38 H5a part A, the contract commit (contract/h5a-erasure-views, merged
 
 [tasks."H5b"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
-status = "not_started"
-gap = "AD-38 H5b not started: forgetting a note does not offer to forget the owner message it came from (MEM-1 security finding M1)."
+status = "fixture_done"
+code = [
+  "src/pa/memory/notes.py",
+  "src/pa/db/erasure_reach.py",
+  "src/pa/ops/forget_preview.py",
+  "src/pa/ops/memory_view.py",
+  "src/pa/channel/owner_router.py",
+  "src/pa/channel/inbound.py",
+  "src/pa/channel/owner_text.py",
+  "src/pa/channel/result_lines.py",
+  "src/pa/agents/chat_tools.py",
+  "src/pa/cli/session.py",
+  "src/pa/cli/program.py",
+  "src/pa/cli/voice.py",
+]
+tests = [
+  "tests/integration/test_forget_note_sources.py",
+  "tests/integration/test_chat_forget_sources.py",
+  "tests/integration/forget_world.py",
+  "tests/integration/test_command_parity.py",
+  "tests/integration/test_telegram_memory_command.py",
+  "tests/integration/test_john_ask.py",
+  "tests/unit/test_owner_router.py",
+  "tests/unit/test_cli_voice.py",
+  "tests/unit/test_forget_preview_render.py",
+  "tests/unit/test_result_lines.py",
+  "tests/unit/test_owner_text_labels.py",
+]
+gap = "AD-38 H5b (branch slice/h5b-forget-note-sources, not yet integrated): forgetting a note that came from the owner's own chat messages offers erasing them. /memory forget <id> adds one offer line above its confirm line and its after-report repeats it (only when the note has an offered source); /memory forget <id> messages previews the combined act (reach_of_note_sources: one snapshot, the note's removal before event position 1 and the history keys of both sets, equal to the oracle store by store) with an also-built line naming other notes (pinned counted), profile lines, facts, skills, pages and tasks that go with the messages, and /memory forget <id> messages confirm runs OwnerNotes.forget, then erase_event_body per message (stopping at the first failure), one final checkpoint, and a read-back whose rescan reports a message stored since the preview. An owner message is offered only by structure (owner_chat_sources: the chat prefix, an owner turn, retained, not retracted). Telegram and the terminal (session y/N, john memory forget <id> messages [confirm] [--yes]) say the same; both new actions go out under forget_report. The chat memory tool refuses a forget in personal mode when no deletion record is attached (OwnerNotes.records_forgets), the terminal's ask builder attaches it (D5), and a chat forget of a note that came from a message adds one code-written record line pointing at the command; the tool's schema and description are byte-identical, so no local-model run is needed. KNOWN LIMIT (open question for the integration owner): erasing one message deletes every derivation row of every note that cites it (trigger 030), so a run that stops after the first message cannot be finished through the note; the report then says the rest is no longer tied to a note and points at /forget chat (STRANDED_LINE), and brief D3's premise that a forgotten note keeps its derivation rows holds only until the first message is erased (resolution therefore uses the note's forget or erase history row alone). NOT DONE: the held-tap forget (apply_edit, H1b) and the app's cards and routes (H1b)."
 
 [tasks."H6"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"

@@ -464,3 +464,52 @@ def test_the_report_prefixes_are_the_ones_the_renderer_writes() -> None:
         assert text.startswith(voice.REPORT_PREFIXES)
         reply = voice.reword_reply("forget_confirm", text, category="source_unavailable")
         assert reply.text == text
+
+
+# --- H5b: the offer line and the messages reports in the terminal ---------------------------
+
+OFFER_LINE = (
+    "It came from 2 of your messages, which stay stored. To see what erasing them too reaches, "
+    "send /memory forget #3fa2c1d0 messages."
+)
+MESSAGES_CONFIRM = "Send /memory forget #3fa2c1d0 messages confirm to do it."
+
+
+def test_the_offer_line_is_never_the_line_the_voice_drops() -> None:
+    """The note preview ends with the offer line and then the confirm line; the voice drops only
+    the confirm, so the terminal owner still reads how to see what erasing the messages reaches."""
+    preview = "\n".join([*PREVIEW_LINES[:-1], PREVIEW_LINES[-1], OFFER_LINE, CONFIRM_LINE])
+    reply = voice.reword_reply("memory_forget", preview)
+    assert reply.text.splitlines()[-1] == OFFER_LINE
+    assert CONFIRM_LINE not in reply.text
+
+
+def test_the_messages_preview_drops_only_its_confirm_line_and_its_reports_stay_whole() -> None:
+    preview = "\n".join(
+        [
+            "This forgets this note and erases the 2 messages of yours it came from. It reaches:",
+            "· messages: messages: 2; texts: 2",
+            "Also built on these messages, and erased with them: other notes 2 (1 pinned).",
+            "Not reached: backups made before now keep it until they rotate out.",
+            MESSAGES_CONFIRM,
+        ]
+    )
+    reply = voice.reword_reply("memory_forget", preview)
+    assert reply.text.splitlines() == preview.splitlines()[:-1]
+    assert "Also built on these messages" in reply.text
+    for report in (
+        "Not finished (source_unavailable): the note is forgotten; 1 of 2 messages erased; "
+        "1 still stored with what was built from them:\n· messages: messages: 1",
+        "Not finished (source_unavailable): 1 note still stored; nothing else changed.",
+    ):
+        shown = voice.reword_reply("memory", report, category="source_unavailable")
+        assert shown.marker is Marker.FAILED and shown.text == report
+    refusal = "Not done: this note did not come from a message of yours; /memory forget #a confirm."
+    assert voice.reword_reply("memory_forget", refusal, category="invalid_input").text == (
+        refusal.removeprefix("Not done: ")
+    )
+
+
+def test_the_help_of_memory_names_the_messages_word() -> None:
+    spec = next(c for c in voice.COMMANDS if c.name == "memory")
+    assert "/memory forget <id> messages" in spec.detail

@@ -95,6 +95,7 @@ from pa.channel.result_lines import (
     needs_confirmation_line,
     not_done,
     object_line,
+    source_stays_line,
     step_done_line,
     task_added_line,
     window_line,
@@ -125,7 +126,7 @@ from pa.memory.agenda import AgendaReader, split_text
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.digest import DigestEntry, matching_digest_items
 from pa.memory.feedback import FeedbackService
-from pa.memory.note_refs import SHORT_ID_CHARS, resolve_note_ref
+from pa.memory.note_refs import SHORT_ID_CHARS, resolve_note_ref, short_id
 from pa.memory.notes import NoteSource, OwnerNotes
 from pa.memory.notes import clean_text as clean_note_text
 from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime
@@ -1762,12 +1763,36 @@ async def _update_note(deps: ToolDeps, note: str, text: str) -> str:
     return "ok: already saved" if change.unchanged else "ok: updated"
 
 
+def _offered_sources(deps: ToolDeps, note_id: str) -> int:
+    """How many of the owner's own chat messages the note came from (one structural read). A store
+    that cannot be read adds no line; the forget the owner asked for still runs. Blocking."""
+    notes = deps.env.notes
+    try:
+        with notes.store.db.reader() as conn:
+            return len(notes.owner_sources(conn, deps.ctx.owner_id, note_id))
+    except sqlite3.Error:
+        return 0
+
+
 async def _forget_note(deps: ToolDeps, note: str) -> str:
     env, state = deps.env, deps.state
     note_id = await env.blocking(lambda: _note_id(deps, note))
     ref = f"note:{note_id}"
+    if not env.notes.records_forgets(deps.ctx):
+        # Personal data is never forgotten without the deletion record: a restored backup would
+        # bring the note back. Nothing changed, and the refusal is an ordinary tool result.
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE,
+            "the erasure record could not be opened, so nothing was forgotten",
+        )
+    offered = await env.blocking(lambda: _offered_sources(deps, note_id))
     gone = await env.blocking(lambda: env.notes.forget(deps.ctx, note_id, turn_id=state.turn_id))
     state.add_effect(object_line("forgot", gone.text, state.language))
+    if offered:
+        # The note is gone and the owner's own message it came from is not (H5b): the record line
+        # says so and gives the command that previews erasing it. The tool never erases a message,
+        # and what the model reads stays `ok: forgotten`.
+        state.add_effect(source_stays_line(short_id(note_id), state.language))
     state.forgot = True
     # The note is gone, so this reply must not cite it: a reply that cites a note that no longer
     # exists is not live, and "forget that" would erase the answer that says it was forgotten.
