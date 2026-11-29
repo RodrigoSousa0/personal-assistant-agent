@@ -81,6 +81,7 @@ class ErasureStore(StrEnum):
     HISTORY_ROWS = "history_rows"  # note history rows whose text goes
     CHAT_SKILLS = "chat_skills"
     SKILLS_SUSPENDED = "skills_suspended"
+    SKILL_VERSIONS = "skill_versions"  # every version citing an erased event: body and manifest go
     TASKS_REDACTED = "tasks_redacted"
     STEP_LABELS = "step_labels"
     RUN_OUTPUTS = "run_outputs"
@@ -116,7 +117,6 @@ class UncountedClass(StrEnum):
     EPOCH = "epoch"  # the context epoch counter itself
     REBUILT_CACHES = "rebuilt_caches"  # D10: buffers, preparations, ready pages, specialist output
     BOOKKEEPING = "bookkeeping"  # derivation rows, audit rows, full-text mirrors, cursors, jobs
-    CONNECTION_CANCEL = "connection_cancel"  # unsent actions aimed at a forgotten connection
     NOT_ERASURE = "not_erasure"  # fires on an update but erases nothing (workflow rules, FTS)
 
 
@@ -234,6 +234,7 @@ SPECS: dict[ErasureStore, _Spec] = {
     ),
     ErasureStore.CHAT_SKILLS: _Spec("chat_skills", ("skill_id",)),
     ErasureStore.SKILLS_SUSPENDED: _Spec("skill_pointers", ("name",), "active_version IS NOT NULL"),
+    ErasureStore.SKILL_VERSIONS: _Spec("skill_versions", ("name", "version"), "state <> 'erased'"),
     ErasureStore.TASKS_REDACTED: _Spec("obligations", ("obligation_id",), _TASK_PENDING),
     ErasureStore.STEP_LABELS: _Spec(
         "obligation_steps", ("step_id",), "kind = 'custom' AND label <> 'Source erased'"
@@ -243,7 +244,13 @@ SPECS: dict[ErasureStore, _Spec] = {
     ErasureStore.ANSWERS_CANCELLED: _Spec("actions", ("action_id",), "redacted = 0"),
     ErasureStore.COMMAND_REPLIES_CANCELLED: _Spec("actions", ("action_id",), "redacted = 0"),
     ErasureStore.BRIEFINGS_CANCELLED: _Spec("actions", ("action_id",), "redacted = 0"),
-    ErasureStore.ACTIONS_CANCELLED: _Spec("actions", ("action_id",), "redacted = 0"),
+    # Cancelled by an erasure (redacted) or by trigger 020 (a forgotten connection: not redacted):
+    # either way it must no longer be in a state a gateway may send.
+    ErasureStore.ACTIONS_CANCELLED: _Spec(
+        "actions",
+        ("action_id",),
+        "state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')",
+    ),
     ErasureStore.ACTIONS_REDACTED: _Spec("actions", ("action_id",), "redacted = 0"),
     ErasureStore.STAGED_COPIES: _Spec("sync_staged_events", ("batch_id", "ordinal")),
     ErasureStore.CALENDAR_SLOTS: _Spec(
@@ -345,7 +352,9 @@ class ReadBack:
 REACH_OF_TRIGGER: dict[str, ErasureStore | UncountedClass] = {
     # source_events.retention (17) and the other source_events update triggers
     "erase_memory_payloads": ErasureStore.FACTS,
-    "erase_skill_derivatives": ErasureStore.SKILLS_SUSPENDED,
+    # Also nulls skill_versions.body and the manifest (SKILL_VERSIONS) and deletes learning_events
+    # (named bookkeeping: rows that hold no text of their own).
+    "erase_skill_derivatives": ErasureStore.SKILL_VERSIONS,
     "erase_event_chunks": ErasureStore.CHUNKS,
     "erase_quarantine_rows": ErasureStore.QUARANTINE_ROWS,
     "erase_calendar_slots": ErasureStore.CALENDAR_SLOTS,
@@ -372,7 +381,7 @@ REACH_OF_TRIGGER: dict[str, ErasureStore | UncountedClass] = {
     "forget_connection_quarantine": ErasureStore.QUARANTINE_ROWS,
     "forget_connection_pages": ErasureStore.PAGES_ERASED,
     "retrieval_connection_invalidate": ErasureStore.EVIDENCE_INDEX_ROWS,
-    "cancel_actions_on_connection_change": UncountedClass.CONNECTION_CANCEL,
+    "cancel_actions_on_connection_change": ErasureStore.ACTIONS_CANCELLED,
     "principal_calendar_slots": ErasureStore.CALENDAR_SLOTS,
     # source_retractions insert (the mail filter's retractions; not a forget scope)
     "retract_event_derivatives": ErasureStore.EVIDENCE_INDEX_ROWS,
@@ -510,21 +519,34 @@ def _plan_events(
             by_chat[chat].append(obligation_id)
         for cited in item.cited:
             by_cite[cited].append(obligation_id)
-    derived: dict[str, list[str]] = {}
-    for row in to_run:
+
+    def research_of(obligation_ids: Iterable[str]) -> list[str]:
         found: list[str] = []
-        chat = (row["connection_id"], row["resource_id"])
-        for obligation_id in dict.fromkeys([*by_chat.get(chat, []), *by_cite[row["event_id"]]]):
+        for obligation_id in dict.fromkeys(obligation_ids):
             for revision in range(1, reached[obligation_id].revision + 1):
                 _, search_id, read_id = research_event_ids(ctx.owner_id, obligation_id, revision)
                 found.extend((search_id, read_id))
-        derived[row["event_id"]] = found
+        return found
+
+    # Worked out once per chat (and per cited event), not once per event: a chat of thousands of
+    # messages reaches the same few obligations.
+    per_chat = {chat: research_of(ids) for chat, ids in by_chat.items()}
+    per_cite = {event: research_of(ids) for event, ids in by_cite.items()}
+    derived: dict[str, list[str]] = {}
+    for row in to_run:
+        chat = (row["connection_id"], row["resource_id"])
+        own = per_cite.get(row["event_id"], [])
+        found = per_chat.get(chat, [])
+        derived[row["event_id"]] = [*found, *own] if own else found
+    wanted_research = {e for ids in per_chat.values() for e in ids} | {
+        e for ids in per_cite.values() for e in ids
+    }
     staged_rows: dict[str, sqlite3.Row] = {
         r["event_id"]: r
         for r in snap.chunked(
             f"SELECT {_EVENT_COLUMNS} FROM source_events WHERE owner_id = ?"  # noqa: S608
             " AND event_id IN ({marks})",
-            [e for ids in derived.values() for e in ids],
+            sorted(wanted_research),
             before=(ctx.owner_id,),
         )
     }
@@ -861,6 +883,22 @@ def _close(
         before=(owner,),
     ):
         out[ErasureStore.CHAT_SKILLS].add((row["skill_id"],))
+    out[ErasureStore.SKILL_VERSIONS].update(
+        _pending(
+            snap,
+            ctx,
+            SPECS[ErasureStore.SKILL_VERSIONS],
+            {
+                (r["name"], r["version"])
+                for r in snap.chunked(
+                    "SELECT DISTINCT name, version FROM skill_version_support WHERE owner_id = ?"
+                    " AND source_event_id IN ({marks})",
+                    fired_ids,
+                    before=(owner,),
+                )
+            },
+        )
+    )
     for row in snap.chunked(
         "SELECT DISTINCT p.name FROM skill_pointers p JOIN skill_version_support s"
         " ON s.owner_id = p.owner_id AND s.name = p.name AND s.version = p.active_version"
@@ -1055,7 +1093,30 @@ def _close(
         reply_touch=1 if (fired or note_id is not None) else _NEVER,
         briefing_touch=1 if fired else _NEVER,
     )
+    if connection_id is not None:
+        # Trigger 020: the connection's own unsent actions are cancelled (not redacted) when it is
+        # forgotten, and that comes before any erasure trigger touches them.
+        cancelled = {
+            (r["action_id"],)
+            for r in snap.all(
+                "SELECT action_id FROM actions WHERE owner_id = ? AND target_connection_id = ?"
+                " AND state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')",
+                (owner, connection_id),
+            )
+        }
+        for store in _ACTION_STORES:
+            out[store] -= cancelled
+        out[ErasureStore.ACTIONS_CANCELLED] |= cancelled
     return out, kept
+
+
+_ACTION_STORES = (
+    ErasureStore.ANSWERS_CANCELLED,
+    ErasureStore.COMMAND_REPLIES_CANCELLED,
+    ErasureStore.BRIEFINGS_CANCELLED,
+    ErasureStore.ACTIONS_CANCELLED,
+    ErasureStore.ACTIONS_REDACTED,
+)
 
 
 def _bucket(template: str | None) -> ErasureStore:

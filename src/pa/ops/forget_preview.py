@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 
 from pa.core.clock import to_owner_local
 from pa.core.ids import ConnectionId
-from pa.core.models import TrustedContext
+from pa.core.models import RuntimeMode, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.erasure_reach import (
     ErasureReach,
@@ -42,6 +42,7 @@ from pa.db.erasure_reach import (
 from pa.db.retention import chat_event_ids, erase_chat
 from pa.db.store import Store
 from pa.memory.conversation import owner_chat_event_ids, sweep_owner_turns
+from pa.memory.evidence import require_owner_channel
 from pa.memory.owner_profile import sweep_owner_answers, sweep_profile_pages
 from pa.ops.backup import BACKUP_KEEP
 from pa.ops.deletion_manifest import EntryKind
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
 # written under this limit itself so `clip_reply` never cuts its confirm line.
 PREVIEW_LIMIT = 1400
 CONFIRM_CHAT = "Send /forget chat confirm to do it."
+AGAIN_CHAT = "Send /forget chat confirm again to finish."
 
 
 class ScopeKind(StrEnum):
@@ -170,15 +172,18 @@ class ForgetOutcome:
         return self.read_back.left if self.read_back is not None else {}
 
     @property
-    def erased_messages(self) -> int:
+    def erased_messages(self) -> int | None:
+        """Messages erased, as read back; `None` when the read-back did not run (nothing is then
+        known) or for a scope that has no messages to count (a note)."""
+        if self.read_back is None or self.preview.kind is ScopeKind.NOTE:
+            return None
         total = self.preview.count(ErasureStore.MESSAGES)
         return max(0, total - self.left.get(ErasureStore.MESSAGES, 0))
 
     @property
     def complete(self) -> bool:
-        return (
-            self.failure is None and self.read_back is not None and self.read_back.clean
-        ) or self.preview.empty
+        """Finished and read back clean. Without a read-back nothing is claimed."""
+        return self.failure is None and self.read_back is not None and self.read_back.clean
 
 
 # --- the scope functions -------------------------------------------------------------------------
@@ -196,7 +201,8 @@ def _read(store: Store, compute: Callable[[sqlite3.Connection], ErasureReach]) -
 
 def _lines_to_write(store: Store, ctx: TrustedContext, reach: ErasureReach) -> int:
     """How many of the revisions the erasure lists would add a line to the deletion record. A read
-    of the file, after the snapshot has ended; the manifest is never attached or appended to."""
+    of the file, after the snapshot has ended; the manifest is never attached or appended to, and
+    `would_append` writes nothing (not even the high-water mark)."""
     manifest = store.deletion_manifest
     if manifest is None:
         return 0
@@ -219,22 +225,28 @@ def _preview(
     now: datetime,
 ) -> ErasurePreview:
     counts = dict(reach.counts)
-    if kind is ScopeKind.NOTE:
-        state = ManifestState.AT_CONFIRM
-        manifest = store.deletion_manifest
-        if manifest is not None and reach.count(ErasureStore.NOTES):
-            # Only the identity line: each source event's text line needs the note's text, which a
-            # preview never reads. The confirm lists those too.
-            digest = manifest.note_digest(ctx.owner_id, scope.note_id or "")
-            if manifest.would_append([(EntryKind.NOTE_FORGOTTEN, digest)]):
-                counts[ErasureStore.MANIFEST_LINES] = 1
-    elif store.deletion_manifest is None:
-        state = ManifestState.AT_NEXT_START
-    else:
-        state = ManifestState.NOW
-        lines = _lines_to_write(store, ctx, reach)
-        if lines:
-            counts[ErasureStore.MANIFEST_LINES] = lines
+    state = ManifestState.AT_NEXT_START
+    try:
+        if kind is ScopeKind.NOTE:
+            state = ManifestState.AT_CONFIRM
+            manifest = store.deletion_manifest
+            if manifest is not None and reach.count(ErasureStore.NOTES):
+                # Only the identity line: each source event's text line needs the note's text,
+                # which a preview never reads. The confirm lists those too.
+                digest = manifest.note_digest(ctx.owner_id, scope.note_id or "")
+                if manifest.would_append([(EntryKind.NOTE_FORGOTTEN, digest)]):
+                    counts[ErasureStore.MANIFEST_LINES] = 1
+        elif store.deletion_manifest is not None:
+            lines = _lines_to_write(store, ctx, reach)
+            state = ManifestState.NOW
+            if lines:
+                counts[ErasureStore.MANIFEST_LINES] = lines
+    except PaError:
+        # An unreadable record must not stop a forget: the erasure runs first and records after
+        # (`reconcile_manifest` repairs), so the preview says the lines come at the next start.
+        counts.pop(ErasureStore.MANIFEST_LINES, None)
+        if kind is not ScopeKind.NOTE:
+            state = ManifestState.AT_NEXT_START
     return ErasurePreview(
         kind=kind,
         counts=counts,
@@ -247,8 +259,13 @@ def _preview(
 
 
 def _note_reach(
-    ctx: TrustedContext, notes: OwnerNotes, note_id: str
+    store: Store, ctx: TrustedContext, notes: OwnerNotes, note_id: str
 ) -> Callable[[sqlite3.Connection], ErasureReach]:
+    """The note's reach, after two checks: an owner channel, and `notes` belongs to `store` (a
+    preview read from one database must not be followed by a forget in another)."""
+    require_owner_channel(ctx)
+    if notes.store is not store:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the notes belong to a different store")
     return lambda conn: reach_of_note(
         conn,
         ctx,
@@ -279,6 +296,7 @@ def preview_forget_chat(
 ) -> ErasurePreview:
     """`/forget chat`: every retained owner chat message and what is built from it, plus the two
     owner-wide sweeps `forget_chat` runs even when there is no message left."""
+    require_owner_channel(ctx)
     reach = _forget_chat_reach(store, ctx)
     return _preview(
         store,
@@ -314,6 +332,7 @@ def preview_erase_chat(
 ) -> ErasurePreview:
     """`john sources exclude <chat> --forget` for one connection: every retained message of the
     chat (`erase_chat`) and what is built from it."""
+    require_owner_channel(ctx)
     reach = _erase_chat_reach(store, ctx, chat)
     scope = ErasureScope(ScopeKind.CHAT_OF_SOURCE, chat.connection_id, chat.resource_id)
     return _preview(
@@ -331,9 +350,10 @@ def preview_forget_note(
     now: datetime | None = None,
 ) -> ErasurePreview:
     """Forgetting one note. An unknown note is `invalid_input`, as `OwnerNotes.forget` says. `notes`
-    gives the history selections `forget` itself uses (`pa.memory.notes` is a chat module and this
-    one must not import it)."""
-    reach = _read(store, _note_reach(ctx, notes, note_id))
+    gives the history selections `forget` itself uses and must belong to `store`; this module does
+    not import `pa.memory.notes`, which `tests/policy/test_evaluation_closure.py` keeps out of
+    what `pa.evaluation` reaches."""
+    reach = _read(store, _note_reach(store, ctx, notes, note_id))
     return _preview(
         store,
         ctx,
@@ -355,6 +375,7 @@ def preview_forget_connection(
 ) -> ErasurePreview:
     """Forgetting a connection (`set_connection_state(..., FORGOTTEN)`). A reader only: no command
     runs it (D6)."""
+    require_owner_channel(ctx)
     reach = _read(store, lambda conn: reach_of_connection(conn, ctx, connection_id))
     return _preview(
         store,
@@ -385,19 +406,20 @@ def _run(
     rescan: Callable[[sqlite3.Connection], list[str]] | None,
     clock: Callable[[], datetime],
 ) -> ForgetOutcome:
+    """Run the unchanged erasure, then read back. The erasure runs even when the preview found
+    nothing: it is idempotent and ends with the WAL scrub, which a retry after a failure needs even
+    if every row is already gone. The preview only feeds the report."""
     failure: ErrorCategory | None = None
-    if not preview.empty:
-        try:
-            erase()
-        except (PaError, sqlite3.Error) as exc:
-            failure = _failure_of(exc)
+    try:
+        erase()
+    except (PaError, sqlite3.Error) as exc:
+        failure = _failure_of(exc)
     back: ReadBack | None = None
-    if not preview.empty:
-        try:
-            with store.db.reader() as conn:
-                back = read_back(conn, ctx, reach, rescan=rescan)
-        except sqlite3.Error:
-            failure = failure or ErrorCategory.SOURCE_UNAVAILABLE
+    try:
+        with store.db.reader() as conn:
+            back = read_back(conn, ctx, reach, rescan=rescan)
+    except sqlite3.Error:
+        failure = failure or ErrorCategory.SOURCE_UNAVAILABLE
     if failure is None and back is not None and back.left:
         failure = ErrorCategory.VERIFIER_FAILED  # something the erasure should have changed stands
     return ForgetOutcome(preview, back, failure, clock())
@@ -413,6 +435,7 @@ def forget_chat_checked(
 ) -> ForgetOutcome:
     """`/forget chat confirm`: preview again (a message stored since the ask is erased and
     counted), run `OwnerProfile.forget_chat` unchanged, read back."""
+    require_owner_channel(ctx)
     reach = _forget_chat_reach(store, ctx)
     preview = _preview(
         store, ctx, reach, ScopeKind.CHAT, ErasureScope(ScopeKind.CHAT), held, clock()
@@ -438,6 +461,7 @@ def erase_chat_checked(
 ) -> ForgetOutcome:
     """`john sources exclude <chat> --forget` for one connection: preview again, `erase_chat`
     unchanged, read back."""
+    require_owner_channel(ctx)
     reach = _erase_chat_reach(store, ctx, chat)
     scope = ErasureScope(ScopeKind.CHAT_OF_SOURCE, chat.connection_id, chat.resource_id)
     preview = _preview(store, ctx, reach, ScopeKind.CHAT_OF_SOURCE, scope, held, clock())
@@ -464,8 +488,16 @@ def forget_note_checked(
     held: Held | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> ForgetOutcome:
-    """A note forget: preview again, `OwnerNotes.forget` unchanged, read back."""
-    reach = _read(store, _note_reach(ctx, notes, note_id))
+    """A note forget: preview again, `OwnerNotes.forget` unchanged, read back. Personal data is
+    never forgotten without the deletion record (a restored backup would bring the note back), so
+    in personal mode with no manifest attached this refuses before anything changes, as the memory
+    view's `_NO_MANIFEST` does."""
+    if ctx.mode is RuntimeMode.PERSONAL and store.deletion_manifest is None:
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE,
+            "the erasure record could not be opened, so nothing was forgotten",
+        )
+    reach = _read(store, _note_reach(store, ctx, notes, note_id))
     scope = ErasureScope(ScopeKind.NOTE, note_id=note_id)
     preview = _preview(store, ctx, reach, ScopeKind.NOTE, scope, held, clock())
     return _run(
@@ -526,7 +558,7 @@ _GROUPS: tuple[tuple[str, tuple[tuple[ErasureStore, str], ...]], ...] = (
             (ErasureStore.DIGEST_LINES_SHARED, "shared digests"),
             (ErasureStore.HISTORY_ROWS, "history rows"),
             (ErasureStore.FACTS, "facts"),
-            (ErasureStore.ALIASES, "names"),
+            (ErasureStore.ALIASES, "handles"),
             (ErasureStore.PAGES_ERASED, "pages"),
             (ErasureStore.CHAT_SKILLS, "skills I wrote"),
             (ErasureStore.SKILLS_SUSPENDED, "skills off"),
@@ -589,29 +621,41 @@ _HEADS = {
     ScopeKind.CONNECTION: "This forgets this connection and everything from it. It reaches:",
 }
 
-_REASONS = {
-    ErrorCategory.SOURCE_UNAVAILABLE: "the store could not finish",
+# Lines are dropped, when a report has to be cut, in this order: the least consequential group
+# first (search entries and caches), the ones an owner cares most about (tasks, unsent answers,
+# trusted sites, the deletion record) last.
+_RANK = {
+    "search": 0,
+    "chat": 1,
+    "messages": 2,
+    "memory": 3,
+    "tasks": 4,
+    "unsent": 5,
+    "sites": 6,
 }
+_MANIFEST_RANK = 7
+
+Line = tuple[int, str]
 
 
-def _store_lines(counts: Mapping[ErasureStore, int]) -> list[str]:
-    lines: list[str] = []
-    for _, members in _GROUPS:
+def _store_lines(counts: Mapping[ErasureStore, int]) -> list[Line]:
+    lines: list[Line] = []
+    for head, members in _GROUPS:
         parts = [f"{label}: {counts[store]}" for store, label in members if counts.get(store, 0)]
         if parts:
-            lines.append("· " + "; ".join(parts))
+            lines.append((_RANK[head], "· " + "; ".join(parts)))
     return lines
 
 
-def _manifest_line(preview: ErasurePreview) -> str | None:
+def _manifest_line(preview: ErasurePreview) -> Line | None:
     lines = preview.counts.get(ErasureStore.MANIFEST_LINES, 0)
     if not lines and preview.manifest is ManifestState.NOW:
         return None
     word = _MANIFEST_WORDS[preview.manifest]
     unit = "notes" if preview.kind is ScopeKind.NOTE else "messages"
     if lines:
-        return f"· deletion record: {lines} {unit} {word}"
-    return f"· deletion record: {word}"
+        return (_MANIFEST_RANK, f"· deletion record: {lines} {unit} {word}")
+    return (_MANIFEST_RANK, f"· deletion record: {word}")
 
 
 def _kept_line(kept: Mapping[KeptReason, int]) -> str | None:
@@ -629,17 +673,26 @@ def _not_reached_line(preview: ErasurePreview) -> str:
     return "Not reached: " + "; ".join(parts) + "."
 
 
-def _fit(head: list[str], store_lines: list[str], tail: list[str], limit: int) -> str:
-    """Join the lines under `limit`: whole store lines go from the bottom of the store list and one
-    line says how many; the head and the tail (kept, not reached, confirm) never go."""
-    shown = list(store_lines)
+def _fit(head: list[str], lines: list[Line], tail: list[str], limit: int) -> str:
+    """Join the lines under `limit`. The head and the tail (kept, not reached, confirm or again)
+    always stay; whole store lines go, least consequential first, and one line says how many. A
+    head and tail that cannot fit are a programming error, so this raises rather than return more
+    than the limit."""
+    if len("\n".join([*head, *tail])) > limit:
+        raise ValueError("the fixed lines of a forget report do not fit its limit")
+    shown = list(range(len(lines)))
+    drop_order = iter(sorted(range(len(lines)), key=lambda i: (lines[i][0], -i)))
     while True:
-        dropped = len(store_lines) - len(shown)
-        mid = shown + ([f"+{dropped} more lines not shown"] if dropped else [])
+        dropped = len(lines) - len(shown)
+        mid = [lines[i][1] for i in shown] + (
+            [f"+{dropped} more lines not shown"] if dropped else []
+        )
         text = "\n".join([*head, *mid, *tail])
-        if len(text) <= limit or not shown:
+        if len(text) <= limit:
             return text
-        shown.pop()
+        if not shown:
+            raise ValueError("a forget report does not fit its limit even with every line cut")
+        shown.remove(next(drop_order))
 
 
 def render_preview(
@@ -647,10 +700,10 @@ def render_preview(
 ) -> str:
     """The preview as the owner reads it: a head, one line per store group above zero, the kept
     line, the not-reached line, and the confirm line (`CONFIRM_CHAT` for `/forget chat`)."""
-    store_lines = _store_lines(preview.counts)
+    lines = _store_lines(preview.counts)
     manifest = _manifest_line(preview)
     if manifest:
-        store_lines.append(manifest)
+        lines.append(manifest)
     tail = [line for line in (_kept_line(preview.kept), _not_reached_line(preview)) if line]
     tail_confirm = (
         confirm
@@ -659,7 +712,7 @@ def render_preview(
     )
     if tail_confirm:
         tail.append(tail_confirm)
-    return _fit([_HEADS[preview.kind]], store_lines, tail, limit)
+    return _fit([_HEADS[preview.kind]], lines, tail, limit)
 
 
 def _erased_counts(outcome: ForgetOutcome) -> dict[ErasureStore, int]:
@@ -669,59 +722,68 @@ def _erased_counts(outcome: ForgetOutcome) -> dict[ErasureStore, int]:
     return counts
 
 
-def _still_lines(outcome: ForgetOutcome) -> list[str]:
-    back = outcome.read_back
-    if back is None:
-        return []
-    return _store_lines(back.left)
+_NOTE_STORES = (ErasureStore.NOTES, ErasureStore.PROFILE_LINES, ErasureStore.DIGEST_LINES)
 
 
 def render_outcome(
-    outcome: ForgetOutcome, confirm: str | None = None, *, limit: int = PREVIEW_LIMIT
+    outcome: ForgetOutcome, again: str | None = None, *, limit: int = PREVIEW_LIMIT
 ) -> str:
-    """The after-report: what was erased (counts, then the day in Europe/Brussels), what was read
-    back, what is left and why, and, when it did not finish, how to finish."""
+    """The after-report. Only what the read-back saw is stated: what was erased (counts, then the
+    day in Europe/Brussels), what is left and why, and, when it did not finish, how to finish
+    (`again`, the command that runs the forget once more; `AGAIN_CHAT` for `/forget chat`). When
+    the read-back did not run, it says so and prints no number."""
     preview = outcome.preview
     day = to_owner_local(outcome.finished_at).date().isoformat()
-    again = (
-        confirm
-        if confirm is not None
-        else (CONFIRM_CHAT if preview.kind is ScopeKind.CHAT else None)
+    again_line = (
+        again if again is not None else (AGAIN_CHAT if preview.kind is ScopeKind.CHAT else None)
     )
-    again_line = f"{again.removesuffix(' to do it.')} again to finish." if again else None
-    if preview.empty:
-        return f"Nothing was stored that this reaches, so nothing changed. ({day})"
     back = outcome.read_back
-    head: list[str]
+    not_reached = _not_reached_line(preview)
+    if back is None:
+        why = f" ({outcome.failure.value})" if outcome.failure is not None else ""
+        head = [
+            f"Could not check afterwards{why}, so I cannot say what was erased "
+            "or what is still stored."
+        ]
+        return _fit(head, [], [not_reached, *([again_line] if again_line else [])], limit)
+    if outcome.failure is None and preview.empty and back.clean:
+        return f"Nothing was stored that this reaches, so nothing changed. ({day})"
+    note = preview.kind is ScopeKind.NOTE
     tail: list[str] = []
     if outcome.failure is None:
-        head = [f"Erased on {day}:"]
+        head = [f"Forgot 1 note on {day}:" if note else f"Erased on {day}:"]
         body = _store_lines(_erased_counts(outcome))
         manifest = _manifest_line(preview)
         if manifest:
             body.append(manifest)
     else:
-        total = preview.count(ErasureStore.MESSAGES)
-        still = outcome.left.get(ErasureStore.MESSAGES, 0)
-        body = _still_lines(outcome)
-        head = [
-            f"Not finished ({outcome.failure.value}): {total - still} of {total} messages "
-            f"erased; {still} still stored" + (" with what was built from them:" if body else ".")
-        ]
-    if back is not None:
-        if back.stored_since_preview:
-            tail.append(f"{back.stored_since_preview} messages arrived meanwhile and are stored.")
-        elif outcome.failure is None and not back.left:
-            tail.append("Checked afterwards: nothing of it is left.")
-        kept = _kept_line(back.kept)
-        if kept:
-            tail.append(kept)
-        if back.epoch_moved is False:
-            tail.append("Prepared work was not set aside as expected.")
-    tail.append(_not_reached_line(preview))
-    if again_line and (
-        outcome.failure is not None or (back is not None and back.stored_since_preview)
-    ):
+        body = _store_lines(back.left)
+        built = " with what was built from {}:" if body else "."
+        if note:
+            first = (
+                "1 note still stored"
+                if any(s in back.left for s in _NOTE_STORES)
+                else ("the note is gone")
+            )
+            head = [f"Not finished ({outcome.failure.value}): {first}" + built.format("it")]
+        else:
+            total = preview.count(ErasureStore.MESSAGES)
+            still = outcome.left.get(ErasureStore.MESSAGES, 0)
+            head = [
+                f"Not finished ({outcome.failure.value}): {total - still} of {total} messages "
+                f"erased; {still} still stored" + built.format("them")
+            ]
+    if back.stored_since_preview and not note:
+        tail.append(f"{back.stored_since_preview} messages arrived meanwhile and are stored.")
+    elif outcome.failure is None and not back.left:
+        tail.append("Checked afterwards: everything listed above is gone.")
+    kept = _kept_line(back.kept)
+    if kept:
+        tail.append(kept)
+    if back.epoch_moved is False:
+        tail.append("Prepared work was not set aside as expected.")
+    tail.append(not_reached)
+    if again_line and (outcome.failure is not None or back.stored_since_preview):
         tail.append(again_line)
     return _fit(head, body, tail, limit)
 

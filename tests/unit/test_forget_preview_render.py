@@ -101,23 +101,85 @@ def test_the_worst_case_fits_and_clip_reply_returns_it_unchanged(name: str, text
     assert clip_reply(text) == text, name
 
 
-def test_a_tiny_limit_drops_whole_store_lines_and_keeps_the_head_the_tail_and_the_confirm() -> None:
-    """Item 18: with a tiny injected limit the head, the not-reached line and the confirm line
-    stay, whole store lines go from the bottom, and the cut says how many."""
+def test_a_tiny_limit_drops_whole_store_lines_least_consequential_first() -> None:
+    """Item 18 and review 9: with a tiny injected limit the head, the kept and not-reached lines
+    and the confirm line stay; whole store lines go, search entries and caches before tasks,
+    unsent answers and sites; and the cut says how many."""
     preview = full_preview(fp.ScopeKind.CHAT, fp.ManifestState.NOW)
     plain = fp.render_preview(preview).split("\n")
     store_lines = [line for line in plain if line.startswith("·")]
-    text = fp.render_preview(preview, limit=700)
+    # the order the groups are written in, and how consequential each is (low goes first)
+    ranks = [2, 1, 0, 3, 4, 5, 6, 7]  # messages, chat, search, memory, tasks, unsent, sites, record
+    assert len(store_lines) == len(ranks)
+    text = fp.render_preview(preview, limit=950)
     lines = text.split("\n")
     assert lines[0] == plain[0]  # the head
     assert lines[-1] == fp.CONFIRM_CHAT
     assert any(line.startswith("Not reached:") for line in lines)
-    kept_store_lines = [line for line in lines if line.startswith("·")]
-    assert kept_store_lines == store_lines[: len(kept_store_lines)]  # a prefix: the bottom went
-    dropped = len(store_lines) - len(kept_store_lines)
-    assert dropped > 0
-    assert f"+{dropped} more lines not shown" in lines
-    assert len(text) <= 700
+    dropped = [i for i, line in enumerate(store_lines) if line not in lines]
+    kept = [i for i, line in enumerate(store_lines) if line in lines]
+    assert dropped and kept
+    assert f"+{len(dropped)} more lines not shown" in lines
+    assert len(text) <= 950
+    assert max(ranks[i] for i in dropped) < min(ranks[i] for i in kept)
+    assert ranks.index(0) in dropped  # the search line is the first to go
+
+
+def test_a_fixed_part_that_cannot_fit_is_a_programming_error() -> None:
+    """Review 9: `_fit` never returns more than the limit; a head and tail that do not fit raise."""
+    preview = full_preview(fp.ScopeKind.CHAT, fp.ManifestState.NOW)
+    with pytest.raises(ValueError, match="do not fit"):
+        fp.render_preview(preview, limit=100)
+
+
+def test_every_confirm_and_again_string_fits_in_the_worst_case() -> None:
+    """Review 9: the confirm and again strings the code passes, and the longest a transport might
+    build for a note, fit beside the worst-case preview and after-report of every scope."""
+    strings = [
+        fp.CONFIRM_CHAT,
+        fp.AGAIN_CHAT,
+        "Send /memory forget abcdef12 confirm to do it.",
+        "Send /memory forget abcdef12 confirm again to finish.",
+        "Send john sources exclude <chat> --forget --yes to do it.",
+    ]
+    for kind in fp.ScopeKind:
+        for state in fp.ManifestState:
+            preview = full_preview(kind, state)
+            for text in strings:
+                assert len(fp.render_preview(preview, text)) <= fp.PREVIEW_LIMIT
+                worst = outcome(
+                    preview,
+                    failure=ErrorCategory.VERIFIER_FAILED,
+                    left={s: BIG for s in ErasureStore},
+                    stray=BIG,
+                )
+                assert len(fp.render_outcome(worst, text)) <= fp.PREVIEW_LIMIT
+
+
+def test_a_report_without_a_read_back_prints_no_number_and_a_note_report_no_message_count() -> None:
+    """Review 1: an outcome whose read-back did not run says it could not check; a note outcome
+    speaks of one note, in the past tense, and never of messages."""
+    preview = full_preview(fp.ScopeKind.CHAT, fp.ManifestState.NOW)
+    unchecked = fp.ForgetOutcome(preview, None, None, NOW)
+    text = fp.render_outcome(unchecked)
+    assert text.startswith("Could not check afterwards,")
+    assert unchecked.erased_messages is None and not unchecked.complete
+    assert "9999999" not in text.split("Not reached:")[0]
+    note = fp.ErasurePreview(
+        fp.ScopeKind.NOTE,
+        {ErasureStore.NOTES: 1, ErasureStore.HISTORY_ROWS: 25},
+        {},
+        (fp.NotReached.BACKUPS,),
+        fp.ManifestState.AT_CONFIRM,
+        NOW,
+    )
+    done = fp.render_outcome(outcome(note, failure=None, left={}))
+    assert done.startswith("Forgot 1 note on 2026-11-28:") and "messages" not in done
+    failed = fp.render_outcome(
+        outcome(note, failure=ErrorCategory.STALE_REVISION, left={ErasureStore.NOTES: 1})
+    )
+    assert failed.startswith("Not finished (stale_revision): 1 note still stored")
+    assert "messages" not in failed.split("Not reached:")[0]
 
 
 def test_the_preview_is_the_same_text_whatever_the_minimal_replies_setting(
@@ -147,9 +209,9 @@ def test_only_stores_above_zero_are_named_and_an_empty_preview_says_so() -> None
     assert "listed at the next start" in text
     empty = fp.ErasurePreview(fp.ScopeKind.CHAT, {}, {}, (), fp.ManifestState.AT_NEXT_START, NOW)
     assert empty.empty
-    assert fp.render_outcome(fp.ForgetOutcome(empty, None, None, NOW)).startswith(
-        "Nothing was stored"
-    )
+    assert fp.render_outcome(
+        fp.ForgetOutcome(empty, ReadBack({}, {}, 0, None), None, NOW)
+    ).startswith("Nothing was stored")
 
 
 def test_the_app_models_are_closed_names_and_integers() -> None:

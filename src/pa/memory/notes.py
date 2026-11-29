@@ -199,6 +199,11 @@ class OwnerNotes:
         self._store = store
         self._clock = clock
 
+    @property
+    def store(self) -> Store:
+        """The store these notes live in (the forget preview checks it is the one it reads)."""
+        return self._store
+
     # --- writes ----------------------------------------------------------------------------
 
     def save(

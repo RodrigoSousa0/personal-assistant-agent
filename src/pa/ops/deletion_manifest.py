@@ -351,6 +351,7 @@ class DeletionManifest:
         self._tip_chain = ""
         self._ours_chained = False
         self._holding_lock = False
+        self._reading_only = False  # `would_append`: a read that never writes the mark
         self._chained_any = False
         self._torn_bytes = b""
         self._chained_connections: set[str] = set()
@@ -667,7 +668,11 @@ class DeletionManifest:
         file as it stands, which the forget preview uses to promise only lines that will be
         written."""
         with self._lock:
-            self._refresh()
+            self._reading_only = True  # a refresh must not write the high-water mark
+            try:
+                self._refresh()
+            finally:
+                self._reading_only = False
             return not all(digest in self._usable.get(kind, ()) for kind, digest in items)
 
     def record_chat_skill_removed(self, owner_id: str, skill_id: str, now: datetime) -> bool:
@@ -941,6 +946,7 @@ class DeletionManifest:
         needs one is not off until the next append."""
         if (
             self.read_only
+            or self._reading_only
             or self._mark_store is None
             or mark is not None
             or head is None

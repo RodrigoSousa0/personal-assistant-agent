@@ -823,6 +823,23 @@ scope × store table with the preview count and the oracle count side by side; t
 - **Failure cases covered / not covered:** all in the brief's list; not covered: the minimal-replies path through the transports (part C).
 - **Limitations:** unsent actions aimed at a forgotten connection (trigger 020) are a named uncounted class; the firing order inside one erasure is replayed in memory and confirmed by the oracle on the world; within a provider object revision order is assumed to be update order; task titles and due labels are compared inside SQL to decide "will change", never returned; `pa.db.erasure_reach` repeats the `pa_research:` prefix (a test pins it).
 
+#### Review fixes (Part B1, second commit)
+
+- **1 No "erased" without a read-back:** `render_outcome` says "Could not check afterwards" and prints no number when the read-back did not run; `erased_messages` is `None` then and for a note; a note report says "Forgot 1 note" or "1 note still stored", never messages. Tests: `test_without_a_read_back_the_report_says_so_and_prints_no_number`, `test_a_note_report_never_prints_message_counts`, the unit render tests.
+- **2 Skill versions:** `ErasureStore.SKILL_VERSIONS` (key `(name, version)`, read-back `state <> 'erased'`) filled from `skill_version_support`; `skill_versions` is in the oracle map; `learning_events` is named bookkeeping (excluded table caused by `SKILL_VERSIONS`); the world holds validated, inactive versions that cite erased events.
+- **3 Always run the erasure:** `_run` calls the erasure even when the preview is empty; `test_the_erasure_runs_again_even_when_the_second_preview_is_empty` (erasure and `checkpoint` called).
+- **4 Manifest:** an unreadable record turns the lines into "at the next start" and the erasure still runs; `would_append` sets `_reading_only` so a refresh never writes the high-water mark (`test_a_preview_never_writes_the_manifest_high_water_mark`, with a control that a plain refresh does backfill; `test_an_unreadable_manifest_does_not_stop_a_forget`).
+- **5 Oracle holes:** `test_the_oracle_maps_or_excludes_every_owner_table` and `test_an_excluded_table_changes_only_by_cascade_or_not_at_all`; `EXCLUDED_TABLES` is a dict of reason and causes, each change must have a non-zero mapped cause (or the connection forget itself).
+- **6 Negative control:** `compare_counts` is the one comparison; the control raises CHUNKS by one and gets `{CHUNKS: (n+1, n)}`.
+- **7 Connection scope:** trigger 020's cancels are counted under `ACTIONS_CANCELLED` (read-back predicate: no longer unsent); the world has an unsent and a settled action aimed at the connection; a read-back test with the exact kept reasons (`{dispatching: 2}`).
+- **8 `_NO_MANIFEST`:** `forget_note_checked` in personal mode with no manifest raises a typed `source_unavailable` before anything changes (`test_personal_mode_without_a_manifest_refuses_a_note_forget_and_changes_nothing`).
+- **9 Wording and fit:** "Checked afterwards: everything listed above is gone."; aliases are labelled "handles"; `render_outcome(outcome, again=...)` with `AGAIN_CHAT`; `_fit` drops the least consequential lines first (search, chat, messages, memory, tasks, unsent, sites, record) and raises when the fixed part cannot fit; a test passes every confirm and again string beside the worst case of every scope; the docstring about `pa.memory` imports names the real reason.
+- **10 Store and channel:** `OwnerNotes.store` accessor; notes from another store are refused (`invalid_input`); every module-level preview and runner calls `require_owner_channel`.
+- **11 Cost:** research IDs are worked out once per chat and per cited event.
+- **12 Tests:** item 12 compares every identity of every store; item 14 renders all four scopes (preview and outcome); `K` is 25 and `C` 24 against a measured 15 and 21, and the scale time bound uses the existing `time_factor` fixture of `tests/conftest.py` (3 on `CI=true`; no conftest change was needed); oracle equality at 500 and 501 events; `unknown` actions in the world.
+- **13 Traceability:** Part A is stated as merged at `8f770e3`.
+- **Commands (real tails, one group at a time):** `ruff check .` exit 0; `ruff format --check .` 1147 files already formatted; `pyright` 0 errors; B1 files plus the registry: `136 passed`; `tests/integration -k "erasure or forget or retention or retract or notes or memory or deletion_manifest or skill"`: `961 passed, 2 skipped`; `tests/unit tests/policy`: `1 failed, 7094 passed` (the failure was an `owner_visible=True` literal in the new refusal, removed; `test_owner_visible_errors` plus the preview tests then `83 passed`). The contract group was skipped as asked.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

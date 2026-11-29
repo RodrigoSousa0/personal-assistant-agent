@@ -21,8 +21,10 @@ from pa.memory.owner_profile import sweep_owner_answers, sweep_profile_pages
 from tests.integration.forget_world import ANCHOR, CTRL, CTRL_CHAT, OWNER, STAMP, owner_ctx
 
 # Measured with `measure()` below on 2,000 and 10,000 messages (see the slice report).
-K = 15
-C = 21
+# Measured: K = 15, C = 21 (435 statements for 10,000 messages). The bound keeps a small margin so
+# one extra lookup does not break the test, but not so much that a per-message loop would pass.
+K = 25
+C = 24
 SECONDS = 5.0
 
 
@@ -105,7 +107,7 @@ def measure(tmp_path: Path) -> tuple[int, int]:
 
 
 def test_ten_thousand_messages_cost_a_number_of_statements_that_grows_with_the_chunks(
-    tmp_path: Path,
+    tmp_path: Path, time_factor: float
 ) -> None:
     n = 10_000
     seen, elapsed = statements(big_chat(tmp_path, n, "big"), n)
@@ -113,7 +115,7 @@ def test_ten_thousand_messages_cost_a_number_of_statements_that_grows_with_the_c
     assert len(seen) <= bound, (len(seen), bound)
     assert not [s for s in seen if "CREATE TEMP" in s.upper()]
     assert not [s for s in seen if s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
-    assert elapsed < SECONDS, elapsed
+    assert elapsed < SECONDS * time_factor, elapsed  # `time_factor` is 3 on CI (tests/conftest.py)
 
 
 def test_the_statement_count_is_linear_in_the_chunks_not_in_the_messages(tmp_path: Path) -> None:

@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -497,6 +498,35 @@ def _seed(c: sqlite3.Connection) -> None:
         c.execute(
             "INSERT INTO skill_version_support VALUES (?, 'ps_fw', '1', ?)", (owner, f"evt_a1{sfx}")
         )
+        # A validated version that is not active and cites chat A, and one that cites the control
+        # chat: erased with their event although no pointer names them.
+        manifest = json.dumps(
+            {
+                "required_capabilities": [],
+                "body_sha256": HASH,
+                "provenance": {},
+                "personalization": None,
+            }
+        )
+        for name, event_ref in (("ps_fw", f"evt_a2{sfx}"), ("ps_ctrl", f"evt_tg1{sfx}")):
+            version = "2" if name == "ps_fw" else "1"
+            c.execute(
+                "INSERT INTO skill_versions VALUES (?, ?, ?, 'fam', 'learned', 'validated', ?,"
+                " 'body', ?, ?)",
+                (owner, name, version, manifest, HASH, STAMP),
+            )
+            c.execute(
+                "INSERT INTO skill_version_support VALUES (?, ?, ?, ?)",
+                (owner, name, version, event_ref),
+            )
+        c.execute(
+            "INSERT INTO learning_events (owner_id, learning_event_id, family, kind, recorded_at)"
+            " VALUES (?, 'le_fw', 'fam', 'verified_success', ?)",
+            (owner, STAMP),
+        )
+        c.execute(
+            "INSERT INTO learning_event_sources VALUES (?, 'le_fw', ?)", (owner, f"evt_a1{sfx}")
+        )
 
         # owner turns and John's replies (citing what the scopes reach)
         citations: dict[str, list[str] | None] = {
@@ -543,6 +573,7 @@ def _action(
     *,
     cites: str | None = None,
     obligation: str | None = None,
+    target: str | None = None,
 ) -> None:
     n = c.execute("SELECT count(*) FROM actions").fetchone()[0] + 1
     payload = json.dumps({"arguments": {"template": template, "text": "SENTINEL-notice"}})
@@ -551,9 +582,10 @@ def _action(
         "INSERT INTO actions (owner_id, action_id, capability, capability_version,"
         " payload_schema_version, policy_revision, logical_effect_key, effect_occurrence,"
         " payload_hash, payload_json, preview, evidence_json, obligation_id, obligation_revision,"
-        " state, nonce_hash, attempts, redacted, created_at, expires_at, updated_at)"
+        " state, nonce_hash, attempts, redacted, created_at, expires_at, updated_at,"
+        " target_connection_id, target_connection_generation)"
         " VALUES (?, ?, ?, 1, 1, 1, ?, 1, ?, ?, 'SENTINEL-notice preview', ?, ?, ?, ?, ?, 0, 0,"
-        " ?, ?, ?)",
+        " ?, ?, ?, ?, ?)",
         (
             owner,
             action_id,
@@ -569,6 +601,8 @@ def _action(
             STAMP,
             LATER,
             STAMP,
+            target,
+            None if target is None else 1,
         ),
     )
 
@@ -603,6 +637,8 @@ def _actions(c: sqlite3.Connection, owner: str, sfx: str, ctrl: str, wa: str) ->
             f"evt_app1{sfx}",
             None,
         ),
+        ("ans_unknown", "notify_owner", "owner_answer", "unknown", None, f"obl_a{sfx}"),
+        ("cal_unknown_cites", "calendar_create_event", None, "unknown", a1, None),
         ("rep_kns", "notify_owner", "owner_reply", "known_not_sent", None, None),
         ("rep_ready", "notify_owner", "owner_reply", "ready", None, None),
         ("rep_kns_cites", "notify_owner", "owner_reply", "known_not_sent", a1, None),
@@ -627,6 +663,17 @@ def _actions(c: sqlite3.Connection, owner: str, sfx: str, ctrl: str, wa: str) ->
             cites=cites,
             obligation=obligation,
         )
+    # Aimed at the WhatsApp connection: trigger 020 cancels it, unredacted, when that is forgotten.
+    _action(c, owner, f"act_cal_target_wa{sfx}", "calendar_create_event", None, "ready", target=wa)
+    _action(
+        c,
+        owner,
+        f"act_cal_target_wa_sent{sfx}",
+        "calendar_create_event",
+        None,
+        "confirmed",
+        target=wa,
+    )
 
 
 # --- the oracle ----------------------------------------------------------------------------------
@@ -671,38 +718,108 @@ def columns(store: Store, table: str) -> list[str]:
         return [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
 
 
-# What the oracle reads from each table to decide a count. Excluded, each with its reason:
-#  * the two FTS tables mirror their content tables; * `owner_note_derivations`,
-#  `chat_skill_derivations`, `chat_skill_history`, `obligation_redactions`,
-#  `skill_activation_audit`, `skill_catalog_heads`, `skill_versions`: bookkeeping or tombstones
-#  without text of their own; * `context_versions` and the store-24 tables (D10): named, not
-#  counted.
-EXCLUDED_TABLES = frozenset(
-    {
-        "owner_note_derivations",
-        "chat_skill_derivations",
-        "chat_skill_history",
-        "obligation_redactions",
-        "skill_activation_audit",
-        "skill_catalog_heads",
-        "skill_versions",
-        "context_versions",
-        "context_buffers",
-        "preparations",
-        "specialist_runs",
-        "learning_events",
-        "learning_event_sources",
-        "memory_page_sources",
-        "skill_version_support",
-        "alias_sources",
-        "fact_supports",
-        "sync_batches",
-        "source_sync_state",
-        "source_cursors",
-        "jobs",
-        "web_site_pages",
-    }
-)
+# Owner tables the oracle does not map to a store, each with its reason. `causes` is empty when the
+# table must be unchanged by every erasure scope; otherwise the table may change only as a cascade
+# or bookkeeping effect of a mapped store (any one of the listed stores must then be non-zero in
+# that scope) or of the act itself (`CONNECTION_FORGET`, only in the connection scope).
+CONNECTION_FORGET = "connection forget"
+UNTOUCHED = "no erasure trigger or sweep writes it; asserted unchanged"
+Cause = ErasureStore | str
+EXCLUDED_TABLES: dict[str, tuple[str, tuple[Cause, ...]]] = {
+    # changed only as bookkeeping or cascade of a mapped store
+    "owner_note_derivations": (
+        "derivation rows deleted with the note (030) and by the history prune",
+        (ErasureStore.NOTES, ErasureStore.PROFILE_LINES, ErasureStore.DIGEST_LINES),
+    ),
+    "chat_skill_derivations": ("deleted with the chat skill (029)", (ErasureStore.CHAT_SKILLS,)),
+    "chat_skill_history": (
+        "text blanked and an erase row added with the chat skill (029)",
+        (ErasureStore.CHAT_SKILLS,),
+    ),
+    "obligation_redactions": (
+        "a redaction record inserted for each redacted task (040)",
+        (ErasureStore.TASKS_REDACTED,),
+    ),
+    "skill_activation_audit": (
+        "an audit row added when a pointer is suspended (012)",
+        (ErasureStore.SKILLS_SUSPENDED,),
+    ),
+    "skill_catalog_heads": (
+        "revision bumped when a pointer is suspended (012)",
+        (ErasureStore.SKILLS_SUSPENDED,),
+    ),
+    "learning_events": (
+        "deleted by erase_skill_derivatives (012): named bookkeeping, no text of its own",
+        (ErasureStore.SKILL_VERSIONS,),
+    ),
+    "learning_event_sources": (
+        "cascade from learning_events",
+        (ErasureStore.SKILL_VERSIONS,),
+    ),
+    "alias_sources": ("cascade from identity_aliases", (ErasureStore.ALIASES,)),
+    "web_site_pages": ("cascade from web_sites", (ErasureStore.WEB_SITES,)),
+    "context_versions": ("the epoch counter (D10)", (ErasureStore.MESSAGES,)),
+    "context_buffers": ("cache set aside by the epoch (D10)", (ErasureStore.MESSAGES,)),
+    "preparations": ("cache set aside by the epoch (D10)", (ErasureStore.MESSAGES,)),
+    "specialist_runs": ("cache set aside by the epoch (D10)", (ErasureStore.MESSAGES,)),
+    # changed only by the act of forgetting the connection
+    "connections": ("the state change itself", (CONNECTION_FORGET,)),
+    "jobs": ("pending jobs cancelled by set_connection_state", (CONNECTION_FORGET,)),
+    "sync_batches": ("abandoned by the connection's sync triggers", (CONNECTION_FORGET,)),
+    "source_sync_state": ("deleted by forget_connection_quarantine", (CONNECTION_FORGET,)),
+    "source_cursors": ("deleted by forget_connection_sync", (CONNECTION_FORGET,)),
+    # unchanged by every scope
+    **{
+        name: (UNTOUCHED, ())
+        for name in (
+            "fact_supports",
+            "memory_page_sources",
+            "skill_version_support",
+            "action_receipts",
+            "approval_decisions",
+            "approval_reissues",
+            "confirmation_tokens",
+            "conversation_sessions",
+            "conversation_windows",
+            "dispatch_attempts",
+            "entities",
+            "episode_skill_pins",
+            "episodes",
+            "event_routes",
+            "fact_slots",
+            "fact_supersessions",
+            "feedback_receipts",
+            "job_watermarks",
+            "mcp_calls",
+            "mcp_servers",
+            "mcp_tools",
+            "obligation_events",
+            "obligation_links",
+            "owner_command_receipts",
+            "owners",
+            "recovery_action_holds",
+            "recovery_holds",
+            "recovery_skipped_notices",
+            "refused_deletes",
+            "rejection_controls",
+            "retraction_effects",
+            "sent_messages",
+            "skill_learning_policy",
+            "skill_reviews",
+            "skill_validation_reports",
+            "source_heads",
+            "source_retractions",
+            "vector_generations",
+            "window_events",
+            "workflow_candidate_origins",
+            "workflow_discovery_traces",
+            "workflow_honing_attempts",
+            "workflow_ladder_requests",
+            "workflow_runs",
+            "workflows",
+        )
+    },
+}
 
 STORE_OF_TABLE: dict[str, tuple[ErasureStore, ...]] = {
     "source_events": (ErasureStore.MESSAGES, ErasureStore.STAGED_RESEARCH),
@@ -734,6 +851,7 @@ STORE_OF_TABLE: dict[str, tuple[ErasureStore, ...]] = {
     "owner_note_history": (ErasureStore.HISTORY_ROWS,),
     "chat_skills": (ErasureStore.CHAT_SKILLS,),
     "skill_pointers": (ErasureStore.SKILLS_SUSPENDED,),
+    "skill_versions": (ErasureStore.SKILL_VERSIONS,),
     "obligations": (ErasureStore.TASKS_REDACTED,),
     "obligation_steps": (ErasureStore.STEP_LABELS,),
     "runs": (ErasureStore.RUN_OUTPUTS,),
@@ -844,6 +962,10 @@ def oracle_counts(store: Store, before: Snapshot, after: Snapshot) -> Counter[Er
     out[ErasureStore.SKILLS_SUSPENDED] += sum(
         1 for k in b if b[k]["active_version"] is not None and a[k]["active_version"] is None
     )
+    b, a = pair("skill_versions", ("name", "version"))
+    out[ErasureStore.SKILL_VERSIONS] += sum(
+        1 for k in b if b[k]["state"] != "erased" and a[k]["state"] == "erased"
+    )
     b, a = pair("obligations", ("obligation_id",))
     out[ErasureStore.TASKS_REDACTED] += sum(1 for k in b if b[k] != a[k])
     b, a = pair("obligation_steps", ("step_id",))
@@ -858,7 +980,9 @@ def oracle_counts(store: Store, before: Snapshot, after: Snapshot) -> Counter[Er
     )
     b, a = pair("actions", ("action_id",))
     for k, row in b.items():
-        if row["redacted"] == 0 and a[k]["redacted"] == 1:
+        if a[k]["cancel_reason"] != row["cancel_reason"]:  # trigger 020: a forgotten connection
+            out[ErasureStore.ACTIONS_CANCELLED] += 1
+        elif row["redacted"] == 0 and a[k]["redacted"] == 1:
             if row["state"] != a[k]["state"] and a[k]["state"] == "cancelled":
                 template = json.loads(row["payload_json"])["arguments"]["template"]
                 out[_TEMPLATE_STORE.get(template, ErasureStore.ACTIONS_CANCELLED)] += 1
@@ -871,3 +995,23 @@ def oracle_counts(store: Store, before: Snapshot, after: Snapshot) -> Counter[Er
     b, a = pair("web_sites", ("host",))
     out[ErasureStore.WEB_SITES] += len(set(b) - set(a))
     return Counter({s: n for s, n in out.items() if n})
+
+
+def compare_counts(
+    preview: Mapping[ErasureStore, int], oracle: Mapping[ErasureStore, int]
+) -> dict[ErasureStore, tuple[int, int]]:
+    """The stores where the preview and the oracle differ, as `store -> (preview, oracle)`. Empty
+    when they agree. The deletion record is a file, not a table, and is left out."""
+    return {
+        store: (preview.get(store, 0), oracle.get(store, 0))
+        for store in ErasureStore
+        if store is not ErasureStore.MANIFEST_LINES
+        and preview.get(store, 0) != oracle.get(store, 0)
+    }
+
+
+def unmapped_tables(store: Store) -> list[str]:
+    """Owner-scoped tables that are neither mapped to a store nor excluded with a reason."""
+    with store.db.reader() as conn:
+        names = tables_with_owner(conn)
+    return [n for n in names if n not in STORE_OF_TABLE and n not in EXCLUDED_TABLES]

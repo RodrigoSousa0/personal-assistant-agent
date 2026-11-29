@@ -18,8 +18,10 @@ import pytest
 
 from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, EntityId
+from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.core.results import ErrorCategory, PaError
 from pa.db.erasure_reach import (
+    ErasureReach,
     ErasureStore,
     ReachExtras,
     reach_of_events,
@@ -28,7 +30,7 @@ from pa.db.erasure_reach import (
 from pa.db.store import open_store
 from pa.memory.conversation import ConversationLog, owner_chat_event_ids, sweep_owner_turns
 from pa.memory.notes import OwnerNotes
-from pa.memory.owner_profile import OwnerProfile
+from pa.memory.owner_profile import OwnerProfile, sweep_owner_answers, sweep_profile_pages
 from pa.ops import forget_preview as fp
 from pa.ops.backup import create_backup
 from pa.ops.deletion_manifest import DeletionManifest, EntryKind
@@ -178,7 +180,7 @@ def test_every_scope_reads_back_zero_and_the_epoch_moved(tmp_path: Path) -> None
     assert out.read_back is not None and out.read_back.epoch_moved is True
     assert out.read_back.kept  # owner tasks are kept, and said so
     assert "Kept: your own tasks: 2" in fp.render_outcome(out)
-    assert "Checked afterwards: nothing of it is left." in fp.render_outcome(out)
+    assert "Checked afterwards: everything listed above is gone." in fp.render_outcome(out)
 
     world = build_world(tmp_path / "b.db")
     chat = fp.ChatRef(ConnectionId(WA), CHAT_A)
@@ -289,7 +291,7 @@ def test_an_empty_reach_counts_zero_in_every_store(tmp_path: Path) -> None:
     preview = fp.preview_forget_chat(world.store, world.ctx)
     assert preview.empty and not any(preview.counts.values())
     out = fp.forget_chat_checked(world.store, world.ctx, profile_of(world))
-    assert out.preview.empty and out.read_back is None
+    assert out.preview.empty and out.read_back is not None and out.read_back.clean
     assert "nothing changed" in fp.render_outcome(out)
 
 
@@ -377,7 +379,8 @@ def test_a_backup_keeps_the_erased_text_and_the_report_names_it(tmp_path: Path) 
 
 def test_a_message_committed_after_the_first_select_is_not_in_the_preview(tmp_path: Path) -> None:
     """Item 12: a second connection commits a new owner chat message and its turn right after the
-    first select; the preview is the state before that commit in every store."""
+    first select; the preview equals, store by store and identity by identity, the state before
+    that commit."""
     world = build_world(tmp_path / "w.db")
     ctx = world.ctx
 
@@ -390,19 +393,25 @@ def test_a_message_committed_after_the_first_select_is_not_in_the_preview(tmp_pa
                 (OWNER, STAMP),
             )
 
-    plain = fp._forget_chat_reach(world.store, ctx)  # pyright: ignore[reportPrivateUsage]
-    with world.store.db.reader() as conn:
-        seen = reach_of_events(
-            conn,
-            ctx,
-            lambda c: owner_chat_event_ids(c, ctx),
-            extras=lambda c: ReachExtras(turns=sweep_owner_turns(c, ctx, apply=False)),
-            after_first_select=arrive,
-        )
-    # The new message is not in any store of the snapshot, and the earlier ones are all there.
-    assert seen.count(ErasureStore.MESSAGES) == plain.count(ErasureStore.MESSAGES)
-    assert seen.count(ErasureStore.TURNS) == plain.count(ErasureStore.TURNS)
+    def reach(hook: Callable[[], None] | None) -> ErasureReach:
+        with world.store.db.reader() as conn:
+            return reach_of_events(
+                conn,
+                ctx,
+                lambda c: owner_chat_event_ids(c, ctx),
+                extras=lambda c: ReachExtras(
+                    turns=sweep_owner_turns(c, ctx, apply=False),
+                    pages=sweep_profile_pages(c, ctx, apply=False),
+                    answers=sweep_owner_answers(c, ctx, apply=False),
+                ),
+                after_first_select=hook,
+            )
+
+    plain = reach(None)
+    seen = reach(arrive)
     assert retained_chat_events(world) == plain.count(ErasureStore.MESSAGES) + 1
+    assert dict(seen.identities) == dict(plain.identities)
+    assert dict(seen.kept) == dict(plain.kept)
 
 
 # --- item 13: read-only, no manifest attached --------------------------------------------------
@@ -671,3 +680,209 @@ def test_every_statement_of_the_dry_run_and_the_read_back_names_the_owner(tmp_pa
     assert len(work) > 100
     stray = [s[:120] for s in work if f"'{OWNER}'" not in s]
     assert not stray, stray[:3]
+
+
+# --- review fixes -----------------------------------------------------------------------------
+
+
+def test_without_a_read_back_the_report_says_so_and_prints_no_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 1: when the read-back did not run, nothing is claimed: no count, no "erased", and
+    `erased_messages` is `None`, even though the rows really are gone."""
+    world = build_world(tmp_path / "w.db")
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(fp, "read_back", broken)
+    outcome = fp.forget_chat_checked(world.store, world.ctx, profile_of(world))
+    assert retained_chat_events(world) == 0
+    assert outcome.read_back is None and outcome.erased_messages is None
+    assert not outcome.complete and outcome.failure is ErrorCategory.SOURCE_UNAVAILABLE
+    text = fp.render_outcome(outcome)
+    assert text.startswith("Could not check afterwards (source_unavailable)")
+    assert "messages" not in text and "Erased on" not in text and " of " not in text
+    assert fp.AGAIN_CHAT in text
+
+
+def test_a_note_report_never_prints_message_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 1: a note forget that fails with `stale_revision` says the note is still stored, not
+    "0 of 0 messages"; a successful one says "Forgot 1 note"."""
+    world = build_world(tmp_path / "w.db")
+    notes = notes_of(world)
+
+    def stale(self: OwnerNotes, ctx: Any, note_id: str, *, turn_id: str) -> Any:
+        raise PaError(ErrorCategory.STALE_REVISION, "the note changed; try again")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(OwnerNotes, "forget", stale)
+        failed = fp.forget_note_checked(world.store, world.ctx, notes, "note_free", turn_id="t")
+    assert failed.failure is ErrorCategory.STALE_REVISION and failed.erased_messages is None
+    text = fp.render_outcome(failed)
+    assert text.startswith("Not finished (stale_revision): 1 note still stored")
+    assert "messages" not in text
+    done = fp.forget_note_checked(world.store, world.ctx, notes, "note_free", turn_id="t")
+    done_text = fp.render_outcome(done)
+    assert done_text.startswith("Forgot 1 note on ") and "of 0" not in done_text
+    assert done.erased_messages is None
+
+
+def test_the_erasure_runs_again_even_when_the_second_preview_is_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 3: a first run fails after the erasure; the second run's reach is empty, yet the
+    erasure and its WAL scrub (`checkpoint`) still run."""
+    world = build_world(tmp_path / "w.db")
+    real = OwnerProfile.forget_chat
+    calls: list[int] = []
+
+    def fail_after(self: OwnerProfile, ctx: Any) -> int:
+        done = real(self, ctx)
+        calls.append(done)
+        if len(calls) == 1:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the store went away")
+        return done
+
+    monkeypatch.setattr(OwnerProfile, "forget_chat", fail_after)
+    first = fp.forget_chat_checked(world.store, world.ctx, profile_of(world))
+    assert first.failure is ErrorCategory.SOURCE_UNAVAILABLE
+    checkpoints: list[int] = []
+    writer = world.store.db.writer
+    real_checkpoint = writer.checkpoint
+    monkeypatch.setattr(writer, "checkpoint", lambda: (checkpoints.append(1), real_checkpoint())[1])
+    second = fp.forget_chat_checked(world.store, world.ctx, profile_of(world))
+    assert second.preview.empty and len(calls) == 2 and checkpoints
+    assert second.failure is None and second.complete
+
+
+def test_an_unreadable_manifest_does_not_stop_a_forget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 4: the preview treats an unreadable record as "at the next start" and the erasure
+    still runs (erase first, record after, reconcile repairs)."""
+    world = world_with_manifest(tmp_path)
+    manifest = world.store.deletion_manifest
+    assert manifest is not None
+
+    def unreadable(items: Any) -> bool:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the manifest cannot be read")
+
+    monkeypatch.setattr(manifest, "would_append", unreadable)
+    preview = fp.preview_forget_chat(world.store, world.ctx)
+    assert preview.manifest is fp.ManifestState.AT_NEXT_START
+    assert ErasureStore.MANIFEST_LINES not in preview.counts
+    note = fp.preview_forget_note(world.store, world.ctx, notes_of(world), "note_free")
+    assert ErasureStore.MANIFEST_LINES not in note.counts
+    outcome = fp.forget_chat_checked(world.store, world.ctx, profile_of(world))
+    assert retained_chat_events(world) == 0 and outcome.complete
+
+
+class _Marks:
+    """A dict-backed stand-in for the keyring that holds the manifest's high-water mark."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    def get(self, name: str) -> str | None:
+        return self.values.get(name)
+
+    def set(self, name: str, value: str) -> None:
+        self.values[name] = value
+
+
+def test_a_preview_never_writes_the_manifest_high_water_mark(tmp_path: Path) -> None:
+    """Review 4: `would_append` is a pure read. An install without a mark would get one from any
+    refresh (the backfill); the preview must not be that refresh. The control shows the backfill
+    does happen on a plain refresh, so the test is not vacuous."""
+    marks = _Marks()
+    manifest = DeletionManifest(tmp_path / "m.manifest", KEY, mark_store=marks)  # type: ignore[arg-type]  # a fake keyring
+    manifest.record_event_erased(OWNER, WA, "wa:a1", "1", NOW)
+    assert marks.values
+    marks.values.clear()  # an install made before the mark existed
+    manifest._size = -1  # pyright: ignore[reportPrivateUsage]  # force the next refresh to reload
+    items = manifest.event_items(OWNER, WA, "wa:zz", "1")
+    assert manifest.would_append(items) is True
+    assert marks.values == {}
+    manifest._size = -1  # pyright: ignore[reportPrivateUsage]
+    manifest._refresh()  # pyright: ignore[reportPrivateUsage]
+    assert marks.values  # control: a plain refresh backfills the mark
+
+
+def test_personal_mode_without_a_manifest_refuses_a_note_forget_and_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    """Review 8: personal data is never forgotten without the deletion record. The runner keeps the
+    memory view's `_NO_MANIFEST` rule: a typed refusal, every row unchanged."""
+    world = build_world(tmp_path / "w.db")
+    personal = issue_trusted_context(OWNER, TrustedChannel.OWNER_CHAT, RuntimeMode.PERSONAL)  # type: ignore[arg-type]  # the world's owner ID is a plain str
+    before = snapshot(world.store, OWNER)
+    with pytest.raises(PaError) as caught:
+        fp.forget_note_checked(world.store, personal, notes_of(world), "note_free", turn_id="t")
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert "nothing was forgotten" in caught.value.failure.message
+    assert snapshot(world.store, OWNER) == before
+
+
+def test_notes_from_another_store_and_a_non_owner_channel_are_refused(tmp_path: Path) -> None:
+    """Review 10: a preview read from one store must not be followed by a forget in another, and
+    the module-level functions require an owner channel."""
+    world = build_world(tmp_path / "w.db")
+    other = build_world(tmp_path / "other.db")
+    foreign = OwnerNotes(other.store, VirtualClock(NOW))
+    with pytest.raises(PaError) as caught:
+        fp.preview_forget_note(world.store, world.ctx, foreign, "note_free")
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    with pytest.raises(PaError):
+        fp.forget_note_checked(world.store, world.ctx, foreign, "note_free", turn_id="t")
+    worker = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)  # type: ignore[arg-type]  # a plain str ID
+    for call in (
+        lambda: fp.preview_forget_chat(world.store, worker),
+        lambda: fp.preview_erase_chat(world.store, worker, fp.ChatRef(ConnectionId(WA), CHAT_A)),
+        lambda: fp.preview_forget_connection(world.store, worker, ConnectionId(WA)),
+        lambda: fp.preview_forget_note(world.store, worker, notes_of(world), "note_free"),
+        lambda: fp.forget_chat_checked(world.store, worker, profile_of(world)),
+        lambda: fp.erase_chat_checked(world.store, worker, fp.ChatRef(ConnectionId(WA), CHAT_A)),
+    ):
+        with pytest.raises(PaError) as denied:
+            call()
+        assert denied.value.category is ErrorCategory.PERMISSION_DENIED
+
+
+def _preview_of(name: str, world: World) -> fp.ErasurePreview:
+    ctx = world.ctx
+    if name == "forget_chat":
+        return fp.preview_forget_chat(world.store, ctx)
+    if name == "erase_chat_a":
+        return fp.preview_erase_chat(world.store, ctx, fp.ChatRef(ConnectionId(WA), CHAT_A))
+    if name == "forget_note":
+        return fp.preview_forget_note(world.store, ctx, notes_of(world), "note_free")
+    return fp.preview_forget_connection(world.store, ctx, ConnectionId(WA))
+
+
+def test_every_scope_renders_without_text_in_its_preview_and_outcome(tmp_path: Path) -> None:
+    """Review 12 (item 14): render and scan the preview and the outcome of all four scopes."""
+    from tests.integration.test_forget_preview_world import SCOPES, run_scope
+
+    for scope in SCOPES:
+        world = build_world(tmp_path / f"{scope.name}.db")
+        preview = _preview_of(scope.name, world)
+        assert not preview.empty
+        reach = scope.reach(world)
+        run_scope(world, scope)
+        with world.store.db.reader() as conn:
+            back = read_back(conn, world.ctx, reach)
+        outcome = fp.ForgetOutcome(preview, back, None, NOW)
+        for text in (
+            fp.render_preview(preview),
+            fp.render_outcome(outcome),
+            json.dumps(fp.preview_parts(preview)),
+            json.dumps(fp.preview_to_json(preview)),
+        ):
+            assert "SENTINEL" not in text, scope.name
+            for word in ("evt_", "chat_fw", "owner_fw", "conn_fw", "note_free", "5000"):
+                assert word not in text, (scope.name, word)
+        _only_closed_values(preview, scope.name)
+        _only_closed_values(outcome, scope.name)
