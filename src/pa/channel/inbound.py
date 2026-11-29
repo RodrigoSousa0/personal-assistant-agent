@@ -562,7 +562,16 @@ class OwnerChannelLoop:
         return self._reply(request.message, reply, now, refused=False)
 
     def _admit_question(self, now: datetime) -> bool:
-        """The hourly cap on accepted questions (in memory: a restart starts a new window)."""
+        """The hourly cap on accepted questions. The database is asked first, so the cap is one
+        number for the three interfaces and survives a restart (an app or terminal question counts
+        too); a refusal by it never takes a slot of the in-memory window. The count and the
+        question's insert are separate transactions, so one hour may hold one more than the cap
+        (an app question stored in between): accepted, one question at most."""
+        log = self._conversation
+        if log is not None and (
+            log.owner_questions_since(self._ctx, now - ASK_WINDOW) >= self._ask_per_hour
+        ):
+            return False
         with self._lock:
             while self._asked and now - self._asked[0] >= ASK_WINDOW:
                 self._asked.popleft()

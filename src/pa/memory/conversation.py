@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from pa.core.canonical import content_hash, stable_key
@@ -122,6 +122,36 @@ def interface_of(resource_id: str) -> OwnerInterface:
     return OwnerInterface.TELEGRAM
 
 
+# The transport message IDs the app server builds (AD-38 D2). Written by code from the session,
+# never by a request field, so the shape of an ID is how a turn's origin is read back.
+API_APP_PREFIX = "app:"
+API_TERMINAL_PREFIX = "terminal:"
+LAN_APP_PREFIX = "app:lan:"
+_UUID_LENGTH = 36
+_UUID_DASHES = (8, 13, 18, 23)
+_LOWER_HEX = frozenset("0123456789abcdef")
+# The same shape as SQL: `app:` and a 36-character lowercase UUID (GLOB is case-sensitive).
+_UUID_GLOB = "-".join(["[0-9a-f]" * n for n in (8, 4, 4, 4, 12)])
+_LOOPBACK_APP_SQL = (
+    f"(substr(o.provider_message_id, 1, {len(API_APP_PREFIX)}) = '{API_APP_PREFIX}'"
+    f" AND o.provider_message_id GLOB '{API_APP_PREFIX}{_UUID_GLOB}')"
+)
+# An app turn that is not loopback-shaped (a `lan` turn, or any shape this code does not know) is
+# left out of the owner-facts pass and the skill learner: text that came over plain HTTP is not
+# learned from (AD-38 N1). Fail closed: only the exact loopback shape passes.
+_NOT_LAN_SQL = (
+    "NOT EXISTS (SELECT 1 FROM source_events x WHERE x.owner_id = o.owner_id"  # noqa: S608  # fixed fragments and constants only
+    f" AND x.event_id = o.event_id AND x.resource_id = '{APP_CHAT_ID}'"
+    f" AND NOT {_LOOPBACK_APP_SQL})"
+)
+
+
+def _is_uuid_shape(text: str) -> bool:
+    return len(text) == _UUID_LENGTH and all(
+        (c == "-") if i in _UUID_DASHES else (c in _LOWER_HEX) for i, c in enumerate(text)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Turn:
     seq: int
@@ -134,10 +164,37 @@ class Turn:
     reply_to_seq: int | None = None
     cited: tuple[str, ...] = ()
     plan: dict[str, object] | None = None
+    # Filled by the readers that join `source_events` (`unanswered`, `expired_unanswered` and the
+    # API readers); None for one that did not. Left out of equality so a turn compares as before.
+    resource_id: str | None = field(default=None, compare=False)
+    connection_id: str | None = field(default=None, compare=False)
 
     @property
     def turn_id(self) -> str:
         return f"turn_{self.seq}"
+
+    @property
+    def interface(self) -> OwnerInterface | None:
+        """Which interface asked, or None when the reader did not join the event (such a turn is
+        never sent anywhere: fail closed)."""
+        return None if self.resource_id is None else interface_of(self.resource_id)
+
+
+def turn_origin(turn: Turn) -> str | None:
+    """`"loopback"`, `"lan"` or None (a Telegram turn, or one whose reader did not join).
+
+    An app turn is loopback only when its transport ID is `app:` and a 36-character lowercase
+    UUID; any other shape (`app:lan:...`, a wrong length, uppercase) is `lan`, so a parse that
+    fails closes the turn to writes. A terminal turn is loopback."""
+    interface = turn.interface
+    if interface is OwnerInterface.TERMINAL:
+        return "loopback"
+    if interface is not OwnerInterface.APP:
+        return None
+    pmid = turn.provider_message_id or ""
+    if pmid.startswith(API_APP_PREFIX) and _is_uuid_shape(pmid[len(API_APP_PREFIX) :]):
+        return "loopback"
+    return "lan"
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +218,8 @@ def _turn(row: sqlite3.Row) -> Turn:
         reply_to_seq=row["reply_to_seq"],
         cited=tuple(json.loads(row["cited_json"])) if row["cited_json"] else (),
         plan=plan if isinstance(plan, dict) else None,
+        resource_id=row["resource_id"] if "resource_id" in row.keys() else None,  # noqa: SIM118 - sqlite3.Row has no `in`
+        connection_id=row["connection_id"] if "connection_id" in row.keys() else None,  # noqa: SIM118 - sqlite3.Row has no `in`
     )
 
 
@@ -557,10 +616,11 @@ class ConversationLog:
         require_owner_channel(ctx)
         with self._store.db.reader() as conn:
             rows = conn.execute(
-                "SELECT o.* FROM conversation_turns o JOIN conversation_turns a"
+                "SELECT o.* FROM conversation_turns o JOIN conversation_turns a"  # noqa: S608  # fixed fragments only
                 " ON a.owner_id = o.owner_id AND a.reply_to_seq = o.seq AND a.role = 'assistant'"
                 " WHERE o.owner_id = ? AND o.role = 'owner' AND o.event_id IS NOT NULL"
                 " AND o.created_at >= ? AND json_extract(a.plan_json, '$.owner_facts') IS NULL"
+                f" AND {_NOT_LAN_SQL}"
                 " AND COALESCE(json_extract(a.plan_json, '$.outcome'), '') <> 'erased'"
                 # A turn in which the chat model already handled memory is not read again, and
                 # neither is anything the owner said before a forget (it could save the forgotten
@@ -655,10 +715,11 @@ class ConversationLog:
         require_owner_channel(ctx)
         with self._store.db.reader() as conn:
             rows = conn.execute(
-                "SELECT o.* FROM conversation_turns o JOIN conversation_turns a"
+                "SELECT o.* FROM conversation_turns o JOIN conversation_turns a"  # noqa: S608  # fixed fragments only
                 " ON a.owner_id = o.owner_id AND a.reply_to_seq = o.seq AND a.role = 'assistant'"
                 " WHERE o.owner_id = ? AND o.role = 'owner' AND o.event_id IS NOT NULL"
                 " AND o.created_at >= ?"
+                f" AND {_NOT_LAN_SQL}"
                 " AND COALESCE(json_extract(a.plan_json, '$.outcome'), '')"
                 " NOT IN ('erased', 'expired', 'unreliable')"
                 " AND json_extract(a.plan_json, '$.tainted') = 0"  # the key must be there
@@ -733,6 +794,48 @@ class ConversationLog:
             ).fetchone()
         return int(row[0])
 
+    def _unreplied(
+        self,
+        ctx: TrustedContext,
+        where: str,
+        params: tuple[object, ...],
+        limit: int,
+        exclude_chats: tuple[str, ...],
+        routed: bool,
+        telegram: bool,
+    ) -> tuple[Turn, ...]:
+        """Owner turns with no reply that match `where`, oldest first, joined to their event so
+        each carries its resource and connection (`Turn.interface`). `exclude_chats` leaves out
+        those resources; `routed` selects what the supervisor answers: an app turn, a terminal
+        turn the app server stored (`terminal:` transport ID) and, while `telegram` is true, any
+        other resource. A `CLI_CHAT_ID` turn with another ID is the in-process `CliAsk`'s own."""
+        clauses: list[str] = []
+        bound: list[object] = []
+        if exclude_chats:
+            clauses.append(f"ev.resource_id NOT IN ({', '.join('?' for _ in exclude_chats)})")
+            bound.extend(exclude_chats)
+        if routed:
+            choices = [
+                "ev.resource_id = ?",
+                "(ev.resource_id = ? AND substr(o.provider_message_id, 1, ?) = ?)",
+            ]
+            bound.extend([APP_CHAT_ID, CLI_CHAT_ID, len(API_TERMINAL_PREFIX), API_TERMINAL_PREFIX])
+            if telegram:
+                choices.append("ev.resource_id NOT IN (?, ?)")
+                bound.extend([APP_CHAT_ID, CLI_CHAT_ID])
+            clauses.append("(" + " OR ".join(choices) + ")")
+        extra = "".join(f" AND {c}" for c in clauses)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT o.*, ev.resource_id AS resource_id, ev.connection_id AS connection_id"  # noqa: S608  # `where` and `extra` hold only fixed fragments and "?" marks
+                " FROM conversation_turns o JOIN source_events ev ON ev.owner_id = o.owner_id"
+                " AND ev.event_id = o.event_id WHERE o.owner_id = ? AND o.role = 'owner'"
+                f" AND {where} AND NOT EXISTS (SELECT 1 FROM conversation_turns r"
+                f" WHERE r.reply_to_seq = o.seq){extra} ORDER BY o.seq LIMIT ?",
+                (ctx.owner_id, *params, *bound, max(0, min(limit, MAX_UNANSWERED))),
+            ).fetchall()
+        return tuple(_turn(r) for r in rows)
+
     def unanswered(
         self,
         ctx: TrustedContext,
@@ -740,33 +843,20 @@ class ConversationLog:
         limit: int = MAX_UNANSWERED,
         *,
         exclude_chats: tuple[str, ...] = (),
+        routed: bool = False,
+        telegram: bool = True,
     ) -> tuple[Turn, ...]:
         """Owner turns newer than `since` that have no reply yet, oldest first: the questions a
-        crash left behind. A question older than `since` is not answered late.
+        crash left behind. A question older than `since` is not answered late. Each turn carries
+        its resource and connection.
 
-        `exclude_chats` leaves out the turns that came from those chats: the John AI CLI answers
-        its own questions in the terminal, and a running assistant must never answer one on
-        Telegram (`CLI_CHAT_ID`)."""
-        marks = ", ".join("?" for _ in exclude_chats)
-        skip = (
-            " AND NOT EXISTS (SELECT 1 FROM source_events e WHERE e.owner_id = o.owner_id"  # noqa: S608  # only "?" marks are interpolated
-            f" AND e.event_id = o.event_id AND e.resource_id IN ({marks}))"
-            if exclude_chats
-            else ""
+        `exclude_chats` leaves out the turns that came from those chats (the John AI CLI answers
+        its own questions in the terminal). `routed=True` is the supervisor's queue across the
+        three interfaces (see `_unreplied`); `telegram=False` leaves the Telegram ones out while
+        no channel is open."""
+        return self._unreplied(
+            ctx, "o.created_at >= ?", (to_text(since),), limit, exclude_chats, routed, telegram
         )
-        with self._store.db.reader() as conn:
-            rows = conn.execute(
-                "SELECT * FROM conversation_turns o WHERE o.owner_id = ? AND o.role = 'owner'"  # noqa: S608  # `skip` holds only "?" marks
-                " AND o.created_at >= ? AND NOT EXISTS (SELECT 1 FROM conversation_turns r"
-                f" WHERE r.reply_to_seq = o.seq){skip} ORDER BY o.seq LIMIT ?",
-                (
-                    ctx.owner_id,
-                    to_text(since),
-                    *exclude_chats,
-                    max(0, min(limit, MAX_UNANSWERED)),
-                ),
-            ).fetchall()
-        return tuple(_turn(r) for r in rows)
 
     def expired_unanswered(
         self,
@@ -776,32 +866,23 @@ class ConversationLog:
         since: datetime,
         limit: int = MAX_UNANSWERED,
         exclude_chats: tuple[str, ...] = (),
+        routed: bool = False,
+        telegram: bool = True,
     ) -> tuple[Turn, ...]:
         """Owner turns with no reply that are too old to answer (older than `before`) but not
         older than `since`, oldest first: the questions `unanswered` no longer offers, which the
         supervisor apologises for once instead of leaving them in silence. The turns stay in
-        the log; a reply makes them answered. `exclude_chats` is as for `unanswered`."""
-        marks = ", ".join("?" for _ in exclude_chats)
-        skip = (
-            " AND NOT EXISTS (SELECT 1 FROM source_events e WHERE e.owner_id = o.owner_id"  # noqa: S608  # only "?" marks are interpolated
-            f" AND e.event_id = o.event_id AND e.resource_id IN ({marks}))"
-            if exclude_chats
-            else ""
+        the log; a reply makes them answered. `exclude_chats`, `routed` and `telegram` are as for
+        `unanswered`."""
+        return self._unreplied(
+            ctx,
+            "o.created_at < ? AND o.created_at >= ?",
+            (to_text(before), to_text(since)),
+            limit,
+            exclude_chats,
+            routed,
+            telegram,
         )
-        with self._store.db.reader() as conn:
-            rows = conn.execute(
-                "SELECT * FROM conversation_turns o WHERE o.owner_id = ? AND o.role = 'owner'"  # noqa: S608  # `skip` holds only "?" marks
-                " AND o.created_at < ? AND o.created_at >= ? AND NOT EXISTS (SELECT 1 FROM"
-                f" conversation_turns r WHERE r.reply_to_seq = o.seq){skip} ORDER BY o.seq LIMIT ?",
-                (
-                    ctx.owner_id,
-                    to_text(before),
-                    to_text(since),
-                    *exclude_chats,
-                    max(0, min(limit, MAX_UNANSWERED)),
-                ),
-            ).fetchall()
-        return tuple(_turn(r) for r in rows)
 
     def owner_questions_since(self, ctx: TrustedContext, since: datetime) -> int:
         """How many questions the owner asked since `since`, in any channel: the hourly cap that

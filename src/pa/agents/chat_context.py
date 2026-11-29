@@ -80,6 +80,7 @@ from pa.core.models import (
     IndexStatus,
     Obligation,
     ObligationState,
+    OwnerInterface,
     RetrievalQuery,
     TimeWindow,
     TrustedContext,
@@ -91,12 +92,12 @@ from pa.db.store import Store
 from pa.memory.agenda import AgendaEvent, AgendaReader
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.conversation import (
-    CLI_CHAT_ID,
     MAX_RELATED,
     MAX_SEARCH_TERMS,
     ConversationLog,
     Exchange,
     Turn,
+    interface_of,
     recall_terms,
 )
 from pa.memory.digest import DigestKind, matching_digest_items
@@ -666,8 +667,13 @@ class ChatContextReader:
             return None
         if row is None:
             return None
-        if row["resource_id"] == CLI_CHAT_ID:
+        interface = interface_of(row["resource_id"])
+        if interface is OwnerInterface.TERMINAL:
             return "terminal (the owner is at their computer)"
+        if interface is OwnerInterface.APP:
+            return (
+                "the John AI app (the owner reads the reply in the app; nothing goes to Telegram)"
+            )
         # A provider name the code does not know is source-controlled text: quote it.
         name = CHAT_PROVIDER_NAMES.get(row["provider"]) or untrusted(row["provider"], 60)
         state = "connected" if row["state"] == ConnectionState.ACTIVE.value else row["state"]

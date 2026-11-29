@@ -945,11 +945,11 @@ async def test_12_a_reopen_drops_every_cache_that_holds_the_old_adapter(tmp_path
 
     rig.parts.owner_channel = factory
     async with running(rig.supervisor(OWNER)) as sup:
-        sup._chat_agent = cast(Any, object())  # pyright: ignore[reportPrivateUsage]
+        sup._chat_agents[("c", "c")] = cast(Any, object())  # pyright: ignore[reportPrivateUsage]
         sup._confirmations = cast(Any, object())  # pyright: ignore[reportPrivateUsage]
         await rig.vt.run_for(timedelta(minutes=7))  # rejected, then reopened onto `second`
         assert sup._channel is second  # pyright: ignore[reportPrivateUsage]
-        assert sup._chat_agent is None  # pyright: ignore[reportPrivateUsage]
+        assert sup._chat_agents == {}  # pyright: ignore[reportPrivateUsage]
         assert sup._confirmations is None  # pyright: ignore[reportPrivateUsage]
 
 
