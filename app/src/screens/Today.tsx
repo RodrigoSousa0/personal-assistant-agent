@@ -1,288 +1,315 @@
-import {
-  CalendarDays,
-  ChevronRight,
-  Clock,
-  Eye,
-  Lightbulb,
-  Sun,
-  TriangleAlert,
-  type LucideIcon,
-} from "lucide-react"
-import type { Tasks, Today as TodayData, TodayKind } from "@/api/types"
-import { useResource } from "@/api/useResource"
-import { DataView, EmptyState, PartialNote, Text } from "@/components/ui"
-import { useI18n, type Key } from "@/i18n"
-import { formatDay, formatTime } from "@/lib/format"
-import { useLayout } from "@/lib/layout"
+import { CalendarDays, Clock, Eye, Lightbulb, Send, ShieldCheck, TriangleAlert, type LucideIcon } from "lucide-react"
+import { useRef, useState, type FormEvent, type ReactNode } from "react"
+import type { Task, TodayItem } from "@/api/types"
+import { ConfirmationCard } from "@/components/ConfirmationCard"
+import { ApprovalCard } from "@/components/ApprovalCard"
+import { FocusCard } from "@/components/Focus"
+import { dayMarks, Timeline } from "@/components/Timeline"
+import { TaskActions } from "@/components/TaskActions"
+import { Waiting } from "@/components/Waiting"
+import { DataView, PartialNote, Text } from "@/components/ui"
+import { useI18n } from "@/i18n"
+import { useApp } from "@/lib/app-context"
+import { formatDue, formatTime } from "@/lib/format"
 import { hrefFor } from "@/lib/route"
+import { failingSources, needsYou, pickFocus, taskFor } from "@/lib/today"
+import { formatLeft, useCountdown } from "@/lib/useNow"
+import { MAX_LINE, useChat } from "@/state/chat"
+import { useFeatures } from "@/state/features"
+import type { InboxItem } from "@/api/types"
 
-interface Row {
-  key: string
-  icon: LucideIcon
-  tone: "warning" | "info" | "danger" | undefined
-  text: string | null
-  meta: string | null
-  href: string | null
+const SHOWN = 4
+
+/** A card with a heading and at most four rows; the rest are one tap away. Open or closed lives in
+ * memory only. */
+function Section(props: { id: string; title: string; icon: LucideIcon; count: number; children: ReactNode[]; all?: boolean }) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const Icon = props.icon
+  const limit = props.all || open ? props.children.length : SHOWN
+  const hidden = props.children.length - limit
+  return (
+    <section className="hy-glass hy-glass--card hy-pad--sm hy-stack gap-2 md:p-5" aria-labelledby={props.id}>
+      <h2 className="hy-title flex items-center gap-2" id={props.id}>
+        <Icon aria-hidden="true" className="size-4 text-ink-muted" />
+        {props.title}
+        <span className="hy-meta hy-num ml-1">{props.count}</span>
+      </h2>
+      <ul className="hy-list">{props.children.slice(0, limit)}</ul>
+      {!props.all && props.children.length > SHOWN ? (
+        <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm w-fit" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? t("showLess") : t("showMore", { n: hidden > 0 ? hidden : props.children.length - SHOWN })}
+        </button>
+      ) : null}
+    </section>
+  )
 }
 
-interface Group {
-  kind: TodayKind
-  heading: Key
-  rows: Row[]
+function Row(props: { children: ReactNode; actions?: ReactNode; href?: string | null }) {
+  return (
+    <li className="hy-list__row flex-wrap items-center gap-3">
+      <div className="hy-list__body min-w-0">{props.href ? <a href={props.href} className="underline-offset-4 hover:underline">{props.children}</a> : props.children}</div>
+      {props.actions}
+    </li>
+  )
 }
 
-const headings: Record<TodayKind, Key> = {
-  waiting: "needsYou",
-  due_today: "dueToday",
-  overdue: "overdue",
-  calendar: "calendar",
-  stale: "stale",
-  sources: "sources",
+function ApprovalNeed(props: { approval: InboxItem; open: boolean; onToggle: () => void }) {
+  const { t } = useI18n()
+  const { lan } = useApp()
+  const { features } = useFeatures()
+  const left = useCountdown(props.approval.expires_at)
+  return (
+    <li className="hy-list__row flex-wrap items-center gap-3" data-testid="need-approval">
+      <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
+        <ShieldCheck />
+      </span>
+      <div className="hy-list__body min-w-0">
+        <b className="break-words">
+          <Text value={props.approval.preview} />
+        </b>
+        <br />
+        <span className="hy-meta">{left.expired ? t("expired") : t("expiresIn", { left: formatLeft(left.remainingMs, t) })}</span>
+      </div>
+      {features.approvals === "on" && !lan ? (
+        <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-0" aria-expanded={props.open} onClick={props.onToggle}>
+          {props.open ? t("hideCard") : t("review")}
+        </button>
+      ) : null}
+      {props.open ? (
+        <div className="w-full">
+          <ApprovalCard actionId={props.approval.id} />
+        </div>
+      ) : features.approvals !== "on" ? (
+        <div className="w-full">
+          <Waiting feature="approvals" />
+        </div>
+      ) : lan ? (
+        <div className="w-full">
+          <Waiting feature="lanApproval" />
+        </div>
+      ) : null}
+    </li>
+  )
 }
 
-const icons: Record<TodayKind, LucideIcon> = {
-  waiting: TriangleAlert,
-  due_today: Clock,
-  overdue: TriangleAlert,
-  calendar: CalendarDays,
-  stale: Eye,
-  sources: TriangleAlert,
-}
-
-function useGroups(today: TodayData | null, tasks: Tasks | null): Group[] {
-  const { t, language, zone } = useI18n()
-  const groups: Group[] = (today?.sections ?? []).map((section) => ({
-    kind: section.kind,
-    heading: headings[section.kind],
-    rows: section.items.map((item, index) => ({
-      key: `${section.kind}-${index}`,
-      icon: icons[section.kind],
-      tone:
-        section.kind === "waiting" || section.kind === "sources"
-          ? "warning"
-          : section.kind === "overdue"
-            ? "danger"
-            : undefined,
-      text: item.text,
-      meta:
-        section.kind === "calendar" && item.at
-          ? formatTime(item.at, zone, language)
-          : section.kind === "waiting" && item.action_id
-            ? t("approveElsewhere")
-            : section.kind === "sources"
-              ? t("blindSpot")
-              : null,
-      href: item.task_id
-        ? hrefFor("tasks", item.task_id)
-        : section.kind === "sources"
-          ? hrefFor("more", "sources")
-          : null,
-    })),
-  }))
-  // "Needs you" is approvals waiting plus tasks John suggested; it is always the first group.
-  const needs = groups.find((g) => g.kind === "waiting")
-  const suggested = (tasks?.tasks ?? []).filter((task) => task.state === "proposed")
-  if (needs) {
-    needs.rows.push(
-      ...suggested.map(
-        (task): Row => ({
-          key: `suggested-${task.id}`,
-          icon: Lightbulb,
-          tone: "warning",
-          text: task.title,
-          meta: t("suggested"),
-          href: hrefFor("tasks", task.id),
-        }),
-      ),
-    )
-  }
-  return groups
-}
-
-function RowBody({ row }: { row: Row }) {
+/** "Gmail needs fixing": the name is the source's own label, shown as text, with no other source text. */
+function SourceLine({ name }: { name: string | null }) {
+  const { t } = useI18n()
+  if (name === null) return <>{t("aSourceNeedsFixing")}</>
+  const marker = "\u0000"
+  const [before = "", after = ""] = t("sourceNeedsFixing", { name: marker }).split(marker)
   return (
     <>
-      <span className="font-medium">
-        <Text value={row.text} />
-      </span>
-      {row.meta ? <span className="hy-meta">{row.meta}</span> : null}
+      {before}
+      <bdi>{name}</bdi>
+      {after}
     </>
   )
 }
 
-function PhoneGroup({ group, empty }: { group: Group; empty: string | null }) {
+function QuickAdd() {
   const { t } = useI18n()
+  const { features } = useFeatures()
+  const chat = useChat()
+  const [text, setText] = useState("")
+  const waiting = features.chat !== "on"
+  const note = "quick-add-note"
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (waiting || text.trim() === "") return
+    if (await chat.send(text, "quick")) setText("")
+  }
   return (
-    <section className="hy-stack gap-2" aria-labelledby={`g-${group.kind}`}>
-      <h2 className="hy-cells__title" id={`g-${group.kind}`}>
-        {t(group.heading)}
-      </h2>
-      <div className="hy-glass hy-glass--card hy-cells">
-        {empty ? <p className="hy-cellrow min-h-14 text-ink-muted">{empty}</p> : null}
-        {group.rows.map((row) => {
-          const Icon = row.icon
-          const inner = (
-            <>
-              <span className="hy-cellrow__icon">
-                <Icon aria-hidden="true" className={tone(row.tone)} />
-              </span>
-              <span className="hy-cellrow__text">
-                <RowBody row={row} />
-              </span>
-              {row.href ? <ChevronRight aria-hidden="true" /> : null}
-            </>
-          )
-          return row.href ? (
-            <a key={row.key} href={row.href} className="hy-cellrow min-h-16">
-              {inner}
-            </a>
-          ) : (
-            <div key={row.key} className="hy-cellrow min-h-16">
-              {inner}
-            </div>
-          )
-        })}
+    <form className="hy-stack gap-2" onSubmit={(event) => void submit(event)} aria-label={t("quickAdd")}>
+      <div className="hy-glass hy-glass--card hy-cell gap-2 p-2">
+        <input
+          className="hy-input h-12 min-w-0 flex-1 md:h-10"
+          aria-label={t("quickAddLabel")}
+          placeholder={t("quickAddPlaceholder")}
+          maxLength={MAX_LINE}
+          value={text}
+          disabled={waiting}
+          aria-describedby={waiting ? note : undefined}
+          onChange={(event) => setText(event.target.value)}
+        />
+        <button type="submit" className="hy-btn hy-btn--primary hy-btn--icon size-12 md:size-10" disabled={waiting || chat.sending || text.trim() === ""} aria-label={t("send")}>
+          <Send aria-hidden="true" />
+        </button>
       </div>
-    </section>
+      {waiting ? <Waiting feature="chat" id={note} /> : null}
+    </form>
   )
 }
 
-function tone(value: Row["tone"]): string {
-  return value === "warning" ? "text-warning" : value === "danger" ? "text-danger" : ""
-}
-
-function DigestGroup({ group, empty }: { group: Group; empty: string | null }) {
-  const { t } = useI18n()
+function TaskRow(props: { item: TodayItem; task: Task | null; hintId: string }) {
+  const { t, language, zone } = useI18n()
+  const task = props.task
   return (
-    <section className="hy-digest__group" aria-labelledby={`g-${group.kind}`}>
-      <h2 className="hy-label" id={`g-${group.kind}`}>
-        {t(group.heading)}
-      </h2>
-      <ul className="hy-list">
-        {empty ? (
-          <li className="hy-list__row">
-            <p className="hy-list__body text-ink-muted">{empty}</p>
-          </li>
+    <li className="hy-list__row flex-wrap items-center gap-3">
+      <div className="hy-list__body min-w-0">
+        {props.item.task_id ? (
+          <a href={hrefFor("tasks", props.item.task_id)} className="font-medium underline-offset-4 hover:underline">
+            <Text value={task?.title ?? props.item.text} />
+          </a>
+        ) : (
+          <b>
+            <Text value={props.item.text} />
+          </b>
+        )}
+        {task ? (
+          <>
+            <br />
+            <span className="hy-meta">{formatDue(task, zone, language, t)}</span>
+          </>
         ) : null}
-        {group.rows.map((row) => {
-          const Icon = row.icon
-          return (
-            <li key={row.key} className="hy-list__row items-center">
-              <span
-                className={`hy-list__icon${row.tone ? ` hy-list__icon--${row.tone}` : ""}`}
-                aria-hidden="true"
-              >
-                <Icon />
-              </span>
-              <div className="hy-list__body">
-                {row.href ? (
-                  <a href={row.href} className="font-medium underline-offset-4 hover:underline">
-                    <Text value={row.text} />
-                  </a>
-                ) : (
-                  <b>
-                    <Text value={row.text} />
-                  </b>
-                )}
-                {row.meta ? (
-                  <>
-                    <br />
-                    <span className="hy-meta">{row.meta}</span>
-                  </>
-                ) : null}
-              </div>
-            </li>
-          )
-        })}
-      </ul>
-    </section>
+      </div>
+      {task ? <TaskActions task={task} describedBy={props.hintId} /> : null}
+    </li>
   )
 }
 
 export function TodayScreen() {
   const { t, language, zone } = useI18n()
-  const layout = useLayout()
-  const today = useResource<TodayData>("/today")
-  const tasks = useResource<Tasks>("/tasks")
-  const groups = useGroups(today.data, tasks.data)
-  return (
-    <>
-      <DataView
-        resource={today}
-        skeletonRows={3}
-        isEmpty={() => groups.every((g) => g.rows.length === 0)}
-        empty={<TodayEmpty />}
-      >
-        {(data) => {
-          const needs = groups.find((g) => g.kind === "waiting")
-          const count = needs?.rows.length ?? 0
-          const problems = groups.find((g) => g.kind === "sources")?.rows.length ?? 0
-          const title =
-            count === 0
-              ? t("todaySummaryNone")
-              : count === 1
-                ? t("todaySummaryOne")
-                : t("todaySummaryMany", { n: count })
-          const visible = groups.filter(
-            (g) => g.kind === "waiting" || g.rows.length > 0,
-          )
-          return (
-            <>
-              {tasks.status === "error" ? <PartialNote /> : null}
-              {layout === "desktop" ? (
-                <header className="hy-glass hy-glass--card hy-cell px-4 py-3">
-                  <span className="hy-msg__mark" aria-hidden="true">
-                    <Sun />
-                  </span>
-                  <div className="hy-grow">
-                    <h1 className="hy-title">{title}</h1>
-                    <p className="hy-secondary">{formatDay(data.date, zone, language)}</p>
-                  </div>
-                  <span className="hy-cell hy-meta gap-1.5">
-                    <span className={`hy-dot${problems > 0 ? " bg-warning" : ""}`} />
-                    {problems > 0
-                      ? t(problems === 1 ? "sourcesProblem" : "sourcesProblems", { n: problems })
-                      : t("allSourcesWork")}
-                  </span>
-                </header>
-              ) : (
-                <header className="px-1">
-                  <h1 className="hy-display-sm">{title}</h1>
-                </header>
-              )}
-              {layout === "phone" ? (
-                visible.map((g) => (
-                  <PhoneGroup
-                    key={g.kind}
-                    group={g}
-                    empty={g.kind === "waiting" && g.rows.length === 0 ? t("todayEmptyTitle") : null}
-                  />
-                ))
-              ) : (
-                <div className="hy-glass hy-glass--card max-w-3xl">
-                  {visible.map((g) => (
-                    <DigestGroup
-                      key={g.kind}
-                      group={g}
-                      empty={g.kind === "waiting" && g.rows.length === 0 ? t("todayEmptyTitle") : null}
-                    />
-                  ))}
-                </div>
-              )}
-            </>
-          )
-        }}
-      </DataView>
-    </>
-  )
-}
+  const { today, tasks, inbox, sources, confirmations, lan } = useApp()
+  const { features } = useFeatures()
+  const [openApproval, setOpenApproval] = useState<string | null>(null)
+  const needsRef = useRef<HTMLElement>(null)
 
-function TodayEmpty() {
-  const { t } = useI18n()
+  const needs = needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data))
+  const focus = pickFocus(inbox.data, tasks.data, today.data)
+
   return (
-    <>
-      <h1 className="hy-display-sm px-1">{t("today")}</h1>
-      <EmptyState icon={Sun} title={t("todayEmptyTitle")} body={t("todayEmptyBody")} />
-    </>
+    <DataView resource={today} skeletonRows={3}>
+      {(data) => {
+        const section = (kind: string) => data.sections.find((s) => s.kind === kind)?.items ?? []
+        const overdue = section("overdue")
+        const dueToday = section("due_today")
+        const calendar = section("calendar").filter((i) => i.at !== null)
+        const stale = section("stale")
+        const blind = section("sources")
+        const hintId = "today-commands-line"
+        const first = tasks.data?.tasks.find((x) => x.state !== "proposed")
+        const review = (id: string) => {
+          setOpenApproval(id)
+          needsRef.current?.scrollIntoView?.({ block: "start" })
+        }
+        return (
+          <>
+            {tasks.status === "error" || inbox.status === "error" ? <PartialNote /> : null}
+            <QuickAdd />
+            <FocusCard focus={focus} waiting={needs.length} onReview={review} />
+            <Timeline
+              date={data.date}
+              zone={zone}
+              marks={dayMarks(data, tasks.data?.tasks ?? [], inbox.data)}
+            />
+            <section ref={needsRef} className="hy-glass hy-glass--card hy-pad--sm hy-stack gap-2 md:p-5" aria-labelledby="needs-title">
+              <h2 className="hy-title flex items-center gap-2" id="needs-title">
+                <TriangleAlert aria-hidden="true" className="size-4 text-ink-muted" />
+                {t("needsYou")}
+                <span className="hy-meta hy-num ml-1">{needs.length}</span>
+              </h2>
+              {needs.length === 0 ? <p className="hy-secondary text-ink-muted">{t("needsNothing")}</p> : null}
+              <ul className="hy-list">
+                {needs.map((need) =>
+                  need.kind === "approval" ? (
+                    <ApprovalNeed
+                      key={need.key}
+                      approval={need.approval}
+                      open={openApproval === need.approval.id}
+                      onToggle={() => setOpenApproval(openApproval === need.approval.id ? null : need.approval.id)}
+                    />
+                  ) : need.kind === "held" ? (
+                    <li key={need.key} className="hy-list__row">
+                      <div className="w-full">
+                        <ConfirmationCard item={need.item} />
+                      </div>
+                    </li>
+                  ) : need.kind === "source" ? (
+                    <li key={need.key} className="hy-list__row flex-wrap items-center gap-3" data-testid="need-source">
+                      <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
+                        <Eye />
+                      </span>
+                      <div className="hy-list__body min-w-0">
+                        <a href={hrefFor("more", "sources")} className="font-medium underline-offset-4 hover:underline">
+                          <SourceLine name={need.name} />
+                        </a>
+                        <br />
+                        <span className="hy-meta">{t("blindSpot")}</span>
+                      </div>
+                    </li>
+                  ) : (
+                    <li key={need.key} className="hy-list__row flex-wrap items-center gap-3">
+                      <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
+                        <Lightbulb />
+                      </span>
+                      <div className="hy-list__body min-w-0">
+                        <a href={hrefFor("tasks", need.task.id)} className="font-medium underline-offset-4 hover:underline">
+                          <Text value={need.task.title} />
+                        </a>
+                        <br />
+                        <span className="hy-meta">{t("suggested")}</span>
+                      </div>
+                      <TaskActions task={need.task} describedBy={hintId} />
+                    </li>
+                  ),
+                )}
+              </ul>
+              {inbox.data && inbox.data.more > 0 ? <p className="hy-meta">{t("moreApprovals", { n: inbox.data.more })}</p> : null}
+              {lan ? <Waiting feature="lan" /> : features.commands !== "on" && needs.some((n) => n.kind === "proposal") ? (
+                <Waiting feature="commands" handle={tasks.data?.tasks.find((x) => x.state === "proposed")?.handle} id={hintId} />
+              ) : null}
+            </section>
+            {overdue.length > 0 ? (
+              <Section id="overdue-title" title={t("overdue")} icon={TriangleAlert} count={overdue.length}>
+                {overdue.map((item, i) => (
+                  <TaskRow key={`o-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} />
+                ))}
+              </Section>
+            ) : null}
+            {dueToday.length > 0 ? (
+              <Section id="due-title" title={t("dueToday")} icon={Clock} count={dueToday.length}>
+                {dueToday.map((item, i) => (
+                  <TaskRow key={`d-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} />
+                ))}
+              </Section>
+            ) : null}
+            {(overdue.length > 0 || dueToday.length > 0) && !lan && features.commands !== "on" && first && needs.every((n) => n.kind !== "proposal") ? (
+              <Waiting feature="commands" handle={first.handle} id={hintId} />
+            ) : null}
+            {calendar.length > 0 ? (
+              <Section id="calendar-title" title={t("calendar")} icon={CalendarDays} count={calendar.length}>
+                {calendar.map((item, i) => (
+                  <Row key={`c-${i}`}>
+                    <span className="hy-num mr-3">{formatTime(item.at ?? "", zone, language)}</span>
+                    <Text value={item.text} />
+                  </Row>
+                ))}
+              </Section>
+            ) : null}
+            {stale.length > 0 ? (
+              <Section id="stale-title" title={t("stale")} icon={Eye} count={stale.length}>
+                {stale.map((item, i) => (
+                  <Row key={`s-${i}`} href={item.task_id ? hrefFor("tasks", item.task_id) : null}>
+                    <Text value={item.text} />
+                  </Row>
+                ))}
+              </Section>
+            ) : null}
+            {blind.length > 0 ? (
+              <Section id="blind-title" title={t("cannotSee")} icon={TriangleAlert} count={blind.length} all>
+                {blind.map((item, i) => (
+                  <Row key={`b-${i}`} href={hrefFor("more", "sources")}>
+                    <Text value={item.text} />
+                    <span className="hy-meta block">{t("blindSpot")}</span>
+                  </Row>
+                ))}
+              </Section>
+            ) : null}
+          </>
+        )
+      }}
+    </DataView>
   )
 }

@@ -1,16 +1,21 @@
 import { MotionConfig } from "motion/react"
-import { useCallback, useEffect, useMemo, useState } from "react"
-import { api, setUnauthorizedHandler } from "@/api/client"
-import type { SessionStart } from "@/api/session"
-import type { Me } from "@/api/types"
-import { useResource } from "@/api/useResource"
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
+import { clearToken, endSession, readToken, setUnauthorizedHandler } from "@/api/client"
+import { startSession, type SessionStart } from "@/api/session"
+import type { Confirmations, Inbox, Me, Sources, Tasks, Today } from "@/api/types"
+import { refreshAll, useResource } from "@/api/useResource"
 import { ErrorBoundary } from "@/components/ErrorBoundary"
+import { Palette } from "@/components/Palette"
 import { Shell } from "@/components/Shell"
 import { SignedOut } from "@/components/SignedOut"
 import { I18nProvider } from "@/i18n"
 import { AppContext, type AppContextValue } from "@/lib/app-context"
-import { useRoute } from "@/lib/route"
-import { useAppearance } from "@/lib/theme"
+import { useRoute, type MoreSub } from "@/lib/route"
+import { failingSources, needsYou } from "@/lib/today"
+import { clearPreferences, useAppearance, writePlace } from "@/lib/theme"
+import { ChatProvider } from "@/state/chat"
+import { FeaturesProvider, useFeatures } from "@/state/features"
+import { ToastProvider } from "@/state/toasts"
 import { ChatScreen } from "@/screens/Chat"
 import { MemoryScreen } from "@/screens/Memory"
 import { MoreScreen } from "@/screens/More"
@@ -21,18 +26,105 @@ const none: Promise<SessionStart> = Promise.resolve("none")
 
 function Screen() {
   const route = useRoute()
-  switch (route.place) {
-    case "chat":
-      return <ChatScreen />
-    case "tasks":
-      return <TasksScreen selected={route.sub} />
-    case "memory":
-      return <MemoryScreen />
-    case "more":
-      return <MoreScreen sub={(route.sub as "sources" | "agents" | "settings" | "about" | null) ?? null} />
-    default:
-      return <TodayScreen />
-  }
+  // One boundary per screen, reset when the place changes: a fault in one keeps the shell and
+  // the way to the others.
+  return (
+    <ErrorBoundary inline key={route.place}>
+      {route.place === "chat" ? (
+        <ChatScreen />
+      ) : route.place === "tasks" ? (
+        <TasksScreen selected={route.sub} />
+      ) : route.place === "memory" ? (
+        <MemoryScreen />
+      ) : route.place === "more" ? (
+        <MoreScreen sub={route.sub as MoreSub | null} />
+      ) : (
+        <TodayScreen />
+      )}
+    </ErrorBoundary>
+  )
+}
+
+interface WorkspaceProps {
+  me: AppContextValue["me"]
+  appearance: ReturnType<typeof useAppearance>
+  signOut: AppContextValue["signOut"]
+}
+
+/** The signed-in app: the shared reads, the chat, the palette and the shell. */
+function Workspace({ me, appearance, signOut }: WorkspaceProps) {
+  const { features } = useFeatures()
+  const route = useRoute()
+  const today = useResource<Today>("/today")
+  const tasks = useResource<Tasks>("/tasks")
+  const inbox = useResource<Inbox>("/inbox")
+  const sources = useResource<Sources>("/sources")
+  const confirmations = useResource<Confirmations>(features.confirmations === "on" ? "/confirmations" : null)
+  const [palette, setPalette] = useState<{ opener: Element | null } | null>(null)
+
+  const openPalette = useCallback(() => setPalette((now) => now ?? { opener: document.activeElement }), [])
+  const closePalette = useCallback(() => setPalette(null), [])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault()
+        openPalette()
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [openPalette])
+
+  // The tab title carries the count, so it is visible without opening the app.
+  // One count, from the list the Today screen shows. Until the lists have loaded, the server's.
+  const listed =
+    inbox.data !== null && tasks.data !== null
+      ? needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data)).length
+      : null
+  const needs = listed ?? me.data?.needs_attention ?? null
+  const waiting = needs ?? 0
+  useEffect(() => {
+    document.title = waiting > 0 ? `(${waiting}) John AI` : "John AI"
+  }, [waiting])
+
+  useEffect(() => writePlace(route.place), [route.place])
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      me,
+      today,
+      tasks,
+      inbox,
+      sources,
+      needs,
+      confirmations,
+      ...appearance,
+      signOut,
+      openPalette,
+      lan: me.data?.origin === "lan",
+    }),
+    [me, today, tasks, inbox, sources, needs, confirmations, appearance, signOut, openPalette],
+  )
+
+  return (
+    <AppContext.Provider value={value}>
+      <ChatProvider>
+        <Shell>
+          <Screen />
+        </Shell>
+        {palette ? <Palette onClose={closePalette} opener={palette.opener} /> : null}
+      </ChatProvider>
+    </AppContext.Provider>
+  )
+}
+
+function Providers({ children, me }: { children: ReactNode; me: Me | null }) {
+  return (
+    <FeaturesProvider me={me}>
+      <ToastProvider>{children}</ToastProvider>
+    </FeaturesProvider>
+  )
 }
 
 /**
@@ -45,12 +137,22 @@ export function App({ bootstrap = none }: { bootstrap?: Promise<SessionStart> })
   const appearance = useAppearance()
   const me = useResource<Me>(ready && !signedOut ? "/me" : null)
 
+  // A refused login link is not a sign-out when the browser still holds a token: the token may be
+  // valid (the link was old, or used elsewhere). Its own 401 sends the owner to the sign-in screen.
+  const settle = useCallback((result: SessionStart) => {
+    if (result === "rejected" && readToken() === null) setSignedOut(true)
+    if (result === "signed-in") {
+      setSignedOut(false)
+      refreshAll()
+    }
+  }, [])
+
   useEffect(() => {
     let live = true
     void bootstrap.then(
       (result) => {
         if (!live) return
-        if (result === "rejected") setSignedOut(true)
+        settle(result)
         setReady(true)
       },
       () => {
@@ -63,22 +165,33 @@ export function App({ bootstrap = none }: { bootstrap?: Promise<SessionStart> })
     return () => {
       live = false
     }
-  }, [bootstrap])
+  }, [bootstrap, settle])
+
+  // A login link opened in a tab that is already loaded arrives as a hashchange: exchange it once
+  // (`startSession` removes the fragment before it posts) and remove it.
+  useEffect(() => {
+    const onHash = () => {
+      if (window.location.hash.startsWith("#login")) void startSession().then(settle)
+    }
+    window.addEventListener("hashchange", onHash)
+    return () => window.removeEventListener("hashchange", onHash)
+  }, [settle])
 
   useEffect(() => {
     setUnauthorizedHandler(() => setSignedOut(true))
     return () => setUnauthorizedHandler(null)
   }, [])
 
-  const signOut = useCallback(async () => {
-    await api<null>("/session", { method: "DELETE" })
+  const signOut = useCallback(async (clear = false) => {
+    try {
+      await endSession()
+    } catch {
+      // John is not reachable: the token is dropped here all the same, so the browser is signed out.
+      clearToken()
+    }
+    if (clear) clearPreferences()
     setSignedOut(true)
   }, [])
-
-  const value = useMemo<AppContextValue>(
-    () => ({ me, ...appearance, signOut }),
-    [me, appearance, signOut],
-  )
 
   return (
     <MotionConfig reducedMotion="user">
@@ -87,11 +200,9 @@ export function App({ bootstrap = none }: { bootstrap?: Promise<SessionStart> })
           {signedOut ? (
             <SignedOut />
           ) : ready ? (
-            <AppContext.Provider value={value}>
-              <Shell>
-                <Screen />
-              </Shell>
-            </AppContext.Provider>
+            <Providers me={me.data}>
+              <Workspace me={me} appearance={appearance} signOut={signOut} />
+            </Providers>
           ) : null}
         </ErrorBoundary>
       </I18nProvider>

@@ -2,8 +2,11 @@ import { ArrowLeft, Check, CircleHelp, Clock, X } from "lucide-react"
 import type { ReactNode } from "react"
 import type { TaskAction, TaskDetail as Detail, TaskKind, TaskState } from "@/api/types"
 import { useResource } from "@/api/useResource"
-import { ActionsNote, Badge, DataView, Text } from "@/components/ui"
+import { TaskActions } from "@/components/TaskActions"
+import { Waiting } from "@/components/Waiting"
+import { Badge, DataView, Text } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
+import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
 import { hrefFor } from "@/lib/route"
 
@@ -155,7 +158,7 @@ function Section(props: { id: string; title: string; children: ReactNode }) {
 function Body({ detail }: { detail: Detail }) {
   const { t, language, zone } = useI18n()
   const { why } = detail
-  const note = `actions-note-${detail.why.id}`
+  const { lan } = useApp()
   return (
     <div className="hy-stack gap-5">
       <div className="hy-stack gap-2">
@@ -261,26 +264,16 @@ function Body({ detail }: { detail: Detail }) {
         </Section>
       ) : null}
 
-      <div className="hy-stack gap-2">
-        <div className="hy-row gap-2">
-          {why.state === "proposed" ? (
-            <button type="button" className="hy-btn hy-btn--primary min-h-12 md:min-h-0" disabled aria-describedby={note}>
-              {t("accept")}
-            </button>
-          ) : null}
-          {(["dismiss", "done", "snooze"] as const).map((key) => (
-            <button key={key} type="button" className="hy-btn min-h-12 md:min-h-0" disabled aria-describedby={note}>
-              {t(key)}
-            </button>
-          ))}
-        </div>
-        <ActionsNote id={note} />
-      </div>
+      {lan ? (
+        <Waiting feature="lan" />
+      ) : why.state === "closed" || why.state === "cancelled" ? null : (
+        <TaskActions task={{ id: why.id, handle: detail.handle, state: why.state }} hint />
+      )}
     </div>
   )
 }
 
-/** One task: why it exists, what John prepared and did, and its history. Read only until APP-3. */
+/** One task: why it exists, what John prepared and did, its history, and the actions its state allows. */
 export function TaskDetail({ id, onPhone }: { id: string; onPhone: boolean }) {
   const { t } = useI18n()
   const resource = useResource<Detail>(`/tasks/${encodeURIComponent(id)}`)

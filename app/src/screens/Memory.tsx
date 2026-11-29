@@ -1,15 +1,24 @@
-import { Brain, Pin, Search } from "lucide-react"
+import { Brain, MessageCircle, Pin, Search } from "lucide-react"
 import { useState, type ReactNode } from "react"
 import type { Memory, MemoryNote } from "@/api/types"
+import { command } from "@/api/harness"
 import { useResource } from "@/api/useResource"
-import { ActionsNote, Badge, DataView, EmptyState, PageTitle, Text } from "@/components/ui"
+import { Waiting } from "@/components/Waiting"
+import { Badge, DataView, EmptyState, Text } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { formatInstant } from "@/lib/format"
+import { hrefFor } from "@/lib/route"
+import { useActions } from "@/state/actions"
+import { useChat } from "@/state/chat"
 
-function NoteCard({ note, noteId }: { note: MemoryNote; noteId: string }) {
+function NoteCard({ note, hintId }: { note: MemoryNote; hintId: string }) {
   const { t, language, zone } = useI18n()
+  const actions = useActions()
+  const [asking, setAsking] = useState(false)
+  const disabled = !actions.enabled || actions.busy
+  const hint = actions.waiting ? hintId : undefined
   return (
-    <article className="hy-glass hy-glass--2 hy-stack gap-2 rounded-lg p-4">
+    <article className="hy-glass hy-glass--2 hy-stack gap-2 rounded-lg p-4" data-testid="note">
       <p className="hy-label min-w-0 text-base leading-snug break-words">
         <Text value={note.text} />
       </p>
@@ -27,14 +36,48 @@ function NoteCard({ note, noteId }: { note: MemoryNote; noteId: string }) {
           </span>
         ) : null}
       </p>
-      <div className="hy-row gap-2">
-        <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-0" disabled aria-describedby={noteId}>
-          {t("pin")}
-        </button>
-        <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-0" disabled aria-describedby={noteId}>
-          {t("forget")}
-        </button>
-      </div>
+      {actions.lan ? null : asking ? (
+        <div className="hy-stack gap-2" role="group" aria-label={t("forgetAsk")}>
+          <p className="hy-secondary text-ink">{t("forgetAsk")}</p>
+          <div className="hy-row gap-2">
+            <button
+              type="button"
+              className="hy-btn hy-btn--danger hy-btn--sm min-h-12 md:min-h-0"
+              disabled={disabled}
+              onClick={() => {
+                setAsking(false)
+                void actions.run(command.memoryForget(note.id))
+              }}
+            >
+              {t("forget")}
+            </button>
+            <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-0" onClick={() => setAsking(false)}>
+              {t("cancel")}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="hy-row gap-2">
+          <button
+            type="button"
+            className="hy-btn hy-btn--sm min-h-12 md:min-h-0"
+            disabled={disabled}
+            aria-describedby={hint}
+            onClick={() => void actions.run(note.pinned ? command.memoryUnpin(note.id) : command.memoryPin(note.id))}
+          >
+            {note.pinned ? t("unpin") : t("pin")}
+          </button>
+          <button
+            type="button"
+            className="hy-btn hy-btn--sm min-h-12 md:min-h-0"
+            disabled={disabled}
+            aria-describedby={hint}
+            onClick={() => setAsking(true)}
+          >
+            {t("forget")}
+          </button>
+        </div>
+      )}
     </article>
   )
 }
@@ -61,6 +104,8 @@ function MemoryBody({ data }: { data: Memory }) {
   const facts = data.facts.filter((f) => match(f.label))
   const nothing = about.length + remember.length + skills.length + facts.length === 0
   const note = "memory-actions-note"
+  const actions = useActions()
+  const chat = useChat()
   const turns =
     data.conversation_turns === 1 ? t("turnsReadOne") : t("turnsRead", { n: data.conversation_turns })
 
@@ -79,7 +124,24 @@ function MemoryBody({ data }: { data: Memory }) {
           />
         </div>
         <p className="hy-meta">{turns}</p>
-        <ActionsNote id={note} />
+        <div className="hy-row gap-2">
+          <button
+            type="button"
+            className="hy-btn hy-btn--sm min-h-12 md:min-h-0"
+            onClick={() => {
+              chat.requestFocus()
+              window.location.hash = hrefFor("chat")
+            }}
+          >
+            <MessageCircle aria-hidden="true" />
+            {t("tellJohn")}
+          </button>
+        </div>
+        {actions.lan ? (
+          <Waiting feature="lan" />
+        ) : actions.waiting && data.notes[0] ? (
+          <Waiting feature="memory" command={command.memoryForget(data.notes[0].id)} id={note} />
+        ) : null}
       </div>
 
       {nothing && needle !== "" ? (
@@ -94,7 +156,7 @@ function MemoryBody({ data }: { data: Memory }) {
         <Panel id="mem-about" title={t("aboutYou")}>
           <div className="grid gap-3 md:grid-cols-2">
             {about.map((n) => (
-              <NoteCard key={n.id} note={n} noteId={note} />
+              <NoteCard key={n.id} note={n} hintId={note} />
             ))}
           </div>
         </Panel>
@@ -103,7 +165,7 @@ function MemoryBody({ data }: { data: Memory }) {
         <Panel id="mem-notes" title={t("thingsToRemember")}>
           <div className="grid gap-3 md:grid-cols-2">
             {remember.map((n) => (
-              <NoteCard key={n.id} note={n} noteId={note} />
+              <NoteCard key={n.id} note={n} hintId={note} />
             ))}
           </div>
         </Panel>
@@ -153,7 +215,6 @@ export function MemoryScreen() {
   const resource = useResource<Memory>("/memory")
   return (
     <>
-      <PageTitle>{t("memoryTitle")}</PageTitle>
       <DataView
         resource={resource}
         isEmpty={(d) => d.notes.length + d.skills.length + d.facts.length === 0}

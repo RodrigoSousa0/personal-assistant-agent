@@ -1,7 +1,10 @@
 import {
+  Activity as ActivityIcon,
   ArrowLeft,
   ChevronRight,
+  Copy,
   Cpu,
+  Globe,
   Info,
   Plug,
   Settings as SettingsIcon,
@@ -9,18 +12,24 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import type { ReactNode } from "react"
-import type { Agents, AgentRun, Source, Sources } from "@/api/types"
+import type { Agents, AgentRun, Source, Sources, Status, StatusRow } from "@/api/types"
 import { useResource } from "@/api/useResource"
+import { searchHint } from "@/components/Header"
+import { Waiting } from "@/components/Waiting"
 import { Badge, DataView, EmptyState, PageTitle } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
+import { lookup } from "@/lib/lookup"
 import { hrefFor, type MoreSub } from "@/lib/route"
+import { useToasts } from "@/state/toasts"
 
 const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
+  { sub: "status", title: "moreStatus", hint: "moreStatusHint", icon: ActivityIcon },
   { sub: "sources", title: "moreSources", hint: "moreSourcesHint", icon: Plug },
   { sub: "agents", title: "moreAgents", hint: "moreAgentsHint", icon: Cpu },
   { sub: "settings", title: "moreSettings", hint: "moreSettingsHint", icon: SettingsIcon },
+  { sub: "browser", title: "moreBrowser", hint: "moreBrowserHint", icon: Globe },
   { sub: "about", title: "moreAbout", hint: "moreAboutHint", icon: Info },
 ]
 
@@ -38,7 +47,6 @@ function MoreIndex() {
   const { t } = useI18n()
   return (
     <>
-      <PageTitle>{t("moreTitle")}</PageTitle>
       <nav className="hy-glass hy-glass--card hy-cells max-w-2xl" aria-label={t("moreTitle")}>
         {entries.map(({ sub, title, hint, icon: Icon }) => (
           <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-16">
@@ -101,7 +109,7 @@ function SourceRow({ source }: { source: Source }) {
 
 function SourcesScreen() {
   const { t } = useI18n()
-  const resource = useResource<Sources>("/sources")
+  const { sources: resource } = useApp()
   return (
     <>
       <Back />
@@ -136,6 +144,174 @@ function SourcesScreen() {
           )
         }}
       </DataView>
+    </>
+  )
+}
+
+const areaKeys: Record<string, Key> = {
+  runtime: "areaRuntime",
+  model: "areaModel",
+  telegram: "areaTelegram",
+  sources: "areaSources",
+  tasks: "areaTasks",
+  actions: "areaActions",
+}
+
+const codeKeys: Record<string, Key> = {
+  not_running: "codeNotRunning",
+  never_started: "codeNeverStarted",
+  poll_stale: "codePollStale",
+  component_failing: "codeComponentFailing",
+  ollama_unreachable: "codeOllamaUnreachable",
+  model_missing: "codeModelMissing",
+  not_paired: "codeNotPaired",
+  token_rejected: "codeTokenRejected",
+  sign_in_rejected: "codeSignInRejected",
+  sync_failing: "codeSyncFailing",
+  search_degraded: "codeSearchDegraded",
+  hosted_no_key: "codeHostedNoKey",
+  hosted_budget_reached: "codeHostedBudget",
+  proposed_waiting: "codeProposedWaiting",
+  unconfirmed: "codeUnconfirmed",
+  not_set_up: "codeNotSetUp",
+}
+
+const taskCountKeys: Record<string, Key> = {
+  open: "countOpen",
+  proposed: "countProposed",
+  approvals: "countApprovals",
+  unconfirmed: "countUnconfirmed",
+}
+
+/** Copy is offered only where the Clipboard API exists, which needs a secure context: on
+ * loopback, not on the phone over plain HTTP. */
+function canCopy(): boolean {
+  return window.isSecureContext && typeof navigator.clipboard?.writeText === "function"
+}
+
+function CopyButton({ text }: { text: string }) {
+  const { t } = useI18n()
+  const toasts = useToasts()
+  if (!canCopy()) return null
+  return (
+    <button
+      type="button"
+      className="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm"
+      aria-label={t("copyCommand")}
+      onClick={() => {
+        navigator.clipboard.writeText(text).then(
+          () => toasts.push({ text: t("copied") }),
+          () => undefined,
+        )
+      }}
+    >
+      <Copy aria-hidden="true" />
+    </button>
+  )
+}
+
+/** A status row: the area and code in words where the app knows them, as written where it does not. */
+function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
+  const { t } = useI18n()
+  if (rows.length === 0) return null
+  return (
+    <section className="hy-stack gap-2" aria-label={title}>
+      <h3 className="hy-label text-ink-muted">{title}</h3>
+      <ul className="hy-list">
+        {rows.map((row, index) => {
+          const area = lookup(areaKeys, row.area)
+          const code = lookup(codeKeys, row.code)
+          return (
+            <li key={`${row.area}-${row.code}-${index}`} className="hy-list__row items-start">
+              <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
+                <TriangleAlert />
+              </span>
+              <div className="hy-list__body">
+                <b>{area ? t(area) : row.area}</b>
+                <br />
+                <span>{code ? t(code) : row.code}</span>
+                {row.fix.map((fix, i) => (
+                  <span key={i} className="hy-secondary mt-1 flex flex-wrap items-center gap-2 text-ink">
+                    {fix.command ? <code className="hy-kbd font-mono">{fix.command}</code> : null}
+                    {fix.command ? <CopyButton text={fix.command} /> : null}
+                    {fix.note ? <span>{fix.note}</span> : null}
+                  </span>
+                ))}
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+function StatusScreen() {
+  const { t, language, zone } = useI18n()
+  const resource = useResource<Status>("/status")
+  return (
+    <>
+      <Back />
+      <PageTitle>{t("statusTitle")}</PageTitle>
+      <DataView resource={resource}>
+        {(data) => {
+          const verdict =
+            data.verdict === "ok" ? "verdictOk" : data.verdict === "decisions" ? "verdictDecisions" : "verdictAttention"
+          return (
+            <section className="hy-glass hy-glass--card hy-pad--sm hy-stack max-w-3xl gap-4 md:p-5" aria-label={t("statusTitle")}>
+              <p className="hy-title" data-testid="verdict">
+                {t(verdict)}
+              </p>
+              <dl className="hy-kv">
+                <dt>{t("status")}</dt>
+                <dd>{data.runtime.state === "running" ? t("runStateRunning") : t("runStateOther")}</dd>
+                <dt>{t("lastActive")}</dt>
+                <dd>{data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone, language) : t("neverActive")}</dd>
+                {Object.entries(data.tasks).map(([name, count]) => (
+                  <div key={name} className="contents">
+                    <dt>{t(lookup(taskCountKeys, name) ?? "countOther")}</dt>
+                    <dd className="hy-num">{count}</dd>
+                  </div>
+                ))}
+              </dl>
+              <StatusRows rows={data.problems} title={t("statusProblems")} />
+              <StatusRows rows={data.decisions} title={t("statusDecisions")} />
+              <Waiting feature="checks" />
+            </section>
+          )
+        }}
+      </DataView>
+    </>
+  )
+}
+
+/** What this browser keeps, and the one control that clears it. John's data is never among it. */
+function BrowserScreen() {
+  const { t } = useI18n()
+  const { signOut } = useApp()
+  const keeps: Key[] = ["keepsSignIn", "keepsTheme", "keepsSolid", "keepsPlace"]
+  return (
+    <>
+      <Back />
+      <PageTitle>{t("browserTitle")}</PageTitle>
+      <section className="hy-glass hy-glass--card hy-pad--sm hy-stack max-w-2xl gap-4 md:p-5" aria-label={t("browserTitle")}>
+        <p className="hy-secondary text-ink">{t("browserKeeps")}</p>
+        <ul className="hy-stack gap-1" aria-label={t("browserKeeps")}>
+          {keeps.map((key) => (
+            <li key={key} className="hy-secondary text-ink">
+              {t(key)}
+            </li>
+          ))}
+        </ul>
+        <p className="hy-meta">{t("browserNothing")}</p>
+        <hr className="hy-divider" />
+        <p className="hy-secondary">
+          {t("browserForget")} <code className="hy-kbd font-mono">/forget chat</code>
+        </p>
+        <button type="button" className="hy-btn hy-btn--danger min-h-12 w-fit md:min-h-0" onClick={() => void signOut(true)}>
+          {t("signOutClear")}
+        </button>
+      </section>
     </>
   )
 }
@@ -302,7 +478,7 @@ function SettingsScreen() {
         </Row>
         <hr className="hy-divider" />
         <Row id="set-out" title={t("signOut")} hint={t("signOutHint")}>
-          <button type="button" className="hy-btn hy-btn--danger min-h-12 md:min-h-0" onClick={() => void signOut()}>
+          <button type="button" className="hy-btn hy-btn--danger min-h-12 md:min-h-0" onClick={() => void signOut(false)}>
             {t("signOut")}
           </button>
         </Row>
@@ -335,6 +511,7 @@ function AboutScreen() {
               <dt>{t("zone")}</dt>
               <dd>{data.zone}</dd>
             </dl>
+            <p className="hy-meta mt-3">{t("shortcutHint", { keys: searchHint() })}</p>
             {data.minimal_replies ? (
               <p className="hy-meta mt-3">
                 {t("hiddenNote")}
@@ -348,6 +525,8 @@ function AboutScreen() {
 }
 
 export function MoreScreen({ sub }: { sub: MoreSub | null }) {
+  if (sub === "status") return <StatusScreen />
+  if (sub === "browser") return <BrowserScreen />
   if (sub === "sources") return <SourcesScreen />
   if (sub === "agents") return <AgentsScreen />
   if (sub === "settings") return <SettingsScreen />

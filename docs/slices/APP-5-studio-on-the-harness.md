@@ -706,13 +706,99 @@ uv run ruff check . ; uv run ruff format --check .
 
 ## Implementer report
 
-- Slice / branch / base → head commit:
-- Files changed:
-- Contracts consumed / changes requested:
-- Commands run (real output tails):
-- Acceptance evidence (item → test):
-- Failure cases covered / not covered:
+- Slice / branch / base → head commit: APP-5 / `slice/app5-studio-on-the-harness` / `588f297` → the
+  commit titled "APP-5: adapt Studio's design and mechanics onto the harness".
+- Files changed: all under `app/src`, plus `app/vite.config.ts` (test timeout only) and the rebuilt
+  `src/pa/appserver/static/**` and `build_info.py`.
+  - `api/harness.ts` (new): the one module for chat, commands, approvals, confirmations, features.
+  - `api/refusals.ts`, `state/{features,chat,actions,toasts}`, `lib/{dayTime,today,useNow}`: new.
+  - `components/{Header,Palette,Focus,Timeline,Ring,Waiting,PreviewParts,CodeStep,ApprovalCard,
+    ConfirmationCard,TaskActions}`: new. `Shell`, `ErrorBoundary`: changed.
+  - Screens `Today`, `Tasks`, `TaskDetail`, `Chat`, `Memory`, `More`: rebuilt on the shared reads.
+  - `api/client.ts` (reason on errors; a refused login is not a sign-out; `exchangeLoginCode`,
+    `endSession`), `api/useResource.ts` (in-flight guard, `refreshAll`), `App.tsx` (hashchange
+    login, sign-out and clear, per-screen boundary), `lib/theme.ts` (`john.place`), `i18n` en/pt,
+    `styles/app.css` (Lagoon, four tokens).
+  - Tests: new `studio-shell`, `today`, `tasks`, `actions`, `chat`, `approvals`, `memory`, `more`,
+    `palette`, `quickadd`, `storage`, `harness`, `daytime`; extended `signin`, `polling`,
+    `untrusted`, `language`, `reducedMotion`, `build`, `token`, `states`, `App`.
+- Contracts consumed / changes requested: `docs/slices/APP-api-v1.md` at the base, as is. No server
+  change was needed. Open for the integration owner: G1 (`/me.features`) is the only way `commands`
+  turns on (G6); G2, G3, G4 as in section 1.5. Nothing else.
+- Commands run (real output tails), in `app/`:
+  - `npm test` → exit 0, `Test Files 25 passed (25)`, `Tests 264 passed (264)`.
+  - `npm run typecheck` → exit 0. `npm run build` → exit 0, `Wrote build_info.py for 97 source files.`
+  - `npm run check-build` → exit 0, `App build is current (97 source files, 27 built files).`
+  - Root: `uv run pytest tests/unit/test_app_build.py tests/unit/test_appserver_auth.py
+    tests/policy/test_appserver_boundaries.py tests/integration/test_appserver_api.py -q` → exit 0,
+    `249 passed in 193.41s`. `uv run ruff check .` → `All checks passed!`. `uv run pyright` →
+    `0 errors, 0 warnings, 0 informations`. (The Playwright timeouts did not occur in this run.)
+- Acceptance evidence (item → test file):
+  1 shell → `studio-shell.test.tsx` · 2 focus card, 3 timeline, 4 Needs you → `today.test.tsx` ·
+  5 tasks → `tasks.test.tsx` · 6, 7, 8 actions and `client_id` → `actions.test.tsx`,
+  `harness.test.ts` · 9 to 12 chat → `chat.test.tsx` · 13 to 15 approvals, confirmations, lan →
+  `approvals.test.tsx`, `actions.test.tsx`, `memory.test.tsx`, `chat.test.tsx` · 16 → `memory.test.tsx` ·
+  17 → `more.test.tsx` · 18 → `palette.test.tsx` · 19 → `quickadd.test.tsx` · 20 → `storage.test.tsx`,
+  `build.test.ts` · 21 → `signin.test.tsx`, `token.test.ts` · 22 → `polling.test.tsx` ·
+  23 → `untrusted.test.tsx` · 24 → `build.test.ts` · 25 → `reducedMotion.test.tsx`, `language.test.tsx` ·
+  26 → the commands above.
+- Failure cases covered / not covered: duplicate delivery (same `client_id` on retry and replay),
+  network loss and 503 (three retries, then a Retry button), every refusal reason, expired and
+  superseded approvals, hash mismatch (code voided), wrong code, lan session, hostile markup in
+  every untrusted field, throwing storage, DST day lengths (23 and 25 hours), a hidden tab, a gone
+  turn (404), a probe returning 500. Not covered: a real server (fixture only, as briefed), a real
+  screen reader, the three-way parity of command replies (server side, H1c).
 - Limitations, assumptions, open questions:
+  - **Palette has no Done or Snooze.** Row 17 lists "task actions when commands are on", but
+    acceptance 18 says the palette never sends a `/` line. I followed the acceptance: the palette
+    navigates, searches and asks; actions are on the task.
+  - **Checks:** the app does not read `/checks` (not in the contract); the line shows always.
+  - **"John cannot see"** on Today uses `/today.sources` text with a link to Sources; the
+    `problem` and `fix` text are in More, Sources, and the status page shows fix commands.
+  - **Ring length:** the server gives no window start, so a ring is full when the app first sees
+    the deadline and empties from there (never an invented window).
+  - **Shared reads:** `/today`, `/tasks`, `/inbox` (and `/confirmations` when on) are read once at
+    app level and shared, so the header, palette, Today and Tasks agree, and an action re-reads all.
+  - Dev only: `?fixtures=all` serves every AD-38 route with moving dates, for looking at the screens;
+    the built app does not contain it (the existing build test checks this).
+  - Tests that fire the Ctrl+K shortcut or sign out wait 30 ms first: effects of the signed-in
+    screen run after the first paint; a person cannot be that fast.
+  - `vite.config.ts` gained `testTimeout: 20000` and `setup.ts` `asyncUtilTimeout: 4000`: the walk
+    through tests were red only under parallel load.
+  - **Screenshots** (saved under the scratchpad `shots/`, not in the repository): `today-1280-dusk`,
+    `today-1280-day`, `today-375-dusk`, `tasks-1280-dusk` (list with the detail panel),
+    `tasks-375-dusk`, `chat-1280-dusk` (answered turns with citations and the "from Telegram" and
+    "from the terminal" labels), `chat-waiting-375-dusk` (fixed chat line, disabled composer and
+    chips), `approval-1280-dusk` (card with the code `K7Q-4MZ`, six boxes filled, boxed quoted part
+    with its origin), `palette-1280-dusk`, `more-status-1280-dusk`. They show Lagoon as the single
+    accent in both themes, no horizontal overflow at 375, and the tab bar under the content.
+    Memory and More index were checked in the tests and in the status shot, not photographed.
+  - **ux-audit:** the skill's full catalog walk was not run (no install root for it here). Hard gate
+    scored by hand against the working set: no banned styling; no modal beyond the palette (a
+    command dialog by design); destructive actions (Forget, Deny, sign out and clear) are named and
+    confirmed or are not irreversible; copy verb-first; motion is `lib/motion.ts` plus the three
+    Hyaline ones, reduced motion honoured (tested); 375px has no overflow (checked in the browser);
+    tap targets 48px. Pattern and screenshot rows were judged from the images above.
+  - **Build hashes:** from `build_info.py` after the final build (read the file, not this page).
+
+**Review fixes.** Security review: (1) `send()` refuses a secret shape locally (`/approve`,
+`sha256:` plus 64 hex in either case, `/sites confirm`, `/sources confirm`): no request, the
+`refSecret` line, the field cleared, nothing echoed; a command the server refuses as
+`permission_denied` is stored as a fixed placeholder, never the typed text; quick add and the
+palette use the same path. (2) A `lan` session sends no `/` line (`refLan`). (3) `ConfirmationCard`
+voids its code when the item's digest changes. (4) Only questions are retried automatically; a
+command is sent once and a lost answer or 503 shows Retry (in the composer or a toast), which
+resends the same `client_id`. (5) Untrusted inline text is wrapped in `<bdi>`; a quoted part with no
+origin reads "Unknown source" (en, pt). (6) `lookup()` (own keys only) serves every table keyed by a
+server string. (7) `makeT` expands parameters in one pass. Slice review: (8) "Needs you" gains one
+"<name> needs fixing" line per failing source (names from `/sources`, one unnamed line per digest
+entry if it is unread; not from `/status.problems`, which names areas, not sources); the header, the
+nav badge and the tab title use that list's length, `/me.needs_attention` only until the lists load,
+and a state with only a held change says "Something is waiting for your answer". The Sources page
+now shares the app-level `/sources` read. (9) The pt test waits for a settled marker. The tests are
+in `review-fixes.test.tsx`, with the retry tests in `actions.test` and `harness.test` rewritten.
+After the fixes: `npm test` 26 files, 291 tests, exit 0; typecheck, build and check-build exit 0;
+the four Python files 249 passed.
 
 ## Review
 

@@ -1,4 +1,4 @@
-import { api } from "./client"
+import { exchangeLoginCode } from "./client"
 
 export type SessionStart = "none" | "signed-in" | "rejected"
 
@@ -22,7 +22,7 @@ export async function startSession(): Promise<SessionStart> {
   }
   if (code === "") return "rejected"
   try {
-    await api<null>("/session", { method: "POST", json: { code } })
+    await exchangeLoginCode(code)
     return "signed-in"
   } catch {
     return "rejected"

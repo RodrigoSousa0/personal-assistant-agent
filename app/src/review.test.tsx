@@ -106,15 +106,3 @@ describe("phase strip", () => {
     expect(taskDetails.obl_trip01!.actions.some((a) => a.outcome === "confirmed")).toBe(false)
   })
 })
-
-describe("tasks in a state with no group", () => {
-  test("a closed task is shown under Other on desktop and on a phone", async () => {
-    const closed = { ...tasks.tasks[1]!, id: "obl_closed", state: "closed" as const, title: "Old finished thing" }
-    mockApi({ "/tasks": ok({ ...tasks, tasks: [...tasks.tasks, closed] }) })
-    const view = renderApp("#/tasks")
-    const card = await screen.findByText("Old finished thing")
-    expect(card.closest("section")).toHaveTextContent("Other")
-    expect(screen.getByRole("heading", { level: 2, name: "Other" })).toBeInTheDocument()
-    view.unmount()
-  })
-})

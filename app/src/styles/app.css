@@ -77,3 +77,26 @@ body {
   color: var(--ink);
   background: var(--field-base);
 }
+
+/*
+ * Lagoon is the one accent (decision D1 of APP-5): Hyaline's own preset, swapped as its four tokens
+ * for both themes. It holds 4.5:1 for `on-accent` on `accent` and for `accent-text` on every glass and
+ * solid ground (design/hyaline/project/README.md, "Accent presets"). Placed in a later layer than
+ * the tokens so it wins. Orchid, gradients and continuous motion are not used.
+ */
+@layer components {
+  :root,
+  [data-theme="dusk"] {
+    --accent: #5fe0d0;
+    --on-accent: #03211e;
+    --accent-text: #8cebdf;
+    --accent-soft: rgba(95, 224, 208, 0.16);
+  }
+
+  [data-theme="day"] {
+    --accent: #0b6b63;
+    --on-accent: #ffffff;
+    --accent-text: #095c55;
+    --accent-soft: rgba(11, 107, 99, 0.12);
+  }
+}

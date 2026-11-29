@@ -10,7 +10,7 @@ export function Text({ value }: { value: string | null | undefined }) {
   return value === null || value === undefined ? (
     <span className="text-ink-muted italic">{t("hidden")}</span>
   ) : (
-    <>{value}</>
+    <bdi>{value}</bdi>
   )
 }
 
@@ -112,16 +112,6 @@ export function Badge(props: {
 }) {
   return (
     <span className={`hy-badge${props.tone ? ` hy-badge--${props.tone}` : ""}`}>{props.children}</span>
-  )
-}
-
-/** The disabled-actions note APP-3 replaces; buttons point at it with aria-describedby. */
-export function ActionsNote({ id }: { id: string }) {
-  const { t } = useI18n()
-  return (
-    <p id={id} className="hy-meta">
-      {t("actionsLater")}
-    </p>
   )
 }
 

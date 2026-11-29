@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
-import { agents, fixtureRoute, memory, sources, tasks, today, type Routed } from "@/api/fixtures"
+import { agents, fixtureRoute, inbox, memory, sources, tasks, today, type Routed } from "@/api/fixtures"
 import { failure, mockApi, ok, renderApp } from "@/test/helpers"
 
 // Acceptance 6: every data view has a skeleton, an empty state, and an error with a working Retry.
@@ -19,8 +19,12 @@ const views: {
     path: "/today",
     empty: ok({ ...today, sections: today.sections.map((s) => ({ ...s, items: [] })) }),
     emptyText: "John will show things here when they come up.",
-    // Today also lists the tasks John suggested.
-    also: { "/tasks": ok({ ...tasks, tasks: [] }) },
+    // Today also lists the approvals and the tasks John suggested.
+    also: {
+      "/tasks": ok({ ...tasks, tasks: [] }),
+      "/inbox": ok({ ...inbox, items: [] }),
+      "/sources": ok({ ...sources, sources: [] }),
+    },
   },
   {
     name: "Tasks",
@@ -28,6 +32,7 @@ const views: {
     path: "/tasks",
     empty: ok({ ...tasks, tasks: [] }),
     emptyText: "When John notices something you need to do, it appears here.",
+    also: { "/inbox": ok({ ...inbox, items: [] }) },
   },
   {
     name: "Memory",

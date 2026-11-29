@@ -23,7 +23,16 @@ export interface Me {
   run_state: string
   approvals_waiting: number
   needs_attention: number
+  /** From H2a: the calling session's interface and origin. Absent on a server before H2a. */
+  interface?: "app" | "terminal"
+  origin?: "loopback" | "lan"
+  /** Gap G1 (not built yet): the route groups the server registered. When present it wins. */
+  features?: string[]
 }
+
+/** The four AD-38 route groups the app switches on (see api/harness.ts). */
+export type Feature = "chat" | "commands" | "confirmations" | "approvals"
+
 
 export type TodayKind = "waiting" | "due_today" | "overdue" | "calendar" | "stale" | "sources"
 
@@ -168,4 +177,168 @@ export interface Source {
 export interface Sources {
   schema: 1
   sources: Source[]
+}
+
+// --- status and inbox: the `john status --json` and `john inbox --json` shapes (schema 1) ---
+
+export interface StatusFix {
+  command: string | null
+  note: string | null
+}
+
+export interface StatusRow {
+  area: string
+  code: string
+  fix: StatusFix[]
+}
+
+export interface Status {
+  schema: 1
+  mode: string
+  owner: string
+  verdict: "ok" | "decisions" | "attention"
+  attention: number
+  runtime: { state: string; last_tick: string | null }
+  problems: StatusRow[]
+  decisions: StatusRow[]
+  tasks: Record<string, number>
+}
+
+export interface InboxItem {
+  id: string
+  preview: string | null
+  expires_at: string
+  line_available: boolean
+}
+
+export interface Inbox {
+  schema: 1
+  items: InboxItem[]
+  more: number
+  expired: number
+}
+
+// --- AD-38: previews, chat, confirmations, approvals ---
+
+export interface PreviewPart {
+  t: "fixed" | "quoted"
+  origin: "third_party" | "model" | "owner" | null
+  text: string
+  altered: boolean
+}
+
+export type Interface = "telegram" | "terminal" | "app"
+
+export type TurnState = "queued" | "answered" | "refused" | "expired" | "erased"
+
+export interface Citation {
+  kind: "task" | "note" | "message" | "fact" | "reference" | "tool"
+  label: string | null
+  task_id: string | null
+}
+
+export interface Activity {
+  stage: "waiting" | "model" | "tool" | "writing"
+  tool: string | null
+  calls_used: number | null
+  calls_cap: number | null
+  seconds: number | null
+  since: string | null
+}
+
+export interface Turn {
+  turn_id: string
+  interface: Interface
+  asked_at: string
+  question: string | null
+  state: TurnState
+  category: string | null
+  reply: { at: string; text: string; citations: Citation[] } | null
+  activity?: Activity | null
+  poll_after_ms?: number | null
+}
+
+export interface TurnsPage {
+  schema: 1
+  turns: Turn[]
+  more: boolean
+}
+
+export interface CommandAnswer {
+  schema: 1
+  kind: "command"
+  executed: boolean
+  category: string | null
+  reason: string | null
+  repeated: boolean
+  reply: string | null
+}
+
+export interface HeldAnswer {
+  schema: 1
+  kind: "held"
+  confirmation_id: string
+  repeated: boolean
+  reply: string | null
+}
+
+export interface QuestionAnswer {
+  schema: 1
+  kind: "question"
+  turn_id: string
+  state: TurnState
+  repeated: boolean
+  poll_after_ms: number | null
+}
+
+export type ChatAnswer = CommandAnswer | HeldAnswer | QuestionAnswer
+
+export interface ConfirmationItem {
+  id: string
+  kind: string
+  confirm_with: "tap" | "code"
+  asked_in: Interface
+  turn_id: string | null
+  task_id: string | null
+  preview: PreviewPart[]
+  digest: string
+  expires_at: string
+}
+
+export interface Confirmations {
+  schema: 1
+  items: ConfirmationItem[]
+}
+
+export interface ApprovalCardData {
+  schema: 1
+  action_id: string
+  label: string
+  task_id: string | null
+  preview: PreviewPart[]
+  payload_hash: string
+  expires_at: string
+}
+
+export interface CodeAnswer {
+  schema: 1
+  subject: string
+  code: string
+  expires_at: string
+}
+
+export interface ApprovalAnswer {
+  schema: 1
+  action_id: string
+  state: "ready" | "denied"
+  repeated: boolean
+  reply: string | null
+}
+
+export interface ConfirmAnswer {
+  schema: 1
+  id: string
+  outcome: "done" | "approved" | "declined"
+  repeated: boolean
+  reply: string | null
 }

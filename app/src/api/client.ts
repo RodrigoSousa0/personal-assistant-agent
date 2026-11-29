@@ -1,14 +1,18 @@
 import { hasFixtureFlag } from "./fixtureFlag"
 
-// The one place that talks to the server. Reads and the session routes only: actions are APP-3.
+// The one place that talks to the server. Reads and the session routes; every other write call
+// lives in `harness.ts` and goes through `api()` below, so a 401 and an error are handled once.
 
 export class ApiError extends Error {
   readonly status: number
   readonly category: string
-  constructor(status: number, category: string, message: string) {
+  /** `error.reason` of the AD-38 routes, `null` where the category says enough. */
+  readonly reason: string | null
+  constructor(status: number, category: string, message: string, reason: string | null = null) {
     super(message)
     this.status = status
     this.category = category
+    this.reason = reason
   }
 }
 
@@ -66,7 +70,7 @@ async function send(path: string, init: Init): Promise<Answer> {
   // is a constant false in the built app, so this branch and the fixtures leave the bundle.
   if (import.meta.env.DEV && hasFixtureFlag(window.location.search)) {
     const { fixtureRoute } = await import("./fixtures")
-    return fixtureRoute(init.method ?? "GET", path)
+    return fixtureRoute(init.method ?? "GET", path, init.json)
   }
   const response = await fetch(`/api/v1${path}`, {
     method: init.method ?? "GET",
@@ -89,10 +93,13 @@ async function send(path: string, init: Init): Promise<Answer> {
 }
 
 function errorFrom(answer: Answer): ApiError {
-  const error = (answer.body as { error?: { category?: unknown; message?: unknown } } | null)?.error
+  const error = (
+    answer.body as { error?: { category?: unknown; message?: unknown; reason?: unknown } } | null
+  )?.error
   const category = typeof error?.category === "string" ? error.category : "source_unavailable"
   const message = typeof error?.message === "string" ? error.message : ""
-  return new ApiError(answer.status, category, message)
+  const reason = typeof error?.reason === "string" ? error.reason : null
+  return new ApiError(answer.status, category, message, reason)
 }
 
 export async function api<T>(path: string, init: Init = {}): Promise<T> {
@@ -113,9 +120,24 @@ export async function api<T>(path: string, init: Init = {}): Promise<T> {
     return answer.body as T
   }
   const error = errorFrom(answer)
-  if (answer.status === 401) {
+  // A refused login link is not a sign-out: a token the owner already holds may still be valid
+  // (the link was old, or used in another tab). Any other 401 means the token itself is refused.
+  if (answer.status === 401 && !isSignIn(path, init)) {
     clearToken()
     onUnauthorized?.()
   }
   throw error
+}
+
+// The session routes: the only writes besides the AD-38 ones in `harness.ts`. They are here so the
+// 401 rule above (a refused login is not a sign-out) sits next to the code that makes the call.
+
+/** `POST /session`: redeems a one-time login code and stores the token it answers with. */
+export async function exchangeLoginCode(code: string): Promise<void> {
+  await api<null>("/session", { method: "POST", json: { code } })
+}
+
+/** `DELETE /session`: ends this session on the server and forgets the token here. */
+export async function endSession(): Promise<void> {
+  await api<null>("/session", { method: "DELETE" })
 }

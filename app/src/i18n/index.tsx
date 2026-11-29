@@ -11,11 +11,12 @@ const tables: Record<Language, Strings> = { en, pt }
 export function makeT(language: Language): T {
   const table = tables[language]
   return (key, params) => {
-    let text: string = table[key]
-    if (params) {
-      for (const [name, value] of Object.entries(params)) text = text.replaceAll(`{${name}}`, String(value))
-    }
-    return text
+    const text: string = table[key]
+    if (!params) return text
+    // One pass over the template: a value that itself contains "{other}" is never expanded again.
+    return text.replace(/\{(\w+)\}/g, (whole, name: string) =>
+      Object.hasOwn(params, name) ? String(params[name]) : whole,
+    )
   }
 }
 

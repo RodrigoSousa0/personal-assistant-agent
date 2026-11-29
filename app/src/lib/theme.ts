@@ -4,6 +4,9 @@ export type Theme = "dusk" | "day"
 
 const THEME_KEY = "john.theme"
 const SOLID_KEY = "john.solid"
+// The last screen is a per-viewer preference like the theme: a place word, never John's data.
+const PLACE_KEY = "john.place"
+const PLACES = ["today", "chat", "tasks", "memory", "more"]
 
 function read(key: string): string | null {
   try {
@@ -52,4 +55,25 @@ export function useAppearance() {
   }, [])
 
   return { theme, setTheme, solid, setSolid }
+}
+
+export function readPlace(): string | null {
+  const saved = read(PLACE_KEY)
+  return saved !== null && PLACES.includes(saved) ? saved : null
+}
+
+export function writePlace(place: string): void {
+  if (PLACES.includes(place)) write(PLACE_KEY, place)
+}
+
+/** "Sign out and clear this browser": removes the three preference keys. The session token is
+ * removed by the sign-out call itself (`api/client.ts`). */
+export function clearPreferences(): void {
+  for (const key of [THEME_KEY, SOLID_KEY, PLACE_KEY]) {
+    try {
+      window.localStorage.removeItem(key)
+    } catch {
+      // nothing to clear
+    }
+  }
 }

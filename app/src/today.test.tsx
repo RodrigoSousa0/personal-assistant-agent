@@ -1,0 +1,230 @@
+import { fireEvent, screen, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
+import { approvalCard, inbox, sources, tasks, today } from "@/api/fixtures"
+import type { Task, Today } from "@/api/types"
+import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
+
+// Acceptance 2, 3 and 4: the focus card, the day as a timeline, and "Needs you".
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date("2026-11-24T08:00:00Z"))
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+const none = { ...inbox, items: [] }
+const healthy = { ...sources, sources: [] }
+const sectionsOf = (patch: Record<string, Today["sections"][number]["items"]>): Today => ({
+  ...today,
+  sections: today.sections.map((s) => ({ ...s, items: patch[s.kind] ?? [] })),
+})
+const noProposals = (list: Task[]) => ({ ...tasks, tasks: list.filter((t) => t.state !== "proposed") })
+const needs = () => screen.getByRole("heading", { name: /^Needs you/ }).closest("section") as HTMLElement
+
+describe("the focus card", () => {
+  test("picks the approval that expires soonest, with the ring and the beam", async () => {
+    const soon = { id: "act_soon", preview: "Approve the soon one", expires_at: "2026-11-24T08:05:00Z", line_available: true }
+    mockApi({ "/inbox": ok({ ...inbox, items: [...inbox.items, soon] }) })
+    renderApp("#/today")
+    const card = await screen.findByTestId("focus-card")
+    expect(card).toHaveAttribute("data-focus", "approval")
+    expect(within(card).getByText("Approve the soon one")).toBeInTheDocument()
+    expect(within(card).getByText("5:00 left")).toBeInTheDocument()
+    expect(within(card).getByTestId("focus-ring")).toBeInTheDocument()
+    expect(card).toHaveClass("hy-beam")
+  })
+
+  test("else the proposal due soonest, with a day word and no ring or beam for a date-only due", async () => {
+    const later = { ...tasks.tasks[0]!, id: "obl_later", title: "Plan the spring trip", due: "2027-03-01" }
+    mockApi({ "/inbox": ok(none), "/tasks": ok({ ...tasks, tasks: [later, ...tasks.tasks] }) })
+    renderApp("#/today")
+    const card = await screen.findByTestId("focus-card")
+    expect(card).toHaveAttribute("data-focus", "proposal")
+    expect(within(card).getByText("Christmas trip to Lisbon")).toBeInTheDocument()
+    expect(within(card).getByText("by Thu 24 Dec")).toBeInTheDocument()
+    expect(within(card).queryByTestId("focus-ring")).toBeNull()
+    expect(card).not.toHaveClass("hy-beam")
+  })
+
+  test("else the first overdue, then the first due today, then nothing", async () => {
+    const overdueItem = { text: "Renew the passport", task_id: "obl_card01", action_id: null, at: null }
+    mockApi({
+      "/inbox": ok(none),
+      "/tasks": ok(noProposals(tasks.tasks)),
+      "/today": ok(sectionsOf({ overdue: [overdueItem], due_today: today.sections[1]!.items })),
+    })
+    const first = renderApp("#/today")
+    expect(await screen.findByTestId("focus-card")).toHaveAttribute("data-focus", "overdue")
+    first.unmount()
+
+    mockApi({
+      "/inbox": ok(none),
+      "/tasks": ok(noProposals(tasks.tasks)),
+      "/today": ok(sectionsOf({ due_today: today.sections[1]!.items })),
+    })
+    const second = renderApp("#/today")
+    const due = await screen.findByTestId("focus-card")
+    expect(due).toHaveAttribute("data-focus", "due_today")
+    expect(within(due).getByText("Pay the electricity bill")).toBeInTheDocument()
+    second.unmount()
+
+    mockApi({ "/inbox": ok(none), "/tasks": ok(noProposals([])), "/today": ok(sectionsOf({})), "/sources": ok(healthy) })
+    renderApp("#/today")
+    const quiet = await screen.findByTestId("focus-card")
+    expect(quiet).not.toHaveAttribute("data-focus")
+    expect(within(quiet).getByText("Nothing needs you right now.")).toBeInTheDocument()
+  })
+
+  test("a task due at an instant gets the ring, and it empties as the deadline nears", async () => {
+    const instant = { ...tasks.tasks[1]!, id: "obl_at", title: "Call the plumber", due: "2026-11-24T09:00:00Z", due_is: "at" as const }
+    mockApi({
+      "/inbox": ok(none),
+      "/tasks": ok({ ...tasks, tasks: [instant] }),
+      "/today": ok(sectionsOf({ due_today: [{ text: "Call the plumber", task_id: "obl_at", action_id: null, at: null }] })),
+    })
+    renderApp("#/today")
+    const card = await screen.findByTestId("focus-card")
+    expect(within(card).getByTestId("focus-ring")).toHaveAttribute("data-fraction", "1.000")
+    expect(within(card).getByText(/1 h 0 min left/)).toBeInTheDocument()
+  })
+})
+
+describe("the day as a timeline", () => {
+  test("has a mark for calendar starts, task instants and approval expiries, and none for a date-only due", async () => {
+    mockApi()
+    renderApp("#/today")
+    const track = await screen.findByTestId("timeline")
+    const kinds = within(track)
+      .getAllByTestId("mark")
+      .map((m) => m.getAttribute("data-kind"))
+      .sort()
+    // 2 calendar starts, the dentist task due at 16:30Z, the approval's expiry. The bill and the trip
+    // are date-only dues and have no hour.
+    expect(kinds).toEqual(["approval", "calendar", "calendar", "task"])
+  })
+
+  test("on 25 Oct 2026 the day has 25 hours and 12:00 in Brussels sits at 13/25 of the track", async () => {
+    vi.setSystemTime(new Date("2026-10-25T08:00:00Z"))
+    const day: Today = {
+      ...today,
+      date: "2026-10-25",
+      sections: today.sections.map((s) =>
+        s.kind === "calendar"
+          ? { ...s, items: [{ text: "Lunch", task_id: null, action_id: null, at: "2026-10-25T11:00:00Z" }] }
+          : { ...s, items: [] },
+      ),
+    }
+    mockApi({ "/today": ok(day), "/inbox": ok(none), "/tasks": ok({ ...tasks, tasks: [] }) })
+    renderApp("#/today")
+    const track = await screen.findByTestId("timeline")
+    expect(track).toHaveAttribute("data-hours", "25")
+    const mark = within(track).getByTestId("mark")
+    expect(mark.style.left).toBe("52%")
+  })
+
+  test("a spring-forward day has 23 hours", async () => {
+    vi.setSystemTime(new Date("2026-03-29T08:00:00Z"))
+    mockApi({ "/today": ok({ ...sectionsOf({}), date: "2026-03-29" }), "/inbox": ok(none), "/tasks": ok({ ...tasks, tasks: [] }) })
+    renderApp("#/today")
+    expect(await screen.findByTestId("timeline")).toHaveAttribute("data-hours", "23")
+  })
+
+  test("the same items are an accessible list, in time order", async () => {
+    mockApi()
+    renderApp("#/today")
+    const list = await screen.findByRole("list", { name: "Today at a glance" })
+    const rows = within(list).getAllByRole("listitem").map((li) => li.textContent)
+    expect(rows).toHaveLength(4)
+    expect(rows[0]).toMatch(/^09:14/) // the approval's expiry (08:14Z)
+    expect(rows[1]).toMatch(/Team sync/)
+  })
+})
+
+describe("Needs you", () => {
+  test("is built from the inbox and the tasks, so a proposal in both places appears once", async () => {
+    mockApi()
+    renderApp("#/today")
+    await screen.findByTestId("focus-card")
+    const section = needs()
+    expect(within(section).getAllByText("Christmas trip to Lisbon")).toHaveLength(1)
+    expect(within(section).getAllByText("Approve moving 'Team sync' to 15:00")).toHaveLength(1)
+    // Approvals first, then the suggestion.
+    expect(within(section).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      expect.stringContaining("Approve moving"),
+      expect.stringContaining("Christmas trip"),
+      expect.stringContaining("Gmail needs fixing"),
+    ])
+  })
+
+  test("nine proposals and one approval show all ten", async () => {
+    const proposals = Array.from({ length: 9 }, (_, i): Task => ({
+      ...tasks.tasks[0]!,
+      id: `obl_p${i}`,
+      handle: `#p${i}0000`,
+      title: `Suggested thing ${i}`,
+    }))
+    mockApi({ "/tasks": ok({ ...tasks, tasks: proposals }), "/sources": ok(healthy) })
+    renderApp("#/today")
+    await screen.findByTestId("focus-card")
+    expect(within(needs()).getAllByRole("listitem")).toHaveLength(10)
+  })
+
+  test("an approval is never dropped by a long list of proposals in the digest", async () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ text: `Suggested ${i}`, task_id: `obl_p${i}`, action_id: null, at: null }))
+    mockApi({ "/today": ok(sectionsOf({ waiting: many })) })
+    renderApp("#/today")
+    await screen.findByTestId("focus-card")
+    expect(within(needs()).getByText("Approve moving 'Team sync' to 15:00")).toBeInTheDocument()
+  })
+
+  test("says plainly when nothing needs the owner", async () => {
+    mockApi({ "/inbox": ok(none), "/tasks": ok(noProposals(tasks.tasks)), "/today": ok(sectionsOf({})), "/sources": ok(healthy) })
+    renderApp("#/today")
+    await screen.findByTestId("focus-card")
+    expect(within(needs()).getByText("Nothing needs you right now.")).toBeInTheDocument()
+  })
+
+  test("names the blind spot in Needs you, one line per source that needs fixing, with no source text", async () => {
+    mockApi()
+    renderApp("#/today")
+    await screen.findByTestId("focus-card")
+    const line = within(needs()).getByTestId("need-source")
+    expect(line).toHaveTextContent("Gmail needs fixing")
+    expect(within(line).getByRole("link")).toHaveAttribute("href", "#/more/sources")
+    expect(line).not.toHaveTextContent("sign-in expired")
+    expect(screen.getByRole("heading", { name: /^John cannot see/ })).toBeInTheDocument()
+    expect(screen.getByText("Gmail: sign-in expired")).toBeInTheDocument()
+  })
+
+  test("while approvals wait, the row says where to approve and has no code button", async () => {
+    mockApi()
+    renderApp("#/today")
+    await screen.findByTestId("focus-card")
+    const row = within(needs()).getByTestId("need-approval")
+    expect(within(row).getByText("Approve it in Telegram, or with john inbox in the terminal.")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Get a code" })).toBeNull()
+  })
+
+  test("a section shows four rows, then Show N more and Show less", async () => {
+    const items = Array.from({ length: 6 }, (_, i) => ({ text: `Quiet item ${i}`, task_id: null, action_id: null, at: null }))
+    mockApi({ "/today": ok(sectionsOf({ stale: items })) })
+    renderApp("#/today")
+    const heading = await screen.findByRole("heading", { name: /^Quiet for a while/ })
+    const section = heading.closest("section") as HTMLElement
+    expect(within(section).getAllByRole("listitem")).toHaveLength(4)
+    fireEvent.click(within(section).getByRole("button", { name: "Show 2 more" }))
+    expect(within(section).getAllByRole("listitem")).toHaveLength(6)
+    fireEvent.click(within(section).getByRole("button", { name: "Show less" }))
+    expect(within(section).getAllByRole("listitem")).toHaveLength(4)
+  })
+
+  test("with approvals on, Review opens the card in the row", async () => {
+    mockApi({ ...withFeatures(ALL), "/approvals/act_demo01": ok(approvalCard) })
+    renderApp("#/today")
+    await screen.findByTestId("focus-card")
+    fireEvent.click(within(needs()).getByRole("button", { name: "Review" }))
+    expect(await screen.findByTestId("approval-card")).toBeInTheDocument()
+  })
+})

@@ -1,68 +1,11 @@
 import { fireEvent, screen, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
-import { memory, sources, taskDetails, tasks, today } from "@/api/fixtures"
-import { mockApi, ok, renderApp } from "@/test/helpers"
+import { memory, sources, taskDetails, tasks } from "@/api/fixtures"
+import { setViewport } from "@/test/environment"
+import { mockApi, renderApp } from "@/test/helpers"
 
-// Acceptance 1: each screen renders from its fixture with the headings and words of the design.
-
-describe("Today", () => {
-  test("shows who has to act, in order, under plain headings", async () => {
-    mockApi()
-    renderApp("#/today")
-    // One approval waiting plus one task John suggested.
-    expect(await screen.findByRole("heading", { level: 1, name: "2 things need you" })).toBeInTheDocument()
-    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)
-    expect(headings).toEqual(["Needs you", "Due today", "Calendar", "Quiet for a while", "Sources"])
-    expect(screen.getByText("Approve moving 'Team sync' to 15:00")).toBeInTheDocument()
-    expect(screen.getByText("Christmas trip to Lisbon")).toBeInTheDocument()
-    expect(screen.getByText("Pay the electricity bill")).toBeInTheDocument()
-    // A source problem names what John cannot see (07-assistant rule 5).
-    expect(screen.getByText("Gmail: sign-in expired")).toBeInTheDocument()
-    expect(screen.getByText(/John cannot see new items from this source/)).toBeInTheDocument()
-    // The calendar shows the owner's zone (14:00 UTC is 15:00 in Brussels in November).
-    expect(screen.getByText("15:00")).toBeInTheDocument()
-  })
-
-  test("says plainly that nothing needs the owner", async () => {
-    const quiet = { ...today, sections: today.sections.map((s) => ({ ...s, items: [] })) }
-    mockApi({ "/today": ok(quiet), "/tasks": ok({ ...tasks, tasks: [] }) })
-    renderApp("#/today")
-    expect(await screen.findByText("Nothing needs you right now.")).toBeInTheDocument()
-  })
-})
-
-describe("Tasks", () => {
-  test("groups tasks by state and hides empty groups", async () => {
-    mockApi({ "/tasks": ok({ ...tasks, tasks: tasks.tasks.filter((t) => t.state !== "blocked") }) })
-    renderApp("#/tasks")
-    await screen.findByRole("heading", { level: 1, name: "Tasks" })
-    const headings = (await screen.findAllByRole("heading", { level: 2 })).map((h) => h.textContent)
-    expect(headings).toEqual(["Suggested", "To do", "Waiting for you", "Waiting on others"])
-  })
-
-  test("each card shows title, due, handle, kind and Prepared", async () => {
-    mockApi()
-    renderApp("#/tasks")
-    const card = (await screen.findByText("Christmas trip to Lisbon")).closest("a")
-    expect(card).not.toBeNull()
-    const inCard = within(card as HTMLElement)
-    expect(inCard.getByText("by Thu 24 Dec")).toBeInTheDocument()
-    expect(inCard.getByText("#3f2a9c")).toHaveClass("font-mono")
-    expect(inCard.getByText("Trip")).toBeInTheDocument()
-    expect(inCard.getByText("Prepared")).toBeInTheDocument()
-    const uncertain = (await screen.findByText("Group meeting, time not fixed")).closest("a") as HTMLElement
-    expect(within(uncertain).getByText("date not certain")).toBeInTheDocument()
-    const timed = (await screen.findByText("Confirm the dentist time")).closest("a") as HTMLElement
-    expect(within(timed).getByText(/^at /)).toBeInTheDocument()
-  })
-
-  test("a state with no tasks has no heading", async () => {
-    mockApi({ "/tasks": ok({ ...tasks, tasks: tasks.tasks.filter((t) => t.state === "active") }) })
-    renderApp("#/tasks")
-    await screen.findByText("Pay the electricity bill")
-    expect(screen.queryByRole("heading", { name: "Waiting for you" })).toBeNull()
-  })
-})
+// APP-2 acceptance 1 still holds for the task detail, Memory and the More pages. Today, Tasks, Chat
+// and the More index are covered by today.test, tasks.test, chat.test and more.test.
 
 describe("Task detail", () => {
   test("shows why, history, reminders, preparation and receipts in words", async () => {
@@ -95,14 +38,21 @@ describe("Task detail", () => {
     expect(screen.getByText("read back from Google Calendar")).toBeInTheDocument()
   })
 
-  test("the four actions are disabled and point at the next update", async () => {
+  test("a suggestion offers Accept and Dismiss, other tasks Done and Snooze, all waiting for the route", async () => {
+    setViewport(375) // one detail on screen, so each button is found once
     mockApi()
-    renderApp("#/tasks/obl_trip01")
-    for (const name of ["Accept", "Dismiss", "Done", "Snooze"]) {
+    const first = renderApp("#/tasks/obl_trip01")
+    for (const name of ["Accept", "Dismiss"]) {
       const button = await screen.findByRole("button", { name })
       expect(button).toBeDisabled()
-      expect(button).toHaveAccessibleDescription("Coming in the next update; use Telegram or the terminal for now")
+      expect(button).toHaveAccessibleDescription(/arrive with the next John update/)
     }
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull()
+    first.unmount()
+    mockApi()
+    renderApp("#/tasks/obl_bill01")
+    for (const name of ["Done", "Snooze"]) expect(await screen.findByRole("button", { name })).toBeDisabled()
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull()
   })
 
   test("the phase strip lights only phases John has data for", async () => {
@@ -155,9 +105,6 @@ describe("Memory", () => {
     expect(screen.getByText("Pinned")).toBeInTheDocument()
     expect(screen.getAllByText("Not used yet", { selector: "span" }).length).toBe(2)
     expect(screen.getByText("John has read 214 messages in this chat")).toBeInTheDocument()
-    for (const button of screen.getAllByRole("button", { name: /^(Pin|Forget)$/ })) {
-      expect(button).toBeDisabled()
-    }
   })
 
   test("search filters on the client and offers to clear", async () => {
@@ -178,32 +125,7 @@ describe("Memory", () => {
   })
 })
 
-describe("Chat", () => {
-  test("has the layout and composer, with sending switched off", async () => {
-    mockApi()
-    renderApp("#/chat")
-    expect(await screen.findByRole("heading", { level: 1, name: "Chat" })).toBeInTheDocument()
-    expect(screen.getByRole("textbox", { name: "Message John" })).toBeDisabled()
-    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled()
-    expect(
-      screen.getByText("Chat in the app arrives in the next update; message John on Telegram meanwhile."),
-    ).toBeInTheDocument()
-  })
-})
-
 describe("More", () => {
-  test("lists the four places inside More", async () => {
-    mockApi()
-    renderApp("#/more")
-    const nav = await screen.findByRole("navigation", { name: "More" })
-    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual([
-      "SourcesWhat John can read, and what to fix",
-      "What John didEvery step John took, and how it went",
-      "SettingsTheme and signing out",
-      "AboutVersion and build",
-    ])
-  })
-
   test("Sources shows state in words and the fix", async () => {
     mockApi()
     renderApp("#/more/sources")
