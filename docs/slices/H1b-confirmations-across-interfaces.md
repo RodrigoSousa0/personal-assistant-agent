@@ -857,6 +857,46 @@ no stored line, no router); `src/pa/appserver/approve.py` (new); `src/pa/appserv
 `superseded_or_decided`, the `409` `recovery_hold`). Tests: `tests/integration/test_approval_routes.py`,
 `tests/policy/test_interface_approval_boundaries.py` (new), the policy tests (below).
 
+**Changes from H1b-C, folded in before D starts (30 Nov 2026).** Base: the integration tip after
+H1b-C (`6c8e85b`), not `3e42ee8`. Re-trace these before building:
+
+1. **The proof says how it was earned** (S0 amendment `17a873e`). `InterfaceCodeProof` has `via:
+   ProofVia`. `approve.py` gets its proof only from `AppCodes.spend` (`ProofVia.CODE`); it never
+   calls `tap_proof` and never names `ProofVia` or `InterfaceCodeProof(`. `approve_exact_by_code`
+   raises `permission_denied` on a tap proof: the route treats that like any unexpected error
+   (`503 failed`, the code released, nothing written), never as a refusal it shows as an answer.
+2. **The code store** (H1b-C fix round). `mint` refuses while a spend of the same subject is in
+   flight (`CodeReason.RESERVED`): the approvals code route answers it as the confirmations code
+   route does (`409 already_decided`, the same `_CODE_REFUSALS` meaning). `finalise` and `release`
+   act only on the entry the spend reserved. Copy the confirm route's shape for the spend: release
+   in a `finally` unless a definitive result finalised the code, so a cancelled request never
+   leaves the code reserved.
+3. **An honest answer after the decision.** Once `approve_exact_by_code` or `deny_exact_here`
+   returned, no later step may turn the outcome into a `503`: catch `sqlite3.Error` in any store
+   read that follows the decision and answer the real outcome.
+4. **Rows.** A `lan` session on every approvals `POST` gets the `lan_approve` row (in `_ERRORS`
+   since C, unused until now); a recovery fence gets the existing `409 recovery_hold`. Add only
+   `superseded_or_decided`.
+5. **Sign-out.** The approvals routes count against the session's 20 `POST`s a minute through the
+   same `SessionRates`. Sign-out forgets that budget only through `chat.rates` (a C defer that
+   stays: production always wires `chat`).
+
+**Acceptance added by these changes:**
+
+- **D19. A tap never approves.** AST: `approve.py` names neither `tap_proof`, `ProofVia` nor
+  `InterfaceCodeProof(`. A stubbed `AppCodes.spend` that returns a `ProofVia.TAP` proof gives `503
+  failed`, no decision row, the action still awaiting, and the code released. *Catches: a one-tap
+  exact approval.*
+- **D20. A cancelled approve.** A `BaseException` raised inside the approval call frees the
+  reservation: the same code works on the next request. *Catches: a code stuck reserved.*
+- **D21. A store error after the decision** (only if the route reads the store after it). A
+  stubbed `sqlite3.Error` there still answers the approval, and the code is spent. *Catches: a
+  decided approval reported as a failure.*
+- **D14 extended:** `tap_proof` stays pinned to `appserver/confirm.py` (C's policy test). The pin on
+  `ProofVia.TAP` also fails on any `ProofVia(...)` call or aliased import of `ProofVia` outside
+  `appserver/codes.py` and `actions/approvals.py` (H1b-C security re-check nit), so a tap proof
+  cannot be built by value instead of by attribute.
+
 **Acceptance:**
 
 - **D1. The card.** Fields as the contract; the preview present with minimal replies on; `404` for
