@@ -274,3 +274,27 @@ async def test_workflow_tool_gate_a_name_the_pack_did_not_list_is_refused(lab: L
     assert "workflow" in script.tool_names[0]
     assert "error: invalid_input" in script.shown[1] and "not a workflow listed" in script.shown[1]
     assert runs(lab) == [] and lab.rig.world.calendar.moves == 0
+
+
+async def test_a_use_step_never_grants_the_flight_skill_to_the_turn(lab: Lab) -> None:
+    """Security fix: code does not add a skill to `loaded_skills`. A turn that never read the
+    flight skill gets the tool's own typed refusal, and the set is untouched afterwards."""
+    from pydantic_ai.models.test import TestModel
+
+    from pa.action_workflows.invoker import read_only_invoker
+    from pa.agents.chat_flights import SKILL
+    from pa.core.action_workflows import UseTarget
+    from pa.core.results import ErrorCategory
+
+    invoker = read_only_invoker(
+        lab.rig.env, lab.rig.ctx, sent_at=lab.rig.clock.now(), model=TestModel()
+    )
+    state = invoker.deps.state
+
+    refused = await invoker.invoke(UseTarget.FLIGHT_OFFERS, {"task": "T1"})
+
+    assert refused.category is ErrorCategory.PERMISSION_DENIED
+    assert state.loaded_skills == set()
+    state.loaded_skills.add(SKILL)  # the turn itself read it: now the tool gets as far as the alias
+    allowed = await invoker.invoke(UseTarget.FLIGHT_OFFERS, {"task": "T1"})
+    assert allowed.category is ErrorCategory.INVALID_INPUT

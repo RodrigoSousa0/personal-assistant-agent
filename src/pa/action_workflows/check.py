@@ -39,6 +39,7 @@ from pa.action_workflows.runner import (
     StepRunner,
     ToolInvoker,
     call_of,
+    unrecorded_args,
 )
 from pa.agents.role_tools import ChatBudget
 from pa.core.action_workflows import (
@@ -139,6 +140,10 @@ async def _check_one(
         inputs = typed_inputs(stored.workflow, recorded_inputs(stored.workflow, trace), trace.at)
     except PaError:
         return await _reject(deps, stored, "inputs_not_recorded", 0)
+    for step in stored.workflow.steps:
+        call = call_of(stored.workflow.steps, step.index, trace.calls)
+        if step.kind is ActionStepKind.CHANGE and (call is None or unrecorded_args(step, call)):
+            return await _reject(deps, stored, "inputs_not_recorded", 0)  # fail closed
     episode = EpisodeBudget(episode_id=EpisodeId(new_id("episode")), max_calls=MAX_CHOOSER_CALLS)
     budget = ChatBudget(episode)
     chooser = _LockedChooser(ModelChooser(deps.model, budget), deps.model_lock)

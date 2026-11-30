@@ -26,6 +26,7 @@ from pa.action_workflows.runner import (
 from pa.core.action_workflows import (
     ActionStep,
     ActionStepKind,
+    ActionTrace,
     ActionWorkflow,
     ConstValue,
     EffectClass,
@@ -212,3 +213,56 @@ async def test_a_stop_step_ends_the_run_before_the_effect() -> None:
     )
     assert result.status is RunStatus.STOPPED_BEFORE_EFFECT
     assert result.lines[-1] == "stopped_before_effect:book"
+
+
+def unrecorded_move(start: str | None) -> ActionTrace:
+    from tests.action_workflow_support import trace_of
+
+    from pa.core.action_workflows import BindingClass, ResultKind, TracedArg, TracedCall
+
+    read = TracedCall(
+        index=0,
+        tool="calendar_read",
+        args=(TracedArg(name="day", binding_class=BindingClass.CONST, value="2026-11-30"),),
+        result_kind=ResultKind.ITEMS,
+        offered_ids=("E1", "E2", "E3"),
+        chosen_id="E1",
+    )
+    move = TracedCall(
+        index=1,
+        tool="calendar_move",
+        args=(
+            TracedArg(name="event", binding_class=BindingClass.RESULT_ID),
+            TracedArg(name="start", binding_class=BindingClass.INPUT_DATETIME, value=start),
+        ),
+        result_kind=ResultKind.RECEIPT,
+        outcome="confirmed",
+    )
+    return trace_of().model_copy(update={"calls": (read, move)})
+
+
+@pytest.mark.parametrize(
+    ("start", "status"), [(WHEN, RunStatus.COMPLETED), (None, RunStatus.MISMATCH)]
+)
+async def test_replay_fails_closed_when_a_change_argument_was_not_recorded(
+    start: str | None, status: RunStatus
+) -> None:
+    """Security fix: a non-ID argument with no recorded value never matches by an empty digest.
+    The picked ID needs none (the pick covers it), so only the missing start refuses."""
+    from pa.action_workflows.runner import RunMode
+    from pa.core.action_workflows import coerce_datetime
+
+    invoker = FakeInvoker({StepTool.CALENDAR_READ: READ})
+    result = await StepRunner().run(
+        request(
+            changes_workflow(),
+            invoker,
+            FakeChooser(Choice.picked("E1")),
+            {"when": coerce_datetime(WHEN)},
+            mode=RunMode.DRY_RUN,
+            recorded=unrecorded_move(start),
+        )
+    )
+
+    assert result.status is status
+    assert StepTool.CALENDAR_MOVE not in invoker.tools  # a dry run never dispatches

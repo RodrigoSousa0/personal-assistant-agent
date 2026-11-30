@@ -20,7 +20,6 @@ from pydantic_ai.usage import RunUsage
 from pa.action_workflows.memory import AwfIndex
 from pa.action_workflows.runner import FieldValue, HeldRef, OfferedItem, Receipt, ToolOutcome
 from pa.action_workflows.store import ActionWorkflowStore
-from pa.agents.chat_flights import SKILL as FLIGHT_SKILL
 from pa.agents.chat_flights import offers
 from pa.agents.chat_state import TurnLimits, TurnState
 from pa.agents.chat_tools import (
@@ -112,6 +111,7 @@ class LiveInvoker:
 
     def __init__(self, ctx: RunContext[ToolDeps]) -> None:
         self._ctx = ctx
+        self.deps = ctx.deps
         self.texts: list[str] = []  # each step's own result, for the model to answer from
 
     async def invoke(
@@ -123,14 +123,9 @@ class LiveInvoker:
         # A non-PaError skips `TurnState.trace`, so a stale value would read as this call's.
         state.last_tool = state.last_category = None
         before = _Before(state)
-        loaded = FLIGHT_SKILL in state.loaded_skills
-        if tool is UseTarget.FLIGHT_OFFERS:
-            state.loaded_skills.add(FLIGHT_SKILL)  # code reads the skill; the model never did
-        try:
-            result = await body(self._ctx, **{k: tool_value(v) for k, v in args.items()})
-        finally:
-            if tool is UseTarget.FLIGHT_OFFERS and not loaded:
-                state.loaded_skills.discard(FLIGHT_SKILL)
+        # `use(flight_offers)` needs the skill the turn itself loaded: code never grants it, so a
+        # turn that did not read it gets the tool's own typed `permission_denied` (a failed step).
+        result = await body(self._ctx, **{k: tool_value(v) for k, v in args.items()})
         category = _category(state, result)
         if category is None:
             self.texts.append(result)

@@ -296,7 +296,7 @@ def create_workflow() -> ActionWorkflow:
     )
 
 
-def create_call(title: str) -> TracedCall:
+def create_call(title: str | None) -> TracedCall:
     return TracedCall(
         index=0,
         tool="calendar_create",
@@ -415,3 +415,19 @@ def _chooser() -> Any:
     from pa.core.action_workflows import ModelRole
 
     return ModelRole.CHOOSER
+
+
+async def test_check_a_change_argument_whose_value_was_not_recorded_rejects_closed(
+    world: World,
+) -> None:
+    """Security fix: a constant that was not kept cannot be compared, and an empty digest must
+    never be compared with an empty digest: the draft is refused as not replayable."""
+    rig = rig_for(world)
+    world.traces.record(world.ctx, trace([create_call(None)], trace_id="atr_create"))
+    world.draft(create_workflow())
+
+    await check_pass(rig.deps())
+
+    assert rig.state_of("aw_create") is ActionWorkflowState.REJECTED
+    assert rig.reasons("aw_create")[-1] == "inputs_not_recorded"
+    assert rig.offers.switch_on == [] and rig.offers.undo == []

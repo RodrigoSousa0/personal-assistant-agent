@@ -274,18 +274,32 @@ def _specs_of(step: ActionStep) -> Mapping[str, ArgSpec]:
     raise ValueError("a call, change or use step names a tool")
 
 
+def unrecorded_args(step: ActionStep, recorded: TracedCall) -> list[str]:
+    """The non-ID arguments of a recorded call whose value was not kept. An ID is compared through
+    the pick; any other argument that cannot be compared leaves the step unverifiable."""
+    specs = _specs_of(step)
+    return [
+        a.name
+        for a in recorded.args
+        if a.value is None and (a.name not in specs or specs[a.name].type is not SlotType.ALIAS)
+    ]
+
+
 def _recorded_matches(
     step: ActionStep, rendered: Mapping[str, InputValue], recorded: TracedCall | None
 ) -> bool:
+    """Fails closed: a step with an argument whose recorded value is missing never matches, so an
+    empty digest can never be compared with an empty digest."""
     name = step.tool.value if step.tool is not None else step.use
     if recorded is None or recorded.tool != name:
         return False
-    if set(rendered) != {a.name for a in recorded.args}:
+    if set(rendered) != {a.name for a in recorded.args} or unrecorded_args(step, recorded):
         return False
-    # An argument whose value was not kept (an ID, an erased literal) cannot be compared.
     known = {a.name: a.value for a in recorded.args if a.value is not None}
+    specs = _specs_of(step)
+    if not known and any(s.type is not SlotType.ALIAS for n, s in specs.items() if n in rendered):
+        return False
     try:
-        specs = _specs_of(step)
         return args_digest(specs, {n: rendered[n] for n in known}) == args_digest(specs, known)
     except (PaError, ValueError, OverflowError):
         return False
