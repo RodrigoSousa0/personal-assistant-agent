@@ -959,6 +959,39 @@ tests/integration/test_gateway_approvals.py tests/integration/test_chat_confirma
 tests/integration/test_confirmations_cli.py tests/integration/test_confirmation_routes.py
 tests/policy -q`, unpiped.
 
+### H1b-D implementer report (slice/h1b-d-approvals)
+
+Base `d6141fc`. Files: `src/pa/channel/interface_approvals.py` (new: the reads and the card of an exact action, and `close_if_late`), `src/pa/appserver/approve.py` (new: four routes), `src/pa/appserver/api.py` (registration, `approvals` in `features`, sign-out), `src/pa/appserver/auth.py` (one `_ERRORS` row), `src/pa/appserver/server.py` and `src/pa/ops/runtime.py` (pass-through: `create_app(approve=)`, `Supervisor.approval_deps`), tests, `docs/delivery/traceability.toml`.
+
+**Item to test** (all in `tests/integration/test_approval_routes.py` unless noted): D1 `test_d1_*` (4); D2 `test_d2_*`; D3 `test_d3_*` (app and terminal); D4 `test_d4_*` (3); D5 `test_d5_*` (3); D6 `test_d6_*`; D7 `test_d7_*` (2); D8 `test_d8_*` (4); D9 `test_d9_*` (2); D10 `test_d10_*`; D11 `test_d11_*` (50 rounds, four racers); D12 `test_d12_*` (4) and the AST test `test_d12_no_sql_string_in_the_decision_routes_names_the_actions_table`; D13 `test_d13_*` (2, autouse spies) and the policy AST `test_d13_no_module_of_the_app_or_the_three_channel_modules_names_reissue`; D14 `test_d14_*` in `tests/policy/test_interface_approval_boundaries.py` (4) plus the appserver policy `test_the_proof_has_one_maker_and_each_decision_method_one_caller`; D15 `test_d15_*`; D16 `test_d12_and_d16_a_lan_session_is_refused_on_every_post_before_any_read`; D17 `test_d17_*` (2); D18 `test_d18_*`; D19 `test_d19_*` (here and the AST in the policy file); D20 `test_d20_*`; D21 `test_d21_*` (approve and deny).
+
+**Decisions and deviations.**
+1. `close_if_late` (D5): the contract says a passed window is `410` and the action ends `expired`, but the route may not write and the decision methods cannot be called without a proof. `interface_approvals.close_if_late` marks an undecided exact action past its window `expired` (compare-and-set on the state, never during a recovery hold). It sits in the channel module, so `pa.appserver` stays write-free.
+2. The D12 "no SQL on `actions` in `pa.appserver`" scan covers `approve.py`, `confirm.py` and `codes.py`, not `views.py`: the H0 `views.py` already selects non-secret `actions` columns for the inbox (and the existing appserver test forbids it a payload, preview or nonce). Widening the scan would fail on frozen H0 code.
+3. A past-window action is no card (`404`), as a decided one is: the contract's list names unknown, another owner's and not awaiting.
+4. `approve.py` has its own small `Flights` and `Settled` (the confirm ones are typed for `Outcome`); the code store, answered records and `POST` budget are the confirmation routes' own, shared through `ApprovalDeps`.
+5. D1's "another owner's action" is proved at the read (`InterfaceApprovals.card` and `lookup` with another owner's context), because the route's context is fixed and an `actions` row cannot be rehomed under foreign keys.
+6. D21: the route reads nothing after the decision, so the test makes every store read raise after the decision and proves the answer and the spent code (approve and deny).
+7. Deliberate changes to existing tests: `tests/policy/test_appserver_boundaries.py` (the table, writers, `approve.py` import exception, `ALLOWED_PA`, one-caller sets, clock and constant-time lists), `tests/policy/test_owner_authority.py` (`ALLOWED_MODULES` and the pinned set gain `appserver/approve.py`), `tests/unit/test_appserver_body_guard.py` (`KINDS` gains `superseded_or_decided`). `test_chat_boundaries.py` needed no change.
+8. `ApprovalService.reissue`, `LocalOwnerChannel.reissue` and `cli._verified_line` (the stored-line reader) are trip-wired by an autouse fixture in the approval test module. The C module has no such spy yet: a follow-up could add the same fixture to `test_confirmation_routes.py`.
+
+**Named follow-ups.** H2a part D (terminal client for approvals); an autouse reissue spy in `test_confirmation_routes.py`; a wake after an app decision (D9 alternative); the `views.py` inbox reads of `actions` stay outside the D12 scan.
+
+#### H1b-D fix round (both reviews: approve, nothing blocking)
+
+| Finding | Change | Test |
+|---|---|---|
+| Security F1: card trust label | every quoted part of an exact action's card is `third_party`, a created event's title included (a background proposal's text is a model's rewrite of source evidence; N2); comment rewritten. `held_changes.py` untouched (the orchestrator fixes its label) | `test_f1_every_quoted_part_of_a_background_card_is_third_party_created_title_included` (a create card and a move card) |
+| Security F2a: `close_if_late` under a hold | tests only | `test_f2a_a_past_window_under_a_recovery_hold_is_410_and_the_row_stays_awaiting` |
+| Security F2b: state moved before the compare-and-set | tests only | `test_f2b_an_action_that_moved_before_the_compare_and_set_is_left_untouched` |
+| Three-layer 1: production wiring | tests only | `test_wiring_approval_deps_is_none_without_confirm_and_shares_its_objects_by_identity`, `test_wiring_the_supervisors_app_lists_approvals_in_features` (`_build_app` passes `approve=`, `/me.features` lists `approvals`) |
+| Three-layer 2: D13 docstring | says the chat route stores the line as a question and runs nothing, for those two lines only | `test_d13_a_chat_line_reissue_runs_nothing` |
+| Three-layer 3: D21 | also stubs `InterfaceApprovals._read` and `close_if_late` after the decision, so any later store read trips | `test_d21_a_store_error_after_the_decision_still_answers_the_real_outcome` |
+| Three-layer 4: D20 | `monkeypatch.context()` replaces `monkeypatch.undo()`, so the autouse tripwires stay on | `test_d20_a_base_exception_inside_the_approval_call_frees_the_reservation` |
+| Docs | `APP-api-v1.md`: the card answers `404` for an action past its window | none |
+
+Named follow-ups (deferred): F3, the request's `now` is reused for the decision (the outbox re-checks the window); F4, an erased action's app code is not purged until it expires (2 minutes, unusable); a cancel during `blocking(spend)` can leave the code reserved until it expires (the confirm route has the same shape; one follow-up covers both); a cancel after the decision thread started skips `answered.put` (honest on retry); `_wait` holds a pool thread up to 5 s (bounded by the POST rate).
+
 ## The required failure cases, mapped
 
 | Case | Items |

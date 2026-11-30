@@ -150,6 +150,12 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
         "John is in recovery. Finish it in the terminal first.",
         "recovery_hold",
     ),
+    # H1b-D: a decision landed after the check, or the approval was replaced meanwhile.
+    "superseded_or_decided": (
+        "permission_denied",
+        "That was already decided or replaced. Open it again.",
+        "superseded_or_decided",
+    ),
 }
 
 

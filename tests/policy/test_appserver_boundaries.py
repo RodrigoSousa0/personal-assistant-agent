@@ -52,11 +52,14 @@ CHAT = {
     "/api/v1/chat/turns": {"GET"},
     "/api/v1/chat/turns/{turn_id}": {"GET"},
 }
-# H1b-C. H1b-D adds the four approval routes the same way.
+# H1b-C and H1b-D: the confirmation routes and the approval routes.
 CONFIRM = {
     "/api/v1/confirmations": {"GET"},
     "/api/v1/confirmations/{id}/code": {"POST"},
     "/api/v1/confirmations/{id}": {"POST"},
+    "/api/v1/approvals/{action_id}": {"GET", "POST"},
+    "/api/v1/approvals/{action_id}/code": {"POST"},
+    "/api/v1/approvals/{action_id}/deny": {"POST"},
 }
 
 
@@ -143,6 +146,9 @@ def test_only_the_session_routes_and_the_chat_post_accept_anything_but_get() -> 
         "/api/v1/chat/messages",
         "/api/v1/confirmations/{id}/code",
         "/api/v1/confirmations/{id}",
+        "/api/v1/approvals/{action_id}",
+        "/api/v1/approvals/{action_id}/code",
+        "/api/v1/approvals/{action_id}/deny",
     }
 
 
@@ -177,7 +183,7 @@ ALLOWED = {
 # nothing else (AD-38 E4): the exception is keyed by (file, module) and lists the symbols.
 SYMBOL_EXCEPTIONS: dict[tuple[str, str], frozenset[str]] = {
     ("codes.py", "pa.actions.approvals"): frozenset({"InterfaceCodeProof", "ProofVia"}),
-    # H1b-D: ("approve.py", "pa.actions.approvals"): frozenset({"ApprovalService"}),
+    ("approve.py", "pa.actions.approvals"): frozenset({"ApprovalService"}),
 }
 
 
@@ -214,12 +220,13 @@ def test_the_package_imports_no_model_provider_shell_browser_or_secret_code() ->
 # Every `pa.*` module the package may import, so a new import fails until it is added on purpose
 # (AD-38 E4). `pa.core.*` and the package's own modules are allowed whole.
 ALLOWED_PA = {
-    "pa.actions.approvals",  # codes.py: `InterfaceCodeProof` only (SYMBOL_EXCEPTIONS)
+    "pa.actions.approvals",  # codes.py: the proof types; approve.py: `ApprovalService` only
     "pa.agents.fact_keys",
     "pa.channel.api_lines",
     "pa.channel.briefing",
     "pa.channel.commands",
     "pa.channel.held_changes",  # confirm.py: the desk, which lists and decides held changes
+    "pa.channel.interface_approvals",  # approve.py: the reads and card of an exact approval
     "pa.channel.owner_text",
     "pa.channel.previews",
     "pa.cli",
@@ -316,7 +323,16 @@ def test_every_clock_read_goes_through_the_injected_clock() -> None:
         ("time", "time"),
         ("time", "monotonic"),
     }
-    for name in ("auth.py", "views.py", "api.py", "server.py", "chat.py", "codes.py", "confirm.py"):
+    for name in (
+        "auth.py",
+        "views.py",
+        "api.py",
+        "server.py",
+        "chat.py",
+        "codes.py",
+        "confirm.py",
+        "approve.py",
+    ):
         for node in ast.walk(parse(name)):
             if (
                 isinstance(node, ast.Call)
@@ -343,8 +359,8 @@ def test_secrets_are_compared_by_hash_in_constant_time_never_with_equals() -> No
 def test_every_code_digest_and_token_in_the_confirmation_modules_is_compared_in_constant_time() -> (
     None
 ):
-    """`codes.py`, `confirm.py` (and `approve.py` once H1b-D adds it): no `==` or `!=` on any name
-    that holds `digest`, `code` or `token`, and `compare_digest` is how they are compared."""
+    """`codes.py`, `confirm.py` and `approve.py`: no `==` or `!=` on any name that holds `digest`,
+    `code` or `token`, and `compare_digest` is how they are compared."""
     words = ("digest", "code", "token", "nonce", "hash")
     for name in ("codes.py", "confirm.py", "approve.py"):
         if name not in MODULES:
@@ -415,15 +431,15 @@ def tap_via_sites() -> list[str]:
 
 def test_the_proof_has_one_maker_and_each_decision_method_one_caller() -> None:
     """A proof of a spent app code is built only by `appserver/codes.py`; the calendar answer is
-    called only by the desk. (`approve.py` is the one caller of the other two, from H1b-D.)"""
+    called only by the desk; `approve.py` is the one caller of the other two (H1b-D)."""
     found = calls_of()
 
     assert set(found["InterfaceCodeProof"]) == {"appserver/codes.py"}
     assert set(found["tap_proof"]) == {"appserver/confirm.py"}
     assert tap_via_sites() == ["appserver/codes.py:tap_proof"]
     assert set(found["answer_confirmation_here"]) == {"channel/held_changes.py"}
-    assert set(found["approve_exact_by_code"]) <= {"appserver/approve.py"}
-    assert set(found["deny_exact_here"]) <= {"appserver/approve.py"}
+    assert set(found["approve_exact_by_code"]) == {"appserver/approve.py"}
+    assert set(found["deny_exact_here"]) == {"appserver/approve.py"}
 
 
 def test_only_the_cli_channel_is_ever_named_and_the_owner_is_never_read_from_a_request() -> None:

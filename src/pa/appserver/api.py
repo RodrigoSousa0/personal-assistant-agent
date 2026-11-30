@@ -29,6 +29,7 @@ from pa.appserver.auth import (
 from pa.appserver.views import ViewDeps
 
 if TYPE_CHECKING:
+    from pa.appserver.approve import ApprovalDeps
     from pa.appserver.chat import ChatDeps
     from pa.appserver.confirm import ConfirmDeps
 
@@ -90,8 +91,10 @@ def api_routes(
     blocking: BlockingRunner,
     chat: ChatDeps | None = None,
     confirm: ConfirmDeps | None = None,
+    approve: ApprovalDeps | None = None,
 ) -> list[Route]:
-    # Imported here: `chat` and `confirm` import this module's helpers.
+    # Imported here: `chat`, `confirm` and `approve` import this module's helpers.
+    from pa.appserver.approve import approval_routes
     from pa.appserver.chat import InterfaceState, chat_routes
     from pa.appserver.codes import session_key
     from pa.appserver.confirm import confirm_routes
@@ -103,6 +106,8 @@ def api_routes(
             found.add("chat")
         if confirm is not None:
             found.add("confirmations")
+        if approve is not None:
+            found.add("approvals")
         return [name for name in FEATURES if name in found]
 
     async def me(_: Request) -> Response:
@@ -169,6 +174,10 @@ def api_routes(
             key = session_key(token)
             confirm.codes.forget_session(key)
             confirm.answered.forget_session(key)
+        if approve is not None and token:
+            key = session_key(token)
+            approve.codes.forget_session(key)
+            approve.answered.forget_session(key)
         return Response(status_code=204)
 
     routes = [
@@ -183,6 +192,7 @@ def api_routes(
     ]
     routes += chat_routes(deps=chat, sessions=sessions, blocking=blocking)
     routes += confirm_routes(deps=confirm, sessions=sessions, blocking=blocking)
+    routes += approval_routes(deps=approve, sessions=sessions, blocking=blocking)
     return routes
 
 

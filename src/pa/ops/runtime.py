@@ -826,6 +826,7 @@ class _IdleBackoff:
 if TYPE_CHECKING:
     # Not imported at run time: the app's views pull in the terminal's view models, and a
     # module-level import would make a cycle through `pa.cli`.
+    from pa.appserver.approve import ApprovalDeps
     from pa.appserver.chat import ChatDeps, InterfaceConnection
     from pa.appserver.confirm import ConfirmDeps
 
@@ -1555,6 +1556,27 @@ class Supervisor:
             rates=SessionRates() if chat is None else chat.rates,
         )
 
+    def approval_deps(self, confirm: ConfirmDeps | None) -> ApprovalDeps | None:
+        """What the app server's approval routes need: the confirmation routes' own code store,
+        answered records and `POST` budget (so a decision in either family purges the other's
+        codes and a session has one budget), and the approval service over the same store. None
+        without a confirmation setup, so the routes answer `no_confirmations`."""
+        from pa.actions.approvals import ApprovalService
+        from pa.appserver.approve import ApprovalDeps
+        from pa.channel.interface_approvals import InterfaceApprovals
+
+        if confirm is None:
+            return None
+        return ApprovalDeps(
+            approvals=InterfaceApprovals(self.store),
+            service=ApprovalService(self.store),
+            ctx=confirm.ctx,
+            clock=self._clock,
+            codes=confirm.codes,
+            answered=confirm.answered,
+            rates=confirm.rates,
+        )
+
     def _build_app(self) -> Any:
         # Imported here: the app's views pull in the terminal's view models, which the other loops
         # do not need, and a module-level import would make a cycle through `pa.cli`.
@@ -1566,6 +1588,7 @@ class Supervisor:
 
         s = self._settings
         chat = self.chat_deps()
+        confirm = self.confirm_deps(chat)
         deps = ViewDeps(
             store=self.store,
             ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
@@ -1583,7 +1606,8 @@ class Supervisor:
             port=s.app_port,
             ready=lambda: not self._stopping,
             chat=chat,
-            confirm=self.confirm_deps(chat),
+            confirm=confirm,
+            approve=self.approval_deps(confirm),
         )
 
     async def _heartbeat_step(self) -> float:
