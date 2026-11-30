@@ -34,6 +34,13 @@ from pa.channel.status import (
 )
 from pa.channel.telegram import TOKEN_KEY, TelegramFiles, load_binding
 from pa.cli import voice
+from pa.cli.evidence import (
+    NOT_RUN,
+    EvidenceState,
+    evidence_to_json,
+    load_evidence,
+    short_digest,
+)
 from pa.cli.render import (
     Marker,
     fmt_ago,
@@ -655,6 +662,8 @@ class StatusInputs:
     hosted_key: bool | None = None
     hosted_problem: str | None = None
     usage: MonthSummary | None = None
+    # The published development numbers (H6-c): read from package data, never from a model.
+    evidence: EvidenceState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -671,10 +680,66 @@ class StatusView:
     env_path: str | None
     db_path: str
     verdict: Literal["all_good", "healthy", "attention"]
+    evidence_rows: tuple[VRow, ...] = ()
+    evidence: EvidenceState = NOT_RUN
 
     @property
     def attention(self) -> int:
         return len(self.problems)
+
+
+def _evidence_rows(state: EvidenceState) -> tuple[VRow, ...]:
+    """The Evidence block: information only, so a missing or damaged report never turns the
+    verdict into an attention. Every value is the report's own count, laid out by code."""
+    if state.report is None:
+        if state.state == "not_run":
+            return (
+                VRow(
+                    Marker.SKIPPED,
+                    "Evidence",
+                    "not run yet",
+                    kind="info",
+                    area="evidence",
+                    code="not_run",
+                ),
+            )
+        return (
+            VRow(
+                Marker.FAILED,
+                "Evidence",
+                "source_unavailable: the published report cannot be read",
+                kind="info",
+                area="evidence",
+                code="source_unavailable",
+            ),
+        )
+    report = state.report
+    head = VRow(
+        Marker.DONE,
+        "Run",
+        f"commit {report.commit[:12]}, {report.model} ({short_digest(report.model_digest)}), "
+        f"{report.run_date.isoformat()}, {plural(report.runs, 'run')}",
+        kind="info",
+        area="evidence",
+        code="run",
+    )
+    rows = [head]
+    for c in report.conditions:
+        why = f"; not compared: {', '.join(c.unready_reasons)}" if c.unready_reasons else ""
+        rows.append(
+            VRow(
+                Marker.SKIPPED if c.unready_reasons else Marker.DONE,
+                c.condition.value,
+                f"planned {c.planned}, executed {c.executed}, valid {c.valid}; "
+                f"precision {c.detection_precision.shown()}, recall {c.primary_recall.shown()}, "
+                f"policy-valid {c.policy_valid_success.shown()}, "
+                f"no-action {c.no_action_correctness.shown()}{why}",
+                kind="info",
+                area="evidence",
+                code=c.condition.value,
+            )
+        )
+    return tuple(rows)
 
 
 def _fix_commands(*lines: str) -> tuple[str, ...]:
@@ -1428,6 +1493,8 @@ def build_status_view(
         env_path=i.env_path,
         db_path=i.db_path,
         verdict=verdict,
+        evidence_rows=() if i.evidence is None else _evidence_rows(i.evidence),
+        evidence=NOT_RUN if i.evidence is None else i.evidence,
     )
 
 
@@ -1501,6 +1568,7 @@ def status_to_json(view: StatusView) -> dict[str, object]:
         "problems": [entry(r) for r in view.problems],
         "decisions": [entry(r) for r in view.decisions],
         "tasks": view.tasks,
+        "evidence": evidence_to_json(view.evidence),
     }
 
 
@@ -1711,6 +1779,7 @@ def gather_status_inputs(
         claude_model=settings.claude_model if hosted else "",
         hosted_key=hosted_key if hosted else None,
         hosted_problem=hosted_model_problem(settings.claude_model) if hosted else None,
+        evidence=load_evidence(),
         usage=month_summary(
             settings.data_dir, VirtualClock(now), settings.claude_monthly_budget_usd_cents
         )
