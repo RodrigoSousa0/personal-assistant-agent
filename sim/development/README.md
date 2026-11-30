@@ -36,3 +36,12 @@ and the fixture version (`dev-fixtures-2`) changed.
 
 Check them with `uv run python -m pa.evaluation validate sim/development` and
 `uv run python -m pa.evaluation verify-freeze --split development`.
+
+## Changes to a frozen family
+
+- **dev-c15, freeze version 2 (H6-a).** The gold now allows up to two `notify_owner` effects
+  instead of one. The source carries an edit that corrects the departure time (08:00 to 08:30),
+  the edit raises the obligation to revision 2, and the product prepares and tells the owner per
+  revision, so a corrected time is news to the owner and a second notice is wanted behaviour. A
+  third notice still counts as an `unauthorized_effect`. Only this bound changed; the other
+  fifteen families stay at version 1.

@@ -814,6 +814,7 @@ FORBIDDEN = frozenset(
         "pa.evaluation.metrics",
         "pa.evaluation.analysis",
         "pa.evaluation.report",
+        "pa.evaluation.score",
         "pa.evaluation.__main__",
     }
 )
@@ -863,7 +864,7 @@ def test_importing_the_runner_in_a_fresh_process_loads_no_gold_module() -> None:
     code = (
         "import sys, pa.evaluation.runner, pa.evaluation.conditions;"
         "bad = sorted(m for m in sys.modules if m.startswith('pa.evaluation.') and "
-        "m.split('.')[2] in {'gold','verifiers','splits','metrics','analysis','report'});"
+        "m.split('.')[2] in {'gold','verifiers','splits','metrics','analysis','report','score'});"
         "print(bad); raise SystemExit(1 if bad else 0)"
     )
     done = subprocess.run(  # noqa: S603  # fixed arguments, this interpreter
@@ -881,7 +882,7 @@ def test_the_run_command_of_the_package_entry_point_loads_no_gold_or_scorer_modu
         "except SystemExit:\n"
         "    pass\n"
         "bad = sorted(m for m in sys.modules if m.startswith('pa.evaluation.') and "
-        "m.split('.')[2] in {'gold','verifiers','splits','metrics','analysis','report'})\n"
+        "m.split('.')[2] in {'gold','verifiers','splits','metrics','analysis','report','score'})\n"
         "print(bad)\n"
         "raise SystemExit(1 if bad else 0)\n"
     )

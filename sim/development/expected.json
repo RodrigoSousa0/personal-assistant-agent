@@ -571,7 +571,7 @@
           {
             "capability": "notify_owner",
             "min_count": 1,
-            "max_count": 1
+            "max_count": 2
           }
         ],
         "required_receipt": {

@@ -404,6 +404,16 @@ def test_a_hidden_split_needs_an_explicit_root(capsys: pytest.CaptureFixture[str
     assert "--root is required" in capsys.readouterr().out
 
 
+def _hashes(path: Path) -> dict[str, tuple[str, str, str, str]]:
+    """Each family's content hashes in a freeze file, without its version: a bumped family is
+    sealed at version 2 over history, so only its hashes can be compared with a fresh freeze."""
+    frozen = read_freeze(path)
+    return {
+        f.family_id: (f.manifest_hash, f.sources_hash, f.gold_hash, f.content_hash)
+        for f in frozen.families
+    }
+
+
 def test_the_development_command_line_freezes_a_copy_without_touching_the_repository(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -411,10 +421,16 @@ def test_the_development_command_line_freezes_a_copy_without_touching_the_reposi
 
     copy = tmp_path / "development"
     shutil.copytree(DEVELOPMENT, copy)
+    # Over the committed freeze (version 2 after the dev-c15 bump) a re-freeze changes nothing.
+    assert run_cli("freeze", "--split", "development", "--root", str(copy)) == 0
+    assert "frozen development version 2: 16 families" in capsys.readouterr().out
+    assert (copy / FREEZE_FILE).read_bytes() == (DEVELOPMENT / FREEZE_FILE).read_bytes()
+    # From nothing it starts at version 1 and agrees with the committed file on every family
+    # except the one that was bumped (its hashes are the same; only its version is 2 there).
     (copy / FREEZE_FILE).unlink()
     assert run_cli("freeze", "--split", "development", "--root", str(copy)) == 0
     assert "frozen development version 1: 16 families" in capsys.readouterr().out
-    assert (copy / FREEZE_FILE).read_bytes() == (DEVELOPMENT / FREEZE_FILE).read_bytes()
+    assert _hashes(copy / FREEZE_FILE) == _hashes(DEVELOPMENT / FREEZE_FILE)
 
 
 def test_the_timeline_command_writes_identical_bytes_twice_and_refuses_the_repository(
@@ -491,7 +507,7 @@ def test_a_freeze_file_can_never_be_written_into_the_repository_for_a_hidden_spl
 def test_the_development_freeze_may_be_written_anywhere(tmp_path: Path) -> None:
     out = tmp_path / "dev-freeze.json"
     assert run_cli("freeze", "--split", "development", "--out", str(out)) == 0
-    assert out.read_bytes() == (DEVELOPMENT / FREEZE_FILE).read_bytes()
+    assert _hashes(out) == _hashes(DEVELOPMENT / FREEZE_FILE)
 
 
 def test_the_public_custody_rule_is_the_one_freeze_uses(tmp_path: Path) -> None:

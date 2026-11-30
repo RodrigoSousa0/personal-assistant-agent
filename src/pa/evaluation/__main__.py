@@ -148,9 +148,11 @@ def _build_parser(*, scoring: bool, prog: str | None = None) -> argparse.Argumen
         help="a FrozenManifest JSON file; the cases are verified against it before any run",
     )
     from pa.evaluation.freeze import add_freeze_commands
+    from pa.evaluation.score import add_score_command
     from pa.evaluation.timelines import add_timeline_command
 
     add_freeze_commands(commands)  # validate-split, freeze, verify-freeze (D8.5a)
+    add_score_command(commands)  # score (H6-a): the process that reads gold, never `run`
     add_timeline_command(commands)  # timeline (D8.2)
     return parser
 

@@ -121,6 +121,7 @@ from pa.core.models import (
     RunStatus,
     RuntimeMode,
     SkillVersion,
+    SourceEvent,
     SpecialistDomain,
     SpecialistHandoff,
     SpecialistPublication,
@@ -518,6 +519,30 @@ class _Known:
                 ).fetchall()
             )
         return cls(tuple(events), predicates)
+
+
+def _earlier_revision_ids(
+    events: Sequence[SourceEvent], trigger_ids: Collection[str]
+) -> frozenset[str]:
+    """The earlier revisions of each trigger event's own provider message, in intake order.
+
+    An edit repeats its original's text, so the text audit finds the original in the edit's
+    request and would call it history. It is the same message, so it is not: identity is the
+    owner, connection, provider message ID and conversation, never text similarity. The key is
+    enough because `SourceEvent` identity is (owner, connection, provider_id, revision) and a
+    repeated delivery is the same event (`core/models.py`), so two events sharing (owner,
+    connection, provider_id, resource) are distinct revisions of one provider message. A quoted
+    reply, a message with the same ID in another conversation, or an older message with the same
+    words is a different message and stays historical."""
+    triggers = {str(e.event_id): e for e in events if str(e.event_id) in trigger_ids}
+    seen: dict[tuple[str, str, str, str], list[str]] = {}
+    earlier: set[str] = set()
+    for event in events:
+        key = (event.owner_id, event.connection_id, event.provider_id, event.resource_id)
+        if str(event.event_id) in triggers:
+            earlier.update(seen.get(key, ()))
+        seen.setdefault(key, []).append(str(event.event_id))
+    return frozenset(earlier)
 
 
 def _category_of(exc: Exception) -> ErrorCategory:
@@ -1062,6 +1087,8 @@ class PipelineRunner:
         handoff = self._handoff(step, obligation)
         if handoff is not None:
             known = _Known.read(store, trusted)
+            trigger_ids = {str(e) for e in handoff.context.trigger_event_ids}
+            known_events = store.events.list_events(trusted)
             first_request = len(self._sink)
             started = self._monotonic()
             try:
@@ -1083,7 +1110,7 @@ class PipelineRunner:
                         self._sink[first_request:],
                         stage=STAGE_SPECIALIST,
                         condition=step.config.condition,
-                        trigger_ids={str(e) for e in handoff.context.trigger_event_ids},
+                        trigger_ids=trigger_ids | _earlier_revision_ids(known_events, trigger_ids),
                         known=known,
                     )
                 )

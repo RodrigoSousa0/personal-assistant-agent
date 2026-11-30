@@ -146,6 +146,53 @@ in. The H6 traceability entry is written by the orchestrator after both parts me
   - the gold changed without the bump fails `verify-freeze` on the real development root (the
     generic bump logic is already covered in `test_freeze.py`).
 
+### H6-a implementer report
+
+Branch `slice/h6a-eval-harness-truth`, base `ea4af47`. All tests are offline (scripted
+`FunctionModel`s); no GPU, model or network call. New tests are in
+`tests/integration/test_h6a_harness_truth.py`, named `test_a1_` to `test_a5_`.
+
+- **a1.** `src/pa/evaluation/score.py` adds `score <runs.json> [--out] [--development-dir]`,
+  registered in `_build_parser`'s scoring branch only. The gold root must be the repository's
+  own `sim/development`: a copy, a `..` path, a symlink, another folder and a missing one are
+  refused (`invalid_input`, exit 1, no table, no file). A truncated, empty, non-JSON, foreign,
+  unknown-condition, unknown-family, no-run, duplicate-run or summary-mismatch record is
+  `invalid_input`. Cases a halted run never started stay in the denominator.
+- **a2.** `build_report(..., profile_injected=)` flags a condition whose config has
+  `frozen_profile` on and which has no run with `profile_injected`, with the reason "profile not
+  injected" (the report keeps `unready_reasons`, prints a "Why:" limitation and, with fewer than
+  two ready conditions, says every contrast row is empty). `None` (the `dev-report` control)
+  flags nothing, so older callers are unchanged. `run`'s default selection is unchanged.
+- **a3.** `_earlier_revision_ids` (runner.py) adds, to the specialist audit's `trigger_ids`, the
+  earlier events (intake order) with the same owner, connection, provider message ID and
+  conversation (`resource_id`) as a trigger event. `_probes`, `MIN_PROBE` and the historical rule
+  are untouched.
+- **a5.** `expected.json` dev-c15 `notify_owner` `max_count` 1 to 2 (one line), then
+  `freeze --split development --bump fam-dev-15`: split freeze version 2, only `fam-dev-15` at
+  version 2. README note added.
+- **Before the fix** a scripted dev-c15 replay reproduced findings 2 and 3 exactly (C0
+  contaminated, two `unauthorized_effect`); after it, both are gone.
+- **Existing tests touched** (mechanical): `test_condition_runner.py` (`score` joins the module
+  sets of the three gold-isolation tests); `test_freeze.py` (two tests compared a from-scratch
+  freeze byte for byte with the committed file, which a bump makes untrue: the re-freeze over
+  the committed file is now byte-identical at version 2, and a from-scratch freeze is compared
+  by per-family hashes).
+- **Brief mismatch found:** the brief cites the specialist trigger set at `runner.py:1076`; it
+  was at `runner.py:1086` (1076 is the `retrieval_profile=` argument of the same call). Nothing
+  else differed.
+- **Fix round:** `score` verifies the development split against its committed `freeze.json`
+  first (`check_freeze`: `load_split` + `verify_freeze`); a mismatch is `invalid_input` naming
+  the family and part, with nothing printed or written. The `_earlier_revision_ids` docstring
+  says why the key is identity, and the `--development-dir` help says a relative path resolves
+  against the current folder. Second round: `check_freeze` now returns the split material it
+  loaded and checked (`validate_material` plus `verify_freeze`, problems counted: "4 of N
+  problems"), and scoring uses those objects with one read per run; `freeze.py` refuses a
+  duplicate `family_id` when hashing; the docstring says the freeze detects unfrozen drift, not
+  an edit of both material and `freeze.json`.
+- **Follow-up:** a run record made before a3 keeps its stored provenance, so scoring the 30 Nov
+  `runs.json` still shows C0 contaminated (1); only a new run clears it. dev-c15's
+  `unauthorized_effect` is gone there (gold change).
+
 ### H6-b acceptance
 
 The readiness review of 30 Nov 2026 (ready after edits E6 to E10) and the test design are folded
