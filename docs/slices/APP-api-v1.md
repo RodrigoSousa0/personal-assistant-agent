@@ -700,13 +700,14 @@ notes 1, 2 and 6; the others are the server's.
    same structural check as step 5 and replaces each match with the fixed `[hidden]`. A Telegram
    turn can hold an `/approve` line inside other text (the router stores such text as a question);
    the mask keeps "never in any response" true.
-6. **No usable control connection, no question.** App and terminal turns are stored on the paired
-   Telegram control connection, whether or not the Telegram channel is open. Otherwise a question
-   answers `503 source_unavailable`, nothing is stored, and the fixed sentence names the cause:
-   - no Telegram connection (the owner never paired Telegram): "Pair Telegram first: john onboard
-     telegram.";
-   - the connection is paused or revoked: "The Telegram connection is paused or revoked. Fix it with
-     john telegram status.";
+6. **No usable control connection, no question.** App and terminal turns are stored on the one
+   local owner connection (H1a-2), which code creates at the first question, whether or not
+   Telegram is paired or open. Only a local row that is not active (a hand-edited database) makes a
+   question answer `503 source_unavailable`, nothing stored, with a fixed sentence naming the cause:
+   - `no_telegram` ("Pair Telegram first: john onboard telegram.") is unreachable on the question
+     path since H1a-2 and kept for a future client;
+   - the local connection is not active: "The app and terminal connection is not active. Run john
+     doctor on the computer." (`interface_paused`);
    - the instance is in recovery (`"reason": "recovery_hold"`): "John is in recovery. Finish it in
      the terminal first.";
    - the connection changed while the question was stored: "The Telegram connection just changed.

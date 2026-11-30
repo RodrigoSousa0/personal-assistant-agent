@@ -95,6 +95,12 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
         "The Telegram connection is paused or revoked. Fix it with john telegram status.",
         None,
     ),
+    # H1a-2: the local owner connection exists but is not active (a hand-edited database).
+    "interface_paused": (
+        "source_unavailable",
+        "The app and terminal connection is not active. Run john doctor on the computer.",
+        None,
+    ),
     "recovery": (
         "source_unavailable",
         "John is in recovery. Finish it in the terminal first.",

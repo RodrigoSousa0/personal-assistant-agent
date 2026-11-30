@@ -26,7 +26,12 @@ from pa.connectors.google_auth import (
     calendar_writes_granted,
     scopes_of,
 )
-from pa.core.models import RuntimeMode
+from pa.core.models import (
+    LOCAL_OWNER_CONNECTION_ID,
+    LOCAL_OWNER_PROVIDER,
+    ConnectionState,
+    RuntimeMode,
+)
 from pa.core.results import PaError
 from pa.ops.config import (
     HOSTED_KEY_NAME,
@@ -246,6 +251,69 @@ def check_schema(db_path: Path | None) -> Check | None:
             UPDATE_RESTART_TEXT,
         )
     return Check("database upgrade", Status.OK, "the database is up to date")
+
+
+LOCAL_OWNER_FIX = (
+    "John AI cannot change that row itself. Stop `john run`, restore the database from the latest "
+    "backup, and the row is made again at the next question."
+)
+
+
+def check_local_owner(db_path: Path | None) -> Check:
+    """The local owner connection (H1a-2): the identity every app and terminal question is stored
+    on. Absent is fine (code creates it at the first question); present it must be the active
+    `local_owner` row, or the app and the terminal cannot ask. Whether Telegram is paired is only
+    information here, never a failure: an owner may live without it. Reads rows only."""
+    name = "app and terminal"
+    if db_path is None or not db_path.is_file():
+        return Check(name, Status.SKIP, "no database yet")
+    from pa.db.connection import connect
+
+    try:
+        conn = connect(db_path)
+        try:
+            rows = conn.execute(
+                "SELECT connection_id, provider, state FROM connections"
+                " WHERE connection_id = ? OR provider IN (?, 'telegram')",
+                (LOCAL_OWNER_CONNECTION_ID, LOCAL_OWNER_PROVIDER),
+            ).fetchall()
+        finally:
+            conn.close()
+    except (PaError, sqlite3.Error):
+        return Check(name, Status.WARN, "database busy; not checked (is `john run` active?)")
+    active = ConnectionState.ACTIVE.value
+    paired = any(r["provider"] == "telegram" and r["state"] == active for r in rows)
+    telegram = "Telegram: paired" if paired else "Telegram: not paired"
+    local = [r for r in rows if r["connection_id"] == LOCAL_OWNER_CONNECTION_ID]
+    others = [r for r in rows if r["provider"] == LOCAL_OWNER_PROVIDER and r not in local]
+    if not local and not others:
+        return Check(
+            name, Status.OK, f"app and terminal can ask (set up at the first question); {telegram}"
+        )
+    if others or not local:
+        return Check(
+            name,
+            Status.FAIL,
+            f"another connection uses the local owner provider; {telegram}",
+            LOCAL_OWNER_FIX,
+        )
+    row = local[0]
+    if row["provider"] != LOCAL_OWNER_PROVIDER:
+        return Check(
+            name,
+            Status.FAIL,
+            f"the local owner connection id belongs to another provider; {telegram}",
+            LOCAL_OWNER_FIX,
+        )
+    if row["state"] != active:
+        return Check(
+            name,
+            Status.FAIL,
+            f"the local owner connection is {row['state']}, so the app and terminal cannot ask; "
+            f"{telegram}",
+            LOCAL_OWNER_FIX,
+        )
+    return Check(name, Status.OK, f"app and terminal can ask; {telegram}")
 
 
 def check_fts(db_path: Path | None, *, fix: bool = False) -> list[Check]:
@@ -816,6 +884,7 @@ def run_checks(
         if schema is not None:
             checks.append(schema)
         checks.extend(check_fts(db_path, fix=fix))
+        checks.append(check_local_owner(db_path))
         mcp = check_mcp_servers(db_path)
         if mcp is not None:
             checks.append(mcp)

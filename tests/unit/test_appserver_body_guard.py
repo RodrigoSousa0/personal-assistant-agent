@@ -217,6 +217,7 @@ KINDS = [
     "queue_full",
     "no_telegram",
     "telegram_paused",
+    "interface_paused",
     "recovery",
     "connection_moved",
     "no_ask",

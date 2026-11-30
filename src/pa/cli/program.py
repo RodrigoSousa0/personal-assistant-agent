@@ -101,9 +101,10 @@ from pa.cli.views import (
 )
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import EntityId, OwnerId
-from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
+from pa.core.models import ConnectionState, RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.core.results import PaError
 from pa.db.store import Store, open_store
+from pa.memory.conversation import ensure_local_owner_connection
 from pa.obligations.service import ObligationService
 from pa.ops.config import ModelProvider, Settings
 from pa.ops.deletion_manifest import MANIFEST_FILE_NAME, DeletionManifest, open_deletion_manifest
@@ -741,12 +742,23 @@ def open_world(
         if secrets is not None:
             with contextlib.suppress(PaError):
                 binding = load_binding(secrets)
-        control = None if binding is None else telegram_connection_id(binding.bot_id)
-        if control is not None and store.connections.get_connection(ctx, control) is None:
-            control = None  # paired in the keyring, but this database does not know the bot
+        telegram = None if binding is None else telegram_connection_id(binding.bot_id)
+        if telegram is not None and store.connections.get_connection(ctx, telegram) is None:
+            telegram = None  # paired in the keyring, but this database does not know the bot
+        # Every terminal turn is stored on the one local owner connection, paired or not (H1a-2),
+        # so a later pairing never moves the history. A row that is not active (a hand-edited
+        # database) leaves the terminal without an ask path; `john doctor` says so.
+        local = ensure_local_owner_connection(store, ctx, clock)
+        control = local.connection_id if local.state is ConnectionState.ACTIVE else None
         conversation = None
         if control is not None:
-            log, profile = conversation_services(store, ctx, clock, control)
+            log, profile = conversation_services(
+                store,
+                ctx,
+                clock,
+                control,
+                also_connection_ids=() if telegram is None else (telegram,),
+            )
             conversation = ConversationCommands(log, profile)
         # One service for the session's commands and for the ask path's `add_site` action: the
         # pending confirmation codes live in it.
@@ -774,7 +786,7 @@ def open_world(
             ask=ask,
             sites=sites,
             tools=_tools_service(
-                settings, owner, store, secrets, clock, paired=control is not None
+                settings, owner, store, secrets, clock, paired=telegram is not None
             ),
             memory_voice=_memory_voice(settings, owner, store, secrets, seams, db),
             manifest=lambda: _deletion_manifest(settings, secrets),

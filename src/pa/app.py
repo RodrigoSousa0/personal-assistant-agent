@@ -66,6 +66,7 @@ from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatBridge, ChatExclusions
 from pa.core.clock import Clock, ModelReplayClock, SystemClock, VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
+    LOCAL_OWNER_CONNECTION_ID,
     Connection,
     ConnectionState,
     JobKind,
@@ -973,11 +974,11 @@ def _runtime_parts(
 
     def ask(store: Store) -> AskDeps | None:
         """The owner's free-text questions (D4.11): the guarded model shared with triage, the
-        conversation memory of the paired control chat, and the configured retrieval (lexical, or
-        hybrid when the profile is on and its index exists). Needs the Telegram pairing."""
+        conversation memory of the local owner connection (and the paired Telegram chat, when
+        there is one), and the configured retrieval (lexical, or hybrid when the profile is on
+        and its index exists). No Telegram pairing is needed (H1a-2): an owner without Telegram
+        asks from the app and the terminal."""
         binding = load_binding(secrets)
-        if binding is None:
-            return None
         model = agent_model()
         lexical = EvidenceRetriever(store)
         shared = index(store)
@@ -989,8 +990,13 @@ def _runtime_parts(
             store,
             ctx,
             clock,
-            telegram_connection_id(binding.bot_id),
+            LOCAL_OWNER_CONNECTION_ID,
             held=confirmations(store).count,
+            # The profile reads the facts of both control connections; an old, re-paired bot is
+            # not among them. A pairing made after this start counts from the next one.
+            also_connection_ids=(
+                () if binding is None else (telegram_connection_id(binding.bot_id),)
+            ),
         )
         retrieval: AskRetrieval | None = None
         if shared is not None and hybrid is not None:

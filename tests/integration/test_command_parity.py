@@ -371,7 +371,11 @@ def state_of(rig: Rig) -> list[tuple[object, ...]]:
         )
     ] + [
         tuple(r)
-        for r in rows(rig.w.store, "SELECT connection_id, state FROM connections ORDER BY 1")
+        for r in rows(
+            rig.w.store,
+            "SELECT connection_id, state FROM connections"
+            " WHERE provider <> 'local_owner' ORDER BY 1",
+        )
     ]
 
 

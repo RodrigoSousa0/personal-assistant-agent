@@ -737,7 +737,7 @@ def chat_routes(
             return error_response(503, "recovery")
         lookup = await blocking(d.connection)
         if lookup.state is InterfaceState.PAUSED:
-            return error_response(503, "telegram_paused")
+            return error_response(503, "interface_paused")
         if lookup.state is not InterfaceState.OK or lookup.connection_id is None:
             return error_response(503, "no_telegram")
         connection_id = str(lookup.connection_id)
@@ -765,7 +765,7 @@ def chat_routes(
             case QuestionResult.ERASED:
                 return error_response(400, "forgotten")
             case QuestionResult.PAUSED:
-                return error_response(503, "telegram_paused")
+                return error_response(503, "interface_paused")
             case QuestionResult.MOVED:
                 return error_response(503, "connection_moved")
             case QuestionResult.HOURLY_CAP:

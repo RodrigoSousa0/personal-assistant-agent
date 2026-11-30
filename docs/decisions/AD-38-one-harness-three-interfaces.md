@@ -1,7 +1,7 @@
 # AD-38: One harness, three interfaces, and the follow-through John can prove
 
 - **Status:** adopted by Rodrigo on 25 November 2026 (H1c, commands across the three interfaces,
-  built on slice/h1c-commands), after a readiness review the same day (seam
+  and H1a-2, an owner without Telegram, are merged on the integration branch), after a readiness review the same day (seam
   table rewritten, R5 split, slices split and re-ordered, overstated claims corrected). His answers:
   adopt the record; the orchestrator builds the app server's routes and the harness side, Andrei the
   screens on the API contract; merge `integration/john-app` into `integration/teacher-improvements`

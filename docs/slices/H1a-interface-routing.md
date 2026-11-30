@@ -973,7 +973,8 @@ Expected to stay green unchanged: `tests/integration/test_runtime_robustness.py:
 **Accepted limits (Evidence):**
 
 - With D1 = A, an owner who never paired Telegram cannot ask from the app (typed 503), and
-  forgetting the Telegram connection erases app turns stored on it.
+  forgetting the Telegram connection erases app turns stored on it. Superseded by H1a-2 (D1 = B):
+  app and terminal turns live on the local owner connection.
 - After a re-pair, a replay of a pre-re-pair `client_id` is a new question once the in-memory
   record is gone (R2).
 - D6's count and Telegram's insert are separate transactions: one hour may hold `per_hour + 1`
