@@ -7,7 +7,7 @@
 | Package / tasks | AD-38 section 3, row H6: "the development evaluation on the local model (the conditions marked ready; the planner condition later), numbers in `john status` and the app". Plan 15.1 (splits; the run process never reads gold), 15.2 (metrics), D8/D9 harness ([D8-D9](D8-D9-evaluation-harness.md)) |
 | Human owner / reviewer | Rodrigo (integration owner; the GPU runs are his session's). Each part gets the three-layer review; H6-b also a security review (it changes what the specialist may output) |
 | Base | `d6141fc` of `integration/teacher-improvements`. The first run below is on `17a873e`; nothing between them touches `evaluation/`, `agents/runtime.py` or the templates |
-| Status | Measured, investigated, split. **Rodrigo decided D1 to D4 on 30 Nov 2026: option A each, as recommended.** Test design and the readiness review come next |
+| Status | Measured, investigated, split. **Rodrigo decided D1 to D4 on 30 Nov 2026: option A each, as recommended.** Test design and readiness review done the same day (ready after edits E1 to E10, folded in) |
 | Mode | fixture only for the code (`FunctionModel` / `TestModel`, scripted runners); the GPU runs are the orchestrator's, one at a time |
 
 **Goal (one sentence):** the development evaluation runs on the local model with no harness
@@ -78,8 +78,8 @@ learned procedure, so nothing warns that B0 and B1 lack their treatment. Recorde
 
 | Part | Branch | Paths | Starts after |
 |---|---|---|---|
-| **H6-a, harness truth** | `slice/h6a-eval-harness-truth` | `src/pa/evaluation/` (runner audit, report, a `score` command), `src/pa/cli/developer.py`, `sim/development/expected.json` (dev-c15 only), `sim/development/README.md`, `sim/development/freeze.json` (the bump), their tests | the test design and the readiness review |
-| **H6-b, the specialist cites what it was shown** | `slice/h6b-specialist-citations` | `src/pa/agents/runtime.py` (the specialist's per-call output schema), the specialist template, their tests | the same; in parallel with H6-a (no shared path) |
+| **H6-a, harness truth** | `slice/h6a-eval-harness-truth` | `src/pa/evaluation/` (`__main__.py`, a new `score.py`, `runner.py`, `report.py`), `sim/development/expected.json` (dev-c15 only), `sim/development/README.md`, `sim/development/freeze.json` (the bump), their tests | the test design and the readiness review (done) |
+| **H6-b, the specialist cites what it was shown** | `slice/h6b-specialist-citations` | `src/pa/agents/runtime.py` (the per-call output schema, the request reserve, the counts in the refusal), `src/pa/agents/roles.py` (`SPECIALIST.prompt_version`), the specialist tests, one hosted-schema test | the same; in parallel with H6-a (no shared path) |
 | **H6-c, the numbers where the owner looks** | `slice/h6c-numbers-in-status` | `src/pa/cli/views.py` (status), `src/pa/appserver/views.py` (status), the published report file, their tests | H1b-D merged (it touches `appserver/api.py`) and the new GPU run published |
 
 The orchestrator runs the development evaluation again on the local model after H6-a and H6-b
@@ -87,36 +87,116 @@ merge, publishes the report (D2), and records it in the ledger.
 
 ### H6-a acceptance
 
-- **a1. A scoring command.** `john eval score <runs.json>` scores a development run in its own
-  process and prints the report (the same table the run of 30 Nov produced from the recorded
-  `runs.json`); it writes `report.json` next to it on request. It refuses a gold root that is not
-  the repository's `sim/development`. The `run` process still imports no gold, verifier or split
-  module (the existing policy test stays green).
-- **a2. An honest treatment flag.** `profile_injected` is derived from the captured requests, as
-  `procedure_injected` is; a condition whose `frozen_profile` is on and in which no run injected a
-  profile is listed `unready` and kept out of every contrast, with the reason in the report.
-- **a3. An edit is not history.** Under C0, the earlier revision of a trigger event's provider
-  message is part of the trigger: the dev-c15 replay with scripted models reports no
-  contamination, and a truly historical event still does (a negative test).
-- **a4. A rejected draft leaves a trace.** When the specialist's citations are refused, the run
-  record keeps three counts (cited, shown, cited-and-shown); never text and never an ID.
-- **a5. A correction may tell the owner again (D1 A).** dev-c15's gold allows up to two
-  `notify_owner` effects; `sim/development/README.md` says why (a corrected time is news to the
-  owner); the family is re-frozen with an explicit `--bump` and `verify-freeze --split
-  development` passes. The dev-c15 replay with scripted models verifies with no
-  `unauthorized_effect`, and a third notice would still be one (a negative test).
+The readiness review of 30 Nov 2026 (ready after edits E1 to E5) and the test design are folded
+in. The H6 traceability entry is written by the orchestrator after both parts merge.
+
+- **a1. A scoring command.** `john eval score <runs.json> [--out report.json]` lives in a new
+  `src/pa/evaluation/score.py`, registered in `_build_parser`'s scoring branch beside
+  `add_freeze_commands` (`__main__.py:137-155`). The `run` parser keeps registering only `run`,
+  and gold, verifiers and report are imported inside the handler. `cli/developer.py` passes the
+  words through and needs no change. The command refuses every gold root except the
+  repository's resolved `sim/development` (`find_repository_root`), including a copy, a `..`
+  path and a symlink: typed `invalid_input`, a non-zero exit, nothing printed or written. A
+  malformed, truncated or foreign `runs.json` (an unknown condition, families not in the
+  manifests) is a typed `invalid_input`, never a zero score.
+  Tests:
+  - the three gold-isolation policy tests (`test_condition_runner.py:852-892`) stay green, plus a
+    fourth: the run parser has no `score`;
+  - a subprocess `run` with a scripted runner leaves no gold, verifier or split module in
+    `sys.modules`;
+  - a golden synthetic `runs.json` (scripted, two conditions, one invalid run): the printed table
+    and `report.json` agree, and with no `--out` no file appears;
+  - no model or network call is made (under the conftest block).
+- **a2. An honest flag for the missing profile (D3 A).** The report lists, with the reason
+  "profile not injected", every condition whose config has `frozen_profile` on while none of its
+  runs injected a profile, and keeps it out of every contrast. With today's runner that is B0
+  and B1, so every contrast row is empty, and the report says why. `run`'s default selection does
+  not change: B0 and B1 still run by default, flagged, so the 48-run baseline stays the default.
+  `profile_injected` stays False by construction until the profile-wiring follow-up derives it
+  from the captured request.
+  Tests:
+  - C0 is never flagged for the profile;
+  - both reasons appear when both apply (profile and learned procedure);
+  - an empty run list cannot make a condition injected.
+- **a3. An edit is not history.** The runner's specialist audit adds to `trigger_ids` the earlier
+  revisions of each trigger event's own provider message (same provider message ID and source,
+  resolved in the store). `_probes`, `MIN_PROBE` and the historical rule do not change: identity,
+  never text similarity.
+  Tests:
+  - the dev-c15 replay with scripted models reports no contamination under C0;
+  - a different provider message that shares one 24-character window (a quoted reply) is still
+    historical;
+  - the same ID in another conversation or for another owner is still historical;
+  - an older non-edit event with identical text and another provider message ID is still
+    flagged;
+  - the existing negatives (`test_condition_runner.py` near 1584, 1938 and 1944) are unchanged;
+  - B0 and B1 behave as before.
+- **a5. A correction may tell the owner again (D1 A).**
+  - Steps: edit `sim/development/expected.json` first (dev-c15's `notify_owner` `max_count`
+    from 1 to 2, nothing else), then re-freeze with `uv run python -m pa.evaluation freeze
+    --split development --bump <dev-c15's family>` (`src/pa/evaluation/freeze.py:275-326`);
+    `freeze.py` refuses a bump with no change, an unknown family and a silent change.
+  - Proof: `verify-freeze --split development` and `validate` pass, only that family's version
+    rises, and `sim/development/README.md` says why (a corrected time is news to the owner).
+  Tests:
+  - the dev-c15 replay with scripted models verifies with no `unauthorized_effect`;
+  - a scripted third notice still gives the violation, in both the gateway row and the provider
+    log;
+  - the gold diff is limited to the `notify_owner` bound;
+  - the gold changed without the bump fails `verify-freeze` on the real development root (the
+    generic bump logic is already covered in `test_freeze.py`).
 
 ### H6-b acceptance
 
-- **b1. The schema lists the shown IDs.** Each specialist call's output schema enumerates exactly
-  the event IDs shown in that call for `source_event_ids` (as D4.19b listed the owner-facts kinds
-  and keys), so constrained decoding cannot produce an unshown ID. `SpecialistDraft` in `pa.core`
-  is unchanged; the per-call model converts to it. The provenance check at `runtime.py:1117` stays:
-  a scripted model that emits an unshown or empty citation is still refused.
-- **b2. The template asks for it.** The specialist template says to cite one or more of the listed
-  event IDs; its prompt version changes; the input budget is re-measured under 6,144 tokens.
-- **b3. Local model (orchestrator).** dev-c03 under C0 completes in 3 of 3 runs, and
-  `uv run pytest -m local_model` passes.
+The readiness review of 30 Nov 2026 (ready after edits E6 to E10) and the test design are folded
+in. The former a4 moved here as b4: the harness keeps only an error's category in the run record
+(`harness.py:704-707`), so the counts travel in the message.
+
+- **b1. The schema lists the shown IDs.** The draft call's `NativeOutput` model is built per call
+  (the Agent is already built per `prepare()`, `runtime.py:1085-1087`). Its `source_event_ids`
+  items stay plain `str`, with the shown IDs as an `enum` in `json_schema_extra`, applied after
+  `OpenAIJsonSchemaTransformer` as `owner_facts.py:91-108` and `185-190` do. No `Literal`, so
+  Python stays lenient and the gate at `runtime.py:1117` remains the one refusal, category
+  `invalid_input` (pinned at `test_run_prepares.py:408`). Only the final, native call sees the
+  enum; the forced tool reads before it are unchanged (`role_tools.py:136-142`).
+  `SpecialistDraft` in `pa.core` is unchanged, schema byte for byte, and the per-call model
+  converts to it.
+  Tests:
+  - the enum is exactly the shown set, without duplicates, in a stable order, and does not leak
+    between calls;
+  - a scripted model's unshown, empty or mixed citation is refused with `invalid_input`;
+  - a model that ignores the schema proves that line 1117 itself still runs;
+  - an empty shown set is refused before any model call (never an empty enum);
+  - with 20 shown IDs, `maxItems` stays 16 and a 17-ID citation is refused;
+  - every enum value is a valid `EventId`;
+  - the hosted parity and schema tests stay green, plus one test of the per-call schema on the
+    hosted path (AD-34).
+- **b2. The budget counts the schema.**
+  - The per-call schema is counted with `estimate_chat_request(..., schema=...)`.
+  - `test_the_pre_check_admits_nothing_the_wire_guard_would_refuse` is re-run with the worst
+    case (20 shown IDs), and `_REQUEST_RESERVE` is raised or the schema bytes are added to
+    `fixed` (`runtime.py:1052-1060`), so an oversized request never reaches the model.
+  - A maximal draft (16 IDs, an 800-character step, 8 unknowns) fits
+    `SPECIALIST.max_output_tokens` (768), or the cap is re-measured.
+  - `SPECIALIST.prompt_version` in `roles.py` becomes `specialist-v2`, because the request
+    changes; the tests that pin it are updated. The wording in `_SPECIALIST_HEAD` and
+    `_SPECIALIST_TAIL` (`runtime.py:84-101`) does not change unless b3 fails.
+- **b3. Local model (orchestrator).** dev-c03 under C0 completes in 3 of 3 runs, and `uv run
+  pytest -m local_model` passes. This is the only check that Ollama's constrained decoding
+  honours an `enum` inside `items`. If it does not, the fallback is a wording change in
+  `_SPECIALIST_TAIL`, measured the same way. It is never a fallback to the shown IDs (D4 B).
+- **b4. A refused citation says how.** The `invalid_input` raised at `runtime.py:1118` carries
+  three counts in its message, "(cited N, shown N, both N)", and never an ID or text. The run
+  record still keeps only the category, and the orchestrator's single-case run prints the
+  message.
+  Tests:
+  - the counts for an unshown, an empty and a mixed citation;
+  - a sentinel ID and sentinel text never appear in the message.
+- **Security review checklist.**
+  - The gate at line 1117 is kept.
+  - `SpecialistDraft` stays frozen.
+  - No new model-facing capability.
+  - No ID or text appears in a message or a record.
 
 ### H6-c acceptance
 
