@@ -332,6 +332,7 @@ def test_every_clock_read_goes_through_the_injected_clock() -> None:
         "codes.py",
         "confirm.py",
         "approve.py",
+        "files.py",
     ):
         for node in ast.walk(parse(name)):
             if (
@@ -502,8 +503,9 @@ def test_the_package_defines_no_private_variant_of_a_core_record() -> None:
 
 
 def test_the_listener_host_is_a_literal_loopback_address_no_setting_can_change() -> None:
-    server = MODULES["server.py"].read_text(encoding="utf-8")
-    assert 'HOST = "127.0.0.1"' in server
+    files = MODULES["files.py"].read_text(encoding="utf-8")  # H2a: the one definition
+    assert 'HOST = "127.0.0.1"' in files
+    assert "HOST" in MODULES["server.py"].read_text(encoding="utf-8")
     for name, path in MODULES.items():
         text = path.read_text(encoding="utf-8")
         assert "0.0.0." + "0" not in text, name

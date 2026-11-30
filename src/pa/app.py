@@ -121,7 +121,7 @@ from pa.ops.probes import (
     write_report,
 )
 from pa.ops.recovery import HoldScope
-from pa.ops.run_status import lock_is_held
+from pa.ops.run_status import lock_is_held, pid_alive
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import (
     GoogleApis,
@@ -1279,29 +1279,6 @@ def open_app_window(url: str) -> bool:
     return True
 
 
-def pid_alive(pid: int) -> bool:
-    """Is there a live process with this ID? (`os.kill(pid, 0)` would end it on Windows.)"""
-    if pid <= 0:
-        return False
-    if sys.platform == "win32":
-        import ctypes
-
-        kernel = getattr(ctypes, "windll").kernel32  # noqa: B009 - absent off Windows
-        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
-        finally:
-            kernel.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except (OSError, OverflowError):
-        return False
-    return True
-
-
 def run_app_command(
     args: argparse.Namespace,
     settings: Settings,
@@ -1318,21 +1295,16 @@ def run_app_command(
     no window to open, printed. It opens no database and calls no model. The code appears only in
     the link it opens or prints, and a failure prints a fixed sentence, never the code."""
     from pa.appserver.auth import LOGIN_TTL, LoginCodes
-    from pa.appserver.server import HOST, login_file
+    from pa.appserver.files import HOST, find_running_app, login_file
     from pa.ops.file_lock import LockBusy
 
     if not settings.app_enabled:
         say("The John AI app is off. Set PA_APP_ENABLED=true and restart john run to turn it on.")
         return 1
     db = getattr(args, "db", None) or database_path(settings)
-    from pa.appserver.server import read_listening
-
-    listening = read_listening(settings.data_dir)
     running = (
-        (held or lock_is_held)(db)
-        and listening is not None
-        and listening[0] == settings.app_port
-        and (alive or pid_alive)(listening[1])
+        find_running_app(settings, db, held=held or lock_is_held, alive=alive or pid_alive)
+        is not None
     )
     if not running:
         say(

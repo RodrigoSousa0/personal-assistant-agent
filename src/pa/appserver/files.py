@@ -1,0 +1,98 @@
+"""Where the app server leaves its marks on disk, and the one test that says "John is running with
+its app on" (H2a design 2).
+
+Light on imports, on purpose: the terminal's client (`pa.cli.harness_client`) reads these files on
+every question, and importing `pa.appserver.server` for them would load uvicorn and Starlette into
+a session that may never ask. The files are `listening.json` (written by `john run` once the
+socket is bound), `login.json` (the app's one-time sign-in code, minted by `john app`) and
+`login-terminal.json` (the terminal's own slot, so opening the app never spoils a terminal's
+sign-in and the reverse).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Protocol
+
+from pa.connectors.whatsapp import write_private
+from pa.ops.run_status import lock_is_held, pid_alive
+
+__all__ = [
+    "HOST",
+    "find_running_app",
+    "listening_file",
+    "login_file",
+    "read_listening",
+    "terminal_login_file",
+    "write_listening",
+]
+
+HOST = "127.0.0.1"  # a literal: no setting can name another address (APP-4 adds the LAN listener)
+
+
+class _AppSettings(Protocol):
+    @property
+    def app_enabled(self) -> bool: ...
+
+    @property
+    def app_port(self) -> int: ...
+
+    @property
+    def data_dir(self) -> Path: ...
+
+
+def listening_file(data_dir: Path) -> Path:
+    """Written by `john run` once the socket is bound, removed when it stops: what `john app` and
+    the terminal read to know that the app is really there, and on which port."""
+    return data_dir / "app" / "listening.json"
+
+
+def write_listening(data_dir: Path, port: int, now: datetime) -> None:
+    document = {"port": port, "pid": os.getpid(), "bound_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    write_private(listening_file(data_dir), json.dumps(document))
+
+
+def read_listening(data_dir: Path) -> tuple[int, int] | None:
+    """`(port, pid)` from the file, or None for no file or anything damaged."""
+    try:
+        data = json.loads(listening_file(data_dir).read_text(encoding="utf-8"))
+        port, pid = data["port"], data["pid"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(port, int) or not isinstance(pid, int) or isinstance(port, bool):
+        return None
+    return port, pid
+
+
+def login_file(data_dir: Path) -> Path:
+    """The app's login slot: the one live code `john app` minted."""
+    return data_dir / "app" / "login.json"
+
+
+def terminal_login_file(data_dir: Path) -> Path:
+    """The terminal's login slot. The slot that holds a code decides the session's interface."""
+    return data_dir / "app" / "login-terminal.json"
+
+
+def find_running_app(
+    settings: _AppSettings,
+    db: Path,
+    *,
+    held: Callable[[Path], bool] | None = None,
+    alive: Callable[[int], bool] | None = None,
+) -> int | None:
+    """The port of the running app, or None. True only when the app is on, `john run` holds the
+    instance lock of `db`, `listening.json` names the configured port and the process in it is
+    alive. One predicate for `john app` and for the terminal, so they cannot disagree."""
+    if not settings.app_enabled:
+        return None
+    listening = read_listening(settings.data_dir)
+    if listening is None or listening[0] != settings.app_port:
+        return None
+    if not (held or lock_is_held)(db) or not (alive or pid_alive)(listening[1]):
+        return None
+    return listening[0]

@@ -1582,7 +1582,8 @@ class Supervisor:
         # do not need, and a module-level import would make a cycle through `pa.cli`.
         from pa.agents.roles import ROLE_CARDS
         from pa.appserver.auth import LoginCodes, Sessions
-        from pa.appserver.server import create_app, login_file
+        from pa.appserver.files import login_file, terminal_login_file
+        from pa.appserver.server import create_app
         from pa.appserver.views import ViewDeps
         from pa.ops.run_status import read_run_view
 
@@ -1602,6 +1603,7 @@ class Supervisor:
         return create_app(
             deps=deps,
             logins=LoginCodes(login_file(s.data_dir), self._clock),
+            terminal_logins=LoginCodes(terminal_login_file(s.data_dir), self._clock),
             sessions=Sessions(self._clock),
             port=s.app_port,
             ready=lambda: not self._stopping,
