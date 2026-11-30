@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from pa.core.models import ConnectionState, TrustedContext
+from pa.core.models import LOCAL_OWNER_PROVIDER, ConnectionState, TrustedContext
 from pa.core.results import PaError
 from pa.db.codec import from_text
 from pa.db.store import Store
@@ -175,8 +175,13 @@ class SourceStatusReader:
             return provider == WHATSAPP_PROVIDER
         if kind is SourceKind.TELEGRAM:
             return provider == TELEGRAM_PROVIDER
-        # Any message source: every connection that is not a calendar and not the control chat.
-        return provider not in self._calendar and provider != TELEGRAM_PROVIDER
+        # Any message source: every connection that is not a calendar, the control chat or the local
+        # owner connection (the interface identity, never a source).
+        return (
+            provider not in self._calendar
+            and provider != TELEGRAM_PROVIDER
+            and provider != LOCAL_OWNER_PROVIDER
+        )
 
     def _has_data(self, ctx: TrustedContext, connection_id: object) -> bool:
         """Has this connection published a sync or stored an event? Both mean its first sync ran."""

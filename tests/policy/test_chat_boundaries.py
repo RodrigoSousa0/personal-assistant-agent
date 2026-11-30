@@ -58,6 +58,7 @@ CHAT_MODULES = (
     "ops/ask_compose.py",
     "ops/move_planner.py",
     "channel/confirmations.py",
+    "cli/harness_client.py",  # H2a: the terminal's client of the app API
     "channel/tap_handler.py",
     "channel/button_tap.py",
     "channel/reply_context.py",
@@ -77,8 +78,12 @@ CHAT_MODULES = (
     "memory/notes.py",
     "skills/listing.py",
     "action_workflows/chat_hooks.py",  # AD-35: the pack lines the model reads
-    "action_workflows/draft.py",  # AD-35: the prompts of the namer and the labeller
     "action_workflows/commands_service.py",  # AD-35: `/workflows`, owner-facing words by code
+    "action_workflows/tracing.py",  # D7.6b: binding classes from structure, never wording
+    "action_workflows/trace_hooks.py",
+    "action_workflows/admission.py",
+    "action_workflows/distil.py",
+    "action_workflows/draft.py",  # the prompts of the namer and the labeller
 )
 # Modules that parse the slash-command grammar with patterns: the only wording-free "language" the
 # owner writes to code. They may import `re`, and every pattern they compile must start with `/`.

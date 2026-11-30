@@ -20,10 +20,8 @@ them as a `y/N` prompt after the reply (`CliAsk.confirm_pending`).
 
 **One process runs the model at a time.** `Supervisor.model_lock` is in-process only, so this
 module takes two locks of its own. While `pa run` holds the instance lock no model is called
-here: the owner is told to ask on Telegram or to stop `john run`. Two `john` sessions share an OS
-file lock in the data directory, held only around the model call. With the hosted Claude model
-(D11.13, `beside_run`) there is no GPU or resident model to protect, so the first lock is not
-checked and a question is answered while `john run` runs; the second lock stays.
+here: the terminal asks `john run` through its app API instead (`pa.cli.harness_client`, H2a).
+Two `john` sessions share an OS file lock in the data directory, held only around the model call.
 
 **A terminal question is never left for `pa run`.** The supervisor's ask step ignores this chat
 (`CLI_CHAT_ID`), and any failure after a question was stored gives it the fixed "unreliable" reply,
@@ -47,7 +45,8 @@ from pa.channel.edit_confirm import HeldEdit
 from pa.channel.inbound import ASK_WINDOW
 from pa.channel.result_lines import not_done
 from pa.channel.transport_language import cli_language
-from pa.cli.lazy_ask import MODEL_LOCK_NAME, RUNNING_LINE, SESSION_BUSY_LINE, LazyCliAsk
+from pa.cli.harness_client import not_listening
+from pa.cli.lazy_ask import MODEL_LOCK_NAME, SESSION_BUSY_LINE, LazyCliAsk
 from pa.cli.reply import Reply, split_reply
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, EpisodeId, new_id
@@ -61,7 +60,7 @@ from pa.ops.run_status import lock_is_held
 from pa.ops.runtime import AskDeps
 from pa.web.commands import SitesService
 
-__all__ = ["CLI_CHAT_ID", "RUNNING_LINE", "SESSION_BUSY_LINE", "CliAsk", "LazyCliAsk"]
+__all__ = ["CLI_CHAT_ID", "SESSION_BUSY_LINE", "CliAsk", "LazyCliAsk"]
 
 
 async def _inline[T](fn: Callable[[], T]) -> T:
@@ -90,11 +89,7 @@ class CliAsk:
         sites: SitesService | None = None,
         language: str | None = None,
         confirmations: ConfirmationPort | None = None,
-        beside_run: bool = False,
     ) -> None:
-        # `beside_run` (D11.13): answer while `john run` holds its lock. Set only for the hosted
-        # model, which takes concurrent requests; the local model stays one process at a time.
-        self._beside_run = beside_run
         self._deps = deps
         self._ctx = ctx
         self._clock = clock
@@ -139,8 +134,8 @@ class CliAsk:
         language = self._language
         if len(text.strip()) > MAX_TURN_CHARS:
             return fallback("too_long", language)
-        if not self._beside_run and lock_is_held(self._db):
-            return RUNNING_LINE  # `pa run` owns the local model; it is not run beside it
+        if lock_is_held(self._db):
+            raise not_listening()  # backstop: `pa run` owns the model, a question goes to its API
         if not self._admit(now):
             return fallback("rate", language)
         try:

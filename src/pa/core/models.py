@@ -162,6 +162,12 @@ OWNER_COMMAND_PROVIDER_PREFIX = "owner_command:"
 # `create_owner_authored`). `is_owner_authored` below reads it; migration 040 backfilled
 # `obligations.origin` with the same rule, written there as `GLOB 'owner_command:task:*'`.
 OWNER_TASK_PREFIX = f"{OWNER_COMMAND_PROVIDER_PREFIX}task:"
+# The one connection every app and terminal turn is stored on (H1a-2). Code creates it, one per
+# owner, and nothing derived from a model, a message or a request field can name it. It is the
+# interface identity, not a source: no listing, sync, recovery or erasure path treats it as one.
+LOCAL_OWNER_PROVIDER = "local_owner"
+LOCAL_OWNER_CONNECTION_ID = ConnectionId("conn_local_owner")
+LOCAL_OWNER_PRINCIPAL = "owner"
 
 
 class EventKind(StrEnum):

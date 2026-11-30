@@ -50,6 +50,7 @@ from pa.channel.card_parts import (
     Quoted,
     ValueSource,
     action_parts,
+    command_parts,
     edit_parts,
     fixed_part,
     quoted_part,
@@ -59,6 +60,7 @@ from pa.channel.card_parts import (
     workflow_on_parts,
 )
 from pa.channel.edit_confirm import TASK_KINDS, EditKind, HeldEdit, apply_edit, edit_is_stale
+from pa.channel.held_commands import CommandHolds, HeldCommand, HeldCommandKind
 from pa.channel.result_lines import DECLINED_REASON, not_done, object_line
 from pa.channel.skill_confirm import SkillUndos
 from pa.channel.tools_commands import ReplyShape, ToolsService
@@ -77,6 +79,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.memory.conversation import APP_CHAT_ID, CLI_CHAT_ID, ConversationLog, interface_of
+from pa.memory.note_refs import resolve_note_ref
 from pa.memory.notes import NoteSource, OwnerNotes
 from pa.obligations.service import ObligationService
 from pa.ops.forget_preview import ErasureScope, ScopeKind
@@ -110,6 +113,7 @@ class ConfirmationKind(StrEnum):
     WORKFLOW_ON = "workflow_on"
     SOURCE_DISCONNECT = "source_disconnect"
     SKILL_UNDO = "skill_undo"
+    COMMAND = "command"
 
 
 class ConfirmWith(StrEnum):
@@ -127,6 +131,7 @@ CONFIRM_WITH: Mapping[ConfirmationKind, ConfirmWith] = MappingProxyType(
         ConfirmationKind.SITE: ConfirmWith.CODE,
         ConfirmationKind.WORKFLOW_ON: ConfirmWith.CODE,
         ConfirmationKind.SOURCE_DISCONNECT: ConfirmWith.CODE,
+        ConfirmationKind.COMMAND: ConfirmWith.CODE,
     }
 )
 
@@ -191,6 +196,18 @@ class Answered:
 
 
 @dataclass(frozen=True, slots=True)
+class CommandApplied:
+    """What running a held command said: its reply, or the category it was refused with."""
+
+    text: str
+    category: str | None = None
+
+
+# Runs a held command exactly as its line would have run, through the one command channel (H1c).
+CommandApplier = Callable[[TrustedContext, HeldCommand, OwnerInterface, str | None], CommandApplied]
+
+
+@dataclass(frozen=True, slots=True)
 class _Book:
     """One in-memory book, through the service that owns it."""
 
@@ -221,6 +238,7 @@ class ConfirmationDesk:
         skill_undos: SkillUndos,
         sites: SitesService,
         tools: ToolsService,
+        commands: CommandHolds | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
@@ -230,6 +248,8 @@ class ConfirmationDesk:
         self._workflows = skill_undos.workflows
         self._sites = sites
         self._tools = tools
+        self._commands = commands if commands is not None else CommandHolds(clock)
+        self._apply_command: CommandApplier | None = None
         self._approvals = ApprovalService(store)
         self._listeners: list[Callable[[tuple[str, ...]], object]] = []
         self._lock = threading.Lock()
@@ -264,7 +284,30 @@ class ConfirmationDesk:
                 self._workflows.decided,
                 self._workflows.purge,
             ),
+            _Book(
+                ConfirmationKind.COMMAND,
+                self._commands.held,
+                self._commands.decided,
+                self._commands.purge,
+            ),
         )
+
+    @property
+    def commands(self) -> CommandHolds:
+        """The book of held commands, which the command runner holds into."""
+        return self._commands
+
+    @property
+    def sites(self) -> SitesService:
+        return self._sites
+
+    @property
+    def tools(self) -> ToolsService:
+        return self._tools
+
+    def set_command_applier(self, applier: CommandApplier) -> None:
+        """The one function that runs a held command once the owner has approved it."""
+        self._apply_command = applier
 
     # --- who hears about dropped subjects --------------------------------------------------
 
@@ -411,6 +454,9 @@ class ConfirmationDesk:
                 return skill_undo_parts(item.payload.name), None
             case ConfirmationKind.WORKFLOW_ON:
                 return self._workflow_preview(ctx, item.payload), None
+            case ConfirmationKind.COMMAND:
+                command: HeldCommand = item.payload
+                return command_parts(command.kind.value, command.argument), None
             case ConfirmationKind.CALENDAR:
                 raise PaError(ErrorCategory.INVALID_INPUT, "a calendar item is not a book item")
 
@@ -752,6 +798,24 @@ class ConfirmationDesk:
                 if switched.refused:
                     raise PaError(ErrorCategory.STALE_REVISION, "the workflow is not as shown")
                 return str(object_line("workflow_on", f"{offer.name} v{offer.version}", language))
+            case ConfirmationKind.COMMAND:
+                held_command = self._commands.take(
+                    owner, item_id, digest, decider=decider, answer=answer
+                )
+                taken[0] = True
+                if not approve:
+                    return declined
+                command = held_command.payload
+                if not _same(held_command.digest, command.digest()):
+                    raise PaError(ErrorCategory.PERMISSION_DENIED, "the held command changed")
+                if self._command_target_gone(ctx, command):
+                    raise PaError(ErrorCategory.STALE_REVISION, "the target is gone")
+                if self._apply_command is None:
+                    raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "no command channel")
+                applied = self._apply_command(ctx, command, interface, language)
+                if applied.category is not None:
+                    raise PaError(ErrorCategory(applied.category), "the command was refused")
+                return applied.text
             case ConfirmationKind.CALENDAR:
                 raise PaError(ErrorCategory.INVALID_INPUT, "a calendar item is not a book item")
 
@@ -829,6 +893,11 @@ class ConfirmationDesk:
                 self._book(kind), owner, lambda item: always(item) and self._turn_gone(ctx, item)
             )
         dropped += self._purge(
+            self._book(ConfirmationKind.COMMAND),
+            owner,
+            lambda item: mine(item) and self._command_target_gone(ctx, item.payload),
+        )
+        dropped += self._purge(
             self._book(ConfirmationKind.SOURCE_DISCONNECT),
             owner,
             lambda item: always(item) and self._connection_gone(ctx, item.payload),
@@ -864,6 +933,26 @@ class ConfirmationDesk:
         except sqlite3.Error:
             return False
 
+    def _command_target_gone(self, ctx: TrustedContext, command: HeldCommand) -> bool:
+        """A forget whose note is gone, or an enable whose skill is gone, can no longer run as
+        shown. The other kinds name no stored target. A read that fails keeps the item."""
+        try:
+            match command.kind:
+                case HeldCommandKind.FORGET_NOTE | HeldCommandKind.FORGET_NOTE_MESSAGES:
+                    ids = [n.note_id for n in OwnerNotes(self._store, self._clock).list(ctx)]
+                    resolve_note_ref(ids, command.argument)
+                    return False
+                case HeldCommandKind.SKILL_ENABLE:
+                    name = command.argument.split()[0] if command.argument.split() else ""
+                    scope = SkillRegistry(self._store, self._clock).scope_of(ctx, name)
+                    return scope is None
+                case _:
+                    return False
+        except PaError:
+            return True
+        except sqlite3.Error:
+            return False
+
     def _connection_gone(self, ctx: TrustedContext, request: DisconnectRequest) -> bool:
         try:
             found = self._store.connections.get_connection(ctx, ConnectionId(request.connection_id))
@@ -891,9 +980,9 @@ class ConfirmationDesk:
                     for item in self._book(kind).held(owner, None)
                     if item.turn_id
                 )
-                return len(edits) + chat_items
+                return len(edits) + chat_items  # a held command holds no chat text: none
             case ScopeKind.NOTE | ScopeKind.NOTE_SOURCES:
-                return sum(
+                held_edits = sum(
                     1
                     for item in edits
                     if scope.note_id is not None
@@ -901,6 +990,15 @@ class ConfirmationDesk:
                     and item.payload.kind is not EditKind.TASK_CREATE
                     and item.payload.target == scope.note_id
                 )
+                held_forgets = sum(
+                    1
+                    for item in self._commands.held(owner, None)
+                    if scope.note_id is not None
+                    and item.payload.kind
+                    in (HeldCommandKind.FORGET_NOTE, HeldCommandKind.FORGET_NOTE_MESSAGES)
+                    and _names_note(item.payload.argument, scope.note_id)
+                )
+                return held_edits + held_forgets
             case ScopeKind.CONNECTION:
                 return sum(
                     1
@@ -913,6 +1011,15 @@ class ConfirmationDesk:
 
     def _book(self, kind: ConfirmationKind) -> _Book:
         return next(b for b in self._books if b.kind is kind)
+
+
+def _names_note(ref: str, note_id: str) -> bool:
+    """Does the held command's note reference name this note? Resolved among this one ID, so a
+    reference to any other note does not match."""
+    try:
+        return resolve_note_ref([note_id], ref) == note_id
+    except PaError:
+        return False
 
 
 _CALENDAR_REFUSALS: Mapping[InterfaceRefusal, Refusal] = MappingProxyType(
@@ -932,6 +1039,8 @@ __all__ = [
     "APPROVED_LINE",
     "CONFIRM_WITH",
     "Answered",
+    "CommandApplied",
+    "CommandApplier",
     "ConfirmWith",
     "ConfirmationDesk",
     "ConfirmationKind",

@@ -303,6 +303,8 @@ MUTATING = {
 # The named exceptions: the one module that may call each decision method (H1b-D adds approve.py).
 MUTATING_EXCEPTIONS: dict[str, set[str]] = {
     "approve.py": {"approve_exact_by_code", "deny_exact_here"},
+    # H1c: the chat route reaches the command runner through its port, once (checked below).
+    "chat.py": {"run"},
 }
 
 
@@ -332,6 +334,7 @@ def test_every_clock_read_goes_through_the_injected_clock() -> None:
         "codes.py",
         "confirm.py",
         "approve.py",
+        "files.py",
     ):
         for node in ast.walk(parse(name)):
             if (
@@ -470,7 +473,13 @@ def test_the_only_store_write_is_the_conversation_logs_interface_question() -> N
             "record_interface_question"
         }, name
     assert [name for name, _ in writes] == ["chat.py"]
-    assert not names_called(parse("chat.py")) & {"run", "transaction"}
+    assert not names_called(parse("chat.py")) & {"transaction"}
+    runs = [
+        ast.unparse(n.func.value)
+        for n in ast.walk(parse("chat.py"))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "run"
+    ]
+    assert runs == ["runner"]  # H1c: the one call of the command port
 
 
 def test_no_sql_string_of_the_app_writes() -> None:
@@ -502,8 +511,9 @@ def test_the_package_defines_no_private_variant_of_a_core_record() -> None:
 
 
 def test_the_listener_host_is_a_literal_loopback_address_no_setting_can_change() -> None:
-    server = MODULES["server.py"].read_text(encoding="utf-8")
-    assert 'HOST = "127.0.0.1"' in server
+    files = MODULES["files.py"].read_text(encoding="utf-8")  # H2a: the one definition
+    assert 'HOST = "127.0.0.1"' in files
+    assert "HOST" in MODULES["server.py"].read_text(encoding="utf-8")
     for name, path in MODULES.items():
         text = path.read_text(encoding="utf-8")
         assert "0.0.0." + "0" not in text, name

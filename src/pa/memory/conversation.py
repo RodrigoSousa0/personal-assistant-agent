@@ -29,8 +29,13 @@ from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EventId, JobId, new_id
 from pa.core.models import (
+    LOCAL_OWNER_CONNECTION_ID,
+    LOCAL_OWNER_PRINCIPAL,
+    LOCAL_OWNER_PROVIDER,
     OWNER_COMMAND_PROVIDER_PREFIX,
     AnchorProvenance,
+    Connection,
+    ConnectionState,
     EventKind,
     Job,
     JobKind,
@@ -1287,3 +1292,36 @@ def sweep_owner_turns(conn: sqlite3.Connection, ctx: TrustedContext, *, apply: b
 
 def stale_cutoff(now: datetime, minutes: int = 10) -> datetime:
     return now - timedelta(minutes=minutes)
+
+
+def ensure_local_owner_connection(store: Store, ctx: TrustedContext, clock: Clock) -> Connection:
+    """The owner's one local owner connection (H1a-2), created when it is not there yet.
+
+    Every app and terminal turn is stored on it, so an owner without Telegram can ask and a later
+    pairing, re-pairing or unpairing never moves or erases that history. The ID, provider and
+    principal are code constants: no model output, message or request field reaches them. Safe to
+    call from two places at once (the loser of the insert race reads the winner's row) and after a
+    restart: a found row is returned as it is, so its generation never moves. The caller checks
+    the state; a row that is not active (a hand-edited database) is never re-activated here."""
+    found = store.connections.get_connection(ctx, LOCAL_OWNER_CONNECTION_ID)
+    if found is None:
+        try:
+            store.connections.register_connection(
+                ctx,
+                Connection(
+                    connection_id=LOCAL_OWNER_CONNECTION_ID,
+                    owner_id=ctx.owner_id,
+                    provider=LOCAL_OWNER_PROVIDER,
+                    provider_principal=LOCAL_OWNER_PRINCIPAL,
+                    state=ConnectionState.ACTIVE,
+                    generation=1,
+                ),
+                ensure_utc(clock.now()),
+            )
+        except PaError as exc:
+            if exc.category is not ErrorCategory.INVALID_INPUT:
+                raise
+        found = store.connections.get_connection(ctx, LOCAL_OWNER_CONNECTION_ID)
+    if found is None:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the local owner connection is missing")
+    return found

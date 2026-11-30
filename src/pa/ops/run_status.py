@@ -17,6 +17,8 @@ This module imports neither the supervisor nor the channel, so both can use it.
 from __future__ import annotations
 
 import json
+import os
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +31,7 @@ __all__ = [
     "STATUS_FILE_SUFFIX",
     "RuntimeView",
     "lock_is_held",
+    "pid_alive",
     "read_run_status",
     "read_run_view",
     "status_file_path",
@@ -77,6 +80,29 @@ def lock_is_held(db_path: Path) -> bool:
         return True
     except OSError:
         return False  # cannot tell: never claim a run that was not proven
+
+
+def pid_alive(pid: int) -> bool:
+    """Is there a live process with this ID? (`os.kill(pid, 0)` would end it on Windows.)"""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel = getattr(ctypes, "windll").kernel32  # noqa: B009 - absent off Windows
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except (OSError, OverflowError):
+        return False
+    return True
 
 
 @dataclass(frozen=True, slots=True)

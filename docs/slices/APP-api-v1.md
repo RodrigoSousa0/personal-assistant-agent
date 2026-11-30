@@ -462,11 +462,12 @@ The server handles a line in this order; the first step that answers ends it.
 |---|---|---|
 | 1 | the session's `POST` rate | 429 `rate_limited`, `session_rate` |
 | 2 | the body's shape | 400 `invalid_input` |
+| 2a | a **`lan`** session's line the router reads as a command outside the read-only set (checked on the parsed kind, before any read) | 403 `permission_denied`, `lan_read_only`; it wins over `secret_shaped` and over `repeated` |
 | 3 | this `client_id` was seen: the same text hash | the first outcome with `"repeated": true` (below) |
 | 3 | this `client_id` was seen: another text hash | 409 `ambiguous` |
 | 4 | an **app** session's line is the bare `/approve` command, by the router's parsed kind | the command refusal of R4's named exception (below) |
 | 5 | secret-shaped text, unless it is a **terminal** session's bare `/approve` command | 403 `permission_denied`, `secret_shaped`; nothing stored |
-| 6 | a command: see **A command** | 200, or 403 `lan_read_only` for a `lan` session's command with an effect |
+| 6 | a command: see **A command** | 200 (a `lan` session's command with an effect never gets here: row 2a) |
 | 7 | a question: see **Anything else is a question** | 202, or 429 for a cap |
 | 7a | a question from a `lan` session (N1) | 202; stored with origin `lan`; every write tool of its turn answers "unavailable here", whatever the taint; the owner-facts pass and the skill learner skip it |
 
@@ -487,7 +488,7 @@ interfaces, proven by the parity test (H1c), except for the two named exceptions
   record keeps no text). If the first run was refused, the replay is that refusal with
   `"repeated": true`; a refusal given fresh always has `"repeated": false`.
 - **A `lan` session** (S1) runs only commands whose parsed kind is in the read-only set (the
-  listings and views: `/tasks`, `/why`, `/inbox`, `/status`, `/sources`, `/skills` and `/sites`
+  listings and views: `/tasks`, `/why`, `/plan`, `/memory`, `/status`, `/sources`, `/skills` and `/sites`
   without a subcommand, `/help`). Any other command answers `403 permission_denied`,
   `lan_read_only`. The set is a fixed list of router kinds, and an unlisted kind is refused.
 - A reply that would carry a one-use code carries none. `/sites add` and `/sites remove` make a
@@ -520,15 +521,16 @@ interfaces, proven by the parity test (H1c), except for the two named exceptions
     - `/sources disconnect <source>` makes a `source_disconnect` item.
   - **By name** (S2): the commands that widen or erase without a book code in Telegram. Each makes a
     `command` item:
-    - `/forget chat confirm`;
+    - `/forget chat confirm`, `/memory forget <id> confirm` and `/memory forget <id> messages
+      confirm` (they erase; H1b D4, H1c);
     - `/skills enable <name>` and `/skills learning on`;
     - `/sites refresh`;
     - `/sources include-sender <sender>` (it widens what John reads again).
   - **Refused by step 5:** `/sites confirm <code>` and `/sources confirm <code>`, which carry a book
     code.
   - **Not held, and run at once in a `loopback` session:** commands whose Telegram flow runs at once
-    without a book code and that only narrow, view or keep. These are `/memory forget`, `/memory
-    pin` and `/memory unpin` (a forget still needs the deletion manifest), `/sources exclude-sender`,
+    without a book code and that only narrow, view or keep. These are the forget previews (`/memory
+    forget <id>`, `... messages`), `/memory pin` and `/memory unpin`, `/sources exclude-sender`,
     `/sources test`, `/sources connect` (it only answers how to connect), `/mcp disable` and
     `/mcp off`. `/mcp add`, `enable`, `on`, `review`, `try` and `forget` keep the router's own
     answer: they happen only in the terminal (AD-29).
@@ -698,13 +700,14 @@ notes 1, 2 and 6; the others are the server's.
    same structural check as step 5 and replaces each match with the fixed `[hidden]`. A Telegram
    turn can hold an `/approve` line inside other text (the router stores such text as a question);
    the mask keeps "never in any response" true.
-6. **No usable control connection, no question.** App and terminal turns are stored on the paired
-   Telegram control connection, whether or not the Telegram channel is open. Otherwise a question
-   answers `503 source_unavailable`, nothing is stored, and the fixed sentence names the cause:
-   - no Telegram connection (the owner never paired Telegram): "Pair Telegram first: john onboard
-     telegram.";
-   - the connection is paused or revoked: "The Telegram connection is paused or revoked. Fix it with
-     john telegram status.";
+6. **No usable control connection, no question.** App and terminal turns are stored on the one
+   local owner connection (H1a-2), which code creates at the first question, whether or not
+   Telegram is paired or open. Only a local row that is not active (a hand-edited database) makes a
+   question answer `503 source_unavailable`, nothing stored, with a fixed sentence naming the cause:
+   - `no_telegram` ("Pair Telegram first: john onboard telegram.") is unreachable on the question
+     path since H1a-2 and kept for a future client;
+   - the local connection is not active: "The app and terminal connection is not active. Run john
+     doctor on the computer." (`interface_paused`);
    - the instance is in recovery (`"reason": "recovery_hold"`): "John is in recovery. Finish it in
      the terminal first.";
    - the connection changed while the question was stored: "The Telegram connection just changed.
@@ -1039,13 +1042,20 @@ activity line and the answer. There is never a second model user: `beside_run` i
 
 - Its questions are stored with `CLI_CHAT_ID`, so their interface is `terminal`: the reply is read
   in the terminal, and the stale apology goes only there (R2).
-- While `john run` runs, its commands go through the same chat route as its questions (R4, AD-38
-  H0 clarification 7). The bare pasted `/approve` command is accepted; an `/approve` line embedded
-  in other text is refused before it is stored (S5). The commands of R4's named exception 2 are
-  held as items here too (N5), and every `code` confirmation kind is confirmed with the app code,
-  which the terminal prints and reads back. The terminal never shows a confirmation-book code.
-- The terminal-only verbs, `reissue` and approving by ID with the code's last four characters stay
-  in the terminal's own process and never reach the API.
+- While `john run` runs, H2a sends questions, held items and approve and deny by ID through the
+  API; the other `/` commands stay in the terminal's own process until H1c (R4, AD-38 H0
+  clarification 7). The bare pasted `/approve` command is accepted by the route; an `/approve`
+  line embedded in other text is refused before it is stored (S5). Every `code` confirmation kind
+  is confirmed with the app code, which the terminal prints and reads back. The terminal never
+  shows a confirmation-book code. A terminal turn that read third-party text holds its changes
+  for the terminal (`asked_in: terminal`); a non-interactive terminal leaves them held.
+- The terminal sends the question as UTF-8 without `\u` escapes and checks the size first: four-byte
+  characters can pass 16 KiB (`413 invalid_input`).
+- The terminal-only verbs: `reissue`, the pasted three-value `/approve` line and every other `/`
+  command stay in the terminal's own process and never reach the API. While `john run` listens,
+  interactive `/approve <id-prefix>` and `/deny <id-prefix>` use the approval routes instead: the
+  terminal shows the card (label and preview), prints the app code and reads it back; it never
+  sees a nonce.
 - **When the API is unavailable**, the terminal says so in one typed sentence
   (`source_unavailable`), never a traceback and never a second model:
   - no `listening.json`, or a process ID in it that is not running;

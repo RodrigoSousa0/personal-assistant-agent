@@ -387,3 +387,148 @@ def test_a5_info_is_none_after_close_expiry_or_for_a_stranger_and_does_not_renew
     assert sessions.info(other) is None
     assert sessions.info("attacker-chosen") is None
     assert sessions.info(None) is None
+
+
+# --- H2a A2: two login slots that never spoil each other ----------------------------------------
+
+
+def slots(tmp_path: Path, clock: VirtualClock) -> tuple[LoginCodes, LoginCodes]:
+    from pa.appserver.files import login_file, terminal_login_file
+
+    return (
+        LoginCodes(login_file(tmp_path), clock),
+        LoginCodes(terminal_login_file(tmp_path), clock),
+    )
+
+
+@pytest.mark.parametrize("app_first", [True, False])
+def test_a2_minting_in_one_slot_never_spoils_the_other_in_either_order(
+    tmp_path: Path, app_first: bool
+) -> None:
+    clock = VirtualClock(T0)
+    app_slot, terminal_slot = slots(tmp_path, clock)
+    first, second = (app_slot, terminal_slot) if app_first else (terminal_slot, app_slot)
+    code_one = first.mint()
+    code_two = second.mint()
+
+    assert first.redeem(code_two) is False  # a code is not found in the other slot
+    assert second.redeem(code_one) is False
+    assert first.redeem(code_one) is True
+    assert second.redeem(code_two) is True
+
+
+def test_a2_the_terminal_slot_keeps_the_app_one_rules(tmp_path: Path) -> None:
+    clock = VirtualClock(T0)
+    _, terminal_slot = slots(tmp_path, clock)
+    code = terminal_slot.mint()
+
+    assert terminal_slot.redeem("wrong") is False  # a wrong code burns no live code
+    clock.advance(timedelta(seconds=119))
+    assert terminal_slot.holds(code) is True  # valid at 1:59
+    clock.advance(timedelta(seconds=1))
+    assert terminal_slot.redeem(code) is False  # refused at 2:00
+    document = json.loads((tmp_path / "app" / "login-terminal.json").read_text(encoding="utf-8"))
+    assert set(document) == {"v", "sha256", "expires_at"} and code not in json.dumps(document)
+
+
+def test_a2_holds_tells_a_posted_code_from_one_still_in_the_slot(tmp_path: Path) -> None:
+    _, terminal_slot = slots(tmp_path, VirtualClock(T0))
+    code = terminal_slot.mint()
+
+    assert terminal_slot.holds(code) is True and terminal_slot.holds("other") is False
+    assert terminal_slot.holds("") is False and terminal_slot.holds("x" * 300) is False
+    assert terminal_slot.redeem(code) is True
+    assert terminal_slot.holds(code) is False  # it left the slot: John took it
+
+
+# --- H2a A3 and A4: the terminal's session limits (S10) -----------------------------------------
+
+
+def test_a3_a_terminal_session_is_gone_at_twelve_idle_hours_and_an_app_one_is_not() -> None:
+    clock = VirtualClock(T0)
+    sessions = Sessions(clock)
+    terminal = sessions.open(interface=OwnerInterface.TERMINAL)
+    app = sessions.open()
+
+    clock.advance(timedelta(hours=12) - timedelta(seconds=1))
+    assert sessions.info(terminal) is not None  # 11:59:59 live
+    clock.advance(timedelta(seconds=1))
+    assert sessions.info(terminal) is None  # 12:00:00 gone
+    assert not sessions.valid(terminal)
+    assert sessions.valid(app) and len(sessions) == 1
+
+
+def test_a3_using_a_terminal_session_renews_the_idle_limit_only() -> None:
+    clock = VirtualClock(T0)
+    sessions = Sessions(clock)
+    token = sessions.open(interface=OwnerInterface.TERMINAL)
+
+    clock.advance(timedelta(hours=11))
+    assert sessions.valid(token)
+    clock.advance(timedelta(hours=11))
+    assert sessions.valid(token)  # 22 h in all, 11 h idle: live
+
+
+def test_a4_a_terminal_session_used_every_six_hours_ends_at_twenty_four_in_all() -> None:
+    clock = VirtualClock(T0)
+    sessions = Sessions(clock)
+    token = sessions.open(interface=OwnerInterface.TERMINAL)
+    app = sessions.open()
+
+    for _ in range(3):
+        clock.advance(timedelta(hours=6))
+        assert sessions.valid(token) and sessions.valid(app)
+    clock.advance(timedelta(hours=6) - timedelta(seconds=1))
+    assert sessions.info(token) is not None  # T+23:59:59
+    clock.advance(timedelta(seconds=1))
+    assert sessions.info(token) is None  # T+24:00:00: nothing renews the total
+    assert sessions.valid(app)  # the app keeps its 30 and 90 days
+    assert (auth.TERMINAL_IDLE.total_seconds(), auth.TERMINAL_MAX.total_seconds()) == (
+        12 * 3600,
+        24 * 3600,
+    )
+    assert (auth.SESSION_IDLE.days, auth.SESSION_MAX.days) == (30, 90)
+
+
+def test_a4_the_limits_follow_the_interface_stored_at_open_not_a_later_call() -> None:
+    clock = VirtualClock(T0)
+    sessions = Sessions(clock)
+    app = sessions.open(interface=OwnerInterface.APP)
+    clock.advance(timedelta(hours=25))
+
+    assert sessions.valid(app)  # opened as app: no terminal limit applies
+
+
+def test_a5_a_terminal_session_never_meets_lan() -> None:
+    sessions = Sessions(VirtualClock(T0))
+    with pytest.raises(ValueError):
+        sessions.open(interface=OwnerInterface.TERMINAL, origin=SessionOrigin.LAN)
+
+
+def test_a5_every_terminal_open_in_the_server_package_passes_loopback() -> None:
+    """Structural: a session opened with an `interface` always names its `origin`, and the
+    sign-in route names `LOOPBACK` (it is the loopback listener)."""
+    import ast
+
+    root = Path(__file__).resolve().parents[2] / "src" / "pa" / "appserver"
+    opens = 0
+    for path in root.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "open"):
+                continue
+            if not any(k.arg == "interface" for k in node.keywords):
+                continue
+            opens += 1
+            origin = next((k for k in node.keywords if k.arg == "origin"), None)
+            assert origin is not None, f"{path.name}:{node.lineno} opens without an origin"
+    api_text = (root / "api.py").read_text(encoding="utf-8")
+    assert "origin = SessionOrigin.LOOPBACK" in api_text
+    assert opens >= 1
+
+
+def test_the_servers_own_sentences_are_a_closed_set_the_terminal_may_show() -> None:
+    messages = auth.error_messages()
+
+    assert "Sign in with john app." in messages and "That was already answered." in messages
+    assert all(isinstance(m, str) and m for m in messages)
+    assert "attacker words" not in messages

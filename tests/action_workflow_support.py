@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -28,11 +29,20 @@ from pa.core.action_workflows import (
     shape_hash,
     shape_of_calls,
 )
+from pa.core.canonical import content_hash
 from pa.core.clock import VirtualClock
-from pa.core.ids import OwnerId
+from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
+    AnchorProvenance,
+    Connection,
+    ConnectionState,
+    EventKind,
     OwnerInterface,
+    RevisionAuthority,
     RuntimeMode,
+    SourceEvent,
+    TemporalAnchor,
+    TemporalPrecision,
     TrustedChannel,
     TrustedContext,
     issue_trusted_context,
@@ -132,6 +142,22 @@ def trace_of(trace_id: str = "atr_one", turn: str = "turn_1", event: str = "evt_
     )
 
 
+class _SeedingTraces(SqliteActionTraceStore):
+    """The real trace store, over a world that first stores the trace's source message for the
+    context's owner, as the chat path does before any tool call (the store refuses a source that
+    does not exist)."""
+
+    def __init__(self, world: World) -> None:
+        super().__init__(world.store, world.clock)
+        self._world = world
+
+    def record(
+        self, ctx: TrustedContext, trace: ActionTrace, extra_sources: Sequence[str] = ()
+    ) -> bool:
+        self._world.event(ctx.owner_id, trace.message_event)
+        return super().record(ctx, trace, extra_sources)
+
+
 class World:
     """One migrated store with two owners and the SQLite stores over it."""
 
@@ -144,14 +170,53 @@ class World:
                     "INSERT INTO owners (owner_id, created_at) VALUES (?, ?)",
                     (owner, to_text(NOW)),
                 )
+        for owner in (OWNER, OTHER):
+            self.store.connections.register_connection(
+                ctx_of(owner),
+                Connection(
+                    connection_id=ConnectionId(f"conn_{owner}"),
+                    owner_id=owner,
+                    provider="synthetic",
+                    provider_principal="synthetic",
+                    state=ConnectionState.ACTIVE,
+                    generation=1,
+                ),
+                NOW,
+            )
         self.workflows = SqliteActionWorkflowStore(self.store, self.clock)
-        self.traces = SqliteActionTraceStore(self.store, self.clock)
+        self.traces = _SeedingTraces(self)
         self.ctx = ctx_of()
+
+    def event(self, owner: OwnerId, event_id: str, body: str = "a synthetic message") -> str:
+        """Store a real source event of `owner` under `event_id` (once) and return the ID."""
+        event = SourceEvent(
+            event_id=EventId(event_id),
+            owner_id=owner,
+            connection_id=ConnectionId(f"conn_{owner}"),
+            connection_generation=1,
+            provider_id=f"synthetic_{event_id}",
+            revision="1",
+            revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+            event_kind=EventKind.MESSAGE,
+            provider_principal="synthetic",
+            resource_id="synthetic_chat",
+            anchor=TemporalAnchor(
+                precision=TemporalPrecision.INSTANT,
+                provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+                at=NOW,
+                zone="Europe/Brussels",
+            ),
+            observed_at=NOW,
+            content_hash=content_hash(body),
+        )
+        self.store.events.record_source_event(ctx_of(owner), event, body)
+        return event_id
 
     def hash_of(self, workflow: ActionWorkflow) -> str:
         return payload_hash_of(workflow)
 
     def draft(self, workflow: ActionWorkflow, event: str = "evt_1"):
+        self.event(self.ctx.owner_id, event)
         return self.workflows.create_draft(
             self.ctx, workflow, workflow.source_trace_id, [f"event:{event}"]
         )

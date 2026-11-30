@@ -547,3 +547,55 @@ def skill_undo_parts(name: str, *, language: str = "en") -> list[Part]:
         fixed_part(_label("skill_undo", language)),
         quoted_part(name, origin_of(ValueSource.LEARNED_SKILL)),
     ]
+
+
+# What each held command says it does, written by code (AD-38 N3, H1c). Keyed by the value of
+# `pa.channel.held_commands.HeldCommandKind`; this module does not import it, so a test pins the
+# key set. A forget says what goes "as of now": the counts are read again when it runs.
+_COMMAND_LABELS: Mapping[str, Mapping[str, str]] = MappingProxyType(
+    {
+        "forget_chat": {
+            "en": "Erase the whole John AI conversation, as it is when you confirm",
+            "pt": "Apagar toda a conversa com o John AI, tal como estiver ao confirmar",
+        },
+        "forget_note": {
+            "en": "Forget this memory, as it is when you confirm: ",
+            "pt": "Esquecer esta memória, tal como estiver ao confirmar: ",
+        },
+        "forget_note_messages": {
+            "en": "Forget this memory and the messages it came from, as they are when you "
+            "confirm: ",
+            "pt": "Esquecer esta memória e as mensagens de onde veio, tal como estiverem ao "
+            "confirmar: ",
+        },
+        "skill_enable": {"en": "Switch on skill: ", "pt": "Ligar a competência: "},
+        "skills_learning_on": {
+            "en": "Let John AI draft and test workflows by itself",
+            "pt": "Deixar o John AI preparar e testar fluxos sozinho",
+        },
+        "sites_refresh": {
+            "en": "Read trusted sites again soon: ",
+            "pt": "Ler os sites de confiança outra vez em breve: ",
+        },
+        "include_sender": {
+            "en": "Read this sender again: ",
+            "pt": "Voltar a ler este remetente: ",
+        },
+    }
+)
+COMMAND_KINDS = frozenset(_COMMAND_LABELS)
+_ALL_SITES = {"en": "all trusted sites", "pt": "todos os sites de confiança"}
+
+
+def command_parts(kind: str, argument: str, *, language: str = "en") -> list[Part]:
+    """The card of a held command: a fixed label per kind and the argument as the owner's own
+    quoted words, whole (N2). A kind with no argument is the label alone."""
+    labels = _COMMAND_LABELS.get(kind)
+    if labels is None:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the command has no card")
+    label = labels.get(language, labels["en"])
+    if kind in {"forget_chat", "skills_learning_on"}:
+        return [fixed_part(label)]
+    if kind == "sites_refresh" and not argument:
+        return [fixed_part(label + _ALL_SITES.get(language, _ALL_SITES["en"]))]
+    return [fixed_part(label), quoted_part(argument, Origin.OWNER)]

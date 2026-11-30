@@ -267,6 +267,18 @@ parity test, H1a replay item 3), H2b, H3, H1a-2.
 ## Implementer report, Review, Integration
 
 Sections as in `docs/slices/TEMPLATE.md`, left empty for the implementer, the reviewers and the orchestrator.
+
+**Named follow-ups (security review, 30 Nov 2026; no code in H2a):**
+- The login code is posted before the peer is proven. A pre-proof needs an unauthenticated hello
+  endpoint; the code is one-use, lives two minutes and only John's server can redeem it.
+- A code typed through the relay's `input()` can reach the POSIX readline history.
+- Esc races the next question: fix with a generation counter.
+- B12 is structural, because the test transport skips httpcore. httpcore 1.0.9 was read and does not
+  log request headers or bodies.
+- `LoginCodes.redeem` gives a 500 on a lone surrogate (existing code, an app item).
+- `LocalOwnerChannel` has three `getattr` dispatches (`stop_waiting`, `late_answers`, `approve_by_id`).
+- A held item from a terminal turn can be decided only in the app or the terminal: Telegram gets no
+  notice for it, so the non-interactive line names the app only.
 ## Orchestrator decisions (30 Nov 2026)
 
 Every open choice takes the brief's recommendation: Q1 (questions, held items and approve or deny by

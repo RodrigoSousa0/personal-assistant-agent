@@ -204,7 +204,11 @@ class OwnerProfile:
         control_connection_id: ConnectionId,
         owner_entity: EntityId,
         held: Held | None = None,
+        also_connection_ids: tuple[ConnectionId, ...] = (),
     ) -> None:
+        # `also_connection_ids` are the other connections that carry the owner's own turns (H1a-2:
+        # the local owner connection beside a paired Telegram chat). Support and the projection
+        # span all of them; an old, re-paired bot is not among them, as before.
         # How many held confirmations a chat forget would also take away (AD-38 S12); a call that
         # passes its own `held` overrides it. None: a forget counts none.
         self._held = held
@@ -212,6 +216,7 @@ class OwnerProfile:
         self._clock = clock
         self._log = log
         self._connection = control_connection_id
+        self._connections = tuple(dict.fromkeys((control_connection_id, *also_connection_ids)))
         self._entity = owner_entity
         self._facts = FactService(store, clock)
         self._feedback = FeedbackService(store, clock)
@@ -262,21 +267,23 @@ class OwnerProfile:
         return ProfileUpdate(facts=tuple(receipts), skipped=skipped)
 
     def _own_chat_message(self, ctx: TrustedContext, event_id: EventId) -> tuple[SourceEvent, str]:
-        """The retained chat message of this owner on the control connection, with its text.
+        """The retained chat message of this owner on a control connection (the paired chat or
+        the local owner connection), with its text.
 
         Support is the owner's own words: the event must carry the reserved chat provider prefix
-        (only `ConversationLog` can write it), sit on the control connection and have an owner
+        (only `ConversationLog` can write it), sit on one of those connections and have an owner
         turn. Anything else is source content or another owner's, and never profile support."""
+        marks = ", ".join("?" for _ in self._connections)  # placeholders only, never a value
         with self._store.db.reader() as conn:
             row = conn.execute(
-                "SELECT e.event_id FROM source_events e JOIN conversation_turns t"
+                "SELECT e.event_id FROM source_events e JOIN conversation_turns t"  # noqa: S608 - one "?" per id
                 " ON t.owner_id = e.owner_id AND t.event_id = e.event_id AND t.role = 'owner'"
-                " WHERE e.owner_id = ? AND e.event_id = ? AND e.connection_id = ?"
+                f" WHERE e.owner_id = ? AND e.event_id = ? AND e.connection_id IN ({marks})"
                 " AND e.retention = 'retained' AND substr(e.provider_id, 1, ?) = ?",
                 (
                     ctx.owner_id,
                     event_id,
-                    self._connection,
+                    *self._connections,
                     len(CHAT_PROVIDER_PREFIX),
                     CHAT_PROVIDER_PREFIX,
                 ),
@@ -367,7 +374,7 @@ class OwnerProfile:
             predicate,
             valid_at=now,
             known_at=now,
-            connection_ids=(self._connection,),
+            connection_ids=self._connections,
         )
         found: list[_Line] = []
         for assertion in result.assertions:
@@ -518,7 +525,7 @@ class OwnerProfile:
             ProjectionRequest(
                 page_id=page_id,
                 subject_id=self._entity,
-                connection_ids=(self._connection,),
+                connection_ids=self._connections,
                 predicates=tuple(predicate_for(s) for s in PROFILE_SECTIONS),
                 valid_at=ensure_utc(self._clock.now()),
                 expected_revision=expected_revision,

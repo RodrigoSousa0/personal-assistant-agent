@@ -127,6 +127,7 @@ class SiteProposal:
     code: str
     expires_at: datetime
     text: str
+    item_id: str = ""  # the desk item's opaque ID; never derived from the code (AD-38 H1c)
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +148,7 @@ class SitesReply:
     text: str
     code: str | None = None
     category: ErrorCategory | None = None
+    item_id: str = ""  # of a proposal: the desk item an API session answers with, not the code
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,7 +262,9 @@ class SitesService:
             f"Confirm within {int(CODE_TTL.total_seconds() // 60)} minutes: "
             f"/sites confirm {issued.code}"
         )
-        return SiteProposal(SiteAction.ADD, host, issued.code, issued.expires_at, text)
+        return SiteProposal(
+            SiteAction.ADD, host, issued.code, issued.expires_at, text, issued.item_id
+        )
 
     def remove(self, caller: SitesCaller, host_text: str) -> SiteProposal:
         """Propose removing a site and erasing everything fetched from it. Removes nothing."""
@@ -287,7 +291,9 @@ class SitesService:
             f"Confirm within {int(CODE_TTL.total_seconds() // 60)} minutes: "
             f"/sites confirm {issued.code}"
         )
-        return SiteProposal(SiteAction.REMOVE, host, issued.code, issued.expires_at, text)
+        return SiteProposal(
+            SiteAction.REMOVE, host, issued.code, issued.expires_at, text, issued.item_id
+        )
 
     def confirm(self, caller: SitesCaller, code: str) -> SiteOutcome:
         """Apply the proposal this code was issued for, from the chat that received it."""
@@ -456,10 +462,14 @@ class SitesService:
             return SitesReply(ReplyKind.LISTED, self.listing(caller))
         if verb == "add" and rest:
             proposal = self.add(caller, rest[0], paths=rest[1:])
-            return SitesReply(ReplyKind.PROPOSED, proposal.text, proposal.code)
+            return SitesReply(
+                ReplyKind.PROPOSED, proposal.text, proposal.code, item_id=proposal.item_id
+            )
         if verb in ("remove", "rm") and len(rest) == 1:
             proposal = self.remove(caller, rest[0])
-            return SitesReply(ReplyKind.PROPOSED, proposal.text, proposal.code)
+            return SitesReply(
+                ReplyKind.PROPOSED, proposal.text, proposal.code, item_id=proposal.item_id
+            )
         if verb == "confirm" and len(rest) >= 1:
             outcome = self.confirm(caller, "".join(rest))
             kind = ReplyKind.REGISTERED if outcome.action is SiteAction.ADD else ReplyKind.REMOVED

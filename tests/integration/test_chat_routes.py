@@ -345,7 +345,7 @@ def test_e3_an_app_sessions_exact_approve_line_is_refused_by_step_4(
 
 
 @pytest.mark.parametrize("line", ["/done obl_x", "/rename obl_x New", "/new"])
-def test_e4_a_parsed_command_before_h1c_is_a_g6_reply_and_never_a_question(
+def test_e4_a_parsed_command_on_a_server_with_no_runner_is_a_fixed_reply_never_a_question(
     chat: Chat, line: str
 ) -> None:
     client = chat.client()
@@ -356,11 +356,8 @@ def test_e4_a_parsed_command_before_h1c_is_a_g6_reply_and_never_a_question(
     body = response.json()
     assert response.status_code == 200 and body["executed"] is False
     assert body["category"] == "source_unavailable" and body["repeated"] is False
-    assert body["reply"].startswith("Commands from the app come in a later update.")
+    assert body["reply"] == "Commands are not available here."
     assert chat.counts() == before and chat.wakes == []
-    replay = post(client, line, client_id=key).json()
-    assert replay["category"] == "source_unavailable" and replay["repeated"] is True
-    assert replay["reply"] is None
 
 
 @pytest.mark.parametrize("line", ["/frobnicate", "  /done obl_x"])
@@ -754,7 +751,7 @@ def test_e13_each_store_failure_is_a_typed_503_with_its_sentence(chat: Chat) -> 
     assert (r := post(client)).status_code == 503 and error_of(r)["message"] == cases[-1][2]
     chat.state["connection"] = InterfaceConnection(InterfaceState.PAUSED)
     r = post(client)
-    assert r.status_code == 503 and "paused or revoked" in error_of(r)["message"]
+    assert r.status_code == 503 and "is not active" in error_of(r)["message"]
     chat.state["connection"] = InterfaceConnection(InterfaceState.OK, CONTROL_CONN)
     chat.state["recovering"] = True
     r = post(client)
@@ -1269,7 +1266,7 @@ def test_fix6_a_replay_of_a_stored_question_survives_a_paused_connection(chat: C
     assert again.status_code == 202
     assert again.json()["turn_id"] == first["turn_id"] and again.json()["repeated"] is True
     fresh = post(client, "a new question")  # a new question still needs the connection
-    assert fresh.status_code == 503 and "paused or revoked" in error_of(fresh)["message"]
+    assert fresh.status_code == 503 and "is not active" in error_of(fresh)["message"]
 
 
 def test_fix9_a_replay_of_an_erased_question_is_400_forgotten(chat: Chat) -> None:

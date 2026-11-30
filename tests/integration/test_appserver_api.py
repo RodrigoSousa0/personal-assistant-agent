@@ -428,6 +428,8 @@ ME_KEYS = {
     "approvals_waiting",
     "needs_attention",
     "features",
+    "interface",  # H2a: the calling session's own labels
+    "origin",
 }
 TASK_KEYS = {
     "id",
@@ -2284,7 +2286,9 @@ def test_sign_in_answers_a_bearer_token_and_never_sets_a_cookie(rig: Rig) -> Non
     client, token = token_of(rig)
     response = client.post("/api/v1/session", json={"code": rig.logins.mint()})
 
-    assert response.json().keys() == {"schema", "token"} and response.json()["schema"] == 1
+    assert response.json().keys() == {"schema", "token", "interface", "origin"}
+    assert response.json()["schema"] == 1
+    assert (response.json()["interface"], response.json()["origin"]) == ("app", "loopback")
     assert len(token) >= 43 and token != response.json()["token"]
     for answer in (response, client.get("/api/v1/me", headers=bearer(token))):
         assert "set-cookie" not in answer.headers

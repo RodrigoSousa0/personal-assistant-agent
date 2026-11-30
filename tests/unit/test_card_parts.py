@@ -191,8 +191,9 @@ def test_b2_other_kinds_render() -> None:
     assert "undo-me" in _text(cp.skill_undo_parts("undo-me"))
 
 
-def test_b2_no_command_renderer_here() -> None:
-    assert not hasattr(cp, "command_parts")
+def test_b2_the_command_renderer_is_h1cs_and_has_one_card_per_held_kind() -> None:
+    # H1c adds the renderer (it was absent before); test_command_routes pins its key set.
+    assert hasattr(cp, "command_parts")
 
 
 # --- B3 ------------------------------------------------------------------------------------------

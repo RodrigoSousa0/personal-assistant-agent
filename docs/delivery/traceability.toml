@@ -1257,8 +1257,10 @@ gap = "AD-38 H1a, brief docs/slices/H1a-interface-routing.md, five commits (A gu
 
 [tasks."H1a-2"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
-status = "not_started"
-gap = "AD-38 H1a-2 (an owner without Telegram, the follow-up of H1a's decision D1) not started: app and terminal turns are stored on the paired Telegram control connection, so an owner who never paired Telegram gets 503 source_unavailable from POST /api/v1/chat/messages and no chat in /me.features, and forgetting the Telegram connection erases the app's turns. A dedicated local owner connection needs a reserved provider constant in pa.core and must be hidden from list_connections (the /pause and /resume choices, the chat's source kinds), the raw connection listings of /status, john status and the tools overview, sync discovery, and the identity-recovery holds."
+status = "partial"
+code = ["src/pa/core/models.py", "src/pa/db/repositories.py", "src/pa/memory/conversation.py", "src/pa/memory/owner_profile.py", "src/pa/app.py", "src/pa/ops/runtime.py", "src/pa/ops/doctor.py", "src/pa/ops/recovery.py", "src/pa/channel/status.py", "src/pa/channel/telegram.py", "src/pa/cli/program.py", "src/pa/agents/ask_sources.py", "src/pa/appserver/auth.py", "src/pa/appserver/chat.py"]
+tests = ["tests/unit/test_local_owner_contract.py", "tests/integration/test_owner_without_telegram.py", "tests/integration/test_terminal_without_telegram.py", "tests/integration/test_doctor_local_owner.py", "tests/integration/test_interface_routing.py", "tests/integration/test_chat_routes.py", "tests/policy/test_local_owner_boundaries.py", "tests/unit/test_appserver_body_guard.py"]
+gap = "AD-38 H1a-2, brief docs/slices/H1a-2-owner-without-telegram.md, fixture only: every app and terminal turn is stored on one local_owner connection (conn_local_owner) that code creates idempotently; no binding is needed for the ask path, the app chat or the terminal; list_connections hides it by default and set_connection_state refuses any change of it; the profile spans (local, current Telegram); a turn on a connection its interface no longer owns gets the stored connection_changed reply (the fixed stale line, no model call); recovery, status, sync and message sources skip it; john doctor reports it. Not covered: the integration owner's shard gate after the merge; a Telegram pairing made while john run is up reaches the ask profile only after a restart; the owner facts, skill learner and proactive notices still need the channel."
 
 [tasks."H1b"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
@@ -1269,13 +1271,17 @@ gap = "AD-38 H1b, brief docs/slices/H1b-confirmations-across-interfaces.md, S0 (
 
 [tasks."H1c"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
-status = "not_started"
-gap = "AD-38 H1c not started: the command parity test covers Telegram and the terminal only, and the app's command path (LocalOwnerChannel inside the supervisor, behind POST /api/v1/chat/messages) does not exist."
+status = "fixture_done"
+code = ["src/pa/channel/held_commands.py", "src/pa/channel/api_commands.py", "src/pa/channel/held_changes.py", "src/pa/cli/local_channel.py", "src/pa/appserver/chat.py"]
+tests = ["tests/integration/test_command_routes.py", "tests/integration/test_command_parity.py"]
+gap = "AD-38 H1c, branch slice/h1c-commands: every router command runs in an app or terminal API session through the supervisor's one CommandRunner (a LocalOwnerChannel per interface, durable replay store keyed on the transport ID), decided on router types by held_commands.behaviour: run, propose (the desk item ID, never the book code), hold as a command item (forget chat/note/messages confirms, skills enable and learning on, sites refresh, include-sender; code kind) or refuse; a lan session runs only the fixed read-only set; the held command runs once through the desk with an app code and an erasing one sweeps the desk at once. Commands need no Telegram pairing. NOT DONE: the terminal client that prints and reads back the app code (H2a part D); held items still do not survive a restart; a replay after a restart answers repeated with permission_denied and no text."
 
 [tasks."H2a"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
-status = "not_started"
-gap = "AD-38 H2a not started: while john run runs the terminal is still refused (RUNNING_LINE) or answers from a second hosted process (beside_run), and there is no terminal login slot, no interface label on a session and no typed refusal when the API is unavailable."
+status = "fixture_done"
+code = ["src/pa/cli/harness_client.py", "src/pa/appserver/files.py", "src/pa/appserver/auth.py", "src/pa/appserver/api.py", "src/pa/cli/lazy_ask.py", "src/pa/cli/session.py", "src/pa/ops/runtime.py"]
+tests = ["tests/integration/test_terminal_harness.py", "tests/unit/test_harness_client.py", "tests/unit/test_appserver_auth.py", "tests/unit/test_appserver_files.py", "tests/integration/test_john_ask_beside_run.py", "tests/integration/test_held_changes.py"]
+gap = "AD-38 H2a built on slice/h2a-terminal-client, review and merge pending: while john run runs the terminal asks it through the loopback app API (terminal login slot, proof before any text, listener pinned per question, typed refusals, 12 h idle and 24 h total sessions), decides the changes a terminal turn held (y/N, or the app code printed and read back) and approves or denies by ID through the approval routes; beside_run and RUNNING_LINE are retired. Other slash commands stay in the terminal process until H1c; activity lines until H2b; the login code is posted before the peer is proven (follow-up: needs a hello endpoint)."
 
 [tasks."H2b"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
@@ -1434,8 +1440,25 @@ gap = "Built: records, migration 042 with erasure triggers and reach, store and 
 
 [tasks."D7.6b"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"
-status = "not_started"
-gap = "Before the 6 Dec delivery (Rodrigo, 30 Nov; AD-35 section 11.8; section 11 updates the design for H1b holds and the S2 code, the full chat schema budget, the H5a erasure reach and the three interfaces). AD-35 trace and draft: an action trace for every authenticated owner turn that called a tool; the action-shape hash and new-shape test (no workflow of this owner has it, none removed in 30 days); admission by structure (answered, no tool error, confirmed receipts, no unknown, no correction or undo in the next turn); the clean-prefix rule (no step chosen after a third-party read); the code distiller (owner-message values to typed inputs, IDs to pick bindings, other literals to constants); one labeller and namer call in the idle step under the model lock, at most 2 calls per draft and 3 drafts a day, persisted budget, no re-prompt for unchanged input"
+status = "partial"
+code = [
+    "src/pa/action_workflows/tracing.py",
+    "src/pa/action_workflows/trace_hooks.py",
+    "src/pa/action_workflows/admission.py",
+    "src/pa/action_workflows/distil.py",
+    "src/pa/action_workflows/draft.py",
+    "src/pa/action_workflows/store.py",
+    "src/pa/core/action_workflows.py",
+]
+tests = [
+    "tests/unit/test_action_tracing.py",
+    "tests/unit/test_action_admission.py",
+    "tests/unit/test_action_distil.py",
+    "tests/integration/test_action_draft_pass.py",
+    "tests/integration/test_action_workflow_review_fixes.py",
+    "tests/local/test_action_namer_local.py",
+]
+gap = "Built and tested offline (the local namer and labeller test is written, not run; GPU runs belong to the integration owner). Ran: the 10-minute wait before a trace is judged; a declined held change is skipped as unconfirmed; a run of a learned workflow as ran_workflow. Not built: the correction from an undone confirmed direct write (admit() takes corrected, the draft pass passes false; follow-up: D7.6c and D7.6e read the correction before the offer notice). Open: the store has no attempting state (needs a new TraceStatus: core and migration scope), so a trace is settled after the model calls; notes and chat-skill bodies as constant sources are not tracked for erasure; a settled trace keeps no argument values, so redistil cannot restore a constant; result_field bindings are not detected because tool results are text. Before the 6 Dec delivery (Rodrigo, 30 Nov; AD-35 section 11.8; section 11 updates the design for H1b holds and the S2 code, the full chat schema budget, the H5a erasure reach and the three interfaces). AD-35 trace and draft: an action trace for every authenticated owner turn that called a tool; the action-shape hash and new-shape test (no workflow of this owner has it, none removed in 30 days); admission by structure (answered, no tool error, confirmed receipts, no unknown, no correction or undo in the next turn); the clean-prefix rule (no step chosen after a third-party read); the code distiller (owner-message values to typed inputs, IDs to pick bindings, other literals to constants); one labeller and namer call in the idle step under the model lock, at most 2 calls per draft and 3 drafts a day, persisted budget, no re-prompt for unchanged input"
 
 [tasks."D7.6c"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"

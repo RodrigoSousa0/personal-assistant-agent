@@ -22,6 +22,8 @@ them either.
 
 from __future__ import annotations
 
+import logging
+import re
 import sqlite3
 from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
@@ -56,6 +58,8 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text, opt_from_text, to_text
 from pa.db.store import Store
+
+_LOG = logging.getLogger(__name__)
 
 REMOVED_SHAPE_DAYS = 30
 MIN_SOURCE_REF = 7
@@ -228,7 +232,9 @@ def refuse_erased_sources(
     conn: sqlite3.Connection, ctx: TrustedContext, sources: Sequence[str]
 ) -> None:
     """A message erased or retracted meanwhile has already fired its erasure triggers, so a row
-    derived from it now would never be erased. Refuse it (`stale_revision`)."""
+    derived from it now would never be erased. Refuse it (`stale_revision`). Deny by default: a
+    reference that is not an existing event of this owner is refused too, because a row derived
+    from nothing could never be erased with anything."""
     for ref in sources:
         event_id = ref.removeprefix("event:")
         row = conn.execute(
@@ -239,8 +245,33 @@ def refuse_erased_sources(
             "SELECT 1 FROM source_retractions WHERE owner_id = ? AND event_id = ? LIMIT 1",
             (ctx.owner_id, event_id),
         ).fetchone()
-        if (row is not None and row[0] == "erased") or gone is not None:
-            raise PaError(ErrorCategory.STALE_REVISION, "a source message was erased")
+        if row is None or row[0] == "erased" or gone is not None:
+            raise PaError(ErrorCategory.STALE_REVISION, "a source message is missing or erased")
+
+
+def _stored_rows(rows: Sequence[sqlite3.Row]) -> tuple[StoredActionWorkflow, ...]:
+    """Every row that parses and matches its hash. A bad row is logged by exception class and
+    left out: one corrupt row must not hide the owner's other workflows."""
+    found: list[StoredActionWorkflow] = []
+    for row in rows:
+        try:
+            found.append(_stored(row))
+        except (PaError, ValueError) as exc:  # pydantic's ValidationError is a ValueError
+            _LOG.warning("an action workflow row was skipped (%s)", type(exc).__name__)
+    return tuple(found)
+
+
+def _with_trace_sources(
+    conn: sqlite3.Connection, ctx: TrustedContext, trace_id: str, refs: tuple[str, ...]
+) -> tuple[str, ...]:
+    """The caller's sources plus the ones the named trace derives from, so a caller that leaves
+    the trace's own message out cannot make a workflow that outlives it."""
+    rows = conn.execute(
+        "SELECT source_ref FROM action_workflow_derivations"
+        " WHERE owner_id = ? AND subject_kind = 'trace' AND subject_id = ?",
+        (ctx.owner_id, trace_id),
+    ).fetchall()
+    return tuple(dict.fromkeys([*refs, *(r["source_ref"] for r in rows)]))
 
 
 def _stored(row: sqlite3.Row) -> StoredActionWorkflow:
@@ -276,6 +307,9 @@ _OP_OF_MOVE: dict[tuple[ActionWorkflowState | None, ActionWorkflowState], Histor
 }
 
 
+_REASON_CODE = re.compile(r"[a-z_]{1,40}")
+
+
 def _history(
     conn: sqlite3.Connection,
     owner_id: str,
@@ -287,8 +321,9 @@ def _history(
     at: str,
     interface: OwnerInterface | None = None,
 ) -> None:
-    if not 1 <= len(reason) <= 40:
-        raise PaError(ErrorCategory.INVALID_INPUT, "a reason code is 1 to 40 characters")
+    # History rows outlive erasure, so a reason is a code and never free text.
+    if _REASON_CODE.fullmatch(reason) is None:
+        raise PaError(ErrorCategory.INVALID_INPUT, "a reason code is 1 to 40 of a-z and _")
     conn.execute(
         "INSERT INTO action_workflow_history (owner_id, workflow_id, version, op, actor,"
         " interface, reason_code, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -399,7 +434,7 @@ class SqliteActionWorkflowStore:
                 f" AND state IN ({marks}) ORDER BY created_at, workflow_id, version",
                 (ctx.owner_id, *wanted),
             )
-        return tuple(_stored(r) for r in rows)
+        return _stored_rows(rows)
 
     def list_active(self, ctx: TrustedContext) -> tuple[StoredActionWorkflow, ...]:
         return self.list(ctx, (ActionWorkflowState.ACTIVE,))
@@ -506,6 +541,7 @@ class SqliteActionWorkflowStore:
             raise PaError(ErrorCategory.INVALID_INPUT, "the workflow names another trace")
         now = to_text(self._clock.now())
         with self._store.writer.transaction() as conn:
+            refs = _with_trace_sources(conn, ctx, trace_id, refs)
             refuse_erased_sources(conn, ctx, refs)
             status = self._shape_status(conn, ctx.owner_id, workflow.shape_hash)
             if status is not ShapeStatus.NEW:
@@ -539,6 +575,7 @@ class SqliteActionWorkflowStore:
             raise PaError(ErrorCategory.INVALID_INPUT, "a version follows its parent directly")
         now = to_text(self._clock.now())
         with self._store.writer.transaction() as conn:
+            refs = _with_trace_sources(conn, ctx, workflow.source_trace_id, refs)
             refuse_erased_sources(conn, ctx, refs)
             newest = conn.execute(
                 "SELECT version, state FROM action_workflows WHERE owner_id = ? AND workflow_id = ?"

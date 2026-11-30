@@ -66,6 +66,7 @@ from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatBridge, ChatExclusions
 from pa.core.clock import Clock, ModelReplayClock, SystemClock, VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
+    LOCAL_OWNER_CONNECTION_ID,
     Connection,
     ConnectionState,
     JobKind,
@@ -121,7 +122,7 @@ from pa.ops.probes import (
     write_report,
 )
 from pa.ops.recovery import HoldScope
-from pa.ops.run_status import lock_is_held
+from pa.ops.run_status import lock_is_held, pid_alive
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import (
     GoogleApis,
@@ -973,11 +974,11 @@ def _runtime_parts(
 
     def ask(store: Store) -> AskDeps | None:
         """The owner's free-text questions (D4.11): the guarded model shared with triage, the
-        conversation memory of the paired control chat, and the configured retrieval (lexical, or
-        hybrid when the profile is on and its index exists). Needs the Telegram pairing."""
+        conversation memory of the local owner connection (and the paired Telegram chat, when
+        there is one), and the configured retrieval (lexical, or hybrid when the profile is on
+        and its index exists). No Telegram pairing is needed (H1a-2): an owner without Telegram
+        asks from the app and the terminal."""
         binding = load_binding(secrets)
-        if binding is None:
-            return None
         model = agent_model()
         lexical = EvidenceRetriever(store)
         shared = index(store)
@@ -989,8 +990,13 @@ def _runtime_parts(
             store,
             ctx,
             clock,
-            telegram_connection_id(binding.bot_id),
+            LOCAL_OWNER_CONNECTION_ID,
             held=confirmations(store).count,
+            # The profile reads the facts of both control connections; an old, re-paired bot is
+            # not among them. A pairing made after this start counts from the next one.
+            also_connection_ids=(
+                () if binding is None else (telegram_connection_id(binding.bot_id),)
+            ),
         )
         retrieval: AskRetrieval | None = None
         if shared is not None and hybrid is not None:
@@ -1294,29 +1300,6 @@ def open_app_window(url: str) -> bool:
     return True
 
 
-def pid_alive(pid: int) -> bool:
-    """Is there a live process with this ID? (`os.kill(pid, 0)` would end it on Windows.)"""
-    if pid <= 0:
-        return False
-    if sys.platform == "win32":
-        import ctypes
-
-        kernel = getattr(ctypes, "windll").kernel32  # noqa: B009 - absent off Windows
-        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
-        finally:
-            kernel.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except (OSError, OverflowError):
-        return False
-    return True
-
-
 def run_app_command(
     args: argparse.Namespace,
     settings: Settings,
@@ -1333,21 +1316,16 @@ def run_app_command(
     no window to open, printed. It opens no database and calls no model. The code appears only in
     the link it opens or prints, and a failure prints a fixed sentence, never the code."""
     from pa.appserver.auth import LOGIN_TTL, LoginCodes
-    from pa.appserver.server import HOST, login_file
+    from pa.appserver.files import HOST, find_running_app, login_file
     from pa.ops.file_lock import LockBusy
 
     if not settings.app_enabled:
         say("The John AI app is off. Set PA_APP_ENABLED=true and restart john run to turn it on.")
         return 1
     db = getattr(args, "db", None) or database_path(settings)
-    from pa.appserver.server import read_listening
-
-    listening = read_listening(settings.data_dir)
     running = (
-        (held or lock_is_held)(db)
-        and listening is not None
-        and listening[0] == settings.app_port
-        and (alive or pid_alive)(listening[1])
+        find_running_app(settings, db, held=held or lock_is_held, alive=alive or pid_alive)
+        is not None
     )
     if not running:
         say(

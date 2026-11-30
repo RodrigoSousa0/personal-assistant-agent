@@ -59,6 +59,7 @@ class ToolsReply:
     code: str | None = None  # the one-use code of a CONFIRM, for a caller that asks y/N itself
     label: str | None = None
     legend: str | None = None  # what each hub button opens; only a channel with buttons shows it
+    item_id: str = ""  # of a CONFIRM: the desk item an API session answers with, not the code
 
 
 TELEGRAM_CHANNEL = "telegram"  # the channel half of a confirmation binding
@@ -360,7 +361,9 @@ class ToolsService:
             return ToolsReply(words.source_text(entry, language), ReplyShape.REFUSED)
         issued, label = self.actions.request(ctx, entry.key, binding)
         text = words.disconnect_prompt(label, language, used_by(entry.key))
-        return ToolsReply(text, ReplyShape.CONFIRM, code=issued.code, label=label)
+        return ToolsReply(
+            text, ReplyShape.CONFIRM, code=issued.code, label=label, item_id=issued.item_id
+        )
 
     def confirm(
         self,

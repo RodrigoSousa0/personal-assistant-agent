@@ -45,6 +45,8 @@ SOURCE_NAMES = {
     "google_calendar": "Google Calendar",
     "whatsapp": "WhatsApp",
     "telegram": "Telegram",
+    # The owner's own app and terminal turns (H1a-2), never a source John reads.
+    "local_owner": "App and terminal",
     # Synthetic providers of the demo mode: the word "fixture" is internal.
     "chat_fixture": "Demo chat",
     "calendar_fixture": "Demo calendar",

@@ -79,7 +79,9 @@ from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.agents.skill_learner import LearnerState, run_skill_learner_pass
 from pa.agents.voice import VoiceWriter
+from pa.channel.api_commands import CommandRunner
 from pa.channel.briefing import BriefingOutcome, deliver_briefing, seconds_until_window
+from pa.channel.commands import ConversationCommands
 from pa.channel.confirmations import (
     ConfirmationPort,
     ConfirmationRequest,
@@ -123,6 +125,8 @@ from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ActionId, ConnectionId, EntityId, EpisodeId, OwnerId, new_id
 from pa.core.models import (
+    LOCAL_OWNER_CONNECTION_ID,
+    LOCAL_OWNER_PROVIDER,
     CapabilityId,
     ConnectionState,
     DispatchOutcome,
@@ -161,6 +165,7 @@ from pa.memory.chunks import Corpus
 from pa.memory.conversation import (
     ConversationLog,
     Turn,
+    ensure_local_owner_connection,
     turn_origin,
 )
 from pa.memory.dense import EmbedReport
@@ -234,7 +239,8 @@ _LOG = logging.getLogger(__name__)
 # Providers that are never a sync source. The Telegram connection is the control channel:
 # its messages are commands, so they must never be staged as source events.
 INTERFACE_PROVIDER = "telegram"  # the provider of the control connection
-NON_SYNC_PROVIDERS = frozenset({INTERFACE_PROVIDER})
+# The local owner connection (H1a-2) is the app and terminal identity, never a source either.
+NON_SYNC_PROVIDERS = frozenset({INTERFACE_PROVIDER, LOCAL_OWNER_PROVIDER})
 _GOOGLE_PROVIDERS = frozenset({"gmail", CALENDAR_PROVIDER})
 # Providers whose adapters raise fixed sentences only (never source text): a failure may show one.
 _FIXED_TEXT_PROVIDERS = _GOOGLE_PROVIDERS | {"whatsapp"}
@@ -968,6 +974,7 @@ class Supervisor:
         self._honing_state = HoningState()
         self._sites: SitesService | None = None
         self._desk: ConfirmationDesk | None = None
+        self._command_runner: CommandRunner | None = None
         self._web: WebServices | None = None
         # One chat agent per (control connection, chat) a turn carries: the Telegram chat, the
         # app's resource, the terminal's. All are built from the one `ChatParts` (AD-38 R1) and
@@ -1220,10 +1227,14 @@ class Supervisor:
                 return None
             case ChannelState.NOT_CONFIGURED:
                 return (
-                    f"Telegram not configured: John AI answers only in the terminal. Fix: {onboard}"
+                    "Telegram not configured: Telegram is off; the app and the terminal still "
+                    f"answer. Fix: {onboard}"
                 )
             case ChannelState.NOT_PAIRED:
-                return f"Telegram not paired: John AI answers only in the terminal. Fix: {onboard}"
+                return (
+                    "Telegram not paired: Telegram is off; the app and the terminal still "
+                    f"answer. Fix: {onboard}"
+                )
             case ChannelState.FAILED:
                 return (
                     f"Telegram failed to open: {self._channel_failure}. John AI keeps trying. "
@@ -1520,11 +1531,14 @@ class Supervisor:
         from pa.appserver.chat import ChatDeps
 
         ask = self._ask
-        if ask is None:
+        commands = self.command_runner()
+        if ask is None and commands is None:
             return None
         s = self._settings
+        # Commands need neither a paired Telegram channel nor a model (AD-38 H1c): without an ask
+        # path the routes still run them, and a question answers `no_ask`.
         return ChatDeps(
-            log=ask.log,
+            log=ask.log if ask is not None else ConversationLog(self.store, self._clock),
             store=self.store,
             ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
             clock=self._clock,
@@ -1536,9 +1550,37 @@ class Supervisor:
             per_hour=s.ask_rate_per_hour,
             cap_window=ASK_WINDOW,
             queue_window=EXPIRED_REPLY_WINDOW,
-            stale_after=ask.stale_after,
+            stale_after=ask.stale_after if ask is not None else ASK_STALE_AFTER,
             expired_after=EXPIRED_REPLY_WINDOW,
+            ask_wired=ask is not None,
+            commands=commands,
         )
+
+    def command_runner(self) -> CommandRunner | None:
+        """The process's one command runner, over the desk's own sites, tools and held commands
+        (None without a desk). It is the only way a command line of the app or the terminal API
+        runs, and the desk's applier for a held command."""
+        desk = self._desk
+        if desk is None:
+            return None
+        if self._command_runner is None:
+            ask = self._ask
+
+            def connection() -> ConnectionId | None:
+                found = self.interface_connection()
+                return found.connection_id if found.state.value == "ok" else None
+
+            self._command_runner = CommandRunner(
+                self.store,
+                self._owner,
+                self._clock,
+                self._settings.mode,
+                desk=desk,
+                conversation=(None if ask is None else ConversationCommands(ask.log, ask.profile)),
+                connection=connection,
+                owner_entity=lambda: None if ask is None else ask.profile.owner_entity,
+            )
+        return self._command_runner
 
     def confirm_deps(self, chat: ChatDeps | None) -> ConfirmDeps | None:
         """What the app server's confirmation routes need (None without a desk, so the routes
@@ -1589,7 +1631,8 @@ class Supervisor:
         # do not need, and a module-level import would make a cycle through `pa.cli`.
         from pa.agents.roles import ROLE_CARDS
         from pa.appserver.auth import LoginCodes, Sessions
-        from pa.appserver.server import create_app, login_file
+        from pa.appserver.files import login_file, terminal_login_file
+        from pa.appserver.server import create_app
         from pa.appserver.views import ViewDeps
         from pa.ops.run_status import read_run_view
 
@@ -1609,6 +1652,7 @@ class Supervisor:
         return create_app(
             deps=deps,
             logins=LoginCodes(login_file(s.data_dir), self._clock),
+            terminal_logins=LoginCodes(terminal_login_file(s.data_dir), self._clock),
             sessions=Sessions(self._clock),
             port=s.app_port,
             ready=lambda: not self._stopping,
@@ -2660,6 +2704,8 @@ class Supervisor:
         interface = turn.interface
         if interface is None:
             return await self._record_unrouted(deps, turn)
+        if not self._owns_connection(turn, channel):
+            return await self._record_connection_changed(deps, turn)
         outbound = _need(channel) if interface is OwnerInterface.TELEGRAM else None
         typing = outbound if isinstance(outbound, TypingPort) else None
         composed: _Composed | None = None
@@ -2749,23 +2795,25 @@ class Supervisor:
         True when something was dropped, which the caller records as `interface_dropped` (a line
         with no content).
 
-        A loopback app turn holds each edit in the book, bound to the app (never a Telegram
-        send: R2) and shown only by the confirmations list; no code or notice is made, so the
-        book code is never stored anywhere else. A calendar confirmation already waits in
-        `actions`. The private text of a site proposal is dropped, never stored, sent or logged:
-        its item is already in the sites book. Anything else is dropped and reported; a `lan`
-        or terminal turn asks for nothing (`TurnLimits.confirm` is off), so for them any such
-        result is dropped."""
-        holds = turn.interface is OwnerInterface.APP and turn_origin(turn) != "lan"
+        A loopback app or terminal turn holds each edit in the book, bound to its interface
+        (never a Telegram send: R2) and shown only by the confirmations list; no code or notice
+        is made, so the book code is never stored anywhere else. A calendar confirmation already
+        waits in `actions`. The private text of a site proposal is dropped, never stored, sent or
+        logged: its item is already in the sites book. Anything else is dropped and reported; a
+        `lan` turn asks for nothing (`TurnLimits.confirm` is off), so for it any such result is
+        dropped."""
+        holds = (
+            turn.interface in {OwnerInterface.APP, OwnerInterface.TERMINAL}
+            and turn_origin(turn) != "lan"
+        )
         dropped = False
         if final.edits:
             book = deps.chat_edits
-            if holds and book is not None and turn.resource_id:
-                binding = Binding(
-                    str(self._ask_ctx.owner_id), OwnerInterface.APP.value, turn.resource_id
-                )
+            interface = turn.interface
+            if holds and book is not None and turn.resource_id and interface is not None:
+                binding = Binding(str(self._ask_ctx.owner_id), interface.value, turn.resource_id)
                 for edit in final.edits:
-                    book.hold(binding, edit, asked_in=OwnerInterface.APP)
+                    book.hold(binding, edit, asked_in=interface)
             else:
                 dropped = True
         if final.confirmations and not holds:
@@ -2773,6 +2821,29 @@ class Supervisor:
         if final.private_text and not (holds and final.private_template == SITES_PROPOSAL_TEMPLATE):
             dropped = True
         return dropped
+
+    @staticmethod
+    def _owns_connection(turn: Turn, channel: OwnerChannelPort | None) -> bool:
+        """Is the turn's connection the one its interface owns now (H1a-2)? A Telegram turn
+        belongs to the open channel's connection; an app or terminal turn to the local owner
+        connection. After a re-pair an unanswered turn of the old bot is neither, and an app turn
+        that an earlier design left on the Telegram connection is not either: answering it would
+        run an agent bound to the old connection and send into the new chat."""
+        if turn.interface is OwnerInterface.TELEGRAM:
+            return channel is not None and turn.connection_id == channel.adapter.connection_id
+        return turn.connection_id == LOCAL_OWNER_CONNECTION_ID
+
+    async def _record_connection_changed(self, deps: AskDeps, turn: Turn) -> bool:
+        """A turn on a connection its interface no longer owns gets the fixed "ask again" line,
+        stored and sent nowhere: no model call, no agent, no task or intent key on the old
+        connection, one content-free activity line."""
+        log_activity("chat", "connection_changed")
+        text = fallback("stale", self.language_for(turn))
+        plan: dict[str, object] = {"outcome": "expired", "reason": "connection_changed"}
+        await self._parts.blocking(
+            lambda: deps.log.record_reply(self._ask_ctx, turn, text, plan=plan)
+        )
+        return True
 
     async def _record_unrouted(self, deps: AskDeps, turn: Turn) -> bool:
         """A turn whose interface is unknown is never answered by a model and never sent: its
@@ -3094,11 +3165,11 @@ class Supervisor:
         parts = deps.chat_agent
         agent = self._chat_agent_for(deps, parts, turn)
         # A `lan` turn writes nothing and never holds one. Telegram shows a confirmation as a
-        # notice; the app holds it for its own list (H1b-A). The terminal's own confirmation flow
-        # comes with H2a part D, so a terminal API turn still holds nothing.
+        # notice; the app and the terminal hold it for their own lists (H1b-A, H2a part D).
         limits = TurnLimits(
             writes=turn_origin(turn) != "lan",
-            confirm=turn.interface in {OwnerInterface.TELEGRAM, OwnerInterface.APP}
+            confirm=turn.interface
+            in {OwnerInterface.TELEGRAM, OwnerInterface.APP, OwnerInterface.TERMINAL}
             and turn_origin(turn) != "lan",
         )
         async with self.model_lock:
@@ -3158,28 +3229,19 @@ class Supervisor:
         return agent
 
     def interface_connection(self) -> InterfaceConnection:
-        """The control connection an app or terminal question is stored on (AD-38 D1 = A): the
-        Telegram connection, whether or not the channel is open. Blocking (a store read).
+        """The control connection an app or terminal question is stored on (H1a-2): always the
+        local owner connection, whatever the state of Telegram. Code creates it here at the first
+        question (idempotent). Blocking (a store read and, once, a write).
 
-        The open channel's connection when it is active; else the one active Telegram connection;
-        `NONE` with no Telegram connection at all, `PAUSED` when one exists and none is active,
-        `AMBIGUOUS` when several are active and no open channel chooses (the owner re-pairs)."""
+        `OK` with that connection when it is active; `PAUSED` when the row exists and is not
+        active (a hand-edited database: nothing here changes it back). `NONE` and `AMBIGUOUS` are
+        no longer produced."""
         from pa.appserver.chat import InterfaceConnection, InterfaceState
 
-        found = self.store.connections.list_connections(self._ask_ctx, provider=INTERFACE_PROVIDER)
-        if not found:
-            return InterfaceConnection(InterfaceState.NONE)
-        active = [c for c in found if c.state is ConnectionState.ACTIVE]
-        channel = self._channel
-        if channel is not None:
-            wanted = ConnectionId(channel.adapter.connection_id)
-            if any(c.connection_id == wanted for c in active):
-                return InterfaceConnection(InterfaceState.OK, wanted)
-        if len(active) == 1:
-            return InterfaceConnection(InterfaceState.OK, active[0].connection_id)
-        if not active:
+        local = ensure_local_owner_connection(self.store, self._ask_ctx, self._clock)
+        if local.state is not ConnectionState.ACTIVE or local.provider != LOCAL_OWNER_PROVIDER:
             return InterfaceConnection(InterfaceState.PAUSED)
-        return InterfaceConnection(InterfaceState.AMBIGUOUS)
+        return InterfaceConnection(InterfaceState.OK, local.connection_id)
 
     async def _index_step(self) -> float:
         """Chunk what sync published and give each chunk a vector (hybrid profile only).

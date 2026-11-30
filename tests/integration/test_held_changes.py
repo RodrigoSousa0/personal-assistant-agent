@@ -857,15 +857,42 @@ async def test_a8_a_tainted_loopback_app_turn_holds_its_edits_and_its_calendar_w
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("origin", ["lan", "terminal"])
-async def test_a9_a_lan_turn_and_a_terminal_api_turn_hold_nothing(
-    tmp_path: Path, origin: str
+async def test_d1_a_tainted_terminal_turn_holds_its_edits_and_its_calendar_write(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """H2a part D: the terminal asked in a tainted turn, so its changes are held for the
+    terminal (`asked_in: terminal`) instead of answered "unavailable here"."""
     h = held_routing(tmp_path, writes_script)
-    if origin == "lan":
-        message_id, chat = f"{LAN_APP_PREFIX}{uuid.uuid4()}", APP_CHAT_ID
-    else:
-        message_id, chat = f"{API_TERMINAL_PREFIX}{uuid.uuid4()}", CLI_CHAT_ID
+    try:
+        with caplog.at_level(logging.INFO):
+            async with running(h.q.supervisor()) as sup:
+                turn = put(
+                    sup,
+                    "Do three things please",
+                    f"{API_TERMINAL_PREFIX}{uuid.uuid4()}",
+                    chat=CLI_CHAT_ID,
+                )
+                await h.q.rig.vt.run_for(timedelta(minutes=3))
+                held = h.edits.held(RUN_OWNER)
+                waiting = awaiting_actions(sup)
+    finally:
+        h.close()
+
+    assert sorted(i.payload.kind.value for i in held) == ["note_update", "task_create"]
+    for item in held:
+        assert item.asked_in is OwnerInterface.TERMINAL
+        assert item.binding == Binding(RUN_OWNER, "terminal", CLI_CHAT_ID)
+        assert item.turn_id == turn.turn_id
+    assert len(waiting) == 1 and "calendar" in waiting[0]
+    assert h.q.channel.adapter.log == []  # nothing went to Telegram
+    assert not any("interface_dropped" in line for line in activity_lines(caplog))
+
+
+@pytest.mark.anyio
+async def test_a9_a_lan_turn_holds_nothing(tmp_path: Path) -> None:
+    # H2a part D: a terminal API turn now holds (D1); a `lan` turn still holds nothing.
+    h = held_routing(tmp_path, writes_script)
+    message_id, chat = f"{LAN_APP_PREFIX}{uuid.uuid4()}", APP_CHAT_ID
     try:
         async with running(h.q.supervisor()) as sup:
             turn = put(sup, "Do three things please", message_id, chat=chat)
