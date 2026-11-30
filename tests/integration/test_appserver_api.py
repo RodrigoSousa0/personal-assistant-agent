@@ -91,7 +91,7 @@ MARK = {
 }
 NONCE = "nonce-" + "x" * 18 + "-q7Zk"  # a made-up value: the real one is random per proposal
 NONCE_TAIL = NONCE[-4:]
-ROLES = {"triage-v1.3": "triage", "specialist-v1": "specialist"}
+ROLES = {"triage-v1.3": "triage", "specialist-v2": "specialist"}
 ROUTES = ("me", "status", "today", "tasks", "inbox", "memory", "agents", "sources")
 BASE = f"http://127.0.0.1:{PORT}"
 
@@ -653,7 +653,7 @@ def test_runs_are_capped_at_100_newest_first_and_roles_count_only_today(
             conn.execute(
                 "INSERT INTO runs (run_id, owner_id, episode_id, status, model_id,"
                 " prompt_version, model_calls, started_at, ended_at) VALUES (?, ?, 'ep_1',"
-                " 'completed', 'other-model', 'specialist-v1', 1, ?, ?)",
+                " 'completed', 'other-model', 'specialist-v2', 1, ?, ?)",
                 (f"run_old_{n:03}", OWNER, to_text(started), to_text(started)),
             )
 

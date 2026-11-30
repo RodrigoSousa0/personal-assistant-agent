@@ -15,12 +15,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from pydantic_ai import Agent, NativeOutput, models
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from tests.integration.hosted_support import Wire, hosted, reply_text
 
 from pa.agents.owner_facts import OwnerFactsOutput
+from pa.agents.runtime import specialist_draft_model
 from pa.agents.skill_learner import SkillLearnerOutput
 from pa.core.models import SkillCandidateDraft, SpecialistDraft, TaskPlan, TriageExtraction
 from pa.ingest.digest import DigestExtraction
@@ -185,3 +186,23 @@ async def test_a_bound_the_wire_schema_dropped_is_still_enforced_on_our_side(
     with pytest.raises(UnexpectedModelBehavior):
         await agent.run("hello")
     assert len(wire.requests) == 1  # refused after the one call, not repaired by asking again
+
+
+async def test_b1_the_per_call_specialist_schema_reaches_the_hosted_provider_with_its_enum(
+    tmp_path: Path,
+) -> None:
+    """H6-b (AD-34): the draft model built per call lists the shown IDs on the hosted path too, in
+    the same provider limits as every other role, and the core model's own bounds still apply."""
+    ids = tuple(f"evt_{n:032x}" for n in range(20))
+    schema = await sent_schema(tmp_path, specialist_draft_model(ids))
+
+    cited = schema["properties"]["source_event_ids"]
+    assert cited["items"]["enum"] == list(ids)
+    assert not has_cycle(schema)
+    assert [(p, k) for p, k, _ in walk(schema) if k in UNSUPPORTED] == []
+    assert [p for p, node in objects(schema) if node.get("additionalProperties") is not False] == []
+    # the bound the provider is not told is enforced by the model class
+    with pytest.raises(ValidationError):
+        specialist_draft_model(ids).model_validate(
+            {"next_step": "x", "source_event_ids": list(ids[:17])}
+        )
