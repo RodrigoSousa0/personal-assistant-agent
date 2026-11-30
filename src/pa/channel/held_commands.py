@@ -195,9 +195,9 @@ def behaviour(routed: object) -> Decision:
                 Behaviour.HOLD, HeldCommand(HeldCommandKind.SKILL_ENABLE, routed.argument)
             )
         # `learning on` widens what John drafts; `learning off` only narrows, so it runs.
-        if routed.argument == "on":
-            return Decision(Behaviour.HOLD, HeldCommand(HeldCommandKind.SKILLS_LEARNING_ON))
-        return _RUN
+        if routed.argument == "off":  # fail closed: only the narrowing value runs at once
+            return _RUN
+        return Decision(Behaviour.HOLD, HeldCommand(HeldCommandKind.SKILLS_LEARNING_ON))
     if isinstance(routed, MemoryRequest):
         found = MEMORY.get(routed.action)
         if found is None:
