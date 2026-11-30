@@ -26,9 +26,173 @@ This table tracks whole packages. The completed milestones below show delivered 
 
 ## Teacher improvements (`integration/teacher-improvements`)
 
-- **27 Nov 2026, H5a part A** ([brief](../slices/H5a-explain-and-forget.md)): the contract commit on `contract/h5a-erasure-views` (base `aae4c78`, not merged yet) adds migration 041: the views `unsent_owner_notices` (the unsent `notify_owner` set that 13 notice triggers of 025, 028, 030, 032, 033 and 039 spelled inline) and `memory_page_eligible_sources` (the "no other eligible source" rule of 007's two page triggers; no body column), those 15 triggers recreated reading them in their original creation order, and 040's four recreated last, byte for byte, so the newest-first firing order stays 040's (decision F1). Twin databases seeded at 040, one migrated to 041, end identical in every table after each of 12 raw erasure scopes, and a held `known_not_sent` notice the erasure reaches stays `known_not_sent` and redacted on both. `test_migration_039.py` now pins its five bodies at version 39 and only their guards at the head; `test_migration_040.py`'s crash test re-applies up to 040 only. Branch checks: ruff, format and pyright clean (pyright also with `--pythonplatform Windows`); the targeted files (migrations 037, 039, 040, 041, schema downgrade, update safety, owner-task policy) 141 passed; integration (`-k` erasure, forget, retention, retract, notes, digest, memory_page, web_site, mcp, migration) 904 passed, 1 skipped. Parts B1, B2, B3 and C are next.
-- **25 Nov 2026, DR1a-2 part A** ([brief](../slices/DR1a2-origin-and-author.md)): the contract commit on `contract/dr1a2-origin` (base `b1aee02`, not merged yet) adds migration 040 (write-once `obligations.origin`, backfilled with 037's predicate, read by the four chat-erasure triggers through `chat_erasable_obligations`), moves `is_owner_authored` into `pa.core`, makes `ObligationRepository` the owner of `origin` (an update that would flip it is `invalid_input`, after `stale_revision`) and replaces `owner_authored` with `LinkAuthor`. Branch checks before the merge gate: ruff, format and pyright clean; unit, policy and contract 7,919 passed, 152 skipped; integration (`-k` migration, obligation, triage, dismiss, retention, erasure, forget, schema, update, backup, chat edits, command parity, steps, run prepares) 1,128 passed, 1 skipped. Part B (`retention._staged_research_of`) is next.
-- **25 Nov 2026, H0** ([AD-38](../decisions/AD-38-one-harness-three-interfaces.md), one harness with three interfaces): the contract commit on `contract/h0-interfaces` (base `e4b8a7f`, which already holds the `integration/john-app` merge `ba3863e`; not merged yet) adds `OwnerInterface` (`telegram`, `terminal`, `app`) to `pa.core`, `APP_CHAT_ID = "john-app"` and `interface_of` (a turn's interface from its `source_events.resource_id`) to `memory/conversation.py`, with `tests/unit/test_owner_interface.py`, and freezes the API contract for chat, the activity line, confirmations and held edits, the R5.1 app confirmation code and the terminal login slot in [APP-api-v1, "AD-38 additions"](../slices/APP-api-v1.md#ad-38-additions-chat-confirmations-approvals-the-terminal-session); the handoff's "Read first" note points there. No column, migration, routing or route yet (H1a onwards). Branch checks: ruff, format and pyright (Linux and `--pythonplatform Windows`) clean; unit `-k "interface or conversation or contracts or traceability or john_docs"` 213 passed; `test_traceability.py` and `test_john_docs.py` 11 passed; unit, policy and contract 8,052 passed, 152 skipped, 11 failed (the 11 Playwright browser tests that time out on this machine: `test_probes` image rendering, browser and workflow boundaries, workflow replay).
+Every slice integrated on this branch since `main` (`38e2b94`, 16 Nov), newest first. Counts are
+quoted from the brief's implementer report (on the slice branch, not on the integrated commit)
+unless a line says otherwise. "No counts recorded" means the brief holds none that can be quoted.
+
+- **30 Nov, APP-6, the app design pass** ([brief](../slices/APP-6-app-design-pass.md)): merge
+  `91eee15`. One accent for the next action, Today by who acts, Chat fills the screen, lists as
+  rows, labels, tooltips, 44px targets, AA contrast. Done on the owner's instruction; no review
+  layer is recorded. `npm test` 26 files, 291 tests passed; `npm run build` and `check-build` ok
+  (99 source files); pytest app files 214 passed.
+- **30 Nov, H1b-A, held changes bound to owner and exact change**
+  ([brief](../slices/H1b-confirmations-across-interfaces.md)): merge `a4b3edb`. App turns hold
+  changes; unsent items stay hidden. Three-layer review, a security review, one fix round. Unit and
+  policy 7,448 passed, 140 skipped; integration subset 1,327 passed; ruff, format and pyright clean
+  (base `728ca9c`; Windows pyright not run).
+- **30 Nov, H5b, forgetting a note offers to erase its source messages**
+  ([brief](../slices/H5b-forget-note-sources.md)): merge `728ca9c`, brief `3e42ee8`. One combined
+  preview, an honest stranded report, the deletion record attached. Three-layer review, a security
+  review, one fix round. After the fixes: `-k` integration 1,025 passed, 2 skipped; unit and policy
+  7,364 passed, 140 skipped; ruff, format and pyright clean.
+- **30 Nov, H1b-B, typed card preview parts** (same H1b brief): merge `31f6931`. Every confirmation
+  kind shows fixed or quoted parts with their origin and an "altered" mark. A review and one fix
+  round. After the fixes: card-part and owner-visible-error tests 122 passed; ruff, format and
+  pyright clean.
+- **30 Nov, H1b S0, the approvals contract** (same H1b brief): merge `889f0aa`, brief `0164ddd`.
+  Approve by code, answer and deny here; a Yes needs a proof. A security review and one fix round.
+  After the fixes: contract file plus owner_authority 62 passed; integration
+  `-k approval/approve/confirm/gateway` 484 passed; ruff, format and pyright clean. **Amendment
+  `17a873e`** (from the H1b-C security review): the proof records how it was earned
+  (`ProofVia.CODE`, a spent app code; `ProofVia.TAP`, an authenticated loopback tap), and
+  `approve_exact_by_code` raises on a tap, so a tap never approves a background proposal. On the
+  integrated commit: the contract file and `tests/policy` 478 passed; ruff, format and pyright
+  clean.
+- **29 Nov, D4.19b follow-up**: `498701e` lists the kind and key choices in the owner-facts schema
+  again, so the local model cannot write "kind note", and asks for the fact in the message's
+  language. A majority-of-three bisect over the real model found the regression (D4.19b's
+  `ecb635b`); after the fix `-m local_model` 25 passed
+  ([D4.19b](../slices/D4.19b-owner-facts-items.md)). With `5aaf4d4` (TV2-b: two planner tests count
+  only the planner's own steps) and `02d31fe` (D11: the John AI guide of 29 Nov).
+- **29 Nov, H5a part C, `/forget chat` and the two-step `/memory forget`** (H5a brief, below):
+  merge `cbc922a`. Terminal and Telegram, the voice exempt. Three-layer review, a security review,
+  one fix round. Changed files 523 passed, 1 skipped; unit and policy 7,314 passed, 140 skipped;
+  parity, voice and memory-view files 474 passed after the fixes.
+- **29 Nov, H5a part B2, `john memory` names each note's sources**: merge `cd8923b`. Three-layer
+  review, a security review, one fix round and a re-review. `-k memory` 234 passed, 1 skipped;
+  policy 424 passed; ruff, format and pyright clean.
+- **29 Nov, H5a part B3, `john sources exclude --forget`**: merge `54fbd3f`. Previews, asks and
+  erases under one lock. Three-layer review, a security review, one fix round. `-k sources/forget/
+  erase` 364 passed, 1 skipped; policy 424 passed; the full unit group was not run.
+- **29 Nov, H4a, the follow-through trail** ([brief](../slices/H4a-follow-through-trail.md)): merges
+  `19546c7`, then `de3d8e2` (route `GET /api/v1/tasks/{id}/trail`); records `cff172b`, `d50e408`
+  (the terminal no longer calls an unknown outcome sent); briefs `83349f8`, `d9ee802`. Read-only
+  trail behind `/why` in the terminal and Telegram. Three-layer review, a security review, one fix
+  round. On the integrated commit: trail files 162 passed, ruff clean; the full gate waited. On the
+  branch: unit, policy and contract 8,151 passed, 152 skipped; integration 731 passed, 1 skipped.
+- **29 Nov, H5a part B1, the erasure reach, forget preview and read-back**
+  ([brief](../slices/H5a-explain-and-forget.md)): merge `8a8b840`. Three review layers, a security
+  review, two fix rounds and a re-review. After round 2: B1 files 142 passed; unit and policy
+  7,100 passed, 140 skipped; ruff, format and pyright clean.
+- **29 Nov, H1a, app and terminal questions through the local API**
+  ([brief](../slices/H1a-interface-routing.md)): merge `9957f7e`; records `994d91a`, `438fe92`,
+  `9e3eda1`; briefs `0d50721`, `bf918fb`. Questions are answered where they were asked, with
+  read-only home Wi-Fi turns. Three review layers, a security review, one fix round and a
+  re-review. Unit and policy 7,122 passed, 140 skipped; integration `-k` 1,149 passed. On the
+  merge: H1a, trail and chat policy files 322 passed. The `-m local_model` runs were not done.
+- **29 Nov, APP-5, Studio's design on the harness**
+  ([brief](../slices/APP-5-studio-on-the-harness.md)): merge `9f90af0`, `ff6760a` (traceability),
+  briefs `24fd729`, `588f297`. Slice review and a security review; fix rounds not stated. Vitest 25
+  files, 264 tests passed; app build current (97 source files); pytest files 249 passed.
+- **29 Nov, H5a part A** ([brief](../slices/H5a-explain-and-forget.md)): merge `8f770e3`, briefs
+  `63806a7`, `aae4c78`. Migration 041: two views and 15 triggers, firing order kept. A security
+  review. Branch (`contract/h5a-erasure-views`, base `aae4c78`): ruff, format and pyright clean;
+  targeted files 141 passed; integration `-k` set 904 passed, 1 skipped.
+- **27 Nov, TV2-a, owner task edits and steps** ([brief](../slices/TV2-a-task-edits-and-steps.md)):
+  merge `d8948a3`. `/due`, `/rename`, `/wait`, `/resume`, `/remind`, `/step`, `/plan`, four chat
+  `task_update` actions with held edits. Slice and security review; fix rounds not stated. Unit,
+  policy and contract 7,952 passed, 152 skipped, 11 failed (the Playwright timeouts); integration
+  `-k` set 798 passed, 1 skipped, 1 failed (fails the same on the base `23cee0a`).
+- **27 Nov, H0, one harness, three interfaces**
+  ([AD-38](../decisions/AD-38-one-harness-three-interfaces.md)): merge `b1156a2`. `OwnerInterface`,
+  `APP_CHAT_ID`, `interface_of`; API contract for chat, confirmations, approvals, terminal session.
+  Two security reviews. Branch (`contract/h0-interfaces`, base `e4b8a7f`): unit, policy and
+  contract 8,052 passed, 152 skipped, 11 failed (the 11 Playwright timeouts).
+- **25 Nov, DR1a-2 part B** ([brief](../slices/DR1a2-origin-and-author.md)): merge `e4b8a7f`,
+  records `244324d`, `9c104af`. Staged research reads the one erasure view; policy keeps the
+  owner-task rule in one SQL place. No counts or review path recorded in the brief.
+- **25 Nov, MEM-1, memory recall** ([brief](../slices/MEM-1-memory-recall.md)): merge `912ed1e`.
+  The default profile recalls the owner's earlier messages; search gains chats; failed searches are
+  typed. Review not recorded in the brief. Unit, policy and contract 7,893 passed, 152 skipped;
+  integration `-k` 1,208 passed, 2 skipped.
+- **25 Nov, DR1a-2 part A** (same brief): merge `4633e8e`, brief `b1aee02`. Migration 040: the
+  task origin is stored once; the link author is typed. Unit, policy and contract 7,919 passed,
+  152 skipped; integration 1,128 passed, 1 skipped.
+- **25 Nov, TV2-b, the planner role** ([brief](../slices/TV2-b-planner-and-routing.md)): merge
+  `d0c424c`, records `23cee0a`. Typed steps once per revision. Review not recorded. Unit, policy
+  and contract 7,863 passed, 153 skipped, 1 failed (fixed); integration 596 passed, 1 failed
+  (fixed). `-m local_model` still owed.
+- **25 Nov, DR1b, delivery reliability** ([brief](../slices/DR1b-delivery-reliability.md)): merge
+  `dd6c68d`, follow-ups `e8b5186`, `559f275`, contract `6111574`. Outages hold sends; a silent voice
+  keeps its notices. Security review round 3 is noted; counts: contract and policy 1,382 passed, 12
+  skipped; unit and recovery 6,666 passed, 141 skipped.
+- **24 Nov, DR1c, update safety** ([brief](../slices/DR1c-update-safety.md)): merge `1d6a961`,
+  fixture fix `ff9b976`. `john run` owns the schema upgrade, a backup comes first. Review is in the
+  brief; unit, policy and contract 7,809 passed, 152 skipped, 1 failed (fixed); integration 754
+  passed, 10 failed (fixed, re-run 269 passed).
+- **24 Nov, DR1a, ledger integrity** ([brief](../slices/DR1a-ledger-integrity.md)): merges
+  `858b1e5`, `11ff4e2` (authorship allowlist), record `8056884`. Owner tasks survive chat erasure.
+  Review recorded in the brief. On `858b1e5`: unit, policy, contract, recovery 8,116 passed, 153
+  skipped; integration 1,298 passed, 1 skipped.
+- **24 Nov, DR1d, fact growth** ([brief](../slices/DR1d-fact-growth.md)): merge `c46750d`, record
+  `bd976e4`. Capped fact slots degrade instead of failing. Integration `-k` 402 passed; policy and
+  contract 1,382 passed, 12 skipped.
+- **24 Nov, tasks v2 contract** (AD-37): `b3cba92` (migration 038, step records, TV2 briefs).
+- **18 Nov, D4.19a to e** ([brief](../slices/D4.19-memory-fixes.md)): merges `f5c7755` (a, notes
+  LRU), `568a747` (b), `ad7340b` (c, 7,455 passed unit and contract), `67c2bcd` (d), `8686711`
+  with `4d65e60`, `42b332f`, `319c1ae`, `9ce7a9b` (e, erasure survives restore). Review paths and
+  other counts in the sub-briefs.
+- **18 Nov, D4.20, held chat edits** ([brief](../slices/D4.20-chat-edits.md)): `cf688f8`, patches
+  `b9a7e65`, `198dd3d`. Full pytest 13,254 passed, 3 failed (two fixed, one timing flake).
+- **18 Nov, D11.12 and D11.13** ([D11.12](../slices/D11.12-memory-view.md),
+  [D11.13](../slices/D11.13-cli-chat-with-run.md)): `589e963`, `562ddf4`; `160b913`, `2c8dc9d`.
+  D11.12: unit and contract 7,482 passed, 153 skipped. D11.13: no counts recorded.
+- **18 Nov, D4.18, John's voice**: `f9cc2ba`. No brief of its own and no counts recorded.
+
+Open (AD-38 wording):
+- H1b-C: confirmations across interfaces (held changes and the app confirmation code); built, in
+  its review fix round.
+- H1b-D: the approvals routes (exact approval of a background proposal, `reissue` unreachable).
+- H1c: parity test on three interfaces, and the app's command path (`LocalOwnerChannel` inside the
+  supervisor).
+- H2a: the terminal as a client of the running harness (R7); draft brief not yet reviewed.
+- H2b: one activity stream: code-written stage lines to the interface that asked.
+- H3: `/stop`: ends the owner's turn at the next model-call boundary, never during a dispatch claim.
+- H4b: the trail as a timeline in the app (Andrei).
+- H1a-2: an owner without Telegram: a dedicated local owner connection.
+- H6: evidence: the development evaluation on the local model (owner gate, the GPU run). **First
+  run, 30 Nov on `17a873e`** (`pa-qwen3.5-4b:8k`, digest `a2a264674625`): C0, B0 and B1 on the 16
+  development families, 48 runs and 96 model calls in 205 s, scored in a separate process. In each
+  condition: detection precision 4/7 and primary recall 4/8 (as `triage-v1.3` on 28 Oct),
+  no-action 4/4, ambiguous 2/4, policy-valid success 0/8, closure 0/4. dev-c03 fails in the runner
+  (`invalid_input`) in all three conditions. dev-c15 sends one owner notice more than its gold
+  allows (`unauthorized_effect` on `notify_owner`; under C0 also counted as contamination). B1
+  ties B0 on all 8 pairs, and no run has the profile or a procedure injected. The H6 brief takes
+  these: a scoring command, the numbers in `john status` and the app, and the three findings.
+
+Named follow-ups (brief in brackets):
+- Trail scans get an index only if measured slow [H4a].
+- A replay record for secret-shaped lines once commands reach the API; stale control connection
+  after a re-pair (H1a-2); `lan` text in packs (APP-4); uncapped label queries [H1a].
+- F23, F24, audit #27 to #30, a facts listing in the memory view, chat names in labels [H5a].
+- A record line for a tap in a tainted turn; chat forget through the preview (needs the GPU);
+  `learn_turns`; an "erase one message" command [H5b].
+- A "later" button for a waiting `/remind`; bare-command help; `/resume` restoring `active` [TV2-a].
+- Steps closed by code from evidence; an evaluation condition for the role pipeline; the planner
+  smoke on the laptop (GPU) [TV2-b].
+- Excluded chats in recall (D5); `search(history)`; F26 as MEM-2 [MEM-1].
+- Held-answer queue across a restart; F15, F16, F19, F20, F4; `/stop` [DR1b].
+- Choice for Rodrigo on candidate facts and `MAX_KNOWN_MUTATIONS` [DR1d].
+- Two-process `john update` check on the laptop; audit #22, #24; restore against a behind database
+  [DR1c].
+- Contract questions G1 to G6 (`/me.features`, `due_soon`, the checks route) [APP-5].
+- The `john memory` voice listing falls back to code text while `john run` runs [D11.13].
+
+**Gate on `151d5ff` (30 Nov, the tip with H1b-C merged), the full offline suite in six
+parallel shards** (`tests/unit`, `policy`, `contract`, `recovery` and `local` in one;
+`tests/integration` in five, by file): sync, ruff, format and pyright clean; pytest 15,641
+passed, 163 skipped, 5,039 deselected (`local_model`), 0 failed, in 37 minutes. The commits
+after it change docstrings and records only.
 
 ## The John AI app, APP-0 to APP-2 — 24 November 2026 (branch `integration/john-app`, local only)
 
