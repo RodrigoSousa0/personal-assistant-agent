@@ -15,7 +15,7 @@ worktree. Nothing is pushed until the final gate.
 | Lane | Slices, in order | Notes |
 |---|---|---|
 | A, interfaces (AD-38) | H1c (command kind, three-interface parity, the app's command path) and H2a (the terminal as a client of the running harness) in parallel; then H2b (one activity stream); then H3 (`/stop`) | H2a's draft brief is reviewed and rebased on H1b first. H3 needs a GPU check |
-| B, learned workflows (AD-35) | D7.6a (contracts: records, migration 042, role cards, policy tests; orchestrator) → D7.6b (trace and draft) and D7.6c (run and check, reads) in parallel → D7.6d (changes) → D7.6e (upkeep, `/workflows`, evaluation families) | AD-35 section 11 binds every slice. GPU checks after D7.6b and D7.6c |
+| B, learned workflows (AD-35), **finished on 30 Nov** (Rodrigo: "finish ad-35 today") | D7.6a (contracts with the store, trace and runner interfaces; orchestrator) → D7.6b (trace and draft), D7.6c (run, check and change steps, with the old D7.6d merged in) and D7.6e (upkeep, `/workflows`, evaluation families) in parallel | AD-35 section 11 binds every slice. GPU checks after D7.6b and D7.6c |
 | C, evidence (H6) | H6-c (published report, `john status`, the app's status route) | The app screen shows it after APP-7 |
 | D, app | APP-7 (agent console, memory map, demo artifact; running) → APP-8 (the evaluation numbers and the trail timeline on screen, H4b's part) | |
 | E, owner without Telegram | H1a-2 (a dedicated local owner connection) | |
