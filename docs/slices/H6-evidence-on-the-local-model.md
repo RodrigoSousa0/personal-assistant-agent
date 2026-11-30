@@ -180,6 +180,11 @@ Branch `slice/h6a-eval-harness-truth`, base `ea4af47`. All tests are offline (sc
 - **Brief mismatch found:** the brief cites the specialist trigger set at `runner.py:1076`; it
   was at `runner.py:1086` (1076 is the `retrieval_profile=` argument of the same call). Nothing
   else differed.
+- **Fix round:** `score` verifies the development split against its committed `freeze.json`
+  first (`check_freeze`: `load_split` + `verify_freeze`); a mismatch is `invalid_input` naming
+  the family and part, with nothing printed or written. The `_earlier_revision_ids` docstring
+  says why the key is identity, and the `--development-dir` help says a relative path resolves
+  against the current folder.
 - **Follow-up:** a run record made before a3 keeps its stored provenance, so scoring the 30 Nov
   `runs.json` still shows C0 contaminated (1); only a new run clears it. dev-c15's
   `unauthorized_effect` is gone there (gold change).

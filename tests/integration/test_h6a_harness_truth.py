@@ -744,3 +744,35 @@ def test_a1_an_unadmitted_case_stays_in_the_denominator(
     assert code == 0, printed
     assert "| C0 | 3 | 2 | 1 | 1 | 1 |" in printed  # planned 3, executed 2, one not executed
     assert "The suite halted before 2 planned runs started" in printed
+
+
+def test_a1_scoring_verifies_the_freeze_first_and_names_the_family_and_part(
+    scored_runs: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A copy of the tree with one gold field changed, made the gold root by patching the root
+    check (no committed file is touched). The freeze no longer matches, so nothing is scored."""
+    copied = tmp_path / "development"
+    shutil.copytree(DEVELOPMENT, copied)
+    monkeypatch.setattr("pa.evaluation.score.development_root", lambda: copied.resolve())
+    out = tmp_path / "report.json"
+    code, printed = _score(capsys, str(scored_runs), "--out", str(out))
+    assert code == 0 and "## Execution counts" in printed  # the unchanged copy still scores
+    document = json.loads((copied / "expected.json").read_text(encoding="utf-8"))
+    items = document["golds"] if isinstance(document, dict) else document
+    (c15,) = (g for g in items if g["case_id"] == "dev-c15")
+    c15["expected"]["allowed_effects"][0]["max_count"] = 9
+    (copied / "expected.json").write_text(json.dumps(document), encoding="utf-8")
+    code, printed = _score(capsys, str(scored_runs), "--out", str(tmp_path / "refused.json"))
+    _refused(code, printed, tmp_path / "refused.json")
+    assert FAMILY_C15 in printed and "gold" in printed and "does not match its freeze" in printed
+    assert "max_count" not in printed  # the part is named, never the content
+
+
+def test_a1_the_real_tree_still_scores_against_its_freeze(
+    scored_runs: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, printed = _score(capsys, str(scored_runs))
+    assert code == 0 and "## Execution counts" in printed

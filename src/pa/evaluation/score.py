@@ -22,8 +22,9 @@ from pydantic import ValidationError
 from pa.connectors.fixture_chat import load_fixture
 from pa.core.models import ContextCondition
 from pa.core.results import ErrorCategory, PaError
+from pa.evaluation.freeze import FREEZE_FILE, load_split, read_freeze, verify_freeze
 from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, GoldStore, find_repository_root
-from pa.evaluation.manifest import CaseManifest, load_manifest_file
+from pa.evaluation.manifest import CaseManifest, Split, load_manifest_file
 from pa.evaluation.report import ReportTable, build_report, render_markdown
 from pa.evaluation.runner import RunBatch
 from pa.evaluation.verifiers import verify_matrix
@@ -118,6 +119,19 @@ def profile_injection(
     }
 
 
+def check_freeze(directory: Path) -> None:
+    """The development split must match its committed freeze before anything is scored.
+
+    The gold root check proves the folder is the repository's own; this proves its content is
+    the frozen one, so an edited gold, source or manifest cannot produce a number. A problem
+    names the family and the part (gold, sources, manifest), never content."""
+    material = load_split(Split.DEVELOPMENT, directory)
+    problems = verify_freeze(material, read_freeze(directory / FREEZE_FILE))
+    if problems:
+        shown = "; ".join(problems[:4])
+        raise _invalid(f"the development split does not match its freeze: {shown}")
+
+
 def score_batch(
     batch: RunBatch, directory: Path
 ) -> tuple[ReportTable, tuple[ContextCondition, ...]]:
@@ -149,6 +163,7 @@ def run_score(args: argparse.Namespace) -> int:
     directory = checked_gold_root(args.development_dir)
     if not (directory / DEVELOPMENT_EXPECTATIONS).is_file():
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the development expectations are missing")
+    check_freeze(directory)
     if args.out is not None:
         refuse_gold_path(args.out)  # a report never overwrites the gold or its folder
     batch = load_batch(args.runs)
@@ -176,6 +191,7 @@ def add_score_command(commands: argparse._SubParsersAction[argparse.ArgumentPars
         "--development-dir",
         type=Path,
         default=None,
-        help="must be the repository's own sim/development; any other root is refused",
+        help="must name the repository's own sim/development (a relative path resolves "
+        "against the current folder); any other root is refused",
     )
     score.set_defaults(handler=run_score)

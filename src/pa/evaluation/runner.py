@@ -528,7 +528,10 @@ def _earlier_revision_ids(
 
     An edit repeats its original's text, so the text audit finds the original in the edit's
     request and would call it history. It is the same message, so it is not: identity is the
-    owner, connection, provider message ID and conversation, never text similarity. A quoted
+    owner, connection, provider message ID and conversation, never text similarity. The key is
+    enough because `SourceEvent` identity is (owner, connection, provider_id, revision) and a
+    repeated delivery is the same event (`core/models.py`), so two events sharing (owner,
+    connection, provider_id, resource) are distinct revisions of one provider message. A quoted
     reply, a message with the same ID in another conversation, or an older message with the same
     words is a different message and stays historical."""
     triggers = {str(e.event_id): e for e in events if str(e.event_id) in trigger_ids}
