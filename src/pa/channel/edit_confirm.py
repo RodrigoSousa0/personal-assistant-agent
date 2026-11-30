@@ -437,6 +437,14 @@ def apply_edit(
         saved.append(object_line("saved", change.note.text, language))
         return saved
     if edit.kind is EditKind.NOTE_FORGET:
+        if not notes.records_forgets(ctx):
+            # Personal data is never forgotten without the deletion record: a restored backup
+            # would bring the note back. Same refusal as the clean chat forget.
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                "the erasure record could not be opened, so nothing was forgotten; "
+                "run john doctor to see why",
+            )
         # Read before the forget: the note's derivations go with it. The same record line the
         # clean chat forget writes (H5b), so the two paths tell the owner the same thing.
         offered = _offered_sources(ctx, store, notes, note.note_id)
@@ -485,6 +493,7 @@ class ChatEdits:
         *,
         digest: str | None = None,
         asked_in: OwnerInterface = OwnerInterface.TELEGRAM,
+        shown: bool = True,
     ) -> Issued:
         """`hold`, returning the item too (its opaque ID, for `discard`). One item per change: the
         subject names the kind and the target, not the digest, so a newer proposal for the same
@@ -497,6 +506,7 @@ class ChatEdits:
             subject=edit_subject(edit),
             asked_in=asked_in,
             turn_id=edit.turn_id,
+            shown=shown,
         )
 
     # --- the item layer: a change decided from any interface (H1b) ---
@@ -512,8 +522,11 @@ class ChatEdits:
     def decided(self, owner_id: str, item_id: str) -> Decided | None:
         return self._book.decided(owner_id, item_id)
 
-    def discard(self, owner_id: str, item_id: str) -> bool:
-        return self._book.discard(owner_id, item_id)
+    def mark_shown(self, owner_id: str, item_id: str, digest: str) -> bool:
+        return self._book.mark_shown(owner_id, item_id, digest)
+
+    def discard(self, owner_id: str, item_id: str, digest: str) -> bool:
+        return self._book.discard(owner_id, item_id, digest)
 
     def purge(self, owner_id: str, drop: Callable[[HeldItem[HeldEdit]], bool]) -> int:
         return self._book.purge(owner_id, drop)
@@ -624,10 +637,12 @@ def present_edit(
     now = clock.now()
     owner = str(ctx.owner_id)
     item_id: str | None = None
+    held_digest = edit.digest()
     asked = False
     try:
-        item = edits.hold_item(Binding(owner, EDIT_CHANNEL, adapter.chat_id), edit)
-        item_id, code = item.item_id, item.code
+        # Held but not listed: another interface sees it only once its notice is out.
+        item = edits.hold_item(Binding(owner, EDIT_CHANNEL, adapter.chat_id), edit, shown=False)
+        item_id, code, held_digest = item.item_id, item.code, edit.digest()
         notice = edit_notice(edit, language)
         payload = with_buttons(
             notify_owner_payload(
@@ -659,6 +674,7 @@ def present_edit(
         if sent.outcome is DispatchOutcome.KNOWN_NOT_SENT:
             return _not_done(ErrorCategory.KNOWN_NOT_SENT, language)
         asked = True
+        edits.mark_shown(owner, item_id, held_digest)
         return ConfirmationResult(
             ConfirmationStatus.ASKED, needs_confirmation_line(shown, language)
         )
@@ -666,7 +682,7 @@ def present_edit(
         return _not_done(exc.category, language)
     finally:
         if not asked and item_id is not None:
-            edits.discard(owner, item_id)
+            edits.discard(owner, item_id, held_digest)
 
 
 def prompt_edit(

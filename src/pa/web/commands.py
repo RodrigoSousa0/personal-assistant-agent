@@ -329,9 +329,9 @@ class SitesService:
         with self._lock:
             return self._book.decided(owner_id, item_id)
 
-    def discard_item(self, owner_id: str, item_id: str) -> bool:
+    def discard_item(self, owner_id: str, item_id: str, digest: str) -> bool:
         with self._lock:
-            return self._book.discard(owner_id, item_id)
+            return self._book.discard(owner_id, item_id, digest)
 
     def purge_items(self, owner_id: str, drop: Callable[[HeldItem[_Pending]], bool]) -> int:
         # The verdict may read the store, so it runs outside the service lock.

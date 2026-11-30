@@ -1,3 +1,4 @@
+# ruff: noqa: F811  (the imported `prepared` fixture is named again as a test parameter)
 """H1b-A: held changes are bound to the owner and the exact change, not to a channel (AD-38 R5.3).
 
 The edit book, the sites book, the disconnect book and the supervisor's app turns, over a real
@@ -46,6 +47,7 @@ from tests.integration.ask_support import put_event
 from tests.integration.chat_support import ChatRig, make_rig, owner_ctx
 from tests.integration.d6_support import CALENDAR_CONN, CONTROL_CHAT, CONTROL_CONN, OWNER
 from tests.integration.d6_support import ctx as d6_ctx
+from tests.integration.test_ask_john import Models, Prepared, ask_world, prepared  # noqa: F401  (the fixture)
 from tests.integration.test_chat_edits import own_task, state_of
 from tests.integration.test_interface_routing import Routing, app_id, put, reply_to, routing_rig
 from tests.integration.test_run_supervisor import OWNER as RUN_OWNER_ID
@@ -533,7 +535,7 @@ def test_a11_a_pa_error_after_the_hold_drops_the_item(
     edits = ChatEdits(rig.clock)
 
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
-        assert len(edits.held(OWNER_ID)) == 1  # held before the notice was proposed
+        assert edits.held(OWNER_ID) == ()  # held but not yet listed while the notice is in flight
         raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "no room")
 
     monkeypatch.setattr(ActionService, "propose", refuse)
@@ -1233,3 +1235,125 @@ def test_a13_without_a_process_service_a_reopen_forgets_the_request_as_before(
         second.close()
 
     assert state_in(db) == "active"  # the accepted limit of the standalone runner: fail closed
+
+
+# --- review fixes: the deletion record, discard by digest, hidden until shown --------------------
+
+
+def held_forget(rig: ChatRig) -> tuple[HeldEdit, str]:
+    from pa.channel.edit_confirm import note_revision
+
+    turn = owner_turn(rig)
+    note_id = rig.seed_note("Owner likes tea", turn.event_id)
+    note = next(n for n in rig.notes.list(rig.ctx) if n.note_id == note_id)
+    edit = HeldEdit(
+        kind=EditKind.NOTE_FORGET,
+        target=note_id,
+        revision=note_revision(note),
+        preview="Forget the note",
+        turn_id=turn.turn_id,
+        derived_from=(f"event:{turn.event_id}",),
+    )
+    return edit, note_id
+
+
+def test_a_held_note_forget_without_the_deletion_record_is_refused_on_the_tap_and_the_answer(
+    rig: ChatRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.memory.notes import OwnerNotes
+
+    monkeypatch.setattr(OwnerNotes, "records_forgets", lambda *_a, **_k: False)
+    edit, note_id = held_forget(rig)
+    edits = ChatEdits(rig.clock)
+    tapped = edits.hold_item(telegram_binding(rig), edit)
+    refused = edits.confirm(rig.ctx, rig.world.store, rig.clock, telegram_binding(rig), tapped.code)
+    assert not refused.applied
+    assert refused.line == not_done(ErrorCategory.SOURCE_UNAVAILABLE.value)
+    assert [n.note_id for n in rig.notes.list(rig.ctx)] == [note_id]
+
+    held = edits.hold_item(telegram_binding(rig), edit)
+    answered = edits.answer(
+        cli_ctx(),
+        rig.world.store,
+        rig.clock,
+        held.item_id,
+        edit.digest(),
+        decider="app",
+        approve=True,
+    )
+    assert not answered.applied
+    assert [n.note_id for n in rig.notes.list(rig.ctx)] == [note_id]
+    with pytest.raises(PaError) as caught:
+        from pa.channel.edit_confirm import apply_edit
+
+        apply_edit(rig.ctx, rig.world.store, rig.clock, edit)
+    assert "john doctor" in str(caught.value)
+
+
+def test_a_failed_first_notice_leaves_a_newer_proposal_that_reused_the_id(
+    rig: ChatRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turn = owner_turn(rig)
+    task = own_task(rig)
+    first = held_reschedule(rig, task, turn, days=5)
+    second = held_reschedule(rig, task, turn, days=9)
+    edits = ChatEdits(rig.clock)
+
+    def replaced_then_failed(*_a: Any, **_k: Any) -> Any:
+        edits.hold_item(telegram_binding(rig), second)  # E2 reuses E1's item ID
+        raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "no room")
+
+    monkeypatch.setattr(ActionService, "propose", replaced_then_failed)
+    result = present_edit(rig.ctx, rig.world.store, adapter_for(rig), rig.clock, edits, first)
+
+    assert result.status.value == "not_done"
+    assert [i.digest for i in edits.held(OWNER_ID)] == [second.digest()]
+
+
+def test_a_telegram_item_is_not_listed_while_its_notice_is_in_flight_and_a_failed_one_never_is(
+    rig: ChatRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turn = owner_turn(rig)
+    edits = ChatEdits(rig.clock)
+    original = ActionService.propose
+    seen: list[int] = []
+
+    def watching(self: ActionService, *args: Any, **kwargs: Any) -> Any:
+        seen.append(len(edits.held(OWNER_ID)))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(ActionService, "propose", watching)
+    ok = held_done(rig, own_task(rig, "A"), turn)
+    assert (
+        present_edit(rig.ctx, rig.world.store, adapter_for(rig), rig.clock, edits, ok).status.value
+        == "asked"
+    )
+    assert seen == [0]  # held, not yet listed, while the notice was proposed and sent
+    assert len(edits.held(OWNER_ID)) == 1  # listed once its notice was asked
+
+    failing = adapter_for(rig)
+    failing.refuse_next()
+    bad = held_done(rig, own_task(rig, "B"), turn)
+    assert (
+        present_edit(rig.ctx, rig.world.store, failing, rig.clock, edits, bad).status.value
+        == "not_done"
+    )
+    assert [i.digest for i in edits.held(OWNER_ID)] == [ok.digest()]  # the failed one never was
+
+
+@pytest.mark.anyio
+async def test_the_runtime_gives_every_reopened_channel_the_one_process_tools_service(
+    prepared: Prepared,
+) -> None:
+    world = ask_world(prepared, Models())
+    store = open_store(world.db)
+    try:
+        factory: Any = world.parts.owner_channel
+        first, second = factory(store), factory(store)  # the supervisor reopens the channel
+        assert first is not None and second is not None
+        assert first._loop._tools is second._loop._tools  # pyright: ignore[reportPrivateUsage]
+        first.close()
+        second.close()
+    finally:
+        store.close()
+        await world.close()

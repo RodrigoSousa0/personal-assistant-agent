@@ -213,8 +213,44 @@ def test_an_item_has_an_opaque_id_and_the_listing_never_shows_a_code_or_its_hash
         "s",
         OwnerInterface.TELEGRAM,
     )
-    shown = repr(subject._entries) + repr(item)
-    assert "ABCDEFGH" not in shown and "code_hash" not in shown
+    shown = repr(subject._entries) + repr(item) + repr(issued)
+    assert "ABCDEFGH" not in shown and "ABCD-EFGH" not in shown and "code_hash" not in shown
+
+
+def test_no_repr_shows_a_code_or_the_held_payload() -> None:
+    subject, _ = book(["ABCDEFGH"])
+    issued = subject.issue(OWNER, "owner private text", digest="d", subject="s")
+    (item,) = subject.held("synthetic_owner")
+    redeemed = subject.take("synthetic_owner", issued.item_id, "d", decider="app")
+
+    shown = repr(issued) + repr(item) + repr(redeemed) + repr(subject._entries)
+    assert "owner private text" not in shown and "ABCD" not in shown
+
+
+def test_a_discard_removes_only_the_proposal_with_that_digest() -> None:
+    subject, _ = book()
+    first = subject.issue(OWNER, "e1", digest="d1", subject="s")
+    subject.issue(OWNER, "e2", digest="d2", subject="s")  # replaces e1 under the same ID
+
+    assert subject.discard("synthetic_owner", first.item_id, "d1") is False
+    assert [i.payload for i in subject.held("synthetic_owner")] == ["e2"]
+    assert subject.discard("synthetic_owner", first.item_id, "d2") is True
+
+
+def test_an_unshown_item_is_neither_listed_nor_taken_until_it_is_marked_shown() -> None:
+    subject, _ = book()
+    issued = subject.issue(OWNER, "p", digest="d", subject="s", shown=False)
+
+    assert subject.held("synthetic_owner") == ()
+    with pytest.raises(PaError) as caught:
+        subject.take("synthetic_owner", issued.item_id, "d", decider="app")
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert subject.mark_shown("synthetic_owner", issued.item_id, "other") is False
+    assert subject.held("synthetic_owner") == ()
+    assert subject.mark_shown("synthetic_owner", issued.item_id, "d") is True
+    assert [i.item_id for i in subject.held("synthetic_owner")] == [issued.item_id]
+    # The channel's own code worked all along: the notice carries it.
+    assert subject.redeem(OWNER, issued.code).payload == "p"
 
 
 def test_take_decides_by_owner_and_digest_from_another_channel_and_the_code_then_fails() -> None:
@@ -319,9 +355,9 @@ def test_discard_drops_an_item_without_a_tombstone_and_purge_follows_its_verdict
     b = subject.issue(OWNER, "b", digest="d", subject="sb")
     c = subject.issue(OWNER, "c", digest="d", subject="sc")
 
-    assert subject.discard("synthetic_owner", a.item_id) is True
-    assert subject.discard("synthetic_owner", a.item_id) is False
-    assert subject.discard("synthetic_other", b.item_id) is False
+    assert subject.discard("synthetic_owner", a.item_id, "d") is True
+    assert subject.discard("synthetic_owner", a.item_id, "d") is False
+    assert subject.discard("synthetic_other", b.item_id, "d") is False
     assert subject.decided("synthetic_owner", a.item_id) is None
 
     assert subject.purge("synthetic_owner", lambda item: item.payload == "b") == 1

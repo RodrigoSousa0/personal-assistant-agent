@@ -120,8 +120,8 @@ class SkillUndos:
     def decided(self, owner_id: str, item_id: str) -> Decided | None:
         return self._book.decided(owner_id, item_id)
 
-    def discard(self, owner_id: str, item_id: str) -> bool:
-        return self._book.discard(owner_id, item_id)
+    def discard(self, owner_id: str, item_id: str, digest: str) -> bool:
+        return self._book.discard(owner_id, item_id, digest)
 
     def purge(self, owner_id: str, drop: Callable[[HeldItem[LearnedSkill]], bool]) -> int:
         return self._book.purge(owner_id, drop)

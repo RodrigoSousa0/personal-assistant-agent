@@ -1224,6 +1224,28 @@ re-trace result.
   8. The held-change tests drive `ChatEdits.answer`, `SitesService.take_item` and
      `ToolsService.take` directly; the app routes and the desk are H1b-C's.
 
+#### H1b-A review fixes (slice and security review: approve with patches)
+
+1. A held or tapped note forget now refuses with `SOURCE_UNAVAILABLE` ("run john doctor") when
+   `notes.records_forgets` is false, before any forget:
+   `test_a_held_note_forget_without_the_deletion_record_is_refused_on_the_tap_and_the_answer`.
+2. `discard(owner, item_id, digest)` removes only the proposal with that digest; `present_edit`
+   passes its own: `test_a_failed_first_notice_leaves_a_newer_proposal_that_reused_the_id`, unit
+   `test_a_discard_removes_only_the_proposal_with_that_digest`.
+3. A `shown` flag: `held` and `take` ignore an unshown item; `present_edit` holds with
+   `shown=False` and `mark_shown` (by digest) once `ASKED`; `hold` and the app hold are shown at
+   hold: `test_a_telegram_item_is_not_listed_while_its_notice_is_in_flight_and_a_failed_one_never_is`,
+   unit `test_an_unshown_item_is_neither_listed_nor_taken_until_it_is_marked_shown`.
+4. `Issued.code` and every `payload` (`_Entry`, `HeldItem`, `Redeemed`) are `repr=False`: unit
+   `test_no_repr_shows_a_code_or_the_held_payload` and the extended repr test.
+5. `test_the_runtime_gives_every_reopened_channel_the_one_process_tools_service` calls the real
+   `_runtime_parts` `owner_channel` factory twice and compares the loops' `ToolsService`.
+6. Traceability: `runtime.py`, `app.py` and `telegram.py` added; the stale clause trimmed.
+   `MAX_PENDING_PER_CHAT` stays (the existing unit tests import it). `_offered_sources` stays
+   duplicated in `edit_confirm.py` and `chat_tools.py`: sharing it needs a `chat_tools.py` edit.
+7. Accepted limit (F3): a newer proposal from another interface replaces the item for the same kind
+   and target (D11). The old Telegram buttons simply fail; the old code never applies the change.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

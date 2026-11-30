@@ -65,14 +65,14 @@ class Binding:
 
 @dataclass(frozen=True, slots=True)
 class Issued:
-    code: str  # display form, XXXX-XXXX
+    code: str = field(repr=False)  # display form, XXXX-XXXX; a secret, never in a repr or a log
     expires_at: datetime
     item_id: str = ""  # the opaque `cnf_` ID of the item; never derived from the code or digest
 
 
 @dataclass(frozen=True, slots=True)
 class Redeemed[T]:
-    payload: T
+    payload: T = field(repr=False)  # the held change may hold the owner's text
     digest: str
     subject: str
 
@@ -83,7 +83,7 @@ class HeldItem[T]:
     channel showed it, `asked_in` the interface that asked."""
 
     item_id: str
-    payload: T
+    payload: T = field(repr=False)
     digest: str
     subject: str
     asked_in: OwnerInterface
@@ -106,13 +106,14 @@ class Decided:
 class _Entry[T]:
     binding: Binding
     code_hash: bytes = field(repr=False)
-    payload: T
+    payload: T = field(repr=False)
     digest: str
     subject: str
     expires_at: datetime
     item_id: str
     asked_in: OwnerInterface
     turn_id: str = ""
+    shown: bool = True  # False while the notice that carries the code is still in flight
 
 
 def new_code() -> str:
@@ -166,12 +167,16 @@ class ConfirmationBook[T]:
         subject: str,
         asked_in: OwnerInterface = OwnerInterface.TELEGRAM,
         turn_id: str = "",
+        shown: bool = True,
     ) -> Issued:
         """Hold `payload` under a fresh code. A pending item of the same owner and `subject` (for
         example "add:docs.example.org"), from any interface, is replaced: the newer proposal keeps
-        the item's ID with its own digest, code and expiry, and the older code stops working."""
+        the item's ID with its own digest, code and expiry, and the older code stops working.
+
+        `shown=False` keeps the item out of `held` and `take` until `mark_shown`: a notice that is
+        still in flight, or that fails, must never be listed or decided from another interface."""
         with self._lock:
-            return self._issue(binding, payload, digest, subject, asked_in, turn_id)
+            return self._issue(binding, payload, digest, subject, asked_in, turn_id, shown)
 
     def _issue(
         self,
@@ -181,6 +186,7 @@ class ConfirmationBook[T]:
         subject: str,
         asked_in: OwnerInterface,
         turn_id: str,
+        shown: bool,
     ) -> Issued:
         now = self._clock.now()
         self._sweep(now)
@@ -214,6 +220,7 @@ class ConfirmationBook[T]:
                 item_id,
                 asked_in,
                 turn_id,
+                shown,
             )
         )
         return Issued(display(code), expires_at, item_id)
@@ -314,6 +321,7 @@ class ConfirmationBook[T]:
                     e
                     for e in self._entries
                     if e.binding.owner_id == owner_id
+                    and e.shown
                     and hmac.compare_digest(e.item_id.encode(), item_id.encode())
                 ),
                 None,
@@ -336,7 +344,7 @@ class ConfirmationBook[T]:
             return tuple(
                 self._view(e)
                 for e in self._entries
-                if e.binding.owner_id == owner_id and e.expires_at > at
+                if e.binding.owner_id == owner_id and e.shown and e.expires_at > at
             )
 
     def decided(self, owner_id: str, item_id: str) -> Decided | None:
@@ -347,13 +355,32 @@ class ConfirmationBook[T]:
             found = self._decided.get((owner_id, item_id))
             return None if found is None else found[0]
 
-    def discard(self, owner_id: str, item_id: str) -> bool:
-        """Drop an item without a decision (its notice was never shown). No tombstone."""
+    def mark_shown(self, owner_id: str, item_id: str, digest: str) -> bool:
+        """List the item: its notice was shown. Only the proposal that was held with this digest
+        is marked, so a newer proposal that reused the ID is not listed by an older notice."""
+        with self._lock:
+            for e in self._entries:
+                if (
+                    e.binding.owner_id == owner_id
+                    and e.item_id == item_id
+                    and hmac.compare_digest(e.digest.encode(), digest.encode())
+                ):
+                    e.shown = True
+                    return True
+            return False
+
+    def discard(self, owner_id: str, item_id: str, digest: str) -> bool:
+        """Drop an item without a decision (its notice was never shown). No tombstone. Only the
+        proposal with this digest goes: a newer proposal that reused the ID stays."""
         with self._lock:
             kept = [
                 e
                 for e in self._entries
-                if not (e.binding.owner_id == owner_id and e.item_id == item_id)
+                if not (
+                    e.binding.owner_id == owner_id
+                    and e.item_id == item_id
+                    and hmac.compare_digest(e.digest.encode(), digest.encode())
+                )
             ]
             dropped = len(kept) != len(self._entries)
             self._entries = kept
