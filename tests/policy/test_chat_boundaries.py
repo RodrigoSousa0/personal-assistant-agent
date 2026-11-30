@@ -58,6 +58,7 @@ CHAT_MODULES = (
     "ops/ask_compose.py",
     "ops/move_planner.py",
     "channel/confirmations.py",
+    "cli/harness_client.py",  # H2a: the terminal's client of the app API
     "channel/tap_handler.py",
     "channel/button_tap.py",
     "channel/reply_context.py",

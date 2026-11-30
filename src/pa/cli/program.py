@@ -50,6 +50,7 @@ from pa.channel.tools_commands import ToolsService
 from pa.channel.transport_language import cli_language
 from pa.cli import appearance, screens, voice
 from pa.cli.console import RichConsole
+from pa.cli.harness_client import HarnessClient
 from pa.cli.keyboard import KeyboardFactory, default_keyboard, interactive_ui, menus_enabled
 from pa.cli.lazy_ask import LazyCliAsk
 from pa.cli.lifecycle import LifecycleContext, run_uninstall, run_update
@@ -759,6 +760,7 @@ def open_world(
             available=control is not None,
             db_path=db,
             beside_run=_hosted(settings),
+            harness=HarnessClient(settings, db, clock=clock, language=lambda: cli_language()),
         )
         minimal = minimal_replies_setting(
             TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode, secrets=secrets)

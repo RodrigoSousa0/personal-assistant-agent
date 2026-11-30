@@ -20,6 +20,7 @@ from pa.ops.run_status import lock_is_held
 
 if TYPE_CHECKING:
     from pa.cli.ask import CliAsk
+    from pa.cli.harness_client import HarnessClient
 
 __all__ = ["MODEL_LOCK_NAME", "RUNNING_LINE", "SESSION_BUSY_LINE", "LazyCliAsk"]
 
@@ -47,7 +48,9 @@ class LazyCliAsk:
         available: bool,
         db_path: Path | None = None,
         beside_run: bool = False,
+        harness: HarnessClient | None = None,
     ) -> None:
+        self._harness = harness
         self._build = build
         self._available = available
         self._db = db_path
@@ -62,7 +65,10 @@ class LazyCliAsk:
         self, text: str, *, on_activity: Callable[[str, str | None], None] | None = None
     ) -> str:
         if self._db is not None and not self._beside_run and lock_is_held(self._db):
-            return RUNNING_LINE
+            # `john run` owns the model: ask it through the app API, never a second model (H2a).
+            if self._harness is None:
+                return RUNNING_LINE
+            return self._harness.answer(text, on_activity=on_activity)
         if self._real is None:
             try:
                 self._real = self._build()
@@ -86,6 +92,17 @@ class LazyCliAsk:
         first question."""
         return [] if self._real is None else self._real.confirm_pending()
 
+    def stop_waiting(self) -> None:
+        if self._harness is not None:
+            self._harness.stop_waiting()
+
+    def late_answers(self) -> list[str]:
+        return [] if self._harness is None else list(self._harness.late_answers())
+
     def close(self) -> None:
-        if self._real is not None:
-            self._real.close()
+        try:
+            if self._harness is not None:
+                self._harness.close()
+        finally:
+            if self._real is not None:
+                self._real.close()

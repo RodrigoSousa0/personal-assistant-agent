@@ -308,6 +308,17 @@ class LocalOwnerChannel:
         ask = self._ask
         return ask.confirm_pending() if isinstance(ask, ConfirmingAskPort) else []
 
+    def stop_waiting(self) -> None:
+        """Esc or Ctrl-C ended the wait: tell an ask path that waits on the app API."""
+        stop = getattr(self._ask, "stop_waiting", None)
+        if stop is not None:
+            stop()
+
+    def late_answers(self) -> list[str]:
+        """Answers of questions the owner stopped waiting for, read once."""
+        late = getattr(self._ask, "late_answers", None)
+        return [] if late is None else late()
+
     def _question(
         self, text: str, on_activity: Callable[[str, str | None], None] | None = None
     ) -> str:

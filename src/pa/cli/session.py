@@ -445,6 +445,8 @@ class Session:
         """Plain words go through the owner router like a Telegram message: a greeting gets the
         help text, a question the answer. The answer is model text: controls are stripped."""
         ui = self._ui
+        for late in self._s.channel.late_answers():  # an answer the owner stopped waiting for
+            ui.reply(late, self._s.clock.now())
         if ui.profile.screen_reader:
             ui.line(WORKING_LINE)  # no animation: one line, then the result (v2 section 5.4)
         try:
@@ -452,7 +454,10 @@ class Session:
                 f"Thinking{ui.glyphs.ellipsis}", hint=words.slow_first_answer(self._s.language)
             ):
                 result: LocalResult = self._answer(text)
-        except _Stopped:
+        except (_Stopped, KeyboardInterrupt) as stopped:
+            self._s.channel.stop_waiting()  # H2a: the question stays on the server
+            if isinstance(stopped, KeyboardInterrupt):
+                raise
             ui.note(Marker.SKIPPED, ("Stopped.", Role.BOLD), " John AI did not finish this answer.")
             return
         if result.refused:
