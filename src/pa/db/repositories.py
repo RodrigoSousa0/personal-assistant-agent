@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING
 from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
+    LOCAL_OWNER_CONNECTION_ID,
+    LOCAL_OWNER_PROVIDER,
     OWNER_COMMAND_PROVIDER_PREFIX,
     Connection,
     ConnectionState,
@@ -168,9 +170,12 @@ class ConnectionRepository:
         *,
         provider: str | None = None,
         include_forgotten: bool = False,
+        include_local: bool = False,
     ) -> tuple[Connection, ...]:
         """The owner's connections, oldest first. A consent flow reads the stored principal here
-        before it resumes anything. Forgotten ones are hidden unless asked for."""
+        before it resumes anything. Forgotten ones are hidden unless asked for. The local owner
+        connection (H1a-2) is the interface's identity, not a source, so it is hidden unless
+        `include_local` is set (doctor and the repository itself)."""
         sql = "SELECT * FROM connections WHERE owner_id = ?"
         params: list[str] = [ctx.owner_id]
         if provider is not None:
@@ -179,6 +184,9 @@ class ConnectionRepository:
         if not include_forgotten:
             sql += " AND state <> ?"
             params.append(ConnectionState.FORGOTTEN.value)
+        if not include_local:
+            sql += " AND provider <> ?"
+            params.append(LOCAL_OWNER_PROVIDER)
         with self._db.reader() as conn:
             rows = conn.execute(sql + " ORDER BY created_at, connection_id", params).fetchall()
         return tuple(connection_from_row(row) for row in rows)
@@ -198,6 +206,7 @@ class ConnectionRepository:
         generation can neither start nor commit its result (AD-3, plan 24.8): a worker still
         running one gets STALE_REVISION from `complete`. Setting the same state changes nothing.
         Forgetting also erases the connection's sources and their derivatives (migration 010).
+        The local owner connection (H1a-2) refuses any change (`permission_denied`).
 
         `expected` makes the change a compare-and-set on the stored state: an owner command
         that read "paused" must not resume a connection revoked in the meantime, so a
@@ -218,6 +227,16 @@ class ConnectionRepository:
             ).fetchone()
             if row is None:
                 raise PaError(ErrorCategory.INVALID_INPUT, "unknown connection")
+            if (
+                row["provider"] == LOCAL_OWNER_PROVIDER
+                or connection_id == LOCAL_OWNER_CONNECTION_ID
+            ) and row["state"] != state.value:
+                # Forgetting is terminal and erases owner-wide corpora; pausing or revoking would
+                # silence the app and the terminal. The interface identity never changes state.
+                raise PaError(
+                    ErrorCategory.PERMISSION_DENIED,
+                    "the local owner connection cannot change state",
+                )
             if (
                 row["state"] == ConnectionState.FORGOTTEN.value
                 and state is not ConnectionState.FORGOTTEN
