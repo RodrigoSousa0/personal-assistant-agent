@@ -8,7 +8,7 @@ paired contrasts as descriptive differences.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 from pa.core.models import ContextCondition
 from pa.evaluation.analysis import AnalysisResult, ContrastTable, PairedDifference, analyze
@@ -37,12 +37,25 @@ STATIC_LIMITATIONS = (
 )
 
 
+PROFILE_REASON = "profile not injected"
+PROCEDURE_REASON = "learned procedure not applied"
+CALLER_REASON = "left out by the caller"
+
+
+class UnreadyReason(EvalModel):
+    """Why one condition is shown for the record and kept out of every contrast."""
+
+    condition: ContextCondition
+    reasons: tuple[str, ...]
+
+
 class ReportTable(EvalModel):
     conditions: tuple[ConditionMetrics, ...]
     analysis: AnalysisResult
     limitations: tuple[str, ...]
     # Conditions shown for the record whose treatment was not applied: out of every contrast.
     unready: tuple[ContextCondition, ...] = ()
+    unready_reasons: tuple[UnreadyReason, ...] = ()
 
 
 def build_report(
@@ -52,19 +65,36 @@ def build_report(
     not_admitted: Sequence[str] = (),
     unready: Collection[ContextCondition] | None = None,
     runs: Sequence[CaseRun] = (),
+    profile_injected: Mapping[ContextCondition, bool] | None = None,
 ) -> ReportTable:
     """`unready` defaults to the conditions whose treatment is not applied today (the learned
     procedure has no injection seam): their rows are kept and flagged, and their verdicts take no
     part in any contrast, so B3 - C0 cannot credit a procedure that was never given. Pass `()`
     to include them on purpose. `runs`, when given, adds the conditions in which any run did not
     carry its treatment (`CaseRun.condition_ready`): one untreated run keeps the whole condition
-    out of the contrasts."""
+    out of the contrasts.
+
+    `profile_injected` says, per condition, whether any run of it really carried the frozen
+    profile (the runs' own record, `ConditionRecord.profile_injected`). When it is given, a
+    condition whose configuration asks for the profile and which has no such run is flagged with
+    the reason "profile not injected": B0 and B1 differ from C0 only by that profile, so a
+    contrast drawn from them would credit a treatment nobody gave. A condition with no runs
+    cannot count as injected. `None` means the caller did not assess the profile (the control
+    runner of `dev-report`), and nothing is flagged for it."""
     untreated = {run.condition for run in runs if not run.condition_ready}
-    flagged = (
-        tuple(c for c in conditions if not procedure_ready(config_for(c)) or c in untreated)
-        if unready is None
-        else tuple(c for c in conditions if c in unready)
-    )
+    reasons: dict[ContextCondition, list[str]] = {}
+    for c in conditions:
+        config = config_for(c)
+        if not procedure_ready(config) or c in untreated:
+            reasons.setdefault(c, []).append(PROCEDURE_REASON)
+        if profile_injected is not None and config.frozen_profile and not profile_injected.get(c):
+            reasons.setdefault(c, []).append(PROFILE_REASON)
+    if unready is None:
+        flagged = tuple(c for c in conditions if c in reasons)
+    else:
+        flagged = tuple(c for c in conditions if c in unready)
+        for c in flagged:
+            reasons.setdefault(c, [CALLER_REASON])
     computed = compute_all(verdicts, conditions)
     limitations: list[str] = list(STATIC_LIMITATIONS)
     if any(m.latency_unverified for m in computed.values()):
@@ -85,11 +115,22 @@ def build_report(
             + ". Their treatment was not applied, so they are excluded from every paired "
             "contrast; their rows are for the record only."
         )
+        limitations.append(
+            "Why: " + "; ".join(f"{c.value} ({', '.join(reasons[c])})" for c in flagged) + "."
+        )
+        if len(conditions) - len(flagged) < 2:
+            limitations.append(
+                "No paired contrast is drawn: fewer than two conditions carried their "
+                "treatment, so every contrast row is empty."
+            )
     return ReportTable(
         conditions=tuple(computed[c] for c in conditions),
         analysis=analyze([v for v in verdicts if v.condition not in flagged]),
         limitations=tuple(limitations),
         unready=flagged,
+        unready_reasons=tuple(
+            UnreadyReason(condition=c, reasons=tuple(reasons[c])) for c in flagged
+        ),
     )
 
 
