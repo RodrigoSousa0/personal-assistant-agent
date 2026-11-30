@@ -19,6 +19,7 @@ most 4 of them. A model that is down leaves the draft for a later pass.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -61,6 +62,7 @@ from pa.core.results import ErrorCategory, PaError
 if TYPE_CHECKING:
     from pa.action_workflows.idle import IdleDeps
 
+_LOG = logging.getLogger(__name__)
 MAX_PER_LOOK = 2
 MAX_CHOOSER_CALLS = 4
 _LATER = frozenset({ErrorCategory.SOURCE_UNAVAILABLE, ErrorCategory.RATE_LIMITED})
@@ -112,13 +114,23 @@ def recorded_inputs(workflow: ActionWorkflow, trace: ActionTrace) -> dict[str, s
 
 
 async def check_pass(deps: IdleDeps) -> PassReport:
-    reads = deps.index if isinstance(deps.index, CheckReads) else None
-    drafts = await deps.blocking(lambda: deps.store.list(deps.ctx, (ActionWorkflowState.DRAFT,)))
-    if not drafts:
-        return PassReport()
-    if reads is None:
-        return PassReport(unavailable=True)  # nothing can be replayed without a read source
+    ctx = deps.ctx
     settled = calls = 0
+    # A reads workflow left `checked` (an offer or the switch-on failed) is finished first.
+    checked = await deps.blocking(lambda: deps.store.list(ctx, (ActionWorkflowState.CHECKED,)))
+    stuck = [c for c in checked if c.workflow.effect_class is EffectClass.READS]
+    for stored in stuck[:MAX_PER_LOOK]:
+        source = stored.workflow.source_trace_id
+        trace = await deps.blocking(lambda s=source: deps.traces.get(ctx, s))
+        if trace is not None:
+            await _finish(deps, stored, trace)
+            settled += 1
+    reads = deps.index if isinstance(deps.index, CheckReads) else None
+    drafts = await deps.blocking(lambda: deps.store.list(ctx, (ActionWorkflowState.DRAFT,)))
+    if not drafts:
+        return PassReport(settled)
+    if reads is None:
+        return PassReport(settled, unavailable=True)  # nothing can be replayed without a source
     for stored in drafts[:MAX_PER_LOOK]:
         done, used, later = await _check_one(deps, reads, stored)
         calls += used
@@ -201,20 +213,30 @@ async def _pass(deps: IdleDeps, stored: StoredActionWorkflow, trace: ActionTrace
             reason="check_passed",
         )
     )
-    if checked.workflow.effect_class is EffectClass.READS:
-        on = await deps.blocking(
-            lambda: deps.lifecycle.activate(
-                ctx, checked, ActivationVia.AUTO_READS, expected_hash=checked.payload_hash
+    await _finish(deps, checked, trace)
+
+
+async def _finish(deps: IdleDeps, checked: StoredActionWorkflow, trace: ActionTrace) -> None:
+    """Tell the owner and, for a reads workflow, switch it on. A failure is logged by class and
+    leaves the workflow `checked`, so the next look finishes it. The Undo is offered before the
+    switch-on, so a workflow is never on with no way for the owner to undo it."""
+    ctx, asked, resource = deps.ctx, trace.interface, trace.resource_id
+    try:
+        if checked.workflow.effect_class is EffectClass.READS:
+            await deps.blocking(lambda: deps.offers.offer_undo(ctx, checked, asked, resource))
+            await deps.blocking(
+                lambda: deps.lifecycle.activate(
+                    ctx, checked, ActivationVia.AUTO_READS, expected_hash=checked.payload_hash
+                )
             )
+            return
+        held = await deps.blocking(
+            lambda: deps.offers.offer_switch_on(ctx, checked, asked, resource)
         )
-        await deps.blocking(
-            lambda: deps.offers.offer_undo(ctx, on, trace.interface, trace.resource_id)
-        )
-        return
-    asked, resource = trace.interface, trace.resource_id
-    held = await deps.blocking(lambda: deps.offers.offer_switch_on(ctx, checked, asked, resource))
-    if held.status is OfferStatus.UNAVAILABLE and deps.channel is not None:
-        chat = deps.channel.adapter.chat_id
-        await deps.blocking(
-            lambda: deps.offers.offer_switch_on(ctx, checked, OwnerInterface.TELEGRAM, chat)
-        )
+        if held.status is OfferStatus.UNAVAILABLE and deps.channel is not None:
+            chat = deps.channel.adapter.chat_id
+            await deps.blocking(
+                lambda: deps.offers.offer_switch_on(ctx, checked, OwnerInterface.TELEGRAM, chat)
+            )
+    except PaError as exc:
+        _LOG.warning("action workflow not finished (%s)", exc.category.value)

@@ -51,7 +51,7 @@ from pa.memory.agenda import AgendaReader
 from pa.memory.calendar_projection import local_day_start
 
 MAX_LINE_CHARS = 120
-READ_ONLY_TOOLS = frozenset({"calendar_read", "search", "offers"})
+READ_ONLY_TOOLS = frozenset({"calendar_read", "search"})
 
 BODIES: Mapping[StepTool | UseTarget, Callable[..., Awaitable[str]]] = {
     **{tool: TOOL_FUNCTIONS[tool.value] for tool in StepTool if tool.value in TOOL_FUNCTIONS},
@@ -133,7 +133,7 @@ class LiveInvoker:
             *(HeldRef(c.action_id, "calendar", -1) for c in state.confirmations[before.confirms :]),
             *(HeldRef(e.digest(), "edit", -1) for e in state.edits[before.edits :]),
         )
-        items, fields = ((), {}) if category else await self._offered(tool, args, before)
+        items, fields = ((), {}) if category else await self._offered(tool, args)
         return ToolOutcome(
             items=items,
             fields=fields,
@@ -145,7 +145,7 @@ class LiveInvoker:
         )
 
     async def _offered(
-        self, tool: StepTool | UseTarget, args: Mapping[str, InputValue], before: _Before
+        self, tool: StepTool | UseTarget, args: Mapping[str, InputValue]
     ) -> tuple[tuple[OfferedItem, ...], dict[ResultField, FieldValue]]:
         """What a read gave a later step to pick from: the events of the window the model was
         shown, or the tasks this call newly showed. Each is an ID and one cleaned line."""
@@ -161,9 +161,7 @@ class LiveInvoker:
             items = tuple(
                 self._item(alias, None)
                 for alias, entry in state.aliases.items()
-                if entry.ref.startswith("obligation:")
-                and entry.ref in state.supplied
-                and entry.ref not in before.supplied
+                if entry.ref.startswith("obligation:") and entry.ref in state.supplied
             )
         else:
             items = ()
@@ -204,7 +202,6 @@ class _Before:
         self.confirms = len(state.confirmations)
         self.edits = len(state.edits)
         self.tainted = state.tainted
-        self.supplied = set(state.supplied)
         self.effects = tuple(state.effects)
 
 

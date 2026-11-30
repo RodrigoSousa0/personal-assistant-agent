@@ -17,6 +17,8 @@ from pa.core.action_workflows import (
     EffectClass,
     InputRef,
     InputSlot,
+    PickedRef,
+    PickSpec,
     SlotType,
     StepTool,
 )
@@ -138,6 +140,7 @@ async def test_run_changes_holds_after_third_party_text_and_stops(lab: Lab) -> N
     assert len(result.confirmations) == 1  # the direct path's own hold, nothing the run added
     assert runs(lab) == [("held", "live")]
     assert "needs_confirmation" in script.shown[1]
+    assert "Do not call this tool again." in script.shown[1]  # the 4B model must not hold twice
     assert lab.rig.world.calendar.moves == 0  # nothing was sent: the owner has not said yes
 
 
@@ -276,25 +279,149 @@ async def test_workflow_tool_gate_a_name_the_pack_did_not_list_is_refused(lab: L
     assert runs(lab) == [] and lab.rig.world.calendar.moves == 0
 
 
-async def test_a_use_step_never_grants_the_flight_skill_to_the_turn(lab: Lab) -> None:
-    """Security fix: code does not add a skill to `loaded_skills`. A turn that never read the
-    flight skill gets the tool's own typed refusal, and the set is untouched afterwards."""
+def live_invoker(lab: Lab):
+    """The invoker of a live turn: a state with no skill loaded, as a turn that read none."""
+    from pydantic_ai import RunContext
     from pydantic_ai.models.test import TestModel
+    from pydantic_ai.usage import RunUsage
 
-    from pa.action_workflows.invoker import read_only_invoker
+    from pa.action_workflows.invoker import LiveInvoker
+    from pa.agents.chat_state import TurnState
+    from pa.agents.chat_tools import ToolDeps
+
+    state = TurnState(turn_id="t", message_id="m", sent_at=lab.rig.clock.now())
+    deps = ToolDeps(env=lab.rig.env, ctx=lab.rig.ctx, state=state, message="", message_event=None)
+    return LiveInvoker(RunContext(deps=deps, model=TestModel(), usage=RunUsage()))
+
+
+async def test_a_use_step_never_grants_the_flight_skill_to_the_live_turn(lab: Lab) -> None:
+    """Security fix: code does not add a skill to the live turn's `loaded_skills`. Without it the
+    tool's own typed refusal is the step's result; with it (loaded by the turn) the call goes on."""
     from pa.agents.chat_flights import SKILL
     from pa.core.action_workflows import UseTarget
     from pa.core.results import ErrorCategory
+
+    invoker = live_invoker(lab)
+
+    refused = await invoker.invoke(UseTarget.FLIGHT_OFFERS, {"task": "T1"})
+
+    assert refused.category is ErrorCategory.PERMISSION_DENIED
+    assert invoker.deps.state.loaded_skills == set()
+    invoker.deps.state.loaded_skills.add(SKILL)  # the turn itself read it
+    allowed = await invoker.invoke(UseTarget.FLIGHT_OFFERS, {"task": "T1"})
+    assert allowed.category is ErrorCategory.INVALID_INPUT  # got as far as the alias
+
+
+def test_the_check_pass_turn_made_by_code_is_read_only_and_never_has_the_flight_skill(
+    lab: Lab,
+) -> None:
+    """Security: the idle loop never makes a live read for a flight step. Its turn has no skill and
+    opens only the two read tools; the `use` step is compared with its recorded call instead."""
+    from pydantic_ai.models.test import TestModel
+
+    from pa.action_workflows.invoker import read_only_invoker
 
     invoker = read_only_invoker(
         lab.rig.env, lab.rig.ctx, sent_at=lab.rig.clock.now(), model=TestModel()
     )
     state = invoker.deps.state
+    assert state.loaded_skills == set() and state.limits.writes is False
+    assert state.allowed_tools == frozenset({"calendar_read", "search"})
 
-    refused = await invoker.invoke(UseTarget.FLIGHT_OFFERS, {"task": "T1"})
 
-    assert refused.category is ErrorCategory.PERMISSION_DENIED
-    assert state.loaded_skills == set()
-    state.loaded_skills.add(SKILL)  # the turn itself read it: now the tool gets as far as the alias
-    allowed = await invoker.invoke(UseTarget.FLIGHT_OFFERS, {"task": "T1"})
-    assert allowed.category is ErrorCategory.INVALID_INPUT
+def flight_workflow() -> ActionWorkflow:
+    from pa.core.action_workflows import UseTarget
+
+    return ActionWorkflow(
+        workflow_id="aw_flights",
+        version=1,
+        name="flight-options",
+        use_when="the owner asks for flight options",
+        steps=(
+            ActionStep(
+                index=0,
+                kind=ActionStepKind.CALL,
+                tool=StepTool.SEARCH,
+                args={"q": ConstValue(value="trip"), "scope": ConstValue(value="tasks")},
+            ),
+            ActionStep(index=1, kind=ActionStepKind.PICK, pick=PickSpec(from_step=0)),
+            ActionStep(
+                index=2,
+                kind=ActionStepKind.USE,
+                use=UseTarget.FLIGHT_OFFERS,
+                args={"task": PickedRef(step=1)},
+            ),
+        ),
+        effect_class=EffectClass.READS,
+        shape_hash=reads_workflow(shape="f").shape_hash,
+        source_trace_id="atr_flights",
+    )
+
+
+async def test_a_flight_workflow_runs_only_after_the_turn_loaded_the_skill(lab: Lab) -> None:
+    """A live run without the skill gets a fixed, code-written refusal and changes nothing; the
+    model loads the skill the normal way and calls again, and the same run completes."""
+    from pa.action_workflows.chat_tool import SKILL_FIRST
+    from pa.agents.chat_flights import SKILL
+
+    await lab.turn(RunScript([Call("task_create", {"title": "Trip to Lisbon"}), "added"]), "add it")
+    lab.activate(flight_workflow())
+    run = Call("workflow", {"name": "flight-options", "inputs": {}})
+
+    refused = RunScript([run, "I need the skill."])
+    first = await lab.turn(refused, "flight options please")
+
+    assert "needs: flights skill" in refused.shown[0]  # the pack line says so
+    assert SKILL_FIRST in refused.shown[1] and SKILL in SKILL_FIRST
+    assert runs(lab) == [] and first.state is not None
+    assert first.state.loaded_skills == set() and first.state.workflow_run is False
+
+    view = Call("skill", {"action": "view", "name": SKILL})
+    loaded = RunScript([view, run, "Nothing prepared yet."], choices=["T1"])
+    second = await lab.turn(loaded, "flight options please")
+
+    assert runs(lab) == [("completed", "live")]
+    assert second.state is not None and second.state.loaded_skills == {SKILL}  # by the model's view
+
+
+async def test_inputs_may_be_json_numbers_as_well_as_text(lab: Lab) -> None:
+    """The tool takes `{"days": 2}` as well as `{"days": "2"}`: a 4B model sends a number."""
+    wf = ActionWorkflow(
+        workflow_id="aw_span",
+        version=1,
+        name="what-is-on-for-days",
+        use_when="the owner asks what is on for some days",
+        inputs=(InputSlot(name="days", type=SlotType.INT),),
+        steps=(
+            ActionStep(
+                index=0,
+                kind=ActionStepKind.CALL,
+                tool=StepTool.CALENDAR_READ,
+                args={"day": ConstValue(value=DAY), "days": InputRef(name="days")},
+            ),
+        ),
+        effect_class=EffectClass.READS,
+        shape_hash=reads_workflow(shape="d").shape_hash,
+        source_trace_id="atr_span",
+    )
+    lab.activate(wf)
+
+    for given in (2, "2"):
+        call = Call("workflow", {"name": "what-is-on-for-days", "inputs": {"days": given}})
+        script = RunScript([call, "ok"])
+        await lab.turn(script, f"what is on for days {given}")
+        assert "ok: workflow done" in script.shown[1], given
+    assert [r[0] for r in runs(lab)] == ["completed", "completed"]
+
+
+async def test_the_chooser_calls_are_in_the_call_ledger(lab: Lab) -> None:
+    from datetime import UTC, datetime
+
+    from pa.core.action_workflows import ModelRole
+
+    lab.activate(changes_workflow())
+
+    await lab.turn(RunScript([RUN_MOVE, "Moved."], choices=["E1"]), "please move the event")
+
+    since = datetime(2026, 1, 1, tzinfo=UTC)
+    assert lab.workflows.model_calls_since(lab.rig.ctx, ModelRole.CHOOSER, since) == 1

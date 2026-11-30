@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from pa.agents.chat_context import untrusted
 from pa.agents.tokens import estimate_tokens
-from pa.core.action_workflows import StoredActionWorkflow
+from pa.core.action_workflows import ActionStepKind, StoredActionWorkflow, UseTarget
 from pa.core.models import TrustedContext
 
 if TYPE_CHECKING:
@@ -24,10 +24,19 @@ USE_WHEN_CHARS = (160, 80, 40)  # a long line is cut before a workflow is left o
 HEADER = "Workflows (the workflow tool runs one):"
 
 
+def needs_flight_skill(stored: StoredActionWorkflow) -> bool:
+    """A `use(flight_offers)` step reads stored offers, which the flight skill gates."""
+    return any(
+        s.kind is ActionStepKind.USE and s.use is UseTarget.FLIGHT_OFFERS
+        for s in stored.workflow.steps
+    )
+
+
 def _entry(stored: StoredActionWorkflow, limit: int) -> str:
     wf = stored.workflow
     inputs = ", ".join(f"{slot.name}:{slot.type.value}" for slot in wf.inputs)
-    return f"- {wf.name}({inputs}) {untrusted(wf.use_when, limit)}"
+    needs = " needs: flights skill" if needs_flight_skill(stored) else ""
+    return f"- {wf.name}({inputs}){needs} {untrusted(wf.use_when, limit)}"
 
 
 def _coverage(shown: int, total: int) -> str:

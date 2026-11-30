@@ -54,8 +54,12 @@ def compose_learned(
     builder = StyledBuilder()
     builder.add(f"{GEAR_GLYPH} ")
     builder.add(label("awf_learned", language), Mark.STRONG)
-    builder.add(f": {clean_preview(wf.name)} v{wf.version} ({wf.effect_class.value})")
-    builder.add(f" — {clean_preview(wf.use_when)}")
+    # The name and the use-when line are the model's words: code spans, so Telegram links no URL,
+    # mention or command in them.
+    builder.add(": ")
+    builder.add(clean_preview(wf.name), Mark.CODE)
+    builder.add(f" v{wf.version} ({wf.effect_class.value}) — ")
+    builder.add(clean_preview(wf.use_when), Mark.CODE)
     for step in wf.steps[:MAX_STEP_LINES]:
         what = step.tool.value if step.tool else step.use.value if step.use else step.kind.value
         builder.add(f"\n{step.index} {step.kind.value} {what}")

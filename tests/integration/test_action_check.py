@@ -40,9 +40,11 @@ from pa.core.action_workflows import (
     StepTool,
     TracedArg,
     TracedCall,
+    UseTarget,
 )
 from pa.core.clock import UtcDatetime
 from pa.core.models import OwnerInterface
+from pa.core.results import ErrorCategory, PaError
 from tests.action_run_support import READ, FakeInvoker
 from tests.action_workflow_support import NOW, World, changes_workflow, reads_workflow
 
@@ -96,13 +98,19 @@ def trace(
 class Reads(AwfIndex):
     """The index object that also gives the check its read source (`check.CheckReads`)."""
 
-    def __init__(self, world: World, outcome: ToolOutcome = READ) -> None:
+    def __init__(
+        self,
+        world: World,
+        outcome: ToolOutcome = READ,
+        extra: dict[StepTool | UseTarget, ToolOutcome] | None = None,
+    ) -> None:
         super().__init__(world.store, world.workflows, world.clock)
         self.invokers: list[FakeInvoker] = []
         self._outcome = outcome
+        self._extra = extra or {}
 
     def reader(self, ctx: Any, sent_at: UtcDatetime) -> FakeInvoker:
-        invoker = FakeInvoker({StepTool.CALENDAR_READ: self._outcome})
+        invoker = FakeInvoker({StepTool.CALENDAR_READ: self._outcome, **self._extra})
         self.invokers.append(invoker)
         return invoker
 
@@ -111,6 +119,7 @@ class Reads(AwfIndex):
 class SpyOffers:
     unavailable_for: set[OwnerInterface] = field(default_factory=lambda: {OwnerInterface.TERMINAL})
     undo: list[tuple[str, OwnerInterface, str]] = field(default_factory=list)
+    fail_undo: int = 0  # how many offers raise before one goes through
     switch_on: list[tuple[str, OwnerInterface, str]] = field(default_factory=list)
 
     def _result(self, asked_in: OwnerInterface) -> OfferResult:
@@ -120,6 +129,9 @@ class SpyOffers:
 
     def offer_undo(self, ctx: Any, stored: Any, asked_in: OwnerInterface, resource_id: str):
         self.undo.append((stored.workflow.name, asked_in, resource_id))
+        if self.fail_undo > 0:
+            self.fail_undo -= 1
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the desk is not available")
         return self._result(asked_in)
 
     def offer_switch_on(self, ctx: Any, stored: Any, asked_in: OwnerInterface, resource_id: str):
@@ -431,3 +443,109 @@ async def test_check_a_change_argument_whose_value_was_not_recorded_rejects_clos
     assert rig.state_of("aw_create") is ActionWorkflowState.REJECTED
     assert rig.reasons("aw_create")[-1] == "inputs_not_recorded"
     assert rig.offers.switch_on == [] and rig.offers.undo == []
+
+
+def reads_trace() -> ActionTrace:
+    return trace(
+        [
+            TracedCall(
+                index=0,
+                tool="calendar_read",
+                args=(
+                    TracedArg(
+                        name="day", binding_class=BindingClass.INPUT_DATE, value="2026-11-30"
+                    ),
+                ),
+                result_kind=ResultKind.ITEMS,
+            )
+        ],
+        trace_id="atr_one",
+    )
+
+
+async def test_check_an_offer_that_raises_is_finished_on_the_next_look(world: World) -> None:
+    """The Undo is offered before the switch-on, so a failing offer leaves the workflow `checked`
+    (never on with no Undo); the next look offers it again and switches it on."""
+    wf = reads_workflow()
+    world.traces.record(world.ctx, reads_trace())
+    world.draft(wf)
+    rig = rig_for(world)
+    rig.offers.fail_undo = 1
+
+    await check_pass(rig.deps())
+
+    assert rig.state_of(wf.workflow_id) is ActionWorkflowState.CHECKED
+    assert len(rig.offers.undo) == 1
+
+    again = await check_pass(rig.deps())
+
+    assert rig.state_of(wf.workflow_id) is ActionWorkflowState.ACTIVE
+    assert len(rig.offers.undo) == 2 and again.count == 1
+
+
+def flight_workflow() -> ActionWorkflow:
+    from pa.core.action_workflows import PickedRef, PickSpec
+
+    return ActionWorkflow(
+        workflow_id="aw_flights",
+        version=1,
+        name="flight-options",
+        use_when="the owner asks for flight options",
+        steps=(
+            ActionStep(
+                index=0,
+                kind=ActionStepKind.CALL,
+                tool=StepTool.SEARCH,
+                args={"q": ConstValue(value="trip"), "scope": ConstValue(value="tasks")},
+            ),
+            ActionStep(index=1, kind=ActionStepKind.PICK, pick=PickSpec(from_step=0)),
+            ActionStep(
+                index=2,
+                kind=ActionStepKind.USE,
+                use=UseTarget.FLIGHT_OFFERS,
+                args={"task": PickedRef(step=1)},
+            ),
+        ),
+        effect_class=EffectClass.READS,
+        shape_hash=reads_workflow(shape="f").shape_hash,
+        source_trace_id="atr_flights",
+    )
+
+
+async def test_check_a_flight_workflow_passes_and_comes_on(world: World) -> None:
+    """A `use(flight_offers)` step is compared with its recorded call and never executed by the
+    check: the idle loop makes no live offers read (the spy sees only the search)."""
+    from pa.action_workflows.runner import OfferedItem
+
+    search = ToolOutcome(items=(OfferedItem("T1", "Trip to Lisbon", {}),))
+    calls = [
+        TracedCall(
+            index=0,
+            tool="search",
+            args=(
+                TracedArg(name="q", binding_class=BindingClass.CONST, value="trip"),
+                TracedArg(name="scope", binding_class=BindingClass.CONST, value="tasks"),
+            ),
+            result_kind=ResultKind.ITEMS,
+            offered_ids=("T1",),
+            chosen_id="T1",
+        ),
+        TracedCall(
+            index=1,
+            tool="offers",
+            args=(TracedArg(name="task", binding_class=BindingClass.RESULT_ID),),
+            result_kind=ResultKind.TEXT,
+        ),
+    ]
+    world.traces.record(world.ctx, trace(calls, trace_id="atr_flights"))
+    world.draft(flight_workflow())
+    rig = rig_for(world, "T1")
+    rig.index = Reads(
+        world, extra={StepTool.SEARCH: search, UseTarget.FLIGHT_OFFERS: ToolOutcome()}
+    )
+
+    await check_pass(rig.deps())
+
+    assert rig.state_of("aw_flights") is ActionWorkflowState.ACTIVE
+    assert [t for inv in rig.invokers() for t in inv.tools] == [StepTool.SEARCH]  # no `offers`
+    assert rig.offers.undo == [("flight-options", OwnerInterface.TELEGRAM, "chat_1")]

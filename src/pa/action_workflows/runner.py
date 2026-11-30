@@ -274,6 +274,12 @@ def _specs_of(step: ActionStep) -> Mapping[str, ArgSpec]:
     raise ValueError("a call, change or use step names a tool")
 
 
+# The name the chat trace gives the call a `use` step stands for.
+_TRACED_USE_NAMES: Mapping[UseTarget | None, set[str]] = {
+    UseTarget.FLIGHT_OFFERS: {"offers", "flight_offers"}
+}
+
+
 def unrecorded_args(step: ActionStep, recorded: TracedCall) -> list[str]:
     """The non-ID arguments of a recorded call whose value was not kept. An ID is compared through
     the pick; any other argument that cannot be compared leaves the step unverifiable."""
@@ -290,8 +296,8 @@ def _recorded_matches(
 ) -> bool:
     """Fails closed: a step with an argument whose recorded value is missing never matches, so an
     empty digest can never be compared with an empty digest."""
-    name = step.tool.value if step.tool is not None else step.use
-    if recorded is None or recorded.tool != name:
+    names = {step.tool.value} if step.tool is not None else _TRACED_USE_NAMES.get(step.use, set())
+    if recorded is None or recorded.tool not in names:
         return False
     if set(rendered) != {a.name for a in recorded.args} or unrecorded_args(step, recorded):
         return False
@@ -429,7 +435,11 @@ class StepRunner:
                 category = exc.category if isinstance(exc, PaError) else ErrorCategory.INVALID_INPUT
                 done.append(StepResult(step.index, kind, StepOutcome.FAILED, category))
                 return end(RunStatus.FAILED, category)
-            if dry and (kind is ActionStepKind.CHANGE or tool is StepTool.WEB_SEARCH):
+            # A dry run reads (calendar, search) but never runs a change, a web search or a use
+            # step: those are compared with their recorded call and nothing is executed.
+            if dry and (
+                kind in (ActionStepKind.CHANGE, ActionStepKind.USE) or tool is StepTool.WEB_SEARCH
+            ):
                 matched = _recorded_matches(step, args, record)
                 outcome_kind = StepOutcome.OK if matched else StepOutcome.MISMATCH
                 done.append(StepResult(step.index, kind, outcome_kind))

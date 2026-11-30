@@ -19,15 +19,22 @@ from pydantic_ai import RunContext, Tool
 from pydantic_ai.tools import ToolDefinition
 
 from pa.action_workflows.invoker import LiveInvoker, typed_inputs
+from pa.action_workflows.pack import needs_flight_skill
 from pa.action_workflows.runner import RunMode, RunRecord, RunRequest, RunResult, RunStatus
 from pa.action_workflows.store import WorkflowSignal
+from pa.agents.chat_flights import SKILL as FLIGHT_SKILL
 from pa.agents.chat_tools import ToolDeps, clip_lines, data_block, guarded, slim_schema
 from pa.channel.result_lines import object_line
-from pa.core.action_workflows import ActionWorkflowState, SignalKind
+from pa.core.action_workflows import ActionWorkflowState, ModelRole, SignalKind
 from pa.core.results import ErrorCategory, PaError
 
 logger = logging.getLogger(__name__)
 TOOL_NAME = "workflow"
+# Fixed, code-written: no model or owner text. The model reads the skill, then calls again.
+SKILL_FIRST = (
+    f"read the {FLIGHT_SKILL} skill first (skill view {FLIGHT_SKILL}),"
+    " then call this workflow again"
+)
 DESCRIPTION = "Run saved workflow."
 _SIGNALS = {
     RunStatus.AMBIGUOUS: SignalKind.PICK_AMBIGUOUS,
@@ -36,7 +43,7 @@ _SIGNALS = {
 }
 
 
-async def workflow(ctx: RunContext[ToolDeps], name: str, inputs: dict[str, str]) -> str:
+async def workflow(ctx: RunContext[ToolDeps], name: str, inputs: dict[str, str | int]) -> str:
     deps = ctx.deps
     args: dict[str, object] = {"n": name, "i": sorted(inputs.items())}
 
@@ -52,6 +59,9 @@ async def workflow(ctx: RunContext[ToolDeps], name: str, inputs: dict[str, str])
         if len(found) != 1 or found[0].state is not ActionWorkflowState.ACTIVE:
             raise PaError(ErrorCategory.INVALID_INPUT, "no one active workflow has that name")
         stored = found[0]
+        if needs_flight_skill(stored) and FLIGHT_SKILL not in state.loaded_skills:
+            # Code never grants a skill to the live turn: the model loads it and calls again.
+            raise PaError(ErrorCategory.PERMISSION_DENIED, SKILL_FIRST)
         typed = typed_inputs(stored.workflow, inputs, state.sent_at)
         invoker = LiveInvoker(ctx)
         result = await services.runner.run(
@@ -99,6 +109,9 @@ def _record(deps: ToolDeps, workflow_id: str, version: int, result: RunResult) -
         ),
     )
     services.store.touch_used(deps.ctx, workflow_id, version)
+    outcome = "failed" if result.category is not None else "ok"
+    for _ in range(result.model_calls):
+        services.store.record_model_call(deps.ctx, ModelRole.CHOOSER, outcome)
     kind = _SIGNALS.get(result.status)
     if kind is not None:
         services.store.record_signal(
@@ -120,7 +133,10 @@ def _answer(deps: ToolDeps, result: RunResult, texts: list[str]) -> str:
         case RunStatus.STOPPED_BEFORE_EFFECT:
             return f"{shown}\nstopped: workflow ends before its effect; nothing was done".strip()
         case RunStatus.HELD:
-            return f"{shown}\nneeds_confirmation: workflow stopped at step {step}".strip()
+            return (
+                f"{shown}\nneeds_confirmation: workflow stopped at step {step}; the owner is"
+                " asked to confirm; nothing has changed yet. Do not call this tool again."
+            ).strip()
         case RunStatus.AMBIGUOUS:
             options = data_block(deps, "workflow", "\n".join(result.lines))
             return f"ambiguous: workflow stopped at step {step}; ask the owner which one\n{options}"

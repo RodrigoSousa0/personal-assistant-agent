@@ -232,3 +232,18 @@ def test_pack_a_long_use_when_is_cut_rather_than_leaving_the_workflow_out(world:
 
     assert turn.listed_workflows == ("day-1",)
     assert estimate_tokens("\n".join(lines)) <= SHARES["workflows"]
+
+
+def test_the_learned_notice_marks_the_models_name_and_use_when_as_code() -> None:
+    """Telegram links a URL, a mention or a command in plain text; a code span is not linked."""
+    from tests.action_run_support import stored
+
+    from pa.channel.action_workflow_notices import compose_learned
+    from pa.channel.owner_text import Mark
+
+    wf = reads_workflow().model_copy(update={"use_when": "see https://x.example @owner /start"})
+
+    notice = compose_learned(stored(wf))
+
+    coded = {notice.text[s.start : s.end] for s in notice.spans if s.mark is Mark.CODE}
+    assert {wf.name, wf.use_when} <= coded
