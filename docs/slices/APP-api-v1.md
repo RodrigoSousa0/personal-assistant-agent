@@ -462,7 +462,7 @@ interfaces, proven by the parity test (H1c), except for the two named exceptions
   record keeps no text). If the first run was refused, the replay is that refusal with
   `"repeated": true`; a refusal given fresh always has `"repeated": false`.
 - **A `lan` session** (S1) runs only commands whose parsed kind is in the read-only set (the
-  listings and views: `/tasks`, `/why`, `/inbox`, `/status`, `/sources`, `/skills` and `/sites`
+  listings and views: `/tasks`, `/why`, `/plan`, `/memory`, `/status`, `/sources`, `/skills` and `/sites`
   without a subcommand, `/help`). Any other command answers `403 permission_denied`,
   `lan_read_only`. The set is a fixed list of router kinds, and an unlisted kind is refused.
 - A reply that would carry a one-use code carries none. `/sites add` and `/sites remove` make a
@@ -495,15 +495,16 @@ interfaces, proven by the parity test (H1c), except for the two named exceptions
     - `/sources disconnect <source>` makes a `source_disconnect` item.
   - **By name** (S2): the commands that widen or erase without a book code in Telegram. Each makes a
     `command` item:
-    - `/forget chat confirm`;
+    - `/forget chat confirm`, `/memory forget <id> confirm` and `/memory forget <id> messages
+      confirm` (they erase; H1b D4, H1c);
     - `/skills enable <name>` and `/skills learning on`;
     - `/sites refresh`;
     - `/sources include-sender <sender>` (it widens what John reads again).
   - **Refused by step 5:** `/sites confirm <code>` and `/sources confirm <code>`, which carry a book
     code.
   - **Not held, and run at once in a `loopback` session:** commands whose Telegram flow runs at once
-    without a book code and that only narrow, view or keep. These are `/memory forget`, `/memory
-    pin` and `/memory unpin` (a forget still needs the deletion manifest), `/sources exclude-sender`,
+    without a book code and that only narrow, view or keep. These are the forget previews (`/memory
+    forget <id>`, `... messages`), `/memory pin` and `/memory unpin`, `/sources exclude-sender`,
     `/sources test`, `/sources connect` (it only answers how to connect), `/mcp disable` and
     `/mcp off`. `/mcp add`, `enable`, `on`, `review`, `try` and `forget` keep the router's own
     answer: they happen only in the terminal (AD-29).

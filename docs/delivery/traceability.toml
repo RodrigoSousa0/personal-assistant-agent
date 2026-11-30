@@ -1269,8 +1269,10 @@ gap = "AD-38 H1b, brief docs/slices/H1b-confirmations-across-interfaces.md, S0 (
 
 [tasks."H1c"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
-status = "not_started"
-gap = "AD-38 H1c not started: the command parity test covers Telegram and the terminal only, and the app's command path (LocalOwnerChannel inside the supervisor, behind POST /api/v1/chat/messages) does not exist."
+status = "fixture_done"
+code = ["src/pa/channel/held_commands.py", "src/pa/channel/api_commands.py", "src/pa/channel/held_changes.py", "src/pa/cli/local_channel.py", "src/pa/appserver/chat.py"]
+tests = ["tests/integration/test_command_routes.py", "tests/integration/test_command_parity.py"]
+gap = "AD-38 H1c, branch slice/h1c-commands: every router command runs in an app or terminal API session through the supervisor's one CommandRunner (a LocalOwnerChannel per interface, durable replay store keyed on the transport ID), decided on router types by held_commands.behaviour: run, propose (the desk item ID, never the book code), hold as a command item (forget chat/note/messages confirms, skills enable and learning on, sites refresh, include-sender; code kind) or refuse; a lan session runs only the fixed read-only set; the held command runs once through the desk with an app code and an erasing one sweeps the desk at once. Commands need no Telegram pairing. NOT DONE: the terminal client that prints and reads back the app code (H2a part D); held items still do not survive a restart; a replay after a restart answers repeated with permission_denied and no text."
 
 [tasks."H2a"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"

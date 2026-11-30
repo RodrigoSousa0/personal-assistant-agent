@@ -77,7 +77,9 @@ from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.agents.skill_learner import LearnerState, run_skill_learner_pass
 from pa.agents.voice import VoiceWriter
+from pa.channel.api_commands import CommandRunner
 from pa.channel.briefing import BriefingOutcome, deliver_briefing, seconds_until_window
+from pa.channel.commands import ConversationCommands
 from pa.channel.confirmations import (
     ConfirmationPort,
     ConfirmationRequest,
@@ -963,6 +965,7 @@ class Supervisor:
         self._honing_state = HoningState()
         self._sites: SitesService | None = None
         self._desk: ConfirmationDesk | None = None
+        self._command_runner: CommandRunner | None = None
         self._web: WebServices | None = None
         # One chat agent per (control connection, chat) a turn carries: the Telegram chat, the
         # app's resource, the terminal's. All are built from the one `ChatParts` (AD-38 R1) and
@@ -1513,11 +1516,14 @@ class Supervisor:
         from pa.appserver.chat import ChatDeps
 
         ask = self._ask
-        if ask is None:
+        commands = self.command_runner()
+        if ask is None and commands is None:
             return None
         s = self._settings
+        # Commands need neither a paired Telegram channel nor a model (AD-38 H1c): without an ask
+        # path the routes still run them, and a question answers `no_ask`.
         return ChatDeps(
-            log=ask.log,
+            log=ask.log if ask is not None else ConversationLog(self.store, self._clock),
             store=self.store,
             ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
             clock=self._clock,
@@ -1529,9 +1535,37 @@ class Supervisor:
             per_hour=s.ask_rate_per_hour,
             cap_window=ASK_WINDOW,
             queue_window=EXPIRED_REPLY_WINDOW,
-            stale_after=ask.stale_after,
+            stale_after=ask.stale_after if ask is not None else ASK_STALE_AFTER,
             expired_after=EXPIRED_REPLY_WINDOW,
+            ask_wired=ask is not None,
+            commands=commands,
         )
+
+    def command_runner(self) -> CommandRunner | None:
+        """The process's one command runner, over the desk's own sites, tools and held commands
+        (None without a desk). It is the only way a command line of the app or the terminal API
+        runs, and the desk's applier for a held command."""
+        desk = self._desk
+        if desk is None:
+            return None
+        if self._command_runner is None:
+            ask = self._ask
+
+            def connection() -> ConnectionId | None:
+                found = self.interface_connection()
+                return found.connection_id if found.state.value == "ok" else None
+
+            self._command_runner = CommandRunner(
+                self.store,
+                self._owner,
+                self._clock,
+                self._settings.mode,
+                desk=desk,
+                conversation=(None if ask is None else ConversationCommands(ask.log, ask.profile)),
+                connection=connection,
+                owner_entity=lambda: None if ask is None else ask.profile.owner_entity,
+            )
+        return self._command_runner
 
     def confirm_deps(self, chat: ChatDeps | None) -> ConfirmDeps | None:
         """What the app server's confirmation routes need (None without a desk, so the routes

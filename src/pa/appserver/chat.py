@@ -25,15 +25,23 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
+import anyio
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
 from pa.appserver.api import BlockingRunner, error_response, header_values, json_response
 from pa.appserver.auth import MAX_SESSIONS, SessionOrigin, Sessions, bearer_token
-from pa.channel.api_lines import LineKind, describe_line, mask_secrets, secret_shaped
+from pa.channel.api_lines import (
+    LineKind,
+    describe_line,
+    lan_may_run,
+    mask_secrets,
+    secret_shaped,
+)
 from pa.channel.commands import clean_line
 from pa.cli import voice
 from pa.core.clock import OWNER_TIMEZONE, Clock
@@ -67,8 +75,10 @@ DEFAULT_HISTORY = 20
 QUEUE_MAX = 5
 MAX_TURN_DIGITS = 18
 LANGUAGES = ("en", "pt")
-# The fixed sentences of a command line the server answers itself before H1c (AD-38 D7).
-LATER_UPDATE = "Commands from the app come in a later update. Use Telegram or the terminal for now."
+# A server built with no command runner answers a command with this fixed sentence (the
+# supervisor always wires one; a bare test server may not).
+COMMANDS_OFF = "Commands are not available here."
+WAIT_SECONDS = 5.0  # how long a duplicate post waits for the first one's outcome
 APPROVE_ON_CARD = "Approve it with the code on the approval card."
 _ZONE = ZoneInfo(OWNER_TIMEZONE)
 _LOWER_HEX = frozenset("0123456789abcdef")
@@ -108,10 +118,12 @@ class InterfaceConnection:
 @dataclass(frozen=True, slots=True)
 class _Record:
     digest: str
-    kind: str  # "question" or "command"
+    kind: str  # "question", "command" or "held"
     category: str | None
     turn_id: str | None
     at: datetime
+    executed: bool = False  # a command's first outcome
+    item_id: str | None = None  # a held command's desk item
 
 
 class ChatRecords:
@@ -177,6 +189,37 @@ class SessionRates:
         return len(self._times)
 
 
+class CommandResult(Protocol):
+    """What one command line came to (`pa.channel.api_commands.CommandOutcome` satisfies it). The
+    app server never imports the module that runs commands: it holds this port only."""
+
+    @property
+    def executed(self) -> bool: ...
+    @property
+    def category(self) -> str | None: ...
+    @property
+    def reply(self) -> str | None: ...
+    @property
+    def confirmation_id(self) -> str | None: ...
+    @property
+    def replayed(self) -> bool: ...
+
+
+class CommandPort(Protocol):
+    """The supervisor's one command runner (blocking: it reads and writes the store)."""
+
+    def run(
+        self,
+        line: str,
+        *,
+        interface: OwnerInterface,
+        origin: str,
+        message_id: str,
+        language: str | None,
+        minimal: bool,
+    ) -> CommandResult: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ChatDeps:
     """What the chat routes need, injected so a test needs no supervisor. `connection` and
@@ -198,6 +241,9 @@ class ChatDeps:
     stale_after: timedelta
     expired_after: timedelta
     ask_wired: bool = True
+    commands: CommandPort | None = None
+    # One flight per transport ID being run, so a duplicate post waits for the first (H1c).
+    flights: dict[str, anyio.Event] = field(default_factory=dict)
     records: ChatRecords = field(default_factory=ChatRecords)
     rates: SessionRates = field(default_factory=SessionRates)
 
@@ -504,6 +550,87 @@ def chat_routes(
             ),
         )
 
+    def held_reply(item_id: str, repeated: bool, reply: str | None = None) -> Response:
+        return json_response(
+            200,
+            _document(
+                {
+                    "schema": 1,
+                    "kind": "held",
+                    "confirmation_id": item_id,
+                    "repeated": repeated,
+                    "reply": None if repeated else reply,
+                }
+            ),
+        )
+
+    def replayed(seen: _Record) -> Response:
+        """A repeated command or held command, from the record: no text, never run again."""
+        if seen.kind == "held" and seen.item_id is not None:
+            return held_reply(seen.item_id, True)
+        return command_reply(seen.category, None, True, executed=seen.executed)
+
+    async def run_command(
+        text: str,
+        digest: str,
+        transport: str,
+        info_interface: OwnerInterface,
+        origin: str,
+        language: str | None,
+        secret: bool,
+    ) -> Response:
+        """Run one command line through the supervisor's runner. A second post of the same
+        transport ID waits for the first and answers `repeated`; a replay after a restart is
+        refused by the router's durable store and answers `repeated` too."""
+        runner = d.commands
+        if runner is None:
+            return command_reply("source_unavailable", COMMANDS_OFF, False)
+        flight = d.flights.get(transport)
+        if flight is not None:
+            with anyio.move_on_after(WAIT_SECONDS):
+                await flight.wait()
+            first = d.records.get(transport, d.clock.now())
+            if first is not None and first.digest == digest:
+                return replayed(first)
+            return command_reply("permission_denied", None, True)
+        mine = anyio.Event()
+        d.flights[transport] = mine
+        try:
+            outcome = await blocking(
+                lambda: runner.run(
+                    text,
+                    interface=info_interface,
+                    origin=origin,
+                    message_id=transport,
+                    language=language,
+                    minimal=d.minimal(),
+                )
+            )
+        finally:
+            d.flights.pop(transport, None)
+            mine.set()
+        now = d.clock.now()
+        if outcome.replayed:
+            if not secret:
+                d.records.put(
+                    transport, _Record(digest, "command", "permission_denied", None, now, False)
+                )
+            return command_reply("permission_denied", None, True)
+        if outcome.confirmation_id is not None:
+            d.records.put(
+                transport,
+                _Record(digest, "held", None, None, now, False, outcome.confirmation_id),
+            )
+            return held_reply(outcome.confirmation_id, False, outcome.reply)
+        if not secret:
+            # A terminal `/approve` is secret-shaped: no digest of its id, hash and nonce is kept
+            # in memory either, so its replay is the router's, and evaluated again.
+            d.records.put(
+                transport,
+                _Record(digest, "command", outcome.category, None, now, outcome.executed),
+            )
+        return command_reply(outcome.category, outcome.reply, False, executed=outcome.executed)
+
     async def post_message(request: Request) -> Response:
         try:
             return await _post(request)
@@ -533,6 +660,10 @@ def chat_routes(
         if parsed is None:
             return error_response(400, "bad_body")
         client_id, text, language = parsed
+        if info.origin is SessionOrigin.LAN and not lan_may_run(text, d.ctx.owner_id, d.clock):
+            # A phone on the home Wi-Fi changes nothing (S1): refused before any read, and before
+            # the runner, the router, the store and the desk are touched.
+            return error_response(403, "lan_read_only")
         transport = _transport_id(info.interface, info.origin, client_id)
         digest = _digest(text)
         # The replay: memory first, then the log through the control connection.
@@ -540,8 +671,8 @@ def chat_routes(
         if seen is not None:
             if seen.digest != digest:
                 return error_response(409, "ambiguous")
-            if seen.kind == "command":
-                return command_reply(seen.category, None, True)
+            if seen.kind in {"command", "held"}:
+                return replayed(seen)
         # A stored question's replay lasts as long as its turn, whatever the connection's state
         # is now: the record's turn ID first, then the log through the control connection.
         view = None
@@ -579,14 +710,21 @@ def chat_routes(
             return error_response(403, "secret_shaped")  # not stored, logged or recorded
         if verdict.kind is not LineKind.QUESTION:
             if verdict.refusal is not None:
-                category, reply = "invalid_input", verdict.refusal
-            else:
-                category, reply = "source_unavailable", LATER_UPDATE
-            if not secret_shaped(text):
-                # A terminal `/approve` is secret-shaped: no digest of its id, hash and nonce is
-                # kept in memory either, so its replay is evaluated again.
-                d.records.put(transport, _Record(digest, "command", category, None, now))
-            return command_reply(category, reply, False)
+                if not secret_shaped(text):
+                    d.records.put(
+                        transport,
+                        _Record(digest, "command", "invalid_input", None, now, False),
+                    )
+                return command_reply("invalid_input", verdict.refusal, False)
+            return await run_command(
+                text,
+                digest,
+                transport,
+                info.interface,
+                info.origin.value,
+                language,
+                secret_shaped(text),
+            )
         # A question: the checks that make a typed 503 of a store that cannot take it.
         if not d.ask_wired:
             return error_response(503, "no_ask")
