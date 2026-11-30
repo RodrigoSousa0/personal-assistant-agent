@@ -1,4 +1,4 @@
-# Slice H6 — evidence on the local model (draft, decisions open)
+# Slice H6 — evidence on the local model
 
 ## Brief
 
@@ -7,7 +7,7 @@
 | Package / tasks | AD-38 section 3, row H6: "the development evaluation on the local model (the conditions marked ready; the planner condition later), numbers in `john status` and the app". Plan 15.1 (splits; the run process never reads gold), 15.2 (metrics), D8/D9 harness ([D8-D9](D8-D9-evaluation-harness.md)) |
 | Human owner / reviewer | Rodrigo (integration owner; the GPU runs are his session's). Each part gets the three-layer review; H6-b also a security review (it changes what the specialist may output) |
 | Base | `d6141fc` of `integration/teacher-improvements`. The first run below is on `17a873e`; nothing between them touches `evaluation/`, `agents/runtime.py` or the templates |
-| Status | **Draft.** Measured, investigated, split. Rodrigo decides D1 to D4 before any part starts |
+| Status | Measured, investigated, split. **Rodrigo decided D1 to D4 on 30 Nov 2026: option A each, as recommended.** Test design and the readiness review come next |
 | Mode | fixture only for the code (`FunctionModel` / `TestModel`, scripted runners); the GPU runs are the orchestrator's, one at a time |
 
 **Goal (one sentence):** the development evaluation runs on the local model with no harness
@@ -78,9 +78,9 @@ learned procedure, so nothing warns that B0 and B1 lack their treatment. Recorde
 
 | Part | Branch | Paths | Starts after |
 |---|---|---|---|
-| **H6-a, harness truth** | `slice/h6a-eval-harness-truth` | `src/pa/evaluation/` (runner audit, report, a `score` command), `src/pa/cli/developer.py`, their tests | D3 decided |
-| **H6-b, the specialist cites what it was shown** | `slice/h6b-specialist-citations` | `src/pa/agents/runtime.py` (the specialist's per-call output schema), the specialist template, their tests | D4 decided; in parallel with H6-a |
-| **H6-c, the numbers where the owner looks** | `slice/h6c-numbers-in-status` | `src/pa/cli/views.py` (status), `src/pa/appserver/views.py` (status), the published report file, their tests | H1b-D merged (it touches `appserver/api.py`), D2 decided |
+| **H6-a, harness truth** | `slice/h6a-eval-harness-truth` | `src/pa/evaluation/` (runner audit, report, a `score` command), `src/pa/cli/developer.py`, `sim/development/expected.json` (dev-c15 only), `sim/development/README.md`, `sim/development/freeze.json` (the bump), their tests | the test design and the readiness review |
+| **H6-b, the specialist cites what it was shown** | `slice/h6b-specialist-citations` | `src/pa/agents/runtime.py` (the specialist's per-call output schema), the specialist template, their tests | the same; in parallel with H6-a (no shared path) |
+| **H6-c, the numbers where the owner looks** | `slice/h6c-numbers-in-status` | `src/pa/cli/views.py` (status), `src/pa/appserver/views.py` (status), the published report file, their tests | H1b-D merged (it touches `appserver/api.py`) and the new GPU run published |
 
 The orchestrator runs the development evaluation again on the local model after H6-a and H6-b
 merge, publishes the report (D2), and records it in the ledger.
@@ -100,6 +100,11 @@ merge, publishes the report (D2), and records it in the ledger.
   contamination, and a truly historical event still does (a negative test).
 - **a4. A rejected draft leaves a trace.** When the specialist's citations are refused, the run
   record keeps three counts (cited, shown, cited-and-shown); never text and never an ID.
+- **a5. A correction may tell the owner again (D1 A).** dev-c15's gold allows up to two
+  `notify_owner` effects; `sim/development/README.md` says why (a corrected time is news to the
+  owner); the family is re-frozen with an explicit `--bump` and `verify-freeze --split
+  development` passes. The dev-c15 replay with scripted models verifies with no
+  `unauthorized_effect`, and a third notice would still be one (a negative test).
 
 ### H6-b acceptance
 
@@ -122,7 +127,10 @@ merge, publishes the report (D2), and records it in the ledger.
   report, never model text; a malformed or missing report is a typed `source_unavailable`, never
   a crash or invented numbers.
 
-## Decisions for Rodrigo
+## Decisions (decided by Rodrigo, 30 Nov 2026: option A for each)
+
+H6-a carries D1 (a5) and D3 (a2); H6-b carries D4 (b1); H6-c carries D2 (the committed report).
+The frozen-profile wiring and fact seeding of D3 (B) become a named follow-up slice after H6.
 
 - **D1. A corrected obligation's second notice (finding 2).** (A, recommended) A correction may
   tell the owner again: dev-c15's gold allows up to two `notify_owner` effects, with a note in
