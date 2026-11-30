@@ -25,6 +25,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
 
 from pa.channel.commands import ConversationCommands
 from pa.channel.held_changes import CommandApplied, ConfirmationDesk
@@ -64,7 +65,7 @@ from pa.core.models import (
     RuntimeMode,
     TrustedContext,
 )
-from pa.core.results import ErrorCategory
+from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.memory.conversation import APP_CHAT_ID, CLI_CHAT_ID
 from pa.web.confirm import Binding
@@ -86,6 +87,18 @@ class CommandOutcome:
     reply: str | None
     confirmation_id: str | None = None
     replayed: bool = False
+
+
+class _ApiSeen:
+    """The router's replay key holds the control connection, which changes when Telegram is paired
+    or unpaired. An API line is keyed on its transport ID alone (`app:<id>`, `terminal:<id>`) behind
+    one fixed prefix, so a connection change never makes a replayed `client_id` look new."""
+
+    def __init__(self, inner: SeenMessageStore) -> None:
+        self._inner = inner
+
+    def add_if_new(self, key: str) -> bool:
+        return self._inner.add_if_new("api\x1f" + key.rsplit("\x1f", 1)[-1])
 
 
 class CommandRunner:
@@ -110,7 +123,9 @@ class CommandRunner:
         self._conversation = conversation
         self._connection = connection
         self._entity = owner_entity
-        self._seen = seen if seen is not None else DurableSeenMessages(store, owner, clock)
+        self._seen = _ApiSeen(
+            seen if seen is not None else DurableSeenMessages(store, owner, clock)
+        )
         self._channels: dict[tuple[str | None, OwnerInterface], LocalOwnerChannel] = {}
         self._lock = threading.Lock()
         desk.set_command_applier(self.apply_held)
@@ -180,13 +195,11 @@ class CommandRunner:
                 case Behaviour.REFUSE:
                     return LocalResult(_PERMISSION, ErrorCategory.PERMISSION_DENIED.value)
                 case Behaviour.HOLD:
-                    command = decision.held
-                    if command is None:
-                        return LocalResult(_PERMISSION, ErrorCategory.PERMISSION_DENIED.value)
+                    command = cast(HeldCommand, decision.held)  # a HOLD always names it
                     binding = Binding(str(self._owner), _BINDING_CHANNEL, self._chat_of(interface))
                     issued = self._desk.commands.hold(binding, command, interface)
                     return LocalResult(HELD_REPLY, kind=ReplyKind.COMMAND, item_id=issued.item_id)
-                case Behaviour.RUN | Behaviour.PROPOSE:
+                case _:
                     if (
                         minimal
                         and isinstance(routed, MemoryRequest)
@@ -194,7 +207,6 @@ class CommandRunner:
                     ):
                         return LocalResult(MEMORY_POINTER, kind=ReplyKind.MEMORY)
                     return None
-            return None
 
         result = channel.run(line, message_id=message_id, gate=gate, language=language)
         decision = chosen[0] if chosen else None
@@ -256,6 +268,8 @@ class CommandRunner:
                 return SitesRequest(SitesAction.REFRESH, argument, message)
             case HeldCommandKind.INCLUDE_SENDER:
                 return ToolsRequest(ToolsAction.INCLUDE_SENDER, command.argument, message)
+            case _:
+                raise PaError(ErrorCategory.INVALID_INPUT, "not a held command")
 
 
 __all__ = ["LAN_ORIGIN", "CommandOutcome", "CommandRunner"]

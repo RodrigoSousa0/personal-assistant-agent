@@ -243,7 +243,7 @@ class ChatDeps:
     ask_wired: bool = True
     commands: CommandPort | None = None
     # One flight per transport ID being run, so a duplicate post waits for the first (H1c).
-    flights: dict[str, anyio.Event] = field(default_factory=dict)
+    flights: dict[str, tuple[anyio.Event, str]] = field(default_factory=dict)
     records: ChatRecords = field(default_factory=ChatRecords)
     rates: SessionRates = field(default_factory=SessionRates)
 
@@ -587,14 +587,19 @@ def chat_routes(
             return command_reply("source_unavailable", COMMANDS_OFF, False)
         flight = d.flights.get(transport)
         if flight is not None:
-            with anyio.move_on_after(WAIT_SECONDS):
-                await flight.wait()
+            event, first_digest = flight
+            if first_digest != digest:
+                return error_response(409, "ambiguous")  # the same ID for other text
+            with anyio.move_on_after(WAIT_SECONDS) as waited:
+                await event.wait()
+            if waited.cancelled_caught:
+                return error_response(503, "busy")  # the first is still running: not a replay
             first = d.records.get(transport, d.clock.now())
             if first is not None and first.digest == digest:
                 return replayed(first)
             return command_reply("permission_denied", None, True)
         mine = anyio.Event()
-        d.flights[transport] = mine
+        d.flights[transport] = (mine, digest)
         try:
             outcome = await blocking(
                 lambda: runner.run(

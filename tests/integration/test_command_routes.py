@@ -901,6 +901,78 @@ async def test_c9_two_simultaneous_posts_run_once_over_fifty_rounds(
             assert len(calls) == round_ + 1
 
 
+def test_c9_a_replay_after_the_telegram_connection_changed_still_runs_once(
+    rig: CRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The router's replay key held the control connection: unpairing after a restart made the
+    same client_id look new and ran the command twice."""
+    calls = handler_calls(monkeypatch)
+    key = str(uuid.uuid4())
+    first = post(rig.client(), "/why obl_none", client_id=key).json()
+    assert first["repeated"] is False
+
+    rig.state["connection"] = None  # Telegram unpaired
+    restarted = rig.rebuild(records=ChatRecords(), flights={})
+    again = post(rig.client(app=restarted), "/why obl_none", client_id=key).json()
+
+    assert len(calls) == 1
+    assert again["repeated"] is True and again["reply"] is None
+
+
+class Blocking:
+    """A runner that holds the first call until released, so a duplicate arrives in flight."""
+
+    def __init__(self, inner: SpyRunner) -> None:
+        self.inner = inner
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def run(self, line: str, **kwargs: Any) -> Any:
+        self.entered.set()
+        assert self.release.wait(10)
+        return self.inner.run(line, **kwargs)
+
+
+@pytest.mark.anyio
+async def test_c9_an_in_flight_duplicate_with_other_text_is_409_and_a_slow_one_is_503_not_repeated(
+    rig: CRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.appserver import chat as chat_module
+
+    monkeypatch.setattr(chat_module, "WAIT_SECONDS", 0.3)
+    blocking = Blocking(rig.spy)
+    app = rig.rebuild(commands=blocking)
+    key = str(uuid.uuid4())
+    token = rig.sessions.open(interface=APP)
+    results: dict[str, httpx.Response] = {}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url=BASE,
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
+
+        async def send(name: str, text: str) -> None:
+            body = {"client_id": key, "text": text, "language": None}
+            results[name] = await client.post("/api/v1/chat/messages", json=body)
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(send, "first", "/why obl_none")
+            for _ in range(200):  # bounded wait for the first call to be in the runner
+                if blocking.entered.is_set():
+                    break
+                await anyio.sleep(0.01)
+            assert blocking.entered.is_set()
+            await send("other_text", "/status")
+            await send("slow", "/why obl_none")
+            blocking.release.set()
+
+    assert results["other_text"].status_code == 409
+    assert results["other_text"].json()["error"]["category"] == "ambiguous"
+    assert results["slow"].status_code == 503 and "repeated" not in results["slow"].text
+    assert results["first"].json()["repeated"] is False
+
+
 def test_c9_a_held_replay_returns_the_first_item_id_and_makes_no_second_item(rig: CRig) -> None:
     client = rig.client()
     key = str(uuid.uuid4())

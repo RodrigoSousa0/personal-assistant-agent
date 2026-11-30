@@ -437,11 +437,12 @@ The server handles a line in this order; the first step that answers ends it.
 |---|---|---|
 | 1 | the session's `POST` rate | 429 `rate_limited`, `session_rate` |
 | 2 | the body's shape | 400 `invalid_input` |
+| 2a | a **`lan`** session's line the router reads as a command outside the read-only set (checked on the parsed kind, before any read) | 403 `permission_denied`, `lan_read_only`; it wins over `secret_shaped` and over `repeated` |
 | 3 | this `client_id` was seen: the same text hash | the first outcome with `"repeated": true` (below) |
 | 3 | this `client_id` was seen: another text hash | 409 `ambiguous` |
 | 4 | an **app** session's line is the bare `/approve` command, by the router's parsed kind | the command refusal of R4's named exception (below) |
 | 5 | secret-shaped text, unless it is a **terminal** session's bare `/approve` command | 403 `permission_denied`, `secret_shaped`; nothing stored |
-| 6 | a command: see **A command** | 200, or 403 `lan_read_only` for a `lan` session's command with an effect |
+| 6 | a command: see **A command** | 200 (a `lan` session's command with an effect never gets here: row 2a) |
 | 7 | a question: see **Anything else is a question** | 202, or 429 for a cap |
 | 7a | a question from a `lan` session (N1) | 202; stored with origin `lan`; every write tool of its turn answers "unavailable here", whatever the taint; the owner-facts pass and the skill learner skip it |
 

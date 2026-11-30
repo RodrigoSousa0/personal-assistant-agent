@@ -36,12 +36,10 @@ from pa.channel.owner_router import (
     MemoryRequest,
     ObligationDecision,
     ObligationDecisionKind,
-    OwnerQuestion,
     SitesAction,
     SitesRequest,
     SkillsAction,
     SkillsRequest,
-    SourceContent,
     ToolsAction,
     ToolsRequest,
 )
@@ -224,8 +222,6 @@ def behaviour(routed: object) -> Decision:
                 Behaviour.HOLD, HeldCommand(HeldCommandKind.INCLUDE_SENDER, routed.argument)
             )
         return Decision(found) if found is not None else _REFUSE
-    if isinstance(routed, OwnerQuestion | SourceContent):
-        return _REFUSE  # a question never reaches the runner; source text is never a command
     return _REFUSE
 
 
