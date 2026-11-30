@@ -8,7 +8,7 @@ projects: ["[[genai-connected-life-assistant]]"]
 courses: ["[[generative-ai-2026-2027]]"]
 related: ["[[personal-assistant-agent-development-plan]]", "[[genai-connected-life-assistant-architecture]]"]
 created: 2026-10-16
-updated: 2026-10-25
+updated: 2026-10-26
 ---
 
 # Personal Assistant Agent — requirements
@@ -59,7 +59,7 @@ Stable IDs are retained from the raw PRD. Each acceptance statement is an intend
 | FR-10 | Obligations have explicit revisioned states, next steps and closure predicates; preparation alone does not close responsibility. |
 | FR-11 | Temporal facts retain effective/observed time and correction history; late arrivals and then/now queries use appropriate evidence or abstain. |
 | FR-12 | Identity uses confirmed handles; same-name contacts remain separate and personas do not exchange facts, tools or approvals. |
-| FR-13 | Retrieval returns bounded original source spans and condition-permitted structured facts; scope precedes candidate limits, provenance survives excerpt selection, and conflicting/missing/incomplete evidence yields uncertainty. Scalar conflicts and valid set memberships require distinct predicate semantics (plan 24.9–24.10), enforced by the code-owned registry and versioned legacy uncertainty. Temporal augmentation remains independently switchable. |
+| FR-13 | Retrieval returns bounded original source spans and condition-permitted structured facts; scope precedes candidate limits, provenance survives excerpt selection, and conflicting/missing/incomplete evidence yields uncertainty. Scalar conflicts and valid set memberships require distinct predicate semantics (plan 24.9–24.10), enforced by the code-owned registry and versioned legacy uncertainty. Temporal augmentation remains independently switchable. Plan24.12 adds complete-support/admitted-span diagnostics, scope-safe ranking/index profiles and separate answer/citation completeness; optional vectors/reranking require development evidence and resource admission. |
 | FR-14 | Explicit corrections/preferences affect subsequent proposals; stale proposals are invalidated; silence is not a training label or permission. |
 | FR-15 | Main agent invokes a separately scoped specialist with a typed handoff/shared budget; actual MCP discovery/call is observable and permission-scoped. Serial use of one model is allowed; role labels alone do not prove delegation. |
 | FR-16 | Code enforces automatic/approval/never policy; approval binds exact owner/resource/content/price/revisions/expiry; wrong, changed, expired or reused consent is rejected. |
@@ -79,6 +79,8 @@ Stable IDs are retained from the raw PRD. Each acceptance statement is an intend
 | FR-30 | Owner can inspect evidence, correct facts, approve/deny, pause sources and retire skills; requests expire without coercion. |
 | FR-31 | Restart/downtime/cursor recovery preserves appropriate state, expires stale consent and exposes unavailable sources. |
 | FR-32 | Source/persona deletion propagates through retained content, facts, retrieval, examples and projections; backups/restores and credentials have explicit retirement rules. |
+
+**Scope note, AD-35 (30 November 2026):** action workflows are a separate scope from FR-23 to FR-25: typed steps over existing tools, distilled by code from an executed owner turn, with no capability of their own, and excluded from intake selection and catalog hashes. Skills and learned workflows never add tools or capabilities.
 
 ## Quality requirements
 
