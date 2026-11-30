@@ -110,7 +110,8 @@ class Spent:
     subject: str = field(repr=False)
     # The entry this spend reserved. `finalise` and `release` act on it by identity only, so a code
     # that expired and was minted again meanwhile is never burnt or freed by a late caller.
-    entry: object = field(repr=False, default=None)
+    # Required: with no entry, `finalise` would find "no code" identical to "None" and delete.
+    entry: _Entry = field(repr=False)
 
 
 @dataclass(slots=True, repr=False)
