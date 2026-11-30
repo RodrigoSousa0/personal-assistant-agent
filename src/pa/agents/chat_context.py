@@ -62,6 +62,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from pa.action_workflows import hooks as action_hooks
+from pa.action_workflows.services import ActionWorkflowServices
 from pa.agents.ask_memory import AskRetrieval
 from pa.agents.ask_reference import question_terms
 from pa.agents.ask_sources import SourceKind, SourceState, SourceStatusReader
@@ -154,6 +156,7 @@ SHARES: dict[str, int] = {
     "recent": 480,
     "skills": 160,
     "work": 140,
+    "workflows": 100,  # only in a turn that lists a workflow; `earlier` keeps its 300 either way
     "earlier": 300,
     "chats": 60,
 }
@@ -494,7 +497,10 @@ class ChatContextReader:
         count_tokens: Callable[[str], int] = estimate_tokens,
         budget: int = PACK_BUDGET,
         digest_scan_limit: int = CHATS_SCAN_LINES,
+        action_workflows: ActionWorkflowServices | None = None,
     ) -> None:
+        # Public: the chat environment reaches the services through the reader it already holds.
+        self.action_workflows = action_workflows
         self._store = store
         self._clock = clock
         self._sources = sources
@@ -555,6 +561,7 @@ class ChatContextReader:
             recent_draft,
             self._retrieval_section(ctx, state, query, exclude_events),
             self._work_section(ctx, state),
+            self._workflows_section(ctx, state, message),
             # Last, so the allocator drops them first: neither can displace a section the pack
             # showed before (MEM-1).
             self._earlier_section(ctx, query, rendered, before_seq),
@@ -1169,6 +1176,16 @@ class ChatContextReader:
             draft.refs.append(ref)
         draft.lines.append(f"Prepared results ready: {len(chosen)} ({', '.join(names)}).")
         draft.personal = True
+
+    def _workflows_section(self, ctx: TrustedContext, state: TurnState, message: str) -> _Draft:
+        """The learned action workflows that fit this message (AD-35): empty until D7.6c, and for a
+        read-only turn or a process without the services."""
+        draft = _Draft("workflows")
+        if self.action_workflows is not None and state.limits.writes:
+            draft.lines = action_hooks.workflow_pack_lines(
+                self.action_workflows, ctx, state, message, SHARES["workflows"]
+            )
+        return draft
 
     def _work_section(self, ctx: TrustedContext, state: TurnState) -> _Draft:
         """What John AI has waiting for the owner. The previews of calendar changes the owner's own

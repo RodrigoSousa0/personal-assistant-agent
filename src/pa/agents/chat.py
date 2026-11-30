@@ -49,6 +49,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart
 from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 
+from pa.action_workflows import hooks as action_hooks
 from pa.agents.agent_template import AgentTemplate, john_template
 from pa.agents.chat_context import fenced, local_text, strip_special
 from pa.agents.chat_flights import SKILL_OF, SKILL_READ_TOOLS, SKILL_TOOL_NAMES, skill_tools
@@ -432,7 +433,13 @@ def build_agent(
     Effect and edit tools are not retried on invalid arguments (`retries=0`); read tools once."""
     # The core tools, and the tools of the shipped skills: those are hidden from the request
     # until the model has read their skill in the turn (`pa.agents.chat_flights.skill_gate`).
-    tools = [*core_tools(edits=edits), *skill_tools(edits=edits), *web_tools(), *extra_tools]
+    tools = [
+        *core_tools(edits=edits),
+        *skill_tools(edits=edits),
+        *web_tools(),
+        *action_hooks.workflow_tools(edits=edits),
+        *extra_tools,
+    ]
     by_name = {tool.name: tool for tool in tools}
     agent: Agent[ToolDeps, str] = Agent(
         model,
@@ -603,6 +610,7 @@ class ChatAgent:
             if not limits.writes:
                 state.allowed_tools = LAN_READ_TOOLS
         chat_budget = budget if budget is not None else ChatBudget(episode)
+        action_hooks.attach_chooser(state, self._model, chat_budget)
         pack = await env.blocking(
             lambda: env.context.build(
                 ctx,
@@ -711,6 +719,7 @@ class ChatAgent:
             "record_lines": len(render_lines(state.effects).split("\n")) if state.effects else 0,
         }
         plan.update(diagnostics(state, captured, language))
+        action_hooks.after_turn(env, ctx, state, outcome, limits)
         plan.update(facts_position)
         if not state.cited_complete():
             plan[CITED_TRUNCATED] = True

@@ -33,7 +33,9 @@ from pa.core.results import ErrorCategory, PaError
 from pa.memory import conversation
 
 if TYPE_CHECKING:
+    from pa.action_workflows.runner import Chooser
     from pa.channel.edit_confirm import HeldEdit
+    from pa.core.action_workflows import TracedCall
     from pa.web.search import WebHit
 
 # `ConversationLog` caps a reply's reference list. One number, owned there: `cited` reads it when
@@ -119,6 +121,16 @@ class TurnState:
     # (tool, error category or None) in call order, for the stored plan (D4.17f, E7): names and
     # categories only, never an argument or a result.
     tool_trace: list[tuple[str, str | None]] = field(default_factory=list)
+    # Learned action workflows (AD-35): the calls this turn made, as the trace hook records them
+    # (D7.6b); the quarantined chooser (D7.6c); the workflows the pack listed, which is what makes
+    # the `workflow` tool visible; and whether the turn ran one. `last_tool` and `last_category`
+    # are the newest call, uncapped, so a runner can read the category of the call it just made.
+    calls: list[TracedCall] = field(default_factory=list)
+    chooser: Chooser | None = None
+    listed_workflows: tuple[str, ...] = ()
+    workflow_run: bool = False
+    last_tool: str | None = None
+    last_category: str | None = None
     # The session's activity lines (D11.9c seam b): called once per tool call with the tool's name
     # and the result category (None for success), never an argument or a result. A transport that
     # does not show activity leaves it None and nothing changes.
@@ -292,6 +304,7 @@ class TurnState:
         return False
 
     def trace(self, tool: str, category: str | None) -> None:
+        self.last_tool, self.last_category = tool, category
         if tool == "memory":
             self.memory_touched = True
         if len(self.tool_trace) < MAX_TRACE:

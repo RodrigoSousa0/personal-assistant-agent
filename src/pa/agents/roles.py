@@ -14,7 +14,12 @@ from enum import StrEnum
 from pydantic_ai import ModelSettings
 from pydantic_ai.usage import UsageLimits
 
-from pa.agents.context_budget import TRIAGE_BUDGET
+from pa.agents.context_budget import (
+    ACTION_CHOOSER_BUDGET,
+    ACTION_LABELLER_BUDGET,
+    ACTION_NAMER_BUDGET,
+    TRIAGE_BUDGET,
+)
 from pa.agents.llm import role_settings
 
 
@@ -30,6 +35,9 @@ class RoleName(StrEnum):
     DIGEST = "digest"
     BRIEFER = "briefer"
     VOICE = "voice"
+    ACTION_CHOOSER = "action_chooser"
+    ACTION_NAMER = "action_namer"
+    ACTION_LABELLER = "action_labeller"
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +185,38 @@ VOICE = RoleCard(
     tool_calls_limit=0,
 )
 
+ACTION_CHOOSER = RoleCard(
+    role=RoleName.ACTION_CHOOSER,
+    purpose="Tool-free choice of one offered ID, none or ambiguous for a pick step of a learned "
+    "action workflow (AD-35). Its guidance is `action-chooser.agent.md`.",
+    # Pinned against the template's content hash by tests/unit/test_action_templates.py.
+    prompt_version="action-chooser-agent-530a68986d15",
+    thinking=False,
+    max_output_tokens=ACTION_CHOOSER_BUDGET.output_tokens,
+    request_limit=2,  # one call and one repair
+    tool_calls_limit=0,
+)
+ACTION_NAMER = RoleCard(
+    role=RoleName.ACTION_NAMER,
+    purpose="Tool-free name and use-when line for a drafted action workflow (AD-35). Its "
+    "guidance is `action-namer.agent.md`.",
+    prompt_version="action-namer-agent-2bdc9281c855",
+    thinking=False,
+    max_output_tokens=ACTION_NAMER_BUDGET.output_tokens,
+    request_limit=1,  # no repair: code makes a name when this fails
+    tool_calls_limit=0,
+)
+ACTION_LABELLER = RoleCard(
+    role=RoleName.ACTION_LABELLER,
+    purpose="Tool-free input-or-const label for each argument code could not classify (AD-35). "
+    "Its guidance is `action-labeller.agent.md`.",
+    prompt_version="action-labeller-agent-7bda9c96b84b",
+    thinking=False,
+    max_output_tokens=ACTION_LABELLER_BUDGET.output_tokens,
+    request_limit=1,
+    tool_calls_limit=0,
+)
+
 ROLE_CARDS: dict[RoleName, RoleCard] = {
     card.role: card
     for card in (
@@ -191,5 +231,8 @@ ROLE_CARDS: dict[RoleName, RoleCard] = {
         DIGEST,
         BRIEFER,
         VOICE,
+        ACTION_CHOOSER,
+        ACTION_NAMER,
+        ACTION_LABELLER,
     )
 }

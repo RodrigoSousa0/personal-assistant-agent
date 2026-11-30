@@ -50,6 +50,8 @@ from pydantic import Field
 from pydantic_ai import RunContext, Tool
 from pydantic_ai.tools import ToolDefinition
 
+from pa.action_workflows import hooks as action_hooks
+from pa.action_workflows.services import ActionWorkflowServices
 from pa.actions.adapters import EffectAdapter
 from pa.actions.approvals import ApprovalService
 from pa.actions.calendar_events import (
@@ -214,6 +216,12 @@ class ChatEnv:
     outbox: Outbox = field(init=False)
     obligations: ObligationService = field(init=False)
     handler: OwnerCommandHandler = field(init=False)
+
+    @property
+    def action_workflows(self) -> ActionWorkflowServices | None:
+        """Learned action workflows (AD-35), held by the context reader; None in a fixture or
+        evaluation run, where the hooks do nothing."""
+        return self.context.action_workflows
 
     def __post_init__(self) -> None:
         self.actions = ActionService(self.store)
@@ -451,10 +459,13 @@ async def guarded(
         if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
             reason_key = "not_connected" if isinstance(exc, CalendarNotConnected) else category
             state.refuse(tool, not_done(reason_key, state.language))
-        return f"error: {category} - {exc.failure.message}"
+        failed = f"error: {category} - {exc.failure.message}"
+        action_hooks.record_call(ctx.deps, tool, args, failed, category)
+        return failed
     if effect:
         state.recovered(tool)
     state.trace(tool, None)
+    action_hooks.record_call(ctx.deps, tool, args, result, None)
     return result
 
 
@@ -2106,6 +2117,10 @@ _SPEC: tuple[tuple[str, Callable[..., Awaitable[str]], str, int], ...] = (
     ("site_add", site_add, "Add message address.", _EDIT),
 )
 TOOL_NAMES: tuple[str, ...] = tuple(name for name, _, _, _ in _SPEC)
+# Name to function, for the runner of learned action workflows (AD-35): a step takes the same body.
+TOOL_FUNCTIONS: dict[str, Callable[..., Awaitable[str]]] = {
+    name: function for name, function, _, _ in _SPEC
+}
 READ_TOOLS: frozenset[str] = frozenset(name for name, _, _, mode in _SPEC if mode == _READ)
 
 
@@ -2164,6 +2179,7 @@ def core_tools(*, edits: bool = True) -> list[Tool[ToolDeps]]:
 
 __all__ = [
     "READ_TOOLS",
+    "TOOL_FUNCTIONS",
     "TOOL_NAMES",
     "CalendarPort",
     "ChatEnv",
