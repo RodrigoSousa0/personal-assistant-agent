@@ -137,3 +137,54 @@ token source and extend it in `app/src/styles/app.css` (or a new `app/src/styles
 New API routes or fields (show only what the client already receives; the model name only if the
 status route already carries it, otherwise the provider word); the terminal client; any change in
 `src/pa/` other than the regenerated static build and `build_info.py`.
+
+## Addendum, 30 Nov 2026: memory as a map, elements from the agent harnesses, every design skill
+
+Owner instruction, the same day: "Run a major design improvement pass with all design skills ...
+For the memory, brainstorm a better way to visualise stored memory, maybe include a graph? Get
+elements from all harnesses and make it a unique experience, make it look very professional and easy
+to use. Use all skills and plugins."
+
+**Memory: three views of one store** (a segmented control: Map, List, Timeline; Map is the default on
+desktop, List on phone). Built only from what `/memory` already returns (`notes` with kind, source,
+pinned, last used and created; `facts` groups with counts; `skills`; `conversation_turns`). Never
+invent a link the route does not carry.
+
+- **Map** (the memory graph): a deterministic radial layout in SVG, no graph library. "You" at the
+  centre; four hubs on the first ring (About you, Things to remember, Facts, Skills); every note,
+  fact group and skill a leaf on the outer ring. Two origin nodes show provenance honestly: "You told
+  John" links the owner's notes, "John noticed in your chats" (with the conversation count) links the
+  derived ones. Encoding: filled node for "You said", outlined for "John noted"; a pin mark for
+  pinned; brightness by recency of use (used this week bright, never used faint, a mono "last used"
+  label on focus); skills show on or off. Hover or focus highlights a node's edges; selecting a node
+  opens it in the inspector with its provenance, dates and the existing Pin and Forget actions (same
+  handlers and the same forget confirmation). Search dims every node that does not match. Keyboard:
+  every node focusable in reading order, arrow keys move along the ring, Enter selects; the Map has a
+  text equivalent (the List) and an `aria-label` summary. Reduced motion: no layout animation.
+- **List**: the current rows, improved (provenance badge, last used in mono, pin toggle, forget).
+- **Timeline**: notes on a horizontal time axis by when John learned them, with a tick for the last
+  use; skills by when they were learned.
+- Named follow-up, not in this slice: per-note source messages in the Map need the H5a source reach
+  on the app's memory route (a route field, orchestrator work).
+
+**Elements from the agent harnesses** (patterns, own code), mapped to what John already has:
+- Permission prompts (Claude Code, Codex): the approval and held-change cards become one consistent
+  "decision card": what changes, the quoted parts with their origin, the countdown, the decision
+  buttons, the code entry when the kind needs one.
+- The live task list under a reply (Claude Code desktop) and the agent activity views (Hermes): an
+  **Activity** panel from the existing `/agents` route: each run with its role, task, provider (local
+  or Claude API), outcome, and two budget meters (model calls used of the cap, seconds used of the
+  cap), like the context meters of agent apps. It lives under More and as a tab of the inspector.
+- Session sidebar and tabs (OpenCode): the open-tasks list in the sidebar; the status line at the
+  bottom (already in the brief).
+- Skills panel (Hermes): skills as switch rows with learned dates.
+- The command palette (all of them): every place, every open task and the main actions.
+- John's own three interfaces: one consistent interface badge (Telegram, terminal, app) wherever a
+  message, a held change or a decision says where it was asked.
+
+**Use every design skill and plugin that applies**, and record in the report which ones ran and what
+each changed: `frontend-design`, `design-council`, the `vectorlab-ux-skills` set (run `ux-audit`
+at the end), `web-design-guidelines`, `design:design-critique`, `design:accessibility-review`,
+`dataviz` (for the Map and the meters), `react-doctor`, `vercel-react-best-practices`,
+`vercel-composition-patterns`; the Playwright plugin or the shoot script for screenshots. Add
+Memory Map, Memory Timeline and Activity to the screenshot set.
