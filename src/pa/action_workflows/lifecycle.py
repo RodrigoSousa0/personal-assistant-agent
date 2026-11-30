@@ -1,4 +1,4 @@
-"""Moving a workflow between states, with the retrieval index kept in step (AD-35; D7.6c body).
+"""Moving a workflow between states, with the retrieval index kept in step (AD-35; D7.6c).
 
 The state move goes through the store first (its rules decide), the index second: a stale index row
 is harmless because a run loads the workflow from the store and checks its state, so an index
@@ -55,7 +55,12 @@ class NullWorkflowIndex:
 
 class ActionWorkflowLifecycle(Protocol):
     def activate(
-        self, ctx: TrustedContext, stored: StoredActionWorkflow, via: ActivationVia
+        self,
+        ctx: TrustedContext,
+        stored: StoredActionWorkflow,
+        via: ActivationVia,
+        *,
+        expected_hash: str,
     ) -> StoredActionWorkflow: ...
 
     def deactivate(
@@ -77,14 +82,19 @@ class StoreLifecycle:
         self._index = index
 
     def activate(
-        self, ctx: TrustedContext, stored: StoredActionWorkflow, via: ActivationVia
+        self,
+        ctx: TrustedContext,
+        stored: StoredActionWorkflow,
+        via: ActivationVia,
+        *,
+        expected_hash: str,
     ) -> StoredActionWorkflow:
         done = self._store.set_state(
             ctx,
             stored.workflow_id,
             stored.version,
             ActionWorkflowState.ACTIVE,
-            stored.payload_hash,
+            expected_hash,
             via,
             "switched_on",
         )

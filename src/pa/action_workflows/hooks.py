@@ -43,6 +43,16 @@ def _safely(hook: Callable[..., None], *args: object) -> None:
         _LOG.warning("action workflow hook failed (%s)", type(exc).__name__)
 
 
+def _or[T](default: T, hook: Callable[..., T], *args: object, **kwargs: object) -> T:
+    """The hooks that feed a turn (the chooser, the pack lines, the tool list) answer `default`
+    when they fail, so a fault in a learned workflow never changes the turn or its pack."""
+    try:
+        return hook(*args, **kwargs)
+    except Exception as exc:
+        _LOG.warning("action workflow hook failed (%s)", type(exc).__name__)
+        return default
+
+
 def record_call(
     deps: ToolDeps,
     tool: str,
@@ -68,7 +78,7 @@ def redistil(ctx: TrustedContext, trace_id: str, traces: ActionTraceStore) -> Ac
 
 
 def attach_chooser(state: TurnState, model: Model, budget: ChatBudget) -> None:
-    chat_hooks.attach_chooser(state, model, budget)
+    _or(None, chat_hooks.attach_chooser, state, model, budget)
 
 
 def workflow_pack_lines(
@@ -78,8 +88,8 @@ def workflow_pack_lines(
     message: str,
     room: int,
 ) -> list[str]:
-    return chat_hooks.workflow_pack_lines(services, ctx, state, message, room)
+    return _or([], chat_hooks.workflow_pack_lines, services, ctx, state, message, room)
 
 
 def workflow_tools(*, edits: bool) -> list[Tool[ToolDeps]]:
-    return chat_hooks.workflow_tools(edits=edits)
+    return _or([], chat_hooks.workflow_tools, edits=edits)

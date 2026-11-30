@@ -1,7 +1,7 @@
 """One tap to switch on a workflow John AI drafted and tested alone (AD-33 part 2, 8 Nov 2026).
 
 John AI drafts a procedure (`pa.skills.learning`), its own checks record a passed report, and only
-then does the owner hear about it: one code-written notice, `⚙️ I learned a workflow: <name> v<N>
+then does the owner hear about it: one code-written notice, `⚙️ I learned a procedure: <name> v<N>
 (reads|changes) — <goal>`, the stored steps, and Switch on and Not now buttons. The owner's tap is
 the consent (H-3, AD-25): nothing here grants John AI the power to act.
 
@@ -28,6 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
+from pa.action_workflows.held import ActionWorkflowOffer
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import (
     CONFIRMATION_TEMPLATE,
@@ -48,6 +49,7 @@ from pa.core.ids import ConnectionId
 from pa.core.models import (
     ActionState,
     DispatchOutcome,
+    OwnerInterface,
     SkillOrigin,
     SkillVersion,
     SkillVersionState,
@@ -57,7 +59,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.skills.listing import SkillListing
 from pa.skills.registry import LearningMode, SkillRegistry
-from pa.web.confirm import Binding, ConfirmationBook, Decided, HeldItem, Redeemed
+from pa.web.confirm import Binding, ConfirmationBook, Decided, HeldItem, Issued, Redeemed
 
 __all__ = [
     "MAX_NOTICE_CHARS",
@@ -111,13 +113,16 @@ class WorkflowAnswer:
     switched: bool
 
 
+# What a switch-on holds: a procedure (a skill version) or an action workflow (AD-35). Only the
+# desk's typed-code path switches the second on.
+OfferPayload = WorkflowOffer | ActionWorkflowOffer
+
+
 class WorkflowSwitchOns:
     """The pending offers, as `SkillUndos` holds the pending undos."""
 
-    def __init__(
-        self, clock: Clock, *, book: ConfirmationBook[WorkflowOffer] | None = None
-    ) -> None:
-        self._book: ConfirmationBook[WorkflowOffer] = (
+    def __init__(self, clock: Clock, *, book: ConfirmationBook[OfferPayload] | None = None) -> None:
+        self._book: ConfirmationBook[OfferPayload] = (
             book if book is not None else ConfirmationBook(clock)
         )
         self._clock = clock
@@ -129,16 +134,35 @@ class WorkflowSwitchOns:
             binding, offer, digest=offer.digest(), subject=f"workflow:{offer.name}"
         ).code
 
+    def offer_action(
+        self,
+        principal: str,
+        channel: str,
+        chat_ref: str,
+        offer: ActionWorkflowOffer,
+        *,
+        asked_in: OwnerInterface,
+    ) -> Issued:
+        """Hold the offer to switch on a `changes` action workflow. Its code is never put in a
+        button: the owner spends a typed app code on the item (`code` kind)."""
+        return self._book.issue(
+            Binding(principal, channel, chat_ref),
+            offer,
+            digest=offer.digest(),
+            subject=offer.subject,
+            asked_in=asked_in,
+        )
+
     # --- the item layer: an offer decided from any interface (H1b) ---
 
     def held(
         self, owner_id: str, now: datetime | None = None
-    ) -> tuple[HeldItem[WorkflowOffer], ...]:
+    ) -> tuple[HeldItem[OfferPayload], ...]:
         return self._book.held(owner_id, now)
 
     def take(
         self, owner_id: str, item_id: str, digest: str, *, decider: str, answer: str = "yes"
-    ) -> Redeemed[WorkflowOffer]:
+    ) -> Redeemed[OfferPayload]:
         """Decide one offer by its item ID; it is removed from the book first. The caller then
         switches the version on through `SkillListing.switch_on_offered`, which refuses a version
         that is no longer exactly the one shown."""
@@ -150,7 +174,7 @@ class WorkflowSwitchOns:
     def discard(self, owner_id: str, item_id: str, digest: str) -> bool:
         return self._book.discard(owner_id, item_id, digest)
 
-    def purge(self, owner_id: str, drop: Callable[[HeldItem[WorkflowOffer]], bool]) -> int:
+    def purge(self, owner_id: str, drop: Callable[[HeldItem[OfferPayload]], bool]) -> int:
         return self._book.purge(owner_id, drop)
 
     def already_offered(self, offer: WorkflowOffer) -> bool:
@@ -174,6 +198,8 @@ class WorkflowSwitchOns:
         try:
             held = self._book.redeem(binding, code, count_wrong=False)
             offer = held.payload
+            if isinstance(offer, ActionWorkflowOffer):  # a tap never switches one on
+                raise PaError(ErrorCategory.PERMISSION_DENIED, "it needs the typed code")
             if held.digest != offer.digest():
                 raise PaError(ErrorCategory.PERMISSION_DENIED, "the held offer changed")
             reply = SkillListing(store, self._clock).switch_on_offered(
@@ -194,6 +220,8 @@ class WorkflowSwitchOns:
         being offered again."""
         try:
             offer = self._book.redeem(binding, code, count_wrong=False, answer="no").payload
+            if isinstance(offer, ActionWorkflowOffer):
+                raise PaError(ErrorCategory.PERMISSION_DENIED, "it needs the typed code")
         except PaError as exc:
             return WorkflowAnswer(not_done(exc.category.value, language), False)
         return WorkflowAnswer(
@@ -206,7 +234,7 @@ def _body_lines(body: str) -> list[str]:
 
 
 def compose_notice(version: SkillVersion, language: str | None = None) -> tuple[Styled, bool]:
-    """`⚙️ I learned a workflow: <name> v<N> (reads|changes) — <goal>` and the stored steps, one
+    """`⚙️ I learned a procedure: <name> v<N> (reads|changes) — <goal>` and the stored steps, one
     printable line each, and whether every step is shown. Drafted lines are code spans, so
     Telegram links no domain, mention or command in them. When the steps do not fit in
     `MAX_NOTICE_CHARS` the text says so and points to `/skills <name>`; the caller sends no Switch
