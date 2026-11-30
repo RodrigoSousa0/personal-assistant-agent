@@ -894,6 +894,8 @@ The approval card of one action awaiting the owner's exact approval (an item of
 - `label` is the capability's code label. `expires_at` is the action's own approval window.
 - `preview` is a list of typed parts ([Previews](#previews-typed-parts-s6)). Unlike the inbox's,
   it is always present, minimal replies or not: the owner never approves unseen.
+- The card also answers `404` for an action whose approval window has passed (it can no longer be
+  approved; the code routes answer `410` for it).
 - `404` for an unknown action, another owner's, or one not awaiting an exact approval. Mode
   separation (S3): a `confirm_token` calendar write is `404` here and lives in
   `GET /api/v1/confirmations`.

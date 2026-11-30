@@ -21,7 +21,7 @@ from enum import StrEnum
 
 from pa.actions.proposals import StoredAction, load_action, set_state
 from pa.channel.card_parts import Origin, Part, action_label, action_parts
-from pa.core.models import ActionState, ApprovalMode, CapabilityId, TrustedContext
+from pa.core.models import ActionState, ApprovalMode, TrustedContext
 from pa.core.results import PaError
 from pa.db.store import Store
 from pa.ops.recovery import connection_hold_refusal, hold_refusal
@@ -86,13 +86,11 @@ class InterfaceApprovals:
             or now >= action.expires_at
         ):
             return None
-        # A created event's title is a model's; a moved or deleted event's title was copied from
-        # the calendar, where another person may have written it. Unknown takes the lower origin.
-        origin = (
-            Origin.MODEL
-            if action.capability is CapabilityId.CALENDAR_CREATE_EVENT
-            else Origin.THIRD_PARTY
-        )
+        # Every quoted part of a background proposal is `third_party`, a created event's title
+        # included: John prepared it from source evidence, so the text is a model's rewrite of what
+        # other people wrote, and the least trusted provenance wins (N2). The card never shows it
+        # as John's own words.
+        origin = Origin.THIRD_PARTY
         try:
             payload = action.payload  # may raise on a stored document that does not validate
             if payload is None:

@@ -17,7 +17,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from pa.actions.approvals import ApprovalService
+from pa.actions.calendar_events import calendar_create_payload
 from pa.appserver.approve import ApprovalDeps
 from pa.appserver.auth import LoginCodes, SessionOrigin, Sessions
 from pa.appserver.codes import session_key
@@ -35,6 +36,8 @@ from pa.core.models import CapabilityId, OwnerInterface, TrustedChannel
 from pa.core.results import PaError
 from pa.db.codec import to_text
 from pa.db.store import open_store
+from pa.ops.runtime import RuntimeParts, Supervisor
+from pa.ops.sources import SourceRegistry
 from tests.integration.d6_support import (
     OTHER,
     OWNER,
@@ -49,6 +52,7 @@ from tests.integration.d6_support import (
     rows,
 )
 from tests.integration.d6_support import ctx as d6_ctx
+from tests.integration.test_appserver_api import settings_for
 from tests.integration.test_confirmation_routes import (
     BASE,
     CODE,
@@ -831,6 +835,9 @@ def test_d12_and_d16_a_lan_session_is_refused_on_every_post_before_any_read(
 def test_d13_a_chat_line_reissue_runs_nothing(
     rig: ARig, line: str, reissue_and_stored_line_spies: Spies
 ) -> None:
+    """The chat route takes a `reissue <id>` line as an ordinary message and stores it as a
+    question; no reissue, no nonce change and no decision follows. This proves the chat route's
+    behaviour for those two lines only, not what the router would do with other command words."""
     prop = exact(rig)
     before = nonce_hash(rig, prop)
     client = rig.client()
@@ -1017,14 +1024,14 @@ def test_d20_a_base_exception_inside_the_approval_call_frees_the_reservation(
     def cancelled(*args: Any, **kwargs: Any) -> Any:
         raise Boom
 
-    monkeypatch.setattr(rig.deps.service, "approve_exact_by_code", cancelled)
-    with contextlib.suppress(BaseException):  # the cancellation reaches the caller
-        go(client, prop)
+    with monkeypatch.context() as scoped:  # the autouse tripwires stay on outside this block
+        scoped.setattr(rig.deps.service, "approve_exact_by_code", cancelled)
+        with contextlib.suppress(BaseException):  # the cancellation reaches the caller
+            go(client, prop)
 
     again = rig.codes.spend(key_of(client), prop.id, prop.digest, CODE, APP)  # not reserved
     assert again.proof.subject == prop.id
     rig.codes.release(again)
-    monkeypatch.undo()
     assert go(client, prop).status_code == 200
 
 
@@ -1054,6 +1061,8 @@ def test_d21_a_store_error_after_the_decision_still_answers_the_real_outcome(
     monkeypatch.setattr(rig.deps.service, method, deciding)
     monkeypatch.setattr(rig.deps.approvals, "lookup", broken("lookup"))
     monkeypatch.setattr(rig.deps.approvals, "card", broken("card"))
+    monkeypatch.setattr(rig.deps.approvals, "close_if_late", broken("close_if_late"))
+    monkeypatch.setattr(rig.deps.approvals, "_read", broken("_read"))  # any later store read
     if verb == "approve":
         with_code(client, prop)
 
@@ -1153,3 +1162,120 @@ def test_sign_out_forgets_the_sessions_approval_codes_and_answered_records(rig: 
 
     assert rig.codes.live(key_of(client)) == 0
     assert rig.answered.get(key_of(client), done.id, "yes") is None
+
+
+# =================================================================================================
+# Fix round: the card's trust label, close_if_late, and the production wiring
+# =================================================================================================
+
+
+def exact_create(rig: ARig) -> Prop:
+    """A background calendar create (an `exact` action): its title is a model's rewrite."""
+    start = datetime(2026, 12, 20, 18, 0, tzinfo=UTC)
+    payload = calendar_create_payload(
+        OWNER,
+        calendar_id="cal_primary",
+        intent_key="bg:create",
+        title="Winter dinner",
+        start=start,
+        end=start + timedelta(hours=2),
+    )
+    w = rig.world
+    proposed = w.actions.propose(w.ctx, payload, intent_key="bg:create", now=rig.clock.now())
+    assert proposed.nonce, "a background proposal is exact"
+    return Prop(
+        str(proposed.proposal.action_id), proposed.proposal.payload_hash, proposed.nonce, proposed
+    )
+
+
+def test_f1_every_quoted_part_of_a_background_card_is_third_party_created_title_included(
+    rig: ARig,
+) -> None:
+    client = rig.client()
+    created, moved = exact_create(rig), exact(rig)
+
+    for prop, title in ((created, "Winter dinner"), (moved, "Dinner")):
+        body = card(client, prop).json()
+        quoted = [p for p in body["preview"] if p["t"] == "quoted"]
+        assert [p["text"] for p in quoted] == [title], body
+        assert {p["origin"] for p in quoted} == {"third_party"}, body
+
+
+def test_f2a_a_past_window_under_a_recovery_hold_is_410_and_the_row_stays_awaiting(
+    rig: ARig,
+) -> None:
+    prop = exact(rig)
+    client = rig.client()
+    hold_recovery(rig, on=True)
+    rig.clock.advance(timedelta(minutes=10))
+
+    late = ask(client, prop)
+
+    assert error_of(late)[0] == 410
+    assert state(rig, prop) == "awaiting_approval"  # nothing is written during a hold
+
+
+def test_f2b_an_action_that_moved_before_the_compare_and_set_is_left_untouched(
+    rig: ARig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pa.channel.interface_approvals as module
+
+    prop = exact(rig)
+    with rig.store.db.reader() as conn:
+        stale = module.load_action(conn, OWNER, prop.id)  # the snapshot the close would hold
+    assert stale is not None
+    telegram_line(rig, prop)  # a decision lands first: the action is `ready`
+    rig.clock.advance(timedelta(minutes=10))
+    monkeypatch.setattr(module, "load_action", lambda *_a, **_k: stale)
+    monkeypatch.setattr(module, "_decision_exists", lambda *_a, **_k: False)
+
+    rig.deps.approvals.close_if_late(rig.deps.ctx, prop.id, rig.clock.now())  # must not raise
+
+    assert state(rig, prop) == "ready"
+
+
+def test_wiring_approval_deps_is_none_without_confirm_and_shares_its_objects_by_identity(
+    rig: ARig,
+) -> None:
+    parts = RuntimeParts(registry=SourceRegistry(settings_for(rig.tmp)), clock=rig.clock)
+    sup = Supervisor(settings_for(rig.tmp), parts, owner=OWNER, db_path=rig.tmp / "pa.db")
+    sup._store = rig.store  # what `_start` does
+
+    assert sup.approval_deps(None) is None
+    deps = sup.approval_deps(rig.base.confirm)
+
+    assert isinstance(deps, ApprovalDeps)
+    assert deps.codes is rig.base.confirm.codes
+    assert deps.answered is rig.base.confirm.answered
+    assert deps.rates is rig.base.confirm.rates
+    assert deps.ctx is rig.base.confirm.ctx
+
+
+def test_wiring_the_supervisors_app_lists_approvals_in_features(
+    rig: ARig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pa.appserver.server as server
+
+    seen: dict[str, Any] = {}
+    real = server.create_app
+
+    def capture(**kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(server, "create_app", capture)
+    parts = RuntimeParts(registry=SourceRegistry(settings_for(rig.tmp)), clock=rig.clock)
+    sup = Supervisor(settings_for(rig.tmp), parts, owner=OWNER, db_path=rig.tmp / "pa.db")
+    sup._store = rig.store
+    sup._desk = rig.base.desk
+
+    app = sup._build_app()
+
+    assert isinstance(seen["approve"], ApprovalDeps)
+    assert seen["approve"].codes is seen["confirm"].codes
+    client = TestClient(
+        app, base_url=f"http://127.0.0.1:{seen['port']}", raise_server_exceptions=False
+    )
+    client.headers["Authorization"] = f"Bearer {seen['sessions'].open()}"
+    features = client.get("/api/v1/me").json()["features"]
+    assert "approvals" in features and "confirmations" in features

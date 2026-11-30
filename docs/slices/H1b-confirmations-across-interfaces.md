@@ -977,6 +977,21 @@ Base `d6141fc`. Files: `src/pa/channel/interface_approvals.py` (new: the reads a
 
 **Named follow-ups.** H2a part D (terminal client for approvals); an autouse reissue spy in `test_confirmation_routes.py`; a wake after an app decision (D9 alternative); the `views.py` inbox reads of `actions` stay outside the D12 scan.
 
+#### H1b-D fix round (both reviews: approve, nothing blocking)
+
+| Finding | Change | Test |
+|---|---|---|
+| Security F1: card trust label | every quoted part of an exact action's card is `third_party`, a created event's title included (a background proposal's text is a model's rewrite of source evidence; N2); comment rewritten. `held_changes.py` untouched (the orchestrator fixes its label) | `test_f1_every_quoted_part_of_a_background_card_is_third_party_created_title_included` (a create card and a move card) |
+| Security F2a: `close_if_late` under a hold | tests only | `test_f2a_a_past_window_under_a_recovery_hold_is_410_and_the_row_stays_awaiting` |
+| Security F2b: state moved before the compare-and-set | tests only | `test_f2b_an_action_that_moved_before_the_compare_and_set_is_left_untouched` |
+| Three-layer 1: production wiring | tests only | `test_wiring_approval_deps_is_none_without_confirm_and_shares_its_objects_by_identity`, `test_wiring_the_supervisors_app_lists_approvals_in_features` (`_build_app` passes `approve=`, `/me.features` lists `approvals`) |
+| Three-layer 2: D13 docstring | says the chat route stores the line as a question and runs nothing, for those two lines only | `test_d13_a_chat_line_reissue_runs_nothing` |
+| Three-layer 3: D21 | also stubs `InterfaceApprovals._read` and `close_if_late` after the decision, so any later store read trips | `test_d21_a_store_error_after_the_decision_still_answers_the_real_outcome` |
+| Three-layer 4: D20 | `monkeypatch.context()` replaces `monkeypatch.undo()`, so the autouse tripwires stay on | `test_d20_a_base_exception_inside_the_approval_call_frees_the_reservation` |
+| Docs | `APP-api-v1.md`: the card answers `404` for an action past its window | none |
+
+Named follow-ups (deferred): F3, the request's `now` is reused for the decision (the outbox re-checks the window); F4, an erased action's app code is not purged until it expires (2 minutes, unusable); a cancel during `blocking(spend)` can leave the code reserved until it expires (the confirm route has the same shape; one follow-up covers both); a cancel after the decision thread started skips `answered.put` (honest on retry); `_wait` holds a pool thread up to 5 s (bounded by the POST rate).
+
 ## The required failure cases, mapped
 
 | Case | Items |
