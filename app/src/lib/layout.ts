@@ -23,3 +23,16 @@ function snapshot(): Layout {
 export function useLayout(): Layout {
   return useSyncExternalStore(subscribe, snapshot)
 }
+
+const WIDE = "(min-width: 1280px)"
+
+function subscribeWide(callback: () => void): () => void {
+  const list = window.matchMedia(WIDE)
+  list.addEventListener("change", callback)
+  return () => list.removeEventListener("change", callback)
+}
+
+/** 1280px and wider: the workspace has room for the right inspector beside the place. */
+export function useWide(): boolean {
+  return useSyncExternalStore(subscribeWide, () => window.matchMedia(WIDE).matches)
+}

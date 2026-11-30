@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
 import { memory, sources, taskDetails, tasks } from "@/api/fixtures"
 import { setViewport } from "@/test/environment"
-import { mockApi, renderApp } from "@/test/helpers"
+import { mockApi, renderApp, showMemoryList } from "@/test/helpers"
 
 // APP-2 acceptance 1 still holds for the task detail, Memory and the More pages. Today, Tasks, Chat
 // and the More index are covered by today.test, tasks.test, chat.test and more.test.
@@ -97,6 +97,7 @@ describe("Memory", () => {
   test("shows sections, provenance, pin marks and the message count", async () => {
     mockApi()
     renderApp("#/memory")
+    await showMemoryList()
     const headings = (await screen.findAllByRole("heading", { level: 2 })).map((h) => h.textContent)
     expect(headings).toEqual(["About you", "Things to remember", "Skills John learned", "Also remembered"])
     expect(screen.getByText("Lives in Kortrijk")).toBeInTheDocument()
@@ -110,6 +111,7 @@ describe("Memory", () => {
   test("search filters on the client and offers to clear", async () => {
     const { fetchMock } = mockApi()
     renderApp("#/memory")
+    await showMemoryList()
     const box = await screen.findByRole("searchbox", { name: "Search what John knows" })
     const before = fetchMock.mock.calls.length
     fireEvent.change(box, { target: { value: "kortrijk" } })

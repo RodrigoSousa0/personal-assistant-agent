@@ -25,7 +25,7 @@ function Fallback({ inline }: { inline: boolean }) {
   return inline ? (
     <div className="grid place-items-center py-8">{card}</div>
   ) : (
-    <div className="hy-backdrop john-field grid min-h-dvh place-items-center p-4">
+    <div className="jc-empty-field grid min-h-dvh place-items-center bg-[var(--canvas)] p-4">
       {card}
     </div>
   )

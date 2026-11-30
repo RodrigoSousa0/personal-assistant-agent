@@ -25,8 +25,27 @@ function finalNewline(): Plugin {
   }
 }
 
+// The demo bundle (`npm run build:demo`, APP-7): the same app in Vite mode "demo", built into the
+// ignored dist-demo/ as one script, one stylesheet and the fonts inlined as data, which
+// scripts/inline-demo.mjs then folds into a single self-contained index.html for the artifact.
+// Nothing of this reaches the served build: it only applies in that mode.
+const demo = {
+  base: "./",
+  publicDir: false as const,
+  build: {
+    outDir: "dist-demo",
+    emptyOutDir: true,
+    assetsInlineLimit: 100_000_000,
+    cssCodeSplit: false,
+    modulePreload: false,
+    sourcemap: false,
+    chunkSizeWarningLimit: 4000,
+    rollupOptions: { output: { inlineDynamicImports: true } },
+  },
+}
+
 // The build lands inside the Python package so an owner never needs Node (AD-36 section 2).
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss(), finalNewline()],
   base: "/",
   resolve: {
@@ -34,7 +53,7 @@ export default defineConfig({
   },
   // No build-time environment reaches the bundle: nothing a shell exports can be inlined into it.
   envPrefix: "JOHN_APP_NEVER_",
-  build: {
+  build: mode === "demo" ? demo.build : {
     outDir: "../src/pa/appserver/static",
     emptyOutDir: true,
     rollupOptions: {
@@ -52,6 +71,7 @@ export default defineConfig({
     assetsInlineLimit: 0,
     sourcemap: false,
   },
+  ...(mode === "demo" ? { base: demo.base, publicDir: demo.publicDir } : {}),
   server: {
     // `npm run dev` talks to a local `john run`; never to anything else.
     proxy: { "/api": "http://127.0.0.1:8765" },
@@ -65,4 +85,4 @@ export default defineConfig({
     // tight on a busy machine and says nothing about the code.
     testTimeout: 20_000,
   },
-})
+}))

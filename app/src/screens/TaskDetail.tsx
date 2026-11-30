@@ -1,32 +1,16 @@
 import { ArrowLeft, Check, CircleHelp, Clock, X } from "lucide-react"
 import type { ReactNode } from "react"
-import type { TaskAction, TaskDetail as Detail, TaskKind, TaskState } from "@/api/types"
+import type { TaskAction, TaskDetail as Detail } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { TaskActions } from "@/components/TaskActions"
 import { Waiting } from "@/components/Waiting"
-import { Badge, DataView, Text } from "@/components/ui"
+import { Badge, DataView, FollowThrough, Text } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
+import { kindLabel, stateLabel } from "@/lib/labels"
+import { phasesOn } from "@/lib/phases"
 import { hrefFor } from "@/lib/route"
-
-const stateKeys: Record<TaskState, Key> = {
-  proposed: "stateProposed",
-  active: "stateActive",
-  waiting_user: "stateWaitingUser",
-  waiting_external: "stateWaitingExternal",
-  blocked: "stateBlocked",
-  closed: "stateClosed",
-  cancelled: "stateCancelled",
-}
-
-const kindKeys: Record<TaskKind, Key> = {
-  travel: "kindTravel",
-  bill: "kindBill",
-  deadline: "kindDeadline",
-  meeting: "kindMeeting",
-  other: "kindOther",
-}
 
 const reasonKeys: Record<string, Key> = {
   created: "reasonCreated",
@@ -42,68 +26,9 @@ const reminderKeys = {
   held: "reminderHeld",
 } as const
 
-export function stateLabel(t: T, state: string): string {
-  const key = stateKeys[state as TaskState]
-  return key ? t(key) : state.replaceAll("_", " ")
-}
-
-export function kindLabel(t: T, kind: string): string {
-  const key = kindKeys[kind as TaskKind]
-  return key ? t(key) : t("kindOther")
-}
-
-export const phaseKeys: Key[] = [
-  "phaseNoticed",
-  "phaseRemembered",
-  "phasePrepared",
-  "phaseActed",
-  "phaseVerified",
-]
-
-/**
- * Which of the five phases John has data for, from fields that exist and nothing else: a phase
- * with no data stays empty, never guessed.
- */
-export function phasesOn(detail: Detail): boolean[] {
-  // "Not sent" means nothing went out, so it is not "Acted"; "unknown" may have, so it is.
-  const acted = detail.actions.filter((a) => a.outcome === "confirmed" || a.outcome === "unknown")
-  const raw = [
-    detail.evidence.length > 0 || detail.why.first_seen !== null,
-    detail.history.length > 0,
-    detail.preparation !== null,
-    acted.length > 0,
-    acted.some((a) => a.outcome === "confirmed"),
-  ]
-  // Contiguous: a phase is lit only when every earlier phase holds.
-  return raw.map((value, i) => raw.slice(0, i + 1).every(Boolean) && value)
-}
-
-function PhaseStrip({ detail }: { detail: Detail }) {
-  const { t } = useI18n()
-  const on = phasesOn(detail)
-  const last = on.lastIndexOf(true)
-  const names = phaseKeys.filter((_, i) => on[i]).map((k) => t(k))
-  return (
-    <div className="hy-stack gap-1.5">
-      <div
-        className="hy-phase"
-        role="img"
-        aria-label={t("phaseLabel", { names: names.length ? names.join(", ") : t("phaseNone") })}
-      >
-        {on.map((value, i) => (
-          <i key={i} className={i === last ? "is-now" : value ? "is-on" : undefined} />
-        ))}
-      </div>
-      <ol className="hy-phase__names max-sm:[&>li:not(.is-now)]:invisible" aria-hidden="true">
-        {phaseKeys.map((key, i) => (
-          <li key={key} className={i === last ? "is-now" : undefined}>
-            {t(key)}
-          </li>
-        ))}
-      </ol>
-    </div>
-  )
-}
+// Shared with the sidebar and the lists; re-exported so existing imports keep working.
+export { kindLabel, stateLabel } from "@/lib/labels"
+export { phaseKeys, phasesOn } from "@/lib/phases"
 
 function outcomeOf(action: TaskAction, t: T): { text: string; tone: "positive" | "warning" | "danger" | undefined } {
   if (action.outcome === "confirmed") return { text: t("outcomeConfirmed"), tone: "positive" }
@@ -144,7 +69,7 @@ function Receipt({ action }: { action: TaskAction }) {
 
 function Section(props: { id: string; title: string; children: ReactNode }) {
   return (
-    <section className="hy-stack gap-2 border-t border-line pt-4" aria-labelledby={props.id}>
+    <section className="hy-stack gap-2.5 border-t border-line pt-4" aria-labelledby={props.id}>
       <h3 className="john-subhead" id={props.id}>
         {props.title}
       </h3>
@@ -160,8 +85,8 @@ function Body({ detail }: { detail: Detail }) {
   const open = why.state !== "closed" && why.state !== "cancelled"
   return (
     <div className="hy-stack gap-5">
-      <header className="hy-stack gap-2">
-        <div className="hy-row gap-2">
+      <header className="hy-stack gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <Badge>{kindLabel(t, detail.kind)}</Badge>
           <span className="hy-kbd font-mono" translate="no">
             {detail.handle}
@@ -171,11 +96,17 @@ function Body({ detail }: { detail: Detail }) {
         <h2 className="john-detail-title">
           <Text value={why.title} />
         </h2>
-        <p className="hy-secondary">
-          {why.due ? <>{why.due} · </> : null}
-          {stateLabel(t, why.state)}
+        <p className="jc-facts">
+          {why.due ? <span className="jc-mono">{why.due}</span> : null}
+          <span>{stateLabel(t, why.state)}</span>
         </p>
       </header>
+
+      {/* The signature: how far John has followed this task through, from the data alone. */}
+      <div className="hy-stack gap-2">
+        <p className="john-subhead">{t("followThrough")}</p>
+        <FollowThrough on={phasesOn(detail)} full />
+      </div>
 
       {/* What the owner can do sits under what it acts on (VectorLab Detail: actions in the header). */}
       {lan ? (
@@ -183,8 +114,6 @@ function Body({ detail }: { detail: Detail }) {
       ) : open ? (
         <TaskActions task={{ id: why.id, handle: detail.handle, state: why.state }} hint variant="focus" />
       ) : null}
-
-      <PhaseStrip detail={detail} />
 
       <Section id={`why-${why.id}`} title={t("whyTitle")}>
         {why.first_seen ? (
@@ -210,7 +139,7 @@ function Body({ detail }: { detail: Detail }) {
 
       {why.next_step !== "" ? (
         <Section id={`next-${why.id}`} title={t("nextStep")}>
-          <p className="text-base text-ink">
+          <p className="text-sm text-ink">
             <Text value={why.next_step} />
           </p>
         </Section>
@@ -218,10 +147,12 @@ function Body({ detail }: { detail: Detail }) {
 
       {detail.preparation ? (
         <Section id={`prep-${why.id}`} title={t("preparedTitle")}>
-          <p className="text-base text-ink">
-            <Text value={detail.preparation.text} />
-          </p>
-          <p className="hy-meta">{formatInstant(detail.preparation.at, zone, language)}</p>
+          <div className="rounded-lg border border-line bg-[var(--surface-raised)] p-3">
+            <p className="text-sm text-ink">
+              <Text value={detail.preparation.text} />
+            </p>
+            <p className="hy-meta jc-mono mt-1.5">{formatInstant(detail.preparation.at, zone, language)}</p>
+          </div>
         </Section>
       ) : null}
 
@@ -229,8 +160,8 @@ function Body({ detail }: { detail: Detail }) {
         <Section id={`rem-${why.id}`} title={t("remindersTitle")}>
           <ul className="hy-stack gap-1">
             {detail.reminders.map((r, i) => (
-              <li key={i} className="hy-secondary flex justify-between gap-3 text-ink">
-                <span>{formatInstant(r.at, zone, language)}</span>
+              <li key={i} className="flex justify-between gap-3 text-sm text-ink">
+                <span className="jc-mono">{formatInstant(r.at, zone, language)}</span>
                 <span className="text-ink-muted">{t(reminderKeys[r.state])}</span>
               </li>
             ))}
@@ -240,7 +171,7 @@ function Body({ detail }: { detail: Detail }) {
 
       {detail.actions.length > 0 ? (
         <Section id={`act-${why.id}`} title={t("actionsTitle")}>
-          <ul className="hy-glass hy-glass--2 hy-list overflow-clip rounded-lg">
+          <ul className="hy-list overflow-clip rounded-lg border border-line">
             {detail.actions.map((action) => (
               <Receipt key={action.id} action={action} />
             ))}
@@ -264,7 +195,7 @@ function Body({ detail }: { detail: Detail }) {
                     </p>
                     <p className="hy-meta">{stateLabel(t, entry.state)}</p>
                   </div>
-                  <time className="hy-list__meta" dateTime={entry.at}>
+                  <time className="hy-list__meta jc-mono text-xs text-ink-muted" dateTime={entry.at}>
                     {formatInstant(entry.at, zone, language)}
                   </time>
                 </li>
@@ -289,7 +220,7 @@ export function TaskDetail({ id, onPhone }: { id: string; onPhone: boolean }) {
             <ArrowLeft aria-hidden="true" />
             {t("tasks")}
           </a>
-          <h1 className="hy-display-sm px-1">{t("task")}</h1>
+          <h1 className="hy-display-sm">{t("task")}</h1>
         </>
       ) : null}
       <div className={onPhone ? "hy-glass hy-glass--card p-4" : undefined}>

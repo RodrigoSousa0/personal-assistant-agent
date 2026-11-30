@@ -1,17 +1,20 @@
-import { CalendarDays, ChevronRight, Clock, Eye, Lightbulb, Send, ShieldCheck, TriangleAlert, type LucideIcon } from "lucide-react"
-import { useRef, useState, type FormEvent, type ReactNode, type Ref } from "react"
+import { ArrowUp, CalendarDays, ChevronRight, Clock, Eye, Lightbulb, TriangleAlert, type LucideIcon } from "lucide-react"
+import { useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type Ref } from "react"
 import type { InboxItem, Task, TodayItem } from "@/api/types"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
 import { ApprovalCard } from "@/components/ApprovalCard"
 import { FocusCard } from "@/components/Focus"
+import { ModelChip } from "@/components/ModelChip"
 import { dayMarks, Timeline } from "@/components/Timeline"
 import { TaskActions } from "@/components/TaskActions"
 import { Waiting } from "@/components/Waiting"
-import { DataView, PartialNote, SectionTitle, Text, Tip } from "@/components/ui"
+import { DataView, FollowThrough, PartialNote, SectionTitle, Text, Tip } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatDue, formatTime } from "@/lib/format"
+import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
+import { rowPhases } from "@/lib/phases"
 import { hrefFor } from "@/lib/route"
 import { failingSources, needsYou, pickFocus, taskFor } from "@/lib/today"
 import { formatLeft, useCountdown } from "@/lib/useNow"
@@ -24,7 +27,7 @@ const SHOWN = 4
 function Panel(props: { id: string; title: string; icon: LucideIcon; count: number; children: ReactNode; sectionRef?: Ref<HTMLElement> }) {
   return (
     <section ref={props.sectionRef} className="hy-glass hy-glass--card john-panel" aria-labelledby={props.id}>
-      <div className="px-4 pt-4 pb-3 md:px-5">
+      <div className="jc-panel-head">
         <SectionTitle id={props.id} icon={props.icon} count={props.count}>
           {props.title}
         </SectionTitle>
@@ -45,7 +48,7 @@ function Section(props: { id: string; title: string; icon: LucideIcon; count: nu
       <ul className="hy-list">{props.children.slice(0, limit)}</ul>
       {!props.all && props.children.length > SHOWN ? (
         <div className="border-t border-line px-2 py-1">
-          <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 md:min-h-9" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 md:min-h-8" aria-expanded={open} onClick={() => setOpen(!open)}>
             {open ? t("showLess") : t("showMore", { n: hidden > 0 ? hidden : props.children.length - SHOWN })}
           </button>
         </div>
@@ -60,7 +63,7 @@ const opens = <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-i
 
 function Row(props: { children: ReactNode; href?: string | null; lead?: ReactNode }) {
   return (
-    <li className="hy-list__row john-row items-center md:px-5">
+    <li className="hy-list__row john-row items-center">
       {props.lead}
       <div className="hy-list__body min-w-0">
         {props.href ? (
@@ -82,20 +85,18 @@ function ApprovalNeed(props: { approval: InboxItem; open: boolean; onToggle: () 
   const { features } = useFeatures()
   const left = useCountdown(props.approval.expires_at)
   return (
-    <li className="hy-list__row flex-wrap items-center gap-3 md:px-5" data-testid="need-approval">
-      <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
-        <ShieldCheck />
-      </span>
+    <li className="hy-list__row jc-stripe flex-wrap items-center gap-3" data-stripe="approval" data-testid="need-approval">
+      <MiniRing at={props.approval.expires_at} />
       <div className="hy-list__body min-w-0">
         <p className="john-row__title">
           <Text value={props.approval.preview} />
         </p>
-        <p className={`hy-meta ${left.expired ? "" : left.remainingMs < 120_000 ? "text-warning" : ""}`}>
+        <p className={`hy-meta jc-mono ${left.expired ? "" : left.remainingMs < 120_000 ? "text-warning" : ""}`}>
           {left.expired ? t("expired") : t("expiresIn", { left: formatLeft(left.remainingMs, t) })}
         </p>
       </div>
       {features.approvals === "on" && !lan ? (
-        <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-9" aria-expanded={props.open} onClick={props.onToggle}>
+        <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" aria-expanded={props.open} onClick={props.onToggle}>
           {props.open ? t("hideCard") : t("review")}
         </button>
       ) : null}
@@ -131,8 +132,19 @@ function SourceLine({ name }: { name: string | null }) {
   )
 }
 
-/** One line to John, in the owner's own words. The label stays visible (it is not the placeholder,
- * which is an example of how to say it), and the waiting note sits inside the same glass. */
+/** The small countdown ring of an approval row: the share of the window left, amber near the end. */
+function MiniRing({ at }: { at: string }) {
+  const left = useCountdown(at)
+  const style = { "--hy-p": left.fraction } as CSSProperties
+  return <span className={`hy-expiry shrink-0${left.remainingMs < 120_000 ? " is-low" : ""}`} style={style} aria-hidden="true" />
+}
+
+/**
+ * The AI input of Today (KokonutUI's input family, our own code): one line to John in the owner's
+ * own words, in an elevated field with the model chip and the send button. The label stays visible
+ * (it is not the placeholder, which is an example of how to say it), and the waiting note sits
+ * inside the same field.
+ */
 function QuickAdd() {
   const { t } = useI18n()
   const { features } = useFeatures()
@@ -147,38 +159,38 @@ function QuickAdd() {
     if (await chat.send(text, "quick")) setText("")
   }
   return (
-    <form className="hy-glass hy-glass--card hy-stack gap-2 p-3 md:px-4" onSubmit={(event) => void submit(event)} aria-label={t("quickAdd")}>
-      <label className="hy-label px-1 text-ink-muted" htmlFor={field}>
+    <form className="jc-composer" onSubmit={(event) => void submit(event)} aria-label={t("quickAdd")}>
+      <label className="jc-composer__label" htmlFor={field}>
         {t("quickAddLabel")}
       </label>
-      <div className="flex items-center gap-2">
-        <input
-          id={field}
-          className="hy-input h-12 min-w-0 flex-1 md:h-11"
-          placeholder={t("quickAddPlaceholder")}
-          maxLength={MAX_LINE}
-          autoComplete="off"
-          value={text}
-          disabled={waiting}
-          aria-describedby={waiting ? note : undefined}
-          onChange={(event) => setText(event.target.value)}
-        />
-        <Tip label={t("send")} align="end">
-          <button type="submit" className="hy-btn hy-btn--primary hy-btn--icon size-12 md:size-11" disabled={waiting || chat.sending || text.trim() === ""} aria-label={t("send")}>
-            <Send aria-hidden="true" />
+      <input
+        id={field}
+        className="min-h-11 md:min-h-7"
+        placeholder={t("quickAddPlaceholder")}
+        maxLength={MAX_LINE}
+        autoComplete="off"
+        value={text}
+        disabled={waiting}
+        aria-describedby={waiting ? note : undefined}
+        onChange={(event) => setText(event.target.value)}
+      />
+      <div className="jc-composer__bar">
+        {waiting ? <Waiting feature="chat" id={note} /> : <ModelChip />}
+        <Tip label={t("send")} shortcut="Enter" align="end">
+          <button type="submit" className="hy-btn hy-btn--primary jc-send" disabled={waiting || chat.sending || text.trim() === ""} aria-label={t("send")}>
+            <ArrowUp aria-hidden="true" />
           </button>
         </Tip>
       </div>
-      {waiting ? <Waiting feature="chat" id={note} /> : null}
     </form>
   )
 }
 
-function TaskRow(props: { item: TodayItem; task: Task | null; hintId: string }) {
+function TaskRow(props: { item: TodayItem; task: Task | null; hintId: string; stripe: "overdue" | "due" }) {
   const { t, language, zone } = useI18n()
   const task = props.task
   return (
-    <li className="hy-list__row john-row flex-wrap items-center gap-x-3 gap-y-2 md:px-5">
+    <li className="hy-list__row john-row jc-stripe flex-wrap items-center gap-x-3 gap-y-2" data-stripe={props.stripe}>
       <div className="hy-list__body min-w-0">
         {props.item.task_id ? (
           <a href={hrefFor("tasks", props.item.task_id)} className="john-row__title">
@@ -189,7 +201,12 @@ function TaskRow(props: { item: TodayItem; task: Task | null; hintId: string }) 
             <Text value={props.item.text} />
           </p>
         )}
-        {task ? <p className="hy-meta">{formatDue(task, zone, language, t)}</p> : null}
+        {task ? (
+          <div className="mt-1 flex items-center gap-3">
+            <FollowThrough on={rowPhases(task)} />
+            <p className="hy-meta jc-mono">{formatDue(task, zone, language, t)}</p>
+          </div>
+        ) : null}
       </div>
       {task ? (
         <div className="john-row__actions">
@@ -211,6 +228,7 @@ export function TodayScreen() {
   const { today, tasks, inbox, sources, confirmations, lan } = useApp()
   const { features } = useFeatures()
   const layout = useLayout()
+  const inspector = useHasInspector()
   const [openApproval, setOpenApproval] = useState<string | null>(null)
   const needsRef = useRef<HTMLElement>(null)
 
@@ -239,7 +257,7 @@ export function TodayScreen() {
         const glance = <Timeline date={data.date} zone={zone} marks={dayMarks(data, tasks.data?.tasks ?? [], inbox.data)} />
         const needsPanel = (
           <Panel id="needs-title" title={t("needsYou")} icon={TriangleAlert} count={needs.length} sectionRef={needsRef}>
-            {needs.length === 0 ? <p className="hy-secondary px-4 pb-4 text-ink-muted md:px-5">{t("needsNothing")}</p> : null}
+            {needs.length === 0 ? <p className="hy-secondary px-4 pb-4 text-ink-muted">{t("needsNothing")}</p> : null}
             <ul className="hy-list">
               {needs.map((need) =>
                 need.kind === "approval" ? (
@@ -250,14 +268,14 @@ export function TodayScreen() {
                     onToggle={() => setOpenApproval(openApproval === need.approval.id ? null : need.approval.id)}
                   />
                 ) : need.kind === "held" ? (
-                  <li key={need.key} className="hy-list__row md:px-5">
+                  <li key={need.key} className="hy-list__row">
                     <div className="w-full">
                       <ConfirmationCard item={need.item} />
                     </div>
                   </li>
                 ) : need.kind === "source" ? (
-                  <li key={need.key} className="hy-list__row john-row items-center gap-3 md:px-5" data-testid="need-source">
-                    <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
+                  <li key={need.key} className="hy-list__row john-row jc-stripe items-center gap-3" data-stripe="source" data-testid="need-source">
+                    <span className="hy-list__icon hy-list__icon--danger" aria-hidden="true">
                       <Eye />
                     </span>
                     <div className="hy-list__body min-w-0">
@@ -269,7 +287,7 @@ export function TodayScreen() {
                     {opens}
                   </li>
                 ) : (
-                  <li key={need.key} className="hy-list__row john-row flex-wrap items-center gap-x-3 gap-y-2 md:px-5">
+                  <li key={need.key} className="hy-list__row john-row jc-stripe flex-wrap items-center gap-x-3 gap-y-2" data-stripe="suggestion">
                     <span className="hy-list__icon" aria-hidden="true">
                       <Lightbulb />
                     </span>
@@ -277,7 +295,10 @@ export function TodayScreen() {
                       <a href={hrefFor("tasks", need.task.id)} className="john-row__title">
                         <Text value={need.task.title} />
                       </a>
-                      <p className="hy-meta">{t("suggested")}</p>
+                      <div className="mt-1 flex items-center gap-3">
+                        <FollowThrough on={rowPhases(need.task)} />
+                        <p className="hy-meta">{t("suggested")}</p>
+                      </div>
                     </div>
                     <div className="john-row__actions">
                       <TaskActions task={need.task} describedBy={hintId} />
@@ -286,13 +307,13 @@ export function TodayScreen() {
                 ),
               )}
             </ul>
-            {inbox.data && inbox.data.more > 0 ? <p className="hy-meta border-t border-line px-4 py-3 md:px-5">{t("moreApprovals", { n: inbox.data.more })}</p> : null}
+            {inbox.data && inbox.data.more > 0 ? <p className="hy-meta border-t border-line px-4 py-3">{t("moreApprovals", { n: inbox.data.more })}</p> : null}
             {lan ? (
-              <div className="px-4 pb-4 md:px-5">
+              <div className="px-4 py-3">
                 <Waiting feature="lan" />
               </div>
             ) : features.commands !== "on" && needs.some((n) => n.kind === "proposal") ? (
-              <div className="px-4 pb-4 md:px-5">
+              <div className="px-4 py-3">
                 <Waiting feature="commands" handle={tasks.data?.tasks.find((x) => x.state === "proposed")?.handle} id={hintId} />
               </div>
             ) : null}
@@ -302,7 +323,7 @@ export function TodayScreen() {
           overdue.length > 0 ? (
             <Section id="overdue-title" title={t("overdue")} icon={TriangleAlert} count={overdue.length}>
               {overdue.map((item, i) => (
-                <TaskRow key={`o-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} />
+                <TaskRow key={`o-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} stripe="overdue" />
               ))}
             </Section>
           ) : null
@@ -310,7 +331,7 @@ export function TodayScreen() {
           dueToday.length > 0 ? (
             <Section id="due-title" title={t("dueToday")} icon={Clock} count={dueToday.length}>
               {dueToday.map((item, i) => (
-                <TaskRow key={`d-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} />
+                <TaskRow key={`d-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} stripe="due" />
               ))}
             </Section>
           ) : null
@@ -322,7 +343,7 @@ export function TodayScreen() {
           calendar.length > 0 ? (
             <Section id="calendar-title" title={t("calendar")} icon={CalendarDays} count={calendar.length}>
               {calendar.map((item, i) => (
-                <Row key={`c-${i}`} lead={<span className="hy-num w-12 shrink-0 font-mono text-sm text-ink-muted">{formatTime(item.at ?? "", zone, language)}</span>}>
+                <Row key={`c-${i}`} lead={<span className="hy-num w-11 shrink-0 font-mono text-xs text-ink-muted">{formatTime(item.at ?? "", zone, language)}</span>}>
                   <span className="john-row__title">
                     <Text value={item.text} />
                   </span>
@@ -344,7 +365,7 @@ export function TodayScreen() {
           blind.length > 0 ? (
             <Section id="blind-title" title={t("cannotSee")} icon={TriangleAlert} count={blind.length} all>
               {blind.map((item, i) => (
-                <li key={`b-${i}`} className="hy-list__row john-row items-center md:px-5">
+                <li key={`b-${i}`} className="hy-list__row john-row jc-stripe items-center" data-stripe="source">
                   <div className="hy-list__body min-w-0">
                     <a href={hrefFor("more", "sources")} className="john-row__title">
                       <Text value={item.text} />
@@ -357,32 +378,62 @@ export function TodayScreen() {
             </Section>
           ) : null
 
+        const counters = (
+          <ul className="jc-counters" aria-label={t("countersLabel")} data-testid="counters">
+            <li className="jc-counter" style={{ "--jc-tone": "var(--warning)" } as CSSProperties}>
+              <i aria-hidden="true" />
+              <b>{needs.length}</b> {t("countNeedsYou")}
+            </li>
+            <li className="jc-counter" style={{ "--jc-tone": "var(--info)" } as CSSProperties}>
+              <i aria-hidden="true" />
+              <b>{overdue.length + dueToday.length}</b> {t("countDueToday")}
+            </li>
+            <li className="jc-counter">
+              <i aria-hidden="true" />
+              <b>{calendar.length}</b> {t("countCalendar")}
+            </li>
+          </ul>
+        )
+        const day = (
+          <>
+            {glance}
+            {calendarPanel}
+            {stalePanel}
+            {blindPanel}
+          </>
+        )
+
         if (layout === "desktop") {
           return (
             <>
               {partial}
+              {counters}
               {quick}
-              <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
-                <div className="hy-stack min-w-0 gap-4">
-                  {focusCard}
-                  {needsPanel}
-                  {overduePanel}
-                  {duePanel}
-                  {commandsLine}
-                </div>
-                <div className="hy-stack min-w-0 gap-4" data-testid="today-rail">
-                  {glance}
-                  {calendarPanel}
-                  {stalePanel}
-                  {blindPanel}
-                </div>
+              <div className="hy-stack min-w-0 gap-3">
+                {focusCard}
+                {needsPanel}
+                {overduePanel}
+                {duePanel}
+                {commandsLine}
               </div>
+              {inspector ? (
+                <InspectorSlot>
+                  <div className="hy-stack gap-3 p-4" data-testid="today-rail">
+                    {day}
+                  </div>
+                </InspectorSlot>
+              ) : (
+                <div className="grid items-start gap-3 lg:grid-cols-2" data-testid="today-rail">
+                  {day}
+                </div>
+              )}
             </>
           )
         }
         return (
           <>
             {partial}
+            {counters}
             {quick}
             {focusCard}
             {glance}

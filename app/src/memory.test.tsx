@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
 import { answers, memory } from "@/api/fixtures"
-import { ALL, mockApi, ok, posts, renderApp, withFeatures } from "@/test/helpers"
+import { ALL, mockApi, ok, posts, renderApp, showMemoryList, withFeatures } from "@/test/helpers"
 
 // Acceptance 16: Memory with Forget, Pin and Unpin through the router, and no export.
 
@@ -12,6 +12,7 @@ describe("Memory", () => {
   test("Forget asks once in the UI, then sends /memory forget n3", async () => {
     const { calls } = mockApi(COMMANDS)
     renderApp("#/memory")
+    await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
     fireEvent.click(within(cardOf("Lives in Kortrijk")).getByRole("button", { name: "Forget" }))
     expect(posts(calls)).toEqual([]) // the first tap only asks
@@ -24,6 +25,7 @@ describe("Memory", () => {
   test("Cancel in the question sends nothing", async () => {
     const { calls } = mockApi(COMMANDS)
     renderApp("#/memory")
+    await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
     fireEvent.click(within(cardOf("Lives in Kortrijk")).getByRole("button", { name: "Forget" }))
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
@@ -34,6 +36,7 @@ describe("Memory", () => {
   test("Pin and Unpin send their commands", async () => {
     const { calls } = mockApi(COMMANDS)
     renderApp("#/memory")
+    await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
     fireEvent.click(within(cardOf("Lives in Kortrijk")).getByRole("button", { name: "Unpin" }))
     await waitFor(() => expect(posts(calls)).toHaveLength(1))
@@ -48,6 +51,7 @@ describe("Memory", () => {
   test("while commands are waiting the buttons are disabled and the line says where to do it", async () => {
     const { calls } = mockApi()
     renderApp("#/memory")
+    await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
     for (const button of screen.getAllByRole("button", { name: /^(Pin|Unpin|Forget)$/ })) {
       expect(button).toBeDisabled()
@@ -89,6 +93,7 @@ describe("Memory", () => {
   test("shows sections, provenance, pin marks and the message count", async () => {
     mockApi()
     renderApp("#/memory")
+    await showMemoryList()
     const headings = (await screen.findAllByRole("heading", { level: 2 })).map((h) => h.textContent)
     expect(headings).toEqual(["About you", "Things to remember", "Skills John learned", "Also remembered"])
     expect(screen.getAllByText("You said").length).toBe(2)
@@ -101,6 +106,7 @@ describe("Memory", () => {
   test("search filters on the client and offers to clear", async () => {
     const { calls } = mockApi()
     renderApp("#/memory")
+    await showMemoryList()
     const box = await screen.findByRole("searchbox", { name: "Search what John knows" })
     const before = calls.filter((c) => c.path === "/memory").length
     fireEvent.change(box, { target: { value: "kortrijk" } })

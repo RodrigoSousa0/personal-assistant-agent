@@ -1,11 +1,12 @@
-import { Send } from "lucide-react"
+import { ArrowUp, ListChecks, Quote } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
 import { history, isFinal } from "@/api/harness"
 import type { Activity, Turn, TurnsPage } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
 import { Waiting } from "@/components/Waiting"
-import { Text, Tip } from "@/components/ui"
+import { InterfaceBadge, Text, Tip } from "@/components/ui"
+import { ModelChip } from "@/components/ModelChip"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
@@ -69,18 +70,18 @@ function Reply({ turn }: { turn: Turn }) {
   const { t } = useI18n()
   if (turn.state === "queued") {
     return (
-      <div className="hy-msg" data-testid="turn-queued">
-        <span className="hy-msg__mark" aria-hidden="true">
+      <div className="jc-answer" data-testid="turn-queued">
+        <span className="hy-msg__mark grid place-items-center" aria-hidden="true">
           J
         </span>
-        <div className="hy-msg__body">
+        <div className="hy-stack min-w-0 gap-1">
           <span className="hy-typing" role="status" aria-label={t("typing")}>
             <i />
             <i />
             <i />
           </span>
           {turn.activity ? (
-            <p className="hy-meta" data-testid="activity">
+            <p className="hy-meta jc-mono" data-testid="activity">
               {activityLine(t, turn.activity)}
             </p>
           ) : null}
@@ -95,27 +96,26 @@ function Reply({ turn }: { turn: Turn }) {
         ? refusedLine(t, turn.category)
         : t("turnErased")
   return (
-    <div className="hy-msg" data-state={turn.state}>
-      <span className="hy-msg__mark" aria-hidden="true">
+    <div className="jc-answer" data-state={turn.state}>
+      <span className="hy-msg__mark grid place-items-center" aria-hidden="true">
         J
       </span>
-      <div className="hy-msg__body">
-        <p className={`break-words whitespace-pre-wrap${turn.state === "answered" ? "" : " text-ink-muted"}`}>
+      <div className="hy-stack min-w-0 gap-2.5">
+        <p className={`break-words whitespace-pre-wrap${turn.state === "answered" ? " text-ink" : " text-ink-muted"}`}>
           <bdi>{text}</bdi>
         </p>
         {turn.state === "answered" && turn.reply && turn.reply.citations.length > 0 ? (
-          <ul className="hy-row gap-2" aria-label={t("citations")}>
+          <ul className="flex flex-wrap gap-1.5" aria-label={t("citations")}>
             {turn.reply.citations.map((citation, index) => (
               <li key={index}>
                 {citation.kind === "task" && citation.task_id ? (
-                  <a
-                    href={hrefFor("tasks", citation.task_id)}
-                    className="hy-meta inline-flex min-h-11 items-center rounded-md border border-line px-2.5 text-ink underline decoration-[color-mix(in_srgb,currentColor_35%,transparent)] underline-offset-4 md:min-h-8"
-                  >
+                  <a href={hrefFor("tasks", citation.task_id)} className="jc-cite">
+                    <ListChecks aria-hidden="true" />
                     <Text value={citation.label} />
                   </a>
                 ) : (
-                  <span className="hy-meta inline-flex min-h-8 items-center rounded-md border border-dashed border-line px-2.5">
+                  <span className="jc-cite">
+                    <Quote aria-hidden="true" />
                     <Text value={citation.label} />
                   </span>
                 )}
@@ -131,15 +131,16 @@ function Reply({ turn }: { turn: Turn }) {
 function Asked({ turn }: { turn: Turn }) {
   const { t, language, zone } = useI18n()
   return (
-    <div className="hy-stack gap-1">
-      <div className="hy-msg hy-msg--user">
-        <div className="hy-msg__body break-words whitespace-pre-wrap">
-          {turn.question === null ? <span className="text-ink-muted">{t("turnErased")}</span> : <bdi>{turn.question}</bdi>}
-        </div>
+    <div className="flex flex-col items-end gap-1">
+      <div className="jc-bubble break-words whitespace-pre-wrap">
+        {turn.question === null ? <span className="text-ink-muted">{t("turnErased")}</span> : <bdi>{turn.question}</bdi>}
       </div>
-      <p className="hy-meta text-right">
-        {turn.interface === "telegram" ? `${t("fromTelegram")} · ` : turn.interface === "terminal" ? `${t("fromTerminal")} · ` : ""}
-        {formatInstant(turn.asked_at, zone, language)}
+      <p className="jc-asked-meta">
+        <InterfaceBadge
+          iface={turn.interface}
+          label={turn.interface === "telegram" ? t("fromTelegram") : turn.interface === "terminal" ? t("fromTerminal") : undefined}
+        />
+        <span>{formatInstant(turn.asked_at, zone, language)}</span>
       </p>
     </div>
   )
@@ -202,89 +203,79 @@ export function ChatScreen() {
   const note = "chat-waiting-note"
 
   return (
-    <section className="hy-glass hy-glass--card john-chat flex flex-col overflow-clip" aria-label={t("chatTitle")}>
-      <header className="hy-cell border-b border-line px-4 py-2.5">
-        <span className="hy-msg__mark" aria-hidden="true">
-          J
-        </span>
-        <div className="hy-grow min-w-0">
-          <p className="hy-label" translate="no">
-            {t("appName")}
-          </p>
-          <p className="hy-meta">{on ? t("chatReady") : t("chatStatus")}</p>
-        </div>
-      </header>
+    <section className="john-chat jc-chat" aria-label={t("chatTitle")}>
       <div
-        className="hy-thread min-h-0 flex-1 gap-5 overflow-y-auto overscroll-contain px-4 py-5 md:px-6 [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-3xl"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
         role="log"
         aria-live="polite"
         aria-label={t("chatThread")}
       >
-        {!on ? (
-          <div className="grid flex-1 place-items-center">
-            <Waiting feature="chat" id={note} className="max-w-lg" />
-          </div>
-        ) : (
-          <>
-            {more ? (
-              <div className="flex justify-center">
-                <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-9" disabled={loadingEarlier} onClick={() => void showEarlier()}>
-                  {t("showEarlier")}
-                </button>
-              </div>
-            ) : null}
-            {earlierFailed ? (
-              <p className="hy-meta text-center" role="status">
-                {t("errorPartial")}
-              </p>
-            ) : null}
-            {page.status === "error" && turns.length === 0 ? (
-              <p className="hy-secondary text-center" role="status">
-                {t("errorBody")}
-              </p>
-            ) : null}
-            {turns.length === 0 && page.status === "ready" && chat.local.length === 0 ? (
-              <p className="hy-secondary text-center">{t("chatEmpty")}</p>
-            ) : null}
-            {turns.map((turn) => (
-              <div key={turn.turn_id} className="hy-stack gap-3" data-testid="turn" data-turn={turn.turn_id}>
-                <Asked turn={turn} />
-                <Reply turn={turn} />
-              </div>
-            ))}
-            {chat.local.map((entry) => {
-              const held = entry.heldId ? confirmations.data?.items.find((i) => i.id === entry.heldId) : undefined
-              return (
-                <div key={entry.id} className="hy-stack gap-3" data-testid="local-entry">
-                  <div className="hy-msg hy-msg--user">
-                    <div className="hy-msg__body break-words whitespace-pre-wrap">
+        <div className="jc-thread mx-auto w-full max-w-3xl">
+          {!on ? (
+            <div className="grid flex-1 place-items-center py-10">
+              <Waiting feature="chat" id={note} className="max-w-lg" />
+            </div>
+          ) : (
+            <>
+              <p className="hy-meta jc-mono text-center">{t("chatReady")}</p>
+              {more ? (
+                <div className="flex justify-center">
+                  <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" disabled={loadingEarlier} onClick={() => void showEarlier()}>
+                    {t("showEarlier")}
+                  </button>
+                </div>
+              ) : null}
+              {earlierFailed ? (
+                <p className="hy-meta text-center" role="status">
+                  {t("errorPartial")}
+                </p>
+              ) : null}
+              {page.status === "error" && turns.length === 0 ? (
+                <p className="hy-secondary text-center" role="status">
+                  {t("errorBody")}
+                </p>
+              ) : null}
+              {turns.length === 0 && page.status === "ready" && chat.local.length === 0 ? (
+                <p className="hy-secondary text-center">{t("chatEmpty")}</p>
+              ) : null}
+              {turns.map((turn) => (
+                <div key={turn.turn_id} className="hy-stack gap-3" data-testid="turn" data-turn={turn.turn_id}>
+                  <Asked turn={turn} />
+                  <Reply turn={turn} />
+                </div>
+              ))}
+              {chat.local.map((entry) => {
+                const held = entry.heldId ? confirmations.data?.items.find((i) => i.id === entry.heldId) : undefined
+                return (
+                  <div key={entry.id} className="hy-stack gap-3" data-testid="local-entry">
+                    <div className="jc-bubble break-words whitespace-pre-wrap">
                       <bdi>{entry.text}</bdi>
                     </div>
-                  </div>
-                  <div className="hy-msg">
-                    <span className="hy-msg__mark" aria-hidden="true">
-                      J
-                    </span>
-                    <div className="hy-msg__body">
-                      <p className={`break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
-                        <bdi>{entry.reply}</bdi>
-                      </p>
-                      {held ? <ConfirmationCard item={held} /> : null}
+                    <div className="jc-answer">
+                      <span className="hy-msg__mark grid place-items-center" aria-hidden="true">
+                        J
+                      </span>
+                      <div className="hy-stack min-w-0 gap-3">
+                        <p className={`break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
+                          <bdi>{entry.reply}</bdi>
+                        </p>
+                        {held ? <ConfirmationCard item={held} /> : null}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )
-            })}
-          </>
-        )}
+                )
+              })}
+            </>
+          )}
+        </div>
       </div>
-      <div className="hy-stack gap-2 border-t border-line p-3 md:px-6 [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-3xl">
-        <div className="flex gap-2 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible" role="group" aria-label={t("chatSuggestions")}>
+      <div className="hy-stack mx-auto w-full max-w-3xl gap-2 pt-2">
+        <div className="jc-suggest" role="group" aria-label={t("chatSuggestions")}>
           {chips.map((key) => (
             <button
               key={key}
               type="button"
-              className="hy-chip min-h-12 shrink-0 md:min-h-9"
+              className="shrink-0"
               disabled={!on || chat.sending}
               aria-describedby={on ? undefined : note}
               onClick={() => void chat.send(t(key), "chip")}
@@ -299,42 +290,43 @@ export function ChatScreen() {
           <p className="hy-banner hy-banner--warning" role="alert">
             <span className="hy-banner__body">{chat.notice.text}</span>
             {chat.notice.retryable ? (
-              <button
-                type="button"
-                className="hy-btn hy-btn--sm"
-                onClick={() => void chat.retry().then((ok) => ok && setText(""))}
-              >
+              <button type="button" className="hy-btn hy-btn--sm" onClick={() => void chat.retry().then((ok) => ok && setText(""))}>
                 {t("retry")}
               </button>
             ) : null}
           </p>
         ) : null}
-        <form className="hy-glass hy-glass--2 hy-composer rounded-xl p-2" onSubmit={(event) => void submit(event)}>
-          <div className="hy-composer__bar">
-            <textarea
-              ref={box}
-              aria-label={t("chatInput")}
-              placeholder={t("chatPlaceholder")}
-              rows={1}
-              maxLength={MAX_LINE}
-              lang={language}
-              value={text}
-              disabled={!on}
-              aria-describedby={on ? undefined : note}
-              className="min-h-12 flex-1"
-              autoComplete="off"
-              onChange={(event) => setText(event.target.value)}
-              onKeyDown={onKey}
-            />
-            <Tip label={t("send")} align="end">
+        <form className="jc-composer" onSubmit={(event) => void submit(event)}>
+          <textarea
+            ref={box}
+            aria-label={t("chatInput")}
+            placeholder={t("chatPlaceholder")}
+            rows={1}
+            maxLength={MAX_LINE}
+            lang={language}
+            value={text}
+            disabled={!on}
+            aria-describedby={on ? undefined : note}
+            className="min-h-11 md:min-h-12"
+            autoComplete="off"
+            onChange={(event) => {
+              setText(event.target.value)
+              grow(event.target)
+            }}
+            onKeyDown={onKey}
+          />
+          <div className="jc-composer__bar">
+            <ModelChip />
+            <span className="hy-meta hidden md:inline">{t("composerHint")}</span>
+            <Tip label={t("send")} shortcut="Enter" align="end" side="top">
               <button
                 type="submit"
-                className="hy-btn hy-btn--primary hy-btn--icon size-12"
+                className="hy-btn hy-btn--primary jc-send"
                 disabled={!on || chat.sending || text.trim() === ""}
                 aria-describedby={on ? undefined : note}
                 aria-label={t("send")}
               >
-                <Send aria-hidden="true" />
+                <ArrowUp aria-hidden="true" />
               </button>
             </Tip>
           </div>
@@ -342,4 +334,10 @@ export function ChatScreen() {
       </div>
     </section>
   )
+}
+
+/** The composer grows with its text up to its max height (KokonutUI's auto-growing textarea). */
+function grow(box: HTMLTextAreaElement) {
+  box.style.height = "auto"
+  box.style.height = `${Math.min(box.scrollHeight, 180)}px`
 }

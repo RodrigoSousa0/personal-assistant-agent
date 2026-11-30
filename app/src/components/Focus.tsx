@@ -55,7 +55,7 @@ export function FocusCard(props: {
     // card never says "nothing needs you" while the list below it has rows.
     const something = (props.waiting ?? 0) > 0
     return (
-      <section className="hy-glass hy-glass--card flex items-start gap-4 p-4 md:p-6" aria-labelledby="focus-title" data-testid="focus-card">
+      <section className="hy-glass hy-glass--card flex items-start gap-4 p-4 md:p-5" aria-labelledby="focus-title" data-testid="focus-card">
         <span className={`hy-list__icon size-10 ${something ? "hy-list__icon--warning" : "hy-list__icon--positive"}`} aria-hidden="true">
           {something ? <TriangleAlert /> : <CircleCheck />}
         </span>
@@ -80,7 +80,7 @@ export function FocusCard(props: {
 
   return (
     <section
-      className={`hy-glass hy-glass--card p-4 md:p-6${beam ? " hy-beam" : ""}`}
+      className={`hy-glass hy-glass--card p-4 md:p-5${beam ? " hy-beam" : ""}`}
       style={style}
       aria-labelledby="focus-title"
       data-testid="focus-card"
@@ -93,7 +93,7 @@ export function FocusCard(props: {
             label={remaining}
             inner={left.expired ? "0:00" : formatLeft(left.remainingMs, t)}
             remainingMs={left.remainingMs}
-            size={76}
+            size={64}
           />
         ) : (
           <span className="hy-list__icon size-10" aria-hidden="true">
@@ -119,7 +119,7 @@ export function FocusCard(props: {
               <div className="hy-row gap-2">
                 <button
                   type="button"
-                  className={`hy-btn min-h-12 md:min-h-10${open && props.reviewing !== focus.approval.id ? " hy-btn--primary" : ""}`}
+                  className={`hy-btn min-h-12 md:min-h-9${open && props.reviewing !== focus.approval.id ? " hy-btn--primary" : ""}`}
                   onClick={() => props.onReview(focus.approval.id)}
                 >
                   {t("review")}
@@ -131,7 +131,7 @@ export function FocusCard(props: {
           ) : task ? (
             <div className="hy-row items-start gap-2">
               <TaskActions task={task} hint variant="focus" />
-              <a href={hrefFor("tasks", task.id)} className="hy-btn hy-btn--ghost min-h-12 md:min-h-10">
+              <a href={hrefFor("tasks", task.id)} className="hy-btn hy-btn--ghost min-h-12 md:min-h-9">
                 {t("openTask")}
               </a>
             </div>

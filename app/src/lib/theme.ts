@@ -6,6 +6,8 @@ const THEME_KEY = "john.theme"
 const SOLID_KEY = "john.solid"
 // The last screen is a per-viewer preference like the theme: a place word, never John's data.
 const PLACE_KEY = "john.place"
+// Whether the desktop sidebar is collapsed to its icon rail: a layout preference, "1" or "0".
+const RAIL_KEY = "john.rail"
 const PLACES = ["today", "chat", "tasks", "memory", "more"]
 
 function read(key: string): string | null {
@@ -35,6 +37,7 @@ function initialTheme(): Theme {
 export function useAppearance() {
   const [theme, setThemeState] = useState<Theme>(initialTheme)
   const [solid, setSolidState] = useState(() => read(SOLID_KEY) === "1")
+  const [rail, setRailState] = useState(() => read(RAIL_KEY) === "1")
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -58,7 +61,12 @@ export function useAppearance() {
     setSolidState(next)
   }, [])
 
-  return { theme, setTheme, solid, setSolid }
+  const setRail = useCallback((next: boolean) => {
+    write(RAIL_KEY, next ? "1" : "0")
+    setRailState(next)
+  }, [])
+
+  return { theme, setTheme, solid, setSolid, rail, setRail }
 }
 
 export function readPlace(): string | null {
@@ -70,10 +78,10 @@ export function writePlace(place: string): void {
   if (PLACES.includes(place)) write(PLACE_KEY, place)
 }
 
-/** "Sign out and clear this browser": removes the three preference keys. The session token is
+/** "Sign out and clear this browser": removes the four preference keys. The session token is
  * removed by the sign-out call itself (`api/client.ts`). */
 export function clearPreferences(): void {
-  for (const key of [THEME_KEY, SOLID_KEY, PLACE_KEY]) {
+  for (const key of [THEME_KEY, SOLID_KEY, PLACE_KEY, RAIL_KEY]) {
     try {
       window.localStorage.removeItem(key)
     } catch {

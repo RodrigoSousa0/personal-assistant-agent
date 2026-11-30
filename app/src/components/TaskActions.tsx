@@ -5,7 +5,7 @@ import { useI18n } from "@/i18n"
 import { useActions } from "@/state/actions"
 import { Waiting } from "./Waiting"
 
-const button = "hy-btn hy-btn--sm min-h-12 md:min-h-9"
+const button = "hy-btn hy-btn--sm min-h-12 md:min-h-8"
 
 /** A snooze offers three ways: 3 hours, tomorrow morning, or the owner's own words on one line.
  * Escape closes the choices and gives focus back to Snooze. */
@@ -55,13 +55,13 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
       </button>
       {open ? (
         <span id={menuId} role="group" aria-label={t("snoozeFor")} className="hy-row gap-2">
-          <button type="button" className="hy-chip min-h-12 md:min-h-9" onClick={() => pick(command.snooze(id, "3h"))}>
+          <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "3h"))}>
             {t("snooze3h")}
           </button>
-          <button type="button" className="hy-chip min-h-12 md:min-h-9" onClick={() => pick(command.snooze(id, "tomorrow"))}>
+          <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "tomorrow"))}>
             {t("snoozeTomorrow")}
           </button>
-          <button type="button" className="hy-chip min-h-12 md:min-h-9" aria-pressed={other} onClick={() => setOther(!other)}>
+          <button type="button" className="hy-chip min-h-12 md:min-h-8" aria-pressed={other} onClick={() => setOther(!other)}>
             {t("snoozeOther")}
           </button>
         </span>

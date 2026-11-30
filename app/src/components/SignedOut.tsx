@@ -10,7 +10,7 @@ export function SignedOut() {
   const marker = "\u0000"
   const [before = "", after = ""] = t("signedOutBody", { command: marker }).split(marker)
   return (
-    <div className="hy-backdrop john-field grid min-h-dvh place-items-center p-4">
+    <div className="jc-empty-field grid min-h-dvh place-items-center bg-[var(--canvas)] p-4">
       <main className="hy-glass hy-glass--card hy-stack w-full max-w-md gap-5 p-6 md:p-8" aria-labelledby="signed-out-title">
         <div className="flex items-center gap-3">
           <span className="john-mark" aria-hidden="true">

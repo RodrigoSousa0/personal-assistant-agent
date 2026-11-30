@@ -3,12 +3,14 @@ import { useState } from "react"
 import type { Task } from "@/api/types"
 import { TaskActions } from "@/components/TaskActions"
 import { Waiting } from "@/components/Waiting"
-import { Badge, DataView, EmptyState, Text } from "@/components/ui"
+import { Badge, DataView, EmptyState, FollowThrough, SegmentedControl, Sheet, Text } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatDue } from "@/lib/format"
+import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
-import { hrefFor } from "@/lib/route"
+import { rowPhases } from "@/lib/phases"
+import { hrefFor, navigate } from "@/lib/route"
 import { groupTasks, type GroupName } from "@/lib/today"
 import { useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
@@ -38,8 +40,9 @@ const badged = new Set(["waiting_user", "waiting_external", "blocked"])
 function Facts({ task }: { task: Task }) {
   const { t, language, zone } = useI18n()
   return (
-    <span className="hy-meta flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span>{formatDue(task, zone, language, t)}</span>
+    <span className="jc-facts">
+      <FollowThrough on={rowPhases(task)} />
+      <span className="jc-mono">{formatDue(task, zone, language, t)}</span>
       <span className="font-mono" translate="no">
         {task.handle}
       </span>
@@ -50,14 +53,17 @@ function Facts({ task }: { task: Task }) {
   )
 }
 
-function TaskRow({ task, selected, hintId }: { task: Task; selected: boolean; hintId: string }) {
+const stripes: Partial<Record<GroupName, string>> = { proposed: "suggestion", overdue: "overdue", due_today: "due" }
+
+function TaskRow({ task, selected, hintId, group }: { task: Task; selected: boolean; hintId: string; group: GroupName }) {
   return (
     <li
-      className="hy-list__row john-row flex-wrap items-center gap-x-4 gap-y-2 md:px-5"
+      className="hy-list__row john-row jc-stripe flex-wrap items-center gap-x-4 gap-y-2"
       aria-current={selected ? "true" : undefined}
+      data-stripe={stripes[group]}
       data-testid="task-row"
     >
-      <div className="hy-stack min-w-0 flex-1 basis-56 gap-1">
+      <div className="hy-stack min-w-0 flex-1 basis-56 gap-1.5">
         <a href={hrefFor("tasks", task.id)} className="john-row__title">
           <Text value={task.title} />
         </a>
@@ -90,7 +96,7 @@ function Body(props: { selected: string | null }) {
             className="hy-btn min-h-12 md:min-h-10"
             onClick={() => {
               chat.requestFocus()
-              window.location.hash = hrefFor("chat")
+              navigate(hrefFor("chat"))
             }}
           >
             <MessageCircle aria-hidden="true" />
@@ -111,35 +117,26 @@ function Body(props: { selected: string | null }) {
         const actionable = data.tasks.find((task) => task.state !== "proposed") ?? data.tasks[0]
         return (
           <>
-            <div className="hy-glass hy-glass--card hy-stack gap-3 p-4 md:p-5">
-              <div className="hy-stack gap-1.5">
-                <label className="hy-label text-ink-muted" htmlFor="tasks-search">
-                  {t("tasksSearch")}
-                </label>
-                <div className="hy-search">
-                  <Search aria-hidden="true" />
-                  <input
-                    id="tasks-search"
-                    className="hy-input h-12 w-full md:h-11"
-                    type="search"
-                    placeholder={t("tasksSearchHint")}
-                    autoComplete="off"
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                  />
+            <div className="hy-stack gap-2.5">
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="hy-stack min-w-0 flex-1 basis-60 gap-1">
+                  <label className="john-subhead" htmlFor="tasks-search">
+                    {t("tasksSearch")}
+                  </label>
+                  <div className="hy-search">
+                    <Search aria-hidden="true" />
+                    <input
+                      id="tasks-search"
+                      className="hy-input h-12 w-full md:h-9"
+                      type="search"
+                      placeholder={t("tasksSearchHint")}
+                      autoComplete="off"
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                    />
+                  </div>
                 </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="hy-label text-ink-muted" id="tasks-filter">
-                  {t("tasksFilter")}
-                </span>
-                <div className="hy-row gap-2" role="group" aria-labelledby="tasks-filter">
-                  {filters.map((f) => (
-                    <button key={f.id} type="button" className="hy-chip min-h-12 min-w-12 justify-center md:min-h-9" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
-                      {t(f.label)}
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl label={t("tasksFilter")} value={filter} onChange={setFilter} options={filters.map((f) => ({ value: f.id, label: t(f.label) }))} />
               </div>
               {lan ? <Waiting feature="lan" /> : actionable && features.commands !== "on" ? <Waiting feature="commands" handle={actionable.handle} id={hintId} /> : null}
             </div>
@@ -152,7 +149,7 @@ function Body(props: { selected: string | null }) {
             ) : null}
             {groups.map((group) => (
               <section key={group.name} className="hy-glass hy-glass--card john-panel" aria-labelledby={`tg-${group.name}`} data-group={group.name}>
-                <div className="px-4 pt-4 pb-3 md:px-5">
+                <div className="jc-panel-head">
                   <h2 className="hy-title john-section-title" id={`tg-${group.name}`}>
                     <span className="min-w-0">{t(headings[group.name])}</span>
                     <span className="john-count">{group.tasks.length + group.approvals.length}</span>
@@ -160,20 +157,20 @@ function Body(props: { selected: string | null }) {
                 </div>
                 <ul className="hy-list">
                   {group.approvals.map((approval) => (
-                    <li key={approval.id} className="hy-list__row john-row items-center gap-3 md:px-5" data-testid="approval-row">
+                    <li key={approval.id} className="hy-list__row john-row jc-stripe items-center gap-3" data-stripe="approval" data-testid="approval-row">
                       <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
                         <ShieldCheck />
                       </span>
                       <span className="john-row__title min-w-0 flex-1">
                         <Text value={approval.preview} />
                       </span>
-                      <a href={hrefFor("today")} className="hy-btn hy-btn--sm john-row__actions min-h-12 md:min-h-9">
+                      <a href={hrefFor("today")} className="hy-btn hy-btn--sm john-row__actions min-h-12 md:min-h-8">
                         {t("review")}
                       </a>
                     </li>
                   ))}
                   {group.tasks.map((task) => (
-                    <TaskRow key={task.id} task={task} selected={props.selected === task.id} hintId={hintId} />
+                    <TaskRow key={task.id} task={task} selected={props.selected === task.id} hintId={hintId} group={group.name} />
                   ))}
                 </ul>
               </section>
@@ -185,12 +182,12 @@ function Body(props: { selected: string | null }) {
   )
 }
 
-/** The desktop detail pane with nothing picked yet: it holds its place, so picking a task never
- * reflows the list, and it says what will appear. */
+/** The inspector with nothing picked yet: it holds its place, so picking a task never reflows the
+ * list, and it says what will appear. */
 function PickATask() {
   const { t } = useI18n()
   return (
-    <div className="hy-stack items-start gap-3 py-2">
+    <div className="hy-stack items-start gap-3 p-5" data-testid="detail-empty">
       <span className="hy-empty__icon" aria-hidden="true">
         <MousePointerClick />
       </span>
@@ -200,44 +197,40 @@ function PickATask() {
 }
 
 /**
- * Studio's grouped list (VectorLab Split Pane). On a desktop the detail pane is always there beside
- * the list, so choosing a task updates the pane and never moves the list; the pane slides in its
- * new task (Hyaline Sheet, opacity only under reduced motion). On a phone and a tablet a task is a
- * pushed screen with a way back.
+ * Tasks as list and detail side by side (OpenCode's session list, VectorLab Split Pane). From 1280px
+ * the detail is the inspector, so choosing a task updates it and never moves the list; from 1024px
+ * it is a slide-over sheet (Escape closes it); on a phone and a tablet a task is a pushed screen with
+ * a way back.
  */
 export function TasksScreen({ selected }: { selected: string | null }) {
   const { t } = useI18n()
   const layout = useLayout()
-  const wide = layout === "desktop"
+  const inspector = useHasInspector()
+  const desktop = layout === "desktop"
 
-  if (selected && !wide) return <TaskDetail id={selected} onPhone />
-
-  if (!wide) {
-    return (
-      <div className="hy-stack min-w-0 gap-4">
-        <Body selected={selected} />
-      </div>
-    )
-  }
+  if (selected && !desktop) return <TaskDetail id={selected} onPhone />
 
   return (
-    <div className="grid items-start gap-4 grid-cols-[minmax(0,1fr)_minmax(340px,440px)] xl:grid-cols-[minmax(0,1fr)_480px]">
-      <div className="hy-stack min-w-0 gap-4">
+    <>
+      <div className="hy-stack min-w-0 gap-3">
         <Body selected={selected} />
       </div>
-      {selected ? (
-        <aside
-          key={selected}
-          aria-label={t("task")}
-          className="hy-glass hy-glass--card john-sheet-in sticky top-6 max-h-[calc(100dvh-3rem)] overflow-y-auto p-5 md:p-6"
-        >
+      {desktop && inspector ? (
+        <InspectorSlot>
+          {selected ? (
+            <aside key={selected} aria-label={t("task")} className="jc-pane john-sheet-in">
+              <TaskDetail id={selected} onPhone={false} />
+            </aside>
+          ) : (
+            <PickATask />
+          )}
+        </InspectorSlot>
+      ) : null}
+      {desktop && !inspector && selected ? (
+        <Sheet label={t("task")} onClose={() => navigate(hrefFor("tasks"))} testId="task-sheet">
           <TaskDetail id={selected} onPhone={false} />
-        </aside>
-      ) : (
-        <div className="hy-glass hy-glass--card sticky top-6 p-5 md:p-6" data-testid="detail-empty">
-          <PickATask />
-        </div>
-      )}
-    </div>
+        </Sheet>
+      ) : null}
+    </>
   )
 }

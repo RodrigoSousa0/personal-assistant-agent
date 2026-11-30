@@ -9,6 +9,7 @@ import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatLeft, useCountdown } from "@/lib/useNow"
 import { useToasts } from "@/state/toasts"
+import { InterfaceBadge } from "./ui"
 import { CodeStep } from "./CodeStep"
 import { PreviewParts } from "./PreviewParts"
 import { Waiting } from "./Waiting"
@@ -91,14 +92,21 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
   const needsCode = byCode && (live === null || typed.length < 6)
   const style = { "--hy-p": left.fraction } as CSSProperties
   return (
-    <article className="hy-glass hy-glass--2 hy-stack gap-3 rounded-lg p-3 md:p-4" data-testid="confirmation-card" aria-label={t("confirmFor")}>
-      <div className="flex items-start gap-3">
-        <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
+    <article className="jc-decision" data-kind="held" data-testid="confirmation-card" aria-label={t("confirmFor")}>
+      <div className="jc-decision__head">
+        <span className="hy-list__icon text-[var(--accent-text)]" aria-hidden="true">
           <ShieldQuestion />
         </span>
-        <div className="min-w-0 flex-1">
-          <p className="hy-label">{t("confirmTitle")}</p>
-          <p className="hy-meta">{t(asked[item.asked_in])}</p>
+        <div className="hy-stack min-w-0 flex-1 gap-1">
+          <p className="jc-decision__kicker">{t("decisionHeld")}</p>
+          <p className="hy-title">{t("confirmTitle")}</p>
+          <p className="hy-meta flex flex-wrap items-center gap-1.5">
+            <span className="sr-only">{t(asked[item.asked_in])}</span>
+            <span aria-hidden="true">{t("askedIn")}</span>
+            <span aria-hidden="true">
+              <InterfaceBadge iface={item.asked_in} />
+            </span>
+          </p>
         </div>
         <span className={`hy-expiry shrink-0${left.remainingMs < 120_000 ? " is-low" : ""}`} role="timer" aria-label={t("timeLeftToApprove")} style={style}>
           {left.expired ? t("expired") : formatLeft(left.remainingMs, t)}
@@ -117,14 +125,14 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
           {t("approvalExpired")}
         </p>
       ) : (
-        <div className="hy-stack gap-3">
+        <div className="jc-decision__actions flex-col items-stretch">
           {byCode ? (
             <CodeStep issued={live} typed={typed} onTyped={setTyped} onGet={() => void getCode()} disabled={false} busy={busy} />
           ) : null}
           <div className="hy-row gap-2">
             <button
               type="button"
-              className="hy-btn hy-btn--sm min-h-12 min-w-16 md:min-h-9"
+              className="hy-btn hy-btn--sm min-h-12 min-w-16 md:min-h-8"
               disabled={busy || needsCode}
               aria-describedby={byCode && live !== null && needsCode ? hintId : undefined}
               onClick={() => void reply("yes")}
@@ -132,7 +140,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
               <Check aria-hidden="true" />
               {t("yes")}
             </button>
-            <button type="button" className="hy-btn hy-btn--sm min-h-12 min-w-16 md:min-h-9" disabled={busy} onClick={() => void reply("no")}>
+            <button type="button" className="hy-btn hy-btn--sm min-h-12 min-w-16 md:min-h-8" disabled={busy} onClick={() => void reply("no")}>
               {t("no")}
             </button>
           </div>
