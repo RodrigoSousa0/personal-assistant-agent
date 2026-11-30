@@ -44,6 +44,7 @@ from pa.appserver.api import (
     error_response,
     header_values,
 )
+from pa.appserver.approve import ApprovalDeps
 from pa.appserver.auth import (
     API_PREFIX,
     MAX_BODY_BYTES,
@@ -282,6 +283,7 @@ def create_app(
     body_timeout_s: float = BODY_TIMEOUT_S,
     chat: ChatDeps | None = None,
     confirm: ConfirmDeps | None = None,
+    approve: ApprovalDeps | None = None,
 ) -> Starlette:
     """The app. `deps` holds every read handle; `logins` and `sessions` the sign-in state."""
 
@@ -308,6 +310,7 @@ def create_app(
         blocking=blocking,
         chat=chat,
         confirm=confirm,
+        approve=approve,
     )
     routes.append(Route("/{path:path}", static, methods=["GET"]))
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})

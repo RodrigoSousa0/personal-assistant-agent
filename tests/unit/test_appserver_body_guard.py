@@ -236,6 +236,8 @@ KINDS = [
     "code_rate",
     "not_applied",
     "recovery_hold",
+    # H1b-D: a decision landed after the check, or the approval was replaced.
+    "superseded_or_decided",
 ]
 # `APP-api-v1.md`, "Statuses and reasons": the closed set.
 CONTRACT_REASONS = {
