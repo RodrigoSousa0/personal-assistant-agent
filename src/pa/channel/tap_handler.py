@@ -59,6 +59,7 @@ from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.approvals import ApprovalService
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, buttons_of
 from pa.actions.proposals import ActionService, StoredAction
+from pa.channel.action_workflow_notices import undo_action_workflow
 from pa.channel.button_tap import ButtonTap, TapAnswer, TapOutcome
 from pa.channel.commands import NOT_FOUND_TEXT, OwnerCommandHandler
 from pa.channel.confirmations import ConfirmedDispatch, dispatch_confirmed
@@ -556,6 +557,9 @@ class ButtonTapHandler:
             code,
             turn_id=f"undo_{tap.callback_id}"[:128],
             language=tap.language,
+            remove_workflow=lambda undo: undo_action_workflow(
+                self._ctx, self._store, self._clock, undo, tap.language
+            ),
         )
         self._tell(tap, answer.line, kind=f"skill_{tap.callback_id}")
         return TapOutcome(TapAnswer.OK if answer.removed else TapAnswer.NO)

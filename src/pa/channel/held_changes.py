@@ -41,8 +41,14 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 
+from pa.action_workflows.held import ActionWorkflowOffer, ActionWorkflowUndo
+from pa.action_workflows.lifecycle import StoreLifecycle
+from pa.action_workflows.memory import AwfIndex
+from pa.action_workflows.store import SqliteActionWorkflowStore
 from pa.actions.approvals import ApprovalService, InterfaceCodeProof, InterfaceRefusal, ProofVia
 from pa.actions.proposals import StoredAction, action_from_row
+from pa.channel.action_workflow_notices import undo_action_workflow
+from pa.channel.action_workflow_parts import awf_on_parts, awf_undo_parts
 from pa.channel.card_parts import (
     AccountLabel,
     Origin,
@@ -64,6 +70,7 @@ from pa.channel.held_commands import CommandHolds, HeldCommand, HeldCommandKind
 from pa.channel.result_lines import DECLINED_REASON, not_done, object_line
 from pa.channel.skill_confirm import SkillUndos
 from pa.channel.tools_commands import ReplyShape, ToolsService
+from pa.core.action_workflows import ActionWorkflowState, ActivationVia
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
@@ -451,8 +458,12 @@ class ConfirmationDesk:
                     raise PaError(ErrorCategory.INVALID_INPUT, "the account has no label")
                 return source_disconnect_parts(account), None
             case ConfirmationKind.SKILL_UNDO:
+                if isinstance(item.payload, ActionWorkflowUndo):
+                    return self._awf_preview(ctx, item.payload), None
                 return skill_undo_parts(item.payload.name), None
             case ConfirmationKind.WORKFLOW_ON:
+                if isinstance(item.payload, ActionWorkflowOffer):
+                    return self._awf_preview(ctx, item.payload), None
                 return self._workflow_preview(ctx, item.payload), None
             case ConfirmationKind.COMMAND:
                 command: HeldCommand = item.payload
@@ -503,6 +514,21 @@ class ConfirmationDesk:
             )
         origin = Origin.MODEL if item.turn_id else Origin.OWNER
         return [fixed_part(_REMOVE_LABELS["en"]), quoted_part(pending.host, origin)]
+
+    def _awf_preview(
+        self, ctx: TrustedContext, held: ActionWorkflowUndo | ActionWorkflowOffer
+    ) -> list[Part]:
+        """An action workflow's item, shown only while the stored version is exactly the one
+        the owner was offered; otherwise the item is left out (`stale_revision`)."""
+        stored = self._awf_store().get(ctx, held.workflow_id, held.version)
+        if stored is None or stored.payload_hash != held.content_hash:
+            raise PaError(ErrorCategory.STALE_REVISION, "the workflow is not as shown")
+        if isinstance(held, ActionWorkflowUndo):
+            return awf_undo_parts(stored.workflow.name)
+        return awf_on_parts(stored)
+
+    def _awf_store(self) -> SqliteActionWorkflowStore:
+        return SqliteActionWorkflowStore(self._store, self._clock)
 
     def _workflow_preview(self, ctx: TrustedContext, offer: Any) -> list[Part]:
         stored = SkillRegistry(self._store, self._clock).get_version(ctx, offer.name, offer.version)
@@ -774,6 +800,8 @@ class ConfirmationDesk:
                 learned = undone.payload
                 if not _same(undone.digest, learned.digest()):
                     raise PaError(ErrorCategory.PERMISSION_DENIED, "the held undo changed")
+                if isinstance(learned, ActionWorkflowUndo):
+                    return undo_action_workflow(ctx, self._store, self._clock, learned, language)
                 registry = SkillRegistry(self._store, self._clock)
                 current = registry.get_chat_skill(ctx, learned.name)
                 if current is None:
@@ -792,6 +820,8 @@ class ConfirmationDesk:
                     return declined
                 if not _same(taken_offer.digest, offer.digest()):
                     raise PaError(ErrorCategory.PERMISSION_DENIED, "the held offer changed")
+                if isinstance(offer, ActionWorkflowOffer):
+                    return self._switch_on_action(ctx, offer, language)
                 switched = SkillListing(self._store, self._clock).switch_on_offered(
                     ctx, offer.name, offer.version, offer.content_hash
                 )
@@ -818,6 +848,24 @@ class ConfirmationDesk:
                 return applied.text
             case ConfirmationKind.CALENDAR:
                 raise PaError(ErrorCategory.INVALID_INPUT, "a calendar item is not a book item")
+
+    def _switch_on_action(
+        self, ctx: TrustedContext, offer: ActionWorkflowOffer, language: str | None
+    ) -> str:
+        """The one place an action workflow is switched on by the owner's spent code. `decide`
+        has already refused any proof that is not a spent code. The stored version must still
+        be exactly the one offered and still checked; the hash the owner approved is the
+        compare-and-set of the activation."""
+        workflows = self._awf_store()
+        stored = workflows.get(ctx, offer.workflow_id, offer.version)
+        if stored is None or stored.payload_hash != offer.content_hash:
+            raise PaError(ErrorCategory.STALE_REVISION, "the workflow is not as shown")
+        if stored.state is not ActionWorkflowState.CHECKED:
+            raise PaError(ErrorCategory.STALE_REVISION, "the workflow is not checked")
+        done = StoreLifecycle(workflows, AwfIndex(self._store, workflows, self._clock)).activate(
+            ctx, stored, ActivationVia.OWNER_CODE, expected_hash=offer.content_hash
+        )
+        return str(object_line("awf_on", f"{done.workflow.name} v{done.version}", language))
 
     def _after_failure(
         self,
@@ -890,7 +938,11 @@ class ConfirmationDesk:
             ConfirmationKind.WORKFLOW_ON,
         ):
             dropped += self._purge(
-                self._book(kind), owner, lambda item: always(item) and self._turn_gone(ctx, item)
+                self._book(kind),
+                owner,
+                lambda item: (
+                    always(item) and (self._turn_gone(ctx, item) or self._awf_gone(ctx, item))
+                ),
             )
         dropped += self._purge(
             self._book(ConfirmationKind.COMMAND),
@@ -952,6 +1004,18 @@ class ConfirmationDesk:
             return True
         except sqlite3.Error:
             return False
+
+    def _awf_gone(self, ctx: TrustedContext, item: HeldItem[Any]) -> bool:
+        """An action workflow's item whose workflow was erased with its source message, or is no
+        longer the version and text it was offered for."""
+        held = item.payload
+        if not isinstance(held, ActionWorkflowUndo | ActionWorkflowOffer):
+            return False
+        try:
+            stored = self._awf_store().get(ctx, held.workflow_id, held.version)
+        except sqlite3.Error:
+            return False
+        return stored is None or stored.payload_hash != held.content_hash
 
     def _connection_gone(self, ctx: TrustedContext, request: DisconnectRequest) -> bool:
         try:
