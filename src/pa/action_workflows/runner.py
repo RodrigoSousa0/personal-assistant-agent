@@ -14,24 +14,39 @@ could mistake for a bug. The chooser sees only offered IDs with the code-rendere
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from pydantic import Field, StrictInt
 
 from pa.core.action_workflows import (
+    TOOL_ARGS,
+    USE_ARGS,
+    ActionStep,
     ActionStepKind,
     ActionTrace,
+    ArgSpec,
+    ConstValue,
     DateTimeValue,
+    InputRef,
     InputValue,
+    PickedRef,
     ReceiptOutcome,
     ResultField,
+    SlotType,
     StepTool,
     StoredActionWorkflow,
+    TracedCall,
     UseTarget,
+    coerce_date,
+    coerce_datetime,
+    coerce_input,
 )
+from pa.core.canonical import payload_hash
 from pa.core.clock import UtcDatetime
 from pa.core.models import Record, TrustedContext
 from pa.core.results import ErrorCategory, PaError
@@ -208,3 +223,222 @@ class UnbuiltRunner:
 
     async def run(self, request: RunRequest) -> RunResult:
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the workflow runner is not built yet")
+
+
+# --- the runner (D7.6c) --------------------------------------------------------------------------
+
+
+@runtime_checkable
+class CountsCalls(Protocol):
+    """A chooser that counts its model calls, so a run can report them (the episode budget)."""
+
+    @property
+    def calls(self) -> int: ...
+
+
+def _normal(kind: SlotType, value: object) -> str:
+    """One argument in the form two runs are compared by: the instant of a time, the ISO day, the
+    number, the stripped text. A recorded value that cannot be read this way is a mismatch."""
+    if isinstance(value, DateTimeValue):
+        return value.utc.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value).strip()
+    if kind is SlotType.DATETIME:
+        try:
+            return coerce_datetime(text).utc.isoformat()
+        except PaError:
+            # The owner's wall time without an offset: the tool's own parser decides (a lazy
+            # import, because the chat tools import this package).
+            from pa.agents.chat_tools import parse_when
+
+            return parse_when(text).isoformat()
+    if kind is SlotType.DATE:
+        return coerce_date(text).isoformat()
+    if kind is SlotType.INT:
+        return str(int(text))
+    return text
+
+
+def args_digest(specs: Mapping[str, ArgSpec], args: Mapping[str, object]) -> str:
+    """The canonical digest of arguments in normal form (AD-35 3.3, amended 30 Nov: the arguments
+    the live tool would use, never the payload hash with its live event data and etag)."""
+    return payload_hash({n: _normal(specs[n].type, args[n]) for n in sorted(args)})
+
+
+def _specs_of(step: ActionStep) -> Mapping[str, ArgSpec]:
+    if step.tool is not None:
+        return TOOL_ARGS[step.tool]
+    if step.use is not None:
+        return USE_ARGS[step.use]
+    raise ValueError("a call, change or use step names a tool")
+
+
+def _recorded_matches(
+    step: ActionStep, rendered: Mapping[str, InputValue], recorded: TracedCall | None
+) -> bool:
+    name = step.tool.value if step.tool is not None else step.use
+    if recorded is None or recorded.tool != name:
+        return False
+    if set(rendered) != {a.name for a in recorded.args}:
+        return False
+    # An argument whose value was not kept (an ID, an erased literal) cannot be compared.
+    known = {a.name: a.value for a in recorded.args if a.value is not None}
+    try:
+        specs = _specs_of(step)
+        return args_digest(specs, {n: rendered[n] for n in known}) == args_digest(specs, known)
+    except (PaError, ValueError, OverflowError):
+        return False
+
+
+def call_of(
+    steps: Sequence[ActionStep], index: int, recorded: Sequence[TracedCall]
+) -> TracedCall | None:
+    """The recorded call that corresponds to step `index`: calls, changes and uses are the
+    recorded calls in order; picks and stops are not calls."""
+    skip = (ActionStepKind.PICK, ActionStepKind.STOP_BEFORE_EFFECT)
+    position = sum(1 for s in steps[:index] if s.kind not in skip)
+    return recorded[position] if position < len(recorded) else None
+
+
+def _pick_matches(source: TracedCall | None, offered: Sequence[str], chosen: str) -> bool:
+    """The dry run chose the recorded ID, from the recorded set."""
+    if source is None or source.chosen_id != chosen or chosen not in offered:
+        return False
+    return set(offered) == set(source.offered_ids)
+
+
+def _render(
+    step: ActionStep,
+    inputs: Mapping[str, InputValue],
+    results: Mapping[int, ToolOutcome],
+    picks: Mapping[int, OfferedItem],
+) -> dict[str, InputValue]:
+    """The arguments the live tool takes, from typed bindings only (an ID comes from a pick)."""
+    specs = _specs_of(step)
+    out: dict[str, InputValue] = {}
+    for name, binding in step.args.items():
+        value: InputValue | None
+        if isinstance(binding, InputRef):
+            value = inputs[binding.name]
+        elif isinstance(binding, ConstValue):
+            value = None if binding.value is None else coerce_input(specs[name].type, binding.value)
+        elif isinstance(binding, PickedRef):
+            value = picks[binding.step].id
+        else:
+            chosen = picks.get(binding.step)
+            value = (chosen.fields if chosen is not None else results[binding.step].fields)[
+                binding.field
+            ]
+        if value is not None:
+            out[name] = value
+    return out
+
+
+class StepRunner:
+    """Runs the steps of one workflow in order; the first step that is not `ok` ends the run. It
+    persists nothing (the chat tool records the run and its signals) and dispatches nothing: a
+    `change` step is the direct tool call, which decides whether to hold it."""
+
+    async def run(self, request: RunRequest) -> RunResult:
+        steps = request.workflow.workflow.steps
+        counter = request.chooser if isinstance(request.chooser, CountsCalls) else None
+        calls_before = counter.calls if counter else 0
+        done: list[StepResult] = []
+        results: dict[int, ToolOutcome] = {}
+        picks: dict[int, OfferedItem] = {}
+        lines: list[str] = []
+        recorded = list(request.recorded.calls) if request.recorded else []
+        dry = request.mode is RunMode.DRY_RUN
+
+        def end(
+            status: RunStatus,
+            category: ErrorCategory | None = None,
+            held: tuple[HeldRef, ...] = (),
+        ) -> RunResult:
+            used = (counter.calls if counter else 0) - calls_before
+            return RunResult(status, category, tuple(done), held, tuple(lines), used)
+
+        for step in steps:
+            kind = step.kind
+            if kind is ActionStepKind.STOP_BEFORE_EFFECT:
+                done.append(StepResult(step.index, kind, StepOutcome.STOPPED))
+                lines.append(f"stopped_before_effect:{step.stop.value if step.stop else ''}")
+                return end(RunStatus.STOPPED_BEFORE_EFFECT)
+            if kind is ActionStepKind.PICK and step.pick is not None:
+                offered = results[step.pick.from_step].items[: step.pick.max_items]
+                try:
+                    choice = (
+                        await request.chooser.choose(
+                            offered,
+                            ChoiceContext(
+                                step.index, {n: request.inputs[n] for n in step.pick.inputs}
+                            ),
+                        )
+                        if offered
+                        else Choice.none()
+                    )
+                except PaError as exc:  # a chooser that failed typed (budget, guard, model)
+                    done.append(StepResult(step.index, kind, StepOutcome.FAILED, exc.category))
+                    return end(RunStatus.FAILED, exc.category)
+                by_id = {item.id: item for item in offered}
+                if choice.kind is ChoiceKind.PICKED and choice.id not in by_id:
+                    choice = Choice.ambiguous()  # an ID that was not offered is never accepted
+                if choice.kind is ChoiceKind.NONE:
+                    done.append(StepResult(step.index, kind, StepOutcome.NONE_CHOSEN))
+                    return end(RunStatus.FAILED, ErrorCategory.INVALID_INPUT)
+                if choice.kind is ChoiceKind.AMBIGUOUS or choice.id is None:
+                    done.append(StepResult(step.index, kind, StepOutcome.AMBIGUOUS))
+                    lines.extend(f"? {item.id} {item.line}" for item in offered)
+                    return end(RunStatus.AMBIGUOUS, ErrorCategory.AMBIGUOUS)
+                if dry and not _pick_matches(
+                    call_of(steps, step.pick.from_step, recorded),
+                    [i.id for i in results[step.pick.from_step].items],
+                    choice.id,
+                ):
+                    mismatch = StepResult(
+                        step.index, kind, StepOutcome.MISMATCH, chosen_id=choice.id
+                    )
+                    done.append(mismatch)
+                    return end(RunStatus.MISMATCH)
+                picks[step.index] = by_id[choice.id]
+                done.append(StepResult(step.index, kind, StepOutcome.OK, chosen_id=choice.id))
+                continue
+            # call, change or use
+            tool = step.tool if step.tool is not None else step.use
+            if tool is None:
+                raise ValueError("a call, change or use step names a tool")
+            record = call_of(steps, step.index, recorded)
+            try:
+                args = _render(step, request.inputs, results, picks)
+            except (PaError, KeyError, ValueError, OverflowError) as exc:
+                category = exc.category if isinstance(exc, PaError) else ErrorCategory.INVALID_INPUT
+                done.append(StepResult(step.index, kind, StepOutcome.FAILED, category))
+                return end(RunStatus.FAILED, category)
+            if dry and (kind is ActionStepKind.CHANGE or tool is StepTool.WEB_SEARCH):
+                matched = _recorded_matches(step, args, record)
+                outcome_kind = StepOutcome.OK if matched else StepOutcome.MISMATCH
+                done.append(StepResult(step.index, kind, outcome_kind))
+                if not matched:
+                    return end(RunStatus.MISMATCH)
+                results[step.index] = ToolOutcome()
+                continue
+            outcome = await request.invoker.invoke(tool, args)
+            results[step.index] = outcome
+            lines.extend(outcome.lines)
+            if outcome.held:
+                held = tuple(dataclasses.replace(h, step=step.index) for h in outcome.held)
+                done.append(StepResult(step.index, kind, StepOutcome.HELD))
+                return end(RunStatus.HELD, held=held)
+            receipt = outcome.receipt
+            if (
+                receipt is not None and receipt.outcome is ReceiptOutcome.UNKNOWN
+            ) or outcome.category is ErrorCategory.UNKNOWN_AFTER_DISPATCH:
+                unknown = ErrorCategory.UNKNOWN_AFTER_DISPATCH
+                done.append(StepResult(step.index, kind, StepOutcome.UNKNOWN, unknown))
+                return end(RunStatus.UNKNOWN_RECEIPT, unknown)  # never retried
+            if outcome.category is not None:
+                done.append(StepResult(step.index, kind, StepOutcome.FAILED, outcome.category))
+                return end(RunStatus.FAILED, outcome.category)
+            done.append(StepResult(step.index, kind, StepOutcome.OK, item_count=len(outcome.items)))
+        return end(RunStatus.COMPLETED)

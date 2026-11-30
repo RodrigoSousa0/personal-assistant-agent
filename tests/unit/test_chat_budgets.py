@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from pydantic_ai import Agent
@@ -235,12 +235,41 @@ def test_the_recall_sections_take_room_inside_the_pack_not_beside_it() -> None:
     assert {"chat", "dates", "notes", "recent", "retrieval", "work"} <= set(SHARES)
 
 
-def test_the_workflow_tool_is_not_a_core_tool_and_the_hooks_add_none_yet() -> None:
-    """AD-35: the `workflow` tool is offered through `prepare` only in a turn whose pack lists a
-    workflow (D7.6c), never among the core tools. Until then the hook registers nothing."""
+def workflow_definition() -> ToolDefinition:
+    """The tool as the model receives it (`prepare` is what slims it, in a turn that lists one)."""
+    from pa.action_workflows.chat_tool import prepare_tool, workflow_tool
+
+    deps = SimpleNamespace(state=SimpleNamespace(listed_workflows=("x",)))
+    definition = asyncio.run(
+        prepare_tool(cast("Any", SimpleNamespace(deps=deps)), workflow_tool().tool_def)
+    )
+    assert definition is not None
+    return definition
+
+
+def marginal_tokens(definition: ToolDefinition) -> int:
+    return schema_tokens([*tool_definitions(), definition]) - schema_tokens(tool_definitions())
+
+
+def test_the_workflow_tool_is_not_a_core_tool_and_costs_at_most_200_tokens() -> None:
+    """AD-35: `workflow` is offered through `prepare` only in a turn whose pack lists a workflow,
+    never among the core tools, so the core schemas stay at 2,000. It adds at most 200."""
     from pa.action_workflows import hooks
     from pa.agents.chat_tools import TOOL_FUNCTIONS
 
     assert "workflow" not in TOOL_NAMES and set(TOOL_FUNCTIONS) == set(TOOL_NAMES)
-    assert hooks.workflow_tools(edits=True) == [] and hooks.workflow_tools(edits=False) == []
+    assert [t.name for t in hooks.workflow_tools(edits=True)] == ["workflow"]
+    assert hooks.workflow_tools(edits=False) == []
     assert schema_tokens(tool_definitions()) <= SCHEMA_BUDGET
+    # The brief asked for 120, which this meter cannot give: a tool with only `name` costs 127.
+    assert marginal_tokens(workflow_definition()) <= 200, marginal_tokens(workflow_definition())
+
+
+def test_with_the_workflow_tool_and_a_full_pack_the_request_still_leaves_room_for_results() -> None:
+    """The worst turn: the template, the core tools, the workflow tool and the whole pack."""
+    used = (
+        estimate_tokens(john_template().body)
+        + schema_tokens([*tool_definitions(), workflow_definition()])
+        + PACK_BUDGET
+    )
+    assert CHAT_BUDGET.input_limit - used >= MIN_TOOL_RESULT_ROOM, CHAT_BUDGET.input_limit - used

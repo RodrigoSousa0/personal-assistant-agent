@@ -30,6 +30,7 @@ IMPORTERS: dict[str, str] = {
     "agents/chat.py": "builds the chat agent's tool list (the only `web_tools()` call)",
     "agents/chat_tools.py": "ChatEnv holds the service; the skill view checks it is ready",
     "agents/chat_web.py": "the tools themselves",
+    "action_workflows/invoker.py": "a web_search step calls the same tool body (AD-35, D7.6c)",
     "app.py": "builds the process's service and the pack's skill lines",
     "cli/program.py": "the web-search line of `john status`",
     "cli/views.py": "the web-search line of `john status`",

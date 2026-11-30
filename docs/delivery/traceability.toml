@@ -1439,8 +1439,36 @@ gap = "Before the 6 Dec delivery (Rodrigo, 30 Nov; AD-35 section 11.8; section 1
 
 [tasks."D7.6c"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"
-status = "not_started"
-gap = "Before the 6 Dec delivery (Rodrigo, 30 Nov; AD-35 section 11.8; section 11 updates the design for H1b holds and the S2 code, the full chat schema budget, the H5a erasure reach and the three interfaces). AD-35 phase 1 (reads): the code-owned runner for call, pick and use(web_workflow); the dry-run check against the source run before switch-on; the workflow(name, inputs) chat tool with typed input validation and the 'Used workflow' code line; a context-pack section listing at most 3 retrieved workflows with a coverage line; the learned-workflow notice with an Undo (if Q1 is answered that way); erasure with the source messages; not registered in promotion, pilot or final modes"
+status = "partial"
+code = [
+    "src/pa/action_workflows/runner.py",
+    "src/pa/action_workflows/invoker.py",
+    "src/pa/action_workflows/chooser.py",
+    "src/pa/action_workflows/check.py",
+    "src/pa/action_workflows/lifecycle.py",
+    "src/pa/action_workflows/offers.py",
+    "src/pa/action_workflows/memory.py",
+    "src/pa/action_workflows/pack.py",
+    "src/pa/action_workflows/chat_tool.py",
+    "src/pa/action_workflows/chat_hooks.py",
+    "src/pa/action_workflows/hooks.py",
+    "src/pa/channel/action_workflow_notices.py",
+    "src/pa/channel/action_workflow_parts.py",
+    "src/pa/channel/held_changes.py",
+]
+tests = [
+    "tests/unit/test_action_runner.py",
+    "tests/unit/test_action_pick.py",
+    "tests/unit/test_action_inputs.py",
+    "tests/unit/test_action_workflow_tool.py",
+    "tests/unit/test_chat_budgets.py",
+    "tests/integration/test_action_check.py",
+    "tests/integration/test_action_run_changes.py",
+    "tests/integration/test_action_activation.py",
+    "tests/integration/test_action_holds.py",
+    "tests/policy/test_action_workflow_boundaries.py",
+]
+gap = "Built and tested offline on fixtures: the code-owned runner for call, pick, change, use and stop steps (a change is the direct tool call, so holds, taint, limits and the unknown rule apply unchanged), the quarantined chooser (one repair, charged to the chat episode, hosted guard), typed inputs (date band, repeated DST hour), the dry-run check with canonical argument digests, the workflow chat tool behind a prepare gate, the pack section with a coverage line, the awf: index that heals after a connection forget, the learned notice, the Undo (skill_undo tap) and the switch-on (workflow_on, spent app code only), the D7 'procedure' rename, and the D7.6a review fixes F4, F8 and F9. Open: (1) the GPU runs in the brief (tests/local/test_action_workflow_local.py, written not run; test_chat_local.py three times after the new tool description and pack section); (2) wiring in pa.app and pa.ops, which this slice may not edit: build the services with StepRunner, AwfIndex or invoker.CheckingIndex (the check pass needs its read source on the index until IdleDeps carries one), HeldOffers over the one SkillUndos and a learned-notice notifier built from TelegramAwfNotices; (3) the workflow tool adds 189 tokens beyond the core schemas on the project meter, above the 120 of the brief (a tool with one string parameter alone costs 127), and the core schemas stay at 2,000; (4) per-day limits are not tested separately because the direct tools keep only per-turn counters; (5) the AD-35 'Used workflow' line is added by the chat tool as a record line, not returned in RunResult.lines; (6) the interface a check notice reaches for a terminal turn is the notifier's to show"
 
 [tasks."D7.6d"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"

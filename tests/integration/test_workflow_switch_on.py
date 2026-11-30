@@ -150,7 +150,7 @@ def test_a_workflow_that_passed_its_checks_is_offered_once_with_its_steps(
     lab.version()
     assert lab.offer() == 1
     (text,) = texts(taps)
-    assert text.startswith(f"⚙️ I learned a workflow: {NAME} v1 (changes) — ")
+    assert text.startswith(f"⚙️ I learned a procedure: {NAME} v1 (changes) — ")
     assert all(step in text for step in STEPS)
     on, no = on_and_no(taps)
     assert on.startswith(WF_ON_PREFIX) and no.startswith(WF_NO_PREFIX)
@@ -418,7 +418,7 @@ def test_not_now_switches_nothing_on_and_the_version_is_not_offered_again(
     assert lab.offer() == 0
     # Not even after a restart (a new book): the stored notice is what remembers.
     assert lab.offer(WorkflowSwitchOns(taps.w.clock)) == 0
-    assert len([t for t in texts(taps) if "I learned a workflow" in t]) == 1
+    assert len([t for t in texts(taps) if "I learned a procedure" in t]) == 1
 
 
 def test_not_now_does_not_stop_a_later_version_being_offered(taps: TapRig, lab: Lab) -> None:
@@ -456,12 +456,12 @@ async def test_the_supervisor_offers_a_tested_workflow_in_idle_time_once_and_swi
         sw.validate(E2E, stored)
     async with running(world.supervisor):
         await say_and_wait(world, "hello")
-        await settle(world, lambda: any("I learned a workflow" in r for r in world.replies()))
+        await settle(world, lambda: any("I learned a procedure" in r for r in world.replies()))
         await settle(world, lambda: False, seconds=1200)  # more looks: still one notice
-    notices = [r for r in world.replies() if "I learned a workflow" in r]
+    notices = [r for r in world.replies() if "I learned a procedure" in r]
     assert len(notices) == 1 and f"{NAME} v1 (changes)" in notices[0]
     index = next(
-        i for i, m in enumerate(world.fake.sent) if "I learned a workflow" in str(m["text"])
+        i for i, m in enumerate(world.fake.sent) if "I learned a procedure" in str(m["text"])
     )
     assert [b["text"] for b in keyboard(world, index)] == [
         BUTTON_LABELS[ButtonKind.WF_ON],
@@ -482,5 +482,5 @@ async def test_without_the_switch_the_supervisor_offers_nothing(
         sw.validate(E2E, sw.add_version(E2E, name=NAME, body=BODY))
     async with running(world.supervisor):
         await settle(world, lambda: False, seconds=1200)
-    assert not any("I learned a workflow" in r for r in world.replies())
+    assert not any("I learned a procedure" in r for r in world.replies())
     await world.close()

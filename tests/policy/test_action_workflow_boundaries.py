@@ -30,6 +30,10 @@ CLASSES: dict[str, str] = {
     "trace_hooks.py": "trace",
     "hooks.py": "trace",
     "runner.py": "run",
+    "invoker.py": "run",
+    "chooser.py": "run",
+    "memory.py": "run",
+    "pack.py": "run",
     "chat_hooks.py": "run",
     "chat_tool.py": "run",
     "check.py": "run",
@@ -166,3 +170,33 @@ def test_importers_of_the_offers_module_are_the_desk_and_the_skill_book() -> Non
         and any(n.startswith("pa.action_workflows.offers") for n in imported(tree_of(path)))
     }
     assert importers <= {"channel/held_changes.py", "channel/skill_confirm.py"}, importers
+
+
+def test_f9_the_runner_reaches_only_step_tools_never_the_whole_tool_table() -> None:
+    """A step names a `StepTool` or a `UseTarget`, and the invoker indexes by those members: the
+    edit tools of `TOOL_FUNCTIONS` (memory, skill, source switches, sites) are out of reach, and no
+    module of the package walks or looks up that table by a name from outside."""
+    from pa.action_workflows.invoker import BODIES
+    from pa.agents.chat_tools import TOOL_FUNCTIONS
+    from pa.core.action_workflows import StepTool, UseTarget
+
+    assert all(isinstance(key, StepTool | UseTarget) for key in BODIES)
+    assert {k for k in BODIES if isinstance(k, StepTool)} == set(StepTool)
+    unreachable = {"memory", "skill", "source_set", "site_add"}
+    assert unreachable <= set(TOOL_FUNCTIONS)  # they exist, and the invoker cannot reach them
+    assert not {fn.__name__ for fn in BODIES.values()} & unreachable
+    for path in MODULES:
+        parents = {c: n for n in ast.walk(tree_of(path)) for c in ast.iter_child_nodes(n)}
+        for node in ast.walk(tree_of(path)):
+            if isinstance(node, ast.Name) and node.id == "TOOL_FUNCTIONS":
+                parent = parents.get(node)
+                if path.name != "invoker.py":
+                    assert parent is None or isinstance(parent, ast.ImportFrom | ast.alias), (
+                        f"{path.name} reads the whole tool table"
+                    )
+    uses = [
+        n
+        for n in ast.walk(tree_of(PACKAGE / "invoker.py"))
+        if isinstance(n, ast.Subscript) and ast.unparse(n.value) == "TOOL_FUNCTIONS"
+    ]
+    assert [ast.unparse(n.slice) for n in uses] == ["tool.value"]  # one StepTool-keyed lookup
