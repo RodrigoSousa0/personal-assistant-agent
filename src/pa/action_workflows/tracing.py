@@ -63,6 +63,7 @@ CHANGES = frozenset({*(t.value for t in CHANGE_TOOLS), FLIGHT_SEARCH})
 HELD_PREFIX = "needs_confirmation:"
 UNAVAILABLE_PREFIX = "unavailable here:"
 MAX_ALIAS = 16
+ALIAS_COUNT = "aw_aliases"  # `TurnState.counters` key: aliases present after the last call
 _FAILED = f"error:{ErrorCategory.VERIFIER_FAILED.value}"
 
 
@@ -85,7 +86,7 @@ def spec_of(tool: str, name: str) -> ArgSpec | None:
         return None
 
 
-def _is_alias_arg(tool: str, name: str) -> bool:
+def is_alias_arg(tool: str, name: str) -> bool:
     spec = spec_of(tool, name)
     return (spec is not None and spec.type is SlotType.ALIAS) or (tool, name) in ALIAS_ARGS
 
@@ -115,7 +116,7 @@ def _classify(
     deps: ToolDeps, tool: str, name: str, raw: object, earlier: set[str]
 ) -> tuple[BindingClass, str | None]:
     """The binding class of one argument and the value kept for it (text of at most 200)."""
-    if _is_alias_arg(tool, name):
+    if is_alias_arg(tool, name):
         known = isinstance(raw, str) and raw in earlier
         return (BindingClass.RESULT_ID if known else BindingClass.UNCLASSIFIED), (
             raw if known and isinstance(raw, str) else None
@@ -193,16 +194,16 @@ def record_call(
     if len(state.calls) >= MAX_TRACE_CALLS:
         return  # more calls than a workflow can have: the rest is not traced
     previous = state.calls[-1] if state.calls else None
-    if previous is not None:
-        before = previous.tainted_after
-    else:
-        # The pack taints before any tool, only by replaying an earlier tainted reply (inherited,
-        # so not `tainted_direct`). A direct taint with two reasons is that replay plus this call;
-        # one direct reason is this call's own. Leaning toward "tainted" only drops a draft.
-        before = state.tainted and (not state.tainted_direct or len(state.taint_reasons) > 1)
+    # The first call is tainted before it only if the pack was (`pack_tainted`, set by the chat
+    # agent right after the pack is built); a later one, if the call before it left the turn so.
+    before = previous.tainted_after if previous is not None else state.pack_tainted
     earlier = {i for c in state.calls for i in c.offered_ids}
-    # `aliases` only grows during a turn, so what is past the earlier calls' count is new.
-    new_ids = [a for a in list(state.aliases)[len(earlier) :] if 1 <= len(a) <= MAX_ALIAS]
+    # `aliases` only grows, so the ones past the count after the last call are new. The pack's
+    # aliases are all in it before the first call, so an alias is also offered only if this
+    # call's result shows it (as a whole token): a pack alias is never credited to a call.
+    shown = {w.strip(".,:;()[]\"'") for w in result.split()}
+    start = state.counters.get(ALIAS_COUNT, 0)
+    new_ids = [a for a in list(state.aliases)[start:] if a in shown and 1 <= len(a) <= MAX_ALIAS]
     traced: list[TracedArg] = []
     for key, name in arg_names(tool).items():
         raw = args.get(key)
@@ -223,6 +224,7 @@ def record_call(
             tainted_after=state.tainted,
         )
     )
+    state.counters[ALIAS_COUNT] = len(state.aliases)
 
 
 def turn_calls(state: TurnState) -> tuple[TracedCall, ...]:

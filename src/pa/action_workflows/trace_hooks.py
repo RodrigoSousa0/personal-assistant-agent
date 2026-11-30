@@ -70,6 +70,8 @@ def after_turn(
     if not calls or not seq.isdecimal() or not state.turn_id.startswith(TURN_PREFIX):
         return
     answered = outcome.value == "answered"
+    # Earlier owner messages the pack or a tool showed: a value may be copied from any of them.
+    extra = tuple(r for r in state.supplied if r.startswith("event:"))
 
     def store() -> None:
         # The turn's event and its place come from the stored owner turn, never from the message.
@@ -92,7 +94,7 @@ def after_turn(
             resource_id=row["resource_id"],
             answered=answered,
         )
-        services.traces.record(ctx, trace)
+        services.traces.record(ctx, trace, extra)
 
     _dispatch(env, store)
 

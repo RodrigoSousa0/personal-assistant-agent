@@ -164,6 +164,8 @@ class TurnState:
     # crawler holds, flight offers, a replayed tainted reply). `web_search` refuses then, because
     # a query written after reading private third-party text could carry it out (D5.8).
     tainted_beyond_web: bool = False
+    # `tainted` as the context pack left it, before any tool ran (AD-35: the first traced call).
+    pack_tainted: bool = False
     # Text the model saw this turn that is not public web text: the context pack and the results
     # of every tool but the two web tools. The query overlap guard compares against it.
     seen_text: list[str] = field(default_factory=list)

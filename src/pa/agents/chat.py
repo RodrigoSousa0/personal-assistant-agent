@@ -624,6 +624,7 @@ class ChatAgent:
             )
         )
         state.see(pack.text)
+        state.pack_tainted = state.tainted
         await self._touch_rendered_notes(ctx, state)
         prompt = (
             f"{pack.text}\n\n"

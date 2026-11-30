@@ -15,6 +15,7 @@ more (bounded by the daily counts, which a finished call writes).
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -48,6 +49,7 @@ from pa.core.results import ErrorCategory, PaError
 if TYPE_CHECKING:
     from pa.action_workflows.idle import IdleDeps
 
+_LOG = logging.getLogger(__name__)
 PASS_LIMIT = 5
 DAILY_DRAFTS = 3
 DAY = timedelta(days=1)
@@ -149,6 +151,13 @@ async def _calls_today(deps: IdleDeps, role: ModelRole, now: datetime) -> int:
     return int(await deps.blocking(lambda: deps.store.model_calls_since(deps.ctx, role, now - DAY)))
 
 
+async def _drafts_today(deps: IdleDeps, now: datetime) -> int:
+    """Drafts made in the last day, from the store itself: a code-named draft whose namer was never
+    called (an unguarded model, a prompt over budget) is a draft all the same."""
+    found = await deps.blocking(lambda: deps.store.list(deps.ctx))
+    return sum(1 for s in found if s.workflow.version == 1 and s.created_at >= now - DAY)
+
+
 async def _look(deps: IdleDeps, trace: ActionTrace, now: datetime) -> Step:
     admission = admit(trace, now)
     if admission.status is AdmitStatus.PENDING:
@@ -171,7 +180,8 @@ async def _look(deps: IdleDeps, trace: ActionTrace, now: datetime) -> Step:
         )
         return await _settle(deps, trace, TraceStatus.SKIPPED, reason, shape)
     if (
-        await _calls_today(deps, ModelRole.NAMER, now) >= DAILY_DRAFTS
+        await _drafts_today(deps, now) >= DAILY_DRAFTS
+        or await _calls_today(deps, ModelRole.NAMER, now) >= DAILY_DRAFTS
         or await _calls_today(deps, ModelRole.LABELLER, now) >= DAILY_DRAFTS
     ):
         return Step(stop=True)  # the trace stays pending for tomorrow
@@ -255,7 +265,11 @@ async def draft_pass(deps: IdleDeps) -> PassReport:
     pending = await deps.blocking(lambda: deps.traces.pending(deps.ctx, PASS_LIMIT))
     settled = calls = 0
     for trace in pending:
-        step = await _look(deps, trace, now)
+        try:
+            step = await _look(deps, trace, now)
+        except Exception as exc:  # one bad trace must not head the oldest-first queue forever
+            _LOG.warning("an action trace could not be drafted (%s)", type(exc).__name__)
+            step = await _settle(deps, trace, TraceStatus.SKIPPED, SkipReason.UNCLASSIFIED_ARG)
         settled += step.settled
         calls += step.calls
         if step.stop:

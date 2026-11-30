@@ -51,7 +51,8 @@ def test_distil_classification_a_literal_not_in_the_message_is_a_constant() -> N
 def test_distil_classification_an_alias_an_earlier_result_offered_is_a_result_id() -> None:
     deps = deps_for("move the dentist to 2026-12-04T15:00:00+01:00")
     deps.state.aliases["E1"] = AliasEntry("event:evt_a", "a dentist")
-    record(deps, "calendar_read", {"day": "2026-12-04", "days": 1})
+    shown = "calendar 2026-12-04..2026-12-04: 1 events\nE1 2026-12-04 15:00 a dentist"
+    record(deps, "calendar_read", {"day": "2026-12-04", "days": 1}, shown)
     move = record(deps, "calendar_move", {"ev": "E1", "s": "2026-12-04T15:00:00+01:00"})
     assert classes(move) == {
         "event": BindingClass.RESULT_ID,
@@ -60,6 +61,25 @@ def test_distil_classification_an_alias_an_earlier_result_offered_is_a_result_id
     # An alias nobody offered (the pack, or an invention) is not an ID a workflow may bind.
     invented = record(deps, "calendar_delete", {"ev": "E9"})
     assert classes(invented) == {"event": BindingClass.UNCLASSIFIED}
+
+
+def test_a_pack_alias_is_never_credited_to_a_call_that_did_not_show_it() -> None:
+    """The pack shows E1 before any tool runs. A read whose result does not show it did not offer
+    it, so a write that uses it binds to nothing (`unclassified`, the draft is dropped)."""
+    deps = deps_for("delete the dentist")
+    deps.state.aliases["E1"] = AliasEntry("event:evt_pack", "from the pack")
+    read = record(deps, "calendar_read", {"day": "2026-12-04", "days": 1}, "calendar: 0 events")
+    assert read.offered_ids == ()
+    delete = record(deps, "calendar_delete", {"ev": "E1"})
+    assert classes(delete) == {"event": BindingClass.UNCLASSIFIED}
+
+
+def test_aliases_a_later_call_makes_are_offered_by_that_call_only() -> None:
+    deps = deps_for("add a task")
+    first = record(deps, "search", {"q": "task"}, "no hits")
+    deps.state.aliases["T1"] = AliasEntry("obligation:ob_1", "a task")
+    second = record(deps, "task_create", {"t": "task"}, "ok: task T1 created")
+    assert (first.offered_ids, second.offered_ids) == ((), ("T1",))
 
 
 def test_distil_dst_an_ambiguous_wall_time_keeps_the_instant_and_the_zone() -> None:
@@ -77,8 +97,20 @@ def test_distil_dst_an_ambiguous_wall_time_keeps_the_instant_and_the_zone() -> N
 def test_a_value_is_not_kept_after_third_party_text() -> None:
     deps = deps_for("find the landlord mail")
     deps.state.taint("an earlier reply from a tainted turn is replayed", inherited=True)
+    deps.state.pack_tainted = deps.state.tainted  # as the chat agent sets it after the pack
     call = record(deps, "search", {"q": "landlord", "s": "messages"})
     assert call.tainted_before and all(a.value is None for a in call.args)
+
+
+def test_a_pack_that_taints_directly_with_one_reason_still_taints_the_first_call() -> None:
+    """A pack section that taints without inheriting (one direct reason) once looked like the first
+    tool's own taint. `pack_tainted` is read before any tool, so it cannot be mistaken for one."""
+    deps = deps_for("find the landlord mail")
+    deps.state.taint("a pack section that read third-party text")  # direct, one reason
+    deps.state.pack_tainted = deps.state.tainted
+    call = record(deps, "search", {"q": "landlord", "s": "messages"})
+    assert (call.tainted_before, call.tainted_after) == (True, True)
+    assert all(a.value is None for a in call.args)
 
 
 def test_a_call_that_taints_by_itself_is_still_a_clean_prefix_of_one() -> None:

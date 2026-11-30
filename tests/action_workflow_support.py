@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -150,9 +151,11 @@ class _SeedingTraces(SqliteActionTraceStore):
         super().__init__(world.store, world.clock)
         self._world = world
 
-    def record(self, ctx: TrustedContext, trace: ActionTrace) -> bool:
+    def record(
+        self, ctx: TrustedContext, trace: ActionTrace, extra_sources: Sequence[str] = ()
+    ) -> bool:
         self._world.event(ctx.owner_id, trace.message_event)
-        return super().record(ctx, trace)
+        return super().record(ctx, trace, extra_sources)
 
 
 class World:

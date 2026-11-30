@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import anyio
@@ -16,11 +17,13 @@ from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from pa.action_workflows import trace_hooks
+from pa.action_workflows import draft as draft_module
+from pa.action_workflows import trace_hooks, tracing
 from pa.action_workflows.draft import DAILY_DRAFTS, draft_pass
 from pa.action_workflows.idle import IdleDeps
 from pa.action_workflows.services import build_action_workflow_services
-from pa.agents.chat_state import TurnLimits
+from pa.agents.chat import ChatOutcome
+from pa.agents.chat_state import TurnLimits, TurnState
 from pa.core.action_workflows import (
     ActionTrace,
     ActionWorkflowState,
@@ -524,3 +527,105 @@ async def test_a_refused_call_is_stored_in_the_trace(rig: Any) -> None:
         "error:permission_denied"
     ]
     assert trace.calls[-1].result_kind is ResultKind.ERROR
+
+
+async def test_the_fourth_code_named_draft_of_a_day_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With an unguarded model no namer is ever called, so the model-call count stays at zero. The
+    cap counts the drafts themselves, from the store."""
+    monkeypatch.setattr(draft_module, "is_guarded_model", lambda _model: False)
+    for i, calls in enumerate(shapes()):
+        put_trace(world, f"c{i}", calls)
+    scripted = Scripted()
+    report = await run_pass(world, scripted)
+    assert (report.count, report.model_calls, scripted.prompts) == (DAILY_DRAFTS, 0, [])
+    assert status_of(world, "c3").status is TraceStatus.PENDING
+    assert len(world.workflows.list(world.ctx)) == DAILY_DRAFTS
+    world.clock.advance(timedelta(days=1, minutes=1))
+    assert (await run_pass(world, Scripted(), wait=False)).count == 1
+
+
+async def test_a_corrupt_trace_row_does_not_stall_the_queue(world: World) -> None:
+    put_trace(world, "bad")
+    put_trace(world, "good", shapes()[2])
+    with world.store.writer.transaction() as conn:
+        conn.execute(  # valid JSON that is no trace (the column's own check passes it)
+            "UPDATE action_traces SET trace_json = ? WHERE trace_id = 'atr_bad'",
+            ('{"trace_id": 7}',),
+        )
+    assert [t.trace_id for t in world.traces.pending(world.ctx)] == ["atr_good"]
+    await run_pass(world, Scripted())
+    assert status_of(world, "good").status is TraceStatus.DRAFTED
+
+
+async def test_a_trace_that_raises_is_settled_and_the_next_one_is_drafted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    put_trace(world, "boom")
+    put_trace(world, "fine", shapes()[2])
+    real = draft_module.distil
+
+    def distil(trace: ActionTrace, *args: Any, **kwargs: Any) -> Any:
+        if trace.trace_id == "atr_boom":
+            raise RuntimeError("a bug in the distiller")
+        return real(trace, *args, **kwargs)
+
+    monkeypatch.setattr(draft_module, "distil", distil)
+    report = await run_pass(world, Scripted())
+    boom = status_of(world, "boom")
+    assert (boom.status, boom.skip_reason) == (TraceStatus.SKIPPED, SkipReason.UNCLASSIFIED_ARG)
+    assert status_of(world, "fine").status is TraceStatus.DRAFTED and report.count == 2
+
+
+async def test_an_alias_nobody_offered_costs_no_labeller_call(world: World) -> None:
+    ghost = TracedCall(
+        index=0,
+        tool="calendar_delete",
+        args=(TracedArg(name="event", binding_class=B.UNCLASSIFIED),),
+        result_kind=ResultKind.RECEIPT,
+        outcome="confirmed",
+    )
+    put_trace(world, "ghost", (ghost,))
+    scripted = Scripted()
+    report = await run_pass(world, scripted)
+    assert (report.model_calls, scripted.prompts) == (0, [])
+    assert status_of(world, "ghost").skip_reason is SkipReason.UNCLASSIFIED_ARG
+
+
+async def test_a_value_copied_from_an_earlier_message_is_erased_with_that_message(
+    rig: Any,
+) -> None:
+    """A constant copied from an earlier owner message (the pack showed it: `state.supplied`) goes
+    when that message is erased, not only when the current one is: the trace and the draft derive
+    from both."""
+    services = rig.context.action_workflows
+    earlier = rig.message("earlier", "Dentist with Dr Synthetic on Friday")
+    turn = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="m_copy",
+        text="what did I note",
+    )
+    state = TurnState(turn.turn_id, "m_copy", turn.created_at)
+    state.supplied[f"event:{earlier}"] = None
+    deps: Any = SimpleNamespace(message=turn.text, state=state)
+    tracing.record_call(
+        deps, "search", {"q": "Dentist with Dr Synthetic", "s": "messages"}, "ok", None
+    )
+    state.tool_trace.append(("search", None))
+    state.tool_calls = 1
+    trace_hooks.after_turn(rig.env, rig.ctx, state, ChatOutcome.ANSWERED, None)
+    await trace_hooks.drain()
+    (trace,) = pending(rig)
+    assert trace.calls[0].args[0].binding_class is B.CONST  # copied, not the owner's words now
+    rig.clock.advance(timedelta(minutes=11))
+    deps_idle = idle_deps(rig.world.store, rig.ctx, rig.clock, services, Scripted())
+    assert (await draft_pass(deps_idle)).count == 1
+    (stored,) = services.store.list(rig.ctx)
+    assert "Dentist with Dr Synthetic" in stored.model_dump_json()
+    with rig.world.store.writer.transaction() as conn:
+        conn.execute("UPDATE source_events SET retention = 'erased' WHERE event_id = ?", (earlier,))
+    assert services.traces.get(rig.ctx, trace.trace_id) is None
+    assert services.store.list(rig.ctx) == ()

@@ -11,6 +11,7 @@ The store is synchronous like the other stores; the caller wraps it in `blocking
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Sequence
 from typing import Protocol
@@ -25,12 +26,19 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 
 MAX_PENDING_LIMIT = 100
+_LOG = logging.getLogger(__name__)
 
 
 class ActionTraceStore(Protocol):
-    def record(self, ctx: TrustedContext, trace: ActionTrace) -> bool:
+    def record(
+        self, ctx: TrustedContext, trace: ActionTrace, extra_sources: Sequence[str] = ()
+    ) -> bool:
         """Store `trace`. False when this `turn_id` is already stored (a duplicate delivery of
-        the same message is one trace). A source message erased meanwhile is `stale_revision`."""
+        the same message is one trace). A source message erased meanwhile is `stale_revision`.
+        `extra_sources` are `event:` refs the turn's values may have been copied from (earlier
+        messages the pack showed): the trace, and any workflow made from it, goes with each one.
+        A ref that is not an event of this owner is dropped (it cannot be erased with anything);
+        an erased or retracted one refuses the trace."""
         ...
 
     def get(self, ctx: TrustedContext, trace_id: str) -> ActionTrace | None: ...
@@ -58,16 +66,32 @@ def _require_trusted(ctx: TrustedContext) -> None:
         raise PaError(ErrorCategory.PERMISSION_DENIED, "the fixture channel needs fixture mode")
 
 
+def _is_event(conn: sqlite3.Connection, ctx: TrustedContext, ref: str) -> bool:
+    if not ref.startswith("event:"):
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM source_events WHERE owner_id = ? AND event_id = ?",
+        (ctx.owner_id, ref.removeprefix("event:")),
+    ).fetchone()
+    return row is not None
+
+
 class SqliteActionTraceStore:
     def __init__(self, store: Store, clock: Clock) -> None:
         self._store = store
         self._clock = clock
 
-    def record(self, ctx: TrustedContext, trace: ActionTrace) -> bool:
+    def record(
+        self, ctx: TrustedContext, trace: ActionTrace, extra_sources: Sequence[str] = ()
+    ) -> bool:
         _require_trusted(ctx)
         ref = f"event:{trace.message_event}"
         with self._store.writer.transaction() as conn:
-            refuse_erased_sources(conn, ctx, [ref])
+            refs = [
+                ref,
+                *(r for r in dict.fromkeys(extra_sources) if r != ref and _is_event(conn, ctx, r)),
+            ]
+            refuse_erased_sources(conn, ctx, refs)
             try:
                 done = conn.execute(
                     "INSERT INTO action_traces (owner_id, trace_id, turn_id, status, skip_reason,"
@@ -93,11 +117,12 @@ class SqliteActionTraceStore:
                 ) from exc
             if done.rowcount != 1:
                 return False
-            conn.execute(
-                "INSERT OR IGNORE INTO action_workflow_derivations"
-                " (owner_id, subject_kind, subject_id, source_ref) VALUES (?, 'trace', ?, ?)",
-                (ctx.owner_id, trace.trace_id, ref),
-            )
+            for source in refs:
+                conn.execute(
+                    "INSERT OR IGNORE INTO action_workflow_derivations"
+                    " (owner_id, subject_kind, subject_id, source_ref) VALUES (?, 'trace', ?, ?)",
+                    (ctx.owner_id, trace.trace_id, source),
+                )
         return True
 
     def get(self, ctx: TrustedContext, trace_id: str) -> ActionTrace | None:
@@ -117,7 +142,13 @@ class SqliteActionTraceStore:
                 " ORDER BY at, trace_id LIMIT ?",
                 (ctx.owner_id, max(1, min(limit, MAX_PENDING_LIMIT))),
             ).fetchall()
-        return tuple(ActionTrace.model_validate_json(r["trace_json"]) for r in rows)
+        found: list[ActionTrace] = []
+        for row in rows:
+            try:
+                found.append(ActionTrace.model_validate_json(row["trace_json"]))
+            except ValueError as exc:  # one corrupt row must not head the queue forever
+                _LOG.warning("an action trace row was skipped (%s)", type(exc).__name__)
+        return tuple(found)
 
     def mark(
         self,

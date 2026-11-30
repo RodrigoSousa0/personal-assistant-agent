@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from pa.action_workflows.tracing import FLIGHT_SEARCH, OFFERS, SKILL, spec_of
+from pa.action_workflows.tracing import FLIGHT_SEARCH, OFFERS, SKILL, is_alias_arg, spec_of
 from pa.core.action_workflows import (
     MAX_PICK_INPUTS,
     PICKABLE_TOOLS,
@@ -117,12 +117,12 @@ class _Builder:
         spec = spec_of(call.tool, arg.name)
         slot_type = SlotType.TEXT if spec is None else spec.type
         if kind is BindingClass.UNCLASSIFIED:
+            if is_alias_arg(call.tool, arg.name):
+                raise _bad("an ID that no earlier call offered")  # no label can fix it: no call
             label = self.labels.get(f"{call.index}.{arg.name}")
             if label is None:
                 self.unlabelled.append(f"{call.index}.{arg.name}")
                 return None
-            if slot_type is SlotType.ALIAS:
-                raise _bad("an ID is never an input")
             kind = BindingClass.CONST if label == LABEL_CONST else BindingClass.INPUT_TEXT
         if kind is BindingClass.RESULT_ID:
             for earlier in reversed(calls[: call.index]):

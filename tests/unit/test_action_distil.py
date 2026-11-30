@@ -168,3 +168,13 @@ def test_the_draft_shape_hash_equals_the_traces_own_shape() -> None:
     assert isinstance(spec, DraftSpec)
     assert spec.shape_hash == shape_hash(shape_of_calls(trace.calls)) == shape_of_used(trace, 2)
     assert draft_of(spec, "atr_dis").shape_hash == spec.shape_hash
+
+
+def test_an_alias_nobody_offered_is_refused_before_any_label_is_asked_for() -> None:
+    """No label can make an ID an input, so the draft is dropped before the labeller is called."""
+    trace = trace_of(
+        call(0, "calendar_read", arg("day", B.UNCLASSIFIED, "soon")),
+        call(1, "calendar_delete", arg("event", B.UNCLASSIFIED, None)),
+    )
+    with pytest.raises(PaError):
+        distil(trace, 2)
