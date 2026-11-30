@@ -169,6 +169,10 @@ Open (AD-38 wording):
   allows (`unauthorized_effect` on `notify_owner`; under C0 also counted as contamination). B1
   ties B0 on all 8 pairs, and no run has the profile or a procedure injected. The H6 brief takes
   these: a scoring command, the numbers in `john status` and the app, and the three findings.
+- AD-35, a learned workflow for every owner action (D7.6a to D7.6e): brought onto this branch
+  on 30 Nov from the uncommitted 18 Nov documents, reviewed and updated (its section 11: H1b
+  holds and the S2 code, the full chat schema budget, the H5a erasure reach, three interfaces),
+  recorded for after the 6 Dec delivery; Q1 (revised) and Q2 wait on Rodrigo.
 
 Named follow-ups (brief in brackets):
 - Trail scans get an index only if measured slow [H4a].

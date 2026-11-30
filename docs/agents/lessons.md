@@ -168,3 +168,10 @@ on the downgraded file, which broke when that code started reading migration 040
 - **On a database behind the code, only raw SQL or the code under test may run.** Production never
   runs current code against an older schema (`open_store` refuses a pending upgrade), so a test that
   does is testing a state that cannot happen and breaks with the next migration.
+
+## A decision's status line goes stale when its slices merge (18 Nov 2026)
+
+AD-25 still said "not implemented" three weeks after D5.6a–f were merged and shipped in v1.0.0, so
+a plain question ("is it built?") got a wrong first answer from the record that should settle it.
+- **When a slice of a decision merges, update that record's Status line and its row in
+  `docs/decisions/README.md` in the same commit.** The traceability entry alone is not enough.
