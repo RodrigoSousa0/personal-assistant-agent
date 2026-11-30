@@ -896,8 +896,22 @@ class Session:
         full = self._resolve(
             "approval", argument, self._approval_ids(), "/inbox", self._approval_picker
         )
-        if full is not None:
+        if full is not None and not self._via_app(full, deny=True):
             self._simple("deny", f"/deny {full}", full)
+
+    def _via_app(self, action_id: str, *, deny: bool = False) -> bool:
+        """While `john run` and its app are up and a person is at the terminal, approve and deny
+        go through the app's routes (the card first, the app code printed and read back); False
+        means today's local path (H2a, Q13)."""
+        if not self._interactive:
+            return False
+        line = self._s.channel.approve_by_id(action_id, deny=deny)
+        if line is None:
+            return False
+        for piece in line.splitlines():
+            if clean := strip_controls(piece).strip():
+                self._ui.line(clean)
+        return True
 
     def _approve(self, argument: str) -> None:
         ui = self._ui
@@ -918,7 +932,7 @@ class Session:
         full = self._resolve(
             "approval", argument, self._approval_ids(), "/inbox", self._approval_picker
         )
-        if full is None:
+        if full is None or self._via_app(full):
             return
         _, inbox = build_inbox_view(
             self._s.store, self._s.channel.ctx, self._s.clock.now(), minimal=self._s.minimal

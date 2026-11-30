@@ -314,6 +314,11 @@ class LocalOwnerChannel:
         if stop is not None:
             stop()
 
+    def approve_by_id(self, action_id: str, *, deny: bool = False) -> str | None:
+        """Approve or deny through the running app (H2a); None: use the local path."""
+        found = getattr(self._ask, "approve", None)
+        return None if found is None else found(action_id, deny=deny)
+
     def late_answers(self) -> list[str]:
         """Answers of questions the owner stopped waiting for, read once."""
         late = getattr(self._ask, "late_answers", None)

@@ -760,7 +760,14 @@ def open_world(
             available=control is not None,
             db_path=db,
             beside_run=_hosted(settings),
-            harness=HarnessClient(settings, db, clock=clock, language=lambda: cli_language()),
+            harness=HarnessClient(
+                settings,
+                db,
+                clock=clock,
+                language=lambda: cli_language(),
+                prompt=relay,
+                interactive=_stdin_tty(seams),
+            ),
         )
         minimal = minimal_replies_setting(
             TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode, secrets=secrets)

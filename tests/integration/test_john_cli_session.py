@@ -442,3 +442,56 @@ def test_new_and_forget_say_there_is_nothing_to_do_when_no_conversation_is_kept(
     assert out.count("Nothing to erase yet. John AI has no conversation with you.") == 2
     assert "answer questions" not in out and "\nx " not in out  # no failure line either
     assert not any("Erase it?" in prompt for prompt in script.prompts)
+
+
+class AppAsk(FakeAsk):
+    """An ask path whose app is up: approve and deny by ID are answered through it (H2a)."""
+
+    def __init__(self, line: str | None) -> None:
+        super().__init__(lambda _text: "unused")
+        self.line = line
+        self.calls: list[tuple[str, bool]] = []
+
+    def approve(self, action_id: str, *, deny: bool = False) -> str | None:
+        self.calls.append((action_id, deny))
+        return self.line
+
+
+def _with_app(w: World, tmp_path: Path, ask: AppAsk, *lines: str, interactive: bool) -> str:
+    ui, buffer = make_ui("plain80")
+    svc = services(w, tmp_path)
+    svc.channel._ask = ask  # pyright: ignore[reportPrivateUsage] - the seam of a running app
+    Session(svc, ui, Script(*lines), interactive=interactive).run()
+    return buffer.getvalue()
+
+
+def test_d6_approve_and_deny_by_id_go_through_the_app_when_it_is_up_and_a_person_is_there(
+    db: World, tmp_path: Path
+) -> None:
+    action_id, _, nonce, _ = waiting_move_with_request(db)
+    ask = AppAsk("Approved; it goes out on the next pass.")
+
+    out = _with_app(db, tmp_path, ask, f"/approve {action_id}", "/quit", interactive=True)
+    assert ask.calls == [(action_id, False)] and "Approved; it goes out" in out
+    assert (
+        action_state_of(db, action_id) == "awaiting_approval"
+    )  # the app decides, not this process
+    assert nonce not in out
+
+    _with_app(db, tmp_path, ask, f"/deny {action_id}", "/quit", interactive=True)
+    assert ask.calls[-1] == (action_id, True)
+
+
+def test_d7_without_a_person_or_with_the_app_unusable_the_local_path_runs(
+    db: World, tmp_path: Path
+) -> None:
+    action_id, _, nonce, _ = waiting_move_with_request(db)
+    piped = AppAsk("never shown")
+    _with_app(db, tmp_path, piped, f"/approve {action_id}", "y", "/quit", interactive=False)
+    assert piped.calls == []  # a script never reaches the app's approval
+    unusable = AppAsk(None)
+    out = _with_app(
+        db, tmp_path, unusable, f"/approve {action_id}", nonce[-4:], "/quit", interactive=True
+    )
+    assert unusable.calls == [(action_id, False)]
+    assert action_state_of(db, action_id) == "ready" and "Approved" in out  # today's path

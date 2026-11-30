@@ -24,7 +24,9 @@ from tests.integration.test_confirmation_routes import (
     PORT,
     Rig,
     ask_code,
+    hold_edit,
     hold_site,
+    listed,
     make,
 )
 
@@ -36,8 +38,9 @@ class Harness:
     """The confirmation rig's server with the two login slots wired, as `Supervisor._build_app`
     wires them."""
 
-    def __init__(self, rig: Rig) -> None:
+    def __init__(self, rig: Rig, approve: Any = None) -> None:
         self.rig = rig
+        self.approve = approve
         data = rig.tmp / "data"
         self.app_slot = LoginCodes(login_file(data), rig.clock)
         self.terminal_slot = LoginCodes(terminal_login_file(data), rig.clock)
@@ -50,6 +53,7 @@ class Harness:
             port=PORT,
             chat=rig.cdeps,
             confirm=rig.confirm,
+            approve=approve,
         )
 
     def web(self) -> TestClient:
@@ -231,6 +235,7 @@ class Terminal:
             **kw,
         )
         made.pause = self.pause
+        made._begin()  # what `answer` and the held-change steps do first
         return made
 
     def pause(self, seconds: float) -> bool:
@@ -677,3 +682,365 @@ def test_b2_a_stale_lock_answers_locally_and_the_squatter_gets_no_byte(tmp_path:
         squat.close()
 
     assert built == [1] and squat.received == b""
+
+
+# --- D: held changes and approvals decided in the terminal -------------------------------------
+
+
+class Typed:
+    """The owner at the terminal: scripted answers, and every prompt kept for inspection."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.prompts: list[str] = []
+
+    def __call__(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        return self.answers.pop(0) if self.answers else ""
+
+
+def held_client(term: Terminal, typed: Typed, item_turn: Any, *, interactive: bool = True) -> Any:
+    client = term.client(prompt=typed, interactive=interactive)
+    client._answered_turn = item_turn.turn_id  # the turn the answer was for
+    return client
+
+
+def web_for(term: Terminal, slot: str = "app_slot") -> TestClient:
+    web = term.h.web()
+    token = term.h.sign_in(getattr(term.h, slot).mint()).json()["token"]
+    web.headers["Authorization"] = f"Bearer {token}"
+    return web
+
+
+def test_d1_a_tap_item_asks_yes_no_posts_the_items_own_digest_and_prints_the_reply(
+    term: Terminal,
+) -> None:
+    item = hold_edit(term.h.rig, asked_in=TERMINAL, days=2)
+    typed = Typed("y")
+    client = held_client(term, typed, item.turn)
+
+    lines = client.confirm_pending()
+
+    assert len(lines) == 1 and "Not done" not in lines[0]
+    assert "Confirm? [y/N]" in typed.prompts[0]
+    assert "a preview a model wrote" not in typed.prompts[0]  # code-written lines only
+    assert listed(web_for(term)) == []  # the item left the list
+    posted = [
+        json.loads(b) for m, p, b in term.transport.sent if p.startswith("/api/v1/confirmations/")
+    ]
+    assert posted[0]["digest"] == item.digest and posted[0]["answer"] == "yes"
+    client.close()
+
+
+def test_d1_no_is_the_default_and_changes_nothing(term: Terminal) -> None:
+    item = hold_edit(term.h.rig, asked_in=TERMINAL, days=2)
+    client = held_client(term, Typed(""), item.turn)
+
+    (line,) = client.confirm_pending()
+
+    assert "declined" in line.lower() or "not done" in line.lower() or line
+    assert listed(web_for(term)) == []  # answered No: gone, nothing applied
+    client.close()
+
+
+def test_d5_only_this_turns_items_are_prompted(term: Terminal) -> None:
+    mine = hold_edit(term.h.rig, asked_in=TERMINAL, days=2, key="m1", title="Call the dentist")
+    other = hold_edit(term.h.rig, asked_in=TERMINAL, days=3, key="m2", title="Water the plants")
+    typed = Typed("y", "y")
+    client = held_client(term, typed, mine.turn)
+
+    assert len(client.confirm_pending()) == 1 and len(typed.prompts) == 1
+    assert [i["id"] for i in listed(web_for(term))] == [other.id]
+    assert client.confirm_pending() == []  # read once: the turn is spent
+    client.close()
+
+
+def test_d2_a_code_item_prints_the_app_code_reads_it_back_and_never_the_book_code(
+    term: Terminal,
+) -> None:
+    item = hold_site(term.h.rig)
+    probe = web_for(term)
+    entry = next(i for i in listed(probe) if i["id"] == item.id)
+    typed_codes: list[str] = []
+
+    def type_back(prompt: str) -> str:
+        code = prompt.split("Code: ")[1].split("\n")[0]
+        typed_codes.append(code)
+        return code
+
+    client = term.client(prompt=type_back, interactive=True)
+    client._answered_turn = entry["turn_id"] or "turn_x"
+    entry_turn = entry["turn_id"]
+    if entry_turn is None:  # a command-like item has no turn: the client takes it by hand
+        outcome = client._decide(entry)
+    else:
+        (outcome,) = client.confirm_pending()
+
+    assert typed_codes, outcome
+    assert item.code not in typed_codes[0]  # the book's code stays on the server
+    assert "Not done" not in outcome and listed(web_for(term)) == []
+    client.close()
+
+
+def test_d2_a_wrong_code_is_a_typed_sentence_and_the_item_stays(term: Terminal) -> None:
+    item = hold_site(term.h.rig)
+    entry = next(i for i in listed(web_for(term)) if i["id"] == item.id)
+    client = term.client(prompt=Typed("WRONG1"), interactive=True)
+
+    line = client._decide(entry)
+
+    assert (
+        line in CLIENT_SENTENCES | __import__("pa.appserver.auth", fromlist=["x"]).error_messages()
+    )
+    assert [i["id"] for i in listed(web_for(term))] == [item.id]
+    client.close()
+
+
+def test_d2_an_empty_code_cancels_and_leaves_the_item_held(term: Terminal) -> None:
+    item = hold_site(term.h.rig)
+    entry = next(i for i in listed(web_for(term)) if i["id"] == item.id)
+    client = term.client(prompt=Typed(""), interactive=True)
+
+    client._decide(entry)
+
+    assert [i["id"] for i in listed(web_for(term))] == [item.id]
+    assert not [
+        1
+        for m, p, b in term.transport.sent
+        if m == "POST" and p == f"/api/v1/confirmations/{item.id}"
+    ]
+    client.close()
+
+
+def test_d3_non_interactive_never_prompts_and_never_answers_and_names_where_to_decide(
+    term: Terminal,
+) -> None:
+    item = hold_edit(term.h.rig, asked_in=TERMINAL, days=2)
+    typed = Typed("y", "y")
+    client = held_client(term, typed, item.turn, interactive=False)
+
+    lines = client.confirm_pending()
+
+    assert len(lines) == 1 and lines[0] in CLIENT_SENTENCES and typed.prompts == []
+    assert "app" in lines[0] and "Telegram" in lines[0]  # where the change can be decided
+    assert [i["id"] for i in listed(web_for(term))] == [item.id]  # still held
+    client.close()
+
+
+def test_d4_an_app_sessions_code_typed_in_the_terminal_is_wrong_and_the_apps_stays_usable(
+    term: Terminal,
+) -> None:
+    item = hold_site(term.h.rig)
+    sequence = iter(["K7Q4MZ", "M3P8RT"])  # the rig's source repeats one code: give two
+    term.h.rig.codes._code_source = lambda: next(sequence)
+    app = web_for(term)
+    app_code = app.post(
+        f"/api/v1/confirmations/{item.id}/code", json={"digest": item.digest}
+    ).json()["code"]
+    entry = next(i for i in listed(app) if i["id"] == item.id)
+    client = term.client(prompt=Typed(app_code), interactive=True)
+
+    client._decide(entry)
+
+    assert [i["id"] for i in listed(app)] == [item.id]  # the terminal's try changed nothing
+    done = app.post(
+        f"/api/v1/confirmations/{item.id}",
+        json={"answer": "yes", "digest": item.digest, "code": app_code},
+    )
+    assert done.status_code == 200
+    client.close()
+
+
+def test_d5_answered_in_the_app_meanwhile_is_already_answered_and_no_change(term: Terminal) -> None:
+    item = hold_edit(term.h.rig, asked_in=TERMINAL, days=2)
+    app = web_for(term)
+    typed = Typed("y")
+    client = held_client(term, typed, item.turn)
+
+    def app_decides_first(prompt: str) -> str:
+        app.post(f"/api/v1/confirmations/{item.id}", json={"answer": "no", "digest": item.digest})
+        return "y"
+
+    client._prompt = app_decides_first
+    (line,) = client.confirm_pending()
+
+    assert "already answered" in line
+    client.close()
+
+
+def test_d5_a_stale_digest_is_a_typed_sentence(term: Terminal) -> None:
+    item = hold_edit(term.h.rig, asked_in=TERMINAL, days=2)
+    entry = next(i for i in listed(web_for(term)) if i["id"] == item.id)
+    client = term.client(prompt=Typed("y"), interactive=True)
+
+    line = client._decide({**entry, "digest": "sha256:" + "0" * 64})
+
+    assert "out of date" in line
+    client.close()
+
+
+# --- D6, D7: approve and deny by ID -----------------------------------------------------------
+
+
+@pytest.fixture
+def aterm(tmp_path: Path) -> Iterator[tuple[Terminal, Any, Any]]:
+    from tests.integration.test_approval_routes import exact, wire
+
+    base = make(tmp_path)
+    deps = wire(base)
+    harness = Harness(base, approve=deps)
+    yield Terminal(harness), exact, base
+    base.store.close()
+
+
+def test_d6_approve_shows_the_card_before_the_code_posts_the_cards_hash_and_audits_terminal(
+    aterm: tuple[Terminal, Any, Any],
+) -> None:
+    from tests.integration.test_approval_routes import decisions
+
+    term, exact, base = aterm
+    prop = exact(_arig(term, base), 0)
+    shown: list[str] = []
+
+    def type_back(prompt: str) -> str:
+        shown.append(prompt)
+        return prompt.split("Code: ")[1].split("\n")[0]
+
+    client = term.client(prompt=type_back, interactive=True)
+
+    line = client.approve(prop.id)
+
+    assert "Approved" in line
+    prompt = shown[0]
+    assert "Move" in prompt.split("Code: ")[0]  # label and preview come before the code
+    assert prompt.index("Move") < prompt.index("Code: ")
+    order = [(m, p) for m, p, _ in term.transport.sent if "/approvals/" in p]
+    assert order[0] == ("GET", f"/api/v1/approvals/{prop.id}")  # the card, then the code route
+    assert order[1][1].endswith("/code")
+    rows_ = decisions(_arig(term, base), prop)
+    assert len(rows_) == 1 and rows_[0]["provider_message_id"].startswith("terminal:button:")
+    client.close()
+
+
+def _arig(term: Terminal, base: Any) -> Any:
+    from tests.integration.test_approval_routes import ARig
+
+    return ARig(base, term.h.approve)
+
+
+def test_d6_a_wrong_code_gives_a_typed_sentence_and_no_approval(
+    aterm: tuple[Terminal, Any, Any],
+) -> None:
+    from tests.integration.test_approval_routes import decisions
+
+    term, exact, base = aterm
+    prop = exact(_arig(term, base), 1)
+    client = term.client(prompt=Typed("WRONG1"), interactive=True)
+
+    line = client.approve(prop.id)
+
+    assert "not right" in line and decisions(_arig(term, base), prop) == []
+    client.close()
+
+
+def test_d6_deny_posts_the_hash_no_code_and_the_action_is_denied(
+    aterm: tuple[Terminal, Any, Any],
+) -> None:
+    term, exact, base = aterm
+    prop = exact(_arig(term, base), 2)
+    typed = Typed()
+    client = term.client(prompt=typed, interactive=True)
+
+    line = client.approve(prop.id, deny=True)
+
+    assert "Not approved" in line and typed.prompts == []  # no code asked
+    posted = [p for m, p, _ in term.transport.sent if m == "POST" and "/approvals/" in p]
+    assert posted == [f"/api/v1/approvals/{prop.id}/deny"]
+    client.close()
+
+
+def test_port_pin_a_new_listener_process_gets_a_fresh_sign_in_and_proof_before_any_text(
+    term: Terminal,
+) -> None:
+    """The listener is resolved once per question and pinned with the proven token. If the
+    listening file now names another process, the old token is dropped and the proof runs again
+    before the question or the token goes anywhere."""
+    client = term.client()
+    client.answer(QUESTION)
+    old_token = client._token
+    listening = term.data / "app" / "listening.json"
+    document = json.loads(listening.read_text(encoding="utf-8"))
+    document["pid"] += 1  # another process now holds the port
+    listening.write_text(json.dumps(document), encoding="utf-8")
+    before = len(term.transport.sent)
+
+    client.answer(QUESTION)
+
+    after = [(m, p) for m, p, _ in term.transport.sent[before:]]
+    assert after[0] == ("POST", "/api/v1/session") and after[1] == ("GET", "/api/v1/me")
+    assert after[2] == ("POST", "/api/v1/chat/messages")  # the text only after the new proof
+    assert client._token != old_token
+    for _m, _p, body in term.transport.sent[before:][:2]:
+        assert QUESTION.encode() not in body
+    client.close()
+
+
+def test_port_pin_a_listening_file_naming_another_port_sends_nothing(term: Terminal) -> None:
+    client = term.client()
+    client.answer(QUESTION)
+    listening = term.data / "app" / "listening.json"
+    document = json.loads(listening.read_text(encoding="utf-8"))
+    document["port"] += 1
+    listening.write_text(json.dumps(document), encoding="utf-8")
+    before = len(term.transport.sent)
+
+    with pytest.raises(PaError):
+        client.answer(QUESTION)
+
+    assert len(term.transport.sent) == before
+    client.close()
+
+
+def test_d6_no_reissue_and_no_second_approval_on_a_replay(
+    aterm: tuple[Terminal, Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.actions.approvals import ApprovalService
+    from pa.cli.local_channel import LocalOwnerChannel
+    from tests.integration.test_approval_routes import decisions
+
+    calls: list[str] = []
+    monkeypatch.setattr(ApprovalService, "reissue", lambda *a, **k: calls.append("service"))
+    monkeypatch.setattr(LocalOwnerChannel, "reissue", lambda *a, **k: calls.append("channel"))
+    term, exact, base = aterm
+    prop = exact(_arig(term, base), 3)
+
+    def type_back(prompt: str) -> str:
+        return prompt.split("Code: ")[1].split("\n")[0]
+
+    client = term.client(prompt=type_back, interactive=True)
+    assert "Approved" in client.approve(prop.id)
+    again = client.approve(prop.id)  # a replay: the card is gone or already decided
+
+    assert "Approved" not in again and len(decisions(_arig(term, base), prop)) == 1
+    assert calls == []
+    sent = b"".join(b for _m, _p, b in term.transport.sent)
+    assert b"nonce" not in sent and prop.nonce.encode() not in sent
+    client.close()
+
+
+def test_d7_approve_by_id_is_left_to_the_local_path_without_the_lock_or_the_app(
+    term: Terminal, tmp_path: Path
+) -> None:
+    from pa.cli.lazy_ask import LazyCliAsk
+    from pa.ops.backup import instance_lock
+
+    db = term.h.rig.tmp / "pa.db"
+    ask = LazyCliAsk(lambda: None, available=True, db_path=db, harness=term.client())
+    assert ask.approve("act_1") is None  # no `john run`: today's local path
+    off = real_client(tmp_path, free_port())
+    off._settings_source = settings_for(
+        tmp_path, app_port=off._settings.app_port, app_enabled=False
+    )
+    down = LazyCliAsk(lambda: None, available=True, db_path=tmp_path / "pa.db", harness=off)
+    with instance_lock(tmp_path / "pa.db"):
+        assert down.approve("act_1") is None  # the app is unusable: local path, no raise

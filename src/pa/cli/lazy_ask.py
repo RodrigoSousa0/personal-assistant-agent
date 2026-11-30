@@ -90,7 +90,16 @@ class LazyCliAsk:
     def confirm_pending(self) -> list[str]:
         """The y/N prompts the last reply asked for, put to the owner now; nothing before the
         first question."""
-        return [] if self._real is None else self._real.confirm_pending()
+        held = [] if self._harness is None else self._harness.confirm_pending()
+        return held + ([] if self._real is None else self._real.confirm_pending())
+
+    def approve(self, action_id: str, *, deny: bool = False) -> str | None:
+        """Approve or deny by ID through the app while `john run` and its app are up; None means
+        the caller takes today's local path (no `john run`, or the app unusable)."""
+        harness = self._harness
+        if harness is None or self._db is None or not lock_is_held(self._db):
+            return None
+        return harness.approve(action_id, deny=deny) if harness.usable() else None
 
     def stop_waiting(self) -> None:
         if self._harness is not None:

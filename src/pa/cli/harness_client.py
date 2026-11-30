@@ -30,7 +30,10 @@ from typing import Any
 import httpx
 
 from pa.appserver.auth import LoginCodes, error_messages
-from pa.appserver.files import HOST, find_running_app, terminal_login_file
+from pa.appserver.files import HOST, find_running_app, read_listening, terminal_login_file
+from pa.channel.confirmations import DECLINED_REASON, yes_answers
+from pa.channel.result_lines import not_done
+from pa.cli.render import strip_controls
 from pa.cli.reply import Reply
 from pa.core.clock import Clock, SystemClock
 from pa.core.results import ErrorCategory, PaError
@@ -39,6 +42,7 @@ from pa.ops.file_lock import LockBusy, LockDenied, exclusive_file_lock
 
 __all__ = ["CLIENT_SENTENCES", "HarnessClient"]
 
+_DECLINED = not_done(DECLINED_REASON)
 MAX_BODY_BYTES = 16 * 1024  # the server's cap (`pa.appserver.auth.MAX_BODY_BYTES`)
 WAIT_CAP_S = 12 * 60  # Q9: how long one question is waited for
 POLL_MIN_MS, POLL_MAX_MS = 250, 10_000
@@ -128,7 +132,11 @@ class HarnessClient:
         alive: Callable[[int], bool] | None = None,
         monotonic: Callable[[], float] | None = None,
         new_client_id: Callable[[], str] = lambda: str(uuid.uuid4()),
+        prompt: Callable[[str], str] = input,
+        interactive: bool = False,
     ) -> None:
+        self._prompt, self._interactive = prompt, interactive
+        self._answered_turn: str | None = None  # the turn whose held changes are decided next
         import time
 
         self._settings = _Settings(settings.app_enabled, settings.app_port, settings.data_dir)
@@ -142,6 +150,8 @@ class HarnessClient:
         self._transport = transport
         self._client: httpx.Client | None = None  # built on the first request, not at start-up
         self._token: str | None = None
+        self._pinned: tuple[int, int | None] = (0, None)  # the listener of this question
+        self._proven: tuple[int, int | None] | None = None  # the listener the token was proven on
         self._stop = threading.Event()
         self._late: deque[str] = deque(maxlen=MAX_LATE)
         self._last_turn: str | None = None
@@ -149,11 +159,18 @@ class HarnessClient:
 
     # --- the port and the requests ------------------------------------------------------------
 
-    def _port(self) -> int:
+    def _begin(self) -> None:
+        """Resolve the listener once for this question (or held-change step) and pin it: every
+        request uses this port. A different port or process than the one the token was proven
+        against drops the token, so a fresh sign-in and `/me` proof come before anything is sent."""
         port = find_running_app(self._settings_source, self._db, held=self._held, alive=self._alive)
         if port is None:
             raise _fail("api_off" if not self._settings.app_enabled else "api_not_listening")
-        return port
+        listening = read_listening(self._settings.data_dir)
+        key = (port, None if listening is None else listening[1])
+        if key != self._proven:
+            self._token = None
+        self._pinned = key
 
     def _send(
         self,
@@ -176,7 +193,11 @@ class HarnessClient:
             headers["Content-Type"] = "application/json"
         extra: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
         return self._http().request(
-            method, f"http://{HOST}:{self._port()}{path}", content=content, headers=headers, **extra
+            method,
+            f"http://{HOST}:{self._pinned[0]}{path}",
+            content=content,
+            headers=headers,
+            **extra,
         )
 
     def _http(self) -> httpx.Client:
@@ -254,6 +275,7 @@ class HarnessClient:
         if slot.holds(code) or not self._me_is_terminal(token):
             self._sign_out(token)
             raise _fail("api_not_john")
+        self._proven = self._pinned
         return token
 
     def _me_is_terminal(self, token: str) -> bool:
@@ -291,13 +313,20 @@ class HarnessClient:
     def close(self) -> None:
         token, self._token = self._token, None
         try:
-            if token is not None:
+            if token is not None and self._proven == self._pinned:  # never to another listener
                 self._sign_out(token)
         finally:
             if self._client is not None:
                 self._client.close()
 
     # --- asking -------------------------------------------------------------------------------
+
+    def usable(self) -> bool:
+        """Is the app up for this terminal (Q13: otherwise approve and deny stay local)?"""
+        return (
+            find_running_app(self._settings_source, self._db, held=self._held, alive=self._alive)
+            is not None
+        )
 
     def stop_waiting(self) -> None:
         """Esc or Ctrl-C: end the wait, not the question."""
@@ -333,11 +362,13 @@ class HarnessClient:
         del on_activity  # H2b: the activity line stays unread
         self._stop.clear()
         body = self._body(text)
-        self._port()  # no request at all unless the app is really there
+        self._begin()  # no request at all unless the app is really there
         turn_id = self._post(body)
         self._last_turn = turn_id
         try:
-            return self._wait(turn_id)
+            reply = self._wait(turn_id)
+            self._answered_turn = turn_id
+            return reply
         except BaseException:
             if self._last_turn is not None:
                 self._late.append(self._last_turn)  # read once before the next line
@@ -410,6 +441,10 @@ class HarnessClient:
     def late_answers(self) -> list[Reply]:
         """The answers of questions the owner stopped waiting for, each read once."""
         found: list[Reply] = []
+        try:
+            self._begin()
+        except PaError:
+            self._late.clear()
         while self._late:
             turn_id = self._late.popleft()
             try:
@@ -420,3 +455,122 @@ class HarnessClient:
             except (httpx.HTTPError, PaError):
                 continue
         return found
+
+    # --- held changes and approvals (part D) ------------------------------------------------------
+
+    def _preview(self, parts: object) -> str:
+        """The preview parts as code-written lines: fixed text as is, quoted text marked as
+        quoted. Controls are stripped; nothing here is read for meaning."""
+        if not isinstance(parts, list):
+            return ""
+        shown: list[str] = []
+        for part in parts:
+            if not isinstance(part, dict) or not isinstance(part.get("text"), str):
+                continue
+            text = strip_controls(part["text"])
+            shown.append(f"“{text}”" if part.get("t") == "quoted" else text)
+        return "".join(shown)
+
+    def _yes(self, answer: str) -> bool:
+        return answer.strip().casefold() in yes_answers(self._language() or "en")
+
+    def confirm_pending(self) -> list[str]:
+        """The changes this turn's answer held, decided here (Q14: only this turn's items).
+        Interactive only: a script never answers one, so a piped `y` changes nothing (N7)."""
+        turn, self._answered_turn = self._answered_turn, None
+        if turn is None:
+            return []
+        try:
+            self._begin()
+            response = self._authed("GET", "/api/v1/confirmations")
+            if response.status_code != 200:
+                return []
+            items = self._document(response).get("items")
+        except (httpx.TransportError, PaError):
+            return []
+        mine = [i for i in items or [] if isinstance(i, dict) and i.get("turn_id") == turn]
+        if not mine:
+            return []
+        if not self._interactive:
+            return [_LINES["held_no_person"][1]]
+        return [self._decide(item) for item in mine]
+
+    def _decide(self, item: dict[str, Any]) -> str:
+        """One held item: the preview, then a y/N for a tap item or the app code read back for a
+        code item. The item's own digest goes back unchanged; refusals are typed sentences."""
+        item_id, digest = item.get("id"), item.get("digest")
+        if not isinstance(item_id, str) or not isinstance(digest, str):
+            return _LINES["api_not_john"][1]
+        shown = self._preview(item.get("preview"))
+        body: dict[str, object] = {"digest": digest}
+        try:
+            if item.get("confirm_with") == "code":
+                code = self._mint_code(f"/api/v1/confirmations/{item_id}/code", body)
+                typed = self._ask(
+                    f"{shown}\nCode: {code}\nType the code to confirm (Enter cancels): "
+                )
+                if not typed.strip():
+                    return _DECLINED
+                body.update(answer="yes", code=typed.strip())
+            else:
+                yes = self._yes(self._ask(f"{shown}\nConfirm? [y/N] "))
+                body.update(answer="yes" if yes else "no")
+            response = self._authed("POST", f"/api/v1/confirmations/{item_id}", body)
+        except httpx.TransportError:
+            return _LINES["api_lost"][1]
+        except PaError as exc:
+            return exc.failure.message
+        return self._reply_line(response)
+
+    def _ask(self, prompt: str) -> str:
+        try:
+            return self._prompt(prompt)
+        except (EOFError, KeyboardInterrupt):
+            return ""
+
+    def _mint_code(self, path: str, body: dict[str, object]) -> str:
+        response = self._authed("POST", path, body)
+        if response.status_code != 200:
+            raise self._refusal(response)
+        code = self._document(response).get("code")
+        if not isinstance(code, str):
+            raise _fail("api_not_john")
+        return code
+
+    def _reply_line(self, response: httpx.Response) -> str:
+        if response.status_code != 200:
+            return self._refusal(response).failure.message
+        reply = self._document(response).get("reply")
+        return strip_controls(reply) if isinstance(reply, str) else _DECLINED
+
+    def approve(self, action_id: str, *, deny: bool = False) -> str:
+        """`/approve <id>` and `/deny <id>` while the app is up (H1b-D routes, Q13). The card's
+        label and preview come first, so the owner never approves unseen; then the app code is
+        printed and read back. Deny posts the card's hash, no code. A nonce, an `/approve` line
+        and `reissue` have no part in it."""
+        base = f"/api/v1/approvals/{action_id}"
+        try:
+            self._begin()
+            card_response = self._authed("GET", base)
+            if card_response.status_code != 200:
+                raise self._refusal(card_response)
+            card = self._document(card_response)
+            digest = card.get("payload_hash")
+            if not isinstance(digest, str):
+                raise _fail("api_not_john")
+            label = strip_controls(str(card.get("label", "")))
+            shown = f"{label}\n{self._preview(card.get('preview'))}"
+            if deny:
+                return self._reply_line(
+                    self._authed("POST", f"{base}/deny", {"payload_hash": digest})
+                )
+            code = self._mint_code(f"{base}/code", {"payload_hash": digest})
+            typed = self._ask(f"{shown}\nCode: {code}\nType the code to approve (Enter cancels): ")
+            if not typed.strip():
+                return _DECLINED
+            body: dict[str, object] = {"payload_hash": digest, "code": typed.strip()}
+            return self._reply_line(self._authed("POST", base, body))
+        except httpx.TransportError:
+            return _LINES["api_lost"][1]
+        except PaError as exc:
+            return exc.failure.message
