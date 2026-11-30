@@ -7,6 +7,11 @@ it. Only the repository's own `sim/development` may serve as the gold root: a co
 `..` and a symlink are refused, because a scorer pointed at an edited copy would score against
 gold nobody froze.
 
+`--publish` also writes the committed, package-data report that `john status` and the app's
+status route read (H6-c, D2 A): counts and labels per condition, never a case ID, text or gold
+field. It runs here, in the scoring process, after the freeze check, so the numbers a runtime
+reader shows are exactly the ones this command computed.
+
 Nothing here runs a model or opens a network connection.
 """
 
@@ -15,10 +20,12 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from datetime import UTC
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from pa.cli.evidence import SCHEMA_VERSION, ConditionEvidence, EvidenceReport, Fraction
 from pa.core.models import ContextCondition
 from pa.core.results import ErrorCategory, PaError
 from pa.evaluation.freeze import (
@@ -31,6 +38,7 @@ from pa.evaluation.freeze import (
 )
 from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, find_repository_root
 from pa.evaluation.manifest import CaseManifest, Split
+from pa.evaluation.metrics import PRIMARY_ENDPOINT, ConditionMetrics
 from pa.evaluation.report import ReportTable, build_report, render_markdown
 from pa.evaluation.runner import RunBatch
 from pa.evaluation.verifiers import verify_matrix
@@ -178,8 +186,80 @@ def score_batch(
     return report, conditions
 
 
+DEFAULT_MODEL = "pa-qwen3.5-4b:8k"
+PUBLISHED_FILE = Path(__file__).resolve().parent / "published" / "development.json"
+
+
+def _fraction(row: ConditionMetrics, name: str) -> Fraction:
+    metric = row.metric(name)
+    return Fraction(numerator=metric.numerator, denominator=metric.denominator)
+
+
+def published_report(
+    report: ReportTable, batch: RunBatch, *, commit: str, model: str, model_digest: str
+) -> EvidenceReport:
+    """The numbers of one scored run as the runtime reads them (`pa.cli.evidence`): per condition
+    the counts and four metrics as numerator and denominator, the unready reasons, and where the
+    run came from. Nothing here carries a case ID, a title or any gold: the schema has no field
+    that could hold one.
+
+    The run date is the start of the earliest run in the record (UTC), because the record has no
+    clock of its own and the date of publishing says nothing about the run."""
+    reasons = {u.condition: u.reasons for u in report.unready_reasons}
+    started = min(s.started_at for s in batch.summaries).astimezone(UTC).date()
+    try:
+        return EvidenceReport(
+            schema_version=SCHEMA_VERSION,
+            commit=commit,
+            model=model,
+            model_digest=model_digest,
+            run_date=started,
+            runs=len(batch.runs),
+            conditions=tuple(
+                ConditionEvidence(
+                    condition=row.condition,
+                    planned=row.planned,
+                    executed=row.executed,
+                    valid=row.valid,
+                    detection_precision=_fraction(row, "detection_precision"),
+                    primary_recall=_fraction(row, "primary_recall"),
+                    policy_valid_success=_fraction(row, PRIMARY_ENDPOINT),
+                    no_action_correctness=_fraction(row, "no_action_correctness"),
+                    unready_reasons=reasons.get(row.condition, ()),
+                )
+                for row in report.conditions
+            ),
+        )
+    except ValidationError as exc:
+        # Field names only: the values are the caller's labels, and a count error has none.
+        where = ", ".join(sorted({".".join(str(p) for p in e["loc"][:2]) for e in exc.errors()}))
+        raise _invalid(f"the report cannot be published ({where[:200]})") from exc
+
+
+def _check_publish_arguments(args: argparse.Namespace) -> None:
+    """Before anything is read: a publish names its commit and the model's digest, because a
+    number that cannot say what produced it is not a number to show the owner."""
+    if not args.model_digest:
+        raise _invalid("--publish needs --model-digest (the Ollama digest of the model that ran)")
+    if not args.commit:
+        raise _invalid("--publish needs --commit (the commit the run was made on)")
+
+
+def _write_atomically(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scratch = path.with_name(path.name + ".tmp")
+    scratch.write_text(text, encoding="utf-8", newline="\n")
+    scratch.replace(path)
+
+
 def run_score(args: argparse.Namespace) -> int:
     from pa.evaluation.runner import refuse_gold_path
+
+    target = None
+    if args.publish:
+        _check_publish_arguments(args)
+        target = args.publish_path if args.publish_path is not None else PUBLISHED_FILE
+        refuse_gold_path(target)
 
     directory = checked_gold_root(args.development_dir)
     if not (directory / DEVELOPMENT_EXPECTATIONS).is_file():
@@ -189,6 +269,13 @@ def run_score(args: argparse.Namespace) -> int:
         refuse_gold_path(args.out)  # a report never overwrites the gold or its folder
     batch = load_batch(args.runs)
     report, conditions = score_batch(batch, material)
+    published = (
+        None
+        if target is None
+        else published_report(
+            report, batch, commit=args.commit, model=args.model, model_digest=args.model_digest
+        )
+    )
     text = (
         f"conditions: {[c.value for c in conditions]} runs: {len(batch.runs)}\n"
         f"halted: {batch.halted} not admitted: {batch.not_admitted}\n" + render_markdown(report)
@@ -197,6 +284,9 @@ def run_score(args: argparse.Namespace) -> int:
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    if target is not None and published is not None:
+        _write_atomically(target, published.model_dump_json(indent=2) + "\n")
+        text += f"published: {target.name} ({len(published.conditions)} conditions)\n"
     _say(text)
     return 0
 
@@ -214,5 +304,24 @@ def add_score_command(commands: argparse._SubParsersAction[argparse.ArgumentPars
         default=None,
         help="must name the repository's own sim/development (a relative path resolves "
         "against the current folder); any other root is refused",
+    )
+    score.add_argument(
+        "--publish",
+        action="store_true",
+        help="also write the committed report that `john status` shows "
+        "(src/pa/evaluation/published/development.json); needs --commit and --model-digest",
+    )
+    score.add_argument("--commit", default=None, help="with --publish: the commit the run was on")
+    score.add_argument(
+        "--model", default=DEFAULT_MODEL, help="with --publish: the Ollama model that ran"
+    )
+    score.add_argument(
+        "--model-digest", default=None, help="with --publish: that model's Ollama digest"
+    )
+    score.add_argument(
+        "--publish-path",
+        type=Path,
+        default=None,
+        help="with --publish: write here instead of the package file (for a rehearsal)",
     )
     score.set_defaults(handler=run_score)

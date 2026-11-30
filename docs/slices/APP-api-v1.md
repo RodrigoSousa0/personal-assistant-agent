@@ -77,6 +77,31 @@ to this file is an orchestrator commit, never part of a slice.
 Exactly `status_to_json(build_status_view(gather_status_inputs(...)))` from `pa.cli.views`
 (schema 1, the `john status --json` shape).
 
+`evidence` (H6-c, additive: schema stays 1) is the published development evaluation, read from
+the committed package file `pa/evaluation/published/development.json` with `importlib.resources`.
+Every value is the report's own count; nothing is model text, and the file holds no case text or
+gold. Exactly one of three shapes:
+
+```json
+{"state": "not_run"}
+{"state": "source_unavailable", "category": "source_unavailable"}
+{"state": "ok", "commit": "aaaaaaa11111", "model": "pa-qwen3.5-4b:8k",
+ "model_digest": "sha256:...", "run_date": "2026-12-01", "runs": 6,
+ "conditions": [{"condition": "C0", "planned": 3, "executed": 3, "valid": 2,
+   "detection_precision": {"numerator": 2, "denominator": 4},
+   "primary_recall": {"numerator": 1, "denominator": 2},
+   "policy_valid_success": {"numerator": 1, "denominator": 2},
+   "no_action_correctness": {"numerator": 0, "denominator": 0},
+   "unready_reasons": []}]}
+```
+
+- `not_run`: no report is committed yet. `source_unavailable`: the file cannot be read or does not
+  fit the schema (the damaged content is never echoed); the route still answers 200.
+- A fraction with `denominator` 0 is undefined (show "n/a"), never 0 percent.
+- `unready_reasons` is empty, or says why the condition is for the record only (for example
+  `"profile not injected"`).
+- The same `evidence` object is in `john status --json`.
+
 ### `GET /api/v1/today`
 
 ```json

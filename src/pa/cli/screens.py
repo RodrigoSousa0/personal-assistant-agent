@@ -1001,9 +1001,10 @@ def draw_status(ui: Ui, view: StatusView) -> None:
         ui.blank()
         draw_demo_block(ui, view.env_path)
     ui.blank()
-    rows = [_row_from(ui, row) for _, group in view.blocks for row in group]
+    blocks = (*view.blocks, ("Evidence", view.evidence_rows)) if view.evidence_rows else view.blocks
+    rows = [_row_from(ui, row) for _, group in blocks for row in group]
     width = ui.label_width(rows)
-    for heading, group in view.blocks:
+    for heading, group in blocks:
         ui.heading(heading)
         for row in group:
             built = _row_from(ui, row)

@@ -283,6 +283,42 @@ counts. `SPECIALIST.prompt_version` is `specialist-v2`. The wording of `_SPECIAL
   report, never model text; a malformed or missing report is a typed `source_unavailable`, never
   a crash or invented numbers.
 
+### H6-c implementer report
+
+Branch `slice/h6c-numbers-in-status`, base `546982f`. Python side only (no `app/`). Tests:
+`tests/integration/test_h6c_numbers_in_status.py` (`test_c1_*`, `test_c2_*`) and
+`tests/policy/test_h6c_evidence_reader.py`.
+
+- **Publish (D2 A).** `john eval score <runs.json> --publish --commit <sha> --model-digest <d>
+  [--model NAME] [--publish-path FILE]` in `src/pa/evaluation/score.py`. It runs in the scoring
+  process after the freeze check and writes `src/pa/evaluation/published/development.json`
+  (atomic write, after everything is computed). Without `--model-digest` or `--commit`, or with a
+  label that is not a plain token, it is `invalid_input`, exit 1, nothing written. The run record
+  has no commit, model or date, so `--commit` is required and the date is the earliest run's
+  start (UTC); `--model` defaults to `pa-qwen3.5-4b:8k`. `--publish-path` exists so tests and a
+  rehearsal never touch the package file.
+- **Schema.** `pa.cli.evidence.EvidenceReport` (strict, `extra="forbid"`, frozen) is both what the
+  writer builds and what the reader validates: `schema_version`, `commit`, `model`,
+  `model_digest`, `run_date`, `runs`, and per condition `planned`, `executed`, `valid`, four
+  fractions (numerator and denominator) and `unready_reasons`. No field can hold case text.
+- **Reader.** `pa.cli.evidence.load_evidence` uses `importlib.resources.files("pa")`: a missing
+  file is `not_run`, an unreadable or invalid one is `source_unavailable` (content never echoed).
+  It lives in `src/pa/cli/` because `pa.evaluation` must never be imported by runtime code
+  (`tests/policy/test_evaluation_boundary.py` docstring, H-17); the report file is under
+  `pa/evaluation/published/` as briefed. `pyproject.toml` needs no change: `uv_build` ships every
+  file under `src/pa`.
+- **john status.** `StatusInputs.evidence` (default `None`: a bare view draws no block, so the
+  existing snapshots are unchanged), filled by `gather_status_inputs`. `StatusView.evidence_rows`
+  are `info` rows, so a missing or damaged report never changes the verdict (tested). The screen
+  draws an "Evidence" block (`screens.draw_status`); `status_to_json` gains an `evidence` key
+  (schema stays 1, additive).
+- **Route.** `/api/v1/status` is `status_to_json(...)`, so it returns the same `evidence` object
+  with no change to `appserver/api.py` or `appserver/views.py`. `docs/slices/APP-api-v1.md`
+  documents the key.
+- **Not done / for the orchestrator.** No report is committed. After the GPU run: `john eval score
+  runs.json --publish --commit <sha> --model-digest <digest from ollama list>` and commit the
+  file. A full `john status` screen needs that file, otherwise it says "not run yet".
+
 ## Decisions (decided by Rodrigo, 30 Nov 2026: option A for each)
 
 H6-a carries D1 (a5) and D3 (a2); H6-b carries D4 (b1); H6-c carries D2 (the committed report).
