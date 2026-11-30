@@ -184,7 +184,11 @@ Branch `slice/h6a-eval-harness-truth`, base `ea4af47`. All tests are offline (sc
   first (`check_freeze`: `load_split` + `verify_freeze`); a mismatch is `invalid_input` naming
   the family and part, with nothing printed or written. The `_earlier_revision_ids` docstring
   says why the key is identity, and the `--development-dir` help says a relative path resolves
-  against the current folder.
+  against the current folder. Second round: `check_freeze` now returns the split material it
+  loaded and checked (`validate_material` plus `verify_freeze`, problems counted: "4 of N
+  problems"), and scoring uses those objects with one read per run; `freeze.py` refuses a
+  duplicate `family_id` when hashing; the docstring says the freeze detects unfrozen drift, not
+  an edit of both material and `freeze.json`.
 - **Follow-up:** a run record made before a3 keeps its stored provenance, so scoring the 30 Nov
   `runs.json` still shows C0 contaminated (1); only a new run clears it. dev-c15's
   `unauthorized_effect` is gone there (gold change).

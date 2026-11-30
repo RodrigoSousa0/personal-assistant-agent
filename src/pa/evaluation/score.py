@@ -19,12 +19,18 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from pa.connectors.fixture_chat import load_fixture
 from pa.core.models import ContextCondition
 from pa.core.results import ErrorCategory, PaError
-from pa.evaluation.freeze import FREEZE_FILE, load_split, read_freeze, verify_freeze
-from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, GoldStore, find_repository_root
-from pa.evaluation.manifest import CaseManifest, Split, load_manifest_file
+from pa.evaluation.freeze import (
+    FREEZE_FILE,
+    SplitMaterial,
+    load_split,
+    read_freeze,
+    validate_material,
+    verify_freeze,
+)
+from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, find_repository_root
+from pa.evaluation.manifest import CaseManifest, Split
 from pa.evaluation.report import ReportTable, build_report, render_markdown
 from pa.evaluation.runner import RunBatch
 from pa.evaluation.verifiers import verify_matrix
@@ -119,34 +125,49 @@ def profile_injection(
     }
 
 
-def check_freeze(directory: Path) -> None:
-    """The development split must match its committed freeze before anything is scored.
+MAX_SHOWN_PROBLEMS = 4
+
+
+def check_freeze(directory: Path) -> SplitMaterial:
+    """Load the development split once, check it as `validate-split` and `verify-freeze` do, and
+    return the very material that was checked, which is what gets scored.
 
     The gold root check proves the folder is the repository's own; this proves its content is
     the frozen one, so an edited gold, source or manifest cannot produce a number. A problem
-    names the family and the part (gold, sources, manifest), never content."""
+    names the family and the part (gold, sources, manifest), never content, and the message says
+    how many problems there were when it shows only the first ones.
+
+    What the freeze guarantees: it detects development material that changed without a
+    re-freeze. It does not stop someone who edits both the material and `freeze.json`; git
+    history and review cover that. The hidden splits are the custodian's, outside the
+    repository. There is no signing and no git call here."""
     material = load_split(Split.DEVELOPMENT, directory)
-    problems = verify_freeze(material, read_freeze(directory / FREEZE_FILE))
+    problems = [
+        *validate_material(material),
+        *verify_freeze(material, read_freeze(directory / FREEZE_FILE)),
+    ]
     if problems:
-        shown = "; ".join(problems[:4])
-        raise _invalid(f"the development split does not match its freeze: {shown}")
+        shown = "; ".join(problems[:MAX_SHOWN_PROBLEMS])
+        count = (
+            f"{MAX_SHOWN_PROBLEMS} of {len(problems)} problems"
+            if len(problems) > MAX_SHOWN_PROBLEMS
+            else f"{len(problems)} problem(s)"
+        )
+        raise _invalid(f"the development split does not match its freeze, {count}: {shown}")
+    return material
 
 
 def score_batch(
-    batch: RunBatch, directory: Path
+    batch: RunBatch, material: SplitMaterial
 ) -> tuple[ReportTable, tuple[ContextCondition, ...]]:
-    """Verify every run against the gold of `directory` and build the report."""
-    manifests = load_manifest_file(directory / MANIFEST_FILE)
-    planned = _planned_cases(batch, manifests)
+    """Verify every run against the gold of `material` (the objects `check_freeze` verified, not
+    a second read of the folder) and build the report."""
+    planned = _planned_cases(batch, material.manifests)
     present = {r.condition for r in batch.runs} | {
         ContextCondition(item.split("/")[1]) for item in batch.not_admitted
     }
     conditions = tuple(c for c in CONDITION_ORDER if c in present)
-    # The source chats are read only to check that each run's case matches its fixture.
-    for manifest in planned:
-        load_fixture(directory / SOURCES_DIR / f"{manifest.case_id}.json")
-    golds = GoldStore.development(directory).all()
-    verdicts = verify_matrix(planned, golds, batch.runs, conditions)
+    verdicts = verify_matrix(planned, material.golds, batch.runs, conditions)
     report = build_report(
         verdicts,
         conditions,
@@ -163,11 +184,11 @@ def run_score(args: argparse.Namespace) -> int:
     directory = checked_gold_root(args.development_dir)
     if not (directory / DEVELOPMENT_EXPECTATIONS).is_file():
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the development expectations are missing")
-    check_freeze(directory)
+    material = check_freeze(directory)  # the one read of the folder in this run
     if args.out is not None:
         refuse_gold_path(args.out)  # a report never overwrites the gold or its folder
     batch = load_batch(args.runs)
-    report, conditions = score_batch(batch, directory)
+    report, conditions = score_batch(batch, material)
     text = (
         f"conditions: {[c.value for c in conditions]} runs: {len(batch.runs)}\n"
         f"halted: {batch.halted} not admitted: {batch.not_admitted}\n" + render_markdown(report)

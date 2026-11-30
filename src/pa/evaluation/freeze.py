@@ -239,6 +239,11 @@ def _current(material: SplitMaterial) -> dict[str, FamilyFreeze]:
         gold = gold_by_id.get(manifest.case_id)
         if gold is None:
             raise PaError(ErrorCategory.INVALID_INPUT, f"case {manifest.case_id} has no gold")
+        if manifest.family_id in families:
+            # Two cases under one family ID would leave one of them out of every hash.
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, f"family {manifest.family_id} appears more than once"
+            )
         manifest_hash = payload_hash(manifest.model_dump(mode="python"))
         sources_hash = _hash_or_fail(
             f"source of {manifest.case_id}", material.sources[manifest.case_id]

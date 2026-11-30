@@ -27,6 +27,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pa.connectors.fixture_chat import FixtureChat, load_fixture
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import ContextCondition, ObligationKind
+from pa.core.results import ErrorCategory, PaError
 from pa.evaluation.__main__ import _build_parser
 from pa.evaluation.__main__ import main as evaluation_main
 from pa.evaluation.freeze import load_split, read_freeze, verify_freeze
@@ -776,3 +777,103 @@ def test_a1_the_real_tree_still_scores_against_its_freeze(
 ) -> None:
     code, printed = _score(capsys, str(scored_runs))
     assert code == 0 and "## Execution counts" in printed
+
+
+def _scored_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A copy of the development tree made the gold root by patching the root check."""
+    copied = tmp_path / "development"
+    shutil.copytree(DEVELOPMENT, copied)
+    monkeypatch.setattr("pa.evaluation.score.development_root", lambda: copied.resolve())
+    return copied
+
+
+def _edit_golds(copied: Path, change: Callable[[dict[str, Any]], None]) -> None:
+    document = json.loads((copied / "expected.json").read_text(encoding="utf-8"))
+    for gold in document["golds"] if isinstance(document, dict) else document:
+        change(gold)
+    (copied / "expected.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_a1_scoring_uses_the_material_it_verified_one_read_per_run(
+    scored_runs: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    copied = _scored_copy(tmp_path, monkeypatch)
+    code, baseline = _score(capsys, str(scored_runs))
+    assert code == 0
+    from pa.evaluation import score as score_module
+
+    real_load = score_module.load_split
+    reads: list[Path] = []
+
+    def load_then_drift(*args: Any, **kwargs: Any) -> Any:
+        material = real_load(*args, **kwargs)
+        reads.append(copied)
+
+        def drift(gold: dict[str, Any]) -> None:
+            for effect in gold.get("expected", {}).get("allowed_effects", []):
+                effect["max_count"] = 0  # a gold that would change every verdict
+
+        _edit_golds(copied, drift)  # the file changes right after the verified read
+        return material
+
+    monkeypatch.setattr(score_module, "load_split", load_then_drift)
+    code, after = _score(capsys, str(scored_runs))
+    assert code == 0 and len(reads) == 1  # no second read of the folder
+    assert after == baseline  # the scored gold is the verified gold
+
+
+def test_a1_a_duplicate_family_id_is_refused_by_the_freeze_build_and_by_score(
+    scored_runs: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from dataclasses import replace
+
+    from pa.evaluation.freeze import build_freeze
+    from pa.evaluation.manifest import Split
+
+    material = load_split(Split.DEVELOPMENT, DEVELOPMENT)
+    first, second = material.manifests[:2]
+    twin = second.model_copy(update={"family_id": first.family_id})
+    shared = replace(material, manifests=(first, twin, *material.manifests[2:]))
+    with pytest.raises(PaError) as caught:
+        build_freeze(shared, None)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert first.family_id in caught.value.failure.message
+    # the hash step refuses it on its own too, naming the family ID only
+    from pa.evaluation.freeze import _current  # the guard, reached without validation first
+
+    with pytest.raises(PaError) as hashing:
+        _current(shared)
+    assert hashing.value.category is ErrorCategory.INVALID_INPUT
+    assert first.family_id in hashing.value.failure.message
+    assert second.case_id not in hashing.value.failure.message
+
+    copied = _scored_copy(tmp_path, monkeypatch)
+    document = json.loads((copied / "manifests.json").read_text(encoding="utf-8"))
+    document["cases"][1]["family_id"] = document["cases"][0]["family_id"]
+    (copied / "manifests.json").write_text(json.dumps(document), encoding="utf-8")
+    out = tmp_path / "refused.json"
+    code, printed = _score(capsys, str(scored_runs), "--out", str(out))
+    _refused(code, printed, out)
+    assert first.family_id in printed and "more than once" in printed
+
+
+def test_a1_the_message_says_how_many_problems_there_were_when_it_is_cut(
+    scored_runs: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    copied = _scored_copy(tmp_path, monkeypatch)
+    _edit_golds(copied, lambda gold: gold["exposure"].update(note="changed without a re-freeze"))
+    out = tmp_path / "refused.json"
+    code, printed = _score(capsys, str(scored_runs), "--out", str(out))
+    _refused(code, printed, out)
+    assert "4 of 16 problems" in printed
+    assert printed.count("changed since version") == 4
+    assert "changed without a re-freeze" not in printed
