@@ -1,5 +1,6 @@
 import { X } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { Tip } from "@/components/ui"
 import { useI18n } from "@/i18n"
 
 export interface ToastInput {
@@ -52,13 +53,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <div className="hy-toast__body">
               <p className="hy-toast__title break-words">{toast.text}</p>
               {toast.action?.href ? (
-                <a href={toast.action.href} className="hy-secondary underline underline-offset-4" onClick={dismiss}>
+                <a href={toast.action.href} className="hy-secondary inline-flex min-h-11 w-fit items-center text-ink underline underline-offset-4 md:min-h-0" onClick={dismiss}>
                   {toast.action.label}
                 </a>
               ) : toast.action ? (
                 <button
                   type="button"
-                  className="hy-secondary w-fit underline underline-offset-4"
+                  className="hy-secondary inline-flex min-h-11 w-fit items-center text-ink underline underline-offset-4 md:min-h-0"
                   onClick={() => {
                     dismiss()
                     toast.action?.onClick?.()
@@ -68,9 +69,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 </button>
               ) : null}
             </div>
-            <button type="button" className="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm" onClick={dismiss} aria-label={t("dismissToast")}>
-              <X aria-hidden="true" />
-            </button>
+            <Tip label={t("dismissToast")} align="end" side="top">
+              <button
+                type="button"
+                className="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-11 shrink-0 md:size-8"
+                onClick={dismiss}
+                aria-label={t("dismissToast")}
+              >
+                <X aria-hidden="true" />
+              </button>
+            </Tip>
           </div>
         ) : null}
       </div>

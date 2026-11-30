@@ -118,36 +118,34 @@ function Receipt({ action }: { action: TaskAction }) {
   const outcome = outcomeOf(action, t)
   const Icon = action.outcome === "confirmed" ? Check : action.outcome === "known_not_sent" ? X : action.outcome === "unknown" ? CircleHelp : Clock
   return (
-    <article className="hy-glass hy-glass--2 hy-stack gap-3 rounded-lg p-4">
-      <div className="hy-cell items-start">
-        <span
-          className={`hy-list__icon${outcome.tone ? ` hy-list__icon--${outcome.tone}` : ""}`}
-          aria-hidden="true"
-        >
-          <Icon />
+    <li className="hy-list__row items-start gap-3 px-3">
+      <span
+        className={`hy-list__icon${outcome.tone ? ` hy-list__icon--${outcome.tone}` : ""}`}
+        aria-hidden="true"
+      >
+        <Icon />
+      </span>
+      <div className="hy-stack min-w-0 flex-1 gap-1">
+        <p className="john-row__title">{action.label}</p>
+        <p className="hy-meta">{formatInstant(action.at, zone, language)}</p>
+        <span className="w-fit max-w-full whitespace-normal">
+          <Badge tone={outcome.tone}>{outcome.text}</Badge>
         </span>
-        <div className="hy-grow hy-stack gap-1.5">
-          <p className="hy-label">{action.label}</p>
-          <p className="hy-secondary">{formatInstant(action.at, zone, language)}</p>
-          <span className="w-fit max-w-full whitespace-normal">
-            <Badge tone={outcome.tone}>{outcome.text}</Badge>
-          </span>
-        </div>
+        {action.receipt ? (
+          <dl className="hy-kv mt-1">
+            <dt>{t("receiptCheck")}</dt>
+            <dd>{action.receipt}</dd>
+          </dl>
+        ) : null}
       </div>
-      {action.receipt ? (
-        <dl className="hy-kv">
-          <dt>{t("receiptCheck")}</dt>
-          <dd>{action.receipt}</dd>
-        </dl>
-      ) : null}
-    </article>
+    </li>
   )
 }
 
 function Section(props: { id: string; title: string; children: ReactNode }) {
   return (
-    <section className="hy-stack gap-2" aria-labelledby={props.id}>
-      <h3 className="hy-label text-ink-muted" id={props.id}>
+    <section className="hy-stack gap-2 border-t border-line pt-4" aria-labelledby={props.id}>
+      <h3 className="john-subhead" id={props.id}>
         {props.title}
       </h3>
       {props.children}
@@ -159,22 +157,32 @@ function Body({ detail }: { detail: Detail }) {
   const { t, language, zone } = useI18n()
   const { why } = detail
   const { lan } = useApp()
+  const open = why.state !== "closed" && why.state !== "cancelled"
   return (
     <div className="hy-stack gap-5">
-      <div className="hy-stack gap-2">
-        <h2 className="hy-title">
+      <header className="hy-stack gap-2">
+        <div className="hy-row gap-2">
+          <Badge>{kindLabel(t, detail.kind)}</Badge>
+          <span className="hy-kbd font-mono" translate="no">
+            {detail.handle}
+          </span>
+          {detail.preparation ? <Badge tone="info">{t("prepared")}</Badge> : null}
+        </div>
+        <h2 className="john-detail-title">
           <Text value={why.title} />
         </h2>
         <p className="hy-secondary">
           {why.due ? <>{why.due} · </> : null}
           {stateLabel(t, why.state)}
         </p>
-        <div className="hy-row gap-2">
-          <span className="hy-kbd font-mono">{detail.handle}</span>
-          <Badge>{kindLabel(t, detail.kind)}</Badge>
-          {detail.preparation ? <Badge tone="info">{t("prepared")}</Badge> : null}
-        </div>
-      </div>
+      </header>
+
+      {/* What the owner can do sits under what it acts on (VectorLab Detail: actions in the header). */}
+      {lan ? (
+        <Waiting feature="lan" />
+      ) : open ? (
+        <TaskActions task={{ id: why.id, handle: detail.handle, state: why.state }} hint variant="focus" />
+      ) : null}
 
       <PhaseStrip detail={detail} />
 
@@ -202,7 +210,7 @@ function Body({ detail }: { detail: Detail }) {
 
       {why.next_step !== "" ? (
         <Section id={`next-${why.id}`} title={t("nextStep")}>
-          <p className="hy-secondary text-ink">
+          <p className="text-base text-ink">
             <Text value={why.next_step} />
           </p>
         </Section>
@@ -210,7 +218,7 @@ function Body({ detail }: { detail: Detail }) {
 
       {detail.preparation ? (
         <Section id={`prep-${why.id}`} title={t("preparedTitle")}>
-          <p className="hy-secondary text-ink">
+          <p className="text-base text-ink">
             <Text value={detail.preparation.text} />
           </p>
           <p className="hy-meta">{formatInstant(detail.preparation.at, zone, language)}</p>
@@ -232,9 +240,11 @@ function Body({ detail }: { detail: Detail }) {
 
       {detail.actions.length > 0 ? (
         <Section id={`act-${why.id}`} title={t("actionsTitle")}>
-          {detail.actions.map((action) => (
-            <Receipt key={action.id} action={action} />
-          ))}
+          <ul className="hy-glass hy-glass--2 hy-list overflow-clip rounded-lg">
+            {detail.actions.map((action) => (
+              <Receipt key={action.id} action={action} />
+            ))}
+          </ul>
         </Section>
       ) : null}
 
@@ -263,12 +273,6 @@ function Body({ detail }: { detail: Detail }) {
           </ol>
         </Section>
       ) : null}
-
-      {lan ? (
-        <Waiting feature="lan" />
-      ) : why.state === "closed" || why.state === "cancelled" ? null : (
-        <TaskActions task={{ id: why.id, handle: detail.handle, state: why.state }} hint />
-      )}
     </div>
   )
 }
@@ -281,14 +285,14 @@ export function TaskDetail({ id, onPhone }: { id: string; onPhone: boolean }) {
     <div className="hy-stack gap-4">
       {onPhone ? (
         <>
-          <a href={hrefFor("tasks")} className="hy-btn min-h-12 w-fit">
+          <a href={hrefFor("tasks")} className="hy-btn hy-btn--ghost min-h-12 w-fit -ml-2 px-2">
             <ArrowLeft aria-hidden="true" />
             {t("tasks")}
           </a>
           <h1 className="hy-display-sm px-1">{t("task")}</h1>
         </>
       ) : null}
-      <div className={onPhone ? "hy-glass hy-glass--card hy-pad--sm" : undefined}>
+      <div className={onPhone ? "hy-glass hy-glass--card p-4" : undefined}>
         <DataView resource={resource} skeletonRows={2}>
           {(detail) => <Body detail={detail} />}
         </DataView>

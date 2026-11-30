@@ -1,11 +1,14 @@
-import { useId, useState, type FormEvent } from "react"
+import { useId, useState, type FormEvent, type KeyboardEvent } from "react"
 import { command } from "@/api/harness"
 import type { Task } from "@/api/types"
 import { useI18n } from "@/i18n"
 import { useActions } from "@/state/actions"
 import { Waiting } from "./Waiting"
 
-/** A snooze offers three ways: 3 hours, tomorrow morning, or the owner's own words on one line. */
+const button = "hy-btn hy-btn--sm min-h-12 md:min-h-9"
+
+/** A snooze offers three ways: 3 hours, tomorrow morning, or the owner's own words on one line.
+ * Escape closes the choices and gives focus back to Snooze. */
 function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boolean; describedBy?: string }) {
   const { t } = useI18n()
   const actions = useActions()
@@ -13,28 +16,40 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
   const [other, setOther] = useState(false)
   const [words, setWords] = useState("")
   const menuId = useId()
+  const wordsId = useId()
 
-  const pick = (text: string) => {
+  const close = () => {
     setOpen(false)
     setOther(false)
     setWords("")
+  }
+  const pick = (text: string) => {
+    close()
     void actions.run(text)
   }
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (words.trim() !== "") pick(command.snoozeWords(id, words))
   }
+  const onKey = (event: KeyboardEvent<HTMLSpanElement>) => {
+    if (event.key === "Escape" && open) {
+      event.stopPropagation()
+      close()
+      document.getElementById(`${menuId}-toggle`)?.focus()
+    }
+  }
 
   return (
-    <span className="relative inline-flex flex-col gap-2">
+    <span className="relative inline-flex flex-col gap-2" onKeyDown={onKey}>
       <button
         type="button"
-        className="hy-btn hy-btn--sm min-h-12 md:min-h-0"
+        id={`${menuId}-toggle`}
+        className={button}
         disabled={disabled}
         aria-describedby={describedBy}
         aria-expanded={open}
         aria-controls={menuId}
-        onClick={() => setOpen(!open)}
+        onClick={() => (open ? close() : setOpen(true))}
       >
         {t("snooze")}
       </button>
@@ -52,18 +67,24 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
         </span>
       ) : null}
       {open && other ? (
-        <form className="hy-row gap-2" onSubmit={submit}>
-          <input
-            className="hy-input h-12 md:h-10"
-            aria-label={t("snoozeWords")}
-            placeholder={t("snoozeWordsHint")}
-            maxLength={120}
-            value={words}
-            onChange={(event) => setWords(event.target.value)}
-          />
-          <button type="submit" className="hy-btn hy-btn--sm min-h-12 md:min-h-0" disabled={words.trim() === ""}>
-            {t("snooze")}
-          </button>
+        <form className="hy-stack gap-1" onSubmit={submit}>
+          <label className="hy-meta" htmlFor={wordsId}>
+            {t("snoozeWords")}
+          </label>
+          <span className="hy-row flex-nowrap gap-2">
+            <input
+              id={wordsId}
+              className="hy-input h-12 min-w-0 md:h-10"
+              placeholder={t("snoozeWordsHint")}
+              maxLength={120}
+              autoComplete="off"
+              value={words}
+              onChange={(event) => setWords(event.target.value)}
+            />
+            <button type="submit" className={button} disabled={words.trim() === ""}>
+              {t("snooze")}
+            </button>
+          </span>
         </form>
       ) : null}
     </span>
@@ -72,9 +93,13 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
 
 /**
  * The buttons that follow a task's state: a suggestion gets Accept and Dismiss, every other open
- * state Done and Snooze. They send the router's command through the harness. While the commands
- * route is waiting they are disabled and point at the line that says so; in a `lan` session they
- * are not drawn at all (the screen says "Do this on the computer." once).
+ * state Mark done and Snooze. They send the router's command through the harness. While the
+ * commands route is waiting they are disabled and point at the line that says so; in a `lan`
+ * session they are not drawn at all (the screen says "Do this on the computer." once).
+ *
+ * `variant="focus"` is the screen's one job (the focus card, the task detail): its first button is
+ * the accent-filled primary. In a list every row's buttons stay quiet, so the accent keeps meaning
+ * "the next thing to do".
  */
 export function TaskActions(props: {
   task: Pick<Task, "id" | "handle" | "state">
@@ -82,6 +107,7 @@ export function TaskActions(props: {
   hint?: boolean
   /** The id of a commands line that is on the screen already. */
   describedBy?: string
+  variant?: "row" | "focus"
 }) {
   const actions = useActions()
   const { t } = useI18n()
@@ -91,21 +117,22 @@ export function TaskActions(props: {
   const disabled = !actions.enabled || actions.busy
   const send = (text: string) => void actions.run(text)
   const id = props.task.id
+  const first = props.variant === "focus" ? `${button} hy-btn--primary` : button
   return (
     <div className="hy-stack gap-2">
       <div className="hy-row gap-2">
         {props.task.state === "proposed" ? (
           <>
-            <button type="button" className="hy-btn hy-btn--primary hy-btn--sm min-h-12 md:min-h-0" disabled={disabled} aria-describedby={hintId} onClick={() => send(command.accept(id))}>
+            <button type="button" className={first} disabled={disabled} aria-describedby={hintId} onClick={() => send(command.accept(id))}>
               {t("accept")}
             </button>
-            <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-0" disabled={disabled} aria-describedby={hintId} onClick={() => send(command.dismiss(id))}>
+            <button type="button" className={button} disabled={disabled} aria-describedby={hintId} onClick={() => send(command.dismiss(id))}>
               {t("dismiss")}
             </button>
           </>
         ) : (
           <>
-            <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-0" disabled={disabled} aria-describedby={hintId} onClick={() => send(command.done(id))}>
+            <button type="button" className={first} disabled={disabled} aria-describedby={hintId} onClick={() => send(command.done(id))}>
               {t("done")}
             </button>
             <SnoozeMenu id={id} disabled={disabled} describedBy={hintId} />

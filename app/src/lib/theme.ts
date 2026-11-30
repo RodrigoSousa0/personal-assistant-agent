@@ -38,6 +38,10 @@ export function useAppearance() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
+    // The browser's own chrome (the phone's status bar, the tab strip) takes the field's colour, read
+    // from the token so it never drifts from the stylesheet.
+    const field = getComputedStyle(document.documentElement).getPropertyValue("--field-base").trim()
+    if (field !== "") document.querySelector('meta[name="theme-color"]')?.setAttribute("content", field)
   }, [theme])
 
   useEffect(() => {

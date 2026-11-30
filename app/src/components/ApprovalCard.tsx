@@ -1,5 +1,5 @@
 import { Check, ShieldCheck, X } from "lucide-react"
-import { useState, type CSSProperties } from "react"
+import { useId, useState, type CSSProperties } from "react"
 import { ApiError } from "@/api/client"
 import { approve, approvalCode, deny } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
@@ -32,7 +32,7 @@ function Expiry({ at }: { at: string }) {
   const style = { "--hy-p": left.fraction } as CSSProperties
   return (
     <span
-      className={`hy-expiry${left.remainingMs < 120_000 ? " is-low" : ""}`}
+      className={`hy-expiry shrink-0${left.remainingMs < 120_000 ? " is-low" : ""}`}
       role="timer"
       aria-label={t("timeLeftToApprove")}
       style={style}
@@ -46,7 +46,8 @@ function Expiry({ at }: { at: string }) {
  * The exact approval of a background proposal (Hyaline ExactApproval): what will change, until
  * when, and the typed app code. The owner asks for a code, reads it on the card and types it back;
  * the approval is that one change, once. A tap never approves, the nonce never reaches the app,
- * and a `lan` session can read the card but not act on it.
+ * and a `lan` session can read the card but not act on it. "Approve this change" is the card's one
+ * accent-filled button, and it waits for all six characters with the reason written under it.
  */
 export function ApprovalCard({ actionId }: { actionId: string }) {
   const { t } = useI18n()
@@ -59,6 +60,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
   const [typed, setTyped] = useState("")
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const hintId = useId()
   const data = card.data
   const left = useCountdown(data?.expires_at ?? "")
 
@@ -143,17 +145,18 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
       }
     })
 
+  const short = live !== null && typed.length < 6
   return (
     <article
-      className="hy-glass hy-glass--2 hy-stack gap-3 rounded-lg p-4"
+      className="hy-glass hy-glass--2 hy-stack gap-4 rounded-lg p-3 md:p-4"
       aria-label={t("approvalFor", { label: data.label })}
       data-testid="approval-card"
     >
-      <div className="hy-cell items-start">
+      <div className="flex items-start gap-3">
         <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
           <ShieldCheck />
         </span>
-        <div className="hy-grow">
+        <div className="min-w-0 flex-1">
           <p className="hy-title">{data.label}</p>
           <p className="hy-secondary">{t("approvalOnce")}</p>
         </div>
@@ -172,7 +175,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
           {t("approvalExpired")}
         </p>
       ) : (
-        <div className="hy-stack gap-3">
+        <div className="hy-stack gap-3 border-t border-line pt-3">
           <CodeStep
             issued={live?.answer ?? null}
             typed={typed}
@@ -185,17 +188,23 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
             {live ? (
               <button
                 type="button"
-                className="hy-btn hy-btn--primary min-h-12 md:min-h-0"
+                className="hy-btn hy-btn--primary min-h-12 md:min-h-10"
                 disabled={busy || typed.length < 6}
+                aria-describedby={short ? hintId : undefined}
                 onClick={() => void approveIt()}
               >
                 {t("approveThis")}
               </button>
             ) : null}
-            <button type="button" className="hy-btn min-h-12 md:min-h-0" disabled={busy} onClick={() => void denyIt()}>
+            <button type="button" className="hy-btn min-h-12 md:min-h-10" disabled={busy} onClick={() => void denyIt()}>
               {t("deny")}
             </button>
           </div>
+          {short ? (
+            <p className="hy-meta" id={hintId}>
+              {t("codeNeedAll")}
+            </p>
+          ) : null}
         </div>
       )}
     </article>

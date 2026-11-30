@@ -100,7 +100,7 @@ describe("sign-in", () => {
       "POST /chat/messages": failure(401, "permission_denied", "Sign in with john app."),
     })
     renderApp("#/tasks")
-    fireEvent.click((await screen.findAllByRole("button", { name: "Done" }))[0] as HTMLElement)
+    fireEvent.click((await screen.findAllByRole("button", { name: "Mark done" }))[0] as HTMLElement)
     expect(await screen.findByText("john app")).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByTestId("shell")).toBeNull())
   })
