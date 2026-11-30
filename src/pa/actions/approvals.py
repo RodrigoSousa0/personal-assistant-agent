@@ -43,8 +43,8 @@ the session, the subject and the digest. It is spent before an exact approve run
 says so (`ProofVia.CODE`). A calendar Yes is a tap (R5.3, S2): the app's route builds a tap proof
 (`ProofVia.TAP`) after it checked the authenticated loopback session, the live item and the
 digest, so no caller approves on an ID and a hash alone, and a tap proof never approves an exact
-action. A deny and a calendar No take no proof. `pa.appserver.codes` arrives with H1b-C; until
-then nothing builds the proof.
+action. A deny and a calendar No take no proof. Only `pa.appserver.codes` builds a proof (a
+policy test pins it).
 `approve_exact_by_code`, `answer_confirmation_here` and `deny_exact_here` take the owner's `cli`
 context (the app and the terminal both act as `cli`), re-check every stored fact in one writer
 transaction and write the same `approval_decisions` row the line and the buttons write, with a
@@ -135,9 +135,8 @@ class InterfaceCodeProof:
     and `approve_exact_by_code` accept `CODE` only; `answer_confirmation_here` (a calendar write,
     a tap kind) accepts either.
 
-    Built only by `pa.appserver.codes` (H1b-C adds the policy test that only that module builds
-    it). `subject` is an action ID, or a confirmation ID; `digest` is the payload hash or the
-    change digest it names."""
+    Built only by `pa.appserver.codes` (a policy test pins it). `subject` is an action ID, or a
+    confirmation ID; `digest` is the payload hash or the change digest it names."""
 
     subject: str
     digest: str
