@@ -27,6 +27,7 @@ from pa.agents.chat_tools import (
     UNAVAILABLE_HERE,
     ChatEnv,
     ToolDeps,
+    _open_tasks,
     parse_day,
     parse_when,
 )
@@ -148,7 +149,7 @@ class LiveInvoker:
         self, tool: StepTool | UseTarget, args: Mapping[str, InputValue]
     ) -> tuple[tuple[OfferedItem, ...], dict[ResultField, FieldValue]]:
         """What a read gave a later step to pick from: the events of the window the model was
-        shown, or the tasks this call newly showed. Each is an ID and one cleaned line."""
+        shown, or the tasks the search returned. Each is an ID and one cleaned line."""
         state = self._ctx.deps.state
         if tool is StepTool.CALENDAR_READ:
             found = await self._events(args)
@@ -157,11 +158,17 @@ class LiveInvoker:
                 for alias, entry in state.aliases.items()
                 if entry.ref in found and entry.ref in state.supplied
             )
-        elif tool is StepTool.SEARCH:
+        elif tool is StepTool.SEARCH and args.get("scope") == "tasks":
+            # Exactly the tasks this call's own result lists (the same read the tool made), shown
+            # to the model: a task only the pack showed, or one the search did not return, is not
+            # offered, so a later step cannot change one the search never matched.
+            deps = self._ctx.deps
+            rows, _ = await deps.env.blocking(lambda: _open_tasks(deps))
+            listed = {ref for _, refs in rows for ref in refs}
             items = tuple(
                 self._item(alias, None)
                 for alias, entry in state.aliases.items()
-                if entry.ref.startswith("obligation:") and entry.ref in state.supplied
+                if entry.ref in listed and entry.ref in state.supplied
             )
         else:
             items = ()

@@ -425,3 +425,37 @@ async def test_the_chooser_calls_are_in_the_call_ledger(lab: Lab) -> None:
 
     since = datetime(2026, 1, 1, tzinfo=UTC)
     assert lab.workflows.model_calls_since(lab.rig.ctx, ModelRole.CHOOSER, since) == 1
+
+
+async def test_a_task_search_offers_exactly_its_own_result_ids(lab: Lab) -> None:
+    """Security: only tasks the search returned are offered. A task the pack showed but the search
+    did not return is not, and a pick of it is refused; one the pack already showed that the search
+    does return is (the flight case)."""
+    from pa.action_workflows.runner import Choice, RunMode, RunRequest, RunStatus, StepRunner
+    from pa.agents.chat_state import AliasEntry
+    from tests.action_run_support import FakeChooser, stored
+
+    invoker = live_invoker(lab)
+    state = invoker.deps.state
+    await invoker.invoke(StepTool.TASK_CREATE, {"title": "Trip to Lisbon"})
+    ghost = "obligation:obl_ghost"  # shown by the pack, never returned by the search
+    state.aliases["T9"] = AliasEntry(ghost, "Ghost task")
+    state.supply(ghost)
+
+    found = await invoker.invoke(StepTool.SEARCH, {"q": "trip", "scope": "tasks"})
+
+    ids = [item.id for item in found.items]
+    assert "T1" in ids and "T9" not in ids  # shown before and returned: offered; the ghost not
+
+    chosen = await StepRunner().run(
+        RunRequest(
+            ctx=lab.rig.ctx,
+            workflow=stored(flight_workflow()),
+            inputs={},
+            mode=RunMode.LIVE,
+            invoker=invoker,
+            chooser=FakeChooser(Choice.picked("T9")),
+        )
+    )
+    assert chosen.status is RunStatus.AMBIGUOUS  # a pick of the ghost is refused, nothing runs
+    assert all(step.chosen_id is None for step in chosen.steps)
