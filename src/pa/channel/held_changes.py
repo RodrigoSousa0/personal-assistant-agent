@@ -67,7 +67,6 @@ from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
     ApprovalMode,
     ApprovalReceipt,
-    CapabilityId,
     ConnectionState,
     Obligation,
     OwnerInterface,
@@ -514,14 +513,11 @@ class ConfirmationDesk:
         payload = action.payload
         if payload is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "the action has no payload")
-        # A created event's title is a model's; a moved or deleted event's title was copied from
-        # the calendar, where another person may have written it. Unknown takes the lower origin.
-        origin = (
-            Origin.MODEL
-            if action.capability is CapabilityId.CALENDAR_CREATE_EVENT
-            else Origin.THIRD_PARTY
-        )
-        return action_parts(action.capability, payload.arguments, title_origin=origin)
+        # A calendar confirmation exists only for a turn that read third-party text, or for the
+        # delete of an event with guests (policy revision 3). A created or moved event's title is a
+        # model's rewrite in such a turn, and a deleted one's was copied from a shared calendar, so
+        # every title is third-party text: the least-trusted origin wins (AD-38 N2).
+        return action_parts(action.capability, payload.arguments, title_origin=Origin.THIRD_PARTY)
 
     def _asked_in(self, ctx: TrustedContext, action: StoredAction) -> OwnerInterface:
         """The interface of the turn that proposed the write: one read joining the turn to its

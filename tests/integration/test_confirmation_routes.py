@@ -508,12 +508,14 @@ def test_c1_the_preview_is_code_written_from_typed_fields_with_the_least_trusted
     assert {p["origin"] for p in items[local.id]["preview"] if p["t"] == "quoted"} == {"owner"}
 
 
-def test_c1_a_calendar_title_has_an_origin_by_its_capability(rig: Rig) -> None:
+def test_c1_a_calendar_title_is_third_party_text(rig: Rig) -> None:
+    """A calendar confirmation comes from a turn that read third-party text (or the delete of an
+    event with guests), so its title carries the least-trusted origin (AD-38 N2)."""
     created = hold_calendar(rig, 0)
     (row,) = [i for i in listed(rig.client()) if i["id"] == created.id]
 
     quoted = [p for p in row["preview"] if p["t"] == "quoted"]
-    assert [p["text"] for p in quoted] == ["Dentist"] and quoted[0]["origin"] == "model"
+    assert [p["text"] for p in quoted] == ["Dentist"] and quoted[0]["origin"] == "third_party"
 
 
 def test_item_9_an_item_is_listed_and_decidable_only_once_its_notice_was_shown(rig: Rig) -> None:
@@ -1843,7 +1845,7 @@ def test_item_8_a_disconnect_card_names_the_account_by_its_closed_label_in_fixed
     assert "Gmail" in row["preview"][0]["text"]
 
 
-def test_item_8_a_deleted_events_title_is_third_party_where_a_created_ones_is_model(
+def test_item_8_a_created_or_deleted_events_title_is_third_party(
     rig: Rig,
 ) -> None:
     from dataclasses import replace
@@ -1872,7 +1874,7 @@ def test_item_8_a_deleted_events_title_is_third_party_where_a_created_ones_is_mo
     made = ConfirmationDesk._action_preview(stored)  # the renderer under test
     taken = ConfirmationDesk._action_preview(as_delete)
 
-    assert [(p.text, p.origin) for p in made if p.t == "quoted"] == [("Dentist", "model")]
+    assert [(p.text, p.origin) for p in made if p.t == "quoted"] == [("Dentist", "third_party")]
     assert [(p.text, p.origin) for p in taken if p.t == "quoted"] == [("Team sync", "third_party")]
 
 
