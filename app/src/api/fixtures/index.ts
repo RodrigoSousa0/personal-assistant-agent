@@ -362,6 +362,7 @@ const notFound: Routed = {
 // `?fixtures=all` (dev only, for looking at the screens): every AD-38 route answers, with the dates
 // moved to now so countdowns and the day's timeline are live. Plain `?fixtures` is the H0-only server.
 function liveMode(): boolean {
+  if (import.meta.env.MODE === "demo") return true
   return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("fixtures") === "all"
 }
 

@@ -66,9 +66,11 @@ function isSignIn(path: string, init: Init): boolean {
 }
 
 async function send(path: string, init: Init): Promise<Answer> {
-  // Dev only: `npm run dev` with `?fixtures` answers from recorded fixtures. `import.meta.env.DEV`
-  // is a constant false in the built app, so this branch and the fixtures leave the bundle.
-  if (import.meta.env.DEV && hasFixtureFlag(window.location.search)) {
+  // Dev only: `npm run dev` with `?fixtures` answers from recorded fixtures. The demo bundle
+  // (`npm run build:demo`, Vite mode "demo") always answers from them and never fetches. Both are
+  // constants in the built app (`DEV` false, `MODE` "production"), so this branch and the fixtures
+  // leave the production bundle.
+  if (import.meta.env.MODE === "demo" || (import.meta.env.DEV && hasFixtureFlag(window.location.search))) {
     const { fixtureRoute } = await import("./fixtures")
     return fixtureRoute(init.method ?? "GET", path, init.json)
   }

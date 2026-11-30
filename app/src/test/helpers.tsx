@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { vi } from "vitest"
 import { App } from "@/App"
 import { fixtureRoute, me, type Routed } from "@/api/fixtures"
@@ -64,6 +64,15 @@ export function withFeatures(
 }
 
 export const ALL = ["chat", "commands", "confirmations", "approvals"]
+
+/**
+ * APP-7: on a desktop Memory opens on its Map; the List is the view with the rows, Pin and Forget.
+ * Tests of the rows pick it first, as an owner would.
+ */
+export async function showMemoryList(): Promise<void> {
+  const group = await screen.findByRole("group", { name: "View" })
+  fireEvent.click(within(group).getByRole("button", { name: "List" }))
+}
 
 export function renderApp(hash = "#/today") {
   window.location.hash = hash

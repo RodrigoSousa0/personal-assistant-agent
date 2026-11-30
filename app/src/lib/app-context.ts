@@ -18,6 +18,9 @@ export interface AppContextValue {
   setTheme: (theme: Theme) => void
   solid: boolean
   setSolid: (solid: boolean) => void
+  /** The desktop sidebar collapsed to its 56px icon rail (remembered for this viewer). */
+  rail: boolean
+  setRail: (rail: boolean) => void
   /** Ends the session, then removes the app's own keys from this browser. */
   signOut: (clear?: boolean) => Promise<void>
   openPalette: () => void

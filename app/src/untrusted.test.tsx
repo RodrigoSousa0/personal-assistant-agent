@@ -14,7 +14,7 @@ import {
   today,
   turnAnswered,
 } from "@/api/fixtures"
-import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
+import { ALL, mockApi, ok, renderApp, showMemoryList, withFeatures } from "@/test/helpers"
 
 // Acceptance 4 and 5: text from other people is only ever a text node, and minimal replies hide it.
 
@@ -72,6 +72,7 @@ describe("untrusted text", () => {
       }),
     })
     const { container } = renderApp("#/memory")
+    await showMemoryList()
     expect((await screen.findByText(hostile)).textContent).toBe(hostile)
     expect(container.querySelector("img")).toBeNull()
     expect(sources.sources.length + agents.runs.length + me.needs_attention).toBeGreaterThan(0)

@@ -16,7 +16,8 @@ import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
 
 // Acceptance 20: the browser keeps no John data, and uses no notification, database or worker.
 
-const ALLOWED = ["john_session_token", "john.theme", "john.solid", "john.place"]
+// APP-7 adds the collapsed-sidebar preference, a layout word like the theme ("1" or "0").
+const ALLOWED = ["john_session_token", "john.theme", "john.solid", "john.place", "john.rail"]
 
 const spies = {
   notification: vi.fn(),
@@ -53,7 +54,7 @@ const forbidden = [
 ]
 
 describe("storage", () => {
-  test("every screen and every action leaves only the four allowed keys, and nothing of John's", async () => {
+  test("every screen and every action leaves only the allowed keys, and nothing of John's", async () => {
     mockApi({
       ...withFeatures(ALL),
       "/chat/turns?limit=20": ok(turnsPage),

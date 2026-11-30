@@ -147,18 +147,15 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
 
   const short = live !== null && typed.length < 6
   return (
-    <article
-      className="hy-glass hy-glass--2 hy-stack gap-4 rounded-lg p-3 md:p-4"
-      aria-label={t("approvalFor", { label: data.label })}
-      data-testid="approval-card"
-    >
-      <div className="flex items-start gap-3">
+    <article className="jc-decision" data-kind="approval" aria-label={t("approvalFor", { label: data.label })} data-testid="approval-card">
+      <div className="jc-decision__head">
         <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
           <ShieldCheck />
         </span>
-        <div className="min-w-0 flex-1">
+        <div className="hy-stack min-w-0 flex-1 gap-1">
+          <p className="jc-decision__kicker">{t("decisionApproval")}</p>
           <p className="hy-title">{data.label}</p>
-          <p className="hy-secondary">{t("approvalOnce")}</p>
+          <p className="hy-meta">{t("approvalOnce")}</p>
         </div>
         <Expiry at={data.expires_at} />
       </div>
@@ -175,7 +172,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
           {t("approvalExpired")}
         </p>
       ) : (
-        <div className="hy-stack gap-3 border-t border-line pt-3">
+        <div className="jc-decision__actions flex-col items-stretch">
           <CodeStep
             issued={live?.answer ?? null}
             typed={typed}
@@ -188,7 +185,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
             {live ? (
               <button
                 type="button"
-                className="hy-btn hy-btn--primary min-h-12 md:min-h-10"
+                className="hy-btn hy-btn--primary min-h-12 md:min-h-9"
                 disabled={busy || typed.length < 6}
                 aria-describedby={short ? hintId : undefined}
                 onClick={() => void approveIt()}
@@ -196,7 +193,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
                 {t("approveThis")}
               </button>
             ) : null}
-            <button type="button" className="hy-btn min-h-12 md:min-h-10" disabled={busy} onClick={() => void denyIt()}>
+            <button type="button" className="hy-btn min-h-12 md:min-h-9" disabled={busy} onClick={() => void denyIt()}>
               {t("deny")}
             </button>
           </div>

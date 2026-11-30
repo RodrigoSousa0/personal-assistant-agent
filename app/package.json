@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit -p . && vite build && node scripts/build-meta.mjs",
+    "build:demo": "tsc --noEmit -p . && vite build --mode demo && node scripts/inline-demo.mjs",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
     "check-build": "node scripts/build-meta.mjs --check"

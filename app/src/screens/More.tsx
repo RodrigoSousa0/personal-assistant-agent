@@ -6,17 +6,20 @@ import {
   Cpu,
   Globe,
   Info,
+  Moon,
   Plug,
+  Sun,
   Settings as SettingsIcon,
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react"
 import type { ReactNode } from "react"
-import type { Agents, AgentRun, Source, Sources, Status, StatusRow } from "@/api/types"
+import type { Agents, Source, Sources, Status, StatusRow } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { searchHint } from "@/components/Header"
 import { Waiting } from "@/components/Waiting"
-import { Badge, DataView, EmptyState, PageTitle, Tip } from "@/components/ui"
+import { ActivityList } from "@/components/Activity"
+import { Badge, DataView, EmptyState, PageTitle, SegmentedControl, Tip } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
@@ -49,7 +52,7 @@ function MoreIndex() {
     <>
       <nav className="hy-glass hy-glass--card hy-cells max-w-2xl" aria-label={t("moreTitle")}>
         {entries.map(({ sub, title, hint, icon: Icon }) => (
-          <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-16">
+          <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm">
             <span className="hy-cellrow__icon">
               <Icon aria-hidden="true" />
             </span>
@@ -76,8 +79,8 @@ function SourceRow({ source }: { source: Source }) {
   const { t, language, zone } = useI18n()
   const tone = source.state === "ok" ? "positive" : source.state === "failing" ? "warning" : undefined
   return (
-    <li className="hy-list__row items-center">
-      <span className={`hy-list__icon${source.state === "failing" ? " hy-list__icon--warning" : ""}`} aria-hidden="true">
+    <li className="hy-list__row jc-stripe items-center" data-stripe={source.state === "failing" ? "source" : undefined}>
+      <span className={`hy-list__icon${source.state === "failing" ? " hy-list__icon--danger" : ""}`} aria-hidden="true">
         {source.state === "failing" ? <TriangleAlert /> : <Plug />}
       </span>
       <div className="hy-list__body">
@@ -132,8 +135,8 @@ function SourcesScreen() {
           const ok = data.sources.filter((s) => s.state === "ok").length
           const failing = data.sources.filter((s) => s.state === "failing").length
           return (
-            <section className="hy-glass hy-glass--card max-w-3xl" aria-label={t("moreSources")}>
-              <div className="hy-pad--sm border-b border-line">
+            <section className="hy-glass hy-glass--card max-w-3xl overflow-clip" aria-label={t("moreSources")}>
+              <div className="jc-panel-head border-b border-line">
                 <p className="hy-title">{t("sourcesSummary", { ok, total: data.sources.length })}</p>
               </div>
               {failing > 0 ? (
@@ -228,12 +231,12 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
   return (
     <section className="hy-stack gap-2" aria-label={title}>
       <h3 className="john-subhead">{title}</h3>
-      <ul className="hy-list">
+      <ul className="hy-list overflow-clip rounded-lg border border-line">
         {rows.map((row, index) => {
           const area = lookup(areaKeys, row.area)
           const code = lookup(codeKeys, row.code)
           return (
-            <li key={`${row.area}-${row.code}-${index}`} className="hy-list__row items-start">
+            <li key={`${row.area}-${row.code}-${index}`} className="hy-list__row items-start px-3">
               <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
                 <TriangleAlert />
               </span>
@@ -242,7 +245,7 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
                 <br />
                 <span>{code ? t(code) : row.code}</span>
                 {row.fix.map((fix, i) => (
-                  <span key={i} className="hy-secondary mt-1 flex flex-wrap items-center gap-2 text-ink">
+                  <span key={i} className="hy-secondary mt-1.5 flex flex-wrap items-center gap-2 text-ink">
                     {fix.command ? (
                       <code className="hy-kbd font-mono" translate="no">
                         {fix.command}
@@ -273,19 +276,20 @@ function StatusScreen() {
           const verdict =
             data.verdict === "ok" ? "verdictOk" : data.verdict === "decisions" ? "verdictDecisions" : "verdictAttention"
           return (
-            <section className="hy-glass hy-glass--card hy-pad--sm hy-stack max-w-3xl gap-4 md:p-5" aria-label={t("statusTitle")}>
-              <p className="hy-title" data-testid="verdict">
+            <section className="hy-glass hy-glass--card hy-stack max-w-3xl gap-4 p-4 md:p-5" aria-label={t("statusTitle")}>
+              <p className="hy-title flex items-center gap-2.5" data-testid="verdict">
+                <span className="jc-dot" data-tone={data.verdict === "ok" ? undefined : data.verdict === "decisions" ? "warning" : "danger"} aria-hidden="true" />
                 {t(verdict)}
               </p>
               <dl className="hy-kv">
                 <dt>{t("status")}</dt>
                 <dd>{data.runtime.state === "running" ? t("runStateRunning") : t("runStateOther")}</dd>
                 <dt>{t("lastActive")}</dt>
-                <dd>{data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone, language) : t("neverActive")}</dd>
+                <dd className="jc-mono">{data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone, language) : t("neverActive")}</dd>
                 {Object.entries(data.tasks).map(([name, count]) => (
                   <div key={name} className="contents">
                     <dt>{t(lookup(taskCountKeys, name) ?? "countOther")}</dt>
-                    <dd className="hy-num">{count}</dd>
+                    <dd className="hy-num jc-mono">{count}</dd>
                   </div>
                 ))}
               </dl>
@@ -304,12 +308,12 @@ function StatusScreen() {
 function BrowserScreen() {
   const { t } = useI18n()
   const { signOut } = useApp()
-  const keeps: Key[] = ["keepsSignIn", "keepsTheme", "keepsSolid", "keepsPlace"]
+  const keeps: Key[] = ["keepsSignIn", "keepsTheme", "keepsSolid", "keepsPlace", "keepsRail"]
   return (
     <>
       <Back />
       <PageTitle>{t("browserTitle")}</PageTitle>
-      <section className="hy-glass hy-glass--card hy-pad--sm hy-stack max-w-2xl gap-4 md:p-5" aria-label={t("browserTitle")}>
+      <section className="hy-glass hy-glass--card hy-stack max-w-2xl gap-4 p-4 md:p-5" aria-label={t("browserTitle")}>
         <p className="hy-secondary text-ink">{t("browserKeeps")}</p>
         <ul className="hy-stack gap-1" aria-label={t("browserKeeps")}>
           {keeps.map((key) => (
@@ -334,79 +338,6 @@ function BrowserScreen() {
   )
 }
 
-const roleKeys: Record<string, Key> = {
-  triage: "roleTriage",
-  digest: "roleDigest",
-  specialist: "roleSpecialist",
-  chat: "roleChat",
-  briefer: "roleBriefer",
-  owner_facts: "roleOwnerFacts",
-  skill_learner: "roleSkillLearner",
-}
-
-const outcomeKeys: Record<string, Key> = {
-  completed: "runCompleted",
-  waiting_user: "runWaitingUser",
-  waiting_external: "runWaitingExternal",
-  denied: "runDenied",
-  unavailable: "runUnavailable",
-  failed: "runFailed",
-  budget_exhausted: "runBudget",
-  unknown: "runUnknown",
-}
-
-export function roleName(t: T, role: string): string {
-  const key = roleKeys[role]
-  return key ? t(key) : t("roleOther")
-}
-
-function outcomeTone(outcome: string | null): "positive" | "warning" | "danger" | undefined {
-  if (outcome === "completed") return "positive"
-  if (outcome === null || outcome === "waiting_user" || outcome === "waiting_external") return undefined
-  return outcome === "failed" || outcome === "denied" ? "danger" : "warning"
-}
-
-function RunRow({ run }: { run: AgentRun }) {
-  const { t, language, zone } = useI18n()
-  const parts: string[] = []
-  if (run.calls_used !== null && run.calls_cap !== null) {
-    parts.push(t("steps", { used: run.calls_used, cap: run.calls_cap }))
-  }
-  if (run.seconds !== null) parts.push(t("seconds", { n: Math.round(run.seconds) }))
-  const outcome =
-    run.outcome === null
-      ? null
-      : outcomeKeys[run.outcome]
-        ? t(outcomeKeys[run.outcome] as Key)
-        : run.outcome.replaceAll("_", " ")
-  return (
-    <li className="hy-list__row items-center">
-      <div className="hy-list__body">
-        <b>{roleName(t, run.role)}</b>
-        <br />
-        <span className="hy-meta">
-          {[
-            ...parts,
-            run.provider === null ? null : run.provider === "anthropic" ? t("onClaude") : t("onComputer"),
-            formatInstant(run.started_at, zone, language),
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </span>
-        {run.task_id ? (
-          <>
-            <br />
-            <a href={hrefFor("tasks", run.task_id)} className="hy-secondary inline-flex min-h-11 items-center underline underline-offset-4 md:min-h-0">
-              {t("openTask")}
-            </a>
-          </>
-        ) : null}
-      </div>
-      {outcome ? <Badge tone={outcomeTone(run.outcome)}>{outcome}</Badge> : null}
-    </li>
-  )
-}
-
 function AgentsScreen() {
   const { t } = useI18n()
   const resource = useResource<Agents>("/agents")
@@ -414,31 +345,15 @@ function AgentsScreen() {
     <>
       <Back />
       <PageTitle>{t("agentsTitle")}</PageTitle>
+      <p className="hy-secondary -mt-2 max-w-[60ch]">{t("activityHint")}</p>
       <DataView
         resource={resource}
         isEmpty={(d) => d.runs.length === 0}
         empty={<EmptyState icon={Cpu} title={t("agentsEmptyTitle")} body={t("agentsEmptyBody")} />}
       >
         {(data) => (
-          <section className="hy-glass hy-glass--card max-w-3xl" aria-label={t("agentsTitle")}>
-            {data.roles.length > 0 ? (
-              <div className="hy-pad--sm border-b border-line">
-                <h2 className="hy-label text-ink-muted">{t("agentsSummary")}</h2>
-                <ul className="hy-secondary mt-1 text-ink">
-                  {data.roles.map((r) => (
-                    <li key={r.role} className="flex justify-between gap-3">
-                      <span>{roleName(t, r.role)}</span>
-                      <span className="hy-num">{r.runs_today}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-            <ul className="hy-list">
-              {data.runs.map((run) => (
-                <RunRow key={run.id} run={run} />
-              ))}
-            </ul>
+          <section className="hy-glass hy-glass--card max-w-3xl overflow-clip" aria-label={t("agentsTitle")} data-testid="activity">
+            <ActivityList data={data} />
           </section>
         )}
       </DataView>
@@ -473,21 +388,18 @@ function SettingsScreen() {
     <>
       <Back />
       <PageTitle>{t("settingsTitle")}</PageTitle>
-      <section className="hy-glass hy-glass--card hy-pad--sm hy-stack max-w-2xl gap-4 md:p-5">
+      <section className="hy-glass hy-glass--card hy-stack max-w-2xl gap-4 p-4 md:p-5">
         <Row id="set-theme" title={t("theme")}>
-          <div className="hy-row gap-2" role="group" aria-labelledby="set-theme">
-            {(["dusk", "day"] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                className="hy-chip min-h-12 min-w-16 justify-center md:min-h-9"
-                aria-pressed={theme === value}
-                onClick={() => setTheme(value)}
-              >
-                {t(value === "dusk" ? "themeDusk" : "themeDay")}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            label={t("theme")}
+            labelId="set-theme"
+            value={theme}
+            onChange={setTheme}
+            options={[
+              { value: "dusk", label: t("themeDusk"), icon: Moon },
+              { value: "day", label: t("themeDay"), icon: Sun },
+            ]}
+          />
         </Row>
         <hr className="hy-divider" />
         <Row id="set-solid" title={t("solidSurfaces")} hint={t("solidHint")} control="set-solid-switch">
@@ -521,7 +433,7 @@ function AboutScreen() {
       <PageTitle>{t("aboutTitle")}</PageTitle>
       <DataView resource={me} skeletonRows={1}>
         {(data) => (
-          <section className="hy-glass hy-glass--card hy-pad--sm max-w-2xl md:p-5" aria-label={t("aboutTitle")}>
+          <section className="hy-glass hy-glass--card max-w-2xl p-4 md:p-5" aria-label={t("aboutTitle")}>
             <dl className="hy-kv">
               <dt>{t("appName")}</dt>
               <dd>

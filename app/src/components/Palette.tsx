@@ -19,7 +19,7 @@ import type { Memory } from "@/api/types"
 import { refreshAll, useResource } from "@/api/useResource"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
-import { hrefFor, type Place } from "@/lib/route"
+import { hrefFor, navigate, type Place } from "@/lib/route"
 import { useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
 
@@ -70,7 +70,7 @@ export function Palette(props: { onClose: () => void; opener: Element | null }) 
   }, [opener])
 
   const go = (hash: string) => {
-    window.location.hash = hash
+    navigate(hash)
     onClose()
   }
 
