@@ -1306,6 +1306,27 @@ re-trace result.
 - Limitations: the `wait_s` of an identical request is a real-time wait (injectable); a restart forgets
   codes and book items as the brief accepts.
 
+#### H1b-C fix round (both reviews: approve with patches)
+
+Merged `integration/teacher-improvements` (17a873e: `ProofVia`, S0 frozen; also APP-6) first. Each
+patch's test fails without it (checked by reverting the change).
+
+| Finding | Change | Test (`test_confirmation_routes.py` unless noted) |
+|---|---|---|
+| P1 proof `via` | `spend` builds `ProofVia.CODE`, `tap_proof` `ProofVia.TAP` (docstring: an authenticated loopback tap on a tap kind); the desk's code-kind check needs `via is CODE`, so a matching tap proof gives `NEEDS_CODE`; the calendar Yes keeps accepting either; policy pins `tap_proof` to `confirm.py` and `ProofVia.TAP` to `AppCodes.tap_proof` | `test_fix_p1_a_matching_tap_proof_never_decides_a_code_kind` (site, workflow, disconnect), `test_fix_p1_a_tap_proof_still_decides_a_calendar_yes...`; `test_app_codes.py::test_a_spent_codes_proof_is_via_code...`; policy `test_the_proof_has_one_maker_and_each_decision_method_one_caller` |
+| 3-layer 1 `_after_failure` | a check that fails after this call removed the item (known by a `taken` flag for edits, skill undos, workflows) is `not_applied` plus one `failed` line, never `already_decided`; before removal it stays `unknown`. Sites and disconnects take and apply in one call, so a tombstone stands in there | `test_fix_2_a_check_after_the_removal_that_fails_is_not_applied...`, `test_fix_2_the_same_for_a_skill_undo` |
+| 3-layer 2 mint, finalise, release | `mint` of a reserved (session, subject) refuses with `RESERVED` (the code route answers the existing 409 `already_decided`); `Spent` keeps its entry and `finalise` and `release` act on it by identity only | `test_app_codes.py::test_a_mint_while_the_code_is_reserved...`, `::test_a_late_finalise_or_release_never_touches...`, `test_fix_3_a_reserved_code_refuses_a_new_one_through_the_route...` |
+| 3-layer 3 BaseException | the desk call is in a try/finally that releases the reservation unless a definitive result finalised it | `test_fix_4_a_base_exception_inside_the_desk_call_frees_the_reservation` |
+| P3 honest answer | the post-decision lookup and announce swallow `sqlite3.Error`; the real outcome is answered and the code finalised | `test_fix_p3_a_store_error_after_the_decision_still_answers_the_real_outcome` (edit, calendar, site) |
+| P4 `keep` | the exemption is for edit items only; a site, skill undo, workflow or disconnect whose turn or connection is gone answers 404 and spends the code | `test_fix_p4_a_site_whose_turn_was_erased...`, `test_fix_p4_a_disconnect_whose_connection_is_gone...`; the moved-task 409 (`test_c17_a_task_moved...`) still passes |
+| P5 text | `not_applied`: "That change could not be confirmed as made. Check it before you try again." (category `ambiguous`) | `test_fix_p5_the_not_applied_text_does_not_claim_nothing_changed` |
+| Docs | APP-api-v1: the calendar yes carries a tap proof, not a spent code | n/a |
+
+Named follow-ups, not fixed: (1) the sign-out confirm-rate forget runs through `chat.rates`, which
+exists only when chat is wired (`chat=None` leaves the confirm rates); (2) the `lan_approve` row is
+unused until H1b-D; (3) the forget path does not call `desk.sweep` at erase time (H1c).
+Deviation: `ProofVia` joins the `codes.py` symbol exception in the import-ban policy test.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

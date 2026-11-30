@@ -12,9 +12,9 @@ failure, so the owner may try again with the same code). Guessing is budgeted pe
 failures in ten minutes across codes), and each refusal writes one content-free activity line
 that holds a reason and nothing else: never a code, a hash, a session or a subject.
 
-`AppCodes` is the only place that builds an `InterfaceCodeProof` (a policy test pins it): for a
-`code` kind after the typed code matched, for a tap kind (a calendar Yes) by `tap_proof`, which
-holds no code and is reached only after the route checked the session.
+`AppCodes` is the only place that builds an `InterfaceCodeProof` (a policy test pins it): with
+`ProofVia.CODE` after the typed code matched and was spent, and with `ProofVia.TAP` by `tap_proof`
+for a tap kind, which holds no code.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import NoReturn
 
-from pa.actions.approvals import InterfaceCodeProof
+from pa.actions.approvals import InterfaceCodeProof, ProofVia
 from pa.appserver.auth import MAX_SESSIONS
 from pa.core.clock import Clock
 from pa.core.models import OwnerInterface
@@ -108,6 +108,9 @@ class Spent:
     proof: InterfaceCodeProof = field(repr=False)
     session: str = field(repr=False)
     subject: str = field(repr=False)
+    # The entry this spend reserved. `finalise` and `release` act on it by identity only, so a code
+    # that expired and was minted again meanwhile is never burnt or freed by a late caller.
+    entry: object = field(repr=False, default=None)
 
 
 @dataclass(slots=True, repr=False)
@@ -161,6 +164,9 @@ class AppCodes:
             now = self._clock.now()
             self._sweep(now)
             state = self._state(session)
+            held = state.codes.get(subject)
+            if held is not None and held.reserved:
+                self._refuse(CodeReason.RESERVED)  # a spend is running: replace nothing
             while state.issued and now - state.issued[0] >= ISSUE_WINDOW:
                 state.issued.popleft()
             if len(state.issued) >= MAX_ISSUED:
@@ -227,28 +233,30 @@ class AppCodes:
                     del state.codes[subject]
                 self._refuse(CodeReason.WRONG)
             entry.reserved = True
-            return Spent(InterfaceCodeProof(subject, entry.digest, interface), session, subject)
+            proof = InterfaceCodeProof(subject, entry.digest, interface, via=ProofVia.CODE)
+            return Spent(proof, session, subject, entry)
 
     def finalise(self, spent: Spent) -> None:
         """A definitive outcome: the code is gone."""
         with self._lock:
             state = self._sessions.get(spent.session)
-            if state is not None:
-                state.codes.pop(spent.subject, None)
+            if state is not None and state.codes.get(spent.subject) is spent.entry:
+                del state.codes[spent.subject]
 
     def release(self, spent: Spent) -> None:
         """The decision hit an infrastructure failure: the code is usable again."""
         with self._lock:
             state = self._sessions.get(spent.session)
             entry = None if state is None else state.codes.get(spent.subject)
-            if entry is not None:
+            if entry is not None and entry is spent.entry:
                 entry.reserved = False
 
     @staticmethod
     def tap_proof(subject: str, digest: str, interface: OwnerInterface) -> InterfaceCodeProof:
-        """The proof of a tap (a calendar Yes): no code is spent, so there is nothing to guess.
-        The caller has already checked the session's origin and the item."""
-        return InterfaceCodeProof(subject, digest, interface)
+        """The proof of an authenticated loopback tap on a tap kind (a held edit, a calendar write,
+        a skill undo): `ProofVia.TAP`, no code exists or is spent. The route calls it only after
+        the session, the live item and the digest were checked; a `code` kind refuses it."""
+        return InterfaceCodeProof(subject, digest, interface, via=ProofVia.TAP)
 
     # --- purges ------------------------------------------------------------------------------
 

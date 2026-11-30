@@ -176,7 +176,7 @@ ALLOWED = {
 # A forbidden module may still be imported for one named symbol, in one named file, and for
 # nothing else (AD-38 E4): the exception is keyed by (file, module) and lists the symbols.
 SYMBOL_EXCEPTIONS: dict[tuple[str, str], frozenset[str]] = {
-    ("codes.py", "pa.actions.approvals"): frozenset({"InterfaceCodeProof"}),
+    ("codes.py", "pa.actions.approvals"): frozenset({"InterfaceCodeProof", "ProofVia"}),
     # H1b-D: ("approve.py", "pa.actions.approvals"): frozenset({"ApprovalService"}),
 }
 
@@ -373,6 +373,7 @@ def test_every_code_digest_and_token_in_the_confirmation_modules_is_compared_in_
 def calls_of() -> dict[str, list[str]]:
     """Where, in `src/pa`, each of these names is called: name -> files (relative, posix)."""
     watched = {
+        "tap_proof",
         "InterfaceCodeProof",
         "approve_exact_by_code",
         "deny_exact_here",
@@ -390,12 +391,36 @@ def calls_of() -> dict[str, list[str]]:
     return found
 
 
+def tap_via_sites() -> list[str]:
+    """Every `ProofVia.TAP` in `src/pa` as `file:function` (not approvals.py, which refuses it)."""
+    found: list[str] = []
+    for path in sorted((ROOT / "src" / "pa").rglob("*.py")):
+        relative = path.relative_to(ROOT / "src" / "pa").as_posix()
+        if relative == "actions/approvals.py":
+            continue  # the checker: it refuses a TAP proof where only a code will do
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for node in ast.walk(fn):
+                if (
+                    isinstance(node, ast.Attribute)
+                    and node.attr == "TAP"
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "ProofVia"
+                ):
+                    found.append(f"{relative}:{fn.name}")
+    return sorted(set(found))
+
+
 def test_the_proof_has_one_maker_and_each_decision_method_one_caller() -> None:
     """A proof of a spent app code is built only by `appserver/codes.py`; the calendar answer is
     called only by the desk. (`approve.py` is the one caller of the other two, from H1b-D.)"""
     found = calls_of()
 
     assert set(found["InterfaceCodeProof"]) == {"appserver/codes.py"}
+    assert set(found["tap_proof"]) == {"appserver/confirm.py"}
+    assert tap_via_sites() == ["appserver/codes.py:tap_proof"]
     assert set(found["answer_confirmation_here"]) == {"channel/held_changes.py"}
     assert set(found["approve_exact_by_code"]) <= {"appserver/approve.py"}
     assert set(found["deny_exact_here"]) <= {"appserver/approve.py"}

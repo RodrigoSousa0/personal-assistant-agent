@@ -11,9 +11,10 @@ Rules this module keeps, each covered by a test:
 
 * the digest the desk decides on is the client's, never the item's current one, so a stale view
   gets `stale` and the item stays;
-* a `code` kind (a site, a disconnect, a workflow) needs the proof of a spent app code; a `tap`
-  kind (an edit, a calendar write, a skill undo) does not (a calendar Yes still carries a tap
-  proof, which `pa.appserver.codes` alone builds);
+* a `code` kind (a site, a disconnect, a workflow) needs a proof that a typed app code was spent
+  (`ProofVia.CODE`); a tap proof never decides one. A `tap` kind (an edit, a calendar write, a
+  skill undo) needs no code (a calendar Yes still carries a `ProofVia.TAP` proof, which
+  `pa.appserver.codes` alone builds);
 * a book item is removed before it is applied. Whatever fails after that (a typed error, an
   unexpected one) is answered as "nothing was applied" and never as a success; the tombstone of a
   Yes means *decided*, not *applied*;
@@ -40,7 +41,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 
-from pa.actions.approvals import ApprovalService, InterfaceCodeProof, InterfaceRefusal
+from pa.actions.approvals import ApprovalService, InterfaceCodeProof, InterfaceRefusal, ProofVia
 from pa.actions.proposals import StoredAction, action_from_row
 from pa.channel.card_parts import (
     AccountLabel,
@@ -555,7 +556,8 @@ class ConfirmationDesk:
         language: str | None = None,
     ) -> Answered | Refusal:
         """Decide one item. `digest` is the client's: the change the owner saw. A Yes to a `code`
-        kind needs a `proof` of a spent app code for this item, this digest and this interface; a
+        kind needs a `ProofVia.CODE` proof (a spent app code) for this item, this digest and this
+        interface, and a tap proof gives `NEEDS_CODE`; a Yes to a calendar write takes either; a
         No needs none. Raises `sqlite3.Error` only when nothing was removed or written (a busy
         store), so the caller may keep the code and try again; every failure after an item was
         removed is a `Refusal` that says nothing was applied."""
@@ -586,17 +588,26 @@ class ConfirmationDesk:
         if (
             approve
             and found.confirm_with is ConfirmWith.CODE
-            and (proof is None or not self._proof_matches(proof, item_id, digest, interface))
+            and (
+                proof is None
+                or proof.via is not ProofVia.CODE
+                or not self._proof_matches(proof, item_id, digest, interface)
+            )
         ):
             return Refusal.NEEDS_CODE
         if kind is ConfirmationKind.CALENDAR:
             result = self._decide_calendar(ctx, item_id, digest, approve, interface, proof, now)
         else:
             result = self._decide_book(ctx, kind, item_id, digest, approve, interface, language)
-        if self.lookup(ctx, item_id, now).state is not LookupState.LIVE:
-            # The item left (a decision, or a change that no longer fits): every session's app
-            # code for it goes too.
-            self._announce((item_id,))
+        try:
+            if self.lookup(ctx, item_id, now).state is not LookupState.LIVE:
+                # The item left (a decision, or a change that no longer fits): every session's app
+                # code for it goes too.
+                self._announce((item_id,))
+        except sqlite3.Error:
+            # The decision is made; a store error here must not turn it into a failure. The
+            # listeners catch up with the next sweep.
+            pass
         return result
 
     @staticmethod
@@ -657,10 +668,15 @@ class ConfirmationDesk:
     ) -> Answered | Refusal:
         owner = str(ctx.owner_id)
         book = self._book(kind)
+        taken = [False]  # set once this call removed the item from its book
         try:
-            line = self._take_and_apply(ctx, kind, item_id, digest, approve, interface, language)
+            line = self._take_and_apply(
+                ctx, kind, item_id, digest, approve, interface, language, taken
+            )
         except PaError as exc:
-            return self._after_failure(book, kind, owner, item_id, interface, exc.category)
+            return self._after_failure(
+                book, kind, owner, item_id, interface, exc.category, taken[0]
+            )
         except sqlite3.Error:
             if book.decided(owner, item_id) is None:
                 raise  # nothing was removed: the caller may try again with the same code
@@ -679,6 +695,7 @@ class ConfirmationDesk:
         approve: bool,
         interface: OwnerInterface,
         language: str | None,
+        taken: list[bool],
     ) -> str:
         decider = interface.value
         answer = "yes" if approve else "no"
@@ -687,6 +704,7 @@ class ConfirmationDesk:
         match kind:
             case ConfirmationKind.EDIT:
                 held = self._edits.take(owner, item_id, digest, decider=decider, answer=answer)
+                taken[0] = True
                 if not approve:
                     return declined
                 edit = held.payload
@@ -707,11 +725,12 @@ class ConfirmationDesk:
                     raise PaError(ErrorCategory.STALE_REVISION, "the request could not be applied")
                 return str(reply.text) if approve else declined
             case ConfirmationKind.SKILL_UNDO:
-                taken = self._undos.take(owner, item_id, digest, decider=decider, answer=answer)
+                undone = self._undos.take(owner, item_id, digest, decider=decider, answer=answer)
+                taken[0] = True
                 if not approve:
                     return declined
-                learned = taken.payload
-                if not _same(taken.digest, learned.digest()):
+                learned = undone.payload
+                if not _same(undone.digest, learned.digest()):
                     raise PaError(ErrorCategory.PERMISSION_DENIED, "the held undo changed")
                 registry = SkillRegistry(self._store, self._clock)
                 current = registry.get_chat_skill(ctx, learned.name)
@@ -725,6 +744,7 @@ class ConfirmationDesk:
                 taken_offer = self._workflows.take(
                     owner, item_id, digest, decider=decider, answer=answer
                 )
+                taken[0] = True
                 offer = taken_offer.payload
                 if not approve:
                     return declined
@@ -747,11 +767,16 @@ class ConfirmationDesk:
         item_id: str,
         interface: OwnerInterface,
         category: ErrorCategory,
+        taken: bool,
     ) -> Refusal:
         """A typed failure. Before the removal it is the book's own refusal; after it, the change
-        was not applied and the item is gone."""
-        removed = book.decided(owner, item_id) is not None
+        was not applied and the item is gone. `taken` says this call removed the item (known for
+        the books the desk takes from itself; the site and disconnect services take and apply in
+        one call, so for them a tombstone stands in)."""
+        removed = taken or book.decided(owner, item_id) is not None
         if category is ErrorCategory.PERMISSION_DENIED:
+            if taken:
+                return self._not_applied(kind, interface)  # a check after the removal failed
             return Refusal.ALREADY_DECIDED if removed else Refusal.UNKNOWN
         if category is ErrorCategory.APPROVAL_EXPIRED and not removed:
             return Refusal.EXPIRED
@@ -780,12 +805,18 @@ class ConfirmationDesk:
     ) -> tuple[str, ...]:
         """Drop what can no longer be applied as shown, per kind. Reads the store, so it runs in
         a worker thread, never on the event loop. Returns the IDs that went. `keep` names one
-        item the verdicts leave alone (the one being decided)."""
+        edit the verdicts leave alone (the one being decided): its own apply says `stale`. Every
+        other kind always gets its verdict, so a proposal whose turn or connection is gone is
+        unknown when answered."""
         del now  # expiry is the books' own; the verdicts below read the store
         owner = str(ctx.owner_id)
 
         def mine(item: HeldItem[Any]) -> bool:
             return keep is None or not _same(item.item_id, keep)
+
+        def always(item: HeldItem[Any]) -> bool:
+            del item
+            return True
 
         dropped: list[str] = []
         dropped += self._purge(
@@ -799,12 +830,12 @@ class ConfirmationDesk:
             ConfirmationKind.WORKFLOW_ON,
         ):
             dropped += self._purge(
-                self._book(kind), owner, lambda item: mine(item) and self._turn_gone(ctx, item)
+                self._book(kind), owner, lambda item: always(item) and self._turn_gone(ctx, item)
             )
         dropped += self._purge(
             self._book(ConfirmationKind.SOURCE_DISCONNECT),
             owner,
-            lambda item: mine(item) and self._connection_gone(ctx, item.payload),
+            lambda item: always(item) and self._connection_gone(ctx, item.payload),
         )
         gone = tuple(dropped)
         self._announce(gone)

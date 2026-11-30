@@ -140,7 +140,11 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
         "Too many codes or wrong tries. Wait a few minutes.",
         "code_rate",
     ),
-    "not_applied": ("ambiguous", "That change could not be made, so nothing was changed.", None),
+    "not_applied": (
+        "ambiguous",
+        "That change could not be confirmed as made. Check it before you try again.",
+        None,
+    ),
     "recovery_hold": (
         "permission_denied",
         "John is in recovery. Finish it in the terminal first.",

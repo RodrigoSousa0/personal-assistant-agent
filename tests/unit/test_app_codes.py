@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from pa.actions.approvals import InterfaceCodeProof
+from pa.actions.approvals import InterfaceCodeProof, ProofVia
 from pa.appserver.codes import (
     CODE_ALPHABET,
     CODE_LENGTH,
@@ -235,7 +235,47 @@ def test_a_code_of_one_interface_never_works_for_the_other(clock: VirtualClock) 
 def test_a_tap_proof_names_the_subject_digest_and_interface_and_holds_no_code() -> None:
     proof = AppCodes.tap_proof("act_1", DIGEST, TERMINAL)
 
-    assert proof == InterfaceCodeProof("act_1", DIGEST, TERMINAL)
+    assert proof == InterfaceCodeProof("act_1", DIGEST, TERMINAL, via=ProofVia.TAP)
+
+
+def test_a_spent_codes_proof_is_via_code_and_a_taps_is_via_tap(clock: VirtualClock) -> None:
+    codes = store(clock, "K7Q4MZ")
+    mint(codes, clock)
+
+    spent = codes.spend(**spend(typed="K7Q4MZ"))  # type: ignore[arg-type]
+
+    assert spent.proof.via is ProofVia.CODE
+    assert AppCodes.tap_proof("cnf_x", DIGEST, APP).via is ProofVia.TAP
+
+
+def test_a_mint_while_the_code_is_reserved_is_refused_and_replaces_nothing(
+    clock: VirtualClock,
+) -> None:
+    codes = store(clock, "K7Q4MZ", "ZZZ222")
+    mint(codes, clock)
+    first = codes.spend(**spend(typed="K7Q4MZ"))  # type: ignore[arg-type]
+
+    with pytest.raises(CodeRefused) as caught:
+        mint(codes, clock)
+    assert caught.value.reason is CodeReason.RESERVED
+
+    codes.release(first)  # the original is still the live code, untouched
+    assert codes.spend(**spend(typed="K7Q4MZ")).proof.subject == "cnf_x"  # type: ignore[arg-type]
+
+
+def test_a_late_finalise_or_release_never_touches_a_code_minted_again(
+    clock: VirtualClock,
+) -> None:
+    codes = store(clock, "K7Q4MZ", "ZZZ222")
+    mint(codes, clock)
+    old = codes.spend(**spend(typed="K7Q4MZ"))  # type: ignore[arg-type]
+    clock.advance(timedelta(minutes=3))  # it expired while the decision ran
+    mint(codes, clock)  # a new code for the same subject
+
+    codes.finalise(old)  # the late caller: the new code is not burnt
+    codes.release(old)
+
+    assert codes.spend(**spend(typed="ZZZ222")).proof.subject == "cnf_x"  # type: ignore[arg-type]
 
 
 # --- wrong tries, budget, audit ----------------------------------------------------------------

@@ -413,28 +413,34 @@ def confirm_routes(
             return failed(400, "bad_body")  # a code is refused for a tap item and for a No
         elif approve:
             proof = d.codes.tap_proof(subject, digest, info.interface)
+        settled_code = False
         try:  # rows 9 and 10: the desk removes, then applies
-            result = await blocking(
-                lambda: d.desk.answer(
-                    ctx,
-                    subject,
-                    digest=digest,
-                    approve=approve,
-                    interface=info.interface,
-                    proof=proof,
-                    now=now,
+            try:
+                result = await blocking(
+                    lambda: d.desk.answer(
+                        ctx,
+                        subject,
+                        digest=digest,
+                        approve=approve,
+                        interface=info.interface,
+                        proof=proof,
+                        now=now,
+                    )
                 )
-            )
-        except Exception as exc:
-            # Nothing was removed or decided, so the code (if any) is usable again. A busy store is
-            # its own typed 503; anything else is a failure with no "yes" in it.
+            except Exception as exc:
+                # Nothing was removed or decided, so the code (if any) is usable again. A busy
+                # store is its own typed 503; anything else is a failure with no "yes" in it.
+                if isinstance(exc, sqlite3.Error):
+                    return failed(503, "store_busy")
+                return failed(503, "failed")
             if spent is not None:
+                d.codes.finalise(spent)
+                settled_code = True
+        finally:
+            # Cancelled (or any other BaseException) before a definitive result: the reservation
+            # is freed, never left holding the code.
+            if spent is not None and not settled_code:
                 d.codes.release(spent)
-            if isinstance(exc, sqlite3.Error):
-                return failed(503, "store_busy")
-            return failed(503, "failed")
-        if spent is not None:
-            d.codes.finalise(spent)
         if isinstance(result, Refusal):
             if result is Refusal.ALREADY_DECIDED:
                 d.codes.purge(key, subject)

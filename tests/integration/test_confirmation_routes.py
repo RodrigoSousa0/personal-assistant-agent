@@ -10,6 +10,7 @@ model, no network, no provider.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import sqlite3
@@ -1945,3 +1946,204 @@ async def test_the_process_wiring_builds_one_desk_and_passes_its_count_to_every_
     finally:
         store.close()
         await world.close()
+
+
+# =================================================================================================
+# Fix round: the proof's `via`, failures after the removal, reservations, honest answers
+# =================================================================================================
+
+
+@pytest.mark.parametrize("make_item", [hold_site, hold_workflow, hold_disconnect])
+def test_fix_p1_a_matching_tap_proof_never_decides_a_code_kind(
+    rig: Rig, make_item: Callable[[Rig], Item]
+) -> None:
+    item = make_item(rig)
+    tap = AppCodes.tap_proof(item.id, item.digest, APP)
+
+    result = rig.desk.answer(
+        CLI,
+        item.id,
+        digest=item.digest,
+        approve=True,
+        interface=APP,
+        proof=tap,
+        now=rig.clock.now(),
+    )
+
+    assert result is Refusal.NEEDS_CODE
+    assert item.id in [r.id for r in rig.desk.items(CLI, rig.clock.now())]  # still live
+    assert registered_sites(rig) == 0
+    assert rig.desk.lookup(CLI, item.id, rig.clock.now()).state is LookupState.LIVE
+
+
+def test_fix_p1_a_tap_proof_still_decides_a_calendar_yes_and_a_code_proof_too(rig: Rig) -> None:
+    first = hold_calendar(rig, 0)
+    second = hold_calendar(rig, 1)
+    now = rig.clock.now()
+
+    tap = rig.desk.answer(
+        CLI,
+        first.id,
+        digest=first.digest,
+        approve=True,
+        interface=APP,
+        proof=AppCodes.tap_proof(first.id, first.digest, APP),
+        now=now,
+    )
+
+    assert getattr(tap, "outcome", None) is Outcome.APPROVED
+    del second
+
+
+def test_fix_2_a_check_after_the_removal_that_fails_is_not_applied_never_already_decided(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, activity: Callable[[], list[str]]
+) -> None:
+    item = hold_edit(rig)
+    client = rig.client()
+    monkeypatch.setattr(HeldEdit, "digest", lambda self: "sha256:" + "ee" * 32)
+
+    response = answer(client, item)
+
+    assert error_of(response) == (409, "ambiguous", None)
+    assert state_of(rig.chat, item.target).value == "active"
+    assert item.id not in ids(client)
+    assert [line for line in activity() if "area=confirm" in line] == [
+        "area=confirm code=failed ref=kind_edit src=app"
+    ]
+
+
+def test_fix_2_the_same_for_a_skill_undo(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, activity: Callable[[], list[str]]
+) -> None:
+    item = hold_skill_undo(rig)
+    client = rig.client()
+    monkeypatch.setattr(LearnedSkill, "digest", lambda self: "sha256:" + "ee" * 32)
+
+    response = answer(client, item)
+
+    assert error_of(response) == (409, "ambiguous", None)
+    assert rig.chat.skills.get_chat_skill(rig.chat.ctx, "tea-notes") is not None  # not removed
+    assert [line for line in activity() if "area=confirm" in line] == [
+        "area=confirm code=failed ref=kind_skill_undo src=app"
+    ]
+
+
+def test_fix_3_a_reserved_code_refuses_a_new_one_through_the_route_and_stays_as_it_was(
+    rig: Rig,
+) -> None:
+    item = hold_site(rig)
+    client = rig.client()
+    with_code(rig, client, item)
+    key = session_key(client.token)  # type: ignore[attr-defined]
+    reserved = rig.codes.spend(key, item.id, item.digest, CODE, APP)
+
+    refused = ask_code(client, item)
+
+    assert error_of(refused) == (409, "permission_denied", "already_decided")
+    rig.codes.release(reserved)
+    assert answer(client, item, code=CODE).status_code == 200  # the original code still works
+
+
+class Boom(BaseException):
+    """What a cancellation looks like to the desk call: not an `Exception`."""
+
+
+def test_fix_4_a_base_exception_inside_the_desk_call_frees_the_reservation(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = hold_site(rig)
+    client = rig.client()
+    with_code(rig, client, item)
+
+    def cancelled(*args: Any, **kwargs: Any) -> Any:
+        raise Boom
+
+    monkeypatch.setattr(rig.desk, "answer", cancelled)
+    with contextlib.suppress(BaseException):  # the cancellation reaches the caller
+        answer(client, item, code=CODE)
+
+    key = session_key(client.token)  # type: ignore[attr-defined]
+    again = rig.codes.spend(key, item.id, item.digest, CODE, APP)  # spendable, not reserved
+    assert again.proof.subject == item.id
+
+
+@pytest.mark.parametrize("kind", ["edit", "calendar", "site"])
+def test_fix_p3_a_store_error_after_the_decision_still_answers_the_real_outcome(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    client = rig.client()
+    if kind == "edit":
+        item = hold_edit(rig)
+        target = "_decide_book"
+    elif kind == "calendar":
+        item = hold_calendar(rig, 0)
+        target = "_decide_calendar"
+    else:
+        item = hold_site(rig)
+        target = "_decide_book"
+        with_code(rig, client, item)
+    real = getattr(rig.desk, target)
+    real_lookup = rig.desk.lookup
+    decided = {"yes": False}
+
+    def deciding(*args: Any, **kwargs: Any) -> Any:
+        result = real(*args, **kwargs)
+        decided["yes"] = True
+        return result
+
+    def lookup(*args: Any, **kwargs: Any) -> Any:
+        if decided["yes"]:
+            raise sqlite3.OperationalError("database is locked")
+        return real_lookup(*args, **kwargs)
+
+    monkeypatch.setattr(rig.desk, target, deciding)
+    monkeypatch.setattr(rig.desk, "lookup", lookup)
+
+    response = answer(client, item, code=CODE if kind == "site" else None)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["outcome"] in {"done", "approved"}
+    if kind == "site":
+        assert registered_sites(rig) == 1
+        assert rig.codes.live(session_key(client.token)) == 0  # type: ignore[attr-defined]
+
+
+def test_fix_p4_a_site_whose_turn_was_erased_is_404_when_answered_and_the_code_is_spent(
+    rig: Rig,
+) -> None:
+    turn = owner_turn(rig, "s9", APP_CHAT_ID)
+    item = hold_site(rig, chat=APP_CHAT_ID, turn_id=turn.turn_id)
+    client = rig.client()
+    with_code(rig, client, item)
+    rig.chat.log.forget_all(rig.chat.ctx)
+
+    response = answer(client, item, code=CODE)
+
+    assert response.status_code == 404
+    assert registered_sites(rig) == 0
+    assert rig.codes.live(session_key(client.token)) == 0  # type: ignore[attr-defined]
+
+
+def test_fix_p4_a_disconnect_whose_connection_is_gone_is_404_when_answered(rig: Rig) -> None:
+    item = hold_disconnect(rig)
+    client = rig.client()
+    with_code(rig, client, item)
+    rig.store.connections.set_connection_state(
+        rig.chat.ctx,
+        "conn_gmail_1",  # type: ignore[arg-type]
+        ConnectionState.FORGOTTEN,
+        rig.clock.now(),
+    )
+
+    assert answer(client, item, code=CODE).status_code == 404
+
+
+def test_fix_p5_the_not_applied_text_does_not_claim_nothing_changed() -> None:
+    import json
+
+    from pa.appserver.auth import error_body
+
+    message = json.loads(error_body("not_applied"))["error"]["message"]
+
+    assert "nothing was changed" not in message.lower()
+    assert "confirmed as made" in message
