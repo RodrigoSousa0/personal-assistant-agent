@@ -76,6 +76,11 @@ CHAT_MODULES = (
     "cli/local_channel.py",
     "memory/notes.py",
     "skills/listing.py",
+    "action_workflows/tracing.py",  # D7.6b: binding classes from structure, never wording
+    "action_workflows/trace_hooks.py",
+    "action_workflows/admission.py",
+    "action_workflows/distil.py",
+    "action_workflows/draft.py",
 )
 # Modules that parse the slash-command grammar with patterns: the only wording-free "language" the
 # owner writes to code. They may import `re`, and every pattern they compile must start with `/`.

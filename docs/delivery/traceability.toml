@@ -1434,8 +1434,25 @@ gap = "Built: records, migration 042 with erasure triggers and reach, store and 
 
 [tasks."D7.6b"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"
-status = "not_started"
-gap = "Before the 6 Dec delivery (Rodrigo, 30 Nov; AD-35 section 11.8; section 11 updates the design for H1b holds and the S2 code, the full chat schema budget, the H5a erasure reach and the three interfaces). AD-35 trace and draft: an action trace for every authenticated owner turn that called a tool; the action-shape hash and new-shape test (no workflow of this owner has it, none removed in 30 days); admission by structure (answered, no tool error, confirmed receipts, no unknown, no correction or undo in the next turn); the clean-prefix rule (no step chosen after a third-party read); the code distiller (owner-message values to typed inputs, IDs to pick bindings, other literals to constants); one labeller and namer call in the idle step under the model lock, at most 2 calls per draft and 3 drafts a day, persisted budget, no re-prompt for unchanged input"
+status = "partial"
+code = [
+    "src/pa/action_workflows/tracing.py",
+    "src/pa/action_workflows/trace_hooks.py",
+    "src/pa/action_workflows/admission.py",
+    "src/pa/action_workflows/distil.py",
+    "src/pa/action_workflows/draft.py",
+    "src/pa/action_workflows/store.py",
+    "src/pa/core/action_workflows.py",
+]
+tests = [
+    "tests/unit/test_action_tracing.py",
+    "tests/unit/test_action_admission.py",
+    "tests/unit/test_action_distil.py",
+    "tests/integration/test_action_draft_pass.py",
+    "tests/integration/test_action_workflow_review_fixes.py",
+    "tests/local/test_action_namer_local.py",
+]
+gap = "Built and tested offline (the local namer and labeller test is written, not run; GPU runs belong to the integration owner). Open: the owner-correction signal is a parameter of admit() that the draft pass passes as false (the declined held item and the undo live in in-memory books with no per-turn lookup); the store has no attempting state, so a trace is settled after the model calls, not before; a settled trace keeps no argument values, so a later redistil cannot restore a constant; result_field bindings are not detected because tool results are text. Before the 6 Dec delivery (Rodrigo, 30 Nov; AD-35 section 11.8; section 11 updates the design for H1b holds and the S2 code, the full chat schema budget, the H5a erasure reach and the three interfaces). AD-35 trace and draft: an action trace for every authenticated owner turn that called a tool; the action-shape hash and new-shape test (no workflow of this owner has it, none removed in 30 days); admission by structure (answered, no tool error, confirmed receipts, no unknown, no correction or undo in the next turn); the clean-prefix rule (no step chosen after a third-party read); the code distiller (owner-message values to typed inputs, IDs to pick bindings, other literals to constants); one labeller and namer call in the idle step under the model lock, at most 2 calls per draft and 3 drafts a day, persisted budget, no re-prompt for unchanged input"
 
 [tasks."D7.6c"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"

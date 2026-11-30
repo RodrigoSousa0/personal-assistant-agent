@@ -1,0 +1,149 @@
+"""D7.6b acceptance 4 and 7 (the recording side): binding classes come from structure, the clean
+prefix needs the taint of each call, and a refused call is never left out of the trace."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from pa.action_workflows import tracing
+from pa.agents.chat_state import AliasEntry, TurnState
+from pa.core.action_workflows import BindingClass, DateTimeValue, ResultKind, TracedCall
+from pa.core.results import ErrorCategory
+
+SENT = datetime(2026, 11, 30, 9, 0, tzinfo=UTC)  # a Monday, 10:00 in Brussels
+
+
+def deps_for(message: str) -> Any:
+    state = TurnState("turn_1", "msg_1", SENT)
+    return cast(Any, SimpleNamespace(message=message, state=state))
+
+
+def record(
+    deps: Any, tool: str, args: dict[str, object], result: str = "ok: done", category=None
+) -> TracedCall:
+    tracing.record_call(deps, tool, args, result, category)
+    return deps.state.calls[-1]
+
+
+def classes(call: TracedCall) -> dict[str, BindingClass]:
+    return {a.name: a.binding_class for a in call.args}
+
+
+def test_distil_classification_date_text_and_choice_come_from_the_message() -> None:
+    deps = deps_for("what is on tomorrow, and find the landlord mail")
+    read = record(deps, "calendar_read", {"day": "2026-12-01", "days": 7})
+    # "tomorrow" resolved by the deterministic resolver against the message's own time
+    assert classes(read) == {"day": BindingClass.INPUT_DATE, "days": BindingClass.CONST}
+    found = record(deps, "search", {"q": "landlord", "s": "messages"})
+    assert classes(found) == {"q": BindingClass.INPUT_TEXT, "scope": BindingClass.CONST}
+    assert [a.value for a in found.args] == ["landlord", "messages"]
+
+
+def test_distil_classification_a_literal_not_in_the_message_is_a_constant() -> None:
+    call = record(deps_for("check my day"), "calendar_read", {"day": "2026-12-24", "days": 1})
+    assert classes(call)["day"] is BindingClass.CONST
+
+
+def test_distil_classification_an_alias_an_earlier_result_offered_is_a_result_id() -> None:
+    deps = deps_for("move the dentist to 2026-12-04T15:00:00+01:00")
+    deps.state.aliases["E1"] = AliasEntry("event:evt_a", "a dentist")
+    record(deps, "calendar_read", {"day": "2026-12-04", "days": 1})
+    move = record(deps, "calendar_move", {"ev": "E1", "s": "2026-12-04T15:00:00+01:00"})
+    assert classes(move) == {
+        "event": BindingClass.RESULT_ID,
+        "start": BindingClass.INPUT_DATETIME,
+    }
+    # An alias nobody offered (the pack, or an invention) is not an ID a workflow may bind.
+    invented = record(deps, "calendar_delete", {"ev": "E9"})
+    assert classes(invented) == {"event": BindingClass.UNCLASSIFIED}
+
+
+def test_distil_dst_an_ambiguous_wall_time_keeps_the_instant_and_the_zone() -> None:
+    """25 Oct 2026 02:30 happens twice in Brussels. The model gave +01:00; the owner's words name
+    that wall minute, so it is an input, and the value kept is aware UTC with the source zone."""
+    deps = deps_for("add dentist on 25 Oct 2026, 02:30")
+    call = record(deps, "calendar_create", {"t": "dentist", "s": "2026-10-25T02:30:00+01:00"})
+    start = next(a for a in call.args if a.name == "start")
+    assert start.binding_class is BindingClass.INPUT_DATETIME
+    value = DateTimeValue.from_text(start.value or "")
+    assert (value.utc, value.zone) == (datetime(2026, 10, 25, 1, 30, tzinfo=UTC), "Europe/Brussels")
+    assert start.value == "2026-10-25T01:30:00Z@Europe/Brussels"
+
+
+def test_a_value_is_not_kept_after_third_party_text() -> None:
+    deps = deps_for("find the landlord mail")
+    deps.state.taint("an earlier reply from a tainted turn is replayed", inherited=True)
+    call = record(deps, "search", {"q": "landlord", "s": "messages"})
+    assert call.tainted_before and all(a.value is None for a in call.args)
+
+
+def test_a_call_that_taints_by_itself_is_still_a_clean_prefix_of_one() -> None:
+    deps = deps_for("find the landlord mail")
+    state = deps.state
+
+    def taint_in_body() -> None:
+        state.taint("search (messages) returned third-party text")
+
+    taint_in_body()  # the body ran before `guarded` records
+    first = record(deps, "search", {"q": "landlord", "s": "messages"})
+    assert (first.tainted_before, first.tainted_after) == (False, True)
+    second = record(deps, "task_create", {"t": "pay rent"}, result="needs_confirmation: x")
+    assert (second.tainted_before, second.tainted_after) == (True, True)
+    assert second.result_kind is ResultKind.HELD
+
+
+@pytest.mark.parametrize(
+    ("tool", "result", "category", "kind", "outcome"),
+    [
+        ("calendar_create", "ok: done", None, ResultKind.RECEIPT, "confirmed"),
+        ("calendar_create", "x", "known_not_sent", ResultKind.RECEIPT, "known_not_sent"),
+        ("calendar_create", "x", "unknown_after_dispatch", ResultKind.RECEIPT, "unknown"),
+        (
+            "calendar_create",
+            "unavailable here: nothing",
+            None,
+            ResultKind.ERROR,
+            "error:permission_denied",
+        ),
+        ("calendar_read", "calendar ...", None, ResultKind.ITEMS, "ok"),
+        ("search", "x", "invalid_input", ResultKind.ERROR, "error:invalid_input"),
+    ],
+)
+def test_outcomes_are_read_from_the_category_and_the_code_written_line(
+    tool: str, result: str, category: str | None, kind: ResultKind, outcome: str
+) -> None:
+    assert tracing.outcome_of(tool, result, category) == (kind, outcome)
+
+
+def test_a_refused_call_is_put_back_in_its_place() -> None:
+    """`guarded` returns before `record_call` for a blocked or unavailable tool (F10)."""
+    deps = deps_for("find mail")
+    state = deps.state
+    state.trace("search", None)
+    record(deps, "search", {"q": "mail"})
+    state.trace("calendar_create", "unavailable_here")
+    state.trace("calendar_create", "blocked")
+    state.tool_calls = 3
+    calls = tracing.turn_calls(state)
+    assert [c.tool for c in calls] == ["search", "calendar_create", "calendar_create"]
+    assert [c.outcome for c in calls[1:]] == ["error:permission_denied"] * 2
+    assert [c.index for c in calls] == [0, 1, 2]
+
+
+def test_a_call_that_raised_something_else_is_one_unrecorded_error() -> None:
+    state = deps_for("x").state
+    state.tool_calls = 1  # `guarded` counted it, then the body raised a non-PaError
+    (call,) = tracing.turn_calls(state)
+    assert call.tool == "unrecorded" and call.result_kind is ResultKind.ERROR
+
+
+def test_a_typed_refusal_error_category_is_kept() -> None:
+    deps = deps_for("x")
+    call = record(
+        deps, "calendar_read", {"day": "2026-12-01"}, "error: x", ErrorCategory.RATE_LIMITED.value
+    )
+    assert call.outcome == "error:rate_limited"

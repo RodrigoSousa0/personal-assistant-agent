@@ -2,8 +2,9 @@
 called a tool, written by the hook after the turn and read by the idle draft pass.
 
 A trace keeps the tool IDs in order, each argument's binding class, the result kinds and outcomes,
-and the argument values only for as long as the source message is kept: the row derives from
-`event:<message_event>` and is deleted by the erasure triggers of migration 042 with that message.
+and the argument values only while it is pending and only for a call made before third-party text
+entered the turn; a settled trace keeps none. The row derives from `event:<message_event>` and is
+deleted by the erasure triggers of migration 042 with that message.
 
 The store is synchronous like the other stores; the caller wraps it in `blocking`.
 """
@@ -141,7 +142,13 @@ class SqliteActionTraceStore:
                 update={"status": status, "skip_reason": skip_reason, "shape_hash": shape_hash}
             )
             # `model_copy` does not validate: build it again so the status rules apply.
-            settled = ActionTrace.model_validate(settled.model_dump())
+            data = settled.model_dump()
+            if status in (TraceStatus.SKIPPED, TraceStatus.DRAFTED):
+                # Settled: the argument values were read once and are not kept (data minimisation).
+                for call in data["calls"]:
+                    for arg in call["args"]:
+                        arg["value"] = None
+            settled = ActionTrace.model_validate(data)
             done = conn.execute(
                 "UPDATE action_traces SET status = ?, skip_reason = ?, shape_hash = ?,"
                 " trace_json = ? WHERE owner_id = ? AND trace_id = ? AND status = 'pending'",

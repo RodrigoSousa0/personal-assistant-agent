@@ -496,8 +496,13 @@ def coerce_input(kind: SlotType, raw: object, *, zone: str = OWNER_TIMEZONE) -> 
         if isinstance(raw, bool):
             raise PaError(ErrorCategory.INVALID_INPUT, "a number is expected")
         number = raw if isinstance(raw, int) else None
-        if number is None and isinstance(raw, str) and raw.strip().lstrip("-").isdigit():
-            number = int(raw.strip())
+        if number is None and isinstance(raw, str):
+            # `isdigit` accepts "²" and `int` refuses it; decimal digits only, one optional sign,
+            # and a length cap before `int` (a 5,000-digit string is slow to parse).
+            text = raw.strip()
+            digits = text[1:] if text[:1] in "+-" else text
+            if digits.isdecimal() and digits.isascii() and len(digits) <= 12:
+                number = int(text)
         if number is None or abs(number) > INT_LIMIT:
             raise PaError(ErrorCategory.INVALID_INPUT, "a whole number is expected")
         return number
@@ -839,6 +844,10 @@ class TracedCall(Record):
             raise ValueError("a chosen ID is one of the offered IDs")
         if any(not 1 <= len(i) <= 16 or not i.isalnum() for i in self.offered_ids):
             raise ValueError("an offered ID is an alias such as E3")
+        if self.tainted_before and any(a.value is not None for a in self.args):
+            # Text a third party could have written is not kept: erasure of the owner's message
+            # never reaches it through this trace.
+            raise ValueError("a call made after third-party text keeps no argument value")
         return self
 
 
