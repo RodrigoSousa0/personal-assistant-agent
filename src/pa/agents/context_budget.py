@@ -67,3 +67,16 @@ CHAT_BUDGET = PromptBudget(
 output and 1,024 headroom. These are real tokens, counted by `pa.agents.tokens`; they are the same
 numbers as the admission guard's `INPUT_LIMIT` and `CONTEXT_WINDOW`
 (`tests/unit/test_token_meter_chat.py` keeps them equal)."""
+
+
+# The three roles of learned action workflows (AD-35): each input cap is its own, well under the
+# chat profile's, with the same 8k window and headroom.
+ACTION_CHOOSER_BUDGET = PromptBudget(
+    context_window=8192, input_cap=3072, output_tokens=96, safety_tokens=1024
+)
+ACTION_NAMER_BUDGET = PromptBudget(
+    context_window=8192, input_cap=2048, output_tokens=192, safety_tokens=1024
+)
+ACTION_LABELLER_BUDGET = PromptBudget(
+    context_window=8192, input_cap=1536, output_tokens=128, safety_tokens=1024
+)

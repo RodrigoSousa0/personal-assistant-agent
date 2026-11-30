@@ -85,14 +85,15 @@ def test_every_registry_value_is_a_store_or_a_named_class() -> None:
         assert isinstance(target, ErasureStore | UncountedClass), name
 
 
-def test_the_retention_triggers_are_the_seventeen_the_brief_counted(tmp_path: Path) -> None:
+def test_the_retention_triggers_are_the_nineteen_the_brief_counted(tmp_path: Path) -> None:
     triggers = erasure_triggers(tmp_path)
     retention = {
         n
         for n, (t, e, c) in triggers.items()
         if t == "source_events" and e == "UPDATE" and "retention" in c
     }
-    assert len(retention) == 17, sorted(retention)
+    # 17 before AD-35; migration 042 adds the trace and the workflow trigger.
+    assert len(retention) == 19, sorted(retention)
     assert retention <= set(REACH_OF_TRIGGER)
     other = {
         n
@@ -115,3 +116,11 @@ def test_the_research_prefix_is_the_observed_prefix() -> None:
     """`pa.db` repeats the prefix of the events a flight preparation stages (it cannot import
     `pa.memory`); the two must not drift apart."""
     assert RESEARCH_PROVIDER_PREFIX == OBSERVED_PROVIDER_PREFIX
+
+
+def test_the_four_action_workflow_triggers_are_registered() -> None:
+    """AD-35 (migration 042): the preview counts what the four triggers delete."""
+    assert REACH_OF_TRIGGER["erase_action_traces_on_event_erasure"] is ErasureStore.ACTION_TRACES
+    assert REACH_OF_TRIGGER["erase_action_traces_on_retraction"] is ErasureStore.ACTION_TRACES
+    for name in ("erase_action_workflows_on_event_erasure", "erase_action_workflows_on_retraction"):
+        assert REACH_OF_TRIGGER[name] is ErasureStore.ACTION_WORKFLOWS

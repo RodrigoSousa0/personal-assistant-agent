@@ -65,6 +65,8 @@ import anyio
 from anyio.abc import TaskGroup
 from pydantic_ai.models import Model
 
+from pa.action_workflows.idle import action_workflow_pass
+from pa.action_workflows.services import ActionWorkflowServices
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter, send_hold
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
@@ -308,6 +310,7 @@ IDLE_CAP_S = 60.0  # a model-work step that finds nothing backs off to this, nev
 ASK_IDLE_S = 30.0  # the ask step's fallback look for a stored question (the poller wakes it)
 ASK_STALE_AFTER = STALE_QUESTION_AFTER  # an older question gets no late answer
 LEARNER_CHECK_S = 600.0  # the skill learner asks whether a look is due this often (AD-33)
+ACTION_WORKFLOW_CHECK_S = 300.0  # the idle pass of learned action workflows (AD-35)
 SKILL_WORK_CHECK_S = 300.0  # drafting and testing a workflow alone asks this often (AD-33 part 2)
 WORKFLOW_OFFER_CHECK_S = 300.0  # how often tested workflows are looked for (AD-33 part 2)
 ASK_YIELD_S = 0.5  # background model work re-checks for a waiting question this often...
@@ -437,6 +440,8 @@ class AskDeps:
     # Where a task or note change of a tainted chat turn waits for the owner's tap (D4.20): the
     # book the Telegram tap handler holds (`SkillUndos.edits`), in every mode. None: not wired.
     chat_edits: ChatEdits | None = None
+    # Learned action workflows (AD-35): drafted, checked and kept in idle time. None: off.
+    action_workflows: ActionWorkflowServices | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1262,6 +1267,8 @@ class Supervisor:
         if self._ask is not None:
             if self._ask.owner_facts:
                 tg.start_soon(self._forever, "owner_facts", self._facts_step)
+            if self._ask.action_workflows is not None:
+                tg.start_soon(self._forever, "action_workflows", self._action_workflow_step)
             if self._ask.skill_undos is not None:
                 tg.start_soon(self._forever, "skill_learner", self._skill_learner_step)
                 tg.start_soon(self._forever, "skill_work", self._skill_work_step)
@@ -2504,6 +2511,39 @@ class Supervisor:
         if outcome.unavailable:
             return TRIAGE_UNAVAILABLE_WAIT_S
         return LEARNER_CHECK_S
+
+    async def _action_workflow_step(self) -> float:
+        """Draft, check and keep learned action workflows in idle time (AD-35): after a waiting
+        question, under the model lock, with the passes of `pa.action_workflows.idle`."""
+        deps = self._ask
+        services = None if deps is None else deps.action_workflows
+        if deps is None or services is None:
+            return ACTION_WORKFLOW_CHECK_S
+        held = self._hold_for_model("action_workflows", deps.model)
+        if held is not None:
+            return held
+        self._model_open("action_workflows")
+        channel = self._channel
+        await self._owner_first()
+        if await self._parts.blocking(lambda: self._fresh_questions(deps, 1, channel)):
+            return ASK_YIELD_S
+        with self._work():
+            outcome = await action_workflow_pass(
+                services,
+                model=deps.model,
+                model_lock=self.model_lock,
+                blocking=self._parts.blocking,
+                ctx=self._ask_ctx,
+                channel=channel,
+                undos=deps.skill_undos,
+                clock=self._clock,
+            )
+        self.health.ok("action_workflows")
+        if outcome.worked:
+            return ASK_YIELD_S
+        if outcome.unavailable:
+            return TRIAGE_UNAVAILABLE_WAIT_S
+        return ACTION_WORKFLOW_CHECK_S
 
     async def _skill_work_step(self) -> float:
         """Draft a workflow and test it alone, in idle time (AD-33 part 2, D7.3): at most one

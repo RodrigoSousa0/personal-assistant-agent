@@ -233,3 +233,14 @@ def test_the_recall_sections_take_room_inside_the_pack_not_beside_it() -> None:
     assert PACK_BUDGET == 2_250 and MIN_TOOL_RESULT_ROOM == 1_000
     assert SHARES["earlier"] == 300 and SHARES["chats"] == 60
     assert {"chat", "dates", "notes", "recent", "retrieval", "work"} <= set(SHARES)
+
+
+def test_the_workflow_tool_is_not_a_core_tool_and_the_hooks_add_none_yet() -> None:
+    """AD-35: the `workflow` tool is offered through `prepare` only in a turn whose pack lists a
+    workflow (D7.6c), never among the core tools. Until then the hook registers nothing."""
+    from pa.action_workflows import hooks
+    from pa.agents.chat_tools import TOOL_FUNCTIONS
+
+    assert "workflow" not in TOOL_NAMES and set(TOOL_FUNCTIONS) == set(TOOL_NAMES)
+    assert hooks.workflow_tools(edits=True) == [] and hooks.workflow_tools(edits=False) == []
+    assert schema_tokens(tool_definitions()) <= SCHEMA_BUDGET

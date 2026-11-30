@@ -141,6 +141,10 @@ from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
 if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pydantic_ai.models import Model
 
+    from pa.action_workflows.services import (
+        ActionWorkflowServices,
+        build_action_workflow_services,
+    )
     from pa.agents.ask_memory import AskRetrieval
     from pa.agents.ask_reference import ReferenceReader
     from pa.agents.ask_sources import SourceStatusReader
@@ -193,6 +197,10 @@ _LAZY: dict[str, tuple[str, str]] = {
     "OwnerNotes": ("pa.memory.notes", "OwnerNotes"),
     "SkillRegistry": ("pa.skills.registry", "SkillRegistry"),
     "SkillUndos": ("pa.channel.skill_confirm", "SkillUndos"),
+    "build_action_workflow_services": (
+        "pa.action_workflows.services",
+        "build_action_workflow_services",
+    ),
     "ConfirmationDesk": ("pa.channel.held_changes", "ConfirmationDesk"),
     "ChatParts": ("pa.ops.ask_compose", "ChatParts"),
     "john_md_reader": ("pa.ops.ask_compose", "john_md_reader"),
@@ -922,6 +930,7 @@ def _runtime_parts(
     # The confirmation desk, once for the process (AD-38 H1b): it lists and decides every held
     # change for the app over the books above, and its count is the `held` seam of every forget.
     shared_desk: list[ConfirmationDesk] = []
+    shared_workflows: list[ActionWorkflowServices] = []
 
     def confirmations(store: Store) -> ConfirmationDesk:
         if not shared_desk:
@@ -1016,6 +1025,10 @@ def _runtime_parts(
         # Programs the owner added (`john mcp add`, D11.7f): their tools reach the chat agent
         # only after `skill view <server>`; nothing starts until a real call.
         mcp = McpService(store, clock, data_dir=settings.data_dir, secrets=secrets)
+        # Learned action workflows (AD-35), once for the process, personal mode only like the
+        # skill learner: a fixture or evaluation run learns nothing.
+        if personal and not shared_workflows:
+            shared_workflows.append(build_action_workflow_services(store, clock))
         chat_agent = ChatParts(
             context=ChatContextReader(
                 store,
@@ -1030,6 +1043,7 @@ def _runtime_parts(
                 shipped_skills=lambda: skills_view(shipped_skills(), web),
                 program_skills=lambda ctx: skill_lines(mcp.registry, ctx),
                 capability_gaps=lambda: capability_gaps(web),
+                action_workflows=shared_workflows[0] if shared_workflows else None,
             ),
             notes=notes,
             skills=skills,
@@ -1057,6 +1071,7 @@ def _runtime_parts(
             # A tainted chat turn's task or note change waits for a tap in every mode (D4.20):
             # the same book the Telegram tap handler redeems from.
             chat_edits=skill_undos.edits,
+            action_workflows=shared_workflows[0] if shared_workflows else None,
         )
 
     async def close() -> None:

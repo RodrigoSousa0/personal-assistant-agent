@@ -82,6 +82,10 @@ class ErasureStore(StrEnum):
     CHAT_SKILLS = "chat_skills"
     SKILLS_SUSPENDED = "skills_suspended"
     SKILL_VERSIONS = "skill_versions"  # every version citing an erased event: body and manifest go
+    ACTION_TRACES = "action_traces"  # AD-35: the trace of a turn in an erased message
+    ACTION_WORKFLOWS = "action_workflows"  # every version of a workflow made from erased messages
+    ACTION_WORKFLOW_HISTORY = "action_workflow_history"  # history rows whose text goes
+    ACTION_WORKFLOW_CHUNKS = "action_workflow_chunks"  # the `awf:` index chunks of those workflows
     TASKS_REDACTED = "tasks_redacted"
     STEP_LABELS = "step_labels"
     RUN_OUTPUTS = "run_outputs"
@@ -235,6 +239,12 @@ SPECS: dict[ErasureStore, _Spec] = {
     ErasureStore.CHAT_SKILLS: _Spec("chat_skills", ("skill_id",)),
     ErasureStore.SKILLS_SUSPENDED: _Spec("skill_pointers", ("name",), "active_version IS NOT NULL"),
     ErasureStore.SKILL_VERSIONS: _Spec("skill_versions", ("name", "version"), "state <> 'erased'"),
+    ErasureStore.ACTION_TRACES: _Spec("action_traces", ("trace_id",)),
+    ErasureStore.ACTION_WORKFLOWS: _Spec("action_workflows", ("workflow_id", "version")),
+    ErasureStore.ACTION_WORKFLOW_HISTORY: _Spec(
+        "action_workflow_history", ("seq",), "detail_text IS NOT NULL"
+    ),
+    ErasureStore.ACTION_WORKFLOW_CHUNKS: _Spec("retrieval_chunks", ("chunk_id",)),
     ErasureStore.TASKS_REDACTED: _Spec("obligations", ("obligation_id",), _TASK_PENDING),
     ErasureStore.STEP_LABELS: _Spec(
         "obligation_steps", ("step_id",), "kind = 'custom' AND label <> 'Source erased'"
@@ -365,6 +375,8 @@ REACH_OF_TRIGGER: dict[str, ErasureStore | UncountedClass] = {
     "erase_conversation_turns": ErasureStore.TURNS,
     "erase_chat_skills_on_event_erasure": ErasureStore.CHAT_SKILLS,
     "erase_owner_notes_on_event_erasure": ErasureStore.NOTES,
+    "erase_action_traces_on_event_erasure": ErasureStore.ACTION_TRACES,
+    "erase_action_workflows_on_event_erasure": ErasureStore.ACTION_WORKFLOWS,
     "erase_memory_pages": ErasureStore.PAGES_ERASED,
     "erase_cited_replies_on_event_erasure": ErasureStore.REPLIES_BLANKED,
     "erase_unsent_briefing_notices": ErasureStore.BRIEFINGS_CANCELLED,
@@ -391,6 +403,8 @@ REACH_OF_TRIGGER: dict[str, ErasureStore | UncountedClass] = {
     "retract_calendar_slots": ErasureStore.CALENDAR_SLOTS,
     "erase_chat_skills_on_retraction": ErasureStore.CHAT_SKILLS,
     "erase_owner_notes_on_retraction": ErasureStore.NOTES,
+    "erase_action_traces_on_retraction": ErasureStore.ACTION_TRACES,
+    "erase_action_workflows_on_retraction": ErasureStore.ACTION_WORKFLOWS,
     "erase_memory_chunks_source_retracted": ErasureStore.MEMORY_ENTRIES,
     "erase_cited_replies_on_retraction": ErasureStore.REPLIES_BLANKED,
     "erase_unsent_owner_replies_on_retraction": ErasureStore.COMMAND_REPLIES_CANCELLED,
@@ -929,6 +943,7 @@ def _close(
         before=(owner,),
     ):
         out[ErasureStore.SKILLS_SUSPENDED].add((row["name"],))
+    _action_workflows(snap, ctx, event_refs, out, chunk_ids)
 
     # 9. obligations, their steps, cached runs and memory entries
     reached = obligations_reached_many(snap.conn, ctx, set(chat_first), fired_ids)
@@ -1141,6 +1156,60 @@ _ACTION_STORES = (
     ErasureStore.ACTIONS_CANCELLED,
     ErasureStore.ACTIONS_REDACTED,
 )
+
+
+def _action_workflows(
+    snap: Snapshot,
+    ctx: TrustedContext,
+    event_refs: Mapping[str, int],
+    out: dict[ErasureStore, set[Identity]],
+    chunk_ids: set[str],
+) -> None:
+    """Traces and workflows made from the erased messages (AD-35): their derivation rows name the
+    message (`event:<id>`), the same identity the triggers of migration 042 delete by. A workflow
+    is reached with every version, its history rows that still hold text, and its `awf:` chunk of
+    the retrieval index (the vectors follow the chunk)."""
+    owner = ctx.owner_id
+    refs = list(event_refs)
+    subjects: dict[str, set[str]] = {"trace": set(), "workflow": set()}
+    for row in snap.chunked(
+        "SELECT subject_kind, subject_id FROM action_workflow_derivations WHERE owner_id = ?"
+        " AND source_ref IN ({marks})",
+        refs,
+        before=(owner,),
+    ):
+        subjects[row["subject_kind"]].add(row["subject_id"])
+    for row in snap.chunked(
+        "SELECT trace_id FROM action_traces WHERE owner_id = ? AND trace_id IN ({marks})",
+        sorted(subjects["trace"]),
+        before=(owner,),
+    ):
+        out[ErasureStore.ACTION_TRACES].add((row["trace_id"],))
+    workflow_ids = sorted(subjects["workflow"])
+    for row in snap.chunked(
+        "SELECT workflow_id, version FROM action_workflows WHERE owner_id = ?"
+        " AND workflow_id IN ({marks})",
+        workflow_ids,
+        before=(owner,),
+    ):
+        out[ErasureStore.ACTION_WORKFLOWS].add((row["workflow_id"], int(row["version"])))
+    for row in snap.chunked(
+        "SELECT seq FROM action_workflow_history WHERE owner_id = ? AND detail_text IS NOT NULL"
+        " AND workflow_id IN ({marks})",
+        workflow_ids,
+        before=(owner,),
+    ):
+        out[ErasureStore.ACTION_WORKFLOW_HISTORY].add((int(row["seq"]),))
+    for row in snap.chunked(
+        "SELECT chunk_id FROM retrieval_chunks WHERE owner_id = ? AND corpus = 'workflow'"
+        " AND source_ref IN ({marks})",
+        [f"awf:{w}" for w in workflow_ids],
+        before=(owner,),
+    ):
+        out[ErasureStore.ACTION_WORKFLOW_CHUNKS].add((row["chunk_id"],))
+        # A connection forget also lists every `workflow` chunk owner-wide: count this one once.
+        out[ErasureStore.WORKFLOW_CHUNKS].discard((row["chunk_id"],))
+        chunk_ids.add(row["chunk_id"])
 
 
 def _bucket(template: str | None) -> ErasureStore:

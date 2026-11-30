@@ -477,6 +477,43 @@ def _seed(c: sqlite3.Connection) -> None:
             "INSERT INTO chat_skill_derivations VALUES (?, ?, ?)",
             (owner, f"sk_fw{sfx}", f"event:evt_a1{sfx}"),
         )
+        # AD-35: a trace and a workflow made from one message, with a history text and an index
+        # chunk (their runs, signals and review hold no text and are listed below)
+        c.execute(
+            "INSERT INTO action_traces (owner_id, trace_id, turn_id, status, interface,"
+            " resource_id, trace_json, at)"
+            " VALUES (?, ?, ?, 'pending', 'telegram', 'chat', '{}', ?)",
+            (owner, f"atr_fw{sfx}", f"turn_fw{sfx}", STAMP),
+        )
+        c.execute(
+            "INSERT INTO action_workflows (owner_id, workflow_id, version, state, shape_hash,"
+            " effect_class, name, use_when, definition_json, payload_hash, source_trace_id,"
+            " created_at) VALUES (?, ?, 1, 'draft', ?, 'reads', 'n', 'u', '{}', ?, ?, ?)",
+            (owner, f"aw_fw{sfx}", HASH, HASH, f"atr_fw{sfx}", STAMP),
+        )
+        for kind, subject in (("trace", f"atr_fw{sfx}"), ("workflow", f"aw_fw{sfx}")):
+            c.execute(
+                "INSERT INTO action_workflow_derivations VALUES (?, ?, ?, ?)",
+                (owner, kind, subject, f"event:evt_a1{sfx}"),
+            )
+        c.execute(
+            "INSERT INTO action_workflow_history (owner_id, workflow_id, version, op, actor,"
+            " reason_code, at, detail_text) VALUES (?, ?, 1, 'create', 'system', 'x', ?,"
+            " 'SENTINEL-note h')",
+            (owner, f"aw_fw{sfx}", STAMP),
+        )
+        chunk(c, owner, f"chk_awf{sfx}", "workflow", f"awf:aw_fw{sfx}")
+        c.execute(
+            "INSERT INTO action_workflow_signals"
+            " (owner_id, workflow_id, version, kind, at, turn_id)"
+            " VALUES (?, ?, 1, 'step_failed', ?, '')",
+            (owner, f"aw_fw{sfx}", STAMP),
+        )
+        c.execute(
+            "INSERT INTO action_workflow_reviews (owner_id, workflow_id, state, opened_at,"
+            " signal_count) VALUES (?, ?, 'open', ?, 1)",
+            (owner, f"aw_fw{sfx}", STAMP),
+        )
         c.execute(
             "INSERT INTO skill_versions VALUES (?, 'ps_fw', '1', 'fam', 'learned', 'validated',"
             " ?, 'body', ?, ?)",
@@ -774,6 +811,18 @@ EXCLUDED_TABLES: dict[str, tuple[str, tuple[Cause, ...]]] = {
         (ErasureStore.NOTES, ErasureStore.PROFILE_LINES, ErasureStore.DIGEST_LINES),
     ),
     "chat_skill_derivations": ("deleted with the chat skill (029)", (ErasureStore.CHAT_SKILLS,)),
+    "action_workflow_derivations": (
+        "deleted with the trace or the workflow (042)",
+        (ErasureStore.ACTION_TRACES, ErasureStore.ACTION_WORKFLOWS),
+    ),
+    "action_workflow_signals": (
+        "deleted with the workflow (042)",
+        (ErasureStore.ACTION_WORKFLOWS,),
+    ),
+    "action_workflow_reviews": (
+        "deleted with the workflow (042)",
+        (ErasureStore.ACTION_WORKFLOWS,),
+    ),
     "chat_skill_history": (
         "text blanked and an erase row added with the chat skill (029)",
         (ErasureStore.CHAT_SKILLS,),
@@ -817,6 +866,9 @@ EXCLUDED_TABLES: dict[str, tuple[str, tuple[Cause, ...]]] = {
             "fact_supports",
             "memory_page_sources",
             "skill_version_support",
+            "action_workflow_model_calls",
+            "action_workflow_removed_shapes",
+            "action_workflow_runs",
             "action_receipts",
             "approval_decisions",
             "approval_reissues",
@@ -871,6 +923,7 @@ STORE_OF_TABLE: dict[str, tuple[ErasureStore, ...]] = {
         ErasureStore.CHUNKS,
         ErasureStore.OBSERVATION_CHUNKS,
         ErasureStore.WORKFLOW_CHUNKS,
+        ErasureStore.ACTION_WORKFLOW_CHUNKS,
         ErasureStore.MEMORY_ENTRIES,
         ErasureStore.REFERENCE_CHUNKS,
     ),
@@ -892,6 +945,9 @@ STORE_OF_TABLE: dict[str, tuple[ErasureStore, ...]] = {
     ),
     "owner_note_history": (ErasureStore.HISTORY_ROWS,),
     "chat_skills": (ErasureStore.CHAT_SKILLS,),
+    "action_traces": (ErasureStore.ACTION_TRACES,),
+    "action_workflows": (ErasureStore.ACTION_WORKFLOWS,),
+    "action_workflow_history": (ErasureStore.ACTION_WORKFLOW_HISTORY,),
     "skill_pointers": (ErasureStore.SKILLS_SUSPENDED,),
     "skill_versions": (ErasureStore.SKILL_VERSIONS,),
     "obligations": (ErasureStore.TASKS_REDACTED,),
@@ -952,7 +1008,13 @@ def oracle_counts(store: Store, before: Snapshot, after: Snapshot) -> Counter[Er
     out[ErasureStore.QUARANTINE_ROWS] += len(set(b) - set(a))
     b, a = pair("retrieval_chunks", ("chunk_id",))
     for k in set(b) - set(a):
-        out[_CORPUS_STORE[str(b[k]["corpus"])]] += 1
+        ref = str(b[k]["source_ref"])
+        before_w, after_w = pair("action_workflows", ("workflow_id", "version"))
+        gone = {w for w, _ in before_w} - {w for w, _ in after_w}
+        if ref.startswith("awf:") and ref.removeprefix("awf:") in gone:  # AD-35: its workflow went
+            out[ErasureStore.ACTION_WORKFLOW_CHUNKS] += 1
+        else:
+            out[_CORPUS_STORE[str(b[k]["corpus"])]] += 1
     b, a = pair("chunk_vectors", ("generation_id", "chunk_id"))
     out[ErasureStore.VECTORS] += len(set(b) - set(a))
     b, a = pair("workflow_step_snapshots", ("run_id", "step_index"))
@@ -1000,6 +1062,16 @@ def oracle_counts(store: Store, before: Snapshot, after: Snapshot) -> Counter[Er
             out[ErasureStore.HISTORY_ROWS] += 1
     b, a = pair("chat_skills", ("skill_id",))
     out[ErasureStore.CHAT_SKILLS] += len(set(b) - set(a))
+    b, a = pair("action_traces", ("trace_id",))
+    out[ErasureStore.ACTION_TRACES] += len(set(b) - set(a))
+    b, a = pair("action_workflows", ("workflow_id", "version"))
+    out[ErasureStore.ACTION_WORKFLOWS] += len(set(b) - set(a))
+    b, a = pair("action_workflow_history", ("seq",))
+    out[ErasureStore.ACTION_WORKFLOW_HISTORY] += sum(
+        1
+        for k, row in b.items()
+        if row["detail_text"] is not None and (k not in a or a[k]["detail_text"] is None)
+    )
     b, a = pair("skill_pointers", ("name",))
     out[ErasureStore.SKILLS_SUSPENDED] += sum(
         1 for k in b if b[k]["active_version"] is not None and a[k]["active_version"] is None
@@ -1048,6 +1120,10 @@ _TOO_HEAVY = (
     "erasure trigger or sweep names it"
 )
 UNSEEDED: dict[str, str] = {
+    **dict.fromkeys(
+        ("action_workflow_model_calls", "action_workflow_removed_shapes", "action_workflow_runs"),
+        "AD-35 ledger rows with no text and no erasure rule: written only by a run or a removal",
+    ),
     **dict.fromkeys(
         (
             "chat_skill_history",
