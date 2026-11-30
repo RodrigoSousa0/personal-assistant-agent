@@ -1,9 +1,10 @@
 # AD-35: A learned workflow for every new owner action
 
-- **Status:** direction adopted by Rodrigo, 18 November 2026; design proposed. Reviewed and
-  updated on 30 November 2026 against what was built since (AD-36 to AD-38, H1b, H5a, H6): see
-  section 11, which takes precedence over earlier sections where they differ. Recorded for after
-  the 6 December delivery (section 11.8); Q1 (revised) and Q2 wait on Rodrigo. Not implemented.
+- **Status:** direction adopted by Rodrigo, 18 November 2026. Reviewed and updated on 30
+  November 2026 against what was built since (AD-36 to AD-38, H1b, H5a, H6): section 11 takes
+  precedence over earlier sections where they differ. **Design adopted by Rodrigo on 30 November
+  2026 as recommended:** Q1 as revised in section 11.1, Q2 (a draft from the first occurrence) and
+  Q3 as section 11.8 (build after the 6 December delivery). Not implemented.
 - **Owner request (Rodrigo, 18 Nov 2026):** "Learned workflows should not be just for websites
   but for every type of action the user requests. John should create a workflow for every new
   action the user requests, like find this, do that etc." and "Compare with hermes, do more
@@ -11,7 +12,7 @@
 - **Generalises:** [AD-25](AD-25-learned-workflows.md) and [AD-26](AD-26-retrieval-and-workflow-memory.md).
   A web workflow becomes one step kind that an action workflow can use; its interpreter, discovery
   and approval are unchanged.
-- **Amends, once adopted:**
+- **Amends (adopted 30 Nov 2026):**
   - [AD-32](AD-32-agent-templates-and-workflows.md) §3 ("no workflow runner"), for learned action
     workflows only.
   - The [AD-33](AD-33-john-learns-skills-and-workflows.md) boundary "the learner neither drafts,
@@ -380,7 +381,8 @@ confirmation code (AD-38 S2).
 C for the build, with this record kept. **Updated 30 Nov 2026 (section 11.8): C for the build; B
 stays the design.**
 
-**Open questions for Rodrigo:**
+**Questions for Rodrigo** (answered on 30 Nov 2026: Q1 as revised in section 11.1, Q2 yes, Q3 as
+section 11.8):
 
 - **Q1, switching on.** Should a `reads` workflow switch on by itself with an Undo, while a
   `changes` workflow needs one tap (recommended)? Or should every workflow need a tap?
@@ -515,7 +517,8 @@ integration-owner work, while H6-c, H1c, H2a, H2b, H3 and the APP-7 redesign are
 before the 6 December delivery. Recommendation: build after the delivery (option C), keeping this
 record as the design the report describes. Rodrigo may still choose phase 1 earlier.
 
-### 11.9 Still to apply after adoption
+### 11.9 Applied on adoption (30 Nov 2026)
 
-AGENTS.md and the BigBrain vault are unchanged; the wording for both stays in section 10 and is
-applied only when Rodrigo adopts the design.
+The AGENTS.md wording of section 10 is applied. The BigBrain vault wording of section 10 (the AD-25
+note, FR-23 to FR-25, the development-plan section) waits for Rodrigo, because the vault is
+read-only for coding agents; `plan-sync` follows it.
