@@ -167,7 +167,12 @@ owner).** Each is written out in the contract's "AD-38 additions"; one line each
 - **S2.** Site, workflow, skill-write and source-disconnect confirmations, and in every API session
   `/forget chat confirm`, `/skills enable`, `/skills learning on` and `/sites *`, need the app
   confirmation code: a second named exception to R4 (made a rule by N3). The tap stays for edits
-  and calendar writes.
+  and calendar writes. **H1b-C (30 Nov 2026):** a calendar Yes (a `confirm_token` action) is a tap
+  kind, but `answer_confirmation_here` still takes a proof, so no caller approves on an ID and a
+  hash alone: the app's route builds a tap proof (`ProofVia.TAP`) after it checked the
+  authenticated loopback session, the live item and the client's digest. That proof records a
+  tap, not a spent code. A `code` kind and the exact approval of a background proposal accept only
+  a spent code (`ProofVia.CODE`); `approve_exact_by_code` raises on a tap proof.
 - **S3.** The approval token is minted and spent at the last check (no standing token, nothing
   superseded by asking for a code), through a method that takes the verifier's proof object and
   has one caller; mode separation and a behavioural `reissue` spy are tested.

@@ -39,9 +39,12 @@ for ten minutes.
 
 **Decisions from the app and the terminal (AD-38 R5.2, R5.3).** For the app, the one-use button
 token of AD-30 12.2 is the app confirmation code: held in memory by `pa.appserver.codes`, bound to
-the session, the subject and the digest. It is spent before an approving call (an exact approve,
-or a calendar Yes) runs; a deny and a calendar No take no code. `pa.appserver.codes` arrives with
-H1b-C; until then nothing builds the proof.
+the session, the subject and the digest. It is spent before an exact approve runs, and the proof
+says so (`ProofVia.CODE`). A calendar Yes is a tap (R5.3, S2): the app's route builds a tap proof
+(`ProofVia.TAP`) after it checked the authenticated loopback session, the live item and the
+digest, so no caller approves on an ID and a hash alone, and a tap proof never approves an exact
+action. A deny and a calendar No take no proof. `pa.appserver.codes` arrives with H1b-C; until
+then nothing builds the proof.
 `approve_exact_by_code`, `answer_confirmation_here` and `deny_exact_here` take the owner's `cli`
 context (the app and the terminal both act as `cli`), re-check every stored fact in one writer
 transaction and write the same `approval_decisions` row the line and the buttons write, with a
@@ -111,19 +114,35 @@ def _exact_mode_problem(action: StoredAction) -> PaError | None:
     return None
 
 
+class ProofVia(StrEnum):
+    """How the owner's app or terminal session confirmed a subject and digest (AD-38 R5.3, S2).
+
+    The two must never look alike: a `code` kind and the exact approval of a background proposal
+    (R5.1 has no one-tap approve) accept `CODE` only."""
+
+    CODE = "code"  # a typed app confirmation code matched in constant time and was spent
+    TAP = "tap"  # an authenticated loopback session answered a tap kind; no code exists
+
+
 @dataclass(frozen=True, slots=True)
 class InterfaceCodeProof:
-    """That the owner spent an app confirmation code for this subject and digest.
+    """That the owner's authenticated app or terminal session confirmed this subject and digest.
+
+    `via` says how. `ProofVia.CODE`: an app confirmation code matched in constant time for the
+    session, the subject and the digest it was issued for, and was spent (one use).
+    `ProofVia.TAP`: only that an authenticated loopback session answered a tap kind (a held edit,
+    a calendar write, a skill undo) naming this subject and digest; no code exists. A `code` kind
+    and `approve_exact_by_code` accept `CODE` only; `answer_confirmation_here` (a calendar write,
+    a tap kind) accepts either.
 
     Built only by `pa.appserver.codes` (H1b-C adds the policy test that only that module builds
-    it), after the code matched in constant time for the session, the subject and the digest it
-    was issued for.
-    `subject` is an action ID, or a confirmation ID; `digest` is the payload hash or the change
-    digest the code was issued for."""
+    it). `subject` is an action ID, or a confirmation ID; `digest` is the payload hash or the
+    change digest it names."""
 
     subject: str
     digest: str
     interface: OwnerInterface
+    via: ProofVia
 
 
 class InterfaceRefusal(StrEnum):
@@ -514,9 +533,16 @@ class ApprovalService:
     ) -> ApprovalReceipt | InterfaceRefusal:
         """The exact approval of a background proposal, given with a spent app code.
 
-        `proof` names the action and the payload hash the code was issued for; every stored fact
+        `proof` names the action and the payload hash the code was issued for, and must record a
+        spent code (`ProofVia.CODE`): R5.1 has no one-tap approve, so a tap proof is a programming
+        error and raises `permission_denied` before anything is read or written. Every stored fact
         is checked again (order in `_decide_here_in`). The provider message ID is
         `<interface>:button:<hex24>`. The action goes `ready`; nothing is dispatched."""
+        if proof.via is not ProofVia.CODE:
+            # A programming error, never a response: a tap never approves a background proposal.
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "an exact approval needs a spent app code"
+            )
         return self._decide_here(
             ctx,
             action_id=proof.subject,
@@ -540,10 +566,11 @@ class ApprovalService:
         now: datetime,
     ) -> ApprovalReceipt | InterfaceRefusal:
         """The Yes or No of a `confirm_token` action (a calendar write that needs a tap), given
-        in the app or the terminal. A Yes needs the proof of a spent app code: its subject must
-        name this action and its digest and interface must match, or the call is refused with
-        `HASH_MISMATCH` and writes nothing (no caller can approve on an ID and hash alone). A No
-        needs none and is remembered for `DECLINE_COOLDOWN` only, as a Telegram No is."""
+        in the app or the terminal. A Yes needs a proof, a tap proof or a code proof (a calendar
+        write is a tap kind, R5.3): its subject must name this action and its digest and interface
+        must match, or the call is refused with `HASH_MISMATCH` and writes nothing (no caller can
+        approve on an ID and hash alone). A No needs none and is remembered for `DECLINE_COOLDOWN`
+        only, as a Telegram No is."""
         return self._decide_here(
             ctx,
             action_id=action_id,
@@ -860,8 +887,9 @@ def _insert_decision_row(
 def _proof_matches(
     proof: InterfaceCodeProof | None, action: StoredAction, interface: OwnerInterface
 ) -> bool:
-    """Whether `proof` is the spent code of this action, this payload and this interface. Every
-    comparison runs (no early exit on the first difference) and is constant-time."""
+    """Whether `proof` names this action, this payload and this interface. Either `via` passes:
+    only a calendar Yes (a tap kind) calls this. Every comparison runs (no early exit on the first
+    difference) and is constant-time."""
     if proof is None:
         return False
     subject_ok = hmac.compare_digest(proof.subject.encode(), action.action_id.encode())
