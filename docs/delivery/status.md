@@ -155,7 +155,7 @@ Open (AD-38 wording):
 - H1b-D: the approvals routes (exact approval of a background proposal, `reissue` unreachable).
 - H1c: parity test on three interfaces, and the app's command path (`LocalOwnerChannel` inside the
   supervisor).
-- H2a: the terminal as a client of the running harness (R7); draft brief not yet reviewed.
+- H2a: the terminal as a client of the running harness (R7); built on `slice/h2a-terminal-client` (parts A, B, D, C), review and merge pending.
 - H2b: one activity stream: code-written stage lines to the interface that asked.
 - H3: `/stop`: ends the owner's turn at the next model-call boundary, never during a dispatch claim.
 - H4b: the trail as a timeline in the app (Andrei).

@@ -1631,7 +1631,8 @@ class Supervisor:
         # do not need, and a module-level import would make a cycle through `pa.cli`.
         from pa.agents.roles import ROLE_CARDS
         from pa.appserver.auth import LoginCodes, Sessions
-        from pa.appserver.server import create_app, login_file
+        from pa.appserver.files import login_file, terminal_login_file
+        from pa.appserver.server import create_app
         from pa.appserver.views import ViewDeps
         from pa.ops.run_status import read_run_view
 
@@ -1651,6 +1652,7 @@ class Supervisor:
         return create_app(
             deps=deps,
             logins=LoginCodes(login_file(s.data_dir), self._clock),
+            terminal_logins=LoginCodes(terminal_login_file(s.data_dir), self._clock),
             sessions=Sessions(self._clock),
             port=s.app_port,
             ready=lambda: not self._stopping,
@@ -2793,23 +2795,25 @@ class Supervisor:
         True when something was dropped, which the caller records as `interface_dropped` (a line
         with no content).
 
-        A loopback app turn holds each edit in the book, bound to the app (never a Telegram
-        send: R2) and shown only by the confirmations list; no code or notice is made, so the
-        book code is never stored anywhere else. A calendar confirmation already waits in
-        `actions`. The private text of a site proposal is dropped, never stored, sent or logged:
-        its item is already in the sites book. Anything else is dropped and reported; a `lan`
-        or terminal turn asks for nothing (`TurnLimits.confirm` is off), so for them any such
-        result is dropped."""
-        holds = turn.interface is OwnerInterface.APP and turn_origin(turn) != "lan"
+        A loopback app or terminal turn holds each edit in the book, bound to its interface
+        (never a Telegram send: R2) and shown only by the confirmations list; no code or notice
+        is made, so the book code is never stored anywhere else. A calendar confirmation already
+        waits in `actions`. The private text of a site proposal is dropped, never stored, sent or
+        logged: its item is already in the sites book. Anything else is dropped and reported; a
+        `lan` turn asks for nothing (`TurnLimits.confirm` is off), so for it any such result is
+        dropped."""
+        holds = (
+            turn.interface in {OwnerInterface.APP, OwnerInterface.TERMINAL}
+            and turn_origin(turn) != "lan"
+        )
         dropped = False
         if final.edits:
             book = deps.chat_edits
-            if holds and book is not None and turn.resource_id:
-                binding = Binding(
-                    str(self._ask_ctx.owner_id), OwnerInterface.APP.value, turn.resource_id
-                )
+            interface = turn.interface
+            if holds and book is not None and turn.resource_id and interface is not None:
+                binding = Binding(str(self._ask_ctx.owner_id), interface.value, turn.resource_id)
                 for edit in final.edits:
-                    book.hold(binding, edit, asked_in=OwnerInterface.APP)
+                    book.hold(binding, edit, asked_in=interface)
             else:
                 dropped = True
         if final.confirmations and not holds:
@@ -3161,11 +3165,11 @@ class Supervisor:
         parts = deps.chat_agent
         agent = self._chat_agent_for(deps, parts, turn)
         # A `lan` turn writes nothing and never holds one. Telegram shows a confirmation as a
-        # notice; the app holds it for its own list (H1b-A). The terminal's own confirmation flow
-        # comes with H2a part D, so a terminal API turn still holds nothing.
+        # notice; the app and the terminal hold it for their own lists (H1b-A, H2a part D).
         limits = TurnLimits(
             writes=turn_origin(turn) != "lan",
-            confirm=turn.interface in {OwnerInterface.TELEGRAM, OwnerInterface.APP}
+            confirm=turn.interface
+            in {OwnerInterface.TELEGRAM, OwnerInterface.APP, OwnerInterface.TERMINAL}
             and turn_origin(turn) != "lan",
         )
         async with self.model_lock:

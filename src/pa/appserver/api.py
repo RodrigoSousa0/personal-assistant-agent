@@ -22,11 +22,13 @@ from pa.appserver import views
 from pa.appserver.auth import (
     MAX_BODY_BYTES,
     LoginCodes,
+    SessionOrigin,
     Sessions,
     bearer_token,
     error_body,
 )
 from pa.appserver.views import ViewDeps
+from pa.core.models import OwnerInterface
 
 if TYPE_CHECKING:
     from pa.appserver.approve import ApprovalDeps
@@ -92,6 +94,7 @@ def api_routes(
     chat: ChatDeps | None = None,
     confirm: ConfirmDeps | None = None,
     approve: ApprovalDeps | None = None,
+    terminal_logins: LoginCodes | None = None,
 ) -> list[Route]:
     # Imported here: `chat`, `confirm` and `approve` import this module's helpers.
     from pa.appserver.approve import approval_routes
@@ -112,8 +115,13 @@ def api_routes(
             found.add("approvals")
         return [name for name in FEATURES if name in found]
 
-    async def me(_: Request) -> Response:
-        return await answer(lambda: {**views.me(deps), "features": features()})
+    async def me(request: Request) -> Response:
+        # The session's own labels, set by the server when it opened (H2a, S10).
+        info = sessions.info(bearer_token(header_values(request.scope, b"authorization")))
+        labels = (
+            {} if info is None else {"interface": info.interface.value, "origin": info.origin.value}
+        )
+        return await answer(lambda: {**views.me(deps), **labels, "features": features()})
 
     async def answer(read: Callable[[], dict[str, object] | None]) -> Response:
         try:
@@ -161,10 +169,23 @@ def api_routes(
         except (ValueError, RecursionError):  # a deeply nested body is a bad body like any other
             return error_response(401, "signin")
         code = document.get("code") if isinstance(document, dict) else None
-        if not isinstance(code, str) or not await blocking(lambda: logins.redeem(code)):
+        if not isinstance(code, str):
             return error_response(401, "signin")
+        # The slot that holds the code decides the session's interface; nothing the request says
+        # (a field such as `interface`, `slot` or `origin`) is read. A terminal session is always
+        # loopback: this listener is.
+        slot = terminal_logins
+        if await blocking(lambda: logins.redeem(code)):
+            interface = OwnerInterface.APP
+        elif slot is not None and await blocking(lambda: slot.redeem(code)):
+            interface = OwnerInterface.TERMINAL
+        else:
+            return error_response(401, "signin")
+        origin = SessionOrigin.LOOPBACK
+        token = sessions.open(interface=interface, origin=origin)
         # The token is in the body only: no cookie, so nothing is sent by the browser on its own.
-        return json_response(200, _document({"schema": 1, "token": sessions.open()}))
+        body = {"schema": 1, "token": token, "interface": interface.value, "origin": origin.value}
+        return json_response(200, _document(body))
 
     async def sign_out(request: Request) -> Response:
         token = bearer_token(header_values(request.scope, b"authorization"))

@@ -1278,8 +1278,10 @@ gap = "AD-38 H1c, branch slice/h1c-commands: every router command runs in an app
 
 [tasks."H2a"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
-status = "not_started"
-gap = "AD-38 H2a not started: while john run runs the terminal is still refused (RUNNING_LINE) or answers from a second hosted process (beside_run), and there is no terminal login slot, no interface label on a session and no typed refusal when the API is unavailable."
+status = "fixture_done"
+code = ["src/pa/cli/harness_client.py", "src/pa/appserver/files.py", "src/pa/appserver/auth.py", "src/pa/appserver/api.py", "src/pa/cli/lazy_ask.py", "src/pa/cli/session.py", "src/pa/ops/runtime.py"]
+tests = ["tests/integration/test_terminal_harness.py", "tests/unit/test_harness_client.py", "tests/unit/test_appserver_auth.py", "tests/unit/test_appserver_files.py", "tests/integration/test_john_ask_beside_run.py", "tests/integration/test_held_changes.py"]
+gap = "AD-38 H2a built on slice/h2a-terminal-client, review and merge pending: while john run runs the terminal asks it through the loopback app API (terminal login slot, proof before any text, listener pinned per question, typed refusals, 12 h idle and 24 h total sessions), decides the changes a terminal turn held (y/N, or the app code printed and read back) and approves or denies by ID through the approval routes; beside_run and RUNNING_LINE are retired. Other slash commands stay in the terminal process until H1c; activity lines until H2b; the login code is posted before the peer is proven (follow-up: needs a hello endpoint)."
 
 [tasks."H2b"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"

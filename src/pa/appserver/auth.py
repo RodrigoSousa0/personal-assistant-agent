@@ -32,6 +32,10 @@ LOGIN_TTL = timedelta(minutes=2)
 LOGIN_SKEW = timedelta(seconds=30)
 SESSION_IDLE = timedelta(days=30)
 SESSION_MAX = timedelta(days=90)
+# S10: a terminal session is short-lived. Its token lives only in the terminal process, so a longer
+# life protects nothing; the limits follow the interface stored when the session opened.
+TERMINAL_IDLE = timedelta(hours=12)
+TERMINAL_MAX = timedelta(hours=24)
 MAX_SESSIONS = 10_000
 MAX_CODE_CHARS = 256
 LOCK_WAIT_S = 5.0
@@ -165,6 +169,12 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
 }
 
 
+def error_messages() -> frozenset[str]:
+    """Every sentence the server can answer with: the closed set the terminal may show as the
+    server's own words (H2a design 6). A message outside it is replaced by the category's copy."""
+    return frozenset(message for _category, message, _reason in _ERRORS.values())
+
+
 def error_body(kind: str) -> bytes:
     category, message, reason = _ERRORS[kind]
     error = {"category": category, "message": message}
@@ -218,6 +228,20 @@ class LoginCodes:
             return False
         return matched
 
+    def holds(self, code: str) -> bool:
+        """True while this exact code is still the slot's live one, without spending it. The
+        terminal asks after it posted the code: a program that is not John never took it from the
+        slot, so the answer is False and the terminal sends nothing else (H2a design 4)."""
+        now = self._clock.now()
+        if not code or len(code) > MAX_CODE_CHARS:
+            return False
+        try:
+            with exclusive_file_lock(self._lock_file, timeout_s=LOCK_WAIT_S):
+                stored = self._read_live(now)
+                return stored is not None and hmac.compare_digest(stored, _sha256(code))
+        except (LockBusy, OSError):
+            return True  # cannot tell: never claim the code left the slot
+
     def _read_live(self, now: datetime) -> str | None:
         """The stored hash while the code is valid; None for no file, damage or expiry. The
         boundary is exclusive: a code is valid while `now < expires_at`."""
@@ -252,9 +276,9 @@ class SessionInfo:
 
 
 class Sessions:
-    """Signed-in browsers, by the hash of their bearer token. A token lives 30 days from its last
-    use and 90 days in all, whatever its use. Each keeps the interface and origin it was opened
-    for (the app on loopback unless the opener says otherwise)."""
+    """Signed-in browsers, by the hash of their bearer token. An app token lives 30 days from its
+    last use and 90 days in all, whatever its use; a terminal token 12 hours and 24. Each keeps the
+    interface and origin it was opened for (the app on loopback unless the opener says so)."""
 
     def __init__(self, clock: Clock) -> None:
         self._clock = clock
@@ -285,7 +309,9 @@ class Sessions:
             return None
         made, last, info = found
         now = self._clock.now()
-        if now - last >= SESSION_IDLE or now - made >= SESSION_MAX:
+        terminal = info.interface is OwnerInterface.TERMINAL
+        idle, total = (TERMINAL_IDLE, TERMINAL_MAX) if terminal else (SESSION_IDLE, SESSION_MAX)
+        if now - last >= idle or now - made >= total:
             del self._seen[key]
             return None
         if renew:

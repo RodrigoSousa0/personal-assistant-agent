@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, TextIO
 import httpx
 
 from pa.channel.commands import ConversationCommands
+from pa.channel.confirmations import yes_answers
 from pa.channel.telegram import (
     TOKEN_KEY,
     TOKEN_SHAPE,
@@ -50,6 +51,7 @@ from pa.channel.tools_commands import ToolsService
 from pa.channel.transport_language import cli_language
 from pa.cli import appearance, screens, voice
 from pa.cli.console import RichConsole
+from pa.cli.harness_client import HarnessClient
 from pa.cli.keyboard import KeyboardFactory, default_keyboard, interactive_ui, menus_enabled
 from pa.cli.lazy_ask import LazyCliAsk
 from pa.cli.lifecycle import LifecycleContext, run_uninstall, run_update
@@ -770,7 +772,15 @@ def open_world(
             ),
             available=control is not None,
             db_path=db,
-            beside_run=_hosted(settings),
+            harness=HarnessClient(
+                settings,
+                db,
+                clock=clock,
+                language=lambda: cli_language(),
+                prompt=relay,
+                interactive=_stdin_tty(seams),
+                yes_answers=yes_answers,
+            ),
         )
         minimal = minimal_replies_setting(
             TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode, secrets=secrets)
@@ -832,7 +842,7 @@ def _memory_voice(
 ) -> Callable[[str], str | None] | None:
     """Says the `/memory` listing in the voice's words (D4.18, OD-6), or None when the voice is off
     or there is no way to reach a model here. The model is the same one the terminal's questions
-    use, under the same lock; beside `john run` only with the hosted model (D11.13). A chunk the
+    use, under the same lock; never while `john run` runs. A chunk the
     voice cannot say faithfully is sent as code wrote it, so no entry is ever lost (counted in the
     log)."""
     factory = seams.ask_deps
@@ -849,8 +859,8 @@ def _memory_voice(
         from pa.ops.logging import log_activity
         from pa.ops.memory_view import say_listing
 
-        if not _hosted(settings) and lock_is_held(db):
-            return None  # `john run` owns the local model; the hosted one is shared (D11.13)
+        if lock_is_held(db):
+            return None  # `john run` owns the model: the listing stays as code wrote it
         try:
             with instance_lock(model_lock_base(db)):
                 deps, closer = factory(settings, owner, store, secrets)
@@ -994,17 +1004,9 @@ def _ask_builder(
             owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
             sites=sites,
             confirmations=confirmations,
-            beside_run=_hosted(settings),
         )
 
     return build
-
-
-def _hosted(settings: Settings) -> bool:
-    """Does the owner run the hosted Claude model (AD-34)? Then a terminal question is answered
-    while `john run` runs: no GPU or resident model is shared, and the provider takes concurrent
-    requests. The terminal sessions still serialize on the `john-model` lock."""
-    return settings.model_provider is ModelProvider.ANTHROPIC
 
 
 # --- the program -------------------------------------------------------------------------------

@@ -24,14 +24,13 @@ from pa import app
 from pa.agents import hosted_usage
 from pa.agents.hosted_usage import UsageStore
 from pa.cli.ask import (
-    RUNNING_LINE,
     SESSION_BUSY_LINE,
     CliAsk,
     LazyCliAsk,
     model_lock_base,
 )
 from pa.cli.local_channel import LocalOwnerChannel
-from pa.cli.program import ProgramSeams, _hosted
+from pa.cli.program import ProgramSeams
 from pa.core.clock import VirtualClock
 from pa.core.ids import EntityId
 from pa.core.models import RuntimeMode
@@ -69,67 +68,94 @@ def hosted_cli(cli: Cli) -> CliAsk:
         per_hour=cli.world.settings.ask_rate_per_hour,
         store=cli.store,
         owner_entity=find_owner_entity(cli.store, cli.ctx) or EntityId("no_owner_entity_yet"),
-        beside_run=True,
     )
 
 
-# --- the decision comes from the settings, in one place ----
+# --- C1: with `john run` up the terminal asks through the API and is never a second model ----
 
 
-@pytest.mark.parametrize(
-    ("provider", "expected"),
-    [(ModelProvider.ANTHROPIC, True), (ModelProvider.OLLAMA, False)],
-)
-def test_only_the_hosted_provider_lets_the_terminal_ask_beside_run(
-    tmp_path: Path, provider: ModelProvider, expected: bool
+class ApiStub:
+    """The harness client, answered by a function: no socket, no model."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    def answer(self, text: str, *, on_activity: Any = None) -> str:
+        self.asked.append(text)
+        return "It is at 14:00 (through the API)."
+
+
+@pytest.mark.parametrize("provider", [ModelProvider.ANTHROPIC, ModelProvider.OLLAMA])
+def test_c1_lock_held_the_question_goes_through_the_api_and_no_model_is_built(
+    tmp_path: Path, provider: ModelProvider
 ) -> None:
-    settings = Settings(data_dir=tmp_path, model_provider=provider)
-    assert _hosted(settings) is expected
-
-
-def test_the_lazy_ask_never_reads_settings_or_the_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With the environment saying hosted and the flag unset, the refusal stays: the class obeys
-    what the builder passed, nothing else."""
-    monkeypatch.setenv("PA_MODEL_PROVIDER", "anthropic")
+    del provider  # the path no longer depends on the provider: that is the point
     db = tmp_path / "x.db"
-    lazy = LazyCliAsk(lambda: pytest.fail("built"), available=True, db_path=db)
+    api = ApiStub()
+    lazy = LazyCliAsk(
+        lambda: pytest.fail("built"),
+        available=True,
+        db_path=db,
+        harness=api,  # type: ignore[arg-type]  # a stub
+    )
     with instance_lock(db):
-        assert lazy.answer(QUESTION) == RUNNING_LINE
+        assert "14:00" in lazy.answer(QUESTION)
+    assert api.asked == [QUESTION]
 
 
-# --- the lock rule ----
-
-
-def test_hosted_with_the_run_lock_held_a_terminal_question_is_answered(
+def test_c1_lock_held_with_no_api_is_a_typed_refusal_never_a_model_or_a_turn(
     cli_of: Callable[..., tuple[Cli, World]],  # noqa: F811
 ) -> None:
     models = Models()
     cli, _ = cli_of(models)
-    ask = hosted_cli(cli)
-    lazy = LazyCliAsk(lambda: ask, available=True, db_path=cli.db, beside_run=True)
-    try:
-        with instance_lock(cli.db):  # what `john run` holds for as long as it runs
-            reply = lazy.answer(QUESTION)
-        assert reply != RUNNING_LINE and "14:00" in reply
-        assert models.kinds().count("ask") == 1
-        assert [row[0] for row in cli.turns()] == ["owner", "assistant"]
-    finally:
-        ask.close()
-
-
-def test_local_with_the_run_lock_held_the_refusal_is_unchanged(
-    cli_of: Callable[..., tuple[Cli, World]],  # noqa: F811
-) -> None:
-    models = Models()
-    cli, _ = cli_of(models)
-    lazy = LazyCliAsk(lambda: cli.ask, available=True, db_path=cli.db, beside_run=False)
+    lazy = LazyCliAsk(lambda: pytest.fail("built"), available=True, db_path=cli.db)
     with instance_lock(cli.db):
-        assert cli.say(QUESTION) == RUNNING_LINE  # the real CliAsk, local
-        assert lazy.answer(QUESTION) == RUNNING_LINE
+        with pytest.raises(PaError, match="not answering"):
+            lazy.answer(QUESTION)
+        ask = hosted_cli(cli)  # even a hosted CliAsk built by hand refuses: the backstop
+        try:
+            with pytest.raises(PaError, match="not answering"):
+                ask.answer(QUESTION)
+        finally:
+            ask.close()
     assert models.calls == [] and cli.turns() == []
-    assert RUNNING_LINE == "John AI is running, so ask on Telegram, or stop `john run` to ask here."
+
+
+def test_c2_the_memory_voice_never_calls_a_model_while_john_run_runs(
+    tmp_path: Path,
+) -> None:
+    from pa.cli.program import _memory_voice
+
+    called: list[int] = []
+
+    def factory(*_a: Any) -> Any:
+        called.append(1)
+        raise AssertionError("a model dependency was built")
+
+    db = tmp_path / "x.db"
+    values: dict[str, Any] = {
+        "data_dir": tmp_path,
+        "voice": "model",
+        "model_provider": ModelProvider.ANTHROPIC,
+    }
+    settings = Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue] - runtime-only
+    seams = ProgramSeams(ask_deps=factory)
+    say = _memory_voice(settings, OWNER, None, None, seams, db)  # type: ignore[arg-type]  # not used
+    assert say is not None
+    with instance_lock(db):
+        assert say("listing") is None  # code's listing is shown as written
+    assert called == []
+
+
+def test_c2_beside_run_and_the_running_line_are_gone_from_the_source_and_the_docs_say_so() -> None:
+    root = Path(__file__).resolve().parents[2]
+    for path in (root / "src" / "pa").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        assert "beside_run" not in text and "RUNNING_LINE" not in text, path
+        assert "stop `john run` to ask here" not in text, path
+    operations = (root / "docs" / "operations.md").read_text(encoding="utf-8")
+    assert "beside_run" not in operations and "answers free text beside" not in operations
+    assert "app API" in operations  # what the terminal does beside `john run`
 
 
 def test_two_hosted_terminal_sessions_still_take_turns(
@@ -139,12 +165,11 @@ def test_two_hosted_terminal_sessions_still_take_turns(
     cli, _ = cli_of(models)
     second = hosted_cli(cli)
     try:
-        with instance_lock(cli.db), instance_lock(model_lock_base(cli.db)):
-            # the first session is thinking (it holds john-model); the run lock is held too
+        with instance_lock(model_lock_base(cli.db)):
+            # the first session is thinking (it holds john-model); the terminal takes turns
             assert second.answer(QUESTION) == SESSION_BUSY_LINE
         assert models.calls == [] and cli.turns() == []
-        with instance_lock(cli.db):
-            assert "14:00" in second.answer(QUESTION)
+        assert "14:00" in second.answer(QUESTION)
     finally:
         second.close()
 
@@ -199,22 +224,15 @@ def _entry(
     return out.getvalue(), models
 
 
-def test_the_session_with_the_hosted_provider_answers_beside_run_and_never_says_telegram(
+@pytest.mark.parametrize("provider", ["anthropic", "ollama"])
+def test_c1_the_session_with_the_run_lock_held_says_the_app_is_off_and_calls_no_model(
     prepared: Prepared,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    provider: str,
 ) -> None:
-    text, models = _entry(prepared, monkeypatch, "anthropic", (QUESTION,))
-    assert "It is at 14:00" in text
-    assert "ask on Telegram" not in text and "Telegram is set up" not in text
-    assert models.kinds().count("ask") == 1
-
-
-def test_the_session_with_the_local_provider_refuses_beside_run(
-    prepared: Prepared,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    text, models = _entry(prepared, monkeypatch, "ollama", (QUESTION,))
-    assert "John AI is running, so ask on Telegram" in text
+    text, models = _entry(prepared, monkeypatch, provider, (QUESTION,))
+    assert "its app is off" in text  # the typed sentence, in both providers
+    assert "ask on Telegram" not in text and "stop `john run`" not in text
     assert models.calls == []
 
 
@@ -230,7 +248,7 @@ def test_the_free_text_gate_does_not_depend_on_the_run_lock(
         cli.world.vt.clock,
         RuntimeMode.FIXTURE,
         control_connection=CONTROL,
-        ask=LazyCliAsk(lambda: cli.ask, available=True, db_path=cli.db, beside_run=True),
+        ask=LazyCliAsk(lambda: cli.ask, available=True, db_path=cli.db),
     )
     with instance_lock(cli.db):
         assert channel.can_ask
@@ -333,7 +351,7 @@ async def test_the_run_process_saves_a_fact_from_a_terminal_turn_and_the_next_re
     cli = Cli(world)
     ask = hosted_cli(cli)
     try:
-        with instance_lock(cli.db):  # `john run` is up
+        with contextlib.nullcontext():  # the terminal's own process (no `john run` beside it)
             first = await anyio.to_thread.run_sync(ask.answer, "Hi, I am Sam.")
         assert first == "Nice to meet you, Sam."
         async with running(world.supervisor):
@@ -342,7 +360,7 @@ async def test_the_run_process_saves_a_fact_from_a_terminal_turn_and_the_next_re
             ("profile", "name", "model_from_message")
         ]
         assert len(mixed.facts_prompts) == 1 and "Hi, I am Sam." in mixed.facts_prompts[0]
-        with instance_lock(cli.db):
+        with contextlib.nullcontext():
             second = await anyio.to_thread.run_sync(ask.answer, "What next?")
         assert "Saved: The owner's name is Sam Example" in second
     finally:

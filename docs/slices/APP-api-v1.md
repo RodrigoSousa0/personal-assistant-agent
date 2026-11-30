@@ -1042,13 +1042,20 @@ activity line and the answer. There is never a second model user: `beside_run` i
 
 - Its questions are stored with `CLI_CHAT_ID`, so their interface is `terminal`: the reply is read
   in the terminal, and the stale apology goes only there (R2).
-- While `john run` runs, its commands go through the same chat route as its questions (R4, AD-38
-  H0 clarification 7). The bare pasted `/approve` command is accepted; an `/approve` line embedded
-  in other text is refused before it is stored (S5). The commands of R4's named exception 2 are
-  held as items here too (N5), and every `code` confirmation kind is confirmed with the app code,
-  which the terminal prints and reads back. The terminal never shows a confirmation-book code.
-- The terminal-only verbs, `reissue` and approving by ID with the code's last four characters stay
-  in the terminal's own process and never reach the API.
+- While `john run` runs, H2a sends questions, held items and approve and deny by ID through the
+  API; the other `/` commands stay in the terminal's own process until H1c (R4, AD-38 H0
+  clarification 7). The bare pasted `/approve` command is accepted by the route; an `/approve`
+  line embedded in other text is refused before it is stored (S5). Every `code` confirmation kind
+  is confirmed with the app code, which the terminal prints and reads back. The terminal never
+  shows a confirmation-book code. A terminal turn that read third-party text holds its changes
+  for the terminal (`asked_in: terminal`); a non-interactive terminal leaves them held.
+- The terminal sends the question as UTF-8 without `\u` escapes and checks the size first: four-byte
+  characters can pass 16 KiB (`413 invalid_input`).
+- The terminal-only verbs: `reissue`, the pasted three-value `/approve` line and every other `/`
+  command stay in the terminal's own process and never reach the API. While `john run` listens,
+  interactive `/approve <id-prefix>` and `/deny <id-prefix>` use the approval routes instead: the
+  terminal shows the card (label and preview), prints the app code and reads it back; it never
+  sees a nonce.
 - **When the API is unavailable**, the terminal says so in one typed sentence
   (`source_unavailable`), never a traceback and never a second model:
   - no `listening.json`, or a process ID in it that is not running;

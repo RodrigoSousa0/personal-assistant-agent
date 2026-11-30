@@ -710,6 +710,13 @@ def command_argument_hint(source_label: str | None) -> str:
     return source_label.lower()
 
 
+def _known_sentences() -> frozenset[str]:
+    from pa.appserver.auth import error_messages
+    from pa.cli.harness_client import CLIENT_SENTENCES
+
+    return CLIENT_SENTENCES | error_messages()
+
+
 def _reword_refusal(
     command: str,
     category: str | None,
@@ -717,6 +724,10 @@ def _reword_refusal(
     source_label: str | None,
     subject: str | None = None,
 ) -> Reply:
+    bare = message.removeprefix(f"{category}: ") if category else message  # `PaError`'s own prefix
+    if command == "ask" and bare in _known_sentences():
+        # H2a: the terminal's own sentence or one the app server can say, from closed tables.
+        return Reply(Marker.FAILED, bare, None, category)
     if command == "sites":
         # The service words its own refusals (a fixed sentence that never echoes the input); the
         # router's generic ones are replaced.

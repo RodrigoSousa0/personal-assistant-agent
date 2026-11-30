@@ -396,6 +396,22 @@ class LocalOwnerChannel:
         ask = self._ask
         return ask.confirm_pending() if isinstance(ask, ConfirmingAskPort) else []
 
+    def stop_waiting(self) -> None:
+        """Esc or Ctrl-C ended the wait: tell an ask path that waits on the app API."""
+        stop = getattr(self._ask, "stop_waiting", None)
+        if stop is not None:
+            stop()
+
+    def approve_by_id(self, action_id: str, *, deny: bool = False) -> str | None:
+        """Approve or deny through the running app (H2a); None: use the local path."""
+        found = getattr(self._ask, "approve", None)
+        return None if found is None else found(action_id, deny=deny)
+
+    def late_answers(self) -> list[str]:
+        """Answers of questions the owner stopped waiting for, read once."""
+        late = getattr(self._ask, "late_answers", None)
+        return [] if late is None else late()
+
     def _question(
         self, text: str, on_activity: Callable[[str, str | None], None] | None = None
     ) -> str:

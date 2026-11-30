@@ -17,13 +17,10 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import json
 import logging
-import os
 import socket
 import sys
 from collections.abc import Callable, Generator, Mapping
-from datetime import datetime
 from pathlib import Path
 
 import anyio
@@ -57,44 +54,22 @@ from pa.appserver.auth import (
 )
 from pa.appserver.chat import ChatDeps
 from pa.appserver.confirm import ConfirmDeps
+from pa.appserver.files import (
+    HOST,
+    listening_file,
+    login_file,
+    read_listening,
+    terminal_login_file,
+    write_listening,
+)
 from pa.appserver.views import ViewDeps
-from pa.connectors.whatsapp import write_private
 
 _LOG = logging.getLogger(__name__)
 
 MAX_CONNECTIONS = 64
 MAX_HEADER_BYTES = 16384
 BODY_TIMEOUT_S = 10.0  # the whole body must arrive within this; `create_app` can shorten it
-HOST = "127.0.0.1"  # a literal: no setting can name another address (APP-4 adds the LAN listener)
 STATIC_DIR = Path(__file__).with_name("static")
-
-
-def listening_file(data_dir: Path) -> Path:
-    """Written by `john run` once the socket is bound, removed when it stops: what `john app`
-    reads to know that the app is really there, and on which port."""
-    return data_dir / "app" / "listening.json"
-
-
-def write_listening(data_dir: Path, port: int, now: datetime) -> None:
-    document = {"port": port, "pid": os.getpid(), "bound_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
-    write_private(listening_file(data_dir), json.dumps(document))
-
-
-def read_listening(data_dir: Path) -> tuple[int, int] | None:
-    """`(port, pid)` from the file, or None for no file or anything damaged."""
-    try:
-        data = json.loads(listening_file(data_dir).read_text(encoding="utf-8"))
-        port, pid = data["port"], data["pid"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    if not isinstance(port, int) or not isinstance(pid, int) or isinstance(port, bool):
-        return None
-    return port, pid
-
-
-def login_file(data_dir: Path) -> Path:
-    """Where the one live login code is kept: the same place for `john run` and `john app`."""
-    return data_dir / "app" / "login.json"
 
 
 # The `Content-Type` of every file the build ships, written down so the answer never depends on
@@ -284,6 +259,7 @@ def create_app(
     chat: ChatDeps | None = None,
     confirm: ConfirmDeps | None = None,
     approve: ApprovalDeps | None = None,
+    terminal_logins: LoginCodes | None = None,
 ) -> Starlette:
     """The app. `deps` holds every read handle; `logins` and `sessions` the sign-in state."""
 
@@ -311,6 +287,7 @@ def create_app(
         chat=chat,
         confirm=confirm,
         approve=approve,
+        terminal_logins=terminal_logins,
     )
     routes.append(Route("/{path:path}", static, methods=["GET"]))
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})
@@ -460,5 +437,6 @@ __all__ = [
     "read_listening",
     "serve_app",
     "server_config",
+    "terminal_login_file",
     "write_listening",
 ]
