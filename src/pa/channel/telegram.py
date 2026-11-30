@@ -2358,7 +2358,7 @@ def conversation_services(
     return log, profile
 
 
-def _tools_service(
+def tools_service(
     store: Store,
     env: TelegramEnvironment,
     web_search: Callable[[], str | None] | None,
@@ -2410,6 +2410,7 @@ def build_telegram_channel(
     web_search: Callable[[], str | None] | None = None,
     registry: Callable[[], SourceRegistry | None] | None = None,
     skill_undos: SkillUndos | None = None,
+    tools: ToolsService | None = None,
 ) -> TelegramChannel:
     """Wire the router, handler, adapter, loop and poller for an existing store. The paired
     Telegram connection must be active.
@@ -2473,7 +2474,9 @@ def build_telegram_channel(
         conversation, profile = conversation_services(store, ctx, env.clock, connection_id)
         typing = TypingIndicator(client, binding.chat_id)
     languages = TransportLanguages()
-    tools = _tools_service(store, env, web_search, registry)
+    # `john run` passes the process-level service, so a pending disconnect outlives a channel
+    # reopen (H1b D12); the standalone runner has none and builds its own, as before.
+    tools = tools if tools is not None else tools_service(store, env, web_search, registry)
     taps = ButtonTapHandler(
         ctx=ctx,
         store=store,
@@ -2653,6 +2656,7 @@ def open_telegram_channel(
     web_search: Callable[[], str | None] | None = None,
     registry: Callable[[], SourceRegistry | None] | None = None,
     skill_undos: SkillUndos | None = None,
+    tools: ToolsService | None = None,
 ) -> TelegramChannel | None:
     """The owner channel for `pa run`: None when the keyring holds no pairing (the CLI stays the
     channel), otherwise the poller and adapter for the paired bot. Nothing is sent or polled
@@ -2681,6 +2685,7 @@ def open_telegram_channel(
             web_search=web_search,
             registry=registry,
             skill_undos=skill_undos,
+            tools=tools,
         )
     except BaseException:
         client.close()

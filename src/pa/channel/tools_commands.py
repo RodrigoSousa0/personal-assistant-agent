@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
@@ -41,7 +42,7 @@ from pa.ops.tools_catalog import (
     gather_inputs,
     source_key,
 )
-from pa.web.confirm import Binding
+from pa.web.confirm import Binding, HeldItem
 
 
 class ReplyShape(StrEnum):
@@ -387,10 +388,39 @@ class ToolsService:
     ) -> ToolsReply:
         """The No button: spend the code so the Yes button of the same request is dead too."""
         try:
-            self.actions.redeem(binding, code, count_wrong=not tapped)
+            self.actions.redeem(binding, code, count_wrong=not tapped, answer="no")
         except PaError:
             return ToolsReply(words.word("stale_request", language), ReplyShape.REFUSED)
         return ToolsReply(words.word("nothing_changed", language))
+
+    # --- the item layer: a request decided from any interface (H1b) ---
+
+    def held(
+        self, owner_id: str, now: datetime | None = None
+    ) -> tuple[HeldItem[DisconnectRequest], ...]:
+        """The owner's pending disconnect requests. The book lives in the process-level service
+        under `john run`, so a Telegram reopen does not lose it."""
+        return self.actions.held(owner_id, now)
+
+    def take(
+        self,
+        ctx: TrustedContext,
+        item_id: str,
+        digest: str,
+        *,
+        decider: str,
+        approve: bool = True,
+        language: str | None = None,
+    ) -> ToolsReply:
+        """Decide one pending request by its item ID. The request is removed first; a No stops
+        there, a Yes then disconnects through the same `_apply` a Telegram tap uses. Raises the
+        book's typed `PaError` for an unknown, expired or stale item."""
+        request = self.actions.take(
+            ctx.owner_id, item_id, digest, decider=decider, answer="yes" if approve else "no"
+        )
+        if not approve:
+            return ToolsReply(words.word("nothing_changed", language))
+        return self._apply(ctx, request, language)
 
     def _apply(
         self, ctx: TrustedContext, request: DisconnectRequest, language: str | None

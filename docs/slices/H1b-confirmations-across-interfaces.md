@@ -1111,6 +1111,141 @@ re-trace result.
 - `test_a_held_target_connection_is_refused_and_nothing_is_written` covers `connection_hold_refusal` for approve and deny.
 - Checks: contract file plus owner_authority 62 passed; integration `-k "approval or approve or confirm or gateway"` 484 passed; ruff check, ruff format --check and pyright clean.
 
+### H1b-A implementer report (slice/h1b-a-holds)
+
+- Slice / branch / base: H1b-A, `slice/h1b-a-holds`, base `728ca9c` (the integration tip after H5b).
+- Re-trace after H5b (E9): the lines that moved are small. `owner_router.py` grammar `:76-79` is
+  now `:78` (the `/approve` pattern) and `:311-314` is `:324` (`/sites confirm`); `inbound.py` `:500`
+  is `:505` and `:522` is `:527` (`:304` unchanged); `chat_tools.py` `hold_for_owner` is `:541` and
+  the `site_add` caller `:2073` (was `:2037-2047`); `local_channel.py` `:177-181` is `:180` (`:172`,
+  `:268`, `:278` unchanged); `runtime.py` `_answer` `:2546`, its no-outbound branch `:2615-2620`,
+  `_chat_turn`'s limits `:2965` (a few lines later than the brief); `edit_confirm.py` `NOTE_FORGET`
+  `:373`, `present_edit` `:462-466`, `web/confirm.py:99`, `app.py:894` and `:1016`,
+  `telegram.py` `_tools_service` `:2361` and its call `:2476` all as the brief says. `MemoryView`
+  takes no `held` yet (`memory_view.py` has no such argument; `forget_preview.py` has `Held` at
+  `:137`, the `held=` parameter at `:257`), which is H1b-C's hunk. H5b's record line is
+  `result_lines.source_stays_line`; the tapped forget now writes it.
+- Files changed: `src/pa/web/confirm.py` (the item layer), `src/pa/web/commands.py`,
+  `src/pa/channel/edit_confirm.py`, `src/pa/channel/skill_confirm.py`,
+  `src/pa/channel/workflow_switch.py`, `src/pa/channel/tools_commands.py`,
+  `src/pa/ops/source_admin.py`, `src/pa/app.py`, `src/pa/channel/telegram.py`,
+  `src/pa/ops/runtime.py`; tests `tests/unit/test_web_confirm.py` (appended),
+  `tests/integration/test_held_changes.py` (new); `docs/delivery/traceability.toml` (H1b lists
+  appended). `tap_handler.py`, `tap_support.py` and `chat_support.py` needed no edit.
+- Contracts consumed / changes requested: none to core, schema, `uv.lock`, policy or approvals.
+  Questions for the orchestrator are in "Limitations" below.
+- Acceptance evidence (item to test, all in `tests/integration/test_held_changes.py` unless named):
+  A1 `test_a1_an_edit_held_in_telegram_is_decided_by_owner_and_change_from_the_app`; A2
+  `test_a2_another_owners_id_or_this_id_under_another_owner_is_unknown_and_leaves_the_item` and
+  unit `test_take_refuses_another_owner_an_unknown_id_and_a_stale_digest_and_leaves_the_item`; A3
+  `test_a3_a_changed_edit_keeps_the_item_and_the_first_digest_and_notice_stop_working`,
+  `test_a3_two_step_changes_on_two_steps_of_one_task_are_two_items`,
+  `test_a3_a_new_task_is_one_item_per_title_and_two_kinds_on_one_target_are_two` and unit
+  `test_a_newer_proposal_of_the_same_subject_keeps_the_id_from_any_interface`; A4
+  `test_a4_a_task_that_moved_after_holding_changes_nothing_and_the_item_is_consumed`,
+  `test_a4_a_note_that_changed_after_holding_changes_nothing`; A5
+  `test_a5_a_telegram_redeem_and_a_take_on_one_item_apply_once_every_round`,
+  `test_a5_two_takes_on_one_item_apply_once_every_round` (50 rounds each, barrier) and the unit
+  races `test_a_redeem_and_a_take_race_has_one_winner_every_round`,
+  `test_two_takes_race_has_one_winner_every_round`; A6
+  `test_a6_the_item_is_removed_before_the_apply_so_a_fault_leaves_nothing_changed`; A7
+  `test_a7_a_no_writes_the_tombstone_and_changes_nothing`,
+  `test_a7_a_telegram_tap_leaves_a_telegram_tombstone` and unit
+  `test_tombstones_name_the_decider_and_answer_then_expire_with_the_item_plus_one_ttl`,
+  `test_tombstones_are_capped_at_a_thousand_oldest_dropped_first`; A8
+  `test_a8_a_tainted_loopback_app_turn_holds_its_edits_and_its_calendar_write` (includes the scan for
+  a book ID in every table and every log record); A9 `test_a9_a_lan_turn_and_a_terminal_api_turn_hold_nothing`
+  (both parametrised), `test_a9_a_telegram_turn_still_shows_its_edit_as_a_notice`; A10
+  `test_a10_a_site_code_from_an_app_turn_goes_nowhere` (an injected code source, scanned for in the
+  reply, every table and the log); A11 the five `test_a11_...` tests (refused send, `PaError` after
+  the hold, a proposal that is not ready, an unexpected fault that still raises, and the asked item
+  that stays); A12 `test_a12_a_disconnect_request_outlives_a_channel_reopen_under_john_run`; A13
+  `test_a13_the_standalone_runner_builds_its_own_service_and_works_within_one_channel` and
+  `test_a13_without_a_process_service_a_reopen_forgets_the_request_as_before`
+  (`LocalOwnerChannel` already builds its own `ToolsService` when none is passed, unchanged and
+  covered by `test_tools_area.py`); A14 unit
+  `test_the_cap_is_per_interface_so_the_app_cannot_evict_a_telegram_item` and
+  `test_a14_the_edit_cap_is_per_interface`; A15
+  `test_a15_five_wrong_typed_codes_in_telegram_void_app_held_site_items_too` and unit
+  `test_five_wrong_typed_codes_void_app_held_items_too`; A16
+  `test_a16_a_tapped_held_forget_writes_the_record_line_the_clean_forget_writes` and
+  `test_a16_a_note_with_no_offered_source_gets_no_record_line`; A17 the regression list below.
+  Also: the sites, disconnect and sweep seams (`test_a_site_proposal_is_taken_from_another_interface...`,
+  `test_a_site_no_from_the_app...`, `test_a_newer_site_proposal_from_another_interface_keeps_the_item_id`,
+  `test_a_site_removal_is_an_item_of_its_own...`, `test_a_disconnect_request_is_listed_and_decided_from_the_app`,
+  `test_a_disconnect_no_from_the_app_changes_nothing`,
+  `test_a_held_edit_whose_message_was_erased_or_whose_target_moved_is_swept`).
+- Mutation check: with `present_edit`'s discard disabled, four of the five A11 tests fail.
+- Commands run (real tails; one group at a time):
+  - new and changed tests: `uv run pytest tests/unit/test_web_confirm.py tests/integration/test_held_changes.py -q`
+    `64 passed in 28.60s`.
+  - the brief's regression list (20 files, `-p no:cacheprovider`): `575 passed in 454.10s`.
+  - `uv run pytest tests/integration -q -k "confirm or tap or held or sites or skill or workflow or tools or edit or disconnect or interface or turn_limits"`:
+    `1327 passed, 5421 deselected in 929.45s`.
+  - `uv run pytest tests/unit tests/policy -q`: `7448 passed, 140 skipped, 6 warnings in 298.70s`.
+  - `uv run ruff check .`: `All checks passed!`; `uv run ruff format --check .`:
+    `1171 files already formatted`; `uv run pyright`: `0 errors, 0 warnings, 0 informations`;
+    `tests/unit/test_traceability.py`: `3 passed`. `pyright --pythonplatform Windows` was not run.
+- Deliberate test and behaviour changes: none of the regression files changed. The Telegram change
+  is A3's replacement rule (a second held edit of one kind and target replaces the first, whose
+  buttons then answer No); no existing test pinned the old behaviour.
+- Failure cases covered: a code reused or replaced (A3, unit), another owner (A2), a stale digest
+  (A3, unit), a target moved (A4), two deciders at once (A5), a fault between removal and apply (A6),
+  a lan and a terminal turn (A9), a Telegram notice that failed (A11), the Telegram lockout reaching
+  app items (A15), erasure of the held text (the sweep test), no code or ID in tables or logs (A8, A10).
+- Limitations, assumptions, open questions:
+  1. **The per-kind sweep table is only partly here.** H1b-A adds the primitives (`HeldItem`,
+     `purge`, `held`) and the edit row (`edit_is_stale`, `ChatEdits.sweep`: message erased, target
+     gone, task, step or note revision moved). The `site`, `skill_undo` and `workflow_on` rows ("the
+     turn no longer exists") and the `source_disconnect` row ("the connection is gone") need the
+     desk (H1b-C, `held_changes.py`). A book item can carry a `turn_id`, but only edits fill it: the
+     `site_add` tool builds `SitesCaller(deps.ctx, env.control_chat_id)` in `chat_tools.py`
+     (model-facing file, forbidden), so a site item from a chat turn has no `turn_id` and, by the
+     table's last row, is kept until it expires. C1's "right `turn_id`" for a site item needs either
+     that `chat_tools.py` hunk or the desk reading it another way. Decision needed.
+  2. `take` raises `PERMISSION_DENIED` for an unknown or another owner's ID, `STALE_REVISION` for
+     another digest (the item stays), `APPROVAL_EXPIRED` for an expired one. The desk distinguishes
+     "decided" from "unknown" with `decided()` first. This choice was mine; C can map it.
+  3. The No answer is carried by an `answer` argument (`yes` or `no`) on `take` and `redeem`;
+     the Telegram `decline` paths of edits, workflow offers and disconnects pass `no`.
+  4. `SitesService.take_item(caller, item_id, digest, decider=..., approve=...)` takes a
+     `SitesCaller` (its ctx and binding) because `_apply` needs it; the desk builds one for the app
+     with `APP_CHAT_ID`. `ToolsService.take` and `ChatEdits.answer` do the take-then-apply the same
+     way; skill undo and workflow offers expose `take` only (the desk applies through
+     `SkillRegistry.remove_chat_skill` and `SkillListing.switch_on_offered`).
+  5. A held edit replaced by a newer proposal of the same kind and target also replaces the
+     binding and `asked_in` with the newer one's, so an app proposal can replace a Telegram one
+     (its Telegram buttons then answer No).
+  6. `present_edit` discards the item even when a replaced older proposal shared its ID, so a
+     failed second notice also removes the older held change (the owner asks again).
+  7. `_hold_without_a_channel` logs `interface_dropped` only for something dropped
+     unexpectedly; a loopback app turn's confirmations and a site proposal's private text are
+     dropped silently, as the brief says.
+  8. The held-change tests drive `ChatEdits.answer`, `SitesService.take_item` and
+     `ToolsService.take` directly; the app routes and the desk are H1b-C's.
+
+#### H1b-A review fixes (slice and security review: approve with patches)
+
+1. A held or tapped note forget now refuses with `SOURCE_UNAVAILABLE` ("run john doctor") when
+   `notes.records_forgets` is false, before any forget:
+   `test_a_held_note_forget_without_the_deletion_record_is_refused_on_the_tap_and_the_answer`.
+2. `discard(owner, item_id, digest)` removes only the proposal with that digest; `present_edit`
+   passes its own: `test_a_failed_first_notice_leaves_a_newer_proposal_that_reused_the_id`, unit
+   `test_a_discard_removes_only_the_proposal_with_that_digest`.
+3. A `shown` flag: `held` and `take` ignore an unshown item; `present_edit` holds with
+   `shown=False` and `mark_shown` (by digest) once `ASKED`; `hold` and the app hold are shown at
+   hold: `test_a_telegram_item_is_not_listed_while_its_notice_is_in_flight_and_a_failed_one_never_is`,
+   unit `test_an_unshown_item_is_neither_listed_nor_taken_until_it_is_marked_shown`.
+4. `Issued.code` and every `payload` (`_Entry`, `HeldItem`, `Redeemed`) are `repr=False`: unit
+   `test_no_repr_shows_a_code_or_the_held_payload` and the extended repr test.
+5. `test_the_runtime_gives_every_reopened_channel_the_one_process_tools_service` calls the real
+   `_runtime_parts` `owner_channel` factory twice and compares the loops' `ToolsService`.
+6. Traceability: `runtime.py`, `app.py` and `telegram.py` added; the stale clause trimmed.
+   `MAX_PENDING_PER_CHAT` stays (the existing unit tests import it). `_offered_sources` stays
+   duplicated in `edit_confirm.py` and `chat_tools.py`: sharing it needs a `chat_tools.py` edit.
+7. Accepted limit (F3): a newer proposal from another interface replaces the item for the same kind
+   and target (D11). The old Telegram buttons simply fail; the old code never applies the change.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

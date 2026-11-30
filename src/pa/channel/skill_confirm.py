@@ -16,7 +16,9 @@ forgets pending codes: the skill is still in `/skills`, where it can be turned o
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 from pa.channel.confirmations import clean_preview
 from pa.channel.edit_confirm import ChatEdits
@@ -27,7 +29,7 @@ from pa.core.clock import Clock
 from pa.core.models import TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.skills.registry import SkillRegistry
-from pa.web.confirm import Binding, ConfirmationBook
+from pa.web.confirm import Binding, ConfirmationBook, Decided, HeldItem, Redeemed
 
 SKILL_UNDO_PREFIX = "ku"  # button token = prefix + code, as the source buttons do
 SKILL_TOKEN_LENGTH = 2
@@ -99,6 +101,30 @@ class SkillUndos:
         return self._book.issue(
             binding, learned, digest=learned.digest(), subject=f"skill:{learned.name}"
         ).code
+
+    # --- the item layer: an undo decided from any interface (H1b) ---
+
+    def held(
+        self, owner_id: str, now: datetime | None = None
+    ) -> tuple[HeldItem[LearnedSkill], ...]:
+        return self._book.held(owner_id, now)
+
+    def take(
+        self, owner_id: str, item_id: str, digest: str, *, decider: str, answer: str = "yes"
+    ) -> Redeemed[LearnedSkill]:
+        """Decide one offered undo by its item ID; it is removed from the book first. The caller
+        then removes the skill through `SkillRegistry.remove_chat_skill`, after the same checks
+        `undo` makes (the skill still has the text John AI wrote)."""
+        return self._book.take(owner_id, item_id, digest, decider=decider, answer=answer)
+
+    def decided(self, owner_id: str, item_id: str) -> Decided | None:
+        return self._book.decided(owner_id, item_id)
+
+    def discard(self, owner_id: str, item_id: str, digest: str) -> bool:
+        return self._book.discard(owner_id, item_id, digest)
+
+    def purge(self, owner_id: str, drop: Callable[[HeldItem[LearnedSkill]], bool]) -> int:
+        return self._book.purge(owner_id, drop)
 
     def undo(
         self,

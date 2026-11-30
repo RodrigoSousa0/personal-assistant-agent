@@ -42,7 +42,9 @@ from pa.channel.telegram import (
     open_telegram_channel,
     run_telegram_command,
     telegram_connection_id,
+    tools_service,
 )
+from pa.channel.tools_commands import ToolsService
 from pa.cli.main import add_global_flags
 from pa.cli.parser import ProgramParser
 from pa.cli.program import (
@@ -898,6 +900,23 @@ def _runtime_parts(
             shared_sites.append(build_sites_service(store, clock, settings))
         return shared_sites[0]
 
+    # The Tools service, once for the process (AD-38 H1b, D12): its pending disconnect requests
+    # live in it, so they outlive a Telegram channel reopen and every interface sees the same
+    # list. The standalone `john telegram run` and the terminal keep building their own.
+    shared_tools: list[ToolsService] = []
+
+    def tools(store: Store) -> ToolsService:
+        if not shared_tools:
+            shared_tools.append(
+                tools_service(
+                    store,
+                    env,
+                    lambda: web_search_state(settings.web_search, secrets).value,
+                    lambda: registry,
+                )
+            )
+        return shared_tools[0]
+
     def web(store: Store) -> WebServices | None:
         if shared_web:
             return shared_web[0]
@@ -1091,6 +1110,7 @@ def _runtime_parts(
             web_search=lambda: web_search_state(settings.web_search, secrets).value,
             registry=lambda: registry,
             skill_undos=skill_undos,
+            tools=tools(store),
         ),
         # Presence only: tells "no bot token" from "no pairing" in the line `john run` prints.
         telegram_configured=lambda: env.secret_store().get(TOKEN_KEY) is not None,
