@@ -4,7 +4,8 @@
   November 2026 against what was built since (AD-36 to AD-38, H1b, H5a, H6): section 11 takes
   precedence over earlier sections where they differ. **Design adopted by Rodrigo on 30 November
   2026 as recommended:** Q1 as revised in section 11.1, Q2 (a draft from the first occurrence) and
-  Q3 as section 11.8 (build after the 6 December delivery). Not implemented.
+  Q3 changed by Rodrigo the same day: **everything is built before the 6 December delivery**
+  (section 11.8). Not implemented yet.
 - **Owner request (Rodrigo, 18 Nov 2026):** "Learned workflows should not be just for websites
   but for every type of action the user requests. John should create a workflow for every new
   action the user requests, like find this, do that etc." and "Compare with hermes, do more
@@ -381,8 +382,8 @@ confirmation code (AD-38 S2).
 C for the build, with this record kept. **Updated 30 Nov 2026 (section 11.8): C for the build; B
 stays the design.**
 
-**Questions for Rodrigo** (answered on 30 Nov 2026: Q1 as revised in section 11.1, Q2 yes, Q3 as
-section 11.8):
+**Questions for Rodrigo** (answered on 30 Nov 2026: Q1 as revised in section 11.1, Q2 yes, Q3: build
+everything before 6 December, section 11.8):
 
 - **Q1, switching on.** Should a `reads` workflow switch on by itself with an Undo, while a
   `changes` workflow needs one tap (recommended)? Or should every workflow need a tap?
@@ -516,6 +517,10 @@ Phase 1 needs new core records, a migration, role cards and deliberate policy-te
 integration-owner work, while H6-c, H1c, H2a, H2b, H3 and the APP-7 redesign are still open six days
 before the 6 December delivery. Recommendation: build after the delivery (option C), keeping this
 record as the design the report describes. Rodrigo may still choose phase 1 earlier.
+
+**Decided by Rodrigo, 30 Nov 2026:** "Everything needs to be built before the 6th of december."
+Both phases (D7.6a to D7.6e) are built before the delivery, in the order of section 10, with the
+usual slice cycle (brief, implementation by subagents, review, integration gate).
 
 ### 11.9 Applied on adoption (30 Nov 2026)
 
