@@ -1,4 +1,4 @@
-import { ListChecks, Search, ShieldCheck } from "lucide-react"
+import { ListChecks, MessageCircle, MousePointerClick, Search, ShieldCheck } from "lucide-react"
 import { useState } from "react"
 import type { Task } from "@/api/types"
 import { TaskActions } from "@/components/TaskActions"
@@ -10,6 +10,7 @@ import { formatDue } from "@/lib/format"
 import { useLayout } from "@/lib/layout"
 import { hrefFor } from "@/lib/route"
 import { groupTasks, type GroupName } from "@/lib/today"
+import { useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
 import { kindLabel, stateLabel, TaskDetail } from "./TaskDetail"
 
@@ -39,7 +40,9 @@ function Facts({ task }: { task: Task }) {
   return (
     <span className="hy-meta flex flex-wrap items-center gap-x-2 gap-y-1">
       <span>{formatDue(task, zone, language, t)}</span>
-      <span className="font-mono">{task.handle}</span>
+      <span className="font-mono" translate="no">
+        {task.handle}
+      </span>
       <span>{kindLabel(t, task.kind)}</span>
       {badged.has(task.state) ? <Badge tone={task.state === "blocked" ? "danger" : "warning"}>{stateLabel(t, task.state)}</Badge> : null}
       {task.prepared ? <Badge tone="info">{t("prepared")}</Badge> : null}
@@ -50,15 +53,19 @@ function Facts({ task }: { task: Task }) {
 function TaskRow({ task, selected, hintId }: { task: Task; selected: boolean; hintId: string }) {
   return (
     <li
-      className="hy-glass hy-glass--2 hy-stack gap-2 rounded-lg p-3 aria-[current=true]:outline-2 aria-[current=true]:outline-accent"
+      className="hy-list__row john-row flex-wrap items-center gap-x-4 gap-y-2 md:px-5"
       aria-current={selected ? "true" : undefined}
       data-testid="task-row"
     >
-      <a href={hrefFor("tasks", task.id)} className="hy-label text-base leading-snug break-words underline-offset-4 hover:underline">
-        <Text value={task.title} />
-      </a>
-      <Facts task={task} />
-      <TaskActions task={task} describedBy={hintId} />
+      <div className="hy-stack min-w-0 flex-1 basis-56 gap-1">
+        <a href={hrefFor("tasks", task.id)} className="john-row__title">
+          <Text value={task.title} />
+        </a>
+        <Facts task={task} />
+      </div>
+      <div className="john-row__actions">
+        <TaskActions task={task} describedBy={hintId} />
+      </div>
     </li>
   )
 }
@@ -67,6 +74,7 @@ function Body(props: { selected: string | null }) {
   const { t } = useI18n()
   const { tasks, today, inbox, lan } = useApp()
   const { features } = useFeatures()
+  const chat = useChat()
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<Filter>("all")
   const hintId = "tasks-commands-line"
@@ -75,7 +83,21 @@ function Body(props: { selected: string | null }) {
     <DataView
       resource={tasks}
       isEmpty={(d) => d.tasks.length === 0 && (inbox.data?.items.length ?? 0) === 0}
-      empty={<EmptyState icon={ListChecks} title={t("tasksEmptyTitle")} body={t("tasksEmptyBody")} />}
+      empty={
+        <EmptyState icon={ListChecks} title={t("tasksEmptyTitle")} body={t("tasksEmptyBody")}>
+          <button
+            type="button"
+            className="hy-btn min-h-12 md:min-h-10"
+            onClick={() => {
+              chat.requestFocus()
+              window.location.hash = hrefFor("chat")
+            }}
+          >
+            <MessageCircle aria-hidden="true" />
+            {t("tasksEmptyAction")}
+          </button>
+        </EmptyState>
+      }
     >
       {(data) => {
         const needle = query.trim().toLowerCase()
@@ -89,50 +111,63 @@ function Body(props: { selected: string | null }) {
         const actionable = data.tasks.find((task) => task.state !== "proposed") ?? data.tasks[0]
         return (
           <>
-            <div className="hy-glass hy-glass--card hy-pad--sm hy-stack gap-3 md:p-5">
-              <div className="hy-search">
-                <Search aria-hidden="true" />
-                <input
-                  className="hy-input h-12 w-full md:h-10"
-                  type="search"
-                  aria-label={t("tasksSearch")}
-                  placeholder={t("tasksSearch")}
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                />
+            <div className="hy-glass hy-glass--card hy-stack gap-3 p-4 md:p-5">
+              <div className="hy-stack gap-1.5">
+                <label className="hy-label text-ink-muted" htmlFor="tasks-search">
+                  {t("tasksSearch")}
+                </label>
+                <div className="hy-search">
+                  <Search aria-hidden="true" />
+                  <input
+                    id="tasks-search"
+                    className="hy-input h-12 w-full md:h-11"
+                    type="search"
+                    placeholder={t("tasksSearchHint")}
+                    autoComplete="off"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                  />
+                </div>
               </div>
-              <div className="hy-row gap-2" role="group" aria-label={t("tasksFilter")}>
-                {filters.map((f) => (
-                  <button key={f.id} type="button" className="hy-chip min-h-12 md:min-h-9" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
-                    {t(f.label)}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="hy-label text-ink-muted" id="tasks-filter">
+                  {t("tasksFilter")}
+                </span>
+                <div className="hy-row gap-2" role="group" aria-labelledby="tasks-filter">
+                  {filters.map((f) => (
+                    <button key={f.id} type="button" className="hy-chip min-h-12 min-w-12 justify-center md:min-h-9" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
+                      {t(f.label)}
+                    </button>
+                  ))}
+                </div>
               </div>
+              {lan ? <Waiting feature="lan" /> : actionable && features.commands !== "on" ? <Waiting feature="commands" handle={actionable.handle} id={hintId} /> : null}
             </div>
-            {lan ? <Waiting feature="lan" /> : actionable && features.commands !== "on" ? <Waiting feature="commands" handle={actionable.handle} id={hintId} /> : null}
             {groups.length === 0 ? (
               <EmptyState icon={Search} title={t("noResultsTitle", { q: query.trim() })} body={t("noResultsBody")}>
-                <button type="button" className="hy-btn min-h-12 md:min-h-0" onClick={() => { setQuery(""); setFilter("all") }}>
+                <button type="button" className="hy-btn min-h-12 md:min-h-10" onClick={() => { setQuery(""); setFilter("all") }}>
                   {t("clearSearch")}
                 </button>
               </EmptyState>
             ) : null}
             {groups.map((group) => (
-              <section key={group.name} className="hy-stack gap-2" aria-labelledby={`tg-${group.name}`} data-group={group.name}>
-                <h2 className="hy-cells__title flex items-center gap-2" id={`tg-${group.name}`}>
-                  {t(headings[group.name])}
-                  <span className="hy-meta hy-num">{group.tasks.length + group.approvals.length}</span>
-                </h2>
-                <ul className="hy-stack gap-2">
+              <section key={group.name} className="hy-glass hy-glass--card john-panel" aria-labelledby={`tg-${group.name}`} data-group={group.name}>
+                <div className="px-4 pt-4 pb-3 md:px-5">
+                  <h2 className="hy-title john-section-title" id={`tg-${group.name}`}>
+                    <span className="min-w-0">{t(headings[group.name])}</span>
+                    <span className="john-count">{group.tasks.length + group.approvals.length}</span>
+                  </h2>
+                </div>
+                <ul className="hy-list">
                   {group.approvals.map((approval) => (
-                    <li key={approval.id} className="hy-glass hy-glass--2 hy-cell gap-3 rounded-lg p-3" data-testid="approval-row">
+                    <li key={approval.id} className="hy-list__row john-row items-center gap-3 md:px-5" data-testid="approval-row">
                       <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
                         <ShieldCheck />
                       </span>
-                      <span className="hy-grow min-w-0 break-words">
+                      <span className="john-row__title min-w-0 flex-1">
                         <Text value={approval.preview} />
                       </span>
-                      <a href={hrefFor("today")} className="hy-btn hy-btn--sm min-h-12 md:min-h-0">
+                      <a href={hrefFor("today")} className="hy-btn hy-btn--sm john-row__actions min-h-12 md:min-h-9">
                         {t("review")}
                       </a>
                     </li>
@@ -150,7 +185,26 @@ function Body(props: { selected: string | null }) {
   )
 }
 
-/** Studio's grouped list, with the detail in a panel beside it on a desktop and pushed on a phone. */
+/** The desktop detail pane with nothing picked yet: it holds its place, so picking a task never
+ * reflows the list, and it says what will appear. */
+function PickATask() {
+  const { t } = useI18n()
+  return (
+    <div className="hy-stack items-start gap-3 py-2">
+      <span className="hy-empty__icon" aria-hidden="true">
+        <MousePointerClick />
+      </span>
+      <p className="hy-secondary max-w-[40ch] text-pretty">{t("pickTask")}</p>
+    </div>
+  )
+}
+
+/**
+ * Studio's grouped list (VectorLab Split Pane). On a desktop the detail pane is always there beside
+ * the list, so choosing a task updates the pane and never moves the list; the pane slides in its
+ * new task (Hyaline Sheet, opacity only under reduced motion). On a phone and a tablet a task is a
+ * pushed screen with a way back.
+ */
 export function TasksScreen({ selected }: { selected: string | null }) {
   const { t } = useI18n()
   const layout = useLayout()
@@ -158,19 +212,32 @@ export function TasksScreen({ selected }: { selected: string | null }) {
 
   if (selected && !wide) return <TaskDetail id={selected} onPhone />
 
-  return (
-    <div className={wide && selected ? "grid items-start gap-4 grid-cols-[minmax(0,1fr)_420px]" : undefined}>
+  if (!wide) {
+    return (
       <div className="hy-stack min-w-0 gap-4">
         <Body selected={selected} />
       </div>
-      {wide && selected ? (
+    )
+  }
+
+  return (
+    <div className="grid items-start gap-4 grid-cols-[minmax(0,1fr)_minmax(340px,440px)] xl:grid-cols-[minmax(0,1fr)_480px]">
+      <div className="hy-stack min-w-0 gap-4">
+        <Body selected={selected} />
+      </div>
+      {selected ? (
         <aside
+          key={selected}
           aria-label={t("task")}
-          className="hy-glass hy-glass--card hy-pad sticky top-6 max-h-[calc(100dvh-3rem)] overflow-y-auto"
+          className="hy-glass hy-glass--card john-sheet-in sticky top-6 max-h-[calc(100dvh-3rem)] overflow-y-auto p-5 md:p-6"
         >
           <TaskDetail id={selected} onPhone={false} />
         </aside>
-      ) : null}
+      ) : (
+        <div className="hy-glass hy-glass--card sticky top-6 p-5 md:p-6" data-testid="detail-empty">
+          <PickATask />
+        </div>
+      )}
     </div>
   )
 }

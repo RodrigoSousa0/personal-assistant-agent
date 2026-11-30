@@ -187,7 +187,7 @@ export function Palette(props: { onClose: () => void; opener: Element | null }) 
             }}
             onKeyDown={onInputKey}
           />
-          <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm" onClick={onClose}>
+          <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-11 md:min-h-8" onClick={onClose}>
             {t("close")}
           </button>
         </div>

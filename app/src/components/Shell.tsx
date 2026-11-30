@@ -29,13 +29,15 @@ export function Shell({ children }: { children: ReactNode }) {
   const attention = needs ?? 0
   // A pushed screen (a More page, a task on a phone) has its own heading and a way back.
   const hideTitle = route.sub !== null && (route.place === "more" || (route.place === "tasks" && layout !== "desktop"))
+  // Chat fills the screen so its composer is always in view; the other places scroll as pages.
+  const chat = route.place === "chat"
 
   const content = (
     <motion.main
       key={route.place}
       id="main"
       tabIndex={-1}
-      className="hy-stack min-w-0 gap-4 outline-none"
+      className={`hy-stack min-w-0 gap-4 outline-none${chat ? " john-chat-main" : ""}`}
       {...materialise}
     >
       <Header place={route.place} hideTitle={hideTitle} />
@@ -49,7 +51,7 @@ export function Shell({ children }: { children: ReactNode }) {
       data-layout={layout}
       data-motion="user"
       data-reduced-motion={String(Boolean(reduced))}
-      className="hy-backdrop min-h-dvh w-full max-w-full overflow-x-hidden bg-[url(/hyaline/backdrops/dusk-grid.svg)] bg-cover bg-fixed text-ink day:bg-[url(/hyaline/backdrops/day-grid.svg)]"
+      className="hy-backdrop john-field min-h-dvh w-full max-w-full overflow-x-hidden text-ink"
     >
       <a
         href="#main"
@@ -64,7 +66,9 @@ export function Shell({ children }: { children: ReactNode }) {
               <span className="hy-sidebar__mark" aria-hidden="true">
                 J
               </span>
-              <p className="hy-label">{t("appName")}</p>
+              <p className="hy-label" translate="no">
+                {t("appName")}
+              </p>
             </div>
             <nav className="hy-sidebar__group" aria-label={t("main")}>
               {places.map(({ place, label, icon: Icon }) => (
@@ -86,7 +90,7 @@ export function Shell({ children }: { children: ReactNode }) {
           <div className="min-w-0 pt-2">{content}</div>
         </div>
       ) : (
-        <div className="mx-auto w-full max-w-[1280px] px-4 pt-4 pb-32 md:px-6">
+        <div className={`mx-auto w-full max-w-[1280px] px-4 pt-4 md:px-6 ${chat ? (layout === "phone" ? "pb-24" : "pb-6") : "pb-32"}`}>
           {layout === "tablet" ? (
             <nav className="hy-glass hy-nav mb-6 w-fit max-w-full" aria-label={t("main")}>
               {places.map(({ place, label, icon: Icon }) => (

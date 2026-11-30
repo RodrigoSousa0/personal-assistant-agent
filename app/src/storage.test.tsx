@@ -93,7 +93,7 @@ describe("storage", () => {
     // Actions: a command, a question, a held change, an approval's code.
     window.location.hash = "#/tasks"
     await screen.findByText("Pay the electricity bill")
-    fireEvent.click(screen.getAllByRole("button", { name: "Done" })[0] as HTMLElement)
+    fireEvent.click(screen.getAllByRole("button", { name: "Mark done" })[0] as HTMLElement)
     window.location.hash = "#/chat"
     const box = await screen.findByRole("textbox", { name: "Message John" })
     await waitFor(() => expect(box).toBeEnabled())

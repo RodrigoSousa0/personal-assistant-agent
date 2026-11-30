@@ -118,6 +118,6 @@ describe("the detail", () => {
     mockApi({ "/tasks/obl_bill01": ok(detail) })
     renderApp("#/tasks/obl_bill01")
     await screen.findByRole("heading", { level: 2, name: "Pay the electricity bill" })
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull()
   })
 })

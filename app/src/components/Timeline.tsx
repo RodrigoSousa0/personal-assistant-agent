@@ -3,6 +3,7 @@ import { dayFraction, dayWindow, isInstant, zonedTime } from "@/lib/dayTime"
 import { formatTime } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
 import type { Inbox, Task, Today } from "@/api/types"
+import { SectionTitle } from "./ui"
 
 interface Mark {
   key: string
@@ -11,9 +12,11 @@ interface Mark {
   label: string | null
 }
 
+// The kind is carried by shape first (circle, square, diamond) and by colour second, and the list
+// below says it in words, so nothing depends on the picture or on colour.
 const shapes = {
-  calendar: "rounded-full bg-accent",
-  task: "rounded-[3px] bg-warning",
+  calendar: "rounded-full bg-info",
+  task: "rounded-xs bg-warning",
   approval: "rotate-45 rounded-[2px] bg-danger",
 } as const
 
@@ -39,8 +42,8 @@ const kindKeys = { calendar: "markCalendar", task: "markTask", approval: "markAp
 
 /**
  * "Today at a glance": the owner's day from 00:00 to 24:00 in their zone (25 hours on 25 Oct 2026,
- * 23 on 29 Mar 2026), a "now" marker, and a mark per item. The shape and colour carry the kind,
- * and the same items are listed below as text, so nothing depends on the picture.
+ * 23 on 29 Mar 2026), a "now" marker, and a mark per item. The same items are listed below as text,
+ * so the picture is a summary and never the only place a fact is shown.
  */
 export function Timeline(props: { date: string; zone: string; marks: Mark[] }) {
   const { t, language } = useI18n()
@@ -53,23 +56,22 @@ export function Timeline(props: { date: string; zone: string; marks: Mark[] }) {
   const here = place(now)
   const todays = props.marks.filter((m) => place(m.at) !== null)
   return (
-    <section className="hy-glass hy-glass--card hy-pad--sm hy-stack gap-3 md:p-5" aria-labelledby="glance-title">
-      <h2 className="hy-title" id="glance-title">
-        {t("glance")}
-      </h2>
-      <div className="relative h-12" data-testid="timeline" data-hours={win.hours}>
-        <div className="absolute inset-x-0 top-5 h-0.5 rounded bg-line" />
+    <section className="hy-glass hy-glass--card hy-stack gap-3 p-4 md:p-5" aria-labelledby="glance-title">
+      <SectionTitle id="glance-title">{t("glance")}</SectionTitle>
+      <div className="relative mx-1 h-11" data-testid="timeline" data-hours={win.hours}>
+        <div className="absolute inset-x-0 top-[13px] h-0.5 rounded-full bg-line" />
         {[0, 6, 12, 18].map((hour) => {
           const at = hour === 0 ? win.start : zonedTime(props.date, hour, props.zone)
           return (
-            <span key={hour} className="hy-meta absolute top-8 -translate-x-1/2" style={{ left: `${place(at) ?? 0}%` }} aria-hidden="true">
-              {String(hour).padStart(2, "0")}
+            <span key={hour} className="absolute top-[13px] flex -translate-x-1/2 flex-col items-center" style={{ left: `${place(at) ?? 0}%` }} aria-hidden="true">
+              <span className="h-1.5 w-px bg-[var(--line-strong)]" />
+              <span className="hy-meta mt-1 font-mono">{String(hour).padStart(2, "0")}</span>
             </span>
           )
         })}
         {here !== null ? (
           <span
-            className="absolute top-2 h-6 w-0.5 bg-ink"
+            className="absolute top-0.5 h-6 w-0.5 -translate-x-1/2 rounded-full bg-ink"
             style={{ left: `${here}%` }}
             data-testid="now-marker"
             title={t("now")}
@@ -81,7 +83,7 @@ export function Timeline(props: { date: string; zone: string; marks: Mark[] }) {
             key={mark.key}
             data-testid="mark"
             data-kind={mark.kind}
-            className={`absolute top-[14px] size-3 -translate-x-1/2 ${shapes[mark.kind]}`}
+            className={`absolute top-2 size-3 -translate-x-1/2 ring-2 ring-[var(--surface)] ${shapes[mark.kind]}`}
             style={{ left: `${place(mark.at)}%` }}
             aria-hidden="true"
           />
@@ -90,12 +92,12 @@ export function Timeline(props: { date: string; zone: string; marks: Mark[] }) {
       {todays.length === 0 ? (
         <p className="hy-secondary text-ink-muted">{t("glanceEmpty")}</p>
       ) : (
-        <ul className="hy-stack gap-1" aria-label={t("glance")}>
+        <ul className="hy-stack gap-2 border-t border-line pt-3" aria-label={t("glance")}>
           {todays.map((mark) => (
-            <li key={mark.key} className="hy-secondary flex gap-3 text-ink">
-              <span className="hy-num w-12 shrink-0">{formatTime(mark.at.toISOString(), props.zone, language)}</span>
-              <span className="min-w-0 break-words">{mark.label ?? t("hidden")}</span>
-              <span className="hy-meta ml-auto shrink-0">{t(kindKeys[mark.kind])}</span>
+            <li key={mark.key} className="flex items-baseline gap-3 text-sm text-ink">
+              <span className="hy-num w-11 shrink-0 font-mono text-ink-muted">{formatTime(mark.at.toISOString(), props.zone, language)}</span>
+              <span className="min-w-0 flex-1 break-words">{mark.label ?? t("hidden")}</span>
+              <span className="hy-meta shrink-0">{t(kindKeys[mark.kind])}</span>
             </li>
           ))}
         </ul>

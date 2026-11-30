@@ -16,7 +16,7 @@ import type { Agents, AgentRun, Source, Sources, Status, StatusRow } from "@/api
 import { useResource } from "@/api/useResource"
 import { searchHint } from "@/components/Header"
 import { Waiting } from "@/components/Waiting"
-import { Badge, DataView, EmptyState, PageTitle } from "@/components/ui"
+import { Badge, DataView, EmptyState, PageTitle, Tip } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
@@ -36,7 +36,7 @@ const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
 function Back() {
   const { t } = useI18n()
   return (
-    <a href={hrefFor("more")} className="hy-btn min-h-12 w-fit md:min-h-0">
+    <a href={hrefFor("more")} className="hy-btn hy-btn--ghost -ml-2 min-h-12 w-fit px-2 md:min-h-10">
       <ArrowLeft aria-hidden="true" />
       {t("more")}
     </a>
@@ -117,7 +117,16 @@ function SourcesScreen() {
       <DataView
         resource={resource}
         isEmpty={(d) => d.sources.length === 0}
-        empty={<EmptyState icon={Plug} title={t("sourcesEmptyTitle")} body={t("sourcesEmptyBody")} />}
+        empty={
+          <EmptyState icon={Plug} title={t("sourcesEmptyTitle")} body={t("sourcesEmptyBody")}>
+            <p className="hy-secondary text-ink">
+              {t("sourcesEmptyHow")}{" "}
+              <code className="hy-kbd font-mono" translate="no">
+                john onboard
+              </code>
+            </p>
+          </EmptyState>
+        }
       >
         {(data) => {
           const ok = data.sources.filter((s) => s.state === "ok").length
@@ -194,19 +203,21 @@ function CopyButton({ text }: { text: string }) {
   const toasts = useToasts()
   if (!canCopy()) return null
   return (
-    <button
-      type="button"
-      className="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm"
-      aria-label={t("copyCommand")}
-      onClick={() => {
-        navigator.clipboard.writeText(text).then(
-          () => toasts.push({ text: t("copied") }),
-          () => undefined,
-        )
-      }}
-    >
-      <Copy aria-hidden="true" />
-    </button>
+    <Tip label={t("copyCommand")}>
+      <button
+        type="button"
+        className="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-11 md:size-8"
+        aria-label={t("copyCommand")}
+        onClick={() => {
+          navigator.clipboard.writeText(text).then(
+            () => toasts.push({ text: t("copied") }),
+            () => undefined,
+          )
+        }}
+      >
+        <Copy aria-hidden="true" />
+      </button>
+    </Tip>
   )
 }
 
@@ -216,7 +227,7 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
   if (rows.length === 0) return null
   return (
     <section className="hy-stack gap-2" aria-label={title}>
-      <h3 className="hy-label text-ink-muted">{title}</h3>
+      <h3 className="john-subhead">{title}</h3>
       <ul className="hy-list">
         {rows.map((row, index) => {
           const area = lookup(areaKeys, row.area)
@@ -232,7 +243,11 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
                 <span>{code ? t(code) : row.code}</span>
                 {row.fix.map((fix, i) => (
                   <span key={i} className="hy-secondary mt-1 flex flex-wrap items-center gap-2 text-ink">
-                    {fix.command ? <code className="hy-kbd font-mono">{fix.command}</code> : null}
+                    {fix.command ? (
+                      <code className="hy-kbd font-mono" translate="no">
+                        {fix.command}
+                      </code>
+                    ) : null}
                     {fix.command ? <CopyButton text={fix.command} /> : null}
                     {fix.note ? <span>{fix.note}</span> : null}
                   </span>
@@ -306,9 +321,12 @@ function BrowserScreen() {
         <p className="hy-meta">{t("browserNothing")}</p>
         <hr className="hy-divider" />
         <p className="hy-secondary">
-          {t("browserForget")} <code className="hy-kbd font-mono">/forget chat</code>
+          {t("browserForget")}{" "}
+          <code className="hy-kbd font-mono" translate="no">
+            /forget chat
+          </code>
         </p>
-        <button type="button" className="hy-btn hy-btn--danger min-h-12 w-fit md:min-h-0" onClick={() => void signOut(true)}>
+        <button type="button" className="hy-btn hy-btn--danger min-h-12 w-fit md:min-h-10" onClick={() => void signOut(true)}>
           {t("signOutClear")}
         </button>
       </section>
@@ -378,7 +396,7 @@ function RunRow({ run }: { run: AgentRun }) {
         {run.task_id ? (
           <>
             <br />
-            <a href={hrefFor("tasks", run.task_id)} className="hy-secondary underline underline-offset-4">
+            <a href={hrefFor("tasks", run.task_id)} className="hy-secondary inline-flex min-h-11 items-center underline underline-offset-4 md:min-h-0">
               {t("openTask")}
             </a>
           </>
@@ -428,13 +446,19 @@ function AgentsScreen() {
   )
 }
 
-function Row(props: { id: string; title: string; hint?: string; children: ReactNode }) {
+function Row(props: { id: string; title: string; hint?: string; control?: string; children: ReactNode }) {
   return (
-    <div className="hy-section__row">
-      <div>
-        <p className="hy-label" id={props.id}>
-          {props.title}
-        </p>
+    <div className="hy-section__row flex-wrap">
+      <div className="min-w-0">
+        {props.control ? (
+          <label className="hy-label" id={props.id} htmlFor={props.control}>
+            {props.title}
+          </label>
+        ) : (
+          <p className="hy-label" id={props.id}>
+            {props.title}
+          </p>
+        )}
         {props.hint ? <p className="hy-meta">{props.hint}</p> : null}
       </div>
       {props.children}
@@ -456,7 +480,7 @@ function SettingsScreen() {
               <button
                 key={value}
                 type="button"
-                className="hy-chip min-h-12 md:min-h-9"
+                className="hy-chip min-h-12 min-w-16 justify-center md:min-h-9"
                 aria-pressed={theme === value}
                 onClick={() => setTheme(value)}
               >
@@ -466,8 +490,9 @@ function SettingsScreen() {
           </div>
         </Row>
         <hr className="hy-divider" />
-        <Row id="set-solid" title={t("solidSurfaces")} hint={t("solidHint")}>
+        <Row id="set-solid" title={t("solidSurfaces")} hint={t("solidHint")} control="set-solid-switch">
           <button
+            id="set-solid-switch"
             type="button"
             role="switch"
             className="hy-switch"
@@ -478,7 +503,7 @@ function SettingsScreen() {
         </Row>
         <hr className="hy-divider" />
         <Row id="set-out" title={t("signOut")} hint={t("signOutHint")}>
-          <button type="button" className="hy-btn hy-btn--danger min-h-12 md:min-h-0" onClick={() => void signOut(false)}>
+          <button type="button" className="hy-btn hy-btn--danger min-h-12 md:min-h-10" onClick={() => void signOut(false)}>
             {t("signOut")}
           </button>
         </Row>
