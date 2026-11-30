@@ -22,7 +22,9 @@ recorded account stay, so signing in again is one step.
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from pa.connectors.google_auth import GRANTED_SCOPES_KEY, REFRESH_TOKEN_KEY
@@ -32,9 +34,10 @@ from pa.core.ids import ConnectionId
 from pa.core.models import ConnectionState, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
+from pa.memory.conversation import interface_of
 from pa.ops.secrets import SecretStore
 from pa.ops.tools_catalog import ACCOUNTS
-from pa.web.confirm import Binding, ConfirmationBook, Issued
+from pa.web.confirm import Binding, ConfirmationBook, Decided, HeldItem, Issued
 
 GOOGLE_PROVIDERS = ("gmail", "google_calendar")
 # Shipped skills that stop working without a source. No shipped skill reads a connection today
@@ -97,14 +100,43 @@ class SourceActions:
         working."""
         wanted = self.find(ctx, key)
         issued = self._book.issue(
-            binding, wanted, digest=f"disconnect:{key}", subject=f"disconnect:{key}"
+            binding,
+            wanted,
+            digest=f"disconnect:{key}",
+            subject=f"disconnect:{key}",
+            asked_in=interface_of(binding.chat_ref),
         )
         return issued, wanted.label
 
-    def redeem(self, binding: Binding, code: str, *, count_wrong: bool = True) -> DisconnectRequest:
+    def redeem(
+        self, binding: Binding, code: str, *, count_wrong: bool = True, answer: str = "yes"
+    ) -> DisconnectRequest:
         """Consume a code from this chat. `permission_denied` for anything that is not a live code
         of this chat, `approval_expired` for one that ran out, `rate_limited` while locked."""
-        return self._book.redeem(binding, code, count_wrong=count_wrong).payload
+        return self._book.redeem(binding, code, count_wrong=count_wrong, answer=answer).payload
+
+    # --- the item layer: a request decided from any interface (H1b) ---
+
+    def held(
+        self, owner_id: str, now: datetime | None = None
+    ) -> tuple[HeldItem[DisconnectRequest], ...]:
+        return self._book.held(owner_id, now)
+
+    def take(
+        self, owner_id: str, item_id: str, digest: str, *, decider: str, answer: str = "yes"
+    ) -> DisconnectRequest:
+        """Decide one request by its item ID (bound to the owner and the digest `disconnect:{key}`);
+        it is removed from the book first. The caller then calls `disconnect`."""
+        return self._book.take(owner_id, item_id, digest, decider=decider, answer=answer).payload
+
+    def decided(self, owner_id: str, item_id: str) -> Decided | None:
+        return self._book.decided(owner_id, item_id)
+
+    def discard(self, owner_id: str, item_id: str) -> bool:
+        return self._book.discard(owner_id, item_id)
+
+    def purge(self, owner_id: str, drop: Callable[[HeldItem[DisconnectRequest]], bool]) -> int:
+        return self._book.purge(owner_id, drop)
 
     # --- the effect ---------------------------------------------------------------------------
 

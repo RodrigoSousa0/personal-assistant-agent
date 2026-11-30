@@ -45,7 +45,8 @@ from pa.core.canonical import payload_hash
 from pa.core.clock import Clock, to_owner_local
 from pa.core.models import RuntimeMode, TrustedChannel, TrustedContext
 from pa.core.results import ErrorCategory, PaError
-from pa.web.confirm import CODE_TTL, Binding, ConfirmationBook, new_code
+from pa.memory.conversation import interface_of
+from pa.web.confirm import CODE_TTL, Binding, ConfirmationBook, Decided, HeldItem, new_code
 from pa.web.crawl import CrawlLimits
 from pa.web.reference import ReferenceLimits
 from pa.web.registry import MAX_REFRESH_HOURS, SiteRegistry, SiteStats
@@ -232,7 +233,11 @@ class SitesService:
         self._check_cap(caller)
         pending = _Pending(SiteAction.ADD, host, target, hours)
         issued = self._book.issue(
-            caller.binding, pending, digest=pending.digest(), subject=f"add:{host}"
+            caller.binding,
+            pending,
+            digest=pending.digest(),
+            subject=f"add:{host}",
+            asked_in=interface_of(caller.chat_ref),
         )
         scheme_note = (
             "\nPlain http: allowed from the command line only." if target.scheme == "http" else ""
@@ -265,7 +270,11 @@ class SitesService:
             raise PaError(ErrorCategory.INVALID_INPUT, "No registered site matches that host.")
         pending = _Pending(SiteAction.REMOVE, host, None, stats.site.refresh_hours)
         issued = self._book.issue(
-            caller.binding, pending, digest=pending.digest(), subject=f"remove:{host}"
+            caller.binding,
+            pending,
+            digest=pending.digest(),
+            subject=f"remove:{host}",
+            asked_in=interface_of(caller.chat_ref),
         )
         text = (
             f"Remove {host} and erase {stats.pages} pages ({stats.chunks} chunks) fetched from "
@@ -280,6 +289,53 @@ class SitesService:
         with self._lock:
             redeemed = self._book.redeem(caller.binding, code)
             return self._apply(caller, redeemed.payload, redeemed.digest)
+
+    # --- the item layer: a proposal decided from any interface (H1b) ---
+
+    def held_items(
+        self, owner_id: str, now: datetime | None = None
+    ) -> tuple[HeldItem[_Pending], ...]:
+        """The owner's pending proposals, with no code or hash of a code."""
+        with self._lock:
+            return self._book.held(owner_id, now)
+
+    def take_item(
+        self,
+        caller: SitesCaller,
+        item_id: str,
+        digest: str,
+        *,
+        decider: str,
+        approve: bool = True,
+    ) -> SiteOutcome | None:
+        """Decide one proposal by its item ID, bound to the owner and the exact change. The item
+        is removed under the service lock before anything is applied, so a fault in between leaves
+        nothing changed and the item gone. A No returns None; a Yes applies the proposal as
+        `confirm` does and returns its outcome. Raises the book's typed `PaError` (unknown,
+        expired, stale) and `_apply`'s."""
+        with self._lock:
+            taken = self._book.take(
+                caller.ctx.owner_id,
+                item_id,
+                digest,
+                decider=decider,
+                answer="yes" if approve else "no",
+            )
+            if not approve:
+                return None
+            return self._apply(caller, taken.payload, taken.digest)
+
+    def decided_item(self, owner_id: str, item_id: str) -> Decided | None:
+        with self._lock:
+            return self._book.decided(owner_id, item_id)
+
+    def discard_item(self, owner_id: str, item_id: str) -> bool:
+        with self._lock:
+            return self._book.discard(owner_id, item_id)
+
+    def purge_items(self, owner_id: str, drop: Callable[[HeldItem[_Pending]], bool]) -> int:
+        # The verdict may read the store, so it runs outside the service lock.
+        return self._book.purge(owner_id, drop)
 
     def _apply(self, caller: SitesCaller, pending: _Pending, issued_digest: str) -> SiteOutcome:
         if pending.digest() != issued_digest:  # the held proposal is not what was issued

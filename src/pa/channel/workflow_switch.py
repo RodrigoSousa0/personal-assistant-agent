@@ -24,7 +24,9 @@ The text is written by code from stored fields, never from the model's words nex
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import (
@@ -55,7 +57,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.skills.listing import SkillListing
 from pa.skills.registry import LearningMode, SkillRegistry
-from pa.web.confirm import Binding, ConfirmationBook
+from pa.web.confirm import Binding, ConfirmationBook, Decided, HeldItem, Redeemed
 
 __all__ = [
     "MAX_NOTICE_CHARS",
@@ -127,6 +129,30 @@ class WorkflowSwitchOns:
             binding, offer, digest=offer.digest(), subject=f"workflow:{offer.name}"
         ).code
 
+    # --- the item layer: an offer decided from any interface (H1b) ---
+
+    def held(
+        self, owner_id: str, now: datetime | None = None
+    ) -> tuple[HeldItem[WorkflowOffer], ...]:
+        return self._book.held(owner_id, now)
+
+    def take(
+        self, owner_id: str, item_id: str, digest: str, *, decider: str, answer: str = "yes"
+    ) -> Redeemed[WorkflowOffer]:
+        """Decide one offer by its item ID; it is removed from the book first. The caller then
+        switches the version on through `SkillListing.switch_on_offered`, which refuses a version
+        that is no longer exactly the one shown."""
+        return self._book.take(owner_id, item_id, digest, decider=decider, answer=answer)
+
+    def decided(self, owner_id: str, item_id: str) -> Decided | None:
+        return self._book.decided(owner_id, item_id)
+
+    def discard(self, owner_id: str, item_id: str) -> bool:
+        return self._book.discard(owner_id, item_id)
+
+    def purge(self, owner_id: str, drop: Callable[[HeldItem[WorkflowOffer]], bool]) -> int:
+        return self._book.purge(owner_id, drop)
+
     def already_offered(self, offer: WorkflowOffer) -> bool:
         return offer.intent_key() in self._offered
 
@@ -167,7 +193,7 @@ class WorkflowSwitchOns:
         """Redeem the code and write nothing. The notice's intent already keeps this version from
         being offered again."""
         try:
-            offer = self._book.redeem(binding, code, count_wrong=False).payload
+            offer = self._book.redeem(binding, code, count_wrong=False, answer="no").payload
         except PaError as exc:
             return WorkflowAnswer(not_done(exc.category.value, language), False)
         return WorkflowAnswer(
