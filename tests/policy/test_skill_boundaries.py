@@ -365,3 +365,26 @@ def test_the_whole_supervisor_never_activates_or_switches_on() -> None:
     lives in the channel modules, never in the supervisor."""
     tree = tree_of(SKILLS.parent / "ops" / "runtime.py")
     assert not _called_names(tree) & (FORBIDDEN_SWITCHES | {"set_learning_policy"})
+
+
+@pytest.mark.parametrize(
+    "name", ["signals.py", "review.py", "curator.py", "upkeep.py", "draft.py", "trace_hooks.py"]
+)
+def test_the_action_workflow_passes_that_run_alone_never_activate_or_use_a_consent(
+    name: str,
+) -> None:
+    """AD-35, as AD-33 for skills: drafting, reviewing and curating run without the owner and
+    never switch anything on. Only the check pass (a `reads` workflow, by its own rule), the
+    lifecycle and the owner's command do."""
+    path = SKILLS.parent / "action_workflows" / name
+    assert not _called_names(tree_of(path)) & FORBIDDEN_SWITCHES, name
+    assert "issue_owner_consent" not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["signals.py", "review.py", "curator.py", "upkeep.py"])
+def test_the_upkeep_modules_involve_no_model(name: str) -> None:
+    path = SKILLS.parent / "action_workflows" / name
+    assert not any(
+        n.startswith(("pydantic_ai", "openai", "anthropic", "pa.agents"))
+        for n in imported_names(tree_of(path))
+    ), name

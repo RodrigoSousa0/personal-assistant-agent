@@ -27,6 +27,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, cast, runtime_checkable
 
+from pa.action_workflows.commands_service import WorkflowCommands
 from pa.actions.approvals import ApprovalService, ReissuedApproval
 from pa.channel.bare_commands import bare_command_reply
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler, OwnerCommandServices
@@ -44,6 +45,7 @@ from pa.channel.owner_router import (
     SitesRequest,
     SkillsRequest,
     ToolsRequest,
+    WorkflowsRequest,
 )
 from pa.channel.tools_commands import ReplyShape, ToolsService
 from pa.cli.reply import Reply
@@ -52,6 +54,7 @@ from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, OwnerId
 from pa.core.models import (
     OwnerCommand,
+    OwnerInterface,
     RuntimeMode,
     TrustedChannel,
     TrustedContext,
@@ -171,6 +174,7 @@ class LocalOwnerChannel:
         # Every line is a fresh message, so replay protection has nothing to protect.
         self._router = OwnerRouter(self._config, InMemorySeenMessages(), clock)
         self._skills = SkillListing(store, clock)
+        self.workflows = WorkflowCommands.over(store, clock)  # replaceable, as the loop's
         # The confirmation desk's count, when this channel lives in the supervisor's process;
         # None in the standalone terminal (AD-38 S12).
         self.memory = MemoryView(store, clock, manifest, held=held)
@@ -227,6 +231,17 @@ class LocalOwnerChannel:
                 answer = self._skills.handle(self.ctx, routed.action, routed.argument)
                 return LocalResult(
                     answer.text, ErrorCategory.INVALID_INPUT.value if answer.refused else None
+                )
+            if isinstance(routed, WorkflowsRequest):
+                said = self.workflows.handle(
+                    self.ctx,
+                    routed.action.value,
+                    routed.argument,
+                    interface=OwnerInterface.TERMINAL,
+                    resource_id=CLI_CHAT_ID,
+                )
+                return LocalResult(
+                    said.text, ErrorCategory.INVALID_INPUT.value if said.refused else None
                 )
             if isinstance(routed, MemoryRequest):
                 return self._memory_request(routed)

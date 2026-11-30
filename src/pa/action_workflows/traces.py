@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Protocol
 
 from pa.action_workflows.store import refuse_erased_sources
@@ -155,3 +156,21 @@ class SqliteActionTraceStore:
                 ),
             )
         return done.rowcount == 1
+
+    def prune_settled(self, ctx: TrustedContext, before: datetime) -> int:
+        """Delete traces that are no longer pending and are older than `before`, with their
+        derivation rows, in one transaction (D7.6e). A pending trace is never touched."""
+        _require_trusted(ctx)
+        cutoff = to_text(before)
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "DELETE FROM action_workflow_derivations WHERE owner_id = ? AND"
+                " subject_kind = 'trace' AND subject_id IN (SELECT trace_id FROM action_traces"
+                " WHERE owner_id = ? AND status <> 'pending' AND at < ?)",
+                (ctx.owner_id, ctx.owner_id, cutoff),
+            )
+            done = conn.execute(
+                "DELETE FROM action_traces WHERE owner_id = ? AND status <> 'pending' AND at < ?",
+                (ctx.owner_id, cutoff),
+            )
+        return done.rowcount

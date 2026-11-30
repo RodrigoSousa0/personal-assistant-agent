@@ -174,6 +174,7 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "pause": "pause",
     "resume": "resume",
     "skills": "skills",
+    "workflows": "workflows",
     "memory": "memory",
     "sites": "sites",
     "tools": "tools",
@@ -243,6 +244,12 @@ def _skills_line(a: argparse.Namespace) -> str:
     return "/skills" + "".join(f" {word}" for word in getattr(a, "words", None) or ())
 
 
+def _workflows_line(a: argparse.Namespace) -> str:
+    """`/workflows`, `/workflows <name>` and `/workflows off|on|delete|pin|unpin <name>`: the
+    chat's own grammar. `eval` is a developer verb and never reaches it."""
+    return "/workflows" + "".join(f" {word}" for word in getattr(a, "words", None) or ())
+
+
 def _memory_line(a: argparse.Namespace) -> str:
     """`/memory`, or `/memory forget|pin|unpin <id>`: the chat's own grammar. Export, history and
     `--counts` are data for this computer and never reach the router."""
@@ -305,6 +312,7 @@ _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "resume": lambda a: f"/resume {a.source}",
     "correct": lambda a: "/correct " + " ".join(a.text),
     "skills": _skills_line,
+    "workflows": _workflows_line,
     "memory": _memory_line,
     "sites": _sites_line,
     "new": lambda _a: "/new",
@@ -460,6 +468,19 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     )
     skills.add_argument("words", nargs="*", metavar="skill-or-verb", help="see the description")
     skills.add_argument("--yes", action="store_true", help="skip the question (delete only)")
+    workflows = commands.add_parser(
+        "workflows",
+        help="what John AI learned to do: list, show, on, off",
+        description="Without a word it lists the learned workflows; `john workflows <name>` shows "
+        "one. Verbs: off <name>, on <name>, delete <name>, pin <name>, unpin <name>. "
+        "Developer: `eval run --scripted --out runs.json`, then `eval score runs.json`, in "
+        "two processes (the AD-35 families under sim/action-workflows).",
+    )
+    workflows.add_argument("words", nargs="*", metavar="name-or-verb", help="see the description")
+    workflows.add_argument("--out", type=Path, help="eval run: where to write runs.json")
+    workflows.add_argument(
+        "--scripted", action="store_true", help="eval run: the offline scripted runner"
+    )
     memory = commands.add_parser(
         "memory",
         help="what John AI remembers about you: show, forget, pin, export",
@@ -552,6 +573,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         plan,
         correct,
         skills,
+        workflows,
         memory,
         sites,
         new,
@@ -1161,6 +1183,8 @@ def _dispatch(
             ui.fix_copy("`john memory forget <id> messages confirm`"),
         )
         return 2
+    if name == "workflows" and (getattr(args, "words", None) or [""])[0] == "eval":
+        return _workflows_eval(args, ui)  # developer: no database, no owner
     world = open_world(args, settings, ui, seams)
     if world is None:
         return 0 if name == "session" else 1
@@ -1356,6 +1380,38 @@ def _sites_with_options(
         interactive=_stdin_tty(seams),
         clock=seams.clock,
     )
+
+
+def _workflows_eval(args: argparse.Namespace, ui: Ui) -> int:
+    """`john workflows eval run|score`: the AD-35 families, run and scored in separate processes.
+    `run` never reads the expected results; `score` never runs a model."""
+    from pa.action_workflows.eval_families import ScriptedRunner, run_families, write_runs
+    from pa.action_workflows.eval_score import score_files
+
+    words = list(args.words)[1:]
+    try:
+        if words == ["run"]:
+            if not args.scripted or args.out is None:
+                ui.error(
+                    "Only the scripted runner is built here; the real-model run is the "
+                    "orchestrator's.",
+                    None,
+                    ui.fix_copy("`john workflows eval run --scripted --out runs.json`"),
+                )
+                return 2
+            runs = run_families(ScriptedRunner())
+            write_runs(runs, args.out)
+            ui.line(f"{len(runs)} runs written to {args.out}.", indent=2)
+            return 0
+        if len(words) == 2 and words[0] == "score":
+            for line in score_files(Path(words[1])).splitlines():
+                ui.line(line)
+            return 0
+    except PaError as exc:
+        ui.error(exc.failure.message, None, None)
+        return 1
+    ui.error("john workflows eval takes `run` or `score <runs.json>`.", None, None)
+    return 2
 
 
 def _skills_delete(

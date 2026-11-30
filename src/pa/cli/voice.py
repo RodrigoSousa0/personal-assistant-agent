@@ -392,6 +392,22 @@ COMMANDS: tuple[CommandSpec, ...] = (
         ),
     ),
     CommandSpec(
+        "workflows",
+        "[name]",
+        "What John AI learned to do; on, off, pin, delete",
+        GROUPS[3],
+        mutating=True,
+        optional_arg=True,
+        short="What John AI learned to do",
+        detail=(
+            "Lists the routines John AI learned from what you asked, each with whether it reads or "
+            "changes things, its state and how often it was used. /workflows <name> shows its "
+            "steps; /workflows off <name> and /workflows on <name> switch it; /workflows pin "
+            "<name> stops John AI retiring it; /workflows delete <name> removes it. One that "
+            "changes things never switches on without your confirmation."
+        ),
+    ),
+    CommandSpec(
         "memory",
         "[forget <id>]",
         "What John AI remembers; forget, pin or unpin one",

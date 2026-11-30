@@ -207,6 +207,42 @@ _SKILLS_GRAMMAR: tuple[tuple[SkillsAction, re.Pattern[str]], ...] = (
 )
 
 
+# `/workflows` (AD-35, D7.6e): the action workflows John AI learned. A workflow is named by one
+# space-free token (its name or its ID); the service matches it exactly among the owner's own, so
+# the token is never a command. The verbs come first and the bare name refuses them.
+_WORKFLOWS = re.compile(r"/workflows")
+
+
+class WorkflowsAction(StrEnum):
+    LIST = "list"  # /workflows
+    DETAIL = "detail"  # /workflows <name>
+    OFF = "off"  # /workflows off <name>
+    ON = "on"  # /workflows on <name>
+    DELETE = "delete"  # /workflows delete <name>
+    PIN = "pin"  # /workflows pin <name>
+    UNPIN = "unpin"  # /workflows unpin <name>
+
+
+_WORKFLOW_NAME = r"[A-Za-z0-9_.-]{1,64}"
+_WORKFLOWS_GRAMMAR: tuple[tuple[WorkflowsAction, re.Pattern[str]], ...] = (
+    (WorkflowsAction.LIST, _WORKFLOWS),
+    *(
+        (verb, re.compile(rf"/workflows {verb.value} (?P<argument>{_WORKFLOW_NAME})"))
+        for verb in (
+            WorkflowsAction.OFF,
+            WorkflowsAction.ON,
+            WorkflowsAction.DELETE,
+            WorkflowsAction.PIN,
+            WorkflowsAction.UNPIN,
+        )
+    ),
+    (
+        WorkflowsAction.DETAIL,
+        re.compile(rf"/workflows (?!(?:off|on|delete|pin|unpin)$)(?P<argument>{_WORKFLOW_NAME})"),
+    ),
+)
+
+
 class MemoryAction(StrEnum):
     SHOW = "show"  # /memory
     FORGET = "forget"  # /memory forget <id>: the preview, changes nothing (H5a, D3)
@@ -431,6 +467,16 @@ class SkillsRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class WorkflowsRequest:
+    """The owner sent `/workflows`, `/workflows <name>` or `/workflows off|on|delete|pin|unpin
+    <name>`. `argument` is one space-free token, or empty for the list."""
+
+    message: InboundMessage
+    action: WorkflowsAction = WorkflowsAction.LIST
+    argument: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class MemoryRequest:
     """The owner sent `/memory`, `/memory forget <id>`, `/memory pin <id>` or `/memory unpin <id>`.
     `argument` is one space-free token naming a memory, or empty for the view."""
@@ -591,6 +637,7 @@ class OwnerRouter:
         | HelpRequest
         | ConversationRequest
         | SkillsRequest
+        | WorkflowsRequest
         | MemoryRequest
         | SitesRequest
         | ToolsRequest
@@ -703,6 +750,13 @@ class OwnerRouter:
             if matched is not None:
                 return SkillsRequest(
                     message, skills_action, matched.groupdict().get("argument") or ""
+                )
+
+        for workflows_action, workflows_pattern in _WORKFLOWS_GRAMMAR:
+            matched = workflows_pattern.fullmatch(message.text)
+            if matched is not None:
+                return WorkflowsRequest(
+                    message, workflows_action, matched.groupdict().get("argument") or ""
                 )
 
         for memory_action, memory_pattern in _MEMORY_GRAMMAR:

@@ -36,6 +36,12 @@ CLASSES: dict[str, str] = {
     "draft.py": "draft",
     "idle.py": "draft",
     "upkeep.py": "upkeep",
+    "signals.py": "upkeep",
+    "review.py": "upkeep",
+    "curator.py": "upkeep",
+    "commands_service.py": "upkeep",
+    "eval_families.py": "upkeep",
+    "eval_score.py": "upkeep",
 }
 FORBIDDEN_IMPORTS = {
     "subprocess",
@@ -54,7 +60,13 @@ FORBIDDEN_IMPORTS = {
     "fastmcp",
     "mcp",
 }
-FORBIDDEN_PREFIXES = ("pa.connectors", "pa.browser", "pa.workflows", "pa.mcp_servers", "pa.web")
+FORBIDDEN_PREFIXES = (
+    "pa.connectors",
+    "pa.browser",
+    "pa.workflows",
+    "pa.mcp",  # pa.mcp_servers and pa.mcp_client: a workflow step is never an MCP tool
+    "pa.web",
+)
 FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__", "getattr", "setattr", "open"}
 BANNED_ARGUMENTS = {"owner", "owner_id", "url", "uri", "href", "script", "code", "html"}
 NO_CHANNEL = {"draft.py", "check.py", "upkeep.py"}  # they run without the owner
@@ -166,3 +178,32 @@ def test_importers_of_the_offers_module_are_the_desk_and_the_skill_book() -> Non
         and any(n.startswith("pa.action_workflows.offers") for n in imported(tree_of(path)))
     }
     assert importers <= {"channel/held_changes.py", "channel/skill_confirm.py"}, importers
+
+
+@pytest.mark.parametrize("name", sorted(NO_CHANNEL))
+def test_the_passes_that_run_without_the_owner_never_read_the_channel_or_the_undo_book(
+    name: str,
+) -> None:
+    """`IdleDeps` still carries `channel` and `undos`, so the import rule alone is not enough: a
+    pass that runs with no owner in the loop must not read either one off the deps object."""
+    attributes = {n.attr for n in ast.walk(tree_of(PACKAGE / name)) if isinstance(n, ast.Attribute)}
+    assert not attributes & {"channel", "undos"}, (
+        f"{name} reads {attributes & {'channel', 'undos'}}"
+    )
+
+
+def test_only_the_check_the_lifecycle_the_store_and_core_name_the_automatic_way() -> None:
+    """`ActivationVia.AUTO_READS` switches a `reads` workflow on without the owner; nothing but the
+    check pass that earns it, the lifecycle that applies it, the store that checks it and core that
+    defines it may name it (tests use it)."""
+    users = {
+        path.relative_to(PA).as_posix()
+        for path in PA.rglob("*.py")
+        if "AUTO_READS" in path.read_text(encoding="utf-8")
+    }
+    assert users <= {
+        "core/action_workflows.py",
+        "action_workflows/store.py",
+        "action_workflows/check.py",
+        "action_workflows/lifecycle.py",
+    }, users

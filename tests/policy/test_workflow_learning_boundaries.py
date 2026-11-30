@@ -384,3 +384,52 @@ def _never(label: str) -> Callable[..., Any]:
         raise AssertionError(f"{label} must not be called by learning")
 
     return refuse
+
+
+# --- AD-35: the action workflows are covered by the same rules (D7.6a review F13) ----------------
+
+ACTION_PACKAGE = PACKAGE.parent / "action_workflows"
+ACTION_MODULES = sorted(ACTION_PACKAGE.glob("*.py"))
+# Typing-only imports in the idle pass (`IdleDeps` names the channel's ports and the runtime's
+# owner port); the import-boundary test of the package itself bans them for the passes that matter.
+ACTION_PREFIX_EXEMPT: dict[str, tuple[str, ...]] = {
+    "idle.py": ("pa.channel", "pa.ops"),
+}
+
+
+# Names that mean something else here: `IdlePass.check` is the check pass's report, no page action.
+ACTION_ATTRIBUTE_EXEMPT: dict[str, tuple[str, ...]] = {"idle.py": ("check",)}
+
+
+@pytest.mark.parametrize("path", ACTION_MODULES, ids=lambda p: p.name)
+def test_action_workflow_modules_import_no_shell_network_or_action_surface(path: Path) -> None:
+    names = imported(tree_of(path))
+    assert not names & FORBIDDEN_IMPORTS, names & FORBIDDEN_IMPORTS
+    prefixes = tuple(
+        p for p in FORBIDDEN_PREFIXES if p not in ACTION_PREFIX_EXEMPT.get(path.name, ())
+    )
+    assert not {n for n in names if n.startswith(prefixes)}, path.name
+
+
+@pytest.mark.parametrize("path", ACTION_MODULES, ids=lambda p: p.name)
+def test_action_workflow_modules_call_no_dynamic_code_and_no_page_side_action(path: Path) -> None:
+    for node in ast.walk(tree_of(path)):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            assert node.func.id not in FORBIDDEN_CALLS, f"{path.name}: {node.func.id}()"
+        if isinstance(node, ast.Attribute):
+            exempt = ACTION_ATTRIBUTE_EXEMPT.get(path.name, ())
+            assert node.attr in exempt or node.attr not in FORBIDDEN_ATTRIBUTES, (
+                f"{path.name}: .{node.attr}"
+            )
+
+
+@pytest.mark.parametrize("path", ACTION_MODULES, ids=lambda p: p.name)
+def test_no_public_action_workflow_function_takes_an_owner_or_url_from_its_caller(
+    path: Path,
+) -> None:
+    for node in ast.walk(tree_of(path)):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and not node.name.startswith(
+            "_"
+        ):
+            args = {a.arg for a in (*node.args.args, *node.args.kwonlyargs)}
+            assert not args & BANNED_ARGUMENTS, f"{path.name}:{node.name} takes {args}"
