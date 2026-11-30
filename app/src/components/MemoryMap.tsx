@@ -158,6 +158,9 @@ export function MemoryMap(props: { data: Memory; now: number; needle: string; se
   const refs = useRef(new Map<string, SVGGElement>())
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const lit = hot ?? props.selected
+  // Beyond 16 leaves the outer ring is too dense to label every point: a leaf shows its label only
+  // when it is hovered, focused, selected or matches the search (its aria-label always names it).
+  const leafCount = nodes.filter((n) => n.kind === "note" || n.kind === "fact" || n.kind === "skill").length
   const matches = (node: MapNode) => props.needle === "" || node.text.toLowerCase().includes(props.needle)
   // Ring order for the arrow keys: the centre, the hubs, the leaves clockwise, then the origins.
   const order = nodes.map((n) => n.id)
@@ -207,6 +210,7 @@ export function MemoryMap(props: { data: Memory; now: number; needle: string; se
           // Origins sit near the corners, so their labels run inwards and never leave the frame.
           const anchor = node.kind === "you" || node.kind === "hub" ? "middle" : node.kind === "origin" ? (right ? "end" : "start") : right ? "start" : "end"
           const selected = props.selected === node.id
+          const labelled = !outward || leafCount <= 16 || selected || hot === node.id || (props.needle !== "" && matches(node))
           return (
             <g
               key={node.id}
@@ -236,13 +240,15 @@ export function MemoryMap(props: { data: Memory; now: number; needle: string; se
               {node.pinned ? <circle className="jc-map__pin" cx={node.x + r} cy={node.y - r} r={3} /> : null}
               {/* A wider invisible target, so a 6px leaf is easy to hit. */}
               <circle cx={node.x} cy={node.y} r={Math.max(r, 14)} fill="transparent" />
-              <text className="jc-map__label" x={lx} y={ly} textAnchor={anchor} aria-hidden="true">
-                {node.kind === "origin" && node.id === "origin-derived"
-                  ? `${short(node.label, 30)} · ${node.count ?? 0}`
-                  : node.kind === "you"
-                    ? node.label
-                    : short(node.label, node.kind === "hub" ? 22 : 24)}
-              </text>
+              {labelled ? (
+                <text className="jc-map__label" x={lx} y={ly} textAnchor={anchor} aria-hidden="true">
+                  {node.kind === "origin" && node.id === "origin-derived"
+                    ? `${short(node.label, 30)} · ${node.count ?? 0}`
+                    : node.kind === "you"
+                      ? node.label
+                      : short(node.label, node.kind === "hub" ? 22 : 24)}
+                </text>
+              ) : null}
             </g>
           )
         })}

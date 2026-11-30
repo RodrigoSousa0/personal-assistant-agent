@@ -76,9 +76,9 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
             .filter(Boolean)
             .join(" · ")}
         </p>
-        {run.calls_used !== null && run.calls_cap !== null ? (
+        {(run.calls_used !== null && run.calls_cap !== null) || (run.seconds !== null && run.seconds_cap !== null) ? (
           <div className="hy-stack mt-0.5 max-w-xs gap-1">
-            <Meter name={t("meterCalls")} used={run.calls_used} cap={run.calls_cap} />
+            {run.calls_used !== null && run.calls_cap !== null ? <Meter name={t("meterCalls")} used={run.calls_used} cap={run.calls_cap} /> : null}
             {run.seconds !== null && run.seconds_cap !== null ? (
               <Meter name={t("meterTime")} used={Math.round(run.seconds)} cap={run.seconds_cap} unit="s" />
             ) : null}

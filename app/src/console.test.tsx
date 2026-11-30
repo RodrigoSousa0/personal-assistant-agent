@@ -2,13 +2,13 @@ import { act, fireEvent, renderHook, screen, within } from "@testing-library/rea
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, test, vi } from "vitest"
-import { memory, tasks } from "@/api/fixtures"
+import { agents, memory, tasks } from "@/api/fixtures"
 import { layoutMemory } from "@/components/MemoryMap"
 import { makeT } from "@/i18n"
 import { rowPhases } from "@/lib/phases"
 import { navigate, useRoute } from "@/lib/route"
 import { setViewport } from "@/test/environment"
-import { mockApi, renderApp } from "@/test/helpers"
+import { mockApi, ok, renderApp } from "@/test/helpers"
 
 // APP-7: the agent console. What these tests pin is behaviour the redesign added: the production
 // bundle has no demo switch, the memory map invents no link, a task row never claims more than the
@@ -117,6 +117,19 @@ describe("the memory map", () => {
     expect(within(detail).getByRole("button", { name: "Forget" })).toBeInTheDocument()
   })
 
+  test("with 40 notes a leaf shows its label only when focused", async () => {
+    const notes = Array.from({ length: 40 }, (_, i) => ({ ...memory.notes[0]!, id: `m${i}`, text: `Note number ${i}` }))
+    mockApi({ "/memory": ok({ ...memory, notes }) })
+    renderApp("#/memory")
+    const map = await screen.findByTestId("memory-map")
+    const leaves = map.querySelectorAll("[data-node-kind=note], [data-node-kind=fact], [data-node-kind=skill]")
+    expect(leaves.length).toBeGreaterThan(16)
+    for (const leaf of leaves) expect(leaf.querySelector("text")).toBeNull()
+    fireEvent.focus(leaves[3] as Element)
+    expect(leaves[3]?.querySelector("text")).toHaveTextContent("Note number 3")
+    expect(map.querySelectorAll("[data-node-kind=note] text")).toHaveLength(1)
+  })
+
   test("a phone opens on the list", async () => {
     setViewport(390)
     mockApi()
@@ -143,6 +156,14 @@ describe("the shell", () => {
     renderApp("#/today")
     fireEvent.click(await screen.findByRole("tab", { name: "Activity" }))
     expect(await screen.findAllByRole("meter", { name: /^calls: \d+ of 8$/ })).not.toHaveLength(0)
+  })
+
+  test("a run with unknown calls still shows its time meter", async () => {
+    const run = { ...agents.runs[0]!, calls_used: null, calls_cap: null }
+    mockApi({ "/agents": ok({ ...agents, runs: [run] }) })
+    renderApp("#/more/agents")
+    expect(await screen.findByRole("meter", { name: "time: 14s of 120s" })).toBeInTheDocument()
+    expect(screen.queryByRole("meter", { name: /^calls:/ })).toBeNull()
   })
 
   test("between 1024 and 1279px a task opens in a sheet that Escape closes", async () => {
