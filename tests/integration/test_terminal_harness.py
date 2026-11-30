@@ -535,7 +535,7 @@ def test_b3_a_squatter_gets_no_question_and_keeps_the_code_in_the_slot(
 
     assert "Something other than John AI" in caught.value.failure.message
     assert b"Lisbon" not in squat.received and b"chat/messages" not in squat.received
-    assert (tmp_path / "data" / "app" / "login-terminal.json").exists()  # no one took the code
+    assert not (tmp_path / "data" / "app" / "login-terminal.json").exists()  # burned, not spendable
     client.close()
 
 
@@ -823,7 +823,7 @@ def test_d3_non_interactive_never_prompts_and_never_answers_and_names_where_to_d
     lines = client.confirm_pending()
 
     assert len(lines) == 1 and lines[0] in CLIENT_SENTENCES and typed.prompts == []
-    assert "app" in lines[0] and "Telegram" in lines[0]  # where the change can be decided
+    assert "app" in lines[0] and "Telegram" not in lines[0]  # only the app can decide it
     assert [i["id"] for i in listed(web_for(term))] == [item.id]  # still held
     client.close()
 
@@ -1074,4 +1074,104 @@ def test_b10_the_longest_four_byte_run_that_fits_is_sent_and_one_more_is_too_lon
     assert len(json.dumps(body, ensure_ascii=False).encode("utf-8")) <= 16 * 1024
     with pytest.raises(PaError):
         client._body("😀" * (fits + 1))
+    client.close()
+
+
+# --- security review fixes ---------------------------------------------------------------------
+
+
+def test_sec_a_reply_that_cannot_be_decoded_is_not_john_and_the_slot_is_burned(
+    tmp_path: Path,
+) -> None:
+    """A 200 with `Content-Encoding: gzip` and junk bytes raises `httpx.DecodingError`, a sibling
+    of the transport errors: before the proof it means "not this API", never an untyped error."""
+
+    def junk(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=b"not gzip")
+
+    client = real_client(tmp_path, 48911, transport=httpx.MockTransport(junk))
+
+    with pytest.raises(PaError) as caught:
+        client.answer(QUESTION)
+
+    assert caught.value.failure.message in CLIENT_SENTENCES
+    assert "Something other than John AI" in caught.value.failure.message
+    assert not (tmp_path / "data" / "app" / "login-terminal.json").exists()  # nothing to spend
+    client.close()
+
+
+def test_sec_a_code_that_expired_during_the_post_never_proves_a_peer_even_if_me_agrees(
+    term: Terminal,
+) -> None:
+    """A listener that drips its reply past the code's two minutes makes the code look spent
+    (`holds` is False); the elapsed time must fail the proof although `/me` says terminal."""
+    inner = term.transport.handle_request
+
+    def slow_reply(request: httpx.Request) -> httpx.Response:
+        reply = inner(request)  # John really redeemed the code
+        if request.method == "POST" and request.url.path == "/api/v1/session":
+            term.h.rig.clock.advance(timedelta(minutes=3))
+        return reply
+
+    term.transport.handle_request = slow_reply  # type: ignore[method-assign]
+    client = term.client()
+
+    with pytest.raises(PaError) as caught:
+        client.answer(QUESTION)
+
+    assert "Something other than John AI" in caught.value.failure.message
+    assert posts(term) == []  # the question never left
+    assert not (term.data / "app" / "login-terminal.json").exists()
+    client.close()
+
+
+def test_sec_an_item_with_no_preview_is_never_decided_blind(term: Terminal) -> None:
+    item = hold_site(term.h.rig)
+    entry = next(i for i in listed(web_for(term)) if i["id"] == item.id)
+    typed = Typed("whatever")
+    client = term.client(prompt=typed, interactive=True)
+
+    line = client._decide({**entry, "preview": []})
+
+    assert line in CLIENT_SENTENCES and typed.prompts == []  # nothing asked, no code printed
+    assert not [p for m, p, _ in term.transport.sent if p.endswith("/code")]
+    assert [i["id"] for i in listed(web_for(term))] == [item.id]  # still held
+    client.close()
+
+
+def test_sec_an_approval_with_no_preview_prints_no_code(
+    aterm: tuple[Terminal, Any, Any],
+) -> None:
+    term, exact, base = aterm
+    prop = exact(_arig(term, base), 4)
+    typed = Typed("whatever")
+    client = term.client(prompt=typed, interactive=True)
+    client._preview = lambda parts: ""  # type: ignore[method-assign]  # a card with nothing to show
+
+    line = client.approve(prop.id)
+
+    assert line in CLIENT_SENTENCES and typed.prompts == []
+    assert not [p for m, p, _ in term.transport.sent if p.endswith("/code")]
+    client.close()
+
+
+def test_sec_a_reply_that_cannot_be_decoded_after_the_proof_is_a_typed_lost_connection(
+    term: Terminal,
+) -> None:
+    inner = term.transport.handle_request
+
+    def junk_polls(request: httpx.Request) -> httpx.Response:
+        if "/chat/turns/" in request.url.path:
+            return httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=b"junk")
+        return inner(request)
+
+    term.transport.handle_request = junk_polls  # type: ignore[method-assign]
+    client = term.client()
+
+    with pytest.raises(PaError) as caught:
+        client.answer(QUESTION)
+
+    assert (
+        caught.value.failure.message in CLIENT_SENTENCES and "lost" in caught.value.failure.message
+    )
     client.close()

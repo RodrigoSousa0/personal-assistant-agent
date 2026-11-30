@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import threading
+import time
 import uuid
 from collections import deque
 from collections.abc import Callable
@@ -28,7 +29,7 @@ from typing import Any
 
 import httpx
 
-from pa.appserver.auth import LoginCodes, error_messages
+from pa.appserver.auth import LOGIN_TTL, LoginCodes, error_messages
 from pa.appserver.files import HOST, find_running_app, read_listening, terminal_login_file
 from pa.channel.result_lines import not_done
 from pa.cli.render import strip_controls
@@ -94,8 +95,8 @@ _LINES: dict[str, tuple[ErrorCategory, str]] = {
     "question_forgotten": (ErrorCategory.INVALID_INPUT, "That question was forgotten."),
     "held_no_person": (
         ErrorCategory.PERMISSION_DENIED,
-        "A change is held and expires in ten minutes. Decide it in the John AI app or in "
-        "Telegram, or ask again in the terminal.",
+        "A change is held and expires in ten minutes. Decide it in the John AI app, or ask "
+        "again at a terminal prompt.",
     ),
 }
 CLIENT_SENTENCES: frozenset[str] = frozenset(text for _c, text in _LINES.values())
@@ -135,8 +136,6 @@ class HarnessClient:
         self._yes_answers = yes_answers  # the program passes the closed table of the channel
         self._prompt, self._interactive = prompt, interactive
         self._answered_turn: str | None = None  # the turn whose held changes are decided next
-        import time
-
         self._settings = settings
         self._db = db
         self._clock = clock or SystemClock()
@@ -247,7 +246,14 @@ class HarnessClient:
         lock = terminal_login_file(self._settings.data_dir).with_name("login-terminal.client.lock")
         try:
             with exclusive_file_lock(lock, timeout_s=SIGNIN_LOCK_S):
-                return self._sign_in_locked(slot)
+                try:
+                    return self._sign_in_locked(slot)
+                except PaError as exc:
+                    if exc.failure.message == _LINES["api_not_john"][1]:
+                        # A code a stranger may have captured must not stay spendable.
+                        with contextlib.suppress(OSError):
+                            terminal_login_file(self._settings.data_dir).unlink(missing_ok=True)
+                    raise
         except (LockBusy, LockDenied):
             raise _fail("signin_busy") from None
 
@@ -256,10 +262,13 @@ class HarnessClient:
             code = slot.mint()
         except (OSError, LockBusy):
             raise _fail("signin_refused") from None
+        minted = self._clock.now()
         try:
             response = self._send("POST", "/api/v1/session", {"code": code})
         except httpx.TransportError:
             raise _fail("api_not_listening") from None
+        except httpx.HTTPError:  # a reply that cannot be decoded is not this API's
+            raise _fail("api_not_john") from None
         if response.status_code == 401:
             raise _fail("signin_refused")
         if response.status_code == 503:
@@ -269,7 +278,10 @@ class HarnessClient:
         if response.status_code != 200 or not isinstance(token, str) or not token:
             raise _fail("api_not_john")
         # The proof: the code must have left the slot (John spent it), then `/me` must agree.
-        if slot.holds(code) or not self._me_is_terminal(token):
+        # A code that expired during a slow reply looks spent, so a listener could stall past the
+        # two minutes and lie: the proof needs the whole exchange inside the code's life.
+        expired = self._clock.now() - minted >= LOGIN_TTL
+        if expired or slot.holds(code) or not self._me_is_terminal(token):
             self._sign_out(token)
             raise _fail("api_not_john")
         self._proven = self._pinned
@@ -279,7 +291,7 @@ class HarnessClient:
         try:
             response = self._send("GET", "/api/v1/me", token=token)
             me = self._document(response)
-        except (httpx.TransportError, PaError):
+        except (httpx.HTTPError, PaError):
             return False
         return (
             response.status_code == 200
@@ -341,12 +353,7 @@ class HarnessClient:
         }
         try:
             encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        except UnicodeEncodeError:  # unreachable: json does not encode
-            raise _fail("unreadable") from None
-        try:
-            encoded.decode("utf-8")
-            text.encode("utf-8")  # a lone surrogate cannot be sent
-        except UnicodeError:
+        except UnicodeEncodeError:  # a lone surrogate cannot be encoded, so it cannot be sent
             raise _fail("unreadable") from None
         if len(encoded) > MAX_BODY_BYTES:
             raise _fail("too_long")
@@ -381,6 +388,8 @@ class HarnessClient:
                 response = self._authed("POST", "/api/v1/chat/messages", body)
             except httpx.TransportError:
                 continue
+            except httpx.HTTPError:
+                raise _fail("api_lost") from None
             if response.status_code != 202:
                 raise self._refusal(response)
             turn = self._document(response).get("turn_id")
@@ -396,6 +405,8 @@ class HarnessClient:
             except httpx.TransportError:
                 if attempt == 0 and not self.pause(1.0):
                     continue
+                raise _fail("api_lost") from None
+            except httpx.HTTPError:
                 raise _fail("api_lost") from None
             if response.status_code == 404:
                 raise _fail("question_forgotten")
@@ -483,7 +494,7 @@ class HarnessClient:
             if response.status_code != 200:
                 return []
             items = self._document(response).get("items")
-        except (httpx.TransportError, PaError):
+        except (httpx.HTTPError, PaError):
             return []
         mine = [i for i in items or [] if isinstance(i, dict) and i.get("turn_id") == turn]
         if not mine:
@@ -499,6 +510,8 @@ class HarnessClient:
         if not isinstance(item_id, str) or not isinstance(digest, str):
             return _LINES["api_not_john"][1]
         shown = self._preview(item.get("preview"))
+        if not shown.strip():  # never a blind decision: nothing to show, nothing to ask
+            return _LINES["held_no_person"][1]
         body: dict[str, object] = {"digest": digest}
         try:
             if item.get("confirm_with") == "code":
@@ -513,7 +526,7 @@ class HarnessClient:
                 yes = self._yes(self._ask(f"{shown}\nConfirm? [y/N] "))
                 body.update(answer="yes" if yes else "no")
             response = self._authed("POST", f"/api/v1/confirmations/{item_id}", body)
-        except httpx.TransportError:
+        except httpx.HTTPError:
             return _LINES["api_lost"][1]
         except PaError as exc:
             return exc.failure.message
@@ -556,7 +569,10 @@ class HarnessClient:
             if not isinstance(digest, str):
                 raise _fail("api_not_john")
             label = strip_controls(str(card.get("label", "")))
-            shown = f"{label}\n{self._preview(card.get('preview'))}"
+            preview = self._preview(card.get("preview"))
+            shown = f"{label}\n{preview}"
+            if not deny and not preview.strip():  # never approve unseen
+                return _LINES["held_no_person"][1]
             if deny:
                 return self._reply_line(
                     self._authed("POST", f"{base}/deny", {"payload_hash": digest})
@@ -567,7 +583,7 @@ class HarnessClient:
                 return _DECLINED
             body: dict[str, object] = {"payload_hash": digest, "code": typed.strip()}
             return self._reply_line(self._authed("POST", base, body))
-        except httpx.TransportError:
+        except httpx.HTTPError:
             return _LINES["api_lost"][1]
         except PaError as exc:
             return exc.failure.message
