@@ -754,7 +754,7 @@ def test_e13_each_store_failure_is_a_typed_503_with_its_sentence(chat: Chat) -> 
     assert (r := post(client)).status_code == 503 and error_of(r)["message"] == cases[-1][2]
     chat.state["connection"] = InterfaceConnection(InterfaceState.PAUSED)
     r = post(client)
-    assert r.status_code == 503 and "paused or revoked" in error_of(r)["message"]
+    assert r.status_code == 503 and "is not active" in error_of(r)["message"]
     chat.state["connection"] = InterfaceConnection(InterfaceState.OK, CONTROL_CONN)
     chat.state["recovering"] = True
     r = post(client)
@@ -1269,7 +1269,7 @@ def test_fix6_a_replay_of_a_stored_question_survives_a_paused_connection(chat: C
     assert again.status_code == 202
     assert again.json()["turn_id"] == first["turn_id"] and again.json()["repeated"] is True
     fresh = post(client, "a new question")  # a new question still needs the connection
-    assert fresh.status_code == 503 and "paused or revoked" in error_of(fresh)["message"]
+    assert fresh.status_code == 503 and "is not active" in error_of(fresh)["message"]
 
 
 def test_fix9_a_replay_of_an_erased_question_is_400_forgotten(chat: Chat) -> None:

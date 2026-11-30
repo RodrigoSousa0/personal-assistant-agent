@@ -156,6 +156,7 @@ from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EntityId, OwnerId
 from pa.core.models import (
+    LOCAL_OWNER_CONNECTION_ID,
     ActionPayload,
     CapabilityId,
     Connection,
@@ -2347,6 +2348,8 @@ def conversation_services(
     clock: Clock,
     connection_id: ConnectionId,
     held: Held | None = None,
+    *,
+    also_connection_ids: tuple[ConnectionId, ...] = (),
 ) -> tuple[ConversationLog, OwnerProfile]:
     """The conversation memory for the paired control connection: the log of the owner's
     messages and John's replies, and the owner's profile built from what the owner stated. Both
@@ -2360,6 +2363,7 @@ def conversation_services(
         control_connection_id=connection_id,
         owner_entity=_owner_entity(store, ctx),
         held=held,
+        also_connection_ids=also_connection_ids,
     )
     return log, profile
 
@@ -2479,7 +2483,12 @@ def build_telegram_channel(
     typing: TypingIndicator | None = None
     if ask_per_hour is not None:
         conversation, profile = conversation_services(
-            store, ctx, env.clock, connection_id, held=held
+            store,
+            ctx,
+            env.clock,
+            connection_id,
+            held=held,
+            also_connection_ids=(LOCAL_OWNER_CONNECTION_ID,),
         )
         typing = TypingIndicator(client, binding.chat_id)
     languages = TransportLanguages()

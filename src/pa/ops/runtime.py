@@ -121,6 +121,8 @@ from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ActionId, ConnectionId, EntityId, EpisodeId, OwnerId, new_id
 from pa.core.models import (
+    LOCAL_OWNER_CONNECTION_ID,
+    LOCAL_OWNER_PROVIDER,
     CapabilityId,
     ConnectionState,
     DispatchOutcome,
@@ -159,6 +161,7 @@ from pa.memory.chunks import Corpus
 from pa.memory.conversation import (
     ConversationLog,
     Turn,
+    ensure_local_owner_connection,
     turn_origin,
 )
 from pa.memory.dense import EmbedReport
@@ -232,7 +235,8 @@ _LOG = logging.getLogger(__name__)
 # Providers that are never a sync source. The Telegram connection is the control channel:
 # its messages are commands, so they must never be staged as source events.
 INTERFACE_PROVIDER = "telegram"  # the provider of the control connection
-NON_SYNC_PROVIDERS = frozenset({INTERFACE_PROVIDER})
+# The local owner connection (H1a-2) is the app and terminal identity, never a source either.
+NON_SYNC_PROVIDERS = frozenset({INTERFACE_PROVIDER, LOCAL_OWNER_PROVIDER})
 _GOOGLE_PROVIDERS = frozenset({"gmail", CALENDAR_PROVIDER})
 # Providers whose adapters raise fixed sentences only (never source text): a failure may show one.
 _FIXED_TEXT_PROVIDERS = _GOOGLE_PROVIDERS | {"whatsapp"}
@@ -1215,10 +1219,14 @@ class Supervisor:
                 return None
             case ChannelState.NOT_CONFIGURED:
                 return (
-                    f"Telegram not configured: John AI answers only in the terminal. Fix: {onboard}"
+                    "Telegram not configured: Telegram is off; the app and the terminal still "
+                    f"answer. Fix: {onboard}"
                 )
             case ChannelState.NOT_PAIRED:
-                return f"Telegram not paired: John AI answers only in the terminal. Fix: {onboard}"
+                return (
+                    "Telegram not paired: Telegram is off; the app and the terminal still "
+                    f"answer. Fix: {onboard}"
+                )
             case ChannelState.FAILED:
                 return (
                     f"Telegram failed to open: {self._channel_failure}. John AI keeps trying. "
@@ -2620,6 +2628,8 @@ class Supervisor:
         interface = turn.interface
         if interface is None:
             return await self._record_unrouted(deps, turn)
+        if not self._owns_connection(turn, channel):
+            return await self._record_connection_changed(deps, turn)
         outbound = _need(channel) if interface is OwnerInterface.TELEGRAM else None
         typing = outbound if isinstance(outbound, TypingPort) else None
         composed: _Composed | None = None
@@ -2733,6 +2743,29 @@ class Supervisor:
         if final.private_text and not (holds and final.private_template == SITES_PROPOSAL_TEMPLATE):
             dropped = True
         return dropped
+
+    @staticmethod
+    def _owns_connection(turn: Turn, channel: OwnerChannelPort | None) -> bool:
+        """Is the turn's connection the one its interface owns now (H1a-2)? A Telegram turn
+        belongs to the open channel's connection; an app or terminal turn to the local owner
+        connection. After a re-pair an unanswered turn of the old bot is neither, and an app turn
+        that an earlier design left on the Telegram connection is not either: answering it would
+        run an agent bound to the old connection and send into the new chat."""
+        if turn.interface is OwnerInterface.TELEGRAM:
+            return channel is not None and turn.connection_id == channel.adapter.connection_id
+        return turn.connection_id == LOCAL_OWNER_CONNECTION_ID
+
+    async def _record_connection_changed(self, deps: AskDeps, turn: Turn) -> bool:
+        """A turn on a connection its interface no longer owns gets the fixed "ask again" line,
+        stored and sent nowhere: no model call, no agent, no task or intent key on the old
+        connection, one content-free activity line."""
+        log_activity("chat", "connection_changed")
+        text = fallback("stale", self.language_for(turn))
+        plan: dict[str, object] = {"outcome": "expired", "reason": "connection_changed"}
+        await self._parts.blocking(
+            lambda: deps.log.record_reply(self._ask_ctx, turn, text, plan=plan)
+        )
+        return True
 
     async def _record_unrouted(self, deps: AskDeps, turn: Turn) -> bool:
         """A turn whose interface is unknown is never answered by a model and never sent: its
@@ -3118,28 +3151,19 @@ class Supervisor:
         return agent
 
     def interface_connection(self) -> InterfaceConnection:
-        """The control connection an app or terminal question is stored on (AD-38 D1 = A): the
-        Telegram connection, whether or not the channel is open. Blocking (a store read).
+        """The control connection an app or terminal question is stored on (H1a-2): always the
+        local owner connection, whatever the state of Telegram. Code creates it here at the first
+        question (idempotent). Blocking (a store read and, once, a write).
 
-        The open channel's connection when it is active; else the one active Telegram connection;
-        `NONE` with no Telegram connection at all, `PAUSED` when one exists and none is active,
-        `AMBIGUOUS` when several are active and no open channel chooses (the owner re-pairs)."""
+        `OK` with that connection when it is active; `PAUSED` when the row exists and is not
+        active (a hand-edited database: nothing here changes it back). `NONE` and `AMBIGUOUS` are
+        no longer produced."""
         from pa.appserver.chat import InterfaceConnection, InterfaceState
 
-        found = self.store.connections.list_connections(self._ask_ctx, provider=INTERFACE_PROVIDER)
-        if not found:
-            return InterfaceConnection(InterfaceState.NONE)
-        active = [c for c in found if c.state is ConnectionState.ACTIVE]
-        channel = self._channel
-        if channel is not None:
-            wanted = ConnectionId(channel.adapter.connection_id)
-            if any(c.connection_id == wanted for c in active):
-                return InterfaceConnection(InterfaceState.OK, wanted)
-        if len(active) == 1:
-            return InterfaceConnection(InterfaceState.OK, active[0].connection_id)
-        if not active:
+        local = ensure_local_owner_connection(self.store, self._ask_ctx, self._clock)
+        if local.state is not ConnectionState.ACTIVE or local.provider != LOCAL_OWNER_PROVIDER:
             return InterfaceConnection(InterfaceState.PAUSED)
-        return InterfaceConnection(InterfaceState.AMBIGUOUS)
+        return InterfaceConnection(InterfaceState.OK, local.connection_id)
 
     async def _index_step(self) -> float:
         """Chunk what sync published and give each chunk a vector (hybrid profile only).

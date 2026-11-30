@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from pa.channel.owner_text import label
 from pa.core.ids import ActionId, ConnectionId, FactId
 from pa.core.models import (
+    LOCAL_OWNER_PROVIDER,
     ActionState,
     ConnectionState,
     FactReceipt,
@@ -157,7 +158,9 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
             " (SELECT t.next_due_at FROM source_sync_state t"
             "  WHERE t.owner_id = c.owner_id AND t.connection_id = c.connection_id"
             "  ORDER BY t.consecutive_failures DESC, t.query_fingerprint LIMIT 1) AS next_due"
-            " FROM connections c WHERE c.owner_id = ? ORDER BY c.connection_id",
+            # The local owner connection is the interface, not a source (H1a-2).
+            " FROM connections c WHERE c.owner_id = ? AND c.provider <> ?"
+            " ORDER BY c.connection_id",
             (
                 f"{COVERAGE_GAP_PREFIX}%",
                 f"{DELETE_REJECT_PREFIX}%",
@@ -166,6 +169,7 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
                 f"{COVERAGE_GAP_PREFIX}%",
                 f"{DELETE_REJECT_PREFIX}%",
                 ctx.owner_id,
+                LOCAL_OWNER_PROVIDER,
             ),
         ).fetchall()
         jobs = dict(

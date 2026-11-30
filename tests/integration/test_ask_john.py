@@ -729,7 +729,7 @@ async def test_a_failing_question_gets_the_fixed_reply_after_a_second_failure_no
     assert models.kinds().count("ask") <= 2  # bounded, never a hot loop
 
 
-async def test_without_a_telegram_pairing_the_ask_step_is_not_built(tmp_path: Path) -> None:
+async def test_h1a2_without_a_telegram_pairing_the_ask_step_is_still_built(tmp_path: Path) -> None:
     from tests.integration.telegram_support import memory_secrets
     from tests.integration.test_run_supervisor import settings_for
 
@@ -739,7 +739,7 @@ async def test_without_a_telegram_pairing_the_ask_step_is_not_built(tmp_path: Pa
         RuntimeSeams(secrets=memory_secrets(), model=lambda: Models().build()),
     )
     with open_store(tmp_path / "unpaired.db") as store:
-        assert parts.ask is not None and parts.ask(store) is None
+        assert parts.ask is not None and parts.ask(store) is not None  # app and terminal ask
     await close()
 
 

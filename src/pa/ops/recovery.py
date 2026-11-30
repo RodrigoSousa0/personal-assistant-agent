@@ -37,7 +37,7 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
-from pa.core.models import TrustedChannel, TrustedContext
+from pa.core.models import LOCAL_OWNER_PROVIDER, TrustedChannel, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.connection import Database
@@ -483,8 +483,8 @@ def _enter_in(conn: sqlite3.Connection, reason: RecoveryReason, now: datetime) -
     conn.execute(
         "INSERT OR IGNORE INTO recovery_holds (owner_id, scope, scope_id, recovery_generation,"
         " created_at) SELECT owner_id, 'connection', connection_id, ?, ? FROM connections"
-        " WHERE state <> 'forgotten'",
-        (generation, stamp),
+        " WHERE state <> 'forgotten' AND provider <> ?",  # the interface identity holds no review
+        (generation, stamp, LOCAL_OWNER_PROVIDER),
     )
     open_holds = conn.execute(
         "SELECT COUNT(*) FROM recovery_holds WHERE released_at IS NULL"

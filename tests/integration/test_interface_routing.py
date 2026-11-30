@@ -34,8 +34,16 @@ from pa.agents.shipped_skills import shipped_skills
 from pa.channel.fallback_text import fallback
 from pa.channel.inbound import LoopOutcome
 from pa.channel.transport_language import TransportLanguages
-from pa.core.ids import EntityId
-from pa.core.models import OwnerInterface, RuntimeMode, TrustedChannel, issue_trusted_context
+from pa.core.ids import ConnectionId, EntityId
+from pa.core.models import (
+    LOCAL_OWNER_CONNECTION_ID,
+    Connection,
+    ConnectionState,
+    OwnerInterface,
+    RuntimeMode,
+    TrustedChannel,
+    issue_trusted_context,
+)
 from pa.db.store import open_store
 from pa.memory.conversation import (
     API_APP_PREFIX,
@@ -45,6 +53,7 @@ from pa.memory.conversation import (
     LAN_APP_PREFIX,
     ConversationLog,
     Turn,
+    ensure_local_owner_connection,
     turn_origin,
 )
 from pa.memory.notes import OwnerNotes
@@ -165,16 +174,27 @@ class Routing:
 
 
 def routing_rig(
-    tmp_path: Path, spy: Spy | None = None, *, script: Any = None, open_channel: bool = True
+    tmp_path: Path,
+    spy: Spy | None = None,
+    *,
+    script: Any = None,
+    open_channel: bool = True,
+    telegram: bool = True,
+    local_row: bool = True,
 ) -> Routing:
     """A supervisor with the ask step over an in-memory Telegram control connection. With
-    `open_channel=False` the factory returns None until a test puts the channel in `holder`."""
+    `open_channel=False` the factory returns None until a test puts the channel in `holder`.
+    `telegram=False` seeds no Telegram connection (an owner who never paired); `local_row=False`
+    leaves the local owner connection to be created by code at the first question."""
     spy = spy or Spy()
     db = tmp_path / "pa.db"
-    seed(db, (str(CONTROL_CONN), "telegram"), owner=OWNER)
+    seed(db, *(((str(CONTROL_CONN), "telegram"),) if telegram else ()), owner=OWNER)
     store = open_store(db)
     try:
         shim = SimpleNamespace(store=store, ctx=d6_ctx(OWNER))
+        # App and terminal turns live on the local owner connection (H1a-2).
+        if local_row:
+            ensure_local_owner_connection(store, shim.ctx, VirtualTime().clock)
         ensure_calendar(store, shim.ctx, datetime(2026, 10, 20, 9, tzinfo=UTC))
         put_event(
             shim,  # pyright: ignore[reportArgumentType] - a store-and-ctx stand-in for the D6 world
@@ -268,7 +288,7 @@ def put(
     now = sup._clock.now()  # pyright: ignore[reportPrivateUsage] - the supervisor's clock
     turn = ConversationLog(sup.store, sup._clock).record_owner_message(  # pyright: ignore[reportPrivateUsage]
         ctx(),
-        connection_id=str(CONTROL_CONN),
+        connection_id=str(CONTROL_CONN if chat == CONTROL_CHAT else LOCAL_OWNER_CONNECTION_ID),
         chat_id=chat,
         provider_message_id=mid,
         text=text,
@@ -510,7 +530,7 @@ async def test_d9_the_turns_chat_id_reaches_the_tools_and_the_command_handler(
                 " WHERE o.title = 'Call the dentist'"
             ).fetchall()
         assert [(r["state"], r["resource_id"], r["connection_id"]) for r in made] == [
-            ("active", APP_CHAT_ID, str(CONTROL_CONN))
+            ("active", APP_CHAT_ID, str(LOCAL_OWNER_CONNECTION_ID))
         ]
         put(sup, "the dentist call is done", app_id(), chat=APP_CHAT_ID)
         await minutes(q, 3)
@@ -522,7 +542,10 @@ async def test_d9_the_turns_chat_id_reaches_the_tools_and_the_command_handler(
         put(sup, "and what about Telegram?", "tg_1")
         await minutes(q, 2)
     chats = [(k.get("control_chat_id"), str(k.get("control_connection_id"))) for k in q.spy.agents]
-    assert chats == [(APP_CHAT_ID, str(CONTROL_CONN)), (CONTROL_CHAT, str(CONTROL_CONN))]
+    assert chats == [
+        (APP_CHAT_ID, str(LOCAL_OWNER_CONNECTION_ID)),
+        (CONTROL_CHAT, str(CONTROL_CONN)),
+    ]
 
 
 async def test_d20_the_language_comes_from_the_transport_of_the_turn(tmp_path: Path) -> None:
@@ -845,3 +868,95 @@ def test_a_joined_turn_equals_an_unjoined_one() -> None:
     joined = Turn(1, "s", "owner", "hi", at, resource_id=APP_CHAT_ID, connection_id="c")
     assert bare == joined  # the new fields stay out of equality
     assert joined.interface is OwnerInterface.APP and bare.interface is None
+
+
+# --- H1a-2: a re-pair never lets a stale connection be answered ---------------------------------
+
+NEW_BOT_CONN = ConnectionId("conn_owner_new_bot")
+NEW_BOT_CHAT = "chat_owner_new_bot"
+
+
+def put_on(sup: Supervisor, connection: str, chat: str, mid: str, text: str = QUESTION) -> Turn:
+    """Store a question on an explicit connection, as a loop or a route of an earlier design did."""
+    turn = ConversationLog(sup.store, sup._clock).record_owner_message(  # pyright: ignore[reportPrivateUsage]
+        ctx(),
+        connection_id=connection,
+        chat_id=chat,
+        provider_message_id=mid,
+        text=text,
+        sent_at=sup._clock.now(),  # pyright: ignore[reportPrivateUsage]
+    )
+    sup.wake_ask()
+    return turn
+
+
+def repaired_rig(tmp_path: Path) -> Routing:
+    """Old bot A (`CONTROL_CONN`) is still in the database and active; the owner re-paired to bot
+    B, and the open channel is B's."""
+    q = routing_rig(tmp_path, open_channel=False)
+    with open_store(q.rig.db) as store:
+        store.connections.register_connection(
+            d6_ctx(OWNER),
+            Connection(
+                connection_id=NEW_BOT_CONN,
+                owner_id=OWNER,
+                provider="telegram",
+                provider_principal="principal_synthetic_b",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            q.rig.vt.clock.now(),
+        )
+    q.channel = TypingChannel(
+        FakeOwnerChannel(str(NEW_BOT_CONN), NEW_BOT_CHAT, q.rig.vt.clock, owner_handle=OWNER_HANDLE)
+    )
+    q.holder["channel"] = q.channel
+    return q
+
+
+async def test_h1a2_a_re_pair_gets_the_stale_connection_a_fixed_reply_and_nothing_else(
+    tmp_path: Path,
+) -> None:
+    q = repaired_rig(tmp_path)
+    async with running(q.supervisor()) as sup:
+        old_tg = put_on(sup, str(CONTROL_CONN), CONTROL_CHAT, "tg_old_bot")
+        old_app = put_on(sup, str(CONTROL_CONN), APP_CHAT_ID, app_id())
+        await minutes(q, 3)
+        for stale in (old_tg, old_app):
+            found = reply_to(sup, stale)
+            assert found is not None
+            text, plan = found
+            assert plan == {"outcome": "expired", "reason": "connection_changed"}
+            assert text == fallback("stale", None)
+        # (a) and (c): no model call, nothing delivered to B, no task or intent key on A.
+        assert q.spy.prompts == [] and q.spy.agents == []
+        assert q.channel.adapter.log == [] and q.channel.typed == 0
+        assert action_count(sup) == 0
+        # (e): no agent is keyed to the old connection.
+        assert all(key[0] != str(CONTROL_CONN) for key in sup._chat_agents)  # pyright: ignore[reportPrivateUsage]
+        # (b): a Telegram turn on B is answered as before, through B's channel.
+        fresh_tg = put_on(sup, str(NEW_BOT_CONN), NEW_BOT_CHAT, "tg_new_bot")
+        # (d): a new app question after the re-pair goes to the local connection.
+        fresh_app = put(sup, "and tomorrow?", app_id(), chat=APP_CHAT_ID)
+        await minutes(q, 3)
+        for turn in (fresh_tg, fresh_app):
+            found = reply_to(sup, turn)
+            assert found is not None and found[1]["outcome"] == "answered"
+        kept = {key[0] for key in sup._chat_agents}  # pyright: ignore[reportPrivateUsage]
+        assert kept == {str(NEW_BOT_CONN), str(LOCAL_OWNER_CONNECTION_ID)}
+        assert len(q.channel.adapter.log) == 1  # only the Telegram turn on B was delivered
+
+
+async def test_h1a2_the_interface_connection_is_the_local_one_with_the_channel_open_or_closed(
+    tmp_path: Path,
+) -> None:
+    from pa.appserver.chat import InterfaceState
+
+    for index, open_channel in enumerate((True, False)):
+        (tmp_path / str(index)).mkdir()
+        q = routing_rig(tmp_path / str(index), open_channel=open_channel)
+        sup = q.supervisor()
+        async with running(sup):
+            found = sup.interface_connection()
+            assert found.state is InterfaceState.OK
+            assert found.connection_id == LOCAL_OWNER_CONNECTION_ID
