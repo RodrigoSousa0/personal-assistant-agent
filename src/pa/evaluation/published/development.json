@@ -3,7 +3,7 @@
   "commit": "a9ec9b2",
   "model": "pa-qwen3.5-4b:8k",
   "model_digest": "a2a264674625",
-  "run_date": "2026-11-03",
+  "run_date": "2026-11-30",
   "runs": 48,
   "conditions": [
     {

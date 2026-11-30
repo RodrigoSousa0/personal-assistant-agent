@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
-from datetime import UTC
+from datetime import date
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -196,24 +196,29 @@ def _fraction(row: ConditionMetrics, name: str) -> Fraction:
 
 
 def published_report(
-    report: ReportTable, batch: RunBatch, *, commit: str, model: str, model_digest: str
+    report: ReportTable,
+    batch: RunBatch,
+    *,
+    commit: str,
+    model: str,
+    model_digest: str,
+    run_date: date,
 ) -> EvidenceReport:
     """The numbers of one scored run as the runtime reads them (`pa.cli.evidence`): per condition
     the counts and four metrics as numerator and denominator, the unready reasons, and where the
     run came from. Nothing here carries a case ID, a title or any gold: the schema has no field
     that could hold one.
 
-    The run date is the start of the earliest run in the record (UTC), because the record has no
-    clock of its own and the date of publishing says nothing about the run."""
+    The run date is the caller's: a run's `started_at` is the replayed case clock, not the day the
+    evaluation ran, so the record cannot tell it."""
     reasons = {u.condition: u.reasons for u in report.unready_reasons}
-    started = min(s.started_at for s in batch.summaries).astimezone(UTC).date()
     try:
         return EvidenceReport(
             schema_version=SCHEMA_VERSION,
             commit=commit,
             model=model,
             model_digest=model_digest,
-            run_date=started,
+            run_date=run_date,
             runs=len(batch.runs),
             conditions=tuple(
                 ConditionEvidence(
@@ -243,6 +248,8 @@ def _check_publish_arguments(args: argparse.Namespace) -> None:
         raise _invalid("--publish needs --model-digest (the Ollama digest of the model that ran)")
     if not args.commit:
         raise _invalid("--publish needs --commit (the commit the run was made on)")
+    if args.run_date is None:
+        raise _invalid("--publish needs --run-date (the day the run was made, YYYY-MM-DD)")
 
 
 def _write_atomically(path: Path, text: str) -> None:
@@ -273,7 +280,12 @@ def run_score(args: argparse.Namespace) -> int:
         None
         if target is None
         else published_report(
-            report, batch, commit=args.commit, model=args.model, model_digest=args.model_digest
+            report,
+            batch,
+            commit=args.commit,
+            model=args.model,
+            model_digest=args.model_digest,
+            run_date=args.run_date,
         )
     )
     text = (
@@ -309,7 +321,8 @@ def add_score_command(commands: argparse._SubParsersAction[argparse.ArgumentPars
         "--publish",
         action="store_true",
         help="also write the committed report that `john status` shows "
-        "(src/pa/evaluation/published/development.json); needs --commit and --model-digest",
+        "(src/pa/evaluation/published/development.json); needs --commit, --model-digest and "
+        "--run-date",
     )
     score.add_argument("--commit", default=None, help="with --publish: the commit the run was on")
     score.add_argument(
@@ -317,6 +330,12 @@ def add_score_command(commands: argparse._SubParsersAction[argparse.ArgumentPars
     )
     score.add_argument(
         "--model-digest", default=None, help="with --publish: that model's Ollama digest"
+    )
+    score.add_argument(
+        "--run-date",
+        type=date.fromisoformat,
+        default=None,
+        help="with --publish: the day the run was made (YYYY-MM-DD)",
     )
     score.add_argument(
         "--publish-path",

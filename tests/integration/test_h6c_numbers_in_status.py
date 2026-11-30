@@ -45,6 +45,7 @@ from tests.integration.test_h6a_harness_truth import (
 
 COMMIT = "aaaaaaa11111"
 DIGEST = "sha256:test-digest-0001"
+RUN_DATE = "2026-11-30"
 MODEL = "pa-qwen3.5-4b:8k"
 REPORT_KEYS = {
     "schema_version",
@@ -86,7 +87,17 @@ def _publish(
 
 def _good(runs: Path, target: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     code, printed = _publish(
-        capsys, runs, target, "--commit", COMMIT, "--model-digest", DIGEST, "--model", MODEL
+        capsys,
+        runs,
+        target,
+        "--commit",
+        COMMIT,
+        "--model-digest",
+        DIGEST,
+        "--model",
+        MODEL,
+        "--run-date",
+        RUN_DATE,
     )
     assert code == 0, printed
     return json.loads(target.read_text(encoding="utf-8"))
@@ -153,7 +164,7 @@ def test_c1_publish_writes_exactly_the_documented_fields_and_the_scored_numbers(
     assert set(published) == REPORT_KEYS
     assert published["schema_version"] == 1 and published["commit"] == COMMIT
     assert published["model"] == MODEL and published["model_digest"] == DIGEST
-    assert published["runs"] == 4 and len(published["run_date"]) == 10
+    assert published["runs"] == 4 and published["run_date"] == RUN_DATE
     by_name = {c["condition"]: c for c in published["conditions"]}
     assert set(by_name) == {"C0", "B1"}
     for row in table["conditions"]:
@@ -184,16 +195,30 @@ def test_c1_publish_refuses_without_a_model_digest_and_writes_nothing(
     assert not target.exists() and "## Execution counts" not in printed
 
 
+def test_c1_publish_refuses_without_a_run_date_and_writes_nothing(
+    scored_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A run's started_at is the replayed case clock, so the record cannot supply the day it ran.
+    target = tmp_path / "development.json"
+    code, printed = _publish(
+        capsys, scored_runs, target, "--commit", COMMIT, "--model-digest", DIGEST
+    )
+    assert code == 1 and "--run-date" in printed and "invalid_input" in printed
+    assert not target.exists()
+
+
 def test_c1_publish_refuses_without_a_commit_and_a_malformed_label_and_writes_nothing(
     scored_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     target = tmp_path / "development.json"
-    code, printed = _publish(capsys, scored_runs, target, "--model-digest", DIGEST)
+    code, printed = _publish(
+        capsys, scored_runs, target, "--model-digest", DIGEST, "--run-date", RUN_DATE
+    )
     assert code == 1 and "--commit" in printed and not target.exists()
     for words in (
-        ("--commit", "not a commit", "--model-digest", DIGEST),
-        ("--commit", COMMIT, "--model-digest", "two words"),
-        ("--commit", COMMIT, "--model-digest", DIGEST, "--model", ""),
+        ("--commit", "not a commit", "--model-digest", DIGEST, "--run-date", RUN_DATE),
+        ("--commit", COMMIT, "--model-digest", "two words", "--run-date", RUN_DATE),
+        ("--commit", COMMIT, "--model-digest", DIGEST, "--model", "", "--run-date", RUN_DATE),
     ):
         code, printed = _publish(capsys, scored_runs, target, *words)
         assert code == 1 and "invalid_input" in printed and not target.exists(), words
@@ -225,7 +250,15 @@ def test_c1_publish_runs_after_the_freeze_check_and_leaves_no_file_when_it_fails
     target = tmp_path / "development.json"
 
     code, printed = _publish(
-        capsys, scored_runs, target, "--commit", COMMIT, "--model-digest", DIGEST
+        capsys,
+        scored_runs,
+        target,
+        "--commit",
+        COMMIT,
+        "--model-digest",
+        DIGEST,
+        "--run-date",
+        RUN_DATE,
     )
 
     assert code == 1 and "does not match its freeze" in printed and not target.exists()
