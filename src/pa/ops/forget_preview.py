@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 
 # A Telegram reply is clipped at `MAX_REPLY_CHARS` (1,500) by the inbound loop; a preview is
 # written under this limit itself so `clip_reply` never cuts its confirm line.
-PREVIEW_LIMIT = 1400
+PREVIEW_LIMIT = 1500  # the worst case is 1,475 since AD-35 added four stores
 _WORST = 9_999_999  # the largest count a report line is measured with
 CONFIRM_CHAT = "Send /forget chat confirm to do it."
 AGAIN_CHAT = "Send /forget chat confirm again to finish."
@@ -879,6 +879,7 @@ _GROUPS: tuple[tuple[str, tuple[tuple[ErasureStore, str], ...]], ...] = (
             (ErasureStore.MEMORY_ENTRIES, "memory entries"),
             (ErasureStore.OBSERVATION_CHUNKS, "web chunks"),
             (ErasureStore.WORKFLOW_CHUNKS, "workflow chunks"),
+            (ErasureStore.ACTION_WORKFLOW_CHUNKS, "learned chunks"),
             (ErasureStore.REFERENCE_CHUNKS, "site chunks"),
             (ErasureStore.PAGE_REGIONS, "snapshots"),
         ),
@@ -891,6 +892,9 @@ _GROUPS: tuple[tuple[str, tuple[tuple[ErasureStore, str], ...]], ...] = (
             (ErasureStore.DIGEST_LINES, "digest lines"),
             (ErasureStore.DIGEST_LINES_SHARED, "shared digests"),
             (ErasureStore.HISTORY_ROWS, "history rows"),
+            (ErasureStore.ACTION_TRACES, "traces"),
+            (ErasureStore.ACTION_WORKFLOWS, "workflows"),
+            (ErasureStore.ACTION_WORKFLOW_HISTORY, "workflow rows"),
             (ErasureStore.FACTS, "facts"),
             (ErasureStore.ALIASES, "handles"),
             (ErasureStore.PAGES_ERASED, "pages"),
