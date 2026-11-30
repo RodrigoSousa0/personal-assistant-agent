@@ -28,7 +28,6 @@ from pa.channel.telegram import telegram_connection_id
 from pa.channel.transport_language import cli_language
 from pa.cli.ask import (
     CLI_CHAT_ID,
-    RUNNING_LINE,
     SESSION_BUSY_LINE,
     CliAsk,
     LazyCliAsk,
@@ -340,11 +339,13 @@ def test_while_pa_run_holds_the_instance_lock_no_model_is_called(
     models = Models()
     cli, _ = cli_of(models)
     with instance_lock(cli.db):  # what `john run` holds for as long as it runs
-        assert cli.say(QUESTION) == RUNNING_LINE
+        with pytest.raises(PaError, match="not answering"):  # the backstop: typed, no model
+            cli.say(QUESTION)
         lazy = LazyCliAsk(
             lambda: pytest.fail("built a model client"), available=True, db_path=cli.db
         )
-        assert lazy.answer(QUESTION) == RUNNING_LINE
+        with pytest.raises(PaError, match="not answering"):  # no harness, no file: typed refusal
+            lazy.answer(QUESTION)
     assert models.calls == [] and cli.turns() == []
     assert "14:00" in cli.say(QUESTION)  # the lock is gone: the same question is answered
 

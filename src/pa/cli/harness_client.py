@@ -23,7 +23,6 @@ import threading
 import uuid
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +30,6 @@ import httpx
 
 from pa.appserver.auth import LoginCodes, error_messages
 from pa.appserver.files import HOST, find_running_app, read_listening, terminal_login_file
-from pa.channel.confirmations import DECLINED_REASON, yes_answers
 from pa.channel.result_lines import not_done
 from pa.cli.render import strip_controls
 from pa.cli.reply import Reply
@@ -40,9 +38,9 @@ from pa.core.results import ErrorCategory, PaError
 from pa.memory.conversation import MAX_TURN_CHARS
 from pa.ops.file_lock import LockBusy, LockDenied, exclusive_file_lock
 
-__all__ = ["CLIENT_SENTENCES", "HarnessClient"]
+__all__ = ["CLIENT_SENTENCES", "HarnessClient", "not_listening"]
 
-_DECLINED = not_done(DECLINED_REASON)
+_DECLINED = not_done("declined")  # the reason `CliConfirmations` uses for a No
 MAX_BODY_BYTES = 16 * 1024  # the server's cap (`pa.appserver.auth.MAX_BODY_BYTES`)
 WAIT_CAP_S = 12 * 60  # Q9: how long one question is waited for
 POLL_MIN_MS, POLL_MAX_MS = 250, 10_000
@@ -108,11 +106,9 @@ def _fail(key: str) -> PaError:
     return PaError(category, text)
 
 
-@dataclass(frozen=True)
-class _Settings:
-    app_enabled: bool
-    app_port: int
-    data_dir: Path
+def not_listening() -> PaError:
+    """The refusal for a question that found `john run` but cannot reach its app: never a model."""
+    return _fail("api_not_listening")
 
 
 class HarnessClient:
@@ -134,13 +130,14 @@ class HarnessClient:
         new_client_id: Callable[[], str] = lambda: str(uuid.uuid4()),
         prompt: Callable[[str], str] = input,
         interactive: bool = False,
+        yes_answers: Callable[[str], tuple[str, ...]] = lambda _language: ("y", "yes"),
     ) -> None:
+        self._yes_answers = yes_answers  # the program passes the closed table of the channel
         self._prompt, self._interactive = prompt, interactive
         self._answered_turn: str | None = None  # the turn whose held changes are decided next
         import time
 
-        self._settings = _Settings(settings.app_enabled, settings.app_port, settings.data_dir)
-        self._settings_source = settings
+        self._settings = settings
         self._db = db
         self._clock = clock or SystemClock()
         self._language = language
@@ -163,7 +160,7 @@ class HarnessClient:
         """Resolve the listener once for this question (or held-change step) and pin it: every
         request uses this port. A different port or process than the one the token was proven
         against drops the token, so a fresh sign-in and `/me` proof come before anything is sent."""
-        port = find_running_app(self._settings_source, self._db, held=self._held, alive=self._alive)
+        port = find_running_app(self._settings, self._db, held=self._held, alive=self._alive)
         if port is None:
             raise _fail("api_off" if not self._settings.app_enabled else "api_not_listening")
         listening = read_listening(self._settings.data_dir)
@@ -324,7 +321,7 @@ class HarnessClient:
     def usable(self) -> bool:
         """Is the app up for this terminal (Q13: otherwise approve and deny stay local)?"""
         return (
-            find_running_app(self._settings_source, self._db, held=self._held, alive=self._alive)
+            find_running_app(self._settings, self._db, held=self._held, alive=self._alive)
             is not None
         )
 
@@ -472,7 +469,7 @@ class HarnessClient:
         return "".join(shown)
 
     def _yes(self, answer: str) -> bool:
-        return answer.strip().casefold() in yes_answers(self._language() or "en")
+        return answer.strip().casefold() in self._yes_answers(self._language() or "en")
 
     def confirm_pending(self) -> list[str]:
         """The changes this turn's answer held, decided here (Q14: only this turn's items).

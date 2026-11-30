@@ -4,7 +4,8 @@
   table rewritten, R5 split, slices split and re-ordered, overstated claims corrected). His answers:
   adopt the record; the orchestrator builds the app server's routes and the harness side, Andrei the
   screens on the API contract; merge `integration/john-app` into `integration/teacher-improvements`
-  as part of H0.
+  as part of H0. H2a (the terminal as a client of the running harness, `beside_run` retired) is
+  built on `slice/h2a-terminal-client`; its review and merge are pending (30 Nov 2026).
 - **Owner request, in Rodrigo's words (25 Nov):**
   1. "I want John AI to work like this: the same harness with 3 different interfaces, the cli,
      telegram and the app. The app shouldnt be separate from the cli and telegram, just an easier
@@ -39,7 +40,7 @@ The conversation log is already one per owner: sessions, `recent`, `related`, `/
 
 | Seam | Today | Gap |
 |---|---|---|
-| The terminal while `john run` runs | refused with `RUNNING_LINE` (`cli/lazy_ask.py:27`, `:65`); in hosted mode (`beside_run`, AD-34) it answers from a second process | refused, or a second model user beside the supervisor |
+| The terminal while `john run` runs | (H2a, built) a client of the app API; before: refused with `RUNNING_LINE`, or in hosted mode (`beside_run`, AD-34) answered from a second process | refused, or a second model user beside the supervisor |
 | The chat agent | the supervisor builds one agent from the Telegram adapter (`ops/runtime.py` `_chat_agent_for`); the terminal builds its own in-process `CliAsk` bound to `CLI_CHAT_ID` (`cli/ask.py:186`, `:205`) | two agent constructions; tools take the chat ID at construction (`agents/chat_tools.py:175`, `:216`, `:1022`, `:1031`, `:1658`; `agents/chat_flights.py:142`; `memory/travel_preferences.py:157-171`) |
 | Which questions the supervisor answers | `_fresh_questions` and `_answer_expired` exclude `CLI_CHAT_ID` (`ops/runtime.py:2112`, `:2339`; `conversation.py:714-780`) | a terminal or app question routed to the supervisor would never be answered, or would get Telegram's stale apology |
 | Where a reply goes | `_answer` delivers through the Telegram outbox, then sends private lines, confirmations, held edits and typing (`ops/runtime.py:2365-2444`) | no route for a reply asked from the terminal or the app |

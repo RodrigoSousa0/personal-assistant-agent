@@ -645,8 +645,8 @@ process-level `ToolsService` passed to `open_telegram_channel`, the fallback kep
   the binding's chat `turn.resource_id`; the calendar action awaits; the `FakeChannel` outbox is
   empty; no `interface_dropped` line; the reply carries the "Needs your OK" lines. *Catches: H1a's
   drop branch left, or a Telegram send for an app turn.*
-- **A9. A `lan` turn and a terminal API turn hold nothing.** The same calls in a `lan` turn and in a
-  terminal API turn answer "unavailable here", and no book item or awaiting action exists; a turn
+- **A9. A `lan` turn holds nothing** (amended by H2a: a terminal API turn now holds, for the
+  terminal; see H2a D1). The same calls in a `lan` turn answer "unavailable here", and no book item or awaiting action exists; a turn
   whose interface is `APP` and whose origin is `lan` gets `confirm=False`. *Catches: widening
   `confirm` reopening `lan` writes, or holding for a terminal that cannot show it.*
 - **A10. A site code from an app turn goes nowhere.** `site_add` in a clean app turn: the site item

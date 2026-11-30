@@ -636,10 +636,14 @@ own forget or erase; the assistant just never uses them again.
 will sync on its own" for the last). It reads its owner from `PA_RUN_OWNER` (or `--owner`) and its
 database from `PA_DATA_DIR` and `PA_MODE` (or `--db`); `PA_RUN_*` settings tune the intervals.
 
-With the Claude API (`PA_MODEL_PROVIDER=anthropic`) the terminal and Telegram can both be used while
-`john run` runs: there is no GPU or resident model to share, so the terminal answers free text beside
-`john run`, and `john run`'s owner-facts pass reads what you say in the terminal. Two terminal sessions still
-take turns. On the local model, stop `john run` to ask in the terminal (D11.13).
+While `john run` runs (and its app is on), the terminal is a client of it (AD-38 R7, H2a): a question
+goes to `john run`'s one model user through the loopback app API, signed in through the terminal login
+slot (`login-terminal.json`; nothing is shown or typed), for the local and the hosted model alike. A
+change `john run` holds for the terminal is decided there (y/N, or the app code printed and read back),
+and `/approve <id>` and `/deny <id>` use the app's approval routes while a person is at the terminal.
+When the app is off or not answering the terminal says so in one sentence and never starts a model of
+its own. Without `john run` the terminal works alone, as before. A terminal session ends after 12 hours
+idle or 24 hours in all.
 
 Start-up order: settings; in personal mode a `--db` outside the data directory is refused (the
 storage gate and the manifest key belong to that directory), then personal mode is refused unless
@@ -2081,8 +2085,8 @@ the same name. (The older program name still starts the same entry, for develope
   `john run` also ignores the terminal chat (`CLI_CHAT_ID`, filtered in
   `ConversationLog.unanswered(exclude_chats=...)` from `Supervisor._fresh_questions`), so it never
   answers or sends a terminal question to Telegram.
-- **One process runs the model.** While `john run` holds the instance lock the terminal answers
-  with a fixed line (ask on Telegram, or stop `john run`) and builds nothing; two `john` sessions
+- **One process runs the model.** While `john run` holds the instance lock the terminal asks it
+  through the app API (H2a) and builds no model; failing, it says so in one typed sentence; two `john` sessions
   share an OS file lock in the data directory (`john-model.instance.lock`), held only around the
   model call, and the second is told to ask again in a moment. The hourly cap counts the owner's
   questions from the stored conversation, so Telegram and terminal questions share it; the

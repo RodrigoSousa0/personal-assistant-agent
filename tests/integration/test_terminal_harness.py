@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1038,9 +1039,39 @@ def test_d7_approve_by_id_is_left_to_the_local_path_without_the_lock_or_the_app(
     ask = LazyCliAsk(lambda: None, available=True, db_path=db, harness=term.client())
     assert ask.approve("act_1") is None  # no `john run`: today's local path
     off = real_client(tmp_path, free_port())
-    off._settings_source = settings_for(
-        tmp_path, app_port=off._settings.app_port, app_enabled=False
-    )
+    off._settings = settings_for(tmp_path, app_port=off._settings.app_port, app_enabled=False)
     down = LazyCliAsk(lambda: None, available=True, db_path=tmp_path / "pa.db", harness=off)
     with instance_lock(tmp_path / "pa.db"):
         assert down.approve("act_1") is None  # the app is unusable: local path, no raise
+
+
+def test_a3_the_guard_ends_a_terminal_session_at_twelve_idle_hours_and_the_app_one_lives(
+    harness: Harness,
+) -> None:
+    terminal = harness.sign_in(harness.terminal_slot.mint()).json()["token"]
+    app = harness.sign_in(harness.app_slot.mint()).json()["token"]
+    web = harness.web()
+    harness.rig.clock.advance(timedelta(hours=11, minutes=59, seconds=59))
+    assert web.get("/api/v1/me", headers={"Authorization": f"Bearer {terminal}"}).status_code == 200
+    harness.rig.clock.advance(timedelta(hours=12))  # the use renewed idle: now 12:00:00 idle
+    assert web.get("/api/v1/me", headers={"Authorization": f"Bearer {terminal}"}).status_code == 401
+    assert web.get("/api/v1/me", headers={"Authorization": f"Bearer {app}"}).status_code == 200
+
+
+def test_b10_the_longest_four_byte_run_that_fits_is_sent_and_one_more_is_too_long(
+    term: Terminal,
+) -> None:
+    client = term.client()
+    fits = 0
+    for n in range(4000, 4097):
+        try:
+            client._body("😀" * n)
+        except PaError:
+            break
+        fits = n
+    assert 4000 < fits < 4096  # the JSON wrapper costs a few bytes of the 16,384
+    body = client._body("😀" * fits)
+    assert len(json.dumps(body, ensure_ascii=False).encode("utf-8")) <= 16 * 1024
+    with pytest.raises(PaError):
+        client._body("😀" * (fits + 1))
+    client.close()
