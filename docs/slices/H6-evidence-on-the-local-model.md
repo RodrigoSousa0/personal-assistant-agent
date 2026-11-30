@@ -198,6 +198,35 @@ in. The former a4 moved here as b4: the harness keeps only an error's category i
   - No new model-facing capability.
   - No ID or text appears in a message or a record.
 
+### H6-b implementer report
+
+Branch `slice/h6b-specialist-citations`, from `ea4af47`. Code: `specialist_draft_model` in
+`src/pa/agents/runtime.py` builds the draft model per call (`create_model` over
+`SpecialistDraft.model_fields`, plain `str` items, the shown IDs in `json_schema_extra` as
+`items.enum`, `maxItems` 16); the Agent uses `NativeOutput(draft_model)` and the result converts to
+`SpecialistDraft`. The gate and its category are unchanged; its message now carries the three
+counts. `SPECIALIST.prompt_version` is `specialist-v2`. The wording of `_SPECIALIST_HEAD` and
+`_SPECIALIST_TAIL` is untouched.
+
+- b1 to b4 tests: `tests/integration/test_specialist_citations.py` (`test_b1_*`, `test_b2_*`,
+  `test_b4_*`) and `test_b1_the_per_call_specialist_schema_reaches_the_hosted_provider_with_its_enum`
+  in `tests/unit/test_hosted_schemas.py`.
+- Measured (the repository's own counter, 36-character IDs): the output schema is 468 bytes plain,
+  518 bytes with 1 shown ID and 1,278 bytes with 20 (810 extra); as the wire carries it, 386 tokens
+  plain, 433 with 1 ID and 1,174 with 20. The pre-check adds the schema's extra bytes to `fixed`
+  (`_REQUEST_RESERVE` is unchanged). The worst case (20 shown IDs on the fixture request, replayed
+  through the production request hook): 521 and 1,878 input tokens against the 6,144 cap.
+- Not covered: "a maximal draft fits 768 output tokens". The counter estimates 16 IDs at 640
+  tokens, an 800-character step at 383 and 8 unknowns at 418 (1,463 in all), but it is built to
+  over-count input, so it cannot say whether the real tokenizer fits. The cap is not changed; the
+  orchestrator's local run (or the real tokenizer) must decide. An over-long draft is a typed
+  failure (truncated JSON), never a wrong citation.
+- A 17-ID citation never reaches the gate: the per-call model's own cap rejects it, so the category
+  is `verifier_failed` ("role output invalid"), as `SpecialistDraft`'s cap did before. The
+  `invalid_input` gate covers empty, unshown and mixed citations of up to 16 IDs.
+- Also changed: `specialist-v1` to `specialist-v2` in `tests/integration/test_appserver_api.py`
+  (a role map and a seeded row).
+
 ### H6-c acceptance
 
 - **c1.** `john status` shows the latest published development numbers (per condition: executed

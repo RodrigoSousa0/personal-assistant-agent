@@ -12,10 +12,12 @@ from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
 from anyio import fail_after, to_thread
-from pydantic import ValidationError
+from pydantic import ValidationError, create_model
+from pydantic.fields import FieldInfo
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import ModelRetry, UnexpectedModelBehavior
 from pydantic_ai.models import Model
+from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
 from pydantic_core import to_jsonable_python
 
 from pa.agents.context_builder import OWNER_SCOPE_PREDICATES, ContextBuilder, RetrievalProvenance
@@ -38,6 +40,7 @@ from pa.core.models import (
     FactReceipt,
     FlightOption,
     JobKind,
+    ModelOutput,
     Obligation,
     PreparationRequest,
     RepairState,
@@ -157,6 +160,53 @@ _CONTACT_OR_LINK = re.compile(
 # guard's own counter (and fails at a reserve of 0); test_a_maximal_procedure_and_the_heaviest_
 # fixture_request_fit_the_wire_guard does the same for a 2 KiB block.
 _REQUEST_RESERVE = 1536
+
+
+# SpecialistDraft caps `source_event_ids` at 16 (a test pins that this equals the model's own).
+_MAX_CITED = 16
+
+
+def specialist_draft_model(shown: Sequence[str]) -> type[ModelOutput]:
+    """The draft's output model for one call: `SpecialistDraft`'s fields, with the IDs the
+    specialist was shown listed as an `enum` on the items of `source_event_ids` (H6-b).
+
+    A local model decodes against the JSON schema it is sent, and without the list the 4B model
+    cited IDs it was not shown or none (dev-c03 failed 3 of 3, finding 1). The items stay plain
+    `str` in Python, as `owner_facts.RawFactItem` does, never `Literal`: the enum steers the
+    decoder only, so a model that ignores it still reaches the gate in `NextStepService.prepare`,
+    the one refusal. `SpecialistDraft` itself is untouched; the result converts to it.
+    """
+    ids = tuple(dict.fromkeys(shown))
+    if not ids:  # an empty enum is invalid JSON Schema: refuse before any model call
+        raise PaError(ErrorCategory.INVALID_INPUT, _citation_message(0, 0, 0))
+    fields: dict[str, Any] = {
+        name: (info.annotation, info)
+        for name, info in SpecialistDraft.model_fields.items()
+        if name != "source_event_ids"
+    }
+    fields["source_event_ids"] = (
+        tuple[str, ...],
+        FieldInfo(
+            max_length=_MAX_CITED,
+            title=SpecialistDraft.model_fields["source_event_ids"].title,
+            json_schema_extra={"items": {"type": "string", "enum": list(ids)}},
+        ),
+    )
+    return create_model(
+        "SpecialistDraft", __base__=ModelOutput, __doc__=SpecialistDraft.__doc__, **fields
+    )
+
+
+def _citation_message(cited: int, shown: int, both: int) -> str:
+    """Why a citation was refused, as three counts only: the run record keeps the category, so
+    the message is where an operator reads how it failed, and it never carries an ID or text."""
+    return f"specialist cited unavailable evidence (cited {cited}, shown {shown}, both {both})"
+
+
+def _schema_bytes(output: type[ModelOutput]) -> int:
+    """The bytes of the output schema as the OpenAI-compatible wire carries it."""
+    schema = OpenAIJsonSchemaTransformer(output.model_json_schema()).walk()
+    return len(json.dumps(schema).encode())
 
 
 class ProcedureSource(Protocol):
@@ -1049,9 +1099,13 @@ class NextStepService:
         # preparation's evidence, but a result must not cite what the model never read.
         shown_ids = _shown_source_ids(payload, selection, source_ids, refs)
         instructions = specialist_instructions(h.allowed_tool_ids)
+        draft_model = specialist_draft_model(shown_ids)
+        # `_REQUEST_RESERVE` already holds the plain draft schema; the listed IDs are the extra.
+        enum_bytes = _schema_bytes(draft_model) - _schema_bytes(SpecialistDraft)
         fixed = (
             FRAMING_RESERVE
             + _REQUEST_RESERVE
+            + enum_bytes
             + len(instructions.encode())
             + len(_PROMPT.encode())
             # the data the specialist reads comes back inside a JSON string: count it escaped
@@ -1084,7 +1138,7 @@ class NextStepService:
         toolset = PinnedContextToolset(server, h.allowed_tool_ids)
         specialist = Agent(
             inner_model,
-            output_type=NativeOutput(SpecialistDraft),
+            output_type=NativeOutput(draft_model),
             instructions=instructions,
             toolsets=[toolset],
             retries=0,
@@ -1096,7 +1150,9 @@ class NextStepService:
             async with toolset:
                 await toolset.list_tools()
                 ran = await specialist.run(prompt, usage_limits=SPECIALIST.usage_limits())
-                draft = ran.output
+                # Plain strings came off the wire; the core model is what the rest sees. Its
+                # limits equal the wire model's, so this adds no second kind of refusal.
+                draft = SpecialistDraft.model_validate(ran.output.model_dump())
                 protocol = toolset.protocol_version
         except UnexpectedModelBehavior as exc:
             # Tools allow no retries, so an unknown tool name surfaces as "exceeded max retries"
@@ -1115,7 +1171,11 @@ class NextStepService:
                 f"(specialist={inner_model.calls}, reads={len(toolset.called_tools)})",
             )
         if not draft.source_event_ids or not set(draft.source_event_ids).issubset(shown_ids):
-            raise PaError(ErrorCategory.INVALID_INPUT, "specialist cited unavailable evidence")
+            cited = set(draft.source_event_ids)
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                _citation_message(len(cited), len(shown_ids), len(cited & set(shown_ids))),
+            )
         known = tuple(
             f"{f.predicate}: supported"
             for f in selection.facts
