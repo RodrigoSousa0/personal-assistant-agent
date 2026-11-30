@@ -77,6 +77,9 @@ class SitesCaller:
     ctx: TrustedContext
     chat_ref: str
     allow_http: bool = False
+    # The chat turn a model-made proposal came from ("turn_<n>"); empty for a command. It lets the
+    # confirmation desk drop the proposal when that turn is erased (AD-38 S12).
+    turn_id: str = ""
 
     def __post_init__(self) -> None:
         if not self.chat_ref:
@@ -238,6 +241,7 @@ class SitesService:
             digest=pending.digest(),
             subject=f"add:{host}",
             asked_in=interface_of(caller.chat_ref),
+            turn_id=caller.turn_id,
         )
         scheme_note = (
             "\nPlain http: allowed from the command line only." if target.scheme == "http" else ""
@@ -275,6 +279,7 @@ class SitesService:
             digest=pending.digest(),
             subject=f"remove:{host}",
             asked_in=interface_of(caller.chat_ref),
+            turn_id=caller.turn_id,
         )
         text = (
             f"Remove {host} and erase {stats.pages} pages ({stats.chunks} chunks) fetched from "

@@ -86,6 +86,7 @@ from pa.channel.confirmations import (
 )
 from pa.channel.consent_notice import deliver_consent_notice
 from pa.channel.edit_confirm import ChatEdits, HeldEdit, present_edit
+from pa.channel.held_changes import ConfirmationDesk
 from pa.channel.inbound import (
     ANSWER_TEMPLATE,
     ASK_WINDOW,
@@ -530,6 +531,9 @@ class RuntimeParts:
     # and so must the owner channel the same wiring builds, because the pending confirmation codes
     # live in it. None leaves that action off.
     sites: Callable[[Store], SitesService] | None = None
+    # The process's one confirmation desk (AD-38 H1b): it lists and decides every held change for
+    # the app, and the heartbeat sweeps it. None leaves the app's confirmation routes unwired.
+    confirmations: Callable[[Store], ConfirmationDesk | None] | None = None
     # What the refresh task reads the owner's trusted sites with: the crawler over the real fetcher
     # and the reference index. None (or a factory that returns None) leaves the task off, which is
     # what fixture mode and the tests that must not fetch anything rely on.
@@ -823,6 +827,7 @@ if TYPE_CHECKING:
     # Not imported at run time: the app's views pull in the terminal's view models, and a
     # module-level import would make a cycle through `pa.cli`.
     from pa.appserver.chat import ChatDeps, InterfaceConnection
+    from pa.appserver.confirm import ConfirmDeps
 
 
 def _need[T](value: T | None) -> T:
@@ -956,6 +961,7 @@ class Supervisor:
         self._honing: HoningDeps | None = None
         self._honing_state = HoningState()
         self._sites: SitesService | None = None
+        self._desk: ConfirmationDesk | None = None
         self._web: WebServices | None = None
         # One chat agent per (control connection, chat) a turn carries: the Telegram chat, the
         # app's resource, the terminal's. All are built from the one `ChatParts` (AD-38 R1) and
@@ -1119,6 +1125,8 @@ class Supervisor:
             self._honing = self._parts.honing(store)
         if self._parts.sites is not None:
             self._sites = self._parts.sites(store)
+        if self._parts.confirmations is not None:
+            self._desk = self._parts.confirmations(store)
         if self._parts.web is not None:
             self._web = self._parts.web(store)
         # Channels are closed with the store, whenever they were opened (a failed start is
@@ -1524,6 +1532,29 @@ class Supervisor:
             expired_after=EXPIRED_REPLY_WINDOW,
         )
 
+    def confirm_deps(self, chat: ChatDeps | None) -> ConfirmDeps | None:
+        """What the app server's confirmation routes need (None without a desk, so the routes
+        answer `no_confirmations`). The code store and the answered records live as long as the
+        app server; the desk tells the store which subjects left, so their codes go too. The
+        `POST` budget is the chat routes' own, so a session has one."""
+        from pa.appserver.chat import SessionRates
+        from pa.appserver.codes import AnsweredRecords, AppCodes
+        from pa.appserver.confirm import ConfirmDeps
+
+        desk = self._desk
+        if desk is None:
+            return None
+        codes = AppCodes(self._clock)
+        desk.add_listener(codes.purge_subjects)
+        return ConfirmDeps(
+            desk=desk,
+            ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, self._settings.mode),
+            clock=self._clock,
+            codes=codes,
+            answered=AnsweredRecords(self._clock),
+            rates=SessionRates() if chat is None else chat.rates,
+        )
+
     def _build_app(self) -> Any:
         # Imported here: the app's views pull in the terminal's view models, which the other loops
         # do not need, and a module-level import would make a cycle through `pa.cli`.
@@ -1534,6 +1565,7 @@ class Supervisor:
         from pa.ops.run_status import read_run_view
 
         s = self._settings
+        chat = self.chat_deps()
         deps = ViewDeps(
             store=self.store,
             ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
@@ -1550,11 +1582,20 @@ class Supervisor:
             sessions=Sessions(self._clock),
             port=s.app_port,
             ready=lambda: not self._stopping,
-            chat=self.chat_deps(),
+            chat=chat,
+            confirm=self.confirm_deps(chat),
         )
 
     async def _heartbeat_step(self) -> float:
         self.health.touch()
+        desk = self._desk
+        if desk is not None:
+            # Held text of an erased chat leaves memory within one beat, even when no one reads
+            # the app. A worker thread: the sweep reads the store, never the event loop.
+            try:
+                await self._parts.blocking(lambda: desk.sweep(self._ask_ctx, self._clock.now()))
+            except Exception as exc:  # a failed sweep is retried next beat and never fails the beat
+                _LOG.warning("the held-changes sweep failed (%s)", type(exc).__name__)
         return HEARTBEAT_S
 
     async def _drain(self) -> None:

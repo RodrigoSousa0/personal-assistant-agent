@@ -221,6 +221,21 @@ KINDS = [
     "connection_moved",
     "no_ask",
     "store_busy",
+    "no_confirmations",
+    # H1b-C: the confirmation routes and the app confirmation code.
+    "lan_read_only",
+    "lan_approve",
+    "tap_item",
+    "already_decided",
+    "hash_mismatch",
+    "stale",
+    "expired",
+    "code_expired",
+    "code_wrong",
+    "too_many_codes",
+    "code_rate",
+    "not_applied",
+    "recovery_hold",
 ]
 # `APP-api-v1.md`, "Statuses and reasons": the closed set.
 CONTRACT_REASONS = {

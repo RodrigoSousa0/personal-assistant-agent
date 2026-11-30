@@ -1246,6 +1246,66 @@ re-trace result.
 7. Accepted limit (F3): a newer proposal from another interface replaces the item for the same kind
    and target (D11). The old Telegram buttons simply fail; the old code never applies the change.
 
+### H1b-C implementer report (slice/h1b-c-confirmations)
+
+- Slice / branch / base: H1b-C, `slice/h1b-c-confirmations`, base `a4b3edb`.
+- Files changed: new `src/pa/channel/held_changes.py` (the desk), `src/pa/appserver/codes.py`
+  (code store, answered records), `src/pa/appserver/confirm.py` (three routes); edited
+  `appserver/api.py` (`id_ok`, `confirm` argument, `features`, sign-out purge), `appserver/auth.py`
+  (`_ERRORS` rows), `appserver/server.py` (passes `confirm` to `api_routes`), `memory/owner_profile.py`
+  and `ops/memory_view.py` (`held`), `channel/inbound.py`, `channel/telegram.py`, `cli/local_channel.py`
+  (the `held` argument), `app.py` (one desk, `held=desk.count`), `ops/runtime.py` (`RuntimeParts.confirmations`,
+  `confirm_deps`, heartbeat sweep through `self._parts.blocking`), `web/commands.py` (`SitesCaller.turn_id`,
+  passed to the book) and `agents/chat_tools.py` (the one hunk: `turn_id=deps.state.turn_id`).
+  Tests: `tests/unit/test_app_codes.py`, `tests/integration/test_confirmation_routes.py` (new);
+  `tests/policy/test_appserver_boundaries.py` and `test_owner_authority.py` (E4),
+  `tests/policy/test_skill_boundaries.py`, `tests/unit/test_appserver_body_guard.py` (pinned lists).
+- Deviations and questions:
+  1. Outside the listed paths, each unavoidable: `appserver/server.py` (`create_app` had no way to
+     take the desk), `web/commands.py` (`SitesCaller` had no `turn_id`, so the granted `chat_tools.py`
+     hunk had nothing to pass it to), `tests/policy/test_skill_boundaries.py` (the desk imports
+     `SkillListing`; the pinned importer set gained `channel/held_changes.py`) and
+     `tests/unit/test_appserver_body_guard.py` (pins `_ERRORS` exactly).
+  2. `log_activity("confirm", "edit:app:done")` is rewritten by the logger to `code=other` (a code is
+     `[a-z_]{1,24}`). The line is `area=confirm code=done ref=kind_edit src=app`; outcomes are `done`,
+     `declined`, `stale` and `failed` (an apply failure that is not stale).
+  3. A calendar item is a `tap` kind, yet `answer_confirmation_here` needs an `InterfaceCodeProof` for a
+     Yes. `AppCodes.tap_proof` builds one without a code (still the only maker of the proof). The S0
+     docstring says "spent app code"; C13's wording about a calendar Yes "spending the code" is tested
+     on a `site` item instead, and calendar refusals by a stubbed service.
+  4. `sweep` at `answer` leaves the item being decided to its own apply (`keep=`), or C17's 409
+     `stale_revision` would be a 404 (the sweep drops a moved task first). `items` and the heartbeat sweep all.
+  5. New `_ERRORS` rows beyond the brief's list: `no_confirmations` (unwired routes, 503),
+     `code_expired`, `not_applied` (409, category `ambiguous`: a failure after the removal),
+     `recovery_hold` (409; H1b-D should reuse it, a merge point) and `lan_approve` ("Approve on the computer.", for D).
+  6. Route path parameter is `{id}`; an item replaced by a newer proposal of the same change keeps its ID.
+  7. Item targets of `count`: CHAT = held edits + site, skill and workflow items with a turn; NOTE and
+     NOTE_SOURCES = held edits of that note; CONNECTION = disconnects of it; CHAT_OF_SOURCE = 0.
+  8. A book item that expired and is not yet swept answers `410`; an expired-and-swept one `404`.
+  9. Not covered here: the Telegram halves of C20 (forwarded and quoted confirms, covered by the router
+     tests) and C19's tainted-turn run (A8). C25 is the unit test of `AnsweredRecords`.
+- Item to test (all in `tests/integration/test_confirmation_routes.py` unless named):
+  1 lan: `test_c16_...`; 2 client digest: `test_item_2_...`, `test_c17_an_old_digest_...`; 3 code vs tap:
+  `test_c4_...` (four tests); 4 non-PaError: `test_item_4_...` (three errors); 5 tombstone: `test_item_5_...`;
+  6 take mapping and `decided()` first: `test_item_6_...` (two); 7 sweep of every kind through `blocking`:
+  `test_c22_...` (four, the heartbeat one proves the thread) and `test_item_7_the_site_add_tool_...`;
+  8 `AccountLabel` and origins: `test_item_8_...` (two), `test_c1_the_preview_...`; 9 shown flag:
+  `test_item_9_...`. C1 `test_c1_every_kind_...`; C2; C3 (two); C4 and C5; C6 (two); C7 (two); C8 (two);
+  C9; C10; C11 (three); C12; C13 (four); C14 (three, 50 rounds); C15 (two); C17 (two); C18; C19; C20 (app half);
+  C21 (three); C22; C23 (two); C24; C26; C27; C28; the code store in `tests/unit/test_app_codes.py` (29).
+- Commands (real tails, one group at a time):
+  - new and changed tests: `192 passed in 52.70s` (codes, routes, the two policy files, body guard).
+  - `uv run pytest tests/integration -q -k "confirm or held or appserver or sites or edit or memory_view or chat_routes or forget"`:
+    `1069 passed, 1 skipped, 5761 deselected in 622.32s` (the skip is a symlink test).
+  - `uv run pytest tests/unit tests/policy -q`: `1 failed, 7498 passed, 140 skipped` (the failure was the
+    skill-switch importer pin, fixed as in deviation 1); then `uv run pytest tests/policy` `428 passed`.
+  - `test_chat_forget_sources`, `test_run_supervisor`, `test_ask_john`, `unit/test_chat_budgets` (the
+    tool-schema SHA tests included): `129 passed in 123.69s`.
+  - `ruff check .` All checks passed; `ruff format --check .` 1176 files already formatted; `pyright` and
+    `pyright --pythonplatform Windows` 0 errors. Traceability test passes.
+- Limitations: the `wait_s` of an identical request is a real-time wait (injectable); a restart forgets
+  codes and book items as the brief accepts.
+
 ## Review
 
 - Verdict: approve · changes required · blocked

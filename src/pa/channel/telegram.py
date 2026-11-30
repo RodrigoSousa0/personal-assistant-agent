@@ -170,6 +170,7 @@ from pa.db.store import Store, open_store
 from pa.memory.conversation import ConversationLog
 from pa.memory.feedback import FeedbackService
 from pa.memory.owner_profile import OwnerProfile
+from pa.ops.forget_preview import Held
 from pa.ops.install import owner_command
 from pa.ops.live_probes import ensure_outside_repository
 from pa.ops.secrets import SecretStore, open_windows_secret_store
@@ -2341,7 +2342,11 @@ def _owner_entity(store: Store, ctx: TrustedContext) -> EntityId:
 
 
 def conversation_services(
-    store: Store, ctx: TrustedContext, clock: Clock, connection_id: ConnectionId
+    store: Store,
+    ctx: TrustedContext,
+    clock: Clock,
+    connection_id: ConnectionId,
+    held: Held | None = None,
 ) -> tuple[ConversationLog, OwnerProfile]:
     """The conversation memory for the paired control connection: the log of the owner's
     messages and John's replies, and the owner's profile built from what the owner stated. Both
@@ -2354,6 +2359,7 @@ def conversation_services(
         log,
         control_connection_id=connection_id,
         owner_entity=_owner_entity(store, ctx),
+        held=held,
     )
     return log, profile
 
@@ -2411,6 +2417,7 @@ def build_telegram_channel(
     registry: Callable[[], SourceRegistry | None] | None = None,
     skill_undos: SkillUndos | None = None,
     tools: ToolsService | None = None,
+    held: Held | None = None,
 ) -> TelegramChannel:
     """Wire the router, handler, adapter, loop and poller for an existing store. The paired
     Telegram connection must be active.
@@ -2471,7 +2478,9 @@ def build_telegram_channel(
     profile: OwnerProfile | None = None
     typing: TypingIndicator | None = None
     if ask_per_hour is not None:
-        conversation, profile = conversation_services(store, ctx, env.clock, connection_id)
+        conversation, profile = conversation_services(
+            store, ctx, env.clock, connection_id, held=held
+        )
         typing = TypingIndicator(client, binding.chat_id)
     languages = TransportLanguages()
     # `john run` passes the process-level service, so a pending disconnect outlives a channel
@@ -2504,6 +2513,7 @@ def build_telegram_channel(
         taps=taps,
         language_of=languages.lookup,
         tools=tools,
+        held=held,
     )
     files = TelegramFiles(env.data_dir, binding.bot_id)
     poller = TelegramPoller(
@@ -2657,6 +2667,7 @@ def open_telegram_channel(
     registry: Callable[[], SourceRegistry | None] | None = None,
     skill_undos: SkillUndos | None = None,
     tools: ToolsService | None = None,
+    held: Held | None = None,
 ) -> TelegramChannel | None:
     """The owner channel for `pa run`: None when the keyring holds no pairing (the CLI stays the
     channel), otherwise the poller and adapter for the paired bot. Nothing is sent or polled
@@ -2686,6 +2697,7 @@ def open_telegram_channel(
             registry=registry,
             skill_undos=skill_undos,
             tools=tools,
+            held=held,
         )
     except BaseException:
         client.close()

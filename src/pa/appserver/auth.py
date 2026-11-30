@@ -107,6 +107,45 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
     ),
     "no_ask": ("source_unavailable", "John cannot answer questions in this setup.", None),
     "store_busy": ("source_unavailable", "John could not store that. Try again.", None),
+    "no_confirmations": (
+        "source_unavailable",
+        "John cannot hold changes for you in this setup.",
+        None,
+    ),
+    # H1b-C: the confirmation routes and the app confirmation code.
+    "lan_read_only": ("permission_denied", "Do this on the computer.", "lan_read_only"),
+    "lan_approve": ("permission_denied", "Approve on the computer.", "lan_read_only"),
+    "tap_item": (
+        "permission_denied",
+        "That change is confirmed with a tap, not a code.",
+        "tap_item",
+    ),
+    "already_decided": ("permission_denied", "That was already answered.", "already_decided"),
+    "hash_mismatch": (
+        "permission_denied",
+        "That is not the change the code was asked for. Open it again.",
+        "hash_mismatch",
+    ),
+    "stale": ("stale_revision", "That change is out of date. Read the list again.", None),
+    "expired": ("approval_expired", "That change has expired.", None),
+    "code_expired": ("approval_expired", "That code has expired. Ask for a new one.", None),
+    "code_wrong": ("invalid_input", "That code is not right. Ask for one on the card.", None),
+    "too_many_codes": (
+        "rate_limited",
+        "Too many codes are open. Use one or wait.",
+        "too_many_codes",
+    ),
+    "code_rate": (
+        "rate_limited",
+        "Too many codes or wrong tries. Wait a few minutes.",
+        "code_rate",
+    ),
+    "not_applied": ("ambiguous", "That change could not be made, so nothing was changed.", None),
+    "recovery_hold": (
+        "permission_denied",
+        "John is in recovery. Finish it in the terminal first.",
+        "recovery_hold",
+    ),
 }
 
 

@@ -46,6 +46,7 @@ from pa.memory.source_labels import (
 from pa.ops.backup import ensure_outside_repository
 from pa.ops.deletion_manifest import DeletionManifest
 from pa.ops.forget_preview import (
+    Held,
     forget_note_checked,
     forget_note_sources_checked,
     preview_forget_note,
@@ -193,10 +194,14 @@ class MemoryView:
         store: Store,
         clock: Clock,
         manifest: Callable[[], DeletionManifest | None] | None = None,
+        held: Held | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
         self._notes = OwnerNotes(store, clock)
+        # How many held confirmations a forget would also take away (AD-38 S12): the confirmation
+        # desk's count, passed by the process that has one. None: a forget counts none.
+        self._held = held
         # The terminal opens its store without the deletion manifest; `manifest` opens it when a
         # forget needs it (and only then), so a forget is always recorded (D4.19e).
         self._manifest = manifest
@@ -228,6 +233,7 @@ class MemoryView:
                     ctx,
                     self._notes,
                     note_id,
+                    held=self._held,
                     confirm=confirm,
                     offer=lambda n: _offer_line(note_id, n),
                 )
@@ -247,6 +253,7 @@ class MemoryView:
                     self._notes,
                     note_id,
                     turn_id=turn,
+                    held=self._held,
                     confirm=confirm,
                     again=again,
                     offer=lambda n: _offer_line(note_id, n),
@@ -298,7 +305,7 @@ class MemoryView:
             confirm, again = _sources_confirm_line(note_id), _sources_again_line(note_id)
             if action == "forget_sources":
                 preview = preview_forget_note_sources(
-                    self._store, ctx, self._notes, note_id, confirm=confirm
+                    self._store, ctx, self._notes, note_id, held=self._held, confirm=confirm
                 )
                 if preview.sources_offered == 0:
                     text = _no_source_line(note_id) if is_current else _NO_SOURCE_LEFT
@@ -317,6 +324,7 @@ class MemoryView:
                 self._notes,
                 note_id,
                 turn_id=turn,
+                held=self._held,
                 confirm=confirm,
                 again=again,
             )
