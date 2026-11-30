@@ -106,6 +106,7 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.memory.conversation import MAX_TURN_CHARS, ConversationLog
 from pa.memory.owner_profile import OwnerProfile
+from pa.ops.forget_preview import Held
 from pa.ops.memory_view import MEMORY_TEMPLATE, MemoryView, split_listing
 from pa.ops.source_admin import SourceActions
 from pa.skills.listing import SkillListing
@@ -273,6 +274,7 @@ class OwnerChannelLoop:
         taps: TapHandler | None = None,
         language_of: Callable[[str], str | None] | None = None,
         tools: ToolsService | None = None,
+        held: Held | None = None,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")
@@ -301,7 +303,9 @@ class OwnerChannelLoop:
         self._window = window
         self._actions = ActionService(store)
         self._skills = SkillListing(store, clock)
-        self._memory = MemoryView(store, clock)
+        # `held` is the confirmation desk's count: how many held confirmations a forget would also
+        # take away (AD-38 S12). `john run` passes it; the standalone runner has none.
+        self._memory = MemoryView(store, clock, held=held)
         self._language_of = language_of
         # The Tools commands (D11.7). A loop built without one gets a service of its own, whose
         # pending disconnect codes then live only here; `build_telegram_channel` passes the one

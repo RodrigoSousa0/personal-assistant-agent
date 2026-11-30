@@ -62,6 +62,7 @@ from pa.db.store import Store
 from pa.memory.conversation import CLI_CHAT_ID
 from pa.memory.feedback import FeedbackService
 from pa.ops.deletion_manifest import DeletionManifest
+from pa.ops.forget_preview import Held
 from pa.ops.memory_view import MemoryView
 from pa.ops.source_admin import SourceActions
 from pa.skills.listing import SkillListing
@@ -150,6 +151,7 @@ class LocalOwnerChannel:
         tools: ToolsService | None = None,
         memory_voice: Callable[[str], str | None] | None = None,
         manifest: Callable[[], DeletionManifest | None] | None = None,
+        held: Held | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
@@ -169,7 +171,9 @@ class LocalOwnerChannel:
         # Every line is a fresh message, so replay protection has nothing to protect.
         self._router = OwnerRouter(self._config, InMemorySeenMessages(), clock)
         self._skills = SkillListing(store, clock)
-        self.memory = MemoryView(store, clock, manifest)
+        # The confirmation desk's count, when this channel lives in the supervisor's process;
+        # None in the standalone terminal (AD-38 S12).
+        self.memory = MemoryView(store, clock, manifest, held=held)
         # Says the `/memory` listing in the voice's words (OD-6): the listing, or None to show
         # it as code wrote it (the voice is off, no real model, or every draft was refused).
         self._memory_voice = memory_voice

@@ -150,6 +150,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.agents.chat_web import capability_gaps, skills_view
     from pa.agents.llm import build_agent_model
     from pa.agents.shipped_skills import shipped_skills
+    from pa.channel.held_changes import ConfirmationDesk
     from pa.channel.skill_confirm import SkillUndos
     from pa.connectors.calendar_write import LiveCalendarAdapter
     from pa.ingest.digest import digest_prompt_version
@@ -192,6 +193,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "OwnerNotes": ("pa.memory.notes", "OwnerNotes"),
     "SkillRegistry": ("pa.skills.registry", "SkillRegistry"),
     "SkillUndos": ("pa.channel.skill_confirm", "SkillUndos"),
+    "ConfirmationDesk": ("pa.channel.held_changes", "ConfirmationDesk"),
     "ChatParts": ("pa.ops.ask_compose", "ChatParts"),
     "john_md_reader": ("pa.ops.ask_compose", "john_md_reader"),
     "build_agent_model": ("pa.agents.llm", "build_agent_model"),
@@ -917,6 +919,24 @@ def _runtime_parts(
             )
         return shared_tools[0]
 
+    # The confirmation desk, once for the process (AD-38 H1b): it lists and decides every held
+    # change for the app over the books above, and its count is the `held` seam of every forget.
+    shared_desk: list[ConfirmationDesk] = []
+
+    def confirmations(store: Store) -> ConfirmationDesk:
+        if not shared_desk:
+            shared_desk.append(
+                ConfirmationDesk(
+                    store,
+                    clock,
+                    owner,
+                    skill_undos=skill_undos,
+                    sites=sites(store),
+                    tools=tools(store),
+                )
+            )
+        return shared_desk[0]
+
     def web(store: Store) -> WebServices | None:
         if shared_web:
             return shared_web[0]
@@ -957,7 +977,11 @@ def _runtime_parts(
             hybrid = HybridEvidenceRetriever(store, shared, lexical)
         ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         log, profile = conversation_services(
-            store, ctx, clock, telegram_connection_id(binding.bot_id)
+            store,
+            ctx,
+            clock,
+            telegram_connection_id(binding.bot_id),
+            held=confirmations(store).count,
         )
         retrieval: AskRetrieval | None = None
         if shared is not None and hybrid is not None:
@@ -1111,6 +1135,7 @@ def _runtime_parts(
             registry=lambda: registry,
             skill_undos=skill_undos,
             tools=tools(store),
+            held=confirmations(store).count,
         ),
         # Presence only: tells "no bot token" from "no pairing" in the line `john run` prints.
         telegram_configured=lambda: env.secret_store().get(TOKEN_KEY) is not None,
@@ -1137,6 +1162,7 @@ def _runtime_parts(
         ),
         index=index,
         sites=sites,
+        confirmations=confirmations,
         web=web,
         retention=retention,
     )

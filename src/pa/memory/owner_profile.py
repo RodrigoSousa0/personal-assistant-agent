@@ -203,7 +203,11 @@ class OwnerProfile:
         *,
         control_connection_id: ConnectionId,
         owner_entity: EntityId,
+        held: Held | None = None,
     ) -> None:
+        # How many held confirmations a chat forget would also take away (AD-38 S12); a call that
+        # passes its own `held` overrides it. None: a forget counts none.
+        self._held = held
         self._store = store
         self._clock = clock
         self._log = log
@@ -532,7 +536,7 @@ class OwnerProfile:
         from pa.ops.forget_preview import preview_forget_chat
 
         require_owner_channel(ctx)
-        return preview_forget_chat(self._store, ctx, held=held)
+        return preview_forget_chat(self._store, ctx, held=held if held is not None else self._held)
 
     def forget_chat_checked(
         self, ctx: TrustedContext, *, held: Held | None = None
@@ -541,7 +545,9 @@ class OwnerProfile:
         from pa.ops.forget_preview import forget_chat_checked
 
         require_owner_channel(ctx)
-        return forget_chat_checked(self._store, ctx, self, held=held)
+        return forget_chat_checked(
+            self._store, ctx, self, held=held if held is not None else self._held
+        )
 
     def forget_chat(self, ctx: TrustedContext) -> int:
         """`/forget chat`: erase the conversation, the owner's chat messages, the facts and the

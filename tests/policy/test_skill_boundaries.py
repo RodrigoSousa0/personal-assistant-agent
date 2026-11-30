@@ -109,13 +109,16 @@ def test_only_the_owners_own_surfaces_import_the_skill_switches() -> None:
     """D11.7g (H-3 as amended by AD-30): `SkillListing.switch` is the one caller of
     `issue_owner_consent`, and the only modules that import it are the Telegram loop, the terminal
     channel and program, and the one-tap workflow switch-on (AD-33 part 2, whose tap handler hands
-    it the context the transport built from the owner's own channel). The worker, the agents, the
-    connectors and the learning code never import it, so nothing but an owner command can turn a
-    learned skill on. The check reads the syntax tree, so
+    it the context the transport built from the owner's own channel), and the confirmation desk
+    (H1b-C), which switches on exactly the offered version only after the owner's typed app code
+    for it (a loopback session reaches the desk, never a tool or an agent). The worker, the
+    agents, the connectors and the learning code never import it, so nothing but an owner command
+    can turn a learned skill on. The check reads the syntax tree, so
     `from pa.skills import listing` and `import pa.skills.listing as x` count too."""
     root = SKILLS.parent
     importers = {p.relative_to(root).as_posix() for p in root.rglob("*.py") if _imports_listing(p)}
     assert importers == {
+        "channel/held_changes.py",
         "channel/inbound.py",
         "channel/workflow_switch.py",
         "cli/local_channel.py",

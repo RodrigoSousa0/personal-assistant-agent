@@ -1,7 +1,10 @@
-"""The app server is loopback-only and owner-blind, with one write (AD-36, AD-38 H1a).
+"""The app server is loopback-only and owner-blind, with one write (AD-36, AD-38 H1a, H1b).
 
 It reads, and its one store write is `ConversationLog.record_interface_question`, called from the
-chat route that stores a question (every other change goes through the supervisor).
+chat route that stores a question (every other change goes through the supervisor). The
+confirmation routes (H1b-C) write nothing themselves: they call the desk
+(`pa.channel.held_changes`), which lives outside the package because it writes, and the code store
+(`pa.appserver.codes`), which holds codes in memory.
 
 Structural checks over `src/pa/appserver/`: the route table is exactly the contract and every
 route is behind the guard; the modules import no model, provider, shell or browser code; owner
@@ -49,6 +52,12 @@ CHAT = {
     "/api/v1/chat/turns": {"GET"},
     "/api/v1/chat/turns/{turn_id}": {"GET"},
 }
+# H1b-C. H1b-D adds the four approval routes the same way.
+CONFIRM = {
+    "/api/v1/confirmations": {"GET"},
+    "/api/v1/confirmations/{id}/code": {"POST"},
+    "/api/v1/confirmations/{id}": {"POST"},
+}
 
 
 def parse(name: str) -> ast.Module:
@@ -88,10 +97,10 @@ def test_the_route_table_is_exactly_the_documented_reads_the_session_and_the_sta
         assert isinstance(route, Route)
         table.setdefault(route.path, set()).update((route.methods or set()) - {"HEAD"})
 
-    assert set(table) == READS | set(CHAT) | {"/api/v1/session", "/{path:path}"}
+    assert set(table) == READS | set(CHAT) | set(CONFIRM) | {"/api/v1/session", "/{path:path}"}
     for path in READS:
         assert table[path] == {"GET"}, path
-    for path, methods in CHAT.items():
+    for path, methods in (CHAT | CONFIRM).items():
         assert table[path] == methods, path
     assert table["/api/v1/session"] == {"POST", "DELETE"}
     assert table["/{path:path}"] == {"GET"}  # the static files and the client routes
@@ -105,8 +114,13 @@ def test_every_api_route_and_method_without_a_cookie_is_refused_by_the_guard(met
         raise_server_exceptions=False,
     )
     session_writes = {("POST", "/api/v1/session"), ("DELETE", "/api/v1/session")}
-    for path in sorted(READS | set(CHAT) | {"/api/v1/session", "/api/v1/nope"}):
-        concrete = path.replace("{task_id}", "obl_x").replace("{turn_id}", "turn_1")
+    for path in sorted(READS | set(CHAT) | set(CONFIRM) | {"/api/v1/session", "/api/v1/nope"}):
+        concrete = (
+            path.replace("{task_id}", "obl_x")
+            .replace("{turn_id}", "turn_1")
+            .replace("{id}", "cnf_x")
+            .replace("{action_id}", "act_x")
+        )
         response = client.request(method, concrete)
         if (method, concrete) in session_writes:
             assert response.status_code in {204, 401, 415}, (method, concrete)
@@ -124,7 +138,12 @@ def test_only_the_session_routes_and_the_chat_post_accept_anything_but_get() -> 
         if isinstance(route, Route) and (route.methods or set()) - {"GET", "HEAD"}
     }
 
-    assert writers == {"/api/v1/session", "/api/v1/chat/messages"}
+    assert writers == {
+        "/api/v1/session",
+        "/api/v1/chat/messages",
+        "/api/v1/confirmations/{id}/code",
+        "/api/v1/confirmations/{id}",
+    }
 
 
 # --- structure of the package --------------------------------------------------------------------
@@ -154,12 +173,33 @@ ALLOWED = {
 }
 
 
+# A forbidden module may still be imported for one named symbol, in one named file, and for
+# nothing else (AD-38 E4): the exception is keyed by (file, module) and lists the symbols.
+SYMBOL_EXCEPTIONS: dict[tuple[str, str], frozenset[str]] = {
+    ("codes.py", "pa.actions.approvals"): frozenset({"InterfaceCodeProof", "ProofVia"}),
+    # H1b-D: ("approve.py", "pa.actions.approvals"): frozenset({"ApprovalService"}),
+}
+
+
+def import_pairs(tree: ast.Module) -> list[tuple[str, str | None]]:
+    """Every import as (module, symbol): `import x.y` is ("x.y", None), `from x import a` is
+    ("x", "a")."""
+    pairs: list[tuple[str, str | None]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            pairs += [(a.name, None) for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            pairs += [(node.module, a.name) for a in node.names]
+    return pairs
+
+
 def test_the_package_imports_no_model_provider_shell_browser_or_secret_code() -> None:
     for name, path in MODULES.items():
         bad = [
-            module
-            for module in imported(parse(name))
+            (module, symbol)
+            for module, symbol in import_pairs(parse(name))
             if any(module == f or module.startswith(f + ".") for f in FORBIDDEN_IMPORTS)
+            and (symbol is None or symbol not in SYMBOL_EXCEPTIONS.get((name, module), ()))
         ]
         assert not bad, f"{name} imports {bad}"
         for module in imported(parse(name)):
@@ -169,6 +209,55 @@ def test_the_package_imports_no_model_provider_shell_browser_or_secret_code() ->
                 )
         if name != "server.py":
             assert "socket" not in imported(parse(name)), name
+
+
+# Every `pa.*` module the package may import, so a new import fails until it is added on purpose
+# (AD-38 E4). `pa.core.*` and the package's own modules are allowed whole.
+ALLOWED_PA = {
+    "pa.actions.approvals",  # codes.py: `InterfaceCodeProof` only (SYMBOL_EXCEPTIONS)
+    "pa.agents.fact_keys",
+    "pa.channel.api_lines",
+    "pa.channel.briefing",
+    "pa.channel.commands",
+    "pa.channel.held_changes",  # confirm.py: the desk, which lists and decides held changes
+    "pa.channel.owner_text",
+    "pa.channel.previews",
+    "pa.cli",
+    "pa.cli.views",
+    "pa.connectors.whatsapp",
+    "pa.db.codec",
+    "pa.db.store",
+    "pa.memory.agenda",
+    "pa.memory.conversation",
+    "pa.memory.digest",
+    "pa.memory.evidence",
+    "pa.memory.note_refs",
+    "pa.memory.notes",
+    "pa.obligations.service",
+    "pa.obligations.trail",
+    "pa.ops.config",
+    "pa.ops.file_lock",
+    "pa.ops.logging",  # codes.py: `log_activity`, one content-free line per refused code
+    "pa.ops.memory_view",
+    "pa.ops.run_status",
+    "pa.ops.tools_catalog",
+    "pa.skills.registry",
+}
+
+
+def test_the_package_imports_only_the_pa_modules_on_the_positive_list() -> None:
+    for name in MODULES:
+        for module, _ in import_pairs(parse(name)):
+            if module != "pa" and not module.startswith("pa."):
+                continue
+            allowed = (
+                module == "pa"  # the package's own version string
+                or module in ALLOWED_PA
+                or module.startswith("pa.core.")
+                or module == "pa.appserver"
+                or module.startswith("pa.appserver.")
+            )
+            assert allowed, f"{name} imports {module}, which the package may not"
 
 
 def names_called(tree: ast.Module) -> set[str]:
@@ -183,6 +272,10 @@ def names_called(tree: ast.Module) -> set[str]:
 
 
 MUTATING = {
+    "approve_exact_by_code",
+    "deny_exact_here",
+    "answer_confirmation_here",
+    "take",
     "approve",
     "dispatch",
     "submit",
@@ -200,10 +293,17 @@ MUTATING = {
 }
 
 
+# The named exceptions: the one module that may call each decision method (H1b-D adds approve.py).
+MUTATING_EXCEPTIONS: dict[str, set[str]] = {
+    "approve.py": {"approve_exact_by_code", "deny_exact_here"},
+}
+
+
 def test_no_module_calls_a_mutating_verb_a_writer_or_dynamic_code() -> None:
     for name in MODULES:
         tree = parse(name)
-        assert not names_called(tree) & MUTATING, f"{name}: {names_called(tree) & MUTATING}"
+        found = names_called(tree) & MUTATING - MUTATING_EXCEPTIONS.get(name, set())
+        assert not found, f"{name}: {found}"
         attributes = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
         assert "writer" not in attributes, f"{name} reaches the store's writer"
         assert "environ" not in attributes, f"{name} reads the environment (settings are injected)"
@@ -216,7 +316,7 @@ def test_every_clock_read_goes_through_the_injected_clock() -> None:
         ("time", "time"),
         ("time", "monotonic"),
     }
-    for name in ("auth.py", "views.py", "api.py", "server.py", "chat.py"):
+    for name in ("auth.py", "views.py", "api.py", "server.py", "chat.py", "codes.py", "confirm.py"):
         for node in ast.walk(parse(name)):
             if (
                 isinstance(node, ast.Call)
@@ -238,6 +338,92 @@ def test_secrets_are_compared_by_hash_in_constant_time_never_with_equals() -> No
             operands = [node.left, *node.comparators]
             ids = {n.id for o in operands for n in ast.walk(o) if isinstance(n, ast.Name)}
             assert not ids & sensitive, f"== on {ids & sensitive} at line {node.lineno}"
+
+
+def test_every_code_digest_and_token_in_the_confirmation_modules_is_compared_in_constant_time() -> (
+    None
+):
+    """`codes.py`, `confirm.py` (and `approve.py` once H1b-D adds it): no `==` or `!=` on any name
+    that holds `digest`, `code` or `token`, and `compare_digest` is how they are compared."""
+    words = ("digest", "code", "token", "nonce", "hash")
+    for name in ("codes.py", "confirm.py", "approve.py"):
+        if name not in MODULES:
+            continue
+        tree = parse(name)
+        assert "compare_digest" in names_called(tree), name
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Compare) and any(
+                isinstance(o, ast.Eq | ast.NotEq) for o in node.ops
+            ):
+                names = {
+                    n.id
+                    for operand in [node.left, *node.comparators]
+                    for n in ast.walk(operand)
+                    if isinstance(n, ast.Name)
+                } | {
+                    n.attr
+                    for operand in [node.left, *node.comparators]
+                    for n in ast.walk(operand)
+                    if isinstance(n, ast.Attribute)
+                }
+                held = {n for n in names if any(w in n.lower() for w in words) and not n.isupper()}
+                assert not held, f"{name}:{node.lineno} compares {held} with == or !="
+
+
+def calls_of() -> dict[str, list[str]]:
+    """Where, in `src/pa`, each of these names is called: name -> files (relative, posix)."""
+    watched = {
+        "tap_proof",
+        "InterfaceCodeProof",
+        "approve_exact_by_code",
+        "deny_exact_here",
+        "answer_confirmation_here",
+    }
+    found: dict[str, list[str]] = {w: [] for w in watched}
+    for path in sorted((ROOT / "src" / "pa").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if called in watched:
+                found[called].append(path.relative_to(ROOT / "src" / "pa").as_posix())
+    return found
+
+
+def tap_via_sites() -> list[str]:
+    """Every `ProofVia.TAP` in `src/pa` as `file:function` (not approvals.py, which refuses it)."""
+    found: list[str] = []
+    for path in sorted((ROOT / "src" / "pa").rglob("*.py")):
+        relative = path.relative_to(ROOT / "src" / "pa").as_posix()
+        if relative == "actions/approvals.py":
+            continue  # the checker: it refuses a TAP proof where only a code will do
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for node in ast.walk(fn):
+                if (
+                    isinstance(node, ast.Attribute)
+                    and node.attr == "TAP"
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "ProofVia"
+                ):
+                    found.append(f"{relative}:{fn.name}")
+    return sorted(set(found))
+
+
+def test_the_proof_has_one_maker_and_each_decision_method_one_caller() -> None:
+    """A proof of a spent app code is built only by `appserver/codes.py`; the calendar answer is
+    called only by the desk. (`approve.py` is the one caller of the other two, from H1b-D.)"""
+    found = calls_of()
+
+    assert set(found["InterfaceCodeProof"]) == {"appserver/codes.py"}
+    assert set(found["tap_proof"]) == {"appserver/confirm.py"}
+    assert tap_via_sites() == ["appserver/codes.py:tap_proof"]
+    assert set(found["answer_confirmation_here"]) == {"channel/held_changes.py"}
+    assert set(found["approve_exact_by_code"]) <= {"appserver/approve.py"}
+    assert set(found["deny_exact_here"]) <= {"appserver/approve.py"}
 
 
 def test_only_the_cli_channel_is_ever_named_and_the_owner_is_never_read_from_a_request() -> None:

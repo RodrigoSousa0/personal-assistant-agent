@@ -30,6 +30,7 @@ from pa.appserver.views import ViewDeps
 
 if TYPE_CHECKING:
     from pa.appserver.chat import ChatDeps
+    from pa.appserver.confirm import ConfirmDeps
 
 _LOG = logging.getLogger(__name__)
 
@@ -58,6 +59,12 @@ READ_VIEWS: tuple[str, ...] = (
 )
 
 
+def id_ok(text: str) -> bool:
+    """An action or confirmation ID in a path: 1 to 80 characters of `A-Z a-z 0-9 _ -`. A bad shape
+    and an unknown ID give the same `404`, with no read."""
+    return bool(text) and len(text) <= MAX_ID_CHARS and set(text) <= _ID_CHARS
+
+
 def json_response(status: int, body: bytes) -> Response:
     return Response(body, status_code=status, media_type=JSON_TYPE)
 
@@ -82,15 +89,20 @@ def api_routes(
     port: int,
     blocking: BlockingRunner,
     chat: ChatDeps | None = None,
+    confirm: ConfirmDeps | None = None,
 ) -> list[Route]:
-    # Imported here: `chat` imports this module's helpers.
+    # Imported here: `chat` and `confirm` import this module's helpers.
     from pa.appserver.chat import InterfaceState, chat_routes
+    from pa.appserver.codes import session_key
+    from pa.appserver.confirm import confirm_routes
 
     def features() -> list[str]:
         """What this server serves now, from the closed list (a store read: worker thread)."""
         found: set[str] = set()
         if chat is not None and chat.ask_wired and chat.connection().state is InterfaceState.OK:
             found.add("chat")
+        if confirm is not None:
+            found.add("confirmations")
         return [name for name in FEATURES if name in found]
 
     async def me(_: Request) -> Response:
@@ -152,6 +164,11 @@ def api_routes(
         sessions.close(token)
         if chat is not None:
             chat.rates.forget(token)
+        if confirm is not None and token:
+            # Sign-out: the session's codes, budgets and answered records go with it.
+            key = session_key(token)
+            confirm.codes.forget_session(key)
+            confirm.answered.forget_session(key)
         return Response(status_code=204)
 
     routes = [
@@ -165,6 +182,7 @@ def api_routes(
         Route(SESSION_PATH, sign_out, methods=["DELETE"]),
     ]
     routes += chat_routes(deps=chat, sessions=sessions, blocking=blocking)
+    routes += confirm_routes(deps=confirm, sessions=sessions, blocking=blocking)
     return routes
 
 

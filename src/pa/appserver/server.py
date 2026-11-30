@@ -55,6 +55,7 @@ from pa.appserver.auth import (
     origin_allowed,
 )
 from pa.appserver.chat import ChatDeps
+from pa.appserver.confirm import ConfirmDeps
 from pa.appserver.views import ViewDeps
 from pa.connectors.whatsapp import write_private
 
@@ -280,6 +281,7 @@ def create_app(
     blocking: BlockingRunner = _in_thread,  # type: ignore[assignment]  # returns the thunk's value
     body_timeout_s: float = BODY_TIMEOUT_S,
     chat: ChatDeps | None = None,
+    confirm: ConfirmDeps | None = None,
 ) -> Starlette:
     """The app. `deps` holds every read handle; `logins` and `sessions` the sign-in state."""
 
@@ -299,7 +301,13 @@ def create_app(
         return error_response(404, "not_found")
 
     routes: list[Route] = api_routes(
-        deps=deps, logins=logins, sessions=sessions, port=port, blocking=blocking, chat=chat
+        deps=deps,
+        logins=logins,
+        sessions=sessions,
+        port=port,
+        blocking=blocking,
+        chat=chat,
+        confirm=confirm,
     )
     routes.append(Route("/{path:path}", static, methods=["GET"]))
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})

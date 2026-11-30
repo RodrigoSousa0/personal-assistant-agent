@@ -2070,7 +2070,7 @@ async def site_add(ctx: RunContext[ToolDeps]) -> str:
             raise PaError(
                 ErrorCategory.AMBIGUOUS, "the owner's message must contain exactly one address"
             )
-        caller = SitesCaller(deps.ctx, env.control_chat_id)
+        caller = SitesCaller(deps.ctx, env.control_chat_id, turn_id=deps.state.turn_id)
         proposal = await env.blocking(
             lambda: env.sites.add(caller, found[0]) if env.sites else None
         )

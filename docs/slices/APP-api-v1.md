@@ -822,7 +822,10 @@ code. A code request for an item that is already answered, by this session or an
   server. The tap stays for `edit`, `calendar` and `skill_undo`.
 - **A calendar `yes`** mints the app's own confirmation token for the action and spends it in one
   writer transaction (R5.2). Nothing is superseded before that decision; Telegram's buttons keep
-  working until it is recorded. The token never leaves the server.
+  working until it is recorded. The token never leaves the server. The proof the server hands
+  the approval service for that `yes` is a *tap proof* (`ProofVia.TAP`: an authenticated loopback
+  session answered a tap kind), not a spent code; only a `code` kind and the exact approval need
+  a spent app code (`ProofVia.CODE`), and a tap proof never decides either.
 - **Mode separation (S3).** This route answers `404` for the ID of an `exact` action (a background
   proposal is approved only through `POST /api/v1/approvals/{action_id}`).
 
