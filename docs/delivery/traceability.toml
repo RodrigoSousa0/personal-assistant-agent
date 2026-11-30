@@ -1376,8 +1376,10 @@ gap = "AD-38 H5b (branch slice/h5b-forget-note-sources, not yet integrated): for
 
 [tasks."H6"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
-status = "not_started"
-gap = "AD-38 H6 not started (owner gate: the integration owner's GPU run): the development evaluation has not run on the local model, and john status and the app show no evaluation numbers."
+status = "partial"
+code = ["src/pa/evaluation/score.py", "src/pa/evaluation/__main__.py", "src/pa/evaluation/runner.py", "src/pa/evaluation/report.py", "src/pa/evaluation/freeze.py", "src/pa/agents/runtime.py", "src/pa/agents/roles.py"]
+tests = ["tests/integration/test_h6a_harness_truth.py", "tests/integration/test_specialist_citations.py", "tests/integration/test_freeze.py", "tests/unit/test_hosted_schemas.py"]
+gap = "AD-38 H6, brief docs/slices/H6-evidence-on-the-local-model.md (Rodrigo's decisions D1 to D4: option A each). Done: H6-b (a77cf9a) lists the shown event IDs in the specialist's per-call output schema, counts it in the request budget and puts counts in a refused citation; on the local model dev-c03 under C0 completed 5 of 6 runs (3 of 3 in a row), where it failed 3 of 3 before. H6-a (2661ea5) adds john eval score (its own process, development split only, checked against the freeze and scoring the material it verified), flags a condition whose frozen profile was not injected and keeps it out of every contrast, treats earlier revisions of a trigger's own message as part of the trigger in the C0 audit, and lets dev-c15 notify twice (family bumped to version 2). NOT DONE: H6-c (the numbers in john status and the app, from a committed published report, D2 A); the development evaluation re-run on the merged tip and its publication; the frozen-profile wiring and fact seeding (D3 follow-up slice); the output cap for a maximal specialist draft (768 tokens) is unproven."
 
 [tasks."APP-5"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
