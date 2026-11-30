@@ -17,6 +17,7 @@ import pytest
 from pa.actions.approvals import (
     InterfaceCodeProof,
     InterfaceRefusal,
+    ProofVia,
     _insert_spent_audit_token,
 )
 from pa.actions.calendar_events import calendar_create_payload
@@ -31,7 +32,7 @@ from pa.core.models import (
     ProposalOrigin,
     TrustedChannel,
 )
-from pa.core.results import PaError
+from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from tests.integration.d6_support import (
     CALENDAR_CONN,
@@ -97,7 +98,9 @@ def phash(proposed: ProposedAction) -> str:
 
 
 def proof(proposed: ProposedAction, interface: OwnerInterface = APP) -> InterfaceCodeProof:
-    return InterfaceCodeProof(subject=aid(proposed), digest=phash(proposed), interface=interface)
+    return InterfaceCodeProof(
+        subject=aid(proposed), digest=phash(proposed), interface=interface, via=ProofVia.CODE
+    )
 
 
 def yes(
@@ -116,7 +119,9 @@ def yes(
         interface=APP,
         proof=proof
         if proof is not None
-        else InterfaceCodeProof(action_id or aid(p), payload_hash or phash(p), APP),
+        else InterfaceCodeProof(
+            action_id or aid(p), payload_hash or phash(p), APP, via=ProofVia.TAP
+        ),
         now=w.clock.now(),
     )
 
@@ -180,7 +185,9 @@ def test_an_unknown_or_another_owners_action_is_unknown_and_writes_nothing(
     p = make_for(name, w)
     before = written(w)
     other = ctx(OTHER, TrustedChannel.CLI)
-    ghost = InterfaceCodeProof(subject="act_missing", digest=phash(p), interface=APP)
+    ghost = InterfaceCodeProof(
+        subject="act_missing", digest=phash(p), interface=APP, via=ProofVia.CODE
+    )
     results: list[object] = []
     if name == "approve":
         results.append(w.approvals.approve_exact_by_code(CLI, ghost, w.clock.now()))
@@ -231,7 +238,7 @@ def test_a_wrong_payload_hash_is_hash_mismatch_and_the_action_still_awaits(
     wrong = "sha256:" + "0" * 64
     if name == "approve":
         result = w.approvals.approve_exact_by_code(
-            CLI, InterfaceCodeProof(aid(p), wrong, APP), w.clock.now()
+            CLI, InterfaceCodeProof(aid(p), wrong, APP, via=ProofVia.CODE), w.clock.now()
         )
     elif name == "deny":
         result = deny(w, p, payload_hash=wrong)
@@ -408,7 +415,7 @@ def test_an_effect_already_reserved_is_reserved_and_the_clone_is_cancelled(
     result = (
         w.approvals.approve_exact_by_code(
             CLI,
-            InterfaceCodeProof("act_injected_clone", phash(first), APP),
+            InterfaceCodeProof("act_injected_clone", phash(first), APP, via=ProofVia.CODE),
             w.clock.now(),
         )
         if name == "approve"
@@ -429,9 +436,13 @@ def test_a_yes_without_a_proof_with_another_actions_proof_or_a_stale_digest_is_r
     other = confirm(w, 2)
     bad_proofs = [
         None,
-        InterfaceCodeProof(aid(other), phash(other), APP),  # another action's proof
-        InterfaceCodeProof(aid(p), "sha256:" + "1" * 64, APP),  # a stale digest
-        InterfaceCodeProof(aid(p), phash(p), TERMINAL),  # issued for another interface
+        InterfaceCodeProof(
+            aid(other), phash(other), APP, via=ProofVia.TAP
+        ),  # another action's proof
+        InterfaceCodeProof(aid(p), "sha256:" + "1" * 64, APP, via=ProofVia.TAP),  # a stale digest
+        InterfaceCodeProof(
+            aid(p), phash(p), TERMINAL, via=ProofVia.TAP
+        ),  # issued for another interface
     ]
     for bad in bad_proofs:
         result = w.approvals.answer_confirmation_here(
@@ -446,11 +457,37 @@ def test_a_yes_without_a_proof_with_another_actions_proof_or_a_stale_digest_is_r
         assert result is InterfaceRefusal.HASH_MISMATCH
         assert written(w) == (0, 0, 0, 0)
         assert action_state(w.store, ActionId(aid(p))) == "awaiting_approval"
-    assert isinstance(yes(w, p, proof=InterfaceCodeProof(aid(p), phash(p), APP)), ApprovalReceipt)
+    assert isinstance(
+        yes(w, p, proof=InterfaceCodeProof(aid(p), phash(p), APP, via=ProofVia.TAP)),
+        ApprovalReceipt,
+    )
 
 
 def test_a_no_needs_no_proof(w: World) -> None:
     assert isinstance(no(w, confirm(w)), ApprovalReceipt)
+
+
+def test_a_tap_proof_never_approves_a_background_proposal(w: World) -> None:
+    """R5.1 has no one-tap approve: a matching tap proof is a programming error, refused before
+    anything is read or written (H1b-C security review, P1)."""
+    p = exact(w)
+    tap = InterfaceCodeProof(aid(p), phash(p), APP, via=ProofVia.TAP)
+    with pytest.raises(PaError) as raised:
+        w.approvals.approve_exact_by_code(CLI, tap, w.clock.now())
+    assert raised.value.category is ErrorCategory.PERMISSION_DENIED
+    assert written(w) == (0, 0, 0, 0)
+    assert action_state(w.store, ActionId(aid(p))) == "awaiting_approval"
+    # The same subject and digest with a spent code approves: the refusal is about `via` alone.
+    assert isinstance(
+        w.approvals.approve_exact_by_code(CLI, proof(p), w.clock.now()), ApprovalReceipt
+    )
+
+
+@pytest.mark.parametrize("via", [ProofVia.TAP, ProofVia.CODE])
+def test_a_calendar_yes_takes_a_tap_proof_or_a_code_proof(w: World, via: ProofVia) -> None:
+    p = confirm(w)
+    receipt = yes(w, p, proof=InterfaceCodeProof(aid(p), phash(p), APP, via=via))
+    assert isinstance(receipt, ApprovalReceipt) and receipt.state is ActionState.READY
 
 
 # --- programming errors -----------------------------------------------------------------------
@@ -540,7 +577,7 @@ def test_a_calendar_yes_is_prefixed_confirm_and_a_no_denies_for_the_cooldown(
         payload_hash=phash(yes_p),
         approve=True,
         interface=interface,
-        proof=InterfaceCodeProof(aid(yes_p), phash(yes_p), interface),
+        proof=InterfaceCodeProof(aid(yes_p), phash(yes_p), interface, via=ProofVia.TAP),
         now=w.clock.now(),
     )
     assert isinstance(receipt, ApprovalReceipt) and receipt.state is ActionState.READY

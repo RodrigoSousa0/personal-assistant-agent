@@ -47,11 +47,11 @@ describe("Task detail", () => {
       expect(button).toBeDisabled()
       expect(button).toHaveAccessibleDescription(/arrive with the next John update/)
     }
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull()
     first.unmount()
     mockApi()
     renderApp("#/tasks/obl_bill01")
-    for (const name of ["Done", "Snooze"]) expect(await screen.findByRole("button", { name })).toBeDisabled()
+    for (const name of ["Mark done", "Snooze"]) expect(await screen.findByRole("button", { name })).toBeDisabled()
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull()
   })
 

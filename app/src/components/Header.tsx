@@ -1,10 +1,11 @@
 import { Moon, RefreshCw, Search, Sun } from "lucide-react"
 import { refreshAll } from "@/api/useResource"
-import { Badge } from "@/components/ui"
+import { Tip } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { greetingKey, localHour } from "@/lib/dayTime"
 import { formatDay } from "@/lib/format"
+import { useLayout } from "@/lib/layout"
 import type { Place } from "@/lib/route"
 import { useNow } from "@/lib/useNow"
 import { useFeatures } from "@/state/features"
@@ -30,16 +31,21 @@ export function searchHint(): string {
 }
 
 /**
- * Above every screen: an eyebrow (the greeting by the owner's hour on Today, the place's subtitle
- * elsewhere), the title, the date, John's state, and the three tools. `hideTitle` is for a pushed
- * screen that brings its own heading and a way back.
+ * Above every screen, on the field (Hyaline: the greeting may sit there in display type): the
+ * eyebrow and the three tools on one line, so a phone keeps them in the top corner instead of a row
+ * of their own; then the title; then the date and John's state as a mark and a word. `hideTitle` is
+ * for a pushed screen that brings its own heading and a way back.
  */
 export function Header(props: { place: Place; hideTitle: boolean }) {
   const { t, language, zone } = useI18n()
   const { me, today, needs, theme, setTheme, openPalette } = useApp()
   const features = useFeatures()
+  const layout = useLayout()
   const now = useNow(60_000)
   const date = today.data?.date ?? now.toISOString()
+  const phone = layout === "phone"
+  // 48px on a phone, 44px on a tablet's touch screen, 40px with a pointer (Hyaline's floors).
+  const square = phone ? "size-12" : layout === "tablet" ? "size-11" : "size-10"
 
   const eyebrow =
     props.place === "today" ? t(greetingKey(localHour(now, zone))) : t(subtitles[props.place])
@@ -54,50 +60,67 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
             ? t("todaySummaryOne")
             : t("todaySummaryMany", { n: needs })
 
+  const search = (
+    <button
+      type="button"
+      className={`hy-btn ${phone ? "size-12" : layout === "tablet" ? "min-h-11" : "min-h-10"}`}
+      aria-label={t("search")}
+      onClick={openPalette}
+    >
+      <Search aria-hidden="true" />
+      {phone ? null : (
+        <>
+          <span>{t("search")}</span>
+          <kbd className="hy-kbd">{searchHint()}</kbd>
+        </>
+      )}
+    </button>
+  )
+
   return (
-    <header className="flex flex-wrap items-start justify-between gap-3 px-1" data-testid="header">
-      <div className="hy-stack min-w-0 gap-1">
-        <p className="hy-label text-ink-muted" data-testid="eyebrow">
+    <header className="hy-stack gap-1 px-1" data-testid="header">
+      <div className="flex items-center justify-between gap-3">
+        <p className="hy-label min-w-0 text-ink-muted" data-testid="eyebrow">
           {eyebrow}
         </p>
-        {props.hideTitle ? null : <h1 className="hy-display-sm">{title}</h1>}
-        <p className="hy-secondary flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span>{formatDay(date, zone, language)}</span>
-          {me.data ? (
-            <Badge tone={me.data.run_state === "running" ? "positive" : "warning"}>
-              {me.data.run_state === "running" ? t("runStateRunning") : t("runStateOther")}
-              {" · "}
-              {me.data.provider === "anthropic" ? t("onClaude") : t("onComputer")}
-            </Badge>
-          ) : null}
-        </p>
+        <div className="hy-row shrink-0 flex-nowrap gap-1 md:gap-2" role="toolbar" aria-label={t("tools")}>
+          {phone ? <Tip label={t("search")}>{search}</Tip> : search}
+          <Tip label={t("refresh")}>
+            <button
+              type="button"
+              className={`hy-btn hy-btn--icon ${square}`}
+              aria-label={t("refresh")}
+              onClick={() => {
+                refreshAll()
+                features.refresh()
+              }}
+            >
+              <RefreshCw aria-hidden="true" />
+            </button>
+          </Tip>
+          <Tip label={t("switchTheme")} align="end">
+            <button
+              type="button"
+              className={`hy-btn hy-btn--icon ${square}`}
+              aria-label={t("switchTheme")}
+              onClick={() => setTheme(theme === "dusk" ? "day" : "dusk")}
+            >
+              {theme === "dusk" ? <Moon aria-hidden="true" /> : <Sun aria-hidden="true" />}
+            </button>
+          </Tip>
+        </div>
       </div>
-      <div className="hy-row gap-2" role="toolbar" aria-label={t("tools")}>
-        <button type="button" className="hy-btn min-h-12 md:min-h-10" aria-label={t("search")} onClick={openPalette}>
-          <Search aria-hidden="true" />
-          <span className="max-md:hidden">{t("search")}</span>
-          <kbd className="hy-kbd max-md:hidden">{searchHint()}</kbd>
-        </button>
-        <button
-          type="button"
-          className="hy-btn hy-btn--icon size-12 md:size-10"
-          aria-label={t("refresh")}
-          onClick={() => {
-            refreshAll()
-            features.refresh()
-          }}
-        >
-          <RefreshCw aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="hy-btn hy-btn--icon size-12 md:size-10"
-          aria-label={t("switchTheme")}
-          onClick={() => setTheme(theme === "dusk" ? "day" : "dusk")}
-        >
-          {theme === "dusk" ? <Moon aria-hidden="true" /> : <Sun aria-hidden="true" />}
-        </button>
-      </div>
+      {props.hideTitle ? null : <h1 className="hy-display-sm -mt-1 md:-mt-3">{title}</h1>}
+      <p className="hy-secondary flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span>{formatDay(date, zone, language)}</span>
+        {me.data ? (
+          <span className="john-status" data-tone={me.data.run_state === "running" ? "positive" : "warning"} data-testid="run-state">
+            {me.data.run_state === "running" ? t("runStateRunning") : t("runStateOther")}
+            {" · "}
+            {me.data.provider === "anthropic" ? t("onClaude") : t("onComputer")}
+          </span>
+        ) : null}
+      </p>
     </header>
   )
 }

@@ -1,5 +1,5 @@
 import { Check, ShieldQuestion, X } from "lucide-react"
-import { useState, type CSSProperties } from "react"
+import { useId, useState, type CSSProperties } from "react"
 import { ApiError } from "@/api/client"
 import { answer, confirmationCode } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
@@ -16,10 +16,12 @@ import { Waiting } from "./Waiting"
 const asked = { telegram: "askedTelegram", terminal: "askedTerminal", app: "askedApp" } as const
 
 /**
- * A change John is holding for the owner's Yes or No (`GET /confirmations`). The server says how
- * it is confirmed: a tap for a small change, the typed app code for anything that widens what John
- * reaches or keeps, or erases. The app follows `confirm_with` and sends back the digest it was
- * shown, so what runs is what the owner saw. The list is read again after every answer.
+ * A change John is holding for the owner's Yes or No (`GET /confirmations`). The card asks the
+ * question in words, then shows the change itself at reading size, because that is what the owner
+ * decides on. The server says how it is confirmed: a tap for a small change, the typed app code for
+ * anything that widens what John reaches or keeps, or erases. The app follows `confirm_with` and
+ * sends back the digest it was shown, so what runs is what the owner saw. The list is read again
+ * after every answer.
  */
 export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
   const { t } = useI18n()
@@ -31,6 +33,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
   const [problem, setProblem] = useState<string | null>(null)
   const [done, setDone] = useState<{ text: string; yes: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
+  const hintId = useId()
   const byCode = item.confirm_with === "code"
   // A code is bound to the digest it was asked for. If the held change was replaced, it is void.
   const live = issued !== null && issued.digest === item.digest ? issued.answer : null
@@ -84,18 +87,20 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
       }
     })
 
+  // Yes waits for the whole code: the reason is written under the buttons, never a silent grey.
+  const needsCode = byCode && (live === null || typed.length < 6)
   const style = { "--hy-p": left.fraction } as CSSProperties
   return (
-    <article className="hy-glass hy-glass--2 hy-stack gap-3 rounded-lg p-4" data-testid="confirmation-card" aria-label={t("confirmFor")}>
-      <div className="hy-cell items-start">
+    <article className="hy-glass hy-glass--2 hy-stack gap-3 rounded-lg p-3 md:p-4" data-testid="confirmation-card" aria-label={t("confirmFor")}>
+      <div className="flex items-start gap-3">
         <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
           <ShieldQuestion />
         </span>
-        <div className="hy-grow">
-          <p className="hy-title">{t("confirmTitle")}</p>
+        <div className="min-w-0 flex-1">
+          <p className="hy-label">{t("confirmTitle")}</p>
           <p className="hy-meta">{t(asked[item.asked_in])}</p>
         </div>
-        <span className={`hy-expiry${left.remainingMs < 120_000 ? " is-low" : ""}`} role="timer" aria-label={t("timeLeftToApprove")} style={style}>
+        <span className={`hy-expiry shrink-0${left.remainingMs < 120_000 ? " is-low" : ""}`} role="timer" aria-label={t("timeLeftToApprove")} style={style}>
           {left.expired ? t("expired") : formatLeft(left.remainingMs, t)}
         </span>
       </div>
@@ -119,16 +124,23 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
           <div className="hy-row gap-2">
             <button
               type="button"
-              className="hy-btn hy-btn--primary min-h-12 md:min-h-0"
-              disabled={busy || (byCode && (live === null || typed.length < 6))}
+              className="hy-btn hy-btn--sm min-h-12 min-w-16 md:min-h-9"
+              disabled={busy || needsCode}
+              aria-describedby={byCode && live !== null && needsCode ? hintId : undefined}
               onClick={() => void reply("yes")}
             >
+              <Check aria-hidden="true" />
               {t("yes")}
             </button>
-            <button type="button" className="hy-btn min-h-12 md:min-h-0" disabled={busy} onClick={() => void reply("no")}>
+            <button type="button" className="hy-btn hy-btn--sm min-h-12 min-w-16 md:min-h-9" disabled={busy} onClick={() => void reply("no")}>
               {t("no")}
             </button>
           </div>
+          {byCode && live !== null && needsCode ? (
+            <p className="hy-meta" id={hintId}>
+              {t("codeNeedAll")}
+            </p>
+          ) : null}
         </div>
       )}
     </article>

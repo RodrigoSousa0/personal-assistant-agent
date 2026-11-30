@@ -16,7 +16,7 @@ describe("Memory", () => {
     fireEvent.click(within(cardOf("Lives in Kortrijk")).getByRole("button", { name: "Forget" }))
     expect(posts(calls)).toEqual([]) // the first tap only asks
     const ask = within(cardOf("Lives in Kortrijk")).getByRole("group", { name: "Forget this note?" })
-    fireEvent.click(within(ask).getByRole("button", { name: "Forget" }))
+    fireEvent.click(within(ask).getByRole("button", { name: "Forget note" }))
     await waitFor(() => expect(posts(calls)).toHaveLength(1))
     expect((posts(calls)[0]?.body as { text: string }).text).toBe("/memory forget n3")
   })

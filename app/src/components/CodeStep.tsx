@@ -1,5 +1,5 @@
-import { KeyRound } from "lucide-react"
-import { useRef, type ClipboardEvent, type KeyboardEvent } from "react"
+import { KeyRound, RefreshCw } from "lucide-react"
+import { useEffect, useId, useRef, type ClipboardEvent, type KeyboardEvent } from "react"
 import { displayCode } from "@/api/harness"
 import type { CodeAnswer } from "@/api/types"
 import { useI18n } from "@/i18n"
@@ -8,10 +8,22 @@ import { useCountdown } from "@/lib/useNow"
 const LENGTH = 6
 
 /** Six boxes for the app code (Hyaline PinInput). It accepts letters and digits, in any case, and
- * a pasted code; the server ignores case, spaces and hyphens. */
-export function CodeInput(props: { value: string; onChange: (value: string) => void; label: string; disabled?: boolean }) {
+ * a pasted code; the server ignores case, spaces and hyphens. The visible label names the group. */
+export function CodeInput(props: {
+  value: string
+  onChange: (value: string) => void
+  label: string
+  labelledBy?: string
+  disabled?: boolean
+  /** Changes when a new code is shown: focus moves to the first box, because the button that asked
+   * for the code is gone and focus would otherwise fall back to the page. */
+  focusKey?: string
+}) {
   const { t } = useI18n()
   const refs = useRef<(HTMLInputElement | null)[]>([])
+  useEffect(() => {
+    if (props.focusKey) refs.current[0]?.focus()
+  }, [props.focusKey])
   const chars = Array.from({ length: LENGTH }, (_, i) => props.value[i] ?? "")
 
   const set = (index: number, text: string) => {
@@ -55,7 +67,12 @@ export function CodeInput(props: { value: string; onChange: (value: string) => v
   }
 
   return (
-    <div className="hy-pin" role="group" aria-label={props.label}>
+    <div
+      className="hy-pin"
+      role="group"
+      aria-label={props.labelledBy ? undefined : props.label}
+      aria-labelledby={props.labelledBy}
+    >
       {chars.map((char, index) => (
         <span key={index} className="contents">
           {index === 3 ? <span className="hy-pin__gap" aria-hidden="true" /> : null}
@@ -81,22 +98,29 @@ export function CodeInput(props: { value: string; onChange: (value: string) => v
   )
 }
 
-function Issued({ issued }: { issued: CodeAnswer }) {
+function Issued({ issued, onGet, disabled }: { issued: CodeAnswer; onGet: () => void; disabled: boolean }) {
   const { t } = useI18n()
   const left = useCountdown(issued.expires_at)
   return (
     <div className="hy-stack gap-1">
       <p className="hy-meta">{t("codeShown")}</p>
       <p
-        className="hy-display-sm font-mono tracking-[0.2em] select-all"
+        className="font-mono text-[32px] leading-tight font-semibold tracking-[0.18em] text-ink select-all md:text-[40px]"
         data-testid="app-code"
+        translate="no"
         aria-label={t("codeIs", { code: displayCode(issued.code).split("").join(" ") })}
       >
         {displayCode(issued.code)}
       </p>
-      <p className="hy-meta" role="status">
-        {left.expired ? t("codeExpired") : t("codeTwoMinutes")}
-      </p>
+      <div className="flex flex-wrap items-center gap-x-2">
+        <p className={`hy-meta ${left.expired ? "text-warning" : ""}`} role="status">
+          {left.expired ? t("codeExpired") : t("codeTwoMinutes")}
+        </p>
+        <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 md:min-h-8" disabled={disabled} onClick={onGet}>
+          <RefreshCw aria-hidden="true" />
+          {t("getNewCode")}
+        </button>
+      </div>
     </div>
   )
 }
@@ -114,9 +138,10 @@ export function CodeStep(props: {
   busy: boolean
 }) {
   const { t } = useI18n()
+  const labelId = useId()
   if (props.issued === null) {
     return (
-      <button type="button" className="hy-btn min-h-12 w-fit md:min-h-0" disabled={props.disabled || props.busy} onClick={props.onGet}>
+      <button type="button" className="hy-btn min-h-12 w-fit md:min-h-10" disabled={props.disabled || props.busy} onClick={props.onGet}>
         <KeyRound aria-hidden="true" />
         {t("getCode")}
       </button>
@@ -124,11 +149,20 @@ export function CodeStep(props: {
   }
   return (
     <div className="hy-stack gap-3">
-      <Issued issued={props.issued} />
-      <CodeInput value={props.typed} onChange={props.onTyped} label={t("codeTypeIt")} disabled={props.disabled} />
-      <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm w-fit" disabled={props.disabled || props.busy} onClick={props.onGet}>
-        {t("getNewCode")}
-      </button>
+      <Issued issued={props.issued} onGet={props.onGet} disabled={props.disabled || props.busy} />
+      <div className="hy-stack gap-2">
+        <p className="hy-label" id={labelId}>
+          {t("codeTypeIt")}
+        </p>
+        <CodeInput
+          value={props.typed}
+          onChange={props.onTyped}
+          label={t("codeTypeIt")}
+          labelledBy={labelId}
+          disabled={props.disabled}
+          focusKey={`${props.issued.code}|${props.issued.expires_at}`}
+        />
+      </div>
     </div>
   )
 }

@@ -1,11 +1,11 @@
-import { MessageCircle, Send } from "lucide-react"
+import { Send } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
 import { history, isFinal } from "@/api/harness"
 import type { Activity, Turn, TurnsPage } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
 import { Waiting } from "@/components/Waiting"
-import { Text } from "@/components/ui"
+import { Text, Tip } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
@@ -71,7 +71,7 @@ function Reply({ turn }: { turn: Turn }) {
     return (
       <div className="hy-msg" data-testid="turn-queued">
         <span className="hy-msg__mark" aria-hidden="true">
-          <MessageCircle />
+          J
         </span>
         <div className="hy-msg__body">
           <span className="hy-typing" role="status" aria-label={t("typing")}>
@@ -97,7 +97,7 @@ function Reply({ turn }: { turn: Turn }) {
   return (
     <div className="hy-msg" data-state={turn.state}>
       <span className="hy-msg__mark" aria-hidden="true">
-        <MessageCircle />
+        J
       </span>
       <div className="hy-msg__body">
         <p className={`break-words whitespace-pre-wrap${turn.state === "answered" ? "" : " text-ink-muted"}`}>
@@ -106,13 +106,16 @@ function Reply({ turn }: { turn: Turn }) {
         {turn.state === "answered" && turn.reply && turn.reply.citations.length > 0 ? (
           <ul className="hy-row gap-2" aria-label={t("citations")}>
             {turn.reply.citations.map((citation, index) => (
-              <li key={index} className="hy-meta rounded-md border border-line px-2 py-1">
+              <li key={index}>
                 {citation.kind === "task" && citation.task_id ? (
-                  <a href={hrefFor("tasks", citation.task_id)} className="underline underline-offset-4">
+                  <a
+                    href={hrefFor("tasks", citation.task_id)}
+                    className="hy-meta inline-flex min-h-11 items-center rounded-md border border-line px-2.5 text-ink underline decoration-[color-mix(in_srgb,currentColor_35%,transparent)] underline-offset-4 md:min-h-8"
+                  >
                     <Text value={citation.label} />
                   </a>
                 ) : (
-                  <span>
+                  <span className="hy-meta inline-flex min-h-8 items-center rounded-md border border-dashed border-line px-2.5">
                     <Text value={citation.label} />
                   </span>
                 )}
@@ -199,17 +202,24 @@ export function ChatScreen() {
   const note = "chat-waiting-note"
 
   return (
-    <section className="hy-glass hy-glass--card flex min-h-[60dvh] flex-col" aria-label={t("chatTitle")}>
-      <header className="hy-cell border-b border-line px-4 py-3">
+    <section className="hy-glass hy-glass--card john-chat flex flex-col overflow-clip" aria-label={t("chatTitle")}>
+      <header className="hy-cell border-b border-line px-4 py-2.5">
         <span className="hy-msg__mark" aria-hidden="true">
-          <MessageCircle />
+          J
         </span>
-        <div className="hy-grow">
-          <p className="hy-label">{t("appName")}</p>
+        <div className="hy-grow min-w-0">
+          <p className="hy-label" translate="no">
+            {t("appName")}
+          </p>
           <p className="hy-meta">{on ? t("chatReady") : t("chatStatus")}</p>
         </div>
       </header>
-      <div className="hy-thread flex-1 gap-4 overflow-y-auto p-4" role="log" aria-live="polite" aria-label={t("chatThread")}>
+      <div
+        className="hy-thread min-h-0 flex-1 gap-5 overflow-y-auto overscroll-contain px-4 py-5 md:px-6 [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-3xl"
+        role="log"
+        aria-live="polite"
+        aria-label={t("chatThread")}
+      >
         {!on ? (
           <div className="grid flex-1 place-items-center">
             <Waiting feature="chat" id={note} className="max-w-lg" />
@@ -217,9 +227,11 @@ export function ChatScreen() {
         ) : (
           <>
             {more ? (
-              <button type="button" className="hy-btn hy-btn--sm mx-auto" disabled={loadingEarlier} onClick={() => void showEarlier()}>
-                {t("showEarlier")}
-              </button>
+              <div className="flex justify-center">
+                <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-9" disabled={loadingEarlier} onClick={() => void showEarlier()}>
+                  {t("showEarlier")}
+                </button>
+              </div>
             ) : null}
             {earlierFailed ? (
               <p className="hy-meta text-center" role="status">
@@ -251,7 +263,7 @@ export function ChatScreen() {
                   </div>
                   <div className="hy-msg">
                     <span className="hy-msg__mark" aria-hidden="true">
-                      <MessageCircle />
+                      J
                     </span>
                     <div className="hy-msg__body">
                       <p className={`break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
@@ -266,13 +278,13 @@ export function ChatScreen() {
           </>
         )}
       </div>
-      <div className="hy-stack gap-2 p-3">
-        <div className="hy-row gap-2" role="group" aria-label={t("chatSuggestions")}>
+      <div className="hy-stack gap-2 border-t border-line p-3 md:px-6 [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-3xl">
+        <div className="flex gap-2 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible" role="group" aria-label={t("chatSuggestions")}>
           {chips.map((key) => (
             <button
               key={key}
               type="button"
-              className="hy-chip min-h-12 md:min-h-9"
+              className="hy-chip min-h-12 shrink-0 md:min-h-9"
               disabled={!on || chat.sending}
               aria-describedby={on ? undefined : note}
               onClick={() => void chat.send(t(key), "chip")}
@@ -310,18 +322,21 @@ export function ChatScreen() {
               disabled={!on}
               aria-describedby={on ? undefined : note}
               className="min-h-12 flex-1"
+              autoComplete="off"
               onChange={(event) => setText(event.target.value)}
               onKeyDown={onKey}
             />
-            <button
-              type="submit"
-              className="hy-btn hy-btn--primary hy-btn--icon size-12"
-              disabled={!on || chat.sending || text.trim() === ""}
-              aria-describedby={on ? undefined : note}
-              aria-label={t("send")}
-            >
-              <Send aria-hidden="true" />
-            </button>
+            <Tip label={t("send")} align="end">
+              <button
+                type="submit"
+                className="hy-btn hy-btn--primary hy-btn--icon size-12"
+                disabled={!on || chat.sending || text.trim() === ""}
+                aria-describedby={on ? undefined : note}
+                aria-label={t("send")}
+              >
+                <Send aria-hidden="true" />
+              </button>
+            </Tip>
           </div>
         </form>
       </div>

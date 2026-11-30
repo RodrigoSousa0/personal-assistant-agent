@@ -184,7 +184,7 @@ describe("untrusted text in the AD-38 screens", () => {
       "POST /chat/messages": ok({ ...answers.command, reply: hostile }),
     })
     const { container } = renderApp("#/tasks")
-    fireEvent.click((await screen.findAllByRole("button", { name: "Done" }))[0] as HTMLElement)
+    fireEvent.click((await screen.findAllByRole("button", { name: "Mark done" }))[0] as HTMLElement)
     expect(await screen.findByText(hostile)).toBeInTheDocument()
     noMarkup(container)
   })

@@ -31,12 +31,16 @@ export function Waiting(props: { feature: WaitingFeature; handle?: string; comma
       id={props.id}
       role="status"
       data-waiting={props.feature}
-      className={`hy-meta flex items-start gap-2 rounded-lg border border-dashed border-line px-3 py-2 ${props.className ?? ""}`}
+      className={`hy-meta john-note flex items-start gap-2 rounded-lg px-3 py-2 ${props.className ?? ""}`}
     >
       <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
       <span>
         {before}
-        {props.feature === "commands" || props.feature === "memory" ? <code className="hy-kbd font-mono">{command}</code> : null}
+        {props.feature === "commands" || props.feature === "memory" ? (
+          <code className="hy-kbd font-mono" translate="no">
+            {command}
+          </code>
+        ) : null}
         {after}
       </span>
     </p>
