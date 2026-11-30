@@ -1,6 +1,7 @@
 # AD-38: One harness, three interfaces, and the follow-through John can prove
 
-- **Status:** adopted by Rodrigo on 25 November 2026, after a readiness review the same day (seam
+- **Status:** adopted by Rodrigo on 25 November 2026 (H1c, commands across the three interfaces,
+  built on slice/h1c-commands), after a readiness review the same day (seam
   table rewritten, R5 split, slices split and re-ordered, overstated claims corrected). His answers:
   adopt the record; the orchestrator builds the app server's routes and the harness side, Andrei the
   screens on the API contract; merge `integration/john-app` into `integration/teacher-improvements`
@@ -217,7 +218,8 @@ each; written out in the contract:
 - **N3.** Exception 2 is a rule: every command whose Telegram flow issues a confirmation-book code
   is held in an API session (`/sites add|remove`, `/sources disconnect`), plus the named S2
   commands and `/sources include-sender`. `/sources confirm <code>` joins the secret shapes.
-  `/memory forget` and the narrowing tools commands run at once. `workflow_on` and `skill_undo`
+  The forget previews and the narrowing tools commands run at once; `/memory forget <id> confirm`
+  and `messages confirm` are held `command` items (H1b D4, amending this sentence). `workflow_on` and `skill_undo`
   items come from background steps.
 - **N4.** App and terminal approvals write the interface into `provider_message_id` (`app:` or
   `terminal:`, then the path), never `button:<digest>` alone.

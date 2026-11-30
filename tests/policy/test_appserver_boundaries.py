@@ -303,6 +303,8 @@ MUTATING = {
 # The named exceptions: the one module that may call each decision method (H1b-D adds approve.py).
 MUTATING_EXCEPTIONS: dict[str, set[str]] = {
     "approve.py": {"approve_exact_by_code", "deny_exact_here"},
+    # H1c: the chat route reaches the command runner through its port, once (checked below).
+    "chat.py": {"run"},
 }
 
 
@@ -470,7 +472,13 @@ def test_the_only_store_write_is_the_conversation_logs_interface_question() -> N
             "record_interface_question"
         }, name
     assert [name for name, _ in writes] == ["chat.py"]
-    assert not names_called(parse("chat.py")) & {"run", "transaction"}
+    assert not names_called(parse("chat.py")) & {"transaction"}
+    runs = [
+        ast.unparse(n.func.value)
+        for n in ast.walk(parse("chat.py"))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "run"
+    ]
+    assert runs == ["runner"]  # H1c: the one call of the command port
 
 
 def test_no_sql_string_of_the_app_writes() -> None:

@@ -20,6 +20,7 @@ import string
 from dataclasses import dataclass
 from enum import StrEnum
 
+from pa.channel.held_commands import lan_allows
 from pa.channel.inbound import refusal_for
 from pa.channel.owner_router import (
     InMemorySeenMessages,
@@ -233,11 +234,39 @@ def describe_line(text: str, owner_id: OwnerId, clock: Clock) -> LineVerdict:
     return LineVerdict(LineKind.COMMAND)
 
 
+def lan_may_run(text: str, owner_id: OwnerId, clock: Clock) -> bool:
+    """May a `lan` session send this line? A question may (it is stored, and its turn can write
+    nothing), and so may a line the router cannot read (it is only refused). A line the router
+    reads as a command may run only when its kind is in the fixed read-only set. The router runs
+    as a parser only: no store, no replay, no service is touched."""
+    config = OwnerChannelConfig(
+        owner_id=owner_id,
+        owner_handle=_HANDLE,
+        control_chat_id=_CHAT,
+        control_connection_id=_CONNECTION,
+    )
+    try:
+        routed = OwnerRouter(config, InMemorySeenMessages(), clock).route(
+            InboundMessage(
+                connection_id=_CONNECTION,
+                provider_message_id="line",
+                chat_id=_CHAT,
+                sender_handle=_HANDLE,
+                sent_at=clock.now(),
+                text=text,
+            )
+        )
+    except (PaError, ValueError):
+        return True
+    return isinstance(routed, OwnerQuestion) or lan_allows(routed)
+
+
 __all__ = [
     "HIDDEN",
     "LineKind",
     "LineVerdict",
     "describe_line",
+    "lan_may_run",
     "line_kind",
     "mask_secrets",
     "secret_shaped",

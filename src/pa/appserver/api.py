@@ -104,6 +104,8 @@ def api_routes(
         found: set[str] = set()
         if chat is not None and chat.ask_wired and chat.connection().state is InterfaceState.OK:
             found.add("chat")
+        if chat is not None and chat.commands is not None:
+            found.add("commands")
         if confirm is not None:
             found.add("confirmations")
         if approve is not None:

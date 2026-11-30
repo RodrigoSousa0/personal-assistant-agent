@@ -601,6 +601,9 @@ def test_the_cli_has_no_sender_to_claim_and_telegram_ignores_another_one(
         "self",
         "text",
         "on_activity",
+        "message_id",  # H1c: the API's transport ID, for the replay store and the audit prefix
+        "gate",
+        "language",
     ]
 
 
@@ -1181,3 +1184,211 @@ def test_a_messages_forget_that_fails_reaches_the_terminal_as_text_and_category(
     assert same_words(local.text.replace(short_id(notes[id(service)].note_id), "ID")) == same_words(
         text.replace(ref, "ID")
     )
+
+
+# --- H1c: the app is the third interface (AD-38 R4, N3) --------------------------------------
+
+SAME, HELD, PROPOSE, APP_REFUSED = "same", "held", "propose", "app_refused"
+SECRET = "secret"  # pragma: allowlist secret  # a class name, not a credential
+# One entry per member of every action enum of the router's grammar, with the line that makes it
+# and what an API session does with it. A new grammar entry fails
+# `test_c1_every_grammar_entry_is_classified` until it is added here.
+CLASSIFIED: dict[str, tuple[str, str]] = {
+    "command:status": ("/status", SAME),
+    "command:tasks": ("/tasks", SAME),
+    "command:why": ("/why obl_seed_3", SAME),
+    "command:correct": ("/correct my dentist moved", SAME),
+    "command:pause": ("/pause conn_family_chat", SAME),
+    "command:resume": ("/resume conn_family_chat", SAME),
+    "command:deny": ("/deny act_missing", SAME),
+    "command:approve": (f"/approve act_x sha256:{'0' * 64} nonce_does_not_exist", APP_REFUSED),
+    "decision:accept": ("/accept obl_seed_1", SAME),
+    "decision:dismiss": ("/dismiss obl_seed_2", SAME),
+    "decision:done": ("/done obl_seed_3", SAME),
+    "decision:snooze": ("/snooze obl_seed_3 2026-11-03 09:00", SAME),
+    "decision:due": ("/due obl_seed_3 2026-12-20", SAME),
+    "decision:rename": ("/rename obl_seed_3 A new title", SAME),
+    "decision:remind": ("/remind obl_seed_3 2026-11-03 09:00", SAME),
+    "decision:wait": ("/wait obl_seed_3", SAME),
+    "decision:resume": ("/resume #abcdef", SAME),
+    "decision:step": ("/step obl_seed_3 add Call the agent", SAME),
+    "decision:plan": ("/plan obl_seed_3", SAME),
+    "help:help": ("/help", SAME),
+    "conversation:new": ("/new", SAME),
+    "conversation:forget_ask": ("/forget chat", SAME),
+    "conversation:forget_confirm": ("/forget chat confirm", HELD),
+    "skills:list": ("/skills", SAME),
+    "skills:detail": ("/skills tea-notes", SAME),
+    "skills:disable": ("/skills disable tea-notes", SAME),
+    "skills:enable": ("/skills enable tea-notes", HELD),
+    "skills:learning": ("/skills learning on", HELD),
+    "memory:show": ("/memory", SAME),
+    "memory:forget": ("/memory forget abcdef", SAME),
+    "memory:forget_confirm": ("/memory forget abcdef confirm", HELD),
+    "memory:forget_sources": ("/memory forget abcdef messages", SAME),
+    "memory:forget_sources_confirm": ("/memory forget abcdef messages confirm", HELD),
+    "memory:pin": ("/memory pin abcdef", SAME),
+    "memory:unpin": ("/memory unpin abcdef", SAME),
+    "tools:hub": ("/tools", SAME),
+    "tools:sources": ("/sources", SAME),
+    "tools:source": ("/sources gmail", SAME),
+    "tools:test": ("/sources test gmail", SAME),
+    "tools:disconnect": ("/sources disconnect gmail", PROPOSE),
+    "tools:connect": ("/sources connect gmail", SAME),
+    "tools:confirm": ("/sources confirm ABCD-EFGH", SECRET),
+    "tools:senders": ("/sources senders", SAME),
+    "tools:exclude_sender": ("/sources exclude-sender a@b.example", SAME),
+    "tools:include_sender": ("/sources include-sender a@b.example", HELD),
+    "tools:mcp": ("/mcp", SAME),
+    "tools:mcp_server": ("/mcp server", SAME),
+    "tools:mcp_disable": ("/mcp disable server tool", SAME),
+    "tools:mcp_off": ("/mcp off server", SAME),
+    "tools:mcp_local": ("/mcp add", SAME),
+    "sites:list": ("/sites", SAME),
+    "sites:add": ("/sites add https://docs.example.org/docs", PROPOSE),
+    "sites:remove": ("/sites remove docs.example.org", PROPOSE),
+    "sites:confirm": ("/sites confirm ABCD-EFGH", SECRET),
+    "sites:refresh": ("/sites refresh", HELD),
+}
+# Entries whose reply is a designed screen, a connection fact or a stored-state echo that the
+# earlier tests above already compare on facts; the word-for-word check below skips them.
+FACT_COMPARED = frozenset(
+    {
+        "command:correct",
+        "command:pause",
+        "command:resume",
+        "decision:resume",
+        *(k for k in CLASSIFIED if k.startswith("tools:")),
+    }
+)
+
+
+def grammar_entries() -> set[str]:
+    from pa.core.models import OwnerCommandKind
+
+    found = {f"command:{k.value}" for k in OwnerCommandKind}
+    found |= {f"decision:{k.value}" for k in owner_router.ObligationDecisionKind}
+    found |= {"help:help"}
+    for prefix, enum in (
+        ("conversation", owner_router.ConversationAction),
+        ("skills", owner_router.SkillsAction),
+        ("memory", owner_router.MemoryAction),
+        ("tools", owner_router.ToolsAction),
+        ("sites", owner_router.SitesAction),
+    ):
+        found |= {f"{prefix}:{member.value}" for member in enum}
+    return found
+
+
+def parse_line(rig: Rig, text: str) -> Any:
+    config = OwnerChannelConfig(
+        owner_id=OWNER,
+        owner_handle=OWNER_HANDLE,
+        control_chat_id=CONTROL_CHAT,
+        control_connection_id=TG_CONN,
+    )
+    message = msg(text, connection_id=TG_CONN)
+    return OwnerRouter(config, owner_router.InMemorySeenMessages(), rig.w.clock).route(message)
+
+
+def test_c1_every_grammar_entry_is_classified(worlds: tuple[Rig, Rig, Rig]) -> None:
+    from pa.channel.held_commands import Behaviour, behaviour
+
+    assert set(CLASSIFIED) == grammar_entries()  # a new command fails until it is classified
+    expected = {
+        SAME: Behaviour.RUN,
+        HELD: Behaviour.HOLD,
+        PROPOSE: Behaviour.PROPOSE,
+        APP_REFUSED: Behaviour.RUN,  # the route refuses an app `/approve`; a terminal runs it
+        SECRET: Behaviour.REFUSE,
+    }
+    for entry, (line, kind) in CLASSIFIED.items():
+        decision = behaviour(parse_line(worlds[0], line))
+        assert decision.behaviour is expected[kind], (entry, line)
+
+
+def runner_over(rig: Rig) -> Any:
+    from pa.channel.api_commands import CommandRunner
+    from pa.channel.held_changes import ConfirmationDesk
+    from pa.channel.skill_confirm import SkillUndos
+
+    desk = ConfirmationDesk(
+        rig.w.store,
+        rig.w.clock,
+        OWNER,
+        skill_undos=SkillUndos(rig.w.clock),
+        sites=rig.local.sites,
+        tools=rig.local.tools,
+    )
+    return CommandRunner(
+        rig.w.store,
+        OWNER,
+        rig.w.clock,
+        RuntimeMode.PERSONAL,
+        desk=desk,
+        conversation=rig.local._conversation,  # pyright: ignore[reportPrivateUsage]
+        connection=lambda: None,
+        owner_entity=lambda: None,
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    sorted(k for k, (_, kind) in CLASSIFIED.items() if kind == SAME and k not in FACT_COMPARED),
+)
+def test_c1_a_same_entry_says_the_same_words_and_category_in_telegram_and_the_runner(
+    worlds: tuple[Rig, Rig, Rig], entry: str
+) -> None:
+    from pa.core.models import OwnerInterface
+
+    telegram, service, _ = worlds
+    line = CLASSIFIED[entry][0]
+    text, refused = telegram_says(telegram, line)
+    outcome = runner_over(service).run(
+        line,
+        interface=OwnerInterface.APP,
+        origin="loopback",
+        message_id="app:parity",
+        language=None,
+        minimal=False,
+    )
+    assert (outcome.category is not None) is refused
+    assert same_words(outcome.reply or "") == same_words(text)
+    assert state_of(telegram) == state_of(service)
+
+
+def test_c2_every_line_that_issues_a_book_code_in_telegram_is_proposed_or_held_in_the_api(
+    worlds: tuple[Rig, Rig, Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.channel.held_commands import Behaviour, behaviour
+    from pa.web.confirm import ConfirmationBook
+
+    telegram = worlds[0]
+    issued: list[int] = []
+    original = ConfirmationBook.issue
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        issued.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(ConfirmationBook, "issue", spy)
+    found: list[str] = []
+    for entry, (line, _) in CLASSIFIED.items():
+        before = len(issued)
+        telegram.loop.process(msg(line, connection_id=TG_CONN))
+        if len(issued) > before:
+            found.append(entry)
+            assert behaviour(parse_line(telegram, line)).behaviour in (
+                Behaviour.PROPOSE,
+                Behaviour.HOLD,
+            ), entry
+    assert "sites:add" in found  # the disconnect needs a connected account: C5 covers it
+
+
+def test_c8_telegram_forwarded_and_quoted_lines_stay_permission_denied(
+    worlds: tuple[Rig, Rig, Rig],
+) -> None:
+    telegram = worlds[0]
+    for flags in ({"forwarded": True}, {"quoted_message_id": "pm_q"}):
+        telegram.loop.process(msg("/done obl_seed_3", connection_id=TG_CONN, **flags))
+        assert telegram.adapter.log[-1].text == _refusal_text(ErrorCategory.PERMISSION_DENIED)
