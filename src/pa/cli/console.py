@@ -112,7 +112,7 @@ class RichConsole:
         self._live: LiveLine | None = None
         self._last_draw = -1.0
         self._last_minute: int | None = None
-        self._spinner: AbstractContextManager[None] | None = None
+        self._spinner: AbstractContextManager[object] | None = None
         self._swallow_pair_command = False
         self._hosted = False  # set by `opening`: the Claude API is the provider
         self._stop_open = False  # the "Stopped at ..." block was just drawn

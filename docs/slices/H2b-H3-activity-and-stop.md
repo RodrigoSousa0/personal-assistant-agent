@@ -189,13 +189,46 @@ progress messages; Esc or Ctrl+C meaning `/stop`; a `john stop` verb.
 
 ## Implementer report
 
-- Slice / branch / base to head commit:
-- Files changed:
-- Contracts consumed / changes requested:
-- Commands run (real output tails):
-- Acceptance evidence (item to test):
-- Failure cases covered / not covered:
-- Limitations, assumptions, open questions:
+- Slice / branch / base to head commit: H2b + H3 (and the Q4 type), `slice/h2b-h3-activity-and-stop`,
+  `d1c5aca` to the head commit of the branch (see `git log`).
+- Files changed: `agents/role_tools.py` (`Stage`, `Family`, `FAMILY`, `TurnStopped`, `ChatBudget` stage
+  fields, the boundary in `ChargedChatModel.request`); `agents/chat.py` (`STOPPED`, one `except`, one
+  `_styled` key); `ops/runtime.py` (`_active`, `_stop_active`, `_activity`, `ChatDeps.activity`, binding
+  to the Telegram loop); `appserver/chat.py` (`stopped` state, `_activity`); `channel/*` (`/stop`
+  grammar, `CONVERSATION` row, handler, two fixed lines, fallback line, `set_stop` on the loop and
+  channel); `cli/*` (`HarnessClient.stop` and stage labels, `LazyCliAsk.stop`, `stop_running`, spinner
+  label setter, `/stop` session command and `john stop` verb, `voice` spec); `app/src/api/types.ts` and
+  `harness.ts`; `APP-api-v1.md`, AD-38 Status, traceability; tests `test_turn_stage.py`,
+  `test_turn_stop.py`, `tests/local/test_stop_local.py` (not run), and additions to the parity, route,
+  harness, session, render, voice, screen, telegram-menu tests and five help snapshots.
+- Contracts consumed / changes requested: no core, schema, `uv.lock` or policy change. `lan_allows` is
+  untouched (so `/stop` is `403 lan_read_only`). Requested of the orchestrator: rebuild the app bundle
+  (`npm ci`, `npm run build`: it rewrites `build_info.py` and `static/`) because `types.ts` and
+  `harness.ts` changed; `tests/unit/test_app_build.py` is red until then (separate commit).
+- Commands run (real output tails): see the final report.
+- Acceptance evidence (item to test): 1 `test_h3_a_write_in_flight_finishes_and_the_turn_ends_before_the_next_model_call`;
+  2, 3, 4, 8, 10 `test_h3_stop_between_two_model_calls_then_nothing_running_and_the_next_turn_runs`;
+  5 `test_h3_stop_says_the_same_words_in_telegram_the_runner_and_the_terminal` and the `conversation:stop`
+  row of `CLASSIFIED`; 6 `test_h2b_nothing_a_source_wrote_reaches_a_stage` and
+  `test_an_unknown_tool_name_is_other_and_the_arguments_are_never_read`; 7
+  `test_h3_a_lan_session_cannot_stop_and_sees_only_its_own_turns_stage`; 9
+  `test_h3_a_restart_between_the_flag_and_the_reply_asks_the_question_once_more`; 11
+  `test_h2b_on_stage_is_told_each_change_once_from_closed_fields_only`,
+  `test_h2b_a_stage_change_prints_no_line_and_a_non_live_terminal_gets_no_callback`,
+  `test_the_spinner_label_can_be_replaced_on_the_same_line`, `test_h3_stop_without_john_run_says_nothing_is_running`,
+  `test_h3_stop_with_john_run_up_goes_to_the_supervisor_and_prints_its_line`; 12 (server side)
+  `stopped` row of `test_e9_each_plan_outcome_maps_to_the_contracts_state`; the TypeScript side is not run.
+- Failure cases covered / not covered: covered as listed. Not covered: a forwarded or quoted Telegram
+  `/stop` (the existing c8 test covers the shared forwarded rule for every command, not this one by
+  name); the GPU case (written, not run); the app screen.
+- Limitations, assumptions, open questions: (1) Q4: the status route already returned the published
+  numbers through the same reader (H6-c, tests c2); only the `types.ts` type was added, and the shape is
+  the documented `{state: ...}` one, not null. (2) A `john stop` verb exists: the parity, help and
+  menu contract tests require every session command to have one. It is the same line sent to the
+  supervisor. (3) `/stop` is not in the five-command Telegram menu (an owner decision). (4) `/stop`
+  while the reply is being stored answers "Nothing is running." (no model call is left). (5) `Chat.tsx`
+  and `state/chat.tsx` (Andrei's) show a `stopped` turn as erased until they handle the state.
+  (6) `/stop` needs the command runner, which needs the confirmation desk: in `john run` it exists.
 
 ## Review
 

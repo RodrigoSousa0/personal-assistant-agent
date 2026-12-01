@@ -186,6 +186,7 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "help": "help",
     "new": "new",
     "forget": "forget",
+    "stop": "stop",
 }
 
 
@@ -319,6 +320,7 @@ _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "memory": _memory_line,
     "sites": _sites_line,
     "new": lambda _a: "/new",
+    "stop": lambda _a: "/stop",
     "forget": lambda a: "/forget chat" + (" confirm" if a.confirm else ""),
     "help": lambda a: "/help" + (f" {a.topic}" if a.topic else ""),
 }
@@ -555,6 +557,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     new = commands.add_parser(
         "new", help="start a new conversation (John AI keeps what it learned)"
     )
+    commands.add_parser("stop", help="end the answer John AI is working on (needs john run)")
     forget = commands.add_parser(
         "forget", help="erase the conversation John AI stored (asks first)"
     )

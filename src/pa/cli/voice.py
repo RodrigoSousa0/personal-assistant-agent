@@ -448,6 +448,17 @@ COMMANDS: tuple[CommandSpec, ...] = (
         detail="Starts a fresh conversation. John AI still remembers what you told it.",
     ),
     CommandSpec(
+        "stop",
+        "",
+        "End the answer John AI is working on",
+        GROUPS[2],
+        mutating=True,
+        detail=(
+            "Ends the answer John AI is working on before its next step; a change it is already "
+            "making finishes first. It works while `john run` is up. Ctrl-C only stops waiting."
+        ),
+    ),
+    CommandSpec(
         "forget",
         "chat",
         "Erase our conversation",

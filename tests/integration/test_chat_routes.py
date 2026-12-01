@@ -240,7 +240,12 @@ def test_e1_a_question_is_stored_queued_and_read_back_answered(chat: Chat) -> No
     turn_id = body["turn_id"]
     first = client.get(f"/api/v1/chat/turns/{turn_id}").json()
     assert first["state"] == "queued" and first["reply"] is None and first["interface"] == "app"
-    assert first["question"] == QUESTION and first["activity"] is None
+    assert first["question"] == QUESTION
+    # Not the one being answered (this rig has no supervisor): waiting, nothing else known (H2b).
+    assert first["activity"] == {
+        "stage": "waiting", "tool": None, "calls_used": None, "calls_cap": None,
+        "seconds": None, "since": None,
+    }  # fmt: skip
     answer(chat, turn_id, "Your flight leaves on 23 December.")
     done = client.get(f"/api/v1/chat/turns/{turn_id}").json()
     assert done["state"] == "answered" and done["category"] is None
@@ -533,6 +538,7 @@ OUTCOMES = [
     ("model_unavailable", "refused", "source_unavailable"),
     ("unreliable", "refused", "verifier_failed"),
     ("expired", "expired", None),
+    ("stopped", "stopped", None),
     ("erased", "erased", None),
     ("something_older", "answered", None),
 ]

@@ -6,7 +6,9 @@
   adopt the record; the orchestrator builds the app server's routes and the harness side, Andrei the
   screens on the API contract; merge `integration/john-app` into `integration/teacher-improvements`
   as part of H0. H2a (the terminal as a client of the running harness, `beside_run` retired) is
-  built on `slice/h2a-terminal-client`; its review and merge are pending (30 Nov 2026).
+  built on `slice/h2a-terminal-client`; its review and merge are pending (30 Nov 2026). H2b (one
+  activity stream) and H3 (`/stop`) are built on `slice/h2b-h3-activity-and-stop`; review and merge
+  are pending (1 Dec 2026).
 - **Owner request, in Rodrigo's words (25 Nov):**
   1. "I want John AI to work like this: the same harness with 3 different interfaces, the cli,
      telegram and the app. The app shouldnt be separate from the cli and telegram, just an easier

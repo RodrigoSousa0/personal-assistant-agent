@@ -1631,6 +1631,7 @@ SAMPLE_LINES = {
 }
 TYPED_SAMPLES = {
     **SAMPLE_LINES,
+    "stop": "/stop",
     "accept": "/accept obl_1",
     "dismiss": "/dismiss obl_1",
     "done": "/done obl_1",
@@ -1658,6 +1659,7 @@ _REACHED = "reached through /tools or in plain words (R3); the typed command sti
 NOT_IN_THE_MENU = {
     "start": "Telegram sends /start itself when the bot is opened; it is an alias of /help",
     "forget": "destructive and takes a fixed word (/forget chat); the owner types it on purpose",
+    "stop": "it is typed while a turn runs and the menu stays five commands (R3, AD-38 H3)",
     **{
         word: _REACHED
         for word in [

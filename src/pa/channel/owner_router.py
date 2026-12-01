@@ -164,6 +164,7 @@ class ConversationAction(StrEnum):
     NEW = "new"  # /new: start a fresh conversation session
     FORGET_ASK = "forget_ask"  # /forget chat: say what would be erased and how to confirm
     FORGET_CONFIRM = "forget_confirm"  # /forget chat confirm: erase the conversation
+    STOP = "stop"  # /stop: end the turn being answered at its next model call (AD-38 H3)
 
 
 # The confirmation is the exact line, so a casual "/forget chat" never erases anything.
@@ -171,6 +172,7 @@ _CONVERSATION_GRAMMAR: tuple[tuple[ConversationAction, re.Pattern[str]], ...] = 
     (ConversationAction.NEW, re.compile(r"/new")),
     (ConversationAction.FORGET_ASK, re.compile(r"/forget chat")),
     (ConversationAction.FORGET_CONFIRM, re.compile(r"/forget chat confirm")),
+    (ConversationAction.STOP, re.compile(r"/stop")),
 )
 
 # `/skills` lists the skills John AI has (D4.17c). D11.7g brings `/skills <skill>` (one skill in

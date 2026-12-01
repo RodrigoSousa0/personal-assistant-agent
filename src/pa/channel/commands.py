@@ -33,12 +33,18 @@ from __future__ import annotations
 import hashlib
 import threading
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from pa.actions.approvals import ApprovalService
-from pa.channel.conversation_text import NEW_TEXT, NO_CHAT_FORGET_TEXT
+from pa.channel.conversation_text import (
+    NEW_TEXT,
+    NO_CHAT_FORGET_TEXT,
+    NOTHING_RUNNING_TEXT,
+    STOPPING_TEXT,
+)
 from pa.channel.owner_router import (
     MAX_CORRECTION_CHARS,
     ConversationAction,
@@ -425,9 +431,17 @@ class ConversationCommands:
     left. Questions still waiting for an answer go with their turns, so none is answered from
     erased text."""
 
-    def __init__(self, log: ConversationLog, profile: OwnerProfile) -> None:
+    def __init__(
+        self,
+        log: ConversationLog,
+        profile: OwnerProfile,
+        stop: Callable[[], bool] | None = None,
+    ) -> None:
         self._log = log
         self._profile = profile
+        # Asks the supervisor to end its running turn; None where no supervisor runs (the
+        # terminal's own process: its turn is that process, and Ctrl+C stops it).
+        self.stop = stop
 
     def handle(self, ctx: TrustedContext, action: ConversationAction) -> ConversationReply:
         require_owner_channel(ctx)
@@ -440,6 +454,9 @@ class ConversationCommands:
                 if preview.empty:
                     return ConversationReply(NO_CHAT_FORGET_TEXT, nothing_to_do=True)
                 return ConversationReply(render_preview(preview))
+            case ConversationAction.STOP:
+                stopping = self.stop is not None and self.stop()
+                return ConversationReply(STOPPING_TEXT if stopping else NOTHING_RUNNING_TEXT)
             case ConversationAction.FORGET_CONFIRM:
                 outcome = self._profile.forget_chat_checked(ctx)
                 return ConversationReply(

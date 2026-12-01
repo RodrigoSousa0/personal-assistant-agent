@@ -98,6 +98,14 @@ class LazyCliAsk:
             return None
         return harness.approve(action_id, deny=deny) if harness.usable() else None
 
+    def stop(self) -> str | None:
+        """`/stop` for the turn `john run` is answering; None when there is no `john run` to ask
+        (the local channel answers "nothing is running")."""
+        harness = self._harness
+        if harness is None or self._db is None or not lock_is_held(self._db):
+            return None
+        return harness.stop() if harness.usable() else None
+
     def stop_waiting(self) -> None:
         if self._harness is not None:
             self._harness.stop_waiting()

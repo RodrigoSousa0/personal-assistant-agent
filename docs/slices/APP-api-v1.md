@@ -269,7 +269,7 @@ AD-36 section 4's "Chat" and "Approve" (AD-38 section 4).
 | Route | What it is for | Built in |
 |---|---|---|
 | `POST /api/v1/chat/messages` | send one line: a command runs at once (or is held for a code), anything else is stored as a question | H1a (questions), H1c (commands) |
-| `GET /api/v1/chat/turns/{turn_id}` | read one turn: queued (with its activity line), answered, refused, expired or erased | H1a; `activity` H2b |
+| `GET /api/v1/chat/turns/{turn_id}` | read one turn: queued (with its activity line), answered, refused, expired, stopped or erased | H1a; `activity` H2b |
 | `GET /api/v1/chat/turns` | the conversation history, all three interfaces | H1a |
 | `GET /api/v1/confirmations` | every change waiting for the owner's Yes or No | H1b |
 | `POST /api/v1/confirmations/{id}/code` | ask for an app confirmation code for an item confirmed with a code | H1b |
@@ -489,7 +489,8 @@ interfaces, proven by the parity test (H1c), except for the two named exceptions
   `"repeated": true`; a refusal given fresh always has `"repeated": false`.
 - **A `lan` session** (S1) runs only commands whose parsed kind is in the read-only set (the
   listings and views: `/tasks`, `/why`, `/plan`, `/memory`, `/status`, `/sources`, `/skills` and `/sites`
-  without a subcommand, `/help`). Any other command answers `403 permission_denied`,
+  without a subcommand, `/help`). `/stop` is not in it: a `lan` session cannot end a turn. Any other
+  command answers `403 permission_denied`,
   `lan_read_only`. The set is a fixed list of router kinds, and an unlisted kind is refused.
 - A reply that would carry a one-use code carries none. `/sites add` and `/sites remove` make a
   proposal that is listed in `GET /api/v1/confirmations` (kind `site`) and confirmed there with a
@@ -604,6 +605,7 @@ One owner turn and its reply, from any interface (one conversation per owner, R1
   | `answered` | John answered (outcome `answered`) | the reply | `null` |
   | `refused` | the turn ended without an answer and John said so in a fixed line | that line, `citations: []` | `budget_exhausted` (outcome `budget_exhausted`: the episode budget ran out); `source_unavailable` (`model_unavailable`: the model could not be reached or waits for a hosted limit); `verifier_failed` (`unreliable`: code could not use the model's output) |
   | `expired` | too old to answer when John got to it (10 minutes, `STALE_QUESTION_AFTER`); the fixed apology is the reply, stored for the interface that asked and sent nowhere else (R2) | the apology | `null` |
+  | `stopped` | the owner sent `/stop` (H3): the turn ended at its next model call, before any further step; what it had already done is in the reply's record lines | the fixed line ("Stopped, as you asked." or its Portuguese twin), `citations: []` | `null` |
   | `erased` | the question or its reply was erased (a forgotten source, a reply that cited too much to keep) | `null` | `null` |
 
   A queued question that waits more than ten minutes (behind a long turn, or while the machine
@@ -621,8 +623,7 @@ One owner turn and its reply, from any interface (one conversation per owner, R1
   - `label` is a code-rendered plain string (a task title, a note, "WhatsApp, Family, 20 Nov"),
     never a phone number or an email address; `null` under minimal replies.
   - `task_id` is the task's ID for `kind: "task"`, else `null`.
-- `activity`: the activity line while `queued` (below); `null` in every other state, and always
-  `null` until H2b lands.
+- `activity`: the activity line while `queued` (below); `null` in every other state.
 - `poll_after_ms`: how long the app waits before polling this turn again. 1,000 while queued in
   the first two minutes, 3,000 until ten minutes, 10,000 after; `null` in a final state.
 
@@ -1140,7 +1141,14 @@ activity line and the answer. There is never a second model user: `beside_run` i
   and the origin with the token's hash, and `Sessions.valid` returns them. Terminal sessions end
   after 12 hours idle and 24 hours in all.
 - **H2b.** The activity fields come from the running turn's `ChatBudget` and tool-call records, in
-  memory; nothing is stored for them.
+  memory; nothing is stored for them. A `queued` turn that is not the one being answered reads
+  `stage: "waiting"` with every other field `null`.
+- **H3.** `/stop` is a router command (`/stop`, no argument) on all three interfaces. It sets a flag
+  on the turn being answered; the flag is read at the top of the next model call, so a tool or
+  write already running always finishes first and a stop costs no model call. It acts on that one
+  turn, not on queued ones. The flag is in memory: a restart between `/stop` and the stored reply
+  forgets it and the question is asked again. With no turn running it answers "Nothing is
+  running."
 - **APP-4.** The home-network listener opens device-token sessions with origin `lan`; it never
   opens a `loopback` one.
 
