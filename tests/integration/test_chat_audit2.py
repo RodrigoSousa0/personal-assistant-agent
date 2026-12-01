@@ -9,6 +9,7 @@ import pytest
 
 from pa.agents.chat_context import fenced
 from pa.agents.tokens import estimate_tokens
+from pa.channel.result_lines import unknown_line
 from pa.core.models import TimeWindow
 from tests.integration.chat_support import (
     Call,
@@ -101,3 +102,16 @@ async def test_task_alias_survives_recent_drop(rig: ChatRig) -> None:
     aliases = second.result.plan["aliases"]
     assert aliases["T1"] != aliases.get("T2")
     assert "T2" in aliases
+
+
+# --- Audit2-3: a repeat delete after an unknown one, in another turn --------------------------
+
+
+async def test_cross_turn_unknown_delete_shows_the_unknown_line(rig: ChatRig) -> None:
+    rig.event("evt_x", "Dentist", "2026-10-30T15:00:00+01:00", "2026-10-30T16:00:00+01:00")
+    rig.world.calendar.timeout_next()
+    first = await rig.turn(Script([Call("calendar_delete", {"event": "E1"}), "hm"]), "delete it")
+    assert unknown_line() in first.text
+    again = Script([Call("calendar_delete", {"event": "E1"}), "Deleted it."])
+    second = await rig.turn(again, "delete the dentist")
+    assert unknown_line() in second.text

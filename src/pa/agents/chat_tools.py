@@ -456,7 +456,11 @@ async def guarded(
             # The calendar refused it. Trying again is the owner's call, not the model's: measured
             # 2 Nov, the 4B model re-sent the refused write at once in the same turn.
             state.blocked.update(CALENDAR_WRITES)
-        if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
+        if effect and exc.category is ErrorCategory.UNKNOWN_AFTER_DISPATCH:
+            # `propose` raises it too when an earlier turn's attempt is still unknown; the
+            # settle path already added the line, which `add_effect` does not repeat.
+            state.add_effect(unknown_line_for(state.language))
+        elif effect:
             reason_key = "not_connected" if isinstance(exc, CalendarNotConnected) else category
             state.refuse(tool, not_done(reason_key, state.language))
         failed = f"error: {category} - {exc.failure.message}"
