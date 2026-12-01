@@ -77,11 +77,13 @@ CHAT_MODULES = (
     "cli/local_channel.py",
     "memory/notes.py",
     "skills/listing.py",
+    "action_workflows/chat_hooks.py",  # AD-35: the pack lines the model reads
+    "action_workflows/commands_service.py",  # AD-35: `/workflows`, owner-facing words by code
     "action_workflows/tracing.py",  # D7.6b: binding classes from structure, never wording
     "action_workflows/trace_hooks.py",
     "action_workflows/admission.py",
     "action_workflows/distil.py",
-    "action_workflows/draft.py",
+    "action_workflows/draft.py",  # the prompts of the namer and the labeller
 )
 # Modules that parse the slash-command grammar with patterns: the only wording-free "language" the
 # owner writes to code. They may import `re`, and every pattern they compile must start with `/`.
@@ -180,7 +182,13 @@ CODE_VOCABULARY = {
 }
 TOKEN_NAMES = {"token_id", "nonce", "payload_hash", "nonce_hash"}
 # These two modules put text in front of the model; the tools (chat_tools) alone hold the token.
-MODEL_FACING = ("agents/chat.py", "agents/chat_context.py", "agents/chat_state.py")
+MODEL_FACING = (
+    "agents/chat.py",
+    "agents/chat_context.py",
+    "agents/chat_state.py",
+    "action_workflows/chat_hooks.py",
+    "action_workflows/draft.py",
+)
 
 
 def tree_of(module: str) -> ast.Module:

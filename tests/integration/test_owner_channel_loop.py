@@ -630,8 +630,16 @@ def test_the_help_text_lists_every_command_the_router_accepts_and_the_refusal_po
         f"/{kind.value}" for kind in ObligationDecisionKind
     }
     # D4.11 conversation commands, the D4.15 skills command, the D5.7 sites command and the
-    # D11.12 memory command (none of them an OwnerCommand).
-    assert listed == accepted | {"/help", "/new", "/forget", "/skills", "/sites", "/memory"}
+    # D11.12 memory command and the AD-35 workflows command (none of them an OwnerCommand).
+    assert listed == accepted | {
+        "/help",
+        "/new",
+        "/forget",
+        "/skills",
+        "/sites",
+        "/memory",
+        "/workflows",
+    }
     assert {"/accept", "/dismiss"} <= listed
 
 

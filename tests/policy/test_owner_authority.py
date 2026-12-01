@@ -63,6 +63,7 @@ FORBIDDEN_PREFIXES = (
     "browser/",
     "web/",
     "mcp_servers/",
+    "action_workflows/",  # learned workflows decide nothing for the owner (AD-35)
     "memory/",
     "db/",
     "core/",

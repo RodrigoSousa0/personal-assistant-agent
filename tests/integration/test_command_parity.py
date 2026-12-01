@@ -107,6 +107,7 @@ SAMPLES: dict[str, str] = {
     "new": "/new",
     "forget": "/forget chat",
     "skills": "/skills",
+    "workflows": "/workflows",
     "memory": "/memory",
     "sites": "/sites",
     "tools": "/tools",
@@ -137,6 +138,7 @@ VERB_ARGS: dict[str, list[str]] = {
     "resume": ["conn_family_chat"],
     "forget": ["chat"],
     "skills": [],
+    "workflows": [],
     "memory": [],
     "tools": [],
     "sources": ["show"],
@@ -172,6 +174,7 @@ def router_commands() -> set[str]:
             words |= command_words(pattern)
     words |= command_words(owner_router._HELP)
     words |= command_words(owner_router._SKILLS)
+    words |= command_words(owner_router._WORKFLOWS)
     return words
 
 
@@ -1253,6 +1256,15 @@ CLASSIFIED: dict[str, tuple[str, str]] = {
     "sites:remove": ("/sites remove docs.example.org", PROPOSE),
     "sites:confirm": ("/sites confirm ABCD-EFGH", SECRET),
     "sites:refresh": ("/sites refresh", HELD),
+    # AD-35: every verb runs in the app; a name that is not the owner's refuses alike everywhere.
+    "workflows:list": ("/workflows", SAME),
+    "workflows:all": ("/workflows all", SAME),
+    "workflows:detail": ("/workflows no-such-flow", SAME),
+    "workflows:off": ("/workflows off no-such-flow", SAME),
+    "workflows:on": ("/workflows on no-such-flow", SAME),
+    "workflows:delete": ("/workflows delete no-such-flow", SAME),
+    "workflows:pin": ("/workflows pin no-such-flow", SAME),
+    "workflows:unpin": ("/workflows unpin no-such-flow", SAME),
 }
 # Entries whose reply is a designed screen, a connection fact or a stored-state echo that the
 # earlier tests above already compare on facts; the word-for-word check below skips them.
@@ -1279,6 +1291,7 @@ def grammar_entries() -> set[str]:
         ("memory", owner_router.MemoryAction),
         ("tools", owner_router.ToolsAction),
         ("sites", owner_router.SitesAction),
+        ("workflows", owner_router.WorkflowsAction),
     ):
         found |= {f"{prefix}:{member.value}" for member in enum}
     return found

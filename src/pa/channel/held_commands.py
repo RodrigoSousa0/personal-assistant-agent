@@ -42,6 +42,8 @@ from pa.channel.owner_router import (
     SkillsRequest,
     ToolsAction,
     ToolsRequest,
+    WorkflowsAction,
+    WorkflowsRequest,
 )
 from pa.core.canonical import payload_hash
 from pa.core.clock import Clock
@@ -163,6 +165,22 @@ TOOLS: Mapping[ToolsAction, Behaviour] = MappingProxyType(
     }
 )
 
+# `/workflows` (AD-35): every verb runs. `off`, `delete` and `pin` only narrow or tidy; `on` for a
+# `reads` workflow is the owner's own switch, and for a `changes` one the service only asks the desk
+# for its `workflow_on` item, which the owner decides with a code, so nothing here activates it.
+WORKFLOWS: Mapping[WorkflowsAction, Behaviour] = MappingProxyType(
+    {
+        WorkflowsAction.LIST: Behaviour.RUN,
+        WorkflowsAction.ALL: Behaviour.RUN,
+        WorkflowsAction.DETAIL: Behaviour.RUN,
+        WorkflowsAction.OFF: Behaviour.RUN,
+        WorkflowsAction.ON: Behaviour.RUN,
+        WorkflowsAction.DELETE: Behaviour.RUN,
+        WorkflowsAction.PIN: Behaviour.RUN,
+        WorkflowsAction.UNPIN: Behaviour.RUN,
+    }
+)
+
 _HELD_OF_MEMORY = {
     MemoryAction.FORGET_CONFIRM: HeldCommandKind.FORGET_NOTE,
     MemoryAction.FORGET_SOURCES_CONFIRM: HeldCommandKind.FORGET_NOTE_MESSAGES,
@@ -198,6 +216,9 @@ def behaviour(routed: object) -> Decision:
         if routed.argument == "off":  # fail closed: only the narrowing value runs at once
             return _RUN
         return Decision(Behaviour.HOLD, HeldCommand(HeldCommandKind.SKILLS_LEARNING_ON))
+    if isinstance(routed, WorkflowsRequest):
+        found = WORKFLOWS.get(routed.action)
+        return Decision(found) if found is not None else _REFUSE
     if isinstance(routed, MemoryRequest):
         found = MEMORY.get(routed.action)
         if found is None:
@@ -230,6 +251,7 @@ def behaviour(routed: object) -> Decision:
 _LAN_COMMANDS = frozenset({OwnerCommandKind.STATUS, OwnerCommandKind.TASKS, OwnerCommandKind.WHY})
 _LAN_SKILLS = frozenset({SkillsAction.LIST, SkillsAction.DETAIL})
 _LAN_SITES = frozenset({SitesAction.LIST})
+_LAN_WORKFLOWS = frozenset({WorkflowsAction.LIST, WorkflowsAction.ALL, WorkflowsAction.DETAIL})
 _LAN_TOOLS = frozenset(
     {
         ToolsAction.HUB,
@@ -255,6 +277,8 @@ def lan_allows(routed: object) -> bool:
         return routed.action in _LAN_SKILLS
     if isinstance(routed, SitesRequest):
         return routed.action in _LAN_SITES
+    if isinstance(routed, WorkflowsRequest):
+        return routed.action in _LAN_WORKFLOWS
     if isinstance(routed, ToolsRequest):
         return routed.action in _LAN_TOOLS
     if isinstance(routed, MemoryRequest):

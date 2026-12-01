@@ -7,6 +7,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from pa.db.connection import SUPPORTED_SCHEMA_VERSION, connect, migrate, schema_version
 from pa.db.store import open_store
 from tests.integration.schema_support import downgrade_newest, schema_objects, scratch_objects
@@ -57,7 +59,16 @@ def test_an_upgrade_from_041_equals_a_fresh_database(tmp_path: Path) -> None:
 def test_the_downgrade_helper_undoes_042_and_a_migrate_restores_it(tmp_path: Path) -> None:
     db = tmp_path / "pa.db"
     open_store(db).close()
+    if SUPPORTED_SCHEMA_VERSION != 42:
+        pytest.skip("042 is not the newest migration: the helper would undo a later one")
     with closing(sqlite3.connect(db, isolation_level=None)) as conn:
         downgrade_newest(conn)
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
-    assert SUPPORTED_SCHEMA_VERSION != 42 or not TABLES & names  # only while 042 is newest
+        assert schema_version(conn) == 41
+    assert not TABLES & names  # the nine tables are really gone
+    with closing(connect(db)) as conn:
+        migrate(conn)
+        assert schema_version(conn) == SUPPORTED_SCHEMA_VERSION
+        restored = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+        assert schema_objects(conn) == scratch_objects(SUPPORTED_SCHEMA_VERSION)
+    assert restored >= TABLES  # and a migrate brings all nine back

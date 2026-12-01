@@ -28,6 +28,7 @@ Tools and sources
   /pause <source>        Stop reading a source, for example gmail
   /resume <source>       Start reading it again, or take a waiting task back
   /skills [skill]        The skills John AI has; turn one on or off
+  /workflows [name]      What John AI learned to do; on, off, pin, delete
   /memory [forget <id>]  What John AI remembers; forget, pin or unpin one
   /sites                 Web sites John AI may read: list, add, remove
 This session

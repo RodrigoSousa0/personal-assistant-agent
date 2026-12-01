@@ -686,6 +686,9 @@ LAN_READ_ONLY = [
     "/mcp",
     "/mcp server",
     "/memory",
+    "/workflows",
+    "/workflows all",
+    "/workflows some-flow",
 ]
 LAN_REFUSED = [
     "/done obl_x",
@@ -709,6 +712,10 @@ LAN_REFUSED = [
     "/pause conn_x",
     "/deny act_x",
     "/mcp off server",
+    "/workflows off some-flow",
+    "/workflows on some-flow",
+    "/workflows delete some-flow",
+    "/workflows pin some-flow",
     f"/approve act_1 sha256:{HEX} nonce_value_123",
     "/sites confirm ABCD-EFGH",
 ]
