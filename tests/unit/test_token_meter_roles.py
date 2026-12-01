@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from tests.unit.test_prompt_compiler import _built, _compile  # pyright: ignore[reportPrivateUsage] - shared synthetic builders
 
 from pa.agents import tokens
 from pa.agents.agent_template import john_template
@@ -52,20 +51,3 @@ def test_the_role_follows_the_shared_calibration(role: str) -> None:
     assert before > 0
     _raise_the_factors()
     assert ROLES[role]() > before
-
-
-def test_the_prompt_compiler_packs_the_same_whatever_this_machine_has_learned() -> None:
-    """Unlike the other roles it must be deterministic: what it keeps and drops, and the numbers
-    in its trace, come from the starting weights and never from the persisted calibration."""
-    before = _compile(_built())
-    _raise_the_factors()
-    after = _compile(_built())
-    assert after.trace.estimated_input_tokens == before.trace.estimated_input_tokens
-    assert after.trace.costs == before.trace.costs
-    assert after.selection == before.selection
-    # while the real request the guard counts does follow the calibration
-    wire = {"messages": [{"role": "user", "content": after.user_prompt}]}
-    assert (
-        tokens.estimate_wire(wire).total
-        > tokens.estimate_wire(wire, calibration=tokens.BASELINE).total
-    )

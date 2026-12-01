@@ -483,6 +483,29 @@ async def test_check_an_offer_that_raises_is_finished_on_the_next_look(world: Wo
     assert len(rig.offers.undo) == 2 and again.count == 1
 
 
+async def test_check_checked_rows_with_no_trace_do_not_hold_the_stuck_slots(world: World) -> None:
+    """A restored archived workflow has lost its source trace; such rows cannot be finished and
+    must not use up the look's slots ahead of a row that can."""
+    for n in "abc":
+        orphan = reads_workflow(f"aw_0{n}", f"atr_gone{n}", shape="s" + n)
+        world.draft(orphan)
+        world.workflows.set_state(
+            world.ctx, orphan.workflow_id, 1, ActionWorkflowState.CHECKED, world.hash_of(orphan)
+        )
+    wf = reads_workflow()
+    world.traces.record(world.ctx, reads_trace())
+    world.draft(wf)
+    world.workflows.set_state(
+        world.ctx, wf.workflow_id, 1, ActionWorkflowState.CHECKED, world.hash_of(wf)
+    )
+    rig = rig_for(world)
+
+    await check_pass(rig.deps())
+
+    assert rig.state_of(wf.workflow_id) is ActionWorkflowState.ACTIVE
+    assert rig.state_of("aw_0a") is ActionWorkflowState.CHECKED
+
+
 def flight_workflow() -> ActionWorkflow:
     from pa.core.action_workflows import PickedRef, PickSpec
 

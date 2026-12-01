@@ -269,6 +269,7 @@ class PreparationService:
             "SELECT e.connection_id,length(b.body) AS chars,length(CAST(b.body AS BLOB)) AS bytes"
             " FROM source_events e LEFT JOIN source_bodies b"
             " ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
+            " AND e.body_ref IS NOT 'dropped'"
             " WHERE e.owner_id=? AND e.event_id=?",
             (ctx.owner_id, ref.source_event_id),
         ).fetchone()

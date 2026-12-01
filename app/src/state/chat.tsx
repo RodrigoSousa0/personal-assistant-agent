@@ -114,11 +114,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
     const executed = answer.kind === "command" ? answer.executed : true
     const tr = tRef.current
+    // A replay after a restart answers `permission_denied` with `repeated`: the command may have run.
+    const replayed = answer.kind === "command" && answer.repeated && !answer.executed
     const reply =
-      answer.reply ?? (answer.kind === "held" ? tr("heldLine") : executed ? tr("doneLine") : tr("couldNotLine"))
+      answer.reply ??
+      (answer.kind === "held"
+        ? tr("heldLine")
+        : executed
+          ? tr("doneLine")
+          : replayed && answer.category === "permission_denied"
+            ? tr("refAlreadyDecided")
+            : tr("couldNotLine"))
     // A command the server refused as not allowed (a secret shape it caught that the app did not)
     // is never shown back: the thread keeps a fixed placeholder, not what was typed.
-    const hidden = answer.kind === "command" && !answer.executed && answer.category === "permission_denied"
+    const hidden =
+      answer.kind === "command" && !answer.executed && !answer.repeated && answer.category === "permission_denied"
     setLocal((now) => [
       ...now.filter((entry) => entry.id !== id),
       {

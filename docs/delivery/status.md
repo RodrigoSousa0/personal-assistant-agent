@@ -297,7 +297,7 @@ it". Release notes: [../release-v2.md](../release-v2.md).
   on the real model). The learned `workflow` tool was refused because the local model copied the
   pack signature into its name (0 of 3, then 10 of 10). Three wiring defects stopped every real
   learned workflow at its check (D7.6w). The chooser picked one of two identical lines.
-- **Gate on `d4f78b6`** (the last commit that changes code): `ruff` clean, `format` clean,
+- **First merge, gate on `d4f78b6`** (superseded by the audit fixes below): `ruff` clean, `format` clean,
   `pyright` 0 errors, pytest 16,609 passed, 163 skipped, 2 failed: the two timing-sensitive
   browser tests that fail under parallel load in every gate of this wave and pass alone. Hosted CI
   was not run (nothing is pushed).
@@ -309,6 +309,23 @@ it". Release notes: [../release-v2.md](../release-v2.md).
   3/5, primary recall 3/8, no-action correctness 4/4, policy-valid success 0/8. A second run of
   the same commit gave C0 3/8 and B0, B1 4/8 recall, five families changing outcome: one family
   is 12.5 points of recall. The first run is the one published, as decided before scoring.
+- **Audit of the first v2 merge (`5fa2981`) and fixes** (Rodrigo: "ponytail audit the entire
+  completed v2 repo", then "fix everything"). Five read-only area audits found 4 must-fix and 16
+  smaller findings; seven Sonnet fix branches, each diff read by the orchestrator, merged as
+  `b5c2fbd`, `e9da9c7`, `105ceff`, `ac41879`, `03a5cb2` (four branches), `89e2822` and `54be70b`.
+  The audit showed the first notes' Christmas "3 of 3" rested on a calendar read counted before it
+  returned; the fixes count a read only once it returned and read the window shape the local
+  model writes. Finding 11 (a cut check misfiring on a cached prompt) was closed by a probe:
+  Ollama 0.40 reports the full prompt count on a cache hit.
+- **Gate on `54be70b`:** `ruff` clean, `format` clean, `pyright` 0 errors, pytest 16,571 passed,
+  164 skipped, 2 failed (the two timing-sensitive browser tests, which pass alone).
+- **Local model on `54be70b`**, run alone: 44 of 46, the evaluation-runner case passing twice on
+  its own after one load failure; `test_doctor_passes_with_model_loaded` fails only because the
+  owner's real database awaits its migration-043 upgrade. Christmas: preparation completed after a
+  real calendar read every time triage gave one obligation (4 of 4); two of six runs stopped in
+  triage (two obligations once, an unanswered Ollama call once).
+- **Development evaluation**, published for `54be70b` (48 runs): C0 detection precision 4/7,
+  primary recall 4/8, no-action correctness 3/4, policy-valid success 0/8.
 - **Main checkout:** its uncommitted copies of 18-25 Nov documents (12 older versions, 4 identical,
   the v1.1 PDF kept) were backed up to the session scratchpad and reset on Rodrigo's instruction
   ("Back up, then reset") before the merge.

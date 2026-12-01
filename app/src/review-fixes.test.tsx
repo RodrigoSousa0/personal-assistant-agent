@@ -98,6 +98,25 @@ describe("secret shapes are refused before any request", () => {
     expect(screen.getByText("Not allowed here.")).toBeInTheDocument()
     expect(screen.queryByText("/done obl_secretish")).toBeNull()
   })
+
+  test("a replayed command after a restart shows its line and the already-decided text", async () => {
+    mockApi({
+      ...CHAT,
+      "POST /chat/messages": ok({
+        ...answers.command,
+        executed: false,
+        category: "permission_denied",
+        repeated: true,
+        reply: null,
+      }),
+    })
+    renderApp("#/chat")
+    await typeAndSend("/done obl_bill01")
+    expect(await screen.findByText("This was already decided, here or somewhere else.")).toBeInTheDocument()
+    expect(screen.getByText("/done obl_bill01")).toBeInTheDocument()
+    expect(screen.queryByText("(line not shown)")).toBeNull()
+    expect(screen.queryByText("John could not do that.")).toBeNull()
+  })
 })
 
 describe("a lan session sends no command line", () => {

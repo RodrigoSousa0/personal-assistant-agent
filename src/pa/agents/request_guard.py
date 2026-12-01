@@ -232,9 +232,10 @@ def check_response_usage(
     genuine prompt of about 4,098 tokens is refused as well, which costs a retry, never a wrong
     answer.
 
-    A missing or zero prompt count is *unverified*, not refused: Ollama reports only the tokens it
-    newly evaluated, so a prompt-cache hit (a repair, a repeated prompt) can legitimately report a
-    small or zero count. Such a reply is accepted and counted (`usage_unverified_count`).
+    A missing or zero prompt count is *unverified*, not refused, and counted
+    (`usage_unverified_count`). Ollama 0.40 reports the full prompt count on a cache hit, with the
+    reused part in `prompt_tokens_details.cached_tokens` (probed 1 Dec 2026: 4,911 both times,
+    4,907 cached), so a cache hit cannot land in the cut band.
     """
     global _usage_unverified, _over_budget, _suspected_cuts
     prompt = input_tokens or 0

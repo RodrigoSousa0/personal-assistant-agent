@@ -423,7 +423,7 @@ class NextStepService:
         is untrusted: it must be this owner's validated, capability-free, learned version, and its
         text may carry no link or address (a `next_step` could otherwise repeat one to the owner).
         Only the learned conditions (B2, B3) may carry a learned procedure at all: the same rule
-        as `prompt_compiler` and the provenance table, enforced here so a service handed a
+        as the provenance table, enforced here so a service handed a
         source cannot put one into C0, B0 or B1.
         """
         if self.procedures is None or condition not in _LEARNED_CONDITIONS:
@@ -831,7 +831,8 @@ class NextStepService:
             meta = conn.execute(
                 "SELECT length(b.body),length(CAST(b.body AS BLOB))"
                 " FROM source_events e JOIN source_bodies b ON b.owner_id=e.owner_id"
-                " AND b.content_hash=e.content_hash WHERE e.owner_id=? AND e.event_id=?",
+                " AND b.content_hash=e.content_hash WHERE e.owner_id=? AND e.event_id=?"
+                " AND e.body_ref IS NOT 'dropped'",
                 (ctx.owner_id, event_id),
             ).fetchone()
         if meta is None or meta[0] > 16384 or meta[1] > 32768:

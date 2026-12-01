@@ -32,7 +32,6 @@ from pa.action_workflows.review import asks_often, current_version
 from pa.action_workflows.signals import by_workflow
 from pa.action_workflows.store import (
     REMOVED_SHAPE_DAYS,
-    ActionWorkflowStore,
     SqliteActionWorkflowStore,
 )
 from pa.core.action_workflows import (
@@ -137,7 +136,7 @@ class WorkflowCommands:
 
     def __init__(
         self,
-        store: ActionWorkflowStore,
+        store: SqliteActionWorkflowStore,
         lifecycle: ActionWorkflowLifecycle,
         offers: WorkflowOffers,
     ) -> None:
@@ -259,8 +258,8 @@ class WorkflowCommands:
         resource_id: str,
     ) -> WorkflowsReply:
         wf = found.workflow
-        if found.state is _S.ARCHIVED:  # checked again, with a fresh dry run, before any switch-on
-            self._store.set_state(
+        if found.state is _S.ARCHIVED:  # the one way out of the archive is `checked`; then as usual
+            found = self._store.set_state(
                 ctx,
                 wf.workflow_id,
                 wf.version,
@@ -269,7 +268,6 @@ class WorkflowCommands:
                 reason="restored",
                 actor=HistoryActor.OWNER_COMMAND,
             )
-            return WorkflowsReply(f"✓ {name} is being checked again before it switches on.")
         if found.state not in (_S.OFF, _S.STALE, _S.CHECKED):
             return WorkflowsReply(REFUSED, refused=True)
         if wf.effect_class is EffectClass.READS:

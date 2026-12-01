@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import random
 import sqlite3
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 
 from pa.core.canonical import content_hash as hash_content
@@ -109,6 +110,13 @@ class SyncRepository:
         # Items dropped because the external deletion manifest lists them, per batch. In memory
         # only: it is a report for the run that staged them, not a record.
         self._suppressed: dict[BatchId, int] = {}
+
+    def _manifest_batch(self) -> AbstractContextManager[object]:
+        """Answer one transaction's deletion-manifest lookups from one read of the file instead of
+        a stat per lookup (about five per item, with the writer held). An erase by this process
+        inside it is still seen; another process's waits for the next transaction."""
+        manifest = self._events._manifest  # same package; the repository has no public accessor
+        return nullcontext() if manifest is None else manifest.batch()
 
     def suppressed_count(self, batch_id: BatchId) -> int:
         """How many forgotten items this repository dropped from the batch (at staging, or at
@@ -235,7 +243,7 @@ class SyncRepository:
         transaction rolled back, and the caller sees `budget_exhausted`."""
         stamp = to_text(now)
         try:
-            with self._db.writer.transaction() as conn:
+            with self._db.writer.transaction() as conn, self._manifest_batch():
                 batch = self._batch_in(conn, ctx, batch_id)
                 if batch.state is not BatchState.STAGING:
                     raise PaError(ErrorCategory.STALE_REVISION, f"batch is {batch.state.value}")
@@ -368,7 +376,7 @@ class SyncRepository:
         Any other error rolls the whole publication back; the batch stays COMPLETE and the
         cursor does not move."""
         stamp = to_text(now)
-        with self._db.writer.transaction() as conn:
+        with self._db.writer.transaction() as conn, self._manifest_batch():
             batch = self._batch_in(conn, ctx, batch_id)
             if batch.state is not BatchState.COMPLETE:
                 raise PaError(

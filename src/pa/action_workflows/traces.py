@@ -16,7 +16,6 @@ import logging
 import sqlite3
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Protocol
 
 from pa.action_workflows.store import refuse_erased_sources
 from pa.core.action_workflows import ActionTrace, SkipReason, TraceStatus
@@ -29,51 +28,6 @@ from pa.db.store import Store
 
 MAX_PENDING_LIMIT = 100
 _LOG = logging.getLogger(__name__)
-
-
-class ActionTraceStore(Protocol):
-    def record(
-        self, ctx: TrustedContext, trace: ActionTrace, extra_sources: Sequence[str] = ()
-    ) -> bool:
-        """Store `trace`. False when this `turn_id` is already stored (a duplicate delivery of
-        the same message is one trace). A source message erased meanwhile is `stale_revision`.
-        `extra_sources` are `event:` refs the turn's values may have been copied from (earlier
-        messages the pack showed): the trace, and any workflow made from it, goes with each one.
-        A ref that is not an event of this owner is dropped (it cannot be erased with anything);
-        an erased or retracted one refuses the trace."""
-        ...
-
-    def get(self, ctx: TrustedContext, trace_id: str) -> ActionTrace | None: ...
-
-    def pending(self, ctx: TrustedContext, limit: int = 10) -> tuple[ActionTrace, ...]:
-        """Traces still waiting for the draft pass, oldest first."""
-        ...
-
-    def mark(
-        self,
-        ctx: TrustedContext,
-        trace_id: str,
-        status: TraceStatus,
-        skip_reason: SkipReason | None = None,
-        shape_hash: str | None = None,
-    ) -> bool:
-        """Settle a pending trace once: False when it is gone or already settled."""
-        ...
-
-    def blank(self, ctx: TrustedContext, trace_id: str) -> bool:
-        """Drop the argument values of a drafted trace (the check has decided its draft). False
-        when it is gone or not drafted."""
-        ...
-
-    def skipped(
-        self, ctx: TrustedContext, reason: SkipReason, limit: int = MAX_PENDING_LIMIT
-    ) -> tuple[ActionTrace, ...]:
-        """The newest traces settled as skipped for `reason`, at most `limit` (D7.6e)."""
-        ...
-
-    def prune_settled(self, ctx: TrustedContext, before: datetime) -> int:
-        """Delete settled traces older than `before` with their derivation rows (D7.6e)."""
-        ...
 
 
 def _require_trusted(ctx: TrustedContext) -> None:
@@ -161,17 +115,26 @@ class SqliteActionTraceStore:
         _require_trusted(ctx)
         with self._store.db.reader() as conn:
             rows: Sequence[sqlite3.Row] = conn.execute(
-                "SELECT trace_json FROM action_traces WHERE owner_id = ? AND status = 'pending'"
-                " ORDER BY at, trace_id LIMIT ?",
+                "SELECT trace_id, trace_json FROM action_traces WHERE owner_id = ?"
+                " AND status = 'pending' ORDER BY at, trace_id LIMIT ?",
                 (ctx.owner_id, max(1, min(limit, MAX_PENDING_LIMIT))),
             ).fetchall()
         found: list[ActionTrace] = []
         for row in rows:
             try:
                 found.append(ActionTrace.model_validate_json(row["trace_json"]))
-            except ValueError as exc:  # one corrupt row must not head the queue forever
-                _LOG.warning("an action trace row was skipped (%s)", type(exc).__name__)
+            except ValueError as exc:  # settled, or it would hold one of the pass's slots forever
+                _LOG.warning("an action trace row was settled as skipped (%s)", type(exc).__name__)
+                self._skip_unreadable(ctx, row["trace_id"])
         return tuple(found)
+
+    def _skip_unreadable(self, ctx: TrustedContext, trace_id: str) -> None:
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "UPDATE action_traces SET status = 'skipped', skip_reason = ? WHERE owner_id = ?"
+                " AND trace_id = ? AND status = 'pending'",
+                (SkipReason.UNCLASSIFIED_ARG.value, ctx.owner_id, trace_id),
+            )
 
     def mark(
         self,
@@ -248,7 +211,13 @@ class SqliteActionTraceStore:
                 " AND skip_reason = ? ORDER BY at DESC, trace_id LIMIT ?",
                 (ctx.owner_id, reason.value, max(1, min(limit, MAX_PENDING_LIMIT))),
             ).fetchall()
-        return tuple(ActionTrace.model_validate_json(r["trace_json"]) for r in rows)
+        readable: list[ActionTrace] = []
+        for r in rows:
+            try:
+                readable.append(ActionTrace.model_validate_json(r["trace_json"]))
+            except ValueError:  # an unreadable row settled by `pending` has nothing to review
+                continue
+        return tuple(readable)
 
     def prune_settled(self, ctx: TrustedContext, before: datetime) -> int:
         """Delete traces that are no longer pending and are older than `before`, with their

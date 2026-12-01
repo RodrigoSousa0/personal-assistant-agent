@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
     from pa.action_workflows.services import ActionWorkflowServices
-    from pa.action_workflows.traces import ActionTraceStore
+    from pa.action_workflows.traces import SqliteActionTraceStore
     from pa.agents.chat import ChatOutcome
     from pa.agents.chat_state import TurnLimits, TurnState
     from pa.agents.chat_tools import ChatEnv, ToolDeps
@@ -73,7 +73,9 @@ def after_turn(
     _safely(trace_hooks.after_turn, env, ctx, state, outcome, limits)
 
 
-def redistil(ctx: TrustedContext, trace_id: str, traces: ActionTraceStore) -> ActionWorkflow | None:
+def redistil(
+    ctx: TrustedContext, trace_id: str, traces: SqliteActionTraceStore
+) -> ActionWorkflow | None:
     return trace_hooks.redistil(ctx, trace_id, traces)
 
 

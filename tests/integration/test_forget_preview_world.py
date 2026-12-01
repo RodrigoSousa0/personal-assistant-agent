@@ -508,7 +508,7 @@ def test_the_shared_selections_return_what_the_earlier_inline_sql_returned(tmp_p
     assert " ".join(assembled.split()) == (
         "DELETE FROM source_bodies WHERE owner_id = ? AND content_hash = ?"
         " AND NOT EXISTS (SELECT 1 FROM source_events WHERE owner_id = ?"
-        " AND content_hash = ? AND retention = ?)"
+        " AND content_hash = ? AND retention = ? AND body_ref IS NOT 'dropped')"
     )
 
 

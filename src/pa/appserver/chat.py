@@ -23,7 +23,7 @@ import sqlite3
 from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
 from zoneinfo import ZoneInfo
@@ -33,7 +33,14 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-from pa.appserver.api import BlockingRunner, error_response, header_values, json_response
+from pa.appserver.api import (
+    BlockingRunner,
+    error_response,
+    header_values,
+    json_document,
+    json_response,
+    utc_text,
+)
 from pa.appserver.auth import MAX_SESSIONS, SessionOrigin, Sessions, bearer_token
 from pa.channel.api_lines import (
     LineKind,
@@ -303,14 +310,6 @@ def _transport_id(interface: OwnerInterface, origin: SessionOrigin, client_id: s
     return f"{API_APP_PREFIX}{client_id}"
 
 
-def _document(body: dict[str, object]) -> bytes:
-    return json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
-
-
-def _utc(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 # --- turns as JSON -----------------------------------------------------------------------------
 
 
@@ -448,7 +447,7 @@ def _activity(d: ChatDeps, turn_id: str) -> dict[str, object]:
             **dict.fromkeys(("tool", "calls_used", "calls_cap", "seconds", "since")),
         }
     since = found.get("since")
-    return found | {"since": _utc(since) if isinstance(since, datetime) else None}
+    return found | {"since": utc_text(since) if isinstance(since, datetime) else None}
 
 
 def turn_json(d: ChatDeps, view: TurnView, now: datetime, *, full: bool) -> dict[str, object]:
@@ -463,14 +462,14 @@ def turn_json(d: ChatDeps, view: TurnView, now: datetime, *, full: bool) -> dict
     if reply is not None and state != "erased":
         refused = state in {"refused", "expired"}
         reply_body = {
-            "at": _utc(reply.created_at),
+            "at": utc_text(reply.created_at),
             "text": mask_secrets(reply.text),
             "citations": [] if refused else _citations(d, reply, hidden),
         }
     body: dict[str, object] = {
         "turn_id": owner.turn_id,
         "interface": (owner.interface or OwnerInterface.TELEGRAM).value,
-        "asked_at": _utc(owner.created_at),
+        "asked_at": utc_text(owner.created_at),
         "question": question,
         "state": state,
         "category": category,
@@ -512,7 +511,7 @@ def _unwired_routes(sessions: Sessions) -> list[Route]:
         return error_response(404, "not_found")
 
     async def list_turns(request: Request) -> Response:
-        return json_response(200, _document({"schema": 1, "turns": [], "more": False}))
+        return json_response(200, json_document({"schema": 1, "turns": [], "more": False}))
 
     return [
         Route("/api/v1/chat/messages", post_message, methods=["POST"]),
@@ -537,7 +536,7 @@ def chat_routes(
     ) -> Response:
         return json_response(
             status,
-            _document(
+            json_document(
                 {
                     "schema": 1,
                     "kind": "question",
@@ -554,7 +553,7 @@ def chat_routes(
     ) -> Response:
         return json_response(
             200,
-            _document(
+            json_document(
                 {
                     "schema": 1,
                     "kind": "command",
@@ -570,7 +569,7 @@ def chat_routes(
     def held_reply(item_id: str, repeated: bool, reply: str | None = None) -> Response:
         return json_response(
             200,
-            _document(
+            json_document(
                 {
                     "schema": 1,
                     "kind": "held",
@@ -614,7 +613,7 @@ def chat_routes(
             first = d.records.get(transport, d.clock.now())
             if first is not None and first.digest == digest:
                 return replayed(first)
-            return command_reply("permission_denied", None, True)
+            return error_response(503, "busy")  # the first raised: nothing settled to repeat
         mine = anyio.Event()
         d.flights[transport] = (mine, digest)
         try:
@@ -825,7 +824,7 @@ def chat_routes(
             return error_response(503, "busy")
         if body is None:
             return error_response(404, "not_found")
-        return json_response(200, _document({"schema": 1, **body}))
+        return json_response(200, json_document({"schema": 1, **body}))
 
     async def list_turns(request: Request) -> Response:
         params = request.query_params
@@ -854,7 +853,7 @@ def chat_routes(
             body = await blocking(read)
         except sqlite3.Error:
             return error_response(503, "busy")
-        return json_response(200, _document(body))
+        return json_response(200, json_document(body))
 
     return [
         Route("/api/v1/chat/messages", post_message, methods=["POST"]),

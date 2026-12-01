@@ -16,17 +16,17 @@ from pa.action_workflows.lifecycle import (
     WorkflowIndex,
 )
 from pa.action_workflows.offers import UnbuiltOffers, WorkflowOffers
-from pa.action_workflows.runner import ActionRunner, UnbuiltRunner
-from pa.action_workflows.store import ActionWorkflowStore, SqliteActionWorkflowStore
-from pa.action_workflows.traces import ActionTraceStore, SqliteActionTraceStore
+from pa.action_workflows.runner import ActionRunner, StepRunner
+from pa.action_workflows.store import SqliteActionWorkflowStore
+from pa.action_workflows.traces import SqliteActionTraceStore
 from pa.core.clock import Clock
 from pa.db.store import Store
 
 
 @dataclass(frozen=True, slots=True)
 class ActionWorkflowServices:
-    store: ActionWorkflowStore
-    traces: ActionTraceStore
+    store: SqliteActionWorkflowStore
+    traces: SqliteActionTraceStore
     lifecycle: ActionWorkflowLifecycle
     offers: WorkflowOffers
     index: WorkflowIndex
@@ -50,5 +50,5 @@ def build_action_workflow_services(
         lifecycle=lifecycle if lifecycle is not None else StoreLifecycle(workflows, the_index),
         offers=offers if offers is not None else UnbuiltOffers(),
         index=the_index,
-        runner=runner if runner is not None else UnbuiltRunner(),
+        runner=runner if runner is not None else StepRunner(),
     )

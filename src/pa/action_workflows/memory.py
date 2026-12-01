@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 
 from pa.action_workflows.lifecycle import IndexHit
-from pa.action_workflows.store import ActionWorkflowStore
+from pa.action_workflows.store import SqliteActionWorkflowStore
 from pa.core.action_workflows import ActionStepKind, StoredActionWorkflow
 from pa.core.clock import Clock
 from pa.core.models import TrustedContext
@@ -60,7 +60,7 @@ class AwfIndex:
     def __init__(
         self,
         store: Store,
-        workflows: ActionWorkflowStore,
+        workflows: SqliteActionWorkflowStore,
         clock: Clock,
         *,
         chunks: ChunkIndex | None = None,

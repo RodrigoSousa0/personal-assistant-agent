@@ -104,6 +104,25 @@ async def test_bad_window_arguments_go_back_to_the_model_as_a_fixed_repair_then_
         assert "SECRET" not in str(third.value)
 
 
+async def test_a_z_before_an_offset_is_read_and_a_bound_without_one_is_repaired() -> None:
+    """Measured on the local model: `...Z+01:00` (a Z before an offset) keeps its offset. A wall
+    time with no offset is still refused (the calendar contract) and goes back as a repair."""
+    seen: list[tuple[object, object]] = []
+    server = _busy_server(calendar=lambda start, end: seen.append((start, end)) or {"slots": []})
+    async with PinnedContextToolset(server, ("calendar_busy",)) as toolset:  # type: ignore[arg-type]
+        await toolset.direct_call_tool(
+            "calendar_busy", {"start": "2026-12-24T09:00Z+01:00", "end": "2026-12-24T18:00+01:00"}
+        )
+        with pytest.raises(ModelRetry):
+            await toolset.direct_call_tool(
+                "calendar_busy", {"start": "2026-12-24T09:00", "end": "2026-12-24T18:00"}
+            )
+    ((start, end),) = seen
+    assert start.isoformat() == "2026-12-24T09:00:00+01:00"  # type: ignore[attr-defined]
+    assert end.isoformat() == "2026-12-24T18:00:00+01:00"  # type: ignore[attr-defined]
+    assert toolset.repairs == 1
+
+
 async def test_a_repaired_call_can_succeed_and_the_call_cap_still_binds() -> None:
     server = _busy_server(calendar=lambda start, end: {"slots": []})
     async with PinnedContextToolset(server, ("calendar_busy",)) as toolset:  # type: ignore[arg-type]
@@ -115,6 +134,18 @@ async def test_a_repaired_call_can_succeed_and_the_call_cap_still_binds() -> Non
         with pytest.raises(PaError) as cap:
             await toolset.direct_call_tool("calendar_busy", GOOD)
     assert cap.value.category is ErrorCategory.BUDGET_EXHAUSTED
+    # The failed first attempt counted toward the cap of 4 but is not a read that returned.
+    assert toolset.called_tools == ["calendar_busy"] * 3 and toolset.attempts == 4
+
+
+async def test_a_failed_call_is_not_recorded_as_called() -> None:
+    server = _busy_server(calendar=lambda start, end: {"slots": []})
+    async with PinnedContextToolset(server, ("calendar_busy",)) as toolset:  # type: ignore[arg-type]
+        with pytest.raises(ModelRetry):
+            await toolset.direct_call_tool("calendar_busy", BAD)
+        assert toolset.called_tools == []
+        await toolset.direct_call_tool("calendar_busy", GOOD)
+        assert toolset.called_tools == ["calendar_busy"]
 
 
 async def test_scope_denial_and_a_missing_calendar_stay_terminal() -> None:

@@ -27,6 +27,7 @@ Nothing here writes a record or decides anything; `sync` only maintains the deri
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -113,7 +114,7 @@ def _predicate_words(predicate: str) -> str:
     return predicate.replace(".", " ").replace("_", " ")
 
 
-def _value_text(store: Store, ctx: TrustedContext, value: object) -> str | None:
+def _value_text(conn: sqlite3.Connection, ctx: TrustedContext, value: object) -> str | None:
     """A plain text for a fact value, for the index and for rendering. None when the value has no
     text form (an entity that is gone)."""
     if isinstance(value, str):
@@ -126,8 +127,7 @@ def _value_text(store: Store, ctx: TrustedContext, value: object) -> str | None:
         bounds = [b for b in (value.start, value.end, value.start_day, value.end_day) if b]
         return " ".join(b.isoformat() for b in bounds) or None
     if isinstance(value, EntityReference):
-        with store.db.reader() as conn:
-            entity = entity_in(conn, ctx, value.entity_id)
+        entity = entity_in(conn, ctx, value.entity_id)
         return None if entity is None else entity.display_name
     return None
 
@@ -191,76 +191,85 @@ class MemoryIndex:
                 " AND s.target_fact_id=fc.fact_id) ORDER BY fc.rowid DESC LIMIT ?",
                 (ctx.owner_id, FactAuthority.CANDIDATE.value, MAX_FACT_ENTRIES),
             ).fetchall()
-        entries: list[MemoryEntry] = []
-        for row in rows:
-            try:
-                delta = FactDelta.model_validate_json(row["payload_json"])
-            except ValueError:
-                continue
-            if (
-                delta.operation is not FactOperation.ASSERT
-                or delta.value is None
-                or delta.authority is FactAuthority.CANDIDATE
-                or not self._supported(ctx, delta.evidence)
-            ):
-                continue
-            value = _value_text(self._store, ctx, delta.value)
-            if value is None:
-                continue
-            recorded = from_text(row["recorded_at"])
-            if row["predicate"].startswith(PROFILE_PREDICATE_PREFIX):
-                if not self._owner_stated(ctx, delta.authority, delta.subject_id, delta.evidence):
+            entries: list[MemoryEntry] = []
+            for row in rows:
+                try:
+                    delta = FactDelta.model_validate_json(row["payload_json"])
+                except ValueError:
                     continue
-                section = row["predicate"].removeprefix(PROFILE_PREDICATE_PREFIX)
-                texts = tuple(
-                    f"{section} {label} {text}" for label, text in _profile_lines(str(delta.value))
-                )
-                kind = "profile"
-            else:
-                texts = (f"{row['display_name']} {_predicate_words(row['predicate'])} {value}",)
-                kind = "fact"
-            if texts:
-                entries.append(
-                    MemoryEntry(f"fact:{row['fact_id']}", kind, texts, recorded, delta.observed_at)
-                )
-        return entries
+                if (
+                    delta.operation is not FactOperation.ASSERT
+                    or delta.value is None
+                    or delta.authority is FactAuthority.CANDIDATE
+                    or not self._supported(conn, ctx, delta.evidence)
+                ):
+                    continue
+                value = _value_text(conn, ctx, delta.value)
+                if value is None:
+                    continue
+                recorded = from_text(row["recorded_at"])
+                if row["predicate"].startswith(PROFILE_PREDICATE_PREFIX):
+                    if not self._owner_stated(
+                        conn, ctx, delta.authority, delta.subject_id, delta.evidence
+                    ):
+                        continue
+                    section = row["predicate"].removeprefix(PROFILE_PREDICATE_PREFIX)
+                    texts = tuple(
+                        f"{section} {label} {text}"
+                        for label, text in _profile_lines(str(delta.value))
+                    )
+                    kind = "profile"
+                else:
+                    texts = (f"{row['display_name']} {_predicate_words(row['predicate'])} {value}",)
+                    kind = "fact"
+                if texts:
+                    entries.append(
+                        MemoryEntry(
+                            f"fact:{row['fact_id']}", kind, texts, recorded, delta.observed_at
+                        )
+                    )
+            return entries
 
     def _obligation_entries(self, ctx: TrustedContext) -> list[MemoryEntry]:
         entries: list[MemoryEntry] = []
-        for obligation in self._obligations.list_obligations(ctx)[-MAX_OBLIGATION_ENTRIES:]:
-            if obligation.title == REDACTED_TITLE or not self._supported(
-                ctx, obligation.evidence, any_ref=True
-            ):
-                continue
-            entries.append(
-                MemoryEntry(
-                    f"obligation:{obligation.obligation_id}",
-                    "obligation",
-                    (f"{obligation.kind.value} {obligation.title}",),
-                    obligation.created_at,
+        obligations = self._obligations.list_obligations(ctx)[-MAX_OBLIGATION_ENTRIES:]
+        with self._store.db.reader() as conn:
+            for obligation in obligations:
+                if obligation.title == REDACTED_TITLE or not self._supported(
+                    conn, ctx, obligation.evidence, any_ref=True
+                ):
+                    continue
+                entries.append(
+                    MemoryEntry(
+                        f"obligation:{obligation.obligation_id}",
+                        "obligation",
+                        (f"{obligation.kind.value} {obligation.title}",),
+                        obligation.created_at,
+                    )
                 )
-            )
         return entries
 
-    def _own_chat_events(self, ctx: TrustedContext, event_ids: Sequence[EventId]) -> set[str]:
+    def _own_chat_events(
+        self, conn: sqlite3.Connection, ctx: TrustedContext, event_ids: Sequence[EventId]
+    ) -> set[str]:
         """The given events that are the owner's own chat messages with John: a retained event
         with the reserved chat provider prefix (only `ConversationLog` stores that) that has an
         owner turn. A third party's message, a source-adapter event or a reply never qualifies."""
         wanted = tuple(dict.fromkeys(event_ids))
         if not wanted:
             return set()
-        with self._store.db.reader() as conn:
-            rows = conn.execute(
-                "SELECT e.event_id FROM source_events e JOIN conversation_turns t"  # noqa: S608 - placeholders only
-                " ON t.owner_id=e.owner_id AND t.event_id=e.event_id AND t.role='owner'"
-                " WHERE e.owner_id=? AND e.retention='retained' AND substr(e.provider_id, 1, ?)=?"
-                f" AND e.event_id IN ({','.join('?' for _ in wanted)})",
-                (ctx.owner_id, len(CHAT_PROVIDER_PREFIX), CHAT_PROVIDER_PREFIX, *wanted),
-            ).fetchall()
+        rows = conn.execute(
+            "SELECT e.event_id FROM source_events e JOIN conversation_turns t"  # noqa: S608 - placeholders only
+            " ON t.owner_id=e.owner_id AND t.event_id=e.event_id AND t.role='owner'"
+            " WHERE e.owner_id=? AND e.retention='retained' AND substr(e.provider_id, 1, ?)=?"
+            f" AND e.event_id IN ({','.join('?' for _ in wanted)})",
+            (ctx.owner_id, len(CHAT_PROVIDER_PREFIX), CHAT_PROVIDER_PREFIX, *wanted),
+        ).fetchall()
         return {row[0] for row in rows}
 
     def _owner_stated(
         self,
+        conn: sqlite3.Connection,
         ctx: TrustedContext,
         authority: FactAuthority,
         subject: EntityId,
@@ -273,7 +282,7 @@ class MemoryIndex:
         if self._owner_entity is not None and subject != self._owner_entity:
             return False
         events = [ref.source_event_id for ref in refs]
-        return bool(events) and set(events) <= self._own_chat_events(ctx, events)
+        return bool(events) and set(events) <= self._own_chat_events(conn, ctx, events)
 
     def _in_scope(
         self, ctx: TrustedContext, refs: Sequence[EvidenceRef], connection_ids: Sequence[str]
@@ -292,20 +301,24 @@ class MemoryIndex:
         return row is not None
 
     def _supported(
-        self, ctx: TrustedContext, refs: Sequence[EvidenceRef], *, any_ref: bool = False
+        self,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        refs: Sequence[EvidenceRef],
+        *,
+        any_ref: bool = False,
     ) -> bool:
         """Every (or, with `any_ref`, at least one) evidence span is still retained, unretracted
         and quotable. The same check a fact read applies, without a connection scope."""
         ok = 0
-        with self._store.db.reader() as conn:
-            for ref in refs:
-                try:
-                    validate_evidence(conn, ctx, ref, publishing=False)
-                except PaError:
-                    if not any_ref:
-                        return False
-                else:
-                    ok += 1
+        for ref in refs:
+            try:
+                validate_evidence(conn, ctx, ref, publishing=False)
+            except PaError:
+                if not any_ref:
+                    return False
+            else:
+                ok += 1
         return ok > 0 if any_ref else True
 
     # --- searching ---------------------------------------------------------------------------
@@ -422,11 +435,13 @@ class MemoryIndex:
         connection_ids: tuple[ConnectionId, ...],
     ) -> MemoryRecord | None:
         obligation = self._obligations.get_obligation(ctx, obligation_id)
+        if obligation is None or obligation.owner_id != ctx.owner_id:
+            return None
+        with self._store.db.reader() as conn:
+            supported = self._supported(conn, ctx, obligation.evidence, any_ref=True)
         if (
-            obligation is None
-            or obligation.owner_id != ctx.owner_id
-            or obligation.title == REDACTED_TITLE
-            or not self._supported(ctx, obligation.evidence, any_ref=True)
+            obligation.title == REDACTED_TITLE
+            or not supported
             or not self._in_scope(ctx, obligation.evidence, connection_ids)
         ):
             return None
@@ -475,12 +490,10 @@ class MemoryIndex:
             return None  # superseded, retracted, erased or not valid at that time
         if assertion.predicate.startswith(PROFILE_PREDICATE_PREFIX):
             return self._profile_line(ctx, assertion, hit, score)
-        text = _value_text(self._store, ctx, assertion.value)
-        if text is None:
-            return None
         with self._store.db.reader() as conn:
+            text = _value_text(conn, ctx, assertion.value)
             entity = entity_in(conn, ctx, assertion.subject_id)
-        if entity is None:
+        if text is None or entity is None:
             return None
         return MemoryRecord(
             kind=MemoryKind.FACT,
@@ -502,9 +515,13 @@ class MemoryIndex:
         that supports the section (the rule `OwnerProfile` applies). The record's reference
         is the head fact's (`fact:<id>`); the section is its label."""
         lines = _profile_lines(str(assertion.value))
-        if not 0 <= hit.ordinal < len(lines) or not self._owner_stated(
-            ctx, assertion.authority, assertion.subject_id, assertion.evidence
-        ):
+        if not 0 <= hit.ordinal < len(lines):
+            return None
+        with self._store.db.reader() as conn:
+            stated = self._owner_stated(
+                conn, ctx, assertion.authority, assertion.subject_id, assertion.evidence
+            )
+        if not stated:
             return None
         label, text = lines[hit.ordinal]
         quotes: dict[str, EventId] = {}

@@ -91,7 +91,10 @@ def test_action_workflow_erasure(world: World) -> None:
     assert count(world, "SELECT count(*) FROM action_workflow_derivations") == 0
     history = workflows.history(ctx, wf.workflow_id)
     assert [h.op.value for h in history] == ["create", "check", "erase"]
-    assert all(h.detail_text is None for h in history)
+    assert (
+        count(world, "SELECT count(*) FROM action_workflow_history WHERE detail_text IS NOT NULL")
+        == 0
+    )
     with world.store.db.reader() as conn:
         left = read_back(conn, ctx, reach).left
         # The body text stays because this test marks the event by SQL, not `erase_event_body`.

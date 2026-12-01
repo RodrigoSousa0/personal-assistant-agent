@@ -808,6 +808,9 @@ def test_the_owners_own_message_names_its_interface(w: World) -> None:
 
 # --- review fixes -------------------------------------------------------------------------------
 
+# A statement that selects a message body (`SELECT body` or `SELECT b.body`, the event-keyed form).
+BODY_SELECT = r"\bSELECT\s+(?:b\.)?body\b"
+
 
 def test_a_minimal_build_decides_from_stored_facts_and_reads_no_body(
     w: World, monkeypatch: pytest.MonkeyPatch
@@ -828,14 +831,14 @@ def test_a_minimal_build_decides_from_stored_facts_and_reads_no_body(
 
     minimal = trail_of(w, minimal=True)
 
-    reads_body = [x for x in statements if re.search(r"\bSELECT\s+body\b", x, re.IGNORECASE)]
+    reads_body = [x for x in statements if re.search(BODY_SELECT, x, re.IGNORECASE)]
     assert reads_body == [] and calls == []
     source = of_kind(minimal, SourceEntry)[0]
     assert source.text.value == "kept" and source.quote is None
 
     full = trail_of(w, minimal=False)
 
-    assert calls and any(re.search(r"\bSELECT\s+body\b", x, re.IGNORECASE) for x in statements)
+    assert calls and any(re.search(BODY_SELECT, x, re.IGNORECASE) for x in statements)
     assert of_kind(full, SourceEntry)[0].quote == "Synth"
 
 

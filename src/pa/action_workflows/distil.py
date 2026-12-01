@@ -119,6 +119,8 @@ class _Builder:
         if kind is BindingClass.UNCLASSIFIED:
             if is_alias_arg(call.tool, arg.name):
                 raise _bad("an ID that no earlier call offered")  # no label can fix it: no call
+            if arg.value is None:
+                raise _bad("an argument with no kept value cannot be labelled")  # not asked
             label = self.labels.get(f"{call.index}.{arg.name}")
             if label is None:
                 self.unlabelled.append(f"{call.index}.{arg.name}")

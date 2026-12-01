@@ -128,6 +128,26 @@ def test_activation_a_changes_workflow_is_offered_and_comes_on_only_for_a_spent_
     assert wf.workflow_id in lab.services.index.indexed(lab.rig.ctx)  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize("parked", [S.OFF, S.STALE])
+def test_activation_an_off_or_stale_changes_workflow_comes_on_for_a_spent_code_not_a_tap(
+    lab: Lab, parked: S
+) -> None:
+    """`/workflows on` offers the code item for an off or stale workflow; spending it must work."""
+    wf = changes_workflow()
+    stored = lab.activate(wf)
+    stored = lab.workflows.set_state(lab.rig.ctx, wf.workflow_id, 1, parked, stored.payload_hash)
+    lab.services.offers.offer_switch_on(lab.rig.ctx, stored, APP, CHAT)
+    (item,) = lab.desk().items(lab.cli_ctx, lab.rig.clock.now())
+
+    assert answer(lab, item.id, item.digest, via=ProofVia.TAP) is Refusal.NEEDS_CODE
+    assert state_of(lab, wf.workflow_id) is parked
+
+    done = answer(lab, item.id, item.digest, via=ProofVia.CODE)
+
+    assert isinstance(done, Answered) and done.outcome is Outcome.DONE
+    assert state_of(lab, wf.workflow_id) is S.ACTIVE
+
+
 def test_activation_a_no_to_the_switch_on_leaves_it_checked(lab: Lab) -> None:
     wf = changes_workflow()
     lab.services.offers.offer_switch_on(lab.rig.ctx, checked(lab, wf), APP, CHAT)

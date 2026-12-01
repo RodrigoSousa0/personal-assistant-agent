@@ -6,7 +6,8 @@ as the supervisor likes. A signal carries a kind, a version and a turn ID, never
 
 Two kinds are recorded by other code, because no row says them: D7.6c's Undo records
 `owner_undid` itself, and a declined confirmation is held in the desk's memory, so whoever sees the
-decline must record `owner_corrected` (`ActionWorkflowStore.record_signal`); nothing derives it.
+decline must record `owner_corrected` (`SqliteActionWorkflowStore.record_signal`); nothing
+derives it.
 """
 
 from __future__ import annotations

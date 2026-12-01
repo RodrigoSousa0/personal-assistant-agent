@@ -137,7 +137,7 @@ _SELECT = (
     " EXISTS (SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
     "  AND r.event_id = e.event_id) AS retracted,"
     " EXISTS (SELECT 1 FROM source_bodies b WHERE b.owner_id = e.owner_id"
-    "  AND b.content_hash = e.content_hash) AS has_text"
+    "  AND b.content_hash = e.content_hash AND e.body_ref IS NOT 'dropped') AS has_text"
     " FROM source_events e LEFT JOIN connections c"
     " ON c.owner_id = e.owner_id AND c.connection_id = e.connection_id"
     " WHERE e.owner_id = ? AND e.event_id IN ({marks})"

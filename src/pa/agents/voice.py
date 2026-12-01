@@ -32,6 +32,7 @@ from pa.agents.context_budget import TRIAGE_BUDGET
 from pa.agents.llm import is_real_model
 from pa.agents.roles import VOICE
 from pa.agents.tokens import estimate_tokens
+from pa.core.control_text import strip_special
 from pa.core.results import ErrorCategory, PaError
 from pa.memory.note_refs import entry_texts
 
@@ -245,6 +246,7 @@ def shape(notice: str) -> str:
 
 
 def request(notice: str, kind: str, language: str | None, *, form: str | None = None) -> str:
+    notice = strip_special(notice)  # once: the kept pieces and the notice line read clean text
     lines = [f"Kind: {kind}", f"Shape: {form or shape(notice)}"]
     if language:
         lines.append(f"Language: {language}")

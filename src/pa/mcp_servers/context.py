@@ -15,6 +15,8 @@ from pydantic_ai import ModelRetry
 from pydantic_ai.mcp import MCPToolset
 
 from pa.core.canonical import canonical_json
+from pa.core.clock import to_owner_local
+from pa.core.control_text import strip_special
 from pa.core.models import ContextSelection, ScheduleRepairResult
 from pa.core.results import ErrorCategory, PaError
 from pa.memory.calendar_projection import BusyReport
@@ -76,7 +78,12 @@ def specialist_payload(
     status = selection.history_index_status
     flagged = source_flags or {}
     sources = [
-        {"id": e.evidence.source_event_id, "text": e.text}
+        {
+            "id": e.evidence.source_event_id,
+            # The day the source was written: a relative date ("Christmas") needs a year.
+            "at": to_owner_local(e.evidence.observed_at).isoformat(timespec="minutes"),
+            "text": strip_special(e.text),
+        }
         | ({"origin": OBSERVED_LABEL} if is_observed(e.evidence.provider_id) else {})
         | (
             {"flags": list(flagged[e.evidence.source_event_id])}
@@ -123,8 +130,13 @@ def specialist_payload(
 
 
 def _aware(value: str) -> datetime:
+    """A window bound the model wrote. One shape the local model writes is read by structure, not
+    refused (measured: `2025-12-27T00:00Z+01:00` three times in a row): a `Z` before an explicit
+    offset is dropped, since the offset says the same thing. A bound with no offset stays refused
+    (the calendar contract): the repair tells the model the format."""
+    text = value.strip().replace("Z+", "+").replace("Z-", "-")
     try:
-        parsed = datetime.fromisoformat(value)
+        parsed = datetime.fromisoformat(text)
     except (TypeError, ValueError):
         raise PaError(ErrorCategory.INVALID_INPUT, "window bounds must be RFC 3339") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
@@ -264,6 +276,7 @@ class PinnedContextToolset(MCPToolset):
         self.discovered_tools: tuple[str, ...] = ()
         self.called_tools: list[str] = []
         self.repairs = 0
+        self.attempts = 0  # every call, failed or not: the cap of 4 counts these
 
     @property
     def protocol_version(self) -> str:
@@ -294,14 +307,18 @@ class PinnedContextToolset(MCPToolset):
         await self.list_tools()
         if name not in self._allowed or set(args) != set(_TOOL_ARGS.get(name, ())):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "specialist tool scope denied")
-        if len(self.called_tools) >= 4:
+        if self.attempts >= 4:
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "specialist tool-call cap reached")
-        self.called_tools.append(name)
+        self.attempts += 1
         server = self._bound_server
         if isinstance(server, ContextServer):
             server.raised = None
         try:
-            return await super().direct_call_tool(name, args, **kwargs)
+            result = await super().direct_call_tool(name, args, **kwargs)
+            # Only a read that returned counts as done: the runtime's required-reads check and
+            # the evaluation's mcp_calls both read this list.
+            self.called_tools.append(name)
+            return result
         except ToolError:
             # The tool's own typed failure when it left one (the fence, a missing input, a bad
             # window); any other fault inside a read tool is bad input, never an untyped escape.

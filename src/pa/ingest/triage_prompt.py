@@ -49,6 +49,8 @@ import re
 import unicodedata
 from collections.abc import Collection, Sequence
 
+from pa.core.control_text import strip_special
+
 PROMPT_VERSION = "triage-v1.3"
 
 SYSTEM_PROMPT = """You read messages from a chat the owner selected and report what the owner may need to do. Output JSON only.
@@ -91,7 +93,7 @@ def flatten(text: str) -> str:
     """Message text on one line with no author label inside it: a line break becomes " / ",
     other control or format characters become spaces, and an in-text `owner HH:MM:` label is
     defused, so no part of a message can pose as another author's message."""
-    one_line = _LINE_BREAKS.sub(" / ", text)
+    one_line = _LINE_BREAKS.sub(" / ", strip_special(text))
     visible = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in one_line)
     defused = _SYSTEM_TAG_IN_TEXT.sub(r"(\1", _LABEL_IN_TEXT.sub(r"\1\2 -", visible))
     return _OMITTED_IN_TEXT.sub(r"(\1", defused)

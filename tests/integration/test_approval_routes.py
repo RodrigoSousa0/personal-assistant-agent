@@ -1136,6 +1136,41 @@ def test_an_identical_request_that_arrives_during_the_decision_waits_and_is_repe
         base.store.close()
 
 
+def test_a_waiter_held_past_the_wait_answers_busy_not_already_decided(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = make(tmp_path / "slow_timeout")
+    try:
+        rig = ARig(base, wire(base, wait_s=0.3))
+        prop = exact(rig)
+        client = rig.client()
+        with_code(client, prop)
+        real = rig.deps.service.approve_exact_by_code
+        inside, release = threading.Event(), threading.Event()
+
+        def slow(*args: Any, **kwargs: Any) -> Any:
+            inside.set()
+            release.wait(timeout=10)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(rig.deps.service, "approve_exact_by_code", slow)
+        out: dict[str, Any] = {}
+        first = threading.Thread(target=lambda: out.update(first=go(client, prop)))
+        first.start()
+        assert inside.wait(timeout=10)
+
+        waited = go(client, prop)
+
+        assert (
+            waited.status_code == 503 and waited.json()["error"]["category"] == "source_unavailable"
+        )
+        release.set()
+        first.join(timeout=30)
+        assert out["first"].status_code == 200 and len(decisions(rig, prop)) == 1
+    finally:
+        base.store.close()
+
+
 def test_the_twenty_first_post_in_a_minute_across_the_routes_is_429(rig: ARig) -> None:
     client = rig.client()
     statuses = []
@@ -1162,6 +1197,26 @@ def test_sign_out_forgets_the_sessions_approval_codes_and_answered_records(rig: 
 
     assert rig.codes.live(key_of(client)) == 0
     assert rig.answered.get(key_of(client), done.id, "yes") is None
+
+
+def test_sign_out_forgets_each_shared_store_once(
+    rig: ARig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The approval routes share the confirmation routes' code and answered stores."""
+    client = rig.client()
+    seen: list[str] = []
+    for name, store in (("codes", rig.codes), ("answered", rig.answered)):
+        real = store.forget_session
+
+        def counted(key: str, real: Any = real, name: str = name) -> None:
+            seen.append(name)
+            real(key)
+
+        monkeypatch.setattr(store, "forget_session", counted)
+
+    assert client.delete("/api/v1/session").status_code == 204
+
+    assert sorted(seen) == ["answered", "codes"]
 
 
 # =================================================================================================

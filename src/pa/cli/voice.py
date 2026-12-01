@@ -454,7 +454,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         GROUPS[2],
         mutating=True,
         detail=(
-            "Ends the answer John AI is working on before its next step; a change it is already "
+            "John AI makes no further step in the answer it is working on; a change it is already "
             "making finishes first. It works while `john run` is up. Ctrl-C only stops waiting."
         ),
     ),

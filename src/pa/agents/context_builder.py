@@ -331,8 +331,10 @@ class ContextBuilder:
                     )
                 event, _ = validate_evidence(conn, ctx, excerpt.evidence, observed_ok=True)
                 body = conn.execute(
-                    "SELECT body FROM source_bodies WHERE owner_id=? AND content_hash=?",
-                    (ctx.owner_id, event.content_hash),
+                    "SELECT b.body FROM source_events e JOIN source_bodies b"
+                    " ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
+                    " WHERE e.owner_id=? AND e.event_id=? AND e.body_ref IS NOT 'dropped'",
+                    (ctx.owner_id, event.event_id),
                 ).fetchone()[0]
                 if (
                     excerpt.connection_id != event.connection_id
@@ -380,6 +382,7 @@ class ContextBuilder:
             " FROM source_events e"
             " JOIN connections c ON c.owner_id=e.owner_id AND c.connection_id=e.connection_id"
             " LEFT JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
+            " AND e.body_ref IS NOT 'dropped'"
             " WHERE e.owner_id=? AND e.event_id=?"
             # A revision of a deleted provider object is never context (AD-27 owner decision 2).
             " AND NOT EXISTS (SELECT 1 FROM source_retractions r"
