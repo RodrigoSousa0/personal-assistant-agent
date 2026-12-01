@@ -32,6 +32,7 @@ from pa.agents.context_budget import TRIAGE_BUDGET
 from pa.agents.llm import is_real_model
 from pa.agents.roles import VOICE
 from pa.agents.tokens import estimate_tokens
+from pa.core.control_text import strip_special
 from pa.core.results import ErrorCategory, PaError
 from pa.memory.note_refs import entry_texts
 
@@ -252,7 +253,7 @@ def request(notice: str, kind: str, language: str | None, *, form: str | None = 
     if pieces:
         # Named up front: a small model keeps a short list better than a rule.
         lines.append("Keep exactly: " + "  ".join(pieces))
-    lines.extend(["Notice:", notice])
+    lines.extend(["Notice:", strip_special(notice)])
     return "\n".join(lines)
 
 
