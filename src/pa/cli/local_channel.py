@@ -187,6 +187,7 @@ class LocalOwnerChannel:
         held: Held | None = None,
         chat_id: str = CLI_CHAT_ID,
         seen: SeenMessageStore | None = None,
+        workflows: WorkflowCommands | None = None,
     ) -> None:
         self._store = store
         # The chat reference holds are bound to: the terminal's, or the app's when the supervisor
@@ -212,7 +213,8 @@ class LocalOwnerChannel:
         self._probe = _SeenProbe(seen if seen is not None else InMemorySeenMessages())
         self._router = OwnerRouter(self._config, self._probe, clock)
         self._skills = SkillListing(store, clock)
-        self.workflows = WorkflowCommands.over(store, clock)  # replaceable, as the loop's
+        # The supervisor passes the one over its own index and desk (D7.6w).
+        self.workflows = workflows or WorkflowCommands.over(store, clock)
         # The confirmation desk's count, when this channel lives in the supervisor's process;
         # None in the standalone terminal (AD-38 S12).
         self.memory = MemoryView(store, clock, manifest, held=held)

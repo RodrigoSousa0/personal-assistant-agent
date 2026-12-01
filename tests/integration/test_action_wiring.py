@@ -434,6 +434,61 @@ async def test_e_a_failed_offer_leaves_it_checked_and_the_next_look_finishes_it(
     assert w.only().state is S.ACTIVE and len(w.held()) == 1
 
 
+# --- `/workflows` over the wired index and desk --------------------------------------------------
+
+
+async def test_workflows_lists_a_wired_workflow_and_a_switch_on_goes_through_the_desk(
+    tmp_path: Path,
+) -> None:
+    w = Wired(tmp_path, Models(name="move-the-event"))
+    commands = w.wired.commands
+    asked = {"interface": OwnerInterface.APP, "resource_id": APP_CHAT_ID}
+    await learn_move(w, APP_CHAT_ID)
+    await look(w)
+    assert w.only().state is S.CHECKED
+    listed = commands.handle(w.ctx, "list", "", **asked)
+    assert "move-the-event" in listed.text and not listed.refused
+
+    (offered,) = w.held()  # the check's own offer: the owner says no, which leaves it checked
+    cli = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    declined = w.desk().answer(
+        cli,
+        offered.id,
+        digest=offered.digest,
+        approve=False,
+        interface=OwnerInterface.APP,
+        proof=None,
+        now=w.rig.clock.now(),
+    )
+    assert isinstance(declined, Answered) and w.held() == ()
+
+    reply = commands.handle(w.ctx, "on", "move-the-event", **asked)
+
+    assert not reply.refused
+    (item,) = w.held()  # a held switch-on made through the wired offers, for a typed code
+    assert item.kind is ConfirmationKind.WORKFLOW_ON and item.asked_in is OwnerInterface.APP
+    assert w.only().state is S.CHECKED  # the command never switches a change on by itself
+    assert w.answer(item, via=ProofVia.CODE).outcome is Outcome.DONE  # type: ignore[union-attr]
+    assert w.only().state is S.ACTIVE
+
+    off = commands.handle(w.ctx, "off", "move-the-event", **asked)
+    assert not off.refused and w.only().state is S.OFF
+    assert w.services.index.indexed(w.ctx) == set()  # type: ignore[attr-defined]  # the real index
+
+
+async def test_workflows_lists_an_active_reads_workflow_found_in_the_wired_index(
+    wired: Wired,
+) -> None:
+    w = wired
+    await learn_reads(w)
+    await look(w)
+    listed = w.wired.commands.handle(
+        w.ctx, "list", "", interface=OwnerInterface.TELEGRAM, resource_id="chat_1"
+    )
+    assert "read-the-day" in listed.text
+    assert w.services.index.indexed(w.ctx)  # type: ignore[attr-defined]
+
+
 # --- the notifier --------------------------------------------------------------------------------
 
 
@@ -498,6 +553,7 @@ def test_c_a_fixture_run_builds_no_services_and_learns_nothing(
     deps, (store, _close), requests = app_deps(prepared, RuntimeMode.FIXTURE)
     try:
         assert deps.action_workflows is None and deps.awf_channel is None
+        assert deps.awf_commands is None
         assert deps.chat_agent.context.action_workflows is None  # the hooks see nothing to feed
         assert requests == []
     finally:
@@ -517,6 +573,7 @@ def test_f_a_personal_run_wires_the_real_services_and_needs_no_model_to_start(
         assert services.offers._switch_ons is deps.skill_undos.workflows  # type: ignore[attr-defined]
         assert deps.chat_agent.context.action_workflows is services
         assert deps.awf_channel is not None
+        assert deps.awf_commands._offers is services.offers  # type: ignore[union-attr]  # same desk
         ctx = issue_trusted_context(OWNER, TrustedChannel.OWNER_CHAT, RuntimeMode.PERSONAL)
         reader = services.index.reader(ctx, prepared.vt.clock.now())  # bound: the check can read
         assert reader is not None

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from pydantic_ai.models import Model
 
+from pa.action_workflows.commands_service import WorkflowCommands
 from pa.action_workflows.invoker import LiveInvoker, read_only_invoker
 from pa.action_workflows.memory import AwfIndex
 from pa.action_workflows.offers import HeldOffers
@@ -89,7 +90,9 @@ class LateCheckingIndex(AwfIndex):
         sites: SitesService,
     ) -> None:
         """Bind the environment `parts` makes. The check only reads, so it needs no transport:
-        its reads run inline (the terminal session does the same)."""
+        its reads run inline (the terminal session does the same). Binding twice keeps the first."""
+        if self._env is not None:
+            return
         agent = parts.agent(
             self._model,
             clock,
@@ -146,6 +149,7 @@ class WiredWorkflows:
     services: ActionWorkflowServices
     index: LateCheckingIndex
     channel: ChannelRef
+    commands: WorkflowCommands
 
 
 def wire_action_workflows(
@@ -168,4 +172,5 @@ def wire_action_workflows(
         offers=HeldOffers(undos, undos.workflows, AwfNotifier(ctx, store, clock, channel, notices)),
         runner=StepRunner(),
     )
-    return WiredWorkflows(services, index, channel)
+    commands = WorkflowCommands(services.store, services.lifecycle, services.offers)
+    return WiredWorkflows(services, index, channel, commands)

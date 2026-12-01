@@ -284,6 +284,7 @@ class OwnerChannelLoop:
         language_of: Callable[[str], str | None] | None = None,
         tools: ToolsService | None = None,
         held: Held | None = None,
+        workflows: WorkflowCommands | None = None,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")
@@ -312,8 +313,9 @@ class OwnerChannelLoop:
         self._window = window
         self._actions = ActionService(store)
         self._skills = SkillListing(store, clock)
-        # Replaceable: the runtime passes the one over its own index and desk (D7.6c).
-        self.workflows = WorkflowCommands.over(store, clock)
+        # `pa run` passes the one over its own index and desk (D7.6w); a standalone loop has
+        # neither, so its switch-ons say they cannot ask.
+        self.workflows = workflows or WorkflowCommands.over(store, clock)
         # `held` is the confirmation desk's count: how many held confirmations a forget would also
         # take away (AD-38 S12). `john run` passes it; the standalone runner has none.
         self._memory = MemoryView(store, clock, held=held)
