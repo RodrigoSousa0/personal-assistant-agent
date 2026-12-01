@@ -64,7 +64,7 @@ class ChannelRef:
 
 
 class LateCheckingIndex(AwfIndex):
-    """`invoker.CheckingIndex` with its chat environment bound after construction (`bind`). The
+    """The `awf:` index that also holds the chat environment, bound after construction (`bind`). The
     check pass finds its read source on the index; an unbound one is a typed refusal, never a
     silent skip."""
 

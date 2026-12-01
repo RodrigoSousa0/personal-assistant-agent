@@ -97,6 +97,31 @@ async def test_prune_deletes_settled_old_traces_with_their_derivation_rows(
     assert left == {"atr_b", "atr_c"}  # the derivation row of the pruned trace went with it
 
 
+async def test_the_sweep_prunes_old_model_calls_and_the_old_runs_of_gone_workflows_only(
+    world: UpkeepWorld,
+) -> None:
+    from pa.core.action_workflows import HistoryActor, ModelRole
+
+    gone = reads_workflow("aw_g", "atr_g", shape="g")
+    live = reads_workflow("aw_l", "atr_l", shape="l")
+    world.active(gone, "evt_g")
+    world.active(live, "evt_l")
+    world.lifecycle.remove(world.ctx, gone.workflow_id, 1, HistoryActor.OWNER)
+    old = world.clock.now()
+    world.run(gone, RunStatus.COMPLETED, turn="old_gone", when=old)
+    world.run(live, RunStatus.COMPLETED, turn="old_live", when=old)
+    world.workflows.record_model_call(world.ctx, ModelRole.CHOOSER, "ok")
+    world.clock.advance(timedelta(days=31))
+    world.workflows.record_model_call(world.ctx, ModelRole.CHOOSER, "ok")
+    world.run(gone, RunStatus.COMPLETED, turn="new_gone")  # recent: kept
+
+    await upkeep_pass(world.deps())
+
+    left = {r["turn_id"] for r in world.rows("SELECT turn_id FROM action_workflow_runs")}
+    assert left == {"old_live", "new_gone"}
+    assert world.count("action_workflow_model_calls") == 1  # the 31-day-old one is gone
+
+
 @pytest.fixture
 def erasable(tmp_path: Path) -> Iterator[World]:
     with open_store(tmp_path / "awf.db") as store:

@@ -17,9 +17,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RunUsage
 
-from pa.action_workflows.memory import AwfIndex
 from pa.action_workflows.runner import FieldValue, HeldRef, OfferedItem, Receipt, ToolOutcome
-from pa.action_workflows.store import ActionWorkflowStore
 from pa.agents.chat_flights import offers
 from pa.agents.chat_state import TurnLimits, TurnState
 from pa.agents.chat_tools import (
@@ -45,10 +43,9 @@ from pa.core.action_workflows import (
     coerce_datetime,
     coerce_input,
 )
-from pa.core.clock import OWNER_TIMEZONE, Clock
+from pa.core.clock import OWNER_TIMEZONE
 from pa.core.models import TrustedContext
 from pa.core.results import ErrorCategory, PaError
-from pa.db.store import Store
 from pa.memory.agenda import AgendaReader
 from pa.memory.calendar_projection import local_day_start
 
@@ -266,24 +263,4 @@ def read_only_invoker(
     return LiveInvoker(RunContext(deps=deps, model=model, usage=RunUsage()))
 
 
-__all__ = ["CheckingIndex", "LiveInvoker", "read_only_invoker", "tool_value", "typed_inputs"]
-
-
-class CheckingIndex(AwfIndex):
-    """The index object the idle step gets: the `awf:` index that also holds the chat environment
-    the check pass reads through (`check.CheckReads`)."""
-
-    def __init__(
-        self,
-        store: Store,
-        workflows: ActionWorkflowStore,
-        clock: Clock,
-        env: ChatEnv,
-        model: Model,
-    ) -> None:
-        super().__init__(store, workflows, clock)
-        self._env = env
-        self._model = model
-
-    def reader(self, ctx: TrustedContext, sent_at: datetime) -> LiveInvoker:
-        return read_only_invoker(self._env, ctx, sent_at=sent_at, model=self._model)
+__all__ = ["LiveInvoker", "read_only_invoker", "tool_value", "typed_inputs"]

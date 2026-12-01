@@ -72,7 +72,7 @@ _LATER = frozenset({ErrorCategory.SOURCE_UNAVAILABLE, ErrorCategory.RATE_LIMITED
 class CheckReads(Protocol):
     """What the check needs besides the stores: a read-only invoker over a fresh turn dated at the
     source message. The idle step has no chat environment of its own, so the wiring passes the
-    index object that also holds one (`invoker.CheckingIndex`).
+    index object that also holds one (`ops.awf_wiring.LateCheckingIndex`).
     shortcut: this rides on the index until `IdleDeps` carries it, which is a core change."""
 
     def reader(self, ctx: TrustedContext, sent_at: UtcDatetime) -> ToolInvoker: ...
@@ -119,12 +119,17 @@ async def check_pass(deps: IdleDeps) -> PassReport:
     # A reads workflow left `checked` (an offer or the switch-on failed) is finished first.
     checked = await deps.blocking(lambda: deps.store.list(ctx, (ActionWorkflowState.CHECKED,)))
     stuck = [c for c in checked if c.workflow.effect_class is EffectClass.READS]
-    for stored in stuck[:MAX_PER_LOOK]:
+    looked = 0
+    for stored in stuck:
         source = stored.workflow.source_trace_id
         trace = await deps.blocking(lambda s=source: deps.traces.get(ctx, s))
-        if trace is not None:
-            await _finish(deps, stored, trace)
-            settled += 1
+        if trace is None:  # pruned after 30 days: it cannot be finished and must not hold a slot
+            continue
+        await _finish(deps, stored, trace)
+        settled += 1
+        looked += 1
+        if looked == MAX_PER_LOOK:
+            break
     reads = deps.index if isinstance(deps.index, CheckReads) else None
     drafts = await deps.blocking(lambda: deps.store.list(ctx, (ActionWorkflowState.DRAFT,)))
     if not drafts:

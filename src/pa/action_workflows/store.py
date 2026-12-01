@@ -28,7 +28,6 @@ import sqlite3
 from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Protocol
 
 from pydantic import Field, StrictInt
 
@@ -64,7 +63,6 @@ _LOG = logging.getLogger(__name__)
 REMOVED_SHAPE_DAYS = 30
 MIN_SOURCE_REF = 7
 MAX_SOURCE_REF = 300
-MAX_DETAIL_CHARS = 500
 _OWNER_CHANNELS = frozenset({TrustedChannel.CLI, TrustedChannel.OWNER_CHAT, TrustedChannel.FIXTURE})
 
 
@@ -96,7 +94,6 @@ class HistoryRow(Record):
     interface: OwnerInterface | None
     reason_code: str
     at: UtcDatetime
-    detail_text: str | None
 
 
 class WorkflowSignal(Record):
@@ -116,91 +113,6 @@ class ReviewRecord(Record):
     opened_at: UtcDatetime
     closed_at: UtcDatetime | None = None
     signal_count: StrictInt = Field(ge=0)
-
-
-# --- the contract --------------------------------------------------------------------------------
-
-
-class ActionWorkflowStore(Protocol):
-    """What D7.6b, D7.6c and D7.6e call. `SqliteActionWorkflowStore` is the one implementation;
-    tests of those slices may fake it against this Protocol."""
-
-    def create_draft(
-        self,
-        ctx: TrustedContext,
-        workflow: ActionWorkflow,
-        trace_id: str,
-        sources: Sequence[str],
-    ) -> StoredActionWorkflow: ...
-
-    def shape_status(self, ctx: TrustedContext, shape_hash: str) -> ShapeStatus: ...
-
-    def get(
-        self, ctx: TrustedContext, workflow_id: str, version: int | None = None
-    ) -> StoredActionWorkflow | None: ...
-
-    def list(
-        self, ctx: TrustedContext, states: Collection[ActionWorkflowState] | None = None
-    ) -> tuple[StoredActionWorkflow, ...]: ...
-
-    def list_active(self, ctx: TrustedContext) -> tuple[StoredActionWorkflow, ...]: ...
-
-    def set_state(
-        self,
-        ctx: TrustedContext,
-        workflow_id: str,
-        version: int,
-        to: ActionWorkflowState,
-        expected_hash: str,
-        via: ActivationVia | None = None,
-        reason: str = "state_change",
-        *,
-        actor: HistoryActor | None = None,
-        interface: OwnerInterface | None = None,
-    ) -> StoredActionWorkflow: ...
-
-    def new_version(
-        self,
-        ctx: TrustedContext,
-        workflow: ActionWorkflow,
-        parent_version: int,
-        sources: Sequence[str],
-    ) -> StoredActionWorkflow: ...
-
-    def history(self, ctx: TrustedContext, workflow_id: str) -> tuple[HistoryRow, ...]: ...
-
-    def last_actor_at(self, ctx: TrustedContext, actor: HistoryActor) -> datetime | None:
-        """The time of the newest history row written by `actor`, or None (the curator's sweep
-        marker: one query, whatever the number of workflows)."""
-        ...
-
-    def record_run(self, ctx: TrustedContext, run: RunRecord) -> bool: ...
-
-    def runs(
-        self, ctx: TrustedContext, workflow_id: str, limit: int = 20
-    ) -> tuple[RunRecord, ...]: ...
-
-    def record_signal(self, ctx: TrustedContext, signal: WorkflowSignal) -> bool: ...
-
-    def signals(
-        self, ctx: TrustedContext, workflow_id: str, since: datetime | None = None
-    ) -> tuple[WorkflowSignal, ...]: ...
-
-    def open_review(self, ctx: TrustedContext, workflow_id: str) -> ReviewRecord: ...
-
-    def reviews(
-        self, ctx: TrustedContext, *, open_only: bool = True
-    ) -> tuple[ReviewRecord, ...]: ...
-
-    def close_review(self, ctx: TrustedContext, workflow_id: str) -> bool: ...
-
-    def set_pinned(self, ctx: TrustedContext, workflow_id: str, pinned: bool) -> None: ...
-
-    def touch_used(self, ctx: TrustedContext, workflow_id: str, version: int) -> None: ...
-
-    def record_model_call(self, ctx: TrustedContext, role: ModelRole, outcome: str) -> None: ...
-
-    def model_calls_since(self, ctx: TrustedContext, role: ModelRole, since: datetime) -> int: ...
 
 
 # --- helpers -------------------------------------------------------------------------------------
@@ -475,7 +387,6 @@ class SqliteActionWorkflowStore:
                 interface=None if r["interface"] is None else OwnerInterface(r["interface"]),
                 reason_code=r["reason_code"],
                 at=from_text(r["at"]),
-                detail_text=r["detail_text"],
             )
             for r in rows
         )
@@ -921,6 +832,26 @@ class SqliteActionWorkflowStore:
                 (ctx.owner_id, role.value, to_text(self._clock.now()), outcome),
             )
 
+    def prune_rows(
+        self, ctx: TrustedContext, model_calls_before: datetime, runs_before: datetime
+    ) -> int:
+        """Delete budget rows nothing reads any more: model calls before `model_calls_before`, and
+        runs before `runs_before` of versions the owner removed or that were archived. The rows
+        of a live workflow stay (its signals read the newest 200)."""
+        _require_trusted(ctx)
+        with self._store.writer.transaction() as conn:
+            calls = conn.execute(
+                "DELETE FROM action_workflow_model_calls WHERE owner_id = ? AND at < ?",
+                (ctx.owner_id, to_text(model_calls_before)),
+            ).rowcount
+            runs = conn.execute(
+                "DELETE FROM action_workflow_runs WHERE owner_id = ? AND at < ? AND"
+                " (workflow_id, version) IN (SELECT workflow_id, version FROM action_workflows"
+                " WHERE owner_id = ? AND state IN ('removed', 'archived'))",
+                (ctx.owner_id, to_text(runs_before), ctx.owner_id),
+            ).rowcount
+        return calls + runs
+
 
 def _review(row: sqlite3.Row) -> ReviewRecord:
     return ReviewRecord(
@@ -934,7 +865,6 @@ def _review(row: sqlite3.Row) -> ReviewRecord:
 
 __all__ = [
     "REMOVED_SHAPE_DAYS",
-    "ActionWorkflowStore",
     "HistoryRow",
     "ReviewRecord",
     "ReviewState",

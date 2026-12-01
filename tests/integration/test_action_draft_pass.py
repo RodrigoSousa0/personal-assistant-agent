@@ -560,6 +560,26 @@ async def test_a_corrupt_trace_row_does_not_stall_the_queue(world: World) -> Non
     assert status_of(world, "good").status is TraceStatus.DRAFTED
 
 
+async def test_an_unparseable_pending_row_is_settled_as_skipped_and_frees_its_slot(
+    world: World,
+) -> None:
+    put_trace(world, "bad")
+    with world.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE action_traces SET trace_json = ? WHERE trace_id = 'atr_bad'",
+            ('{"trace_id": 7}',),
+        )
+
+    assert world.traces.pending(world.ctx) == ()
+
+    with world.store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT status, skip_reason FROM action_traces WHERE trace_id = 'atr_bad'"
+        ).fetchone()
+    assert (row["status"], row["skip_reason"]) == ("skipped", "unclassified_arg")
+    assert world.traces.skipped(world.ctx, SkipReason.UNCLASSIFIED_ARG) == ()  # and reads on
+
+
 async def test_a_trace_that_raises_is_settled_and_the_next_one_is_drafted(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

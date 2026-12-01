@@ -218,13 +218,6 @@ class ActionRunner(Protocol):
     async def run(self, request: RunRequest) -> RunResult: ...
 
 
-class UnbuiltRunner:
-    """Until D7.6c: a run is refused with a typed category, never an empty success."""
-
-    async def run(self, request: RunRequest) -> RunResult:
-        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the workflow runner is not built yet")
-
-
 # --- the runner (D7.6c) --------------------------------------------------------------------------
 
 
