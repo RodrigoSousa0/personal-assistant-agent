@@ -979,9 +979,7 @@ Pass `min_cosine=settings.dense_min_cosine` to `DenseIndex(...)` as well.
   reports `indexed == 0`. Run it outside any write transaction and at most once per sync; it
   embeds at the end of the call when `embed_on_index` is true.
 - Read the retrieval record from `builder.build_with_provenance(...)` where the degraded reasons
-  matter; `ContextTrace.retrieval_profile` is set by the builder, but
-  `agents/prompt_compiler.py` builds a new `ContextTrace` and does not yet copy the field
-  (`retrieval_profile=built.trace.retrieval_profile`).
+  matter; `ContextTrace.retrieval_profile` is set by the builder.
 - The hybrid profile needs `ollama pull nomic-embed-text`; without it every search is lexical and
   marked degraded, never an error.
 
@@ -1324,7 +1322,7 @@ B slice" are superseded by this one.
     `PA_TELEGRAM_MINIMAL_REPLIES` changes nothing about it.
   - A `ready` or provably unsent notice is retried (three attempts), an `unknown` one never is,
     nothing is sent during a recovery fence, and a paused control connection defers it.
-- **Retrieval profile.** `agents/prompt_compiler.py` copies `retrieval_profile` into its trace. With
+- **Retrieval profile.** With
   `PA_RETRIEVAL_PROFILE=hybrid`, `john run` builds one `DenseIndex(min_cosine=PA_DENSE_MIN_COSINE)`
   inside a `ChunkIndex(embed_on_index=False)`; the lexical default builds nothing. The supervisor's
   `index` task chunks what sync published (`index_missing_personal`, at most four batches) and calls
@@ -2807,7 +2805,6 @@ The admission guard and the chat-role renderers count estimated **tokens**, not 
 - **The silent cut.** A reply whose reported prompt is within 8 of 4,098 (`num_ctx / 2 + 2`) is refused as a cut **whatever the estimate was**: Ollama evaluated only the tail of a prompt above the window, so the request cost more than 8,192 tokens and the reply was written without its start. It also counts as a calibration event (lower bound 8,193) and in `usage_health()["suspected_cuts"]`. A reply over the input cap or over the window with its output is refused and counted in `over_budget`.
 - **Looser than before.** Non-ASCII triage windows and other texts that the byte guard refused (three bytes for one CJK character that costs about 2.2 tokens) can now pass the wire guard. Triage itself still selects by the old byte rule, so what it fits and what it drops are unchanged (`test_triage_selection_pinned.py`); the guard is behind it and never refuses a request the byte guard admitted (`test_token_meter_guard.py`, and the specialist's recorded requests in `test_procedure_injection.py`). A request with NFC-expanding text is charged for the longer form, which can exceed its bytes plus framing and is still admitted when under the cap.
 - **The frozen paths.** `ingest/triage_fit.py`, `ingest/triage.py`, `agents/runtime.py` and `agents/context_builder.py` keep the byte rule because evaluation conditions B0 to B3 and C0 run through them (AD-30 section 8). The policy test lists them and fails for a new bytes-as-tokens estimate anywhere else; the estimator has two homes, `core/tokens.py` and `agents/tokens.py`.
-- **The prompt compiler is deterministic.** `prompt_compiler` packs with the starting weights (`tokens.BASELINE`), never the persisted calibration, so the same context always packs the same way (`test_the_prompt_compiler_packs_the_same_whatever_this_machine_has_learned`). Its trace costs are tokens: `PromptCost.bytes` was renamed `tokens`, and a trace saved under the old name still validates.
 - **Not verified.** The template overheads (8 a message, 48 a request, 160 with tools, 12 a tool call) and whether a native output schema is part of Ollama's prompt are guesses until `john probe tokens` runs on the laptop (method: `docs/probes/tokens-method.md`). Calibration is the backstop for both.
 
 ## The John AI chat agent (D4.17b; AD-30)

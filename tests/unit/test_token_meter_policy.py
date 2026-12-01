@@ -35,7 +35,6 @@ ESTIMATOR_HOMES = frozenset({"core/tokens.py", "agents/tokens.py"})
 RENDERERS = (
     "agents/request_guard.py",
     "agents/chat_context.py",
-    "agents/prompt_compiler.py",
     "skills/learning.py",
     "workflows/distill.py",
 )
