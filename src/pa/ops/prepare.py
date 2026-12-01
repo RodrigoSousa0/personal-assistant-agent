@@ -486,6 +486,7 @@ async def prepare_next(
     blocking: Blocking,
     model_lock: anyio.Lock,
     research: FlightResearch | None = None,
+    before_model: Callable[[], Awaitable[None]] | None = None,
 ) -> PrepareReport:
     """Prepare the next candidate obligation revision, at most one model-bound run per call.
 
@@ -501,6 +502,8 @@ async def prepare_next(
     gave_up = 0
     if research is not None:
         gave_up = await _research_phase(ctx, store, deps, research, clock, state, blocking)
+    if before_model is not None:
+        await before_model()  # a question asked during a long read goes before the specialist
     async with model_lock:
         outcome = await _model_phase(
             ctx,
