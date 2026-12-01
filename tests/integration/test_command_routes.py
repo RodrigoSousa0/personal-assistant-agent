@@ -980,6 +980,52 @@ async def test_c9_an_in_flight_duplicate_with_other_text_is_409_and_a_slow_one_i
     assert results["first"].json()["repeated"] is False
 
 
+class Raising(Blocking):
+    """Holds the first call, then raises: nothing settles for a duplicate to repeat."""
+
+    def run(self, line: str, **kwargs: Any) -> Any:
+        self.entered.set()
+        assert self.release.wait(10)
+        raise RuntimeError("synthetic runner failure")
+
+
+@pytest.mark.anyio
+async def test_c9_a_waiter_of_a_first_that_raised_is_503_busy_not_a_settled_replay(
+    rig: CRig,
+) -> None:
+    blocking = Raising(rig.spy)
+    app = rig.rebuild(commands=blocking)
+    key = str(uuid.uuid4())
+    token = rig.sessions.open(interface=APP)
+    results: dict[str, httpx.Response] = {}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url=BASE,
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
+
+        async def send(name: str) -> None:
+            body = {"client_id": key, "text": "/why obl_none", "language": None}
+            results[name] = await client.post("/api/v1/chat/messages", json=body)
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(send, "first")
+            for _ in range(200):
+                if blocking.entered.is_set():
+                    break
+                await anyio.sleep(0.01)
+            assert blocking.entered.is_set()
+            group.start_soon(send, "waiter")
+            await anyio.sleep(0.1)
+            blocking.release.set()
+
+    assert results["first"].status_code == 500
+    assert results["waiter"].status_code == 503
+    assert results["waiter"].json()["error"]["category"] == "source_unavailable"
+    assert "repeated" not in results["waiter"].text
+
+
 def test_c9_a_held_replay_returns_the_first_item_id_and_makes_no_second_item(rig: CRig) -> None:
     client = rig.client()
     key = str(uuid.uuid4())

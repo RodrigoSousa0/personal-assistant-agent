@@ -28,13 +28,20 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn
+
+from starlette.requests import Request
+from starlette.responses import Response
 
 from pa.actions.approvals import InterfaceCodeProof, ProofVia
-from pa.appserver.auth import MAX_SESSIONS
+from pa.appserver.api import error_response, header_values
+from pa.appserver.auth import MAX_SESSIONS, SessionInfo, SessionOrigin, Sessions, bearer_token
 from pa.core.clock import Clock
 from pa.core.models import OwnerInterface
 from pa.ops.logging import log_activity
+
+if TYPE_CHECKING:
+    from pa.appserver.chat import SessionRates
 
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # pragma: allowlist secret  # no 0, O, 1, I, L
 CODE_LENGTH = 6
@@ -394,18 +401,112 @@ class AnsweredRecords:
             self._counts.pop(key[0], None)
 
 
+# --- what the confirmation and approval routes share (AD-38) -------------------------------------
+
+# What each refusal of a code mint or spend answers: (status, error kind). One map, so a new
+# `CodeReason` cannot be answered by one route and be a `KeyError` in the other.
+CODE_REFUSALS: dict[CodeReason, tuple[int, str]] = {
+    CodeReason.NONE: (400, "code_wrong"),
+    CodeReason.WRONG: (400, "code_wrong"),
+    CodeReason.EXPIRED: (410, "code_expired"),
+    CodeReason.HASH_MISMATCH: (409, "hash_mismatch"),
+    CodeReason.RATE: (429, "code_rate"),
+    CodeReason.TOO_MANY: (429, "too_many_codes"),
+    CodeReason.RESERVED: (409, "already_decided"),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Settled:
+    """What one request ended with, kept for an identical request that waited for it: the decided
+    state (an outcome or action state, never text) or an error kind."""
+
+    state: str | None = None
+    status: int = 200
+    kind: str | None = None
+
+
+class Flight:
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.settled: Settled | None = None
+
+
+class Flights:
+    """The requests running now, by (session, subject, answer): a second identical one waits for
+    the first instead of deciding again (S4)."""
+
+    def __init__(self) -> None:
+        self._active: dict[tuple[str, str, str], Flight] = {}
+        self._lock = threading.Lock()
+
+    def claim(self, key: tuple[str, str, str]) -> tuple[Flight, bool]:
+        """`(flight, owner)`: owner is True for the request that must run it."""
+        with self._lock:
+            existing = self._active.get(key)
+            if existing is not None:
+                return existing, False
+            flight = Flight()
+            self._active[key] = flight
+            return flight, True
+
+    def release(self, key: tuple[str, str, str], flight: Flight) -> None:
+        with self._lock:
+            if self._active.get(key) is flight:
+                del self._active[key]
+        flight.done.set()
+
+
+def session_of(sessions: Sessions, request: Request) -> tuple[str, SessionInfo] | Response:
+    token = bearer_token(header_values(request.scope, b"authorization"))
+    info = sessions.info(token)  # re-read: the session may have closed since the guard
+    if token is None or info is None:
+        return error_response(401, "signin")
+    return token, info
+
+
+def write_session(
+    sessions: Sessions,
+    rates: SessionRates,
+    clock: Clock,
+    request: Request,
+    lan_kind: str,
+) -> tuple[str, SessionInfo] | Response:
+    """The checks every `POST` shares, in the contract's order. Nothing is read first: the `lan`
+    refusal (`lan_kind`, which differs per route family) comes before the rate window, the body
+    and every store."""
+    found = session_of(sessions, request)
+    if isinstance(found, Response):
+        return found
+    token, info = found
+    if info.origin is SessionOrigin.LAN:
+        return error_response(403, lan_kind)
+    if rates.exceeded(token, clock.now()):
+        return error_response(429, "session_rate")
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type != "application/json":
+        return error_response(415, "type")
+    return token, info
+
+
 __all__ = [
     "ANSWERED_PER_SESSION",
     "ANSWERED_TOTAL",
     "CODE_ALPHABET",
     "CODE_LENGTH",
+    "CODE_REFUSALS",
     "CODE_TTL",
     "AnsweredRecords",
     "AppCodes",
     "CodeReason",
     "CodeRefused",
+    "Flight",
+    "Flights",
     "Minted",
+    "Settled",
     "Spent",
     "new_code",
     "session_key",
+    "session_of",
+    "write_session",
 ]

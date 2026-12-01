@@ -1168,7 +1168,7 @@ def test_c15_an_identical_request_waits_for_the_first_and_answers_repeated(
         made.store.close()
 
 
-def test_c15_a_waiter_held_past_the_wait_answers_already_decided(
+def test_c15_a_waiter_held_past_the_wait_answers_busy_not_already_decided(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     made = make(rig.tmp / "slow2", wait_s=0.3)
@@ -1184,7 +1184,9 @@ def test_c15_a_waiter_held_past_the_wait_answers_already_decided(
 
         waited = answer(client, item, code=SHOWN)
 
-        assert error_of(waited) == (409, "permission_denied", "already_decided")
+        assert (
+            waited.status_code == 503 and waited.json()["error"]["category"] == "source_unavailable"
+        )
         gate.release.set()
         first.join(timeout=30)
         assert out["first"].status_code == 200 and registered_sites(made) == 1
