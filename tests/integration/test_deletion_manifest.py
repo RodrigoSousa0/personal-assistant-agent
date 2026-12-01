@@ -999,3 +999,47 @@ def test_importing_the_john_entry_point_registers_the_note_eraser() -> None:
         [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=120, check=False
     )
     assert done.returncode == 0 and "registered" in done.stdout, done.stderr
+
+
+@pytest.mark.anyio
+async def test_staging_and_publishing_a_page_stat_the_manifest_a_constant_number_of_times(
+    store: Store, manifest: DeletionManifest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stats = 0
+    real = manifest._stat_size
+
+    def counting() -> int:
+        nonlocal stats
+        stats += 1
+        return real()
+
+    monkeypatch.setattr(manifest, "_stat_size", counting)
+    manifest.record_event_erased(OWNER, CONN, "m3", "1", NOW)
+
+    async def run(count: int, token: str) -> tuple[int, int]:
+        items = tuple(FakeItem(f"{token}{i}", f"synthetic mail {token}{i}") for i in range(count))
+        provider = FakeProvider({None: FakePage(items, final_token=token)})
+        batch = store.sync.begin_batch(ctx(), CONN, provider.query_fingerprint(), NOW)
+        page = await provider.fetch_page(batch, None, None)
+        assert isinstance(page, ProviderPage)
+        before = stats
+        batch = store.sync.stage_page(ctx(), batch.batch_id, page, NOW, requested_page=None)
+        staged = stats - before
+        store.sync.publish_batch(ctx(), batch.batch_id, NOW)
+        return staged, stats - before - staged
+
+    small = await run(2, "a")
+    large = await run(40, "b")
+
+    assert small[0] <= 2 and small[1] <= 2
+    assert large == small  # forty items cost no more stats than two
+
+
+def test_a_forget_made_inside_a_batch_is_refused_at_once(
+    store: Store, manifest: DeletionManifest
+) -> None:
+    with manifest.batch():
+        assert not manifest.is_forgotten(OWNER, CONN, "late", "1")
+        manifest.record_event_erased(OWNER, CONN, "late", "1", NOW)
+        assert manifest.is_forgotten(OWNER, CONN, "late", "1")
+        assert manifest.is_object_forgotten(OWNER, CONN, "late")
