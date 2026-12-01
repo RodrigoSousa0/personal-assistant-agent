@@ -42,6 +42,7 @@ from pa.core.action_workflows import (
     SlotType,
     StepTool,
     UseTarget,
+    coerce_datetime,
     coerce_input,
 )
 from pa.core.clock import OWNER_TIMEZONE, Clock
@@ -85,8 +86,12 @@ def typed_inputs(
             if slot.type is SlotType.DATE and isinstance(value, str):
                 typed[name] = parse_day(value, name)
             elif slot.type is SlotType.DATETIME and isinstance(value, str):
-                typed[name] = DateTimeValue(
-                    utc=parse_when(value, label=name, sent_at=sent_at), zone=OWNER_TIMEZONE
+                typed[name] = (
+                    coerce_datetime(value)  # the tracer's own `<instant>Z@<zone>` text
+                    if "Z@" in value
+                    else DateTimeValue(
+                        utc=parse_when(value, label=name, sent_at=sent_at), zone=OWNER_TIMEZONE
+                    )
                 )
             elif slot.type in (SlotType.INT, SlotType.TEXT):
                 typed[name] = coerce_input(slot.type, value)

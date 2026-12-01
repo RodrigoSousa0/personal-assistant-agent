@@ -77,6 +77,8 @@ def test_f1_a_call_made_after_third_party_text_keeps_no_value() -> None:
 
 @pytest.mark.parametrize("status", [TraceStatus.SKIPPED, TraceStatus.DRAFTED])
 def test_f1_a_settled_trace_keeps_no_argument_value(world: World, status: TraceStatus) -> None:
+    """Skipped: blanked when it settles. Drafted: it keeps the values for the check, and is
+    blanked once the check has decided its draft."""
     call = TracedCall(
         index=0,
         tool="search",
@@ -92,7 +94,13 @@ def test_f1_a_settled_trace_keeps_no_argument_value(world: World, status: TraceS
     reason = SkipReason.DUPLICATE_SHAPE if status is TraceStatus.SKIPPED else None
     assert world.traces.mark(world.ctx, trace.trace_id, status, reason, shape)
     settled = world.traces.get(world.ctx, trace.trace_id)
-    assert settled is not None and settled.calls[0].args[0].value is None
+    assert settled is not None
+    if status is TraceStatus.DRAFTED:
+        assert settled.calls[0].args[0].value == "landlord"  # still there for the check
+        assert world.traces.blank(world.ctx, trace.trace_id)  # the check decided
+        settled = world.traces.get(world.ctx, trace.trace_id)
+        assert settled is not None
+    assert settled.calls[0].args[0].value is None
     with world.store.db.reader() as conn:  # and not in the stored row either
         text = conn.execute("SELECT trace_json FROM action_traces").fetchone()[0]
     assert "landlord" not in text
@@ -159,3 +167,22 @@ def test_f7_a_history_reason_is_a_code_never_free_text(world: World) -> None:
         world.ctx, wf.workflow_id, 1, ActionWorkflowState.CHECKED, digest, reason="dry_run_passed"
     )
     assert moved.state is ActionWorkflowState.CHECKED
+
+
+def test_f1_a_drafted_trace_that_still_holds_its_values_goes_with_its_erased_source(
+    world: World,
+) -> None:
+    call = TracedCall(
+        index=0,
+        tool="search",
+        args=(TracedArg(name="q", binding_class=BindingClass.INPUT_TEXT, value="landlord"),),
+        result_kind=ResultKind.ITEMS,
+    )
+    trace = ActionTrace(**{**trace_of(event="evt_drafted").model_dump(), "calls": (call,)})
+    assert world.traces.record(world.ctx, trace)
+    shape = "sha256:" + "a" * 64
+    assert world.traces.mark(world.ctx, trace.trace_id, TraceStatus.DRAFTED, None, shape)
+
+    erase(world, "evt_drafted")
+
+    assert world.traces.get(world.ctx, trace.trace_id) is None

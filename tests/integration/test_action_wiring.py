@@ -43,12 +43,8 @@ from pa.connectors.fake_gmail import FakeGmailApi
 from pa.core.action_workflows import (
     ActionWorkflowState,
     ActivationVia,
-    ConstValue,
     EffectClass,
-    InputRef,
-    InputSlot,
     SignalKind,
-    SlotType,
 )
 from pa.core.models import (
     OwnerInterface,
@@ -71,7 +67,6 @@ from pa.ops.runtime import database_path
 from pa.ops.source_admin import SourceActions
 from pa.web.commands import SitesService
 from pa.web.registry import SiteRegistry
-from tests.action_workflow_support import changes_workflow, reads_workflow
 from tests.integration.action_run_support import CHOOSER_MARK, RunScript
 from tests.integration.chat_support import Call, ChatRig, Script, ask, make_rig, say
 from tests.integration.d6_support import OWNER
@@ -182,36 +177,10 @@ class Wired:
             clock=self.rig.clock,
         )
 
-    async def draft_from_turn(self, workflow: Any, turn: Any, *, patch_trace: bool = False) -> Any:
-        """A draft made from the turn's own trace while it is pending. The draft pass would settle
-        the trace and drop its argument values first (see the strict xfail below), so the checks
-        that need the recorded values start from this."""
+    async def settle(self) -> None:
+        """Wait out the trace hook and the draft pass's ten-minute wait for a correction."""
         await trace_hooks.drain()
-        if patch_trace:
-            self.patch_trace()
-        (trace,) = self.services.traces.pending(self.ctx, 50)
-        wf = workflow.model_copy(update={"source_trace_id": trace.trace_id})
-        stored = self.services.store.create_draft(
-            self.ctx, wf, trace.trace_id, [f"event:{turn.turn.event_id}"]
-        )
-        self.rig.clock.advance(timedelta(minutes=1))  # still too young for the draft pass
-        return stored
-
-    def patch_trace(self) -> None:
-        """Two things the tracer does not yet write in a form the check can use (see the second
-        xfail): a time as `...Z@Europe/Brussels`, and the id a read's later call picked
-        (`chosen_id`). This writes both the way the check tests record them."""
-        with self.rig.world.store.writer.transaction() as conn:
-            (row,) = conn.execute("SELECT trace_id, trace_json FROM action_traces").fetchall()
-            data = json.loads(row["trace_json"])
-            data["calls"][0]["chosen_id"] = "E1"
-            for arg in data["calls"][1]["args"]:
-                if arg["name"] == "start":
-                    arg["value"] = START
-            conn.execute(
-                "UPDATE action_traces SET trace_json = ? WHERE trace_id = ?",
-                (json.dumps(data), row["trace_id"]),
-            )
+        self.rig.clock.advance(timedelta(minutes=11))
 
     def why(self) -> list[str]:
         (stored,) = self.services.store.list(self.ctx)
@@ -272,9 +241,9 @@ def run_script() -> RunScript:
 
 
 async def learn_reads(w: Wired, chat_id: str = APP_CHAT_ID) -> Any:
-    """The source turn and its draft, then one idle look that only checks (the trace is young)."""
+    """The source turn; the next `look` drafts it from its own trace and checks the draft."""
     turn = await ask(w.rig, read_script(), READ_TURN, chat_id=chat_id)
-    await w.draft_from_turn(reads_workflow(), turn)
+    await w.settle()
     return turn
 
 
@@ -294,32 +263,16 @@ async def look(w: Wired) -> IdlePass:
 # --- A: end to end, reads ------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="D7.6b settles a drafted trace and drops its argument values; the D7.6c check needs"
-    " them and rejects the draft as inputs_not_recorded (reported to the integration owner)",
-)
-async def test_a_the_draft_pass_then_the_check_pass_switch_a_reads_workflow_on(
+async def test_a_a_reads_turn_is_drafted_checked_switched_on_run_and_undone(
     wired: Wired,
 ) -> None:
     w = wired
-    await ask(w.rig, read_script(), READ_TURN, chat_id=APP_CHAT_ID)
-    await trace_hooks.drain()
-    assert len(w.services.traces.pending(w.ctx, 50)) == 1  # one trace for the owner turn
-
-    report = await w.idle()
-
-    assert (report.draft.count, report.draft.model_calls) == (1, 1)  # one draft, one namer call
-    assert not report.check.unavailable and report.check.count == 1
-    assert w.only().state is S.ACTIVE
-
-
-async def test_a_a_reads_turn_is_checked_switched_on_run_and_undone(wired: Wired) -> None:
-    w = wired
     turn = await learn_reads(w)
+    assert len(w.services.traces.pending(w.ctx, 50)) == 1  # one trace for the owner turn
 
     report = await look(w)
 
+    assert (report.draft.count, report.draft.model_calls) == (1, 1)  # one draft, one namer call
     assert not report.check.unavailable and report.check.count == 1  # the check pass really ran
     stored = w.only()
     assert stored.state is S.ACTIVE and stored.activated_via is ActivationVia.AUTO_READS
@@ -331,10 +284,12 @@ async def test_a_a_reads_turn_is_checked_switched_on_run_and_undone(wired: Wired
     assert w.undos.held(str(OWNER))  # the book the Telegram `ku` tap redeems from
     assert turn.turn.event_id
 
-    script = RunScript([Call("workflow", {"name": "what-is-on", "inputs": {"day": DAY}}), "Done."])
+    script = RunScript(
+        [Call("workflow", {"name": "read-the-day", "inputs": {"day": DAY}}), "Done."]
+    )
     second = await ask(w.rig, script, f"what is on {DAY} please")
     assert "workflow" in script.tool_names[0]
-    assert "Used workflow" in second.result.text and "what-is-on v1" in second.result.text
+    assert "Used workflow" in second.result.text and "read-the-day v1" in second.result.text
     (run,) = w.rows("SELECT status, mode FROM action_workflow_runs")
     assert (run["status"], run["mode"]) == ("completed", "live")
 
@@ -367,34 +322,19 @@ async def test_a_plain_index_would_leave_the_check_unavailable(tmp_path: Path) -
 # --- B: end to end, changes ----------------------------------------------------------------------
 
 
-def move_workflow() -> Any:
-    """What the distiller makes of the move turn: the day and the time are inputs."""
-    base = changes_workflow()
-    read, pick, move = base.steps
-    read = read.model_copy(
-        update={"args": {"day": InputRef(name="day"), "days": ConstValue(value=7)}}
-    )
-    return base.model_copy(
-        update={
-            "inputs": (InputSlot(name="day", type=SlotType.DATE), *base.inputs),
-            "steps": (read, pick, move),
-        }
-    )
-
-
-async def learn_move(w: Wired, chat_id: str, *, patch_trace: bool = True) -> Any:
+async def learn_move(w: Wired, chat_id: str) -> Any:
     move = Call("calendar_move", {"event": "E1", "start": START})
     script = Script([Call("calendar_read", {"day": DAY}), move, say("Moved.")])
     turn = await ask(w.rig, script, f"move the standup on {DAY} to {START}", chat_id=chat_id)
     assert w.rig.world.calendar.moves == 1
-    await w.draft_from_turn(move_workflow(), turn, patch_trace=patch_trace)
+    await w.settle()
     return turn
 
 
 async def test_b_a_changes_workflow_stays_checked_and_comes_on_only_for_a_spent_code(
     tmp_path: Path,
 ) -> None:
-    w = Wired(tmp_path, Models())
+    w = Wired(tmp_path, Models(name="move-the-event"))
     await learn_move(w, APP_CHAT_ID)
 
     report = await look(w)
@@ -403,6 +343,9 @@ async def test_b_a_changes_workflow_stays_checked_and_comes_on_only_for_a_spent_
     stored = w.only()
     assert stored.state is S.CHECKED, w.why()
     assert stored.workflow.effect_class is EffectClass.CHANGES
+    source = w.services.traces.get(w.ctx, stored.workflow.source_trace_id)
+    assert source is not None and source.calls[0].chosen_id == "E1"  # the read's pick is recorded
+    assert all(a.value is None for c in source.calls for a in c.args)  # blanked once decided
     (item,) = w.held()
     assert item.kind is ConfirmationKind.WORKFLOW_ON
     for via in (None, ProofVia.TAP):  # a tap never switches a change on
@@ -416,29 +359,16 @@ async def test_b_a_changes_workflow_stays_checked_and_comes_on_only_for_a_spent_
     # The next run goes through the direct path: the picked event has a guest, so the tool
     # asks for its one-use confirmation instead of the run moving it.
     w.rig.event("shared", "Offsite", f"{DAY}T13:00:00+01:00", f"{DAY}T14:00:00+01:00", guests=True)
-    call = Call("workflow", {"name": "move-the-event", "inputs": {"when": START, "day": DAY}})
+    call = Call("workflow", {"name": "move-the-event", "inputs": {"start": START, "day": DAY}})
     run = RunScript([call, "Asked."], choices=["E2"])
     result = await ask(w.rig, run, "please move the event")
     assert len(result.result.confirmations) == 1 and w.rig.world.calendar.moves == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the tracer records a time as `...Z@Europe/Brussels` (the check cannot parse it) and"
-    " never sets `chosen_id` on the read a pick came from (the dry-run pick never matches), so"
-    " the draft is rejected (reported to the integration owner)",
-)
-async def test_b_the_draft_of_a_real_change_turn_is_checked(tmp_path: Path) -> None:
-    w = Wired(tmp_path, Models())
-    await learn_move(w, APP_CHAT_ID, patch_trace=False)
-    await look(w)
-    assert w.only().state is S.CHECKED
-
-
 async def test_b_a_terminal_changes_offer_falls_back_to_telegram_through_the_channel(
     tmp_path: Path,
 ) -> None:
-    w = Wired(tmp_path, Models())
+    w = Wired(tmp_path, Models(name="move-the-event"))
     await learn_move(w, CLI_CHAT_ID)
 
     await look(w)

@@ -2,8 +2,9 @@
 called a tool, written by the hook after the turn and read by the idle draft pass.
 
 A trace keeps the tool IDs in order, each argument's binding class, the result kinds and outcomes,
-and the argument values only while it is pending and only for a call made before third-party text
-entered the turn; a settled trace keeps none. The row derives from `event:<message_event>` and is
+and the argument values only for a call made before third-party text entered the turn, and only
+until the trace is skipped or, for a drafted one, until the check pass has decided its draft
+(`blank`). The row derives from `event:<message_event>` and is
 deleted by the erasure triggers of migration 042 with that message.
 
 The store is synchronous like the other stores; the caller wraps it in `blocking`.
@@ -58,6 +59,11 @@ class ActionTraceStore(Protocol):
         """Settle a pending trace once: False when it is gone or already settled."""
         ...
 
+    def blank(self, ctx: TrustedContext, trace_id: str) -> bool:
+        """Drop the argument values of a drafted trace (the check has decided its draft). False
+        when it is gone or not drafted."""
+        ...
+
 
 def _require_trusted(ctx: TrustedContext) -> None:
     if not isinstance(ctx, TrustedContext):
@@ -74,6 +80,12 @@ def _is_event(conn: sqlite3.Connection, ctx: TrustedContext, ref: str) -> bool:
         (ctx.owner_id, ref.removeprefix("event:")),
     ).fetchone()
     return row is not None
+
+
+def _blank_values(data: dict) -> None:
+    for call in data["calls"]:
+        for arg in call["args"]:
+            arg["value"] = None
 
 
 class SqliteActionTraceStore:
@@ -174,11 +186,10 @@ class SqliteActionTraceStore:
             )
             # `model_copy` does not validate: build it again so the status rules apply.
             data = settled.model_dump()
-            if status in (TraceStatus.SKIPPED, TraceStatus.DRAFTED):
-                # Settled: the argument values were read once and are not kept (data minimisation).
-                for call in data["calls"]:
-                    for arg in call["args"]:
-                        arg["value"] = None
+            if status is TraceStatus.SKIPPED:
+                # Skipped: nothing will read the values again (data minimisation). A drafted trace
+                # keeps them for the check, which replays the draft against them (`blank`).
+                _blank_values(data)
             settled = ActionTrace.model_validate(data)
             done = conn.execute(
                 "UPDATE action_traces SET status = ?, skip_reason = ?, shape_hash = ?,"
@@ -193,3 +204,25 @@ class SqliteActionTraceStore:
                 ),
             )
         return done.rowcount == 1
+
+    def blank(self, ctx: TrustedContext, trace_id: str) -> bool:
+        _require_trusted(ctx)
+        with self._store.writer.transaction() as conn:
+            row = conn.execute(
+                "SELECT trace_json FROM action_traces WHERE owner_id = ? AND trace_id = ?"
+                " AND status = 'drafted'",
+                (ctx.owner_id, trace_id),
+            ).fetchone()
+            if row is None:
+                return False
+            data = ActionTrace.model_validate_json(row["trace_json"]).model_dump()
+            _blank_values(data)
+            conn.execute(
+                "UPDATE action_traces SET trace_json = ? WHERE owner_id = ? AND trace_id = ?",
+                (
+                    canonical_json(ActionTrace.model_validate(data)).decode("utf-8"),
+                    ctx.owner_id,
+                    trace_id,
+                ),
+            )
+        return True

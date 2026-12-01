@@ -127,3 +127,15 @@ def test_inputs_words_resolve_against_the_message_time_not_processing_time() -> 
     typed = typed_inputs(WORKFLOW, {**GOOD, "when": "Friday 15:00"}, SENT)["when"]
     assert isinstance(typed, DateTimeValue)
     assert typed.local().date() == date(2026, 10, 23)
+
+
+def test_inputs_the_tracers_own_time_text_keeps_its_instant_and_zone() -> None:
+    """A recorded value is `<instant>Z@<zone>`; the owner's typed text still goes through the
+    direct tool's parser, so words like "@ 15:00" are not mistaken for it."""
+    typed = typed_inputs(WORKFLOW, {**GOOD, "when": "2026-11-30T14:00:00Z@Europe/Brussels"}, SENT)
+    when = typed["when"]
+    assert isinstance(when, DateTimeValue)
+    assert (when.utc.hour, when.zone) == (14, "Europe/Brussels")
+    assert refused(when="2026-11-30T14:00:00Z@Not/AZone") is ErrorCategory.INVALID_INPUT
+    words = typed_inputs(WORKFLOW, {**GOOD, "when": "Friday @ 15:00"}, SENT)["when"]
+    assert isinstance(words, DateTimeValue) and words.local().date() == date(2026, 10, 23)

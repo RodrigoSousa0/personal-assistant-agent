@@ -185,6 +185,12 @@ def _reason(result: RunResult) -> str:
     return "check_" + (result.category.value if result.category else result.status.value)
 
 
+async def _decided(deps: IdleDeps, stored: StoredActionWorkflow) -> None:
+    """The draft is checked or rejected: its source trace no longer needs its argument values."""
+    trace_id = stored.workflow.source_trace_id
+    await deps.blocking(lambda: deps.traces.blank(deps.ctx, trace_id))
+
+
 async def _reject(
     deps: IdleDeps, stored: StoredActionWorkflow, reason: str, calls: int
 ) -> tuple[int, int, bool]:
@@ -198,6 +204,7 @@ async def _reject(
             reason=reason,
         )
     )
+    await _decided(deps, stored)
     return 1, calls, False
 
 
@@ -213,6 +220,7 @@ async def _pass(deps: IdleDeps, stored: StoredActionWorkflow, trace: ActionTrace
             reason="check_passed",
         )
     )
+    await _decided(deps, stored)
     await _finish(deps, checked, trace)
 
 

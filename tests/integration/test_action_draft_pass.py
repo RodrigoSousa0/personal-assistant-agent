@@ -297,7 +297,8 @@ async def test_one_shape_one_draft(world: World) -> None:
     assert (second.status, second.skip_reason) == (TraceStatus.SKIPPED, SkipReason.DUPLICATE_SHAPE)
     (stored,) = world.workflows.list(world.ctx)
     assert stored.workflow.shape_hash == first.shape_hash  # the draft's shape is the trace's
-    assert all(a.value is None for c in first.calls for a in c.args)  # values are not kept
+    assert any(a.value is not None for c in first.calls for a in c.args)  # the check needs them
+    assert all(a.value is None for c in second.calls for a in c.args)  # a skipped one keeps none
 
 
 async def test_a_young_trace_waits_for_a_correction(world: World) -> None:
