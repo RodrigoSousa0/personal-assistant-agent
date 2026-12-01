@@ -614,7 +614,7 @@ def chat_routes(
             first = d.records.get(transport, d.clock.now())
             if first is not None and first.digest == digest:
                 return replayed(first)
-            return command_reply("permission_denied", None, True)
+            return error_response(503, "busy")  # the first raised: nothing settled to repeat
         mine = anyio.Event()
         d.flights[transport] = (mine, digest)
         try:

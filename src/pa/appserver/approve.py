@@ -381,7 +381,7 @@ def approval_routes(
         arrived = await blocking(lambda: flight.done.wait(d.wait_s))
         settled = flight.settled
         if not arrived or settled is None:
-            return error_response(409, "already_decided")
+            return error_response(503, "busy")  # the first may still end 503: no settled answer
         if settled.state is not None:
             return _ok(action_id, settled.state, repeated=True, reply=None)
         return error_response(settled.status, settled.kind or "failed")
