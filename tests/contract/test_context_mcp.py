@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from fastmcp import Client
+from pydantic_ai import ModelRetry
 
 from pa.core.results import ErrorCategory, PaError
 from pa.mcp_servers.context import PinnedContextToolset, make_context_server
@@ -76,8 +77,52 @@ async def test_a_fault_inside_a_read_tool_is_bad_input_and_a_missing_input_keeps
             await toolset.direct_call_tool("calendar_busy", window)
         with pytest.raises(PaError) as missing:
             await toolset.direct_call_tool("schedule_candidates", {})
-        with pytest.raises(PaError) as naive:
-            await toolset.direct_call_tool("calendar_busy", {"start": "2026-11-02", "end": "x"})
     assert fault.value.category is ErrorCategory.INVALID_INPUT
     assert missing.value.category is ErrorCategory.SOURCE_UNAVAILABLE
-    assert naive.value.category is ErrorCategory.INVALID_INPUT
+
+
+BAD = {"start": "SECRET-owner-text", "end": "2026-11-03T09:00:00+01:00"}
+GOOD = {"start": "2026-11-02T09:00:00+01:00", "end": "2026-11-03T09:00:00+01:00"}
+
+
+def _busy_server(**kwargs: object) -> object:
+    return make_context_server({"sources": []}, None, ("calendar_busy",), **kwargs)  # type: ignore[arg-type]
+
+
+async def test_bad_window_arguments_go_back_to_the_model_as_a_fixed_repair_then_end_typed() -> None:
+    server = _busy_server(calendar=lambda start, end: {"slots": []})
+    async with PinnedContextToolset(server, ("calendar_busy",)) as toolset:  # type: ignore[arg-type]
+        for _ in range(2):
+            with pytest.raises(ModelRetry) as repair:
+                await toolset.direct_call_tool("calendar_busy", BAD)
+            # The repair is the tool's fixed text; the model's own argument is never echoed.
+            assert "SECRET" not in str(repair.value)
+            assert "window bounds must be RFC 3339" in str(repair.value)
+        with pytest.raises(PaError) as third:
+            await toolset.direct_call_tool("calendar_busy", BAD)
+        assert third.value.category is ErrorCategory.INVALID_INPUT
+        assert "SECRET" not in str(third.value)
+
+
+async def test_a_repaired_call_can_succeed_and_the_call_cap_still_binds() -> None:
+    server = _busy_server(calendar=lambda start, end: {"slots": []})
+    async with PinnedContextToolset(server, ("calendar_busy",)) as toolset:  # type: ignore[arg-type]
+        with pytest.raises(ModelRetry):
+            await toolset.direct_call_tool("calendar_busy", BAD)
+        await toolset.direct_call_tool("calendar_busy", GOOD)
+        await toolset.direct_call_tool("calendar_busy", GOOD)
+        await toolset.direct_call_tool("calendar_busy", GOOD)
+        with pytest.raises(PaError) as cap:
+            await toolset.direct_call_tool("calendar_busy", GOOD)
+    assert cap.value.category is ErrorCategory.BUDGET_EXHAUSTED
+
+
+async def test_scope_denial_and_a_missing_calendar_stay_terminal() -> None:
+    server = _busy_server()  # no calendar projection
+    async with PinnedContextToolset(server, ("calendar_busy",)) as toolset:  # type: ignore[arg-type]
+        with pytest.raises(PaError) as scope:
+            await toolset.direct_call_tool("calendar_busy", {**GOOD, "owner_id": "x"})
+        with pytest.raises(PaError) as missing:
+            await toolset.direct_call_tool("calendar_busy", GOOD)
+    assert scope.value.category is ErrorCategory.PERMISSION_DENIED
+    assert missing.value.category is ErrorCategory.SOURCE_UNAVAILABLE
