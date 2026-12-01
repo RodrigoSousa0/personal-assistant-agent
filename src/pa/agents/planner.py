@@ -179,8 +179,10 @@ class PlannerRun:
     accounting: tuple[RequestAccounting, ...] = ()
 
 
-def _failure_of(exc: BaseException) -> tuple[RunStatus, Failure]:
-    """A typed failure without exception text: it can carry provider or model content."""
+def failure_of(exc: BaseException, noun: str, invalid: str) -> tuple[RunStatus, Failure]:
+    """A typed failure without exception text: it can carry source, provider or model content.
+
+    `noun` names the role in the timeout message; `invalid` is the message for any other error."""
     if isinstance(exc, PaError):
         status = (
             RunStatus.BUDGET_EXHAUSTED
@@ -190,16 +192,14 @@ def _failure_of(exc: BaseException) -> tuple[RunStatus, Failure]:
         return status, exc.failure
     if isinstance(exc, TimeoutError):
         return RunStatus.BUDGET_EXHAUSTED, Failure(
-            category=ErrorCategory.BUDGET_EXHAUSTED, message="the planner ran out of time"
+            category=ErrorCategory.BUDGET_EXHAUSTED, message=f"{noun} ran out of time"
         )
     if isinstance(exc, ModelAPIError):
         reason = f": {exc.reason.value}" if isinstance(exc, HostedWait) else ""
         return RunStatus.UNAVAILABLE, Failure(
             category=ErrorCategory.SOURCE_UNAVAILABLE, message=f"the model is unavailable{reason}"
         )
-    return RunStatus.FAILED, Failure(
-        category=ErrorCategory.VERIFIER_FAILED, message="the planner answer was invalid"
-    )
+    return RunStatus.FAILED, Failure(category=ErrorCategory.VERIFIER_FAILED, message=invalid)
 
 
 def _fence_for(
@@ -393,7 +393,7 @@ async def run_planner(
             return None
         return await _plan(store, clock, model, ctx, obligation, publication, episode_key)
     except Exception as exc:  # nothing a planner does may stop the notice (BaseException passes)
-        status, failure = _failure_of(exc)
+        status, failure = failure_of(exc, "the planner", "the planner answer was invalid")
         return PlannerRun(status=status, model_calls=0, failure=failure)
 
 
@@ -473,7 +473,7 @@ async def _plan(
         ModelAPIError,
         TimeoutError,
     ) as exc:
-        failure = _failure_of(exc)
+        failure = failure_of(exc, "the planner", "the planner answer was invalid")
     except Exception:  # a planner bug is a typed failure of this run
         failure = (
             RunStatus.FAILED,
