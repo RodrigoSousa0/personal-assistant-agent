@@ -640,3 +640,50 @@ async def test_an_erased_event_that_retention_already_emptied_is_still_erased(
     assert row is not None and row.retention is RetentionState.ERASED
     assert derived(w)["facts"] == 0  # the fact rested on the erased message
     assert digest_items(w.store, w.ctx) == ()
+
+
+def chunk_all(w: MemWorld) -> None:
+    while w.chunks.index_missing_personal(w.ctx).indexed:  # one call indexes a bounded batch
+        pass
+
+
+def _bodies_left(w: MemWorld, events: list[EventId]) -> int:
+    return sum(has_body(w, event) for event in events)
+
+
+def test_a_text_it_cannot_drop_yet_does_not_stall_the_pass_for_later_messages(
+    w: MemWorld,
+) -> None:
+    """510 old "ok" share a body with one recent "ok" (still in its grace): they stay at the
+    head of the queue for ever, and must not fill the window and starve the unique texts."""
+    oks = [w.message("ok", at=T0, key=f"old{i}") for i in range(510)]
+    recent = w.message("ok", at=T0 + WEEK, key="recent")
+    unique = [w.message(f"unique text {i}", at=T0, key=f"u{i}") for i in range(100)]
+    now = T0 + WEEK + timedelta(hours=1)
+    triage(w, now)
+    chunk_all(w)
+    rules = {"chat_fixture": BodyRule(7)}
+
+    first = drop_processed_bodies(w.store, w.ctx, now, rules, limit=500)
+
+    assert first.events == 100 and first.bodies == 100  # one pass reaches every unique text
+    assert _bodies_left(w, unique) == 0
+    assert _bodies_left(w, [*oks, recent]) == 511  # the shared body waits for the recent sharer
+    assert drop_processed_bodies(w.store, w.ctx, now, rules, limit=500).bodies == 0
+    later = now + WEEK  # the recent message's grace ends: now the shared body goes
+    triage(w, later)
+    chunk_all(w)
+    assert drop_processed_bodies(w.store, w.ctx, later, rules, limit=500).events == 511
+    assert _bodies_left(w, [*oks, recent]) == 0
+
+
+def test_a_text_shared_by_more_messages_than_the_limit_is_still_dropped(w: MemWorld) -> None:
+    oks = [w.message("ok", at=T0, key=f"old{i}") for i in range(600)]
+    now = T0 + WEEK + timedelta(hours=1)
+    triage(w, now)
+    chunk_all(w)
+
+    report = drop_processed_bodies(w.store, w.ctx, now, {"chat_fixture": BodyRule(7)}, limit=500)
+
+    assert report.bodies == 1 and report.events == 600  # all sharers go together
+    assert _bodies_left(w, oks) == 0

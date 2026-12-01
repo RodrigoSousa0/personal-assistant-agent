@@ -267,6 +267,10 @@ def drop_processed_bodies(
 ) -> BodyDropReport:
     """Drop the text of processed messages older than their provider's grace period.
 
+    The due events are read without a row limit: a text that cannot go yet (a sharer is not due)
+    must not fill a window and starve the texts behind it. `limit` caps the events dropped per
+    pass, counted in whole texts so a text shared by more than `limit` messages still goes.
+
     `rules` maps a provider (`whatsapp`, `gmail`) to its `BodyRule`; a provider with no entry
     keeps its text (the calendar's events are read from their text). Selection and
     deletion share one transaction, so a message that is not processed cannot be caught by a
@@ -304,14 +308,13 @@ def drop_processed_bodies(
                 " WHERE e.owner_id = ? AND k.provider = ? AND e.retention = ?"
                 f" AND {skip_staged} AND e.observed_at <= ?"
                 f" AND {triaged} AND {chunked}"
-                " ORDER BY e.seq LIMIT ?",
+                " ORDER BY e.seq",
                 (
                     ctx.owner_id,
                     provider,
                     RetentionState.RETAINED.value,
                     *_STAGED_PREFIXES,
                     cutoff,
-                    limit,
                 ),
             ).fetchall()
             for row in rows:
@@ -334,14 +337,13 @@ def drop_processed_bodies(
                     " AND b.content_hash = e.content_hash"
                     " WHERE e.owner_id = ? AND k.provider = ? AND e.retention = ?"
                     f" AND {skip_staged} AND e.resource_id IN ({marks})"
-                    " ORDER BY e.seq LIMIT ?",
+                    " ORDER BY e.seq",
                     (
                         ctx.owner_id,
                         provider,
                         RetentionState.RETAINED.value,
                         *_STAGED_PREFIXES,
                         *part,
-                        limit,
                     ),
                 ).fetchall():
                     due.setdefault(row["content_hash"], set()).add(row["event_id"])
@@ -355,6 +357,8 @@ def drop_processed_bodies(
             )
         events = bodies = 0
         for digest, ready in due.items():
+            if events >= limit:
+                break  # a soft cap: a text goes with all its sharers, so a pass may pass it
             sharing = {
                 row["event_id"]
                 for row in conn.execute(
