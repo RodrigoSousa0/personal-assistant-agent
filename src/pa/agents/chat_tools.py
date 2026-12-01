@@ -610,7 +610,7 @@ def read_event(deps: ToolDeps, ref: str) -> EventRow:
         row = conn.execute(
             "SELECT e.provider_id, e.revision, e.resource_id, e.connection_id,"
             " (SELECT b.body FROM source_bodies b WHERE b.owner_id = e.owner_id"
-            "  AND b.content_hash = e.content_hash) AS body,"
+            "  AND b.content_hash = e.content_hash AND e.body_ref IS NOT 'dropped') AS body,"
             " s.start_utc, s.end_utc, s.organizer_is_owner, s.has_other_attendees"
             " FROM source_events e LEFT JOIN calendar_slots s ON s.owner_id = e.owner_id"
             " AND s.event_id = e.event_id WHERE e.owner_id = ? AND e.event_id = ?"

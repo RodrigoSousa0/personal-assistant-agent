@@ -283,7 +283,7 @@ class RunRepository:
                 " source_retractions r WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id)"
                 " AS retracted FROM source_events e"
                 " LEFT JOIN source_bodies b ON b.owner_id = e.owner_id AND"
-                " b.content_hash = e.content_hash"
+                " b.content_hash = e.content_hash AND e.body_ref IS NOT 'dropped'"
                 " WHERE e.owner_id = ? AND e.event_id = ?",
                 (ctx.owner_id, event.event_id),
             ).fetchone()

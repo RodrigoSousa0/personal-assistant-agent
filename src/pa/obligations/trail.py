@@ -736,7 +736,7 @@ _SOURCE_SQL = (
     " e.observed_at, e.anchor_json, e.resource_id, e.content_hash, c.provider,"
     " c.state AS connection_state,"
     " EXISTS (SELECT 1 FROM source_bodies b WHERE b.owner_id = e.owner_id"
-    "  AND b.content_hash = e.content_hash) AS has_body,"
+    "  AND b.content_hash = e.content_hash AND e.body_ref IS NOT 'dropped') AS has_body,"
     " EXISTS (SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
     "  AND r.event_id = e.event_id) AS retracted"
     " FROM source_events e JOIN connections c ON c.owner_id = e.owner_id"
@@ -844,8 +844,10 @@ def _text_state(
     try:
         event, _ = validate_evidence(conn, ctx, ref, publishing=False)
         body = conn.execute(
-            "SELECT body FROM source_bodies WHERE owner_id = ? AND content_hash = ?",
-            (ctx.owner_id, event.content_hash),
+            "SELECT b.body FROM source_events e JOIN source_bodies b"
+            " ON b.owner_id = e.owner_id AND b.content_hash = e.content_hash"
+            " WHERE e.owner_id = ? AND e.event_id = ? AND e.body_ref IS NOT 'dropped'",
+            (ctx.owner_id, event.event_id),
         ).fetchone()
         if body is None:
             return TextState.DROPPED, None

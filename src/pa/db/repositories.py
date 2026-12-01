@@ -742,7 +742,8 @@ class EventRepository:
             row = conn.execute(
                 "SELECT b.body FROM source_events e JOIN source_bodies b"
                 " ON b.owner_id = e.owner_id AND b.content_hash = e.content_hash"
-                " WHERE e.owner_id = ? AND e.event_id = ? AND e.retention = ?",
+                " WHERE e.owner_id = ? AND e.event_id = ? AND e.retention = ?"
+                " AND e.body_ref IS NOT 'dropped'",
                 (ctx.owner_id, event_id, RetentionState.RETAINED.value),
             ).fetchone()
         return None if row is None else row["body"]

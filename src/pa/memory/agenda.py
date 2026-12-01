@@ -39,7 +39,7 @@ _QUERY = (
     "SELECT s.event_id, s.start_utc, s.end_utc, s.all_day, s.status, s.source_zone,"  # noqa: S608 - constants only
     " s.start_date, s.end_date, s.organizer_is_owner, s.has_other_attendees,"
     " (SELECT b.body FROM source_bodies b WHERE b.owner_id = s.owner_id"
-    " AND b.content_hash = e.content_hash) AS body"
+    " AND b.content_hash = e.content_hash AND e.body_ref IS NOT 'dropped') AS body"
     + _VALID
     + " AND h.event_id = s.event_id AND e.retention = 'retained'"
     " AND NOT EXISTS (SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"

@@ -342,8 +342,10 @@ def _evidence(d: ViewDeps, obligation: Obligation, hidden: bool) -> list[dict[st
                 (d.ctx.owner_id, event.connection_id),
             ).fetchone()
             body = conn.execute(
-                "SELECT body FROM source_bodies WHERE owner_id = ? AND content_hash = ?",
-                (d.ctx.owner_id, event.content_hash),
+                "SELECT b.body FROM source_events e JOIN source_bodies b"
+                " ON b.owner_id = e.owner_id AND b.content_hash = e.content_hash"
+                " WHERE e.owner_id = ? AND e.event_id = ? AND e.body_ref IS NOT 'dropped'",
+                (d.ctx.owner_id, event.event_id),
             ).fetchone()
             quote: str | None = None
             if body is not None and not hidden:

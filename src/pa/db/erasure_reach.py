@@ -663,7 +663,7 @@ def _close(
             "SELECT b.content_hash FROM source_bodies b WHERE b.owner_id = ?"
             " AND NOT EXISTS (SELECT 1 FROM source_events e WHERE e.owner_id = b.owner_id"
             " AND e.content_hash = b.content_hash AND e.retention = 'retained'"
-            " AND e.connection_id <> ?)",
+            " AND e.body_ref IS NOT 'dropped' AND e.connection_id <> ?)",
             (owner, connection_id),
         ):
             out[ErasureStore.MESSAGE_TEXTS].add((row["content_hash"],))
@@ -674,7 +674,7 @@ def _close(
             " AND b.content_hash = c.content_hash) AND EXISTS ("
             " SELECT 1 FROM source_events e WHERE e.owner_id = c.owner_id"
             " AND e.content_hash = c.content_hash AND e.retention = 'retained'"
-            " AND e.connection_id <> ?)",
+            " AND e.body_ref IS NOT 'dropped' AND e.connection_id <> ?)",
             (owner, connection_id, connection_id),
         ):
             kept[KeptReason.SHARED_TEXT].add((row["content_hash"],))

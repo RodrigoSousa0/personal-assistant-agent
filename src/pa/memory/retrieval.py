@@ -53,6 +53,7 @@ _SOURCE_ROWS = (
     " FROM source_events e JOIN connections c ON c.owner_id=e.owner_id "
     "AND c.connection_id=e.connection_id "
     "LEFT JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash "
+    "AND e.body_ref IS NOT 'dropped' "
     "LEFT JOIN retrieval_documents d ON d.owner_id=e.owner_id AND d.event_seq=e.seq "
 )
 _CONNECTIONS = TypeAdapter(SelectedConnections)

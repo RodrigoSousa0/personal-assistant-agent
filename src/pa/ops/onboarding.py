@@ -187,7 +187,7 @@ def _alias_evidence(
             " JOIN connections c ON c.owner_id=e.owner_id AND c.connection_id=e.connection_id"
             " JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
             " WHERE e.owner_id=? AND e.connection_id=? AND e.author_handle=?"
-            " AND e.retention='retained' AND c.state='active'"
+            " AND e.retention='retained' AND e.body_ref IS NOT 'dropped' AND c.state='active'"
             " AND NOT EXISTS (SELECT 1 FROM source_retractions r"
             " WHERE r.owner_id=e.owner_id AND r.event_id=e.event_id)"
             " AND c.generation=e.connection_generation"

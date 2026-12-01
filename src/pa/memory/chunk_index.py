@@ -147,7 +147,8 @@ RETRACTED_EVENT = (
 )
 
 _ELIGIBLE_EVENT = (
-    "e.retention='retained' AND k.state='active' AND k.generation=e.connection_generation "
+    "e.retention='retained' AND e.body_ref IS NOT 'dropped' AND k.state='active' "
+    "AND k.generation=e.connection_generation "
     "AND k.provider_principal=e.provider_principal AND e.provider_id NOT GLOB ? "
     "AND e.event_kind<>'delete' AND " + RETRACTED_EVENT
 )
