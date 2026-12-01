@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
@@ -15,13 +14,11 @@ from pa.action_workflows.runner import RunStatus
 from pa.action_workflows.store import ActionWorkflowStore, WorkflowSignal
 from pa.action_workflows.traces import SqliteActionTraceStore
 from pa.core.action_workflows import (
-    ActionTrace,
     ActionWorkflow,
     ActionWorkflowState,
     ActivationVia,
     EffectClass,
     SignalKind,
-    SkipReason,
     StoredActionWorkflow,
 )
 from pa.core.clock import Clock
@@ -29,19 +26,6 @@ from pa.core.models import OwnerInterface, TrustedContext
 from tests.action_workflow_support import World, reads_workflow
 
 S = ActionWorkflowState
-
-
-class SkippingTraces(SqliteActionTraceStore):
-    """The one extra read `signals.SkippedTraces` asks of a trace store (D7.6b adds it for real)."""
-
-    def skipped(self, ctx: TrustedContext, reason: SkipReason) -> tuple[ActionTrace, ...]:
-        with self._store.db.reader() as conn:
-            rows: Sequence[sqlite3.Row] = conn.execute(
-                "SELECT trace_json FROM action_traces WHERE owner_id = ? AND status = 'skipped'"
-                " AND skip_reason = ? ORDER BY at, trace_id",
-                (ctx.owner_id, reason.value),
-            ).fetchall()
-        return tuple(ActionTrace.model_validate_json(r["trace_json"]) for r in rows)
 
 
 class SpyOffers:
@@ -105,7 +89,6 @@ def make_deps(
 class UpkeepWorld(World):
     def __init__(self, folder: Path) -> None:
         super().__init__(folder)
-        self.traces = SkippingTraces(self.store, self.clock)
         self.lifecycle = StoreLifecycle(self.workflows, NullWorkflowIndex())
         self.offers = SpyOffers()
 
@@ -177,25 +160,6 @@ class UpkeepWorld(World):
                 turn_id=turn,
             ),
         )
-
-    def history_row(self, wf: ActionWorkflow, op: str, actor: str, reason: str) -> None:
-        """A row another slice writes (D7.6c's Undo), put in by hand."""
-        from pa.db.codec import to_text
-
-        with self.store.writer.transaction() as conn:
-            conn.execute(
-                "INSERT INTO action_workflow_history (owner_id, workflow_id, version, op, actor,"
-                " reason_code, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    self.ctx.owner_id,
-                    wf.workflow_id,
-                    wf.version,
-                    op,
-                    actor,
-                    reason,
-                    to_text(self.clock.now()),
-                ),
-            )
 
     def rows(self, sql: str) -> list[sqlite3.Row]:
         with self.store.db.reader() as conn:

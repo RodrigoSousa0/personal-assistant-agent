@@ -59,6 +59,16 @@ class ActionTraceStore(Protocol):
         """Settle a pending trace once: False when it is gone or already settled."""
         ...
 
+    def skipped(
+        self, ctx: TrustedContext, reason: SkipReason, limit: int = MAX_PENDING_LIMIT
+    ) -> tuple[ActionTrace, ...]:
+        """The newest traces settled as skipped for `reason`, at most `limit` (D7.6e)."""
+        ...
+
+    def prune_settled(self, ctx: TrustedContext, before: datetime) -> int:
+        """Delete settled traces older than `before` with their derivation rows (D7.6e)."""
+        ...
+
 
 def _require_trusted(ctx: TrustedContext) -> None:
     if not isinstance(ctx, TrustedContext):
@@ -194,6 +204,18 @@ class SqliteActionTraceStore:
                 ),
             )
         return done.rowcount == 1
+
+    def skipped(
+        self, ctx: TrustedContext, reason: SkipReason, limit: int = MAX_PENDING_LIMIT
+    ) -> tuple[ActionTrace, ...]:
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            rows: Sequence[sqlite3.Row] = conn.execute(
+                "SELECT trace_json FROM action_traces WHERE owner_id = ? AND status = 'skipped'"
+                " AND skip_reason = ? ORDER BY at DESC, trace_id LIMIT ?",
+                (ctx.owner_id, reason.value, max(1, min(limit, MAX_PENDING_LIMIT))),
+            ).fetchall()
+        return tuple(ActionTrace.model_validate_json(r["trace_json"]) for r in rows)
 
     def prune_settled(self, ctx: TrustedContext, before: datetime) -> int:
         """Delete traces that are no longer pending and are older than `before`, with their

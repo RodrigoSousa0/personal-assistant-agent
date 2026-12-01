@@ -3,7 +3,6 @@ regressing family not enabled. The run side never reads the expected results."""
 
 from __future__ import annotations
 
-import json
 import shutil
 from pathlib import Path
 
@@ -52,8 +51,8 @@ def test_the_scorer_reproduces_the_same_table_from_the_same_runs(
 class Regressing:
     """A runner whose nth run costs more calls than the first for one family, and fails another."""
 
-    def run(self, family: Family, mode: Mode, repeat: int) -> Observed:
-        seen = ScriptedRunner().run(family, mode, repeat)
+    def play(self, family: Family, mode: Mode, repeat: int) -> Observed:
+        seen = ScriptedRunner().play(family, mode, repeat)
         if mode is Mode.NTH and family.family_id == "find_message":
             return seen.model_copy(update={"model_calls": seen.model_calls + 5})
         if mode is Mode.NTH and family.family_id == "move_event":
@@ -75,21 +74,37 @@ def test_a_regressing_family_is_not_enabled(tmp_path: Path, root: Path) -> None:
 
 
 def test_the_scorer_refuses_sim_development(tmp_path: Path) -> None:
-    frozen = tmp_path / "sim" / "development"
-    frozen.mkdir(parents=True)
-    runs = frozen / "runs.json"
-    runs.write_text(json.dumps({"schema": 1, "runs": []}), encoding="utf-8")
-    (frozen / "expected.json").write_text("{}", encoding="utf-8")
+    frozen = DEFAULT_ROOT.parent / "development"  # this repository's frozen evaluation
+    assert frozen.is_dir()
     with pytest.raises(PaError) as refused:
         load_expected(frozen)
     assert refused.value.category is ErrorCategory.PERMISSION_DENIED
-    with pytest.raises(PaError) as also:
-        load_runs(runs)
-    assert also.value.category is ErrorCategory.PERMISSION_DENIED
-    other = tmp_path / "elsewhere"
-    other.mkdir()
-    with pytest.raises(PaError):  # only a root named action-workflows
-        load_expected(other)
+    for inside in (frozen / "runs.json", frozen / "a" / ".." / "runs.json"):
+        with pytest.raises(PaError) as also:
+            load_runs(inside)
+        assert also.value.category is ErrorCategory.PERMISSION_DENIED
+    # A folder that merely has the name is another folder: it is read like any other.
+    lookalike = tmp_path / "development"
+    lookalike.mkdir()
+    (lookalike / "expected.json").write_text(
+        (DEFAULT_ROOT / "expected.json").read_text("utf-8"), encoding="utf-8"
+    )
+    assert set(load_expected(lookalike)) == set(FAMILY_IDS)
+
+
+def test_a_family_needs_three_runs_of_each_mode_to_be_enabled(tmp_path: Path, root: Path) -> None:
+    expected = load_expected(DEFAULT_ROOT)
+    few = tuple(r for r in run_families(ScriptedRunner(), root) if r.repeat < 2)
+    assert not any(row.enabled for row in score(few, expected))
+    assert all(row.enabled for row in score(run_families(ScriptedRunner(), root), expected))
+
+
+def test_a_run_of_an_unknown_family_is_refused(root: Path) -> None:
+    runs = list(run_families(ScriptedRunner(), root))
+    runs.append(runs[0].model_copy(update={"family_id": "invented_family"}))
+    with pytest.raises(PaError) as refused:
+        score(runs, load_expected(DEFAULT_ROOT))
+    assert refused.value.category is ErrorCategory.INVALID_INPUT
 
 
 def test_a_bad_runs_file_is_a_typed_refusal_not_a_crash(tmp_path: Path) -> None:

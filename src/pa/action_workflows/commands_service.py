@@ -65,6 +65,7 @@ class Verb(StrEnum):
     """The verbs of the router's `WorkflowsAction`, by value (a test keeps the two equal)."""
 
     LIST = "list"
+    ALL = "all"
     DETAIL = "detail"
     OFF = "off"
     ON = "on"
@@ -73,7 +74,8 @@ class Verb(StrEnum):
     UNPIN = "unpin"
 
 
-READS = (Verb.LIST, Verb.DETAIL)
+MAX_LISTED = 20  # entries one reply shows; the rest is one count line
+_ORDER = (_S.ACTIVE, _S.CHECKED, _S.DRAFT, _S.OFF, _S.STALE, _S.ARCHIVED)
 # One sentence for an unknown name, another owner's workflow and a wrong state, so the refusal
 # tells nobody which of the three it was.
 REFUSED = "✗ No workflow of that name, or it cannot be changed that way."
@@ -175,8 +177,8 @@ class WorkflowCommands:
             verb = Verb(action)
         except ValueError:
             raise PaError(ErrorCategory.INVALID_INPUT, "not a workflows command") from None
-        if verb is Verb.LIST:
-            return WorkflowsReply(self.render(ctx))
+        if verb in (Verb.LIST, Verb.ALL):
+            return WorkflowsReply(self.render(ctx, archived=verb is Verb.ALL))
         if verb is Verb.DETAIL:
             return self.detail(ctx, argument)
         if not writes:
@@ -271,7 +273,9 @@ class WorkflowCommands:
         if found.state not in (_S.OFF, _S.STALE, _S.CHECKED):
             return WorkflowsReply(REFUSED, refused=True)
         if wf.effect_class is EffectClass.READS:
-            self._lifecycle.activate(ctx, found, ActivationVia.OWNER_COMMAND)
+            self._lifecycle.activate(
+                ctx, found, ActivationVia.OWNER_COMMAND, expected_hash=found.payload_hash
+            )
             return WorkflowsReply(f"✓ {name} is on. /workflows off {name} turns it off.")
         offered = self._offers.offer_switch_on(ctx, found, interface, resource_id)
         if offered.status is not OfferStatus.HELD:
@@ -280,18 +284,26 @@ class WorkflowCommands:
 
     # --- the views -------------------------------------------------------------------------
 
-    def render(self, ctx: TrustedContext) -> str:
-        visible = self._visible(ctx)
+    def render(self, ctx: TrustedContext, *, archived: bool = False) -> str:
+        """The list, live ones first and at most `MAX_LISTED`, then a count of the rest. The
+        archived ones are left out unless `archived` (`/workflows all`)."""
+        everything = self._visible(ctx)
+        visible = sorted(
+            (c for c in everything if archived or c.state is not _S.ARCHIVED),
+            key=lambda c: (_ORDER.index(c.state), c.workflow.name, c.workflow.workflow_id),
+        )
+        hidden = len(everything) - len(visible)
+        shown = visible[:MAX_LISTED]
         open_reviews = {r.workflow_id for r in self._store.reviews(ctx)}
-        on = sum(c.state is _S.ACTIVE for c in visible)
+        on = sum(c.state is _S.ACTIVE for c in everything)
         lines = [
             "Workflows · routines John AI learned from what you asked",
             "",
-            f"✓ {len(visible)} learned, {on} on. One that changes things asks for your "
+            f"✓ {len(everything)} learned, {on} on. One that changes things asks for your "
             "confirmation before it switches on.",
             "",
         ]
-        for c in visible:
+        for c in shown:
             wf = c.workflow
             parts = [_clean(wf.name), wf.effect_class.value, c.state.value]
             if c.pinned:
@@ -306,6 +318,10 @@ class WorkflowCommands:
             lines.append("  " + " · ".join(parts))
         if not visible:
             lines.append("  none yet: John AI learns one when you do the same thing twice")
+        if len(visible) > len(shown):
+            lines.append(f"  and {len(visible) - len(shown)} more; /workflows <name> shows one")
+        if hidden:
+            lines.append(f"  {hidden} archived: /workflows all lists them")
         lines += [
             "",
             "/workflows <name> shows one; /workflows off|on|delete|pin|unpin <name> changes it.",

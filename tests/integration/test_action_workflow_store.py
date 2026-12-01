@@ -113,16 +113,51 @@ def test_the_sql_state_table_equals_the_python_table(world: World) -> None:
         assert legal == (new in LEGAL_TRANSITIONS[old]), (old, new)
 
 
-def test_store_refuses_a_second_draft_of_a_shape_in_any_state(world: World) -> None:
+def test_store_refuses_a_second_draft_of_a_shape_while_it_is_live_or_just_rejected(
+    world: World,
+) -> None:
     wf = reads_workflow()
     world.draft(wf)
     again = reads_workflow(workflow_id="aw_again", trace_id="atr_again")
-    for state in (S.DRAFT, S.REJECTED):
-        with pytest.raises(ShapeRefused) as refused:
-            world.draft(again)
-        assert refused.value.status is ShapeStatus.EXISTS
-        if state is S.DRAFT:
-            move(world, wf, S.REJECTED)
+    with pytest.raises(ShapeRefused) as live:
+        world.draft(again)  # a draft is a live row: the shape exists
+    assert live.value.status is ShapeStatus.EXISTS
+    move(world, wf, S.REJECTED)
+    with pytest.raises(ShapeRefused) as rejected:
+        world.draft(again)  # a rejected one holds the shape for 30 days, like a removed one
+    assert rejected.value.status is ShapeStatus.REMOVED_RECENTLY
+
+
+def test_a_draft_the_curator_rejected_can_be_drafted_again_after_30_days(world: World) -> None:
+    wf = reads_workflow()
+    world.draft(wf)
+    world.workflows.set_state(
+        world.ctx, wf.workflow_id, 1, S.REJECTED, world.hash_of(wf), reason="unchecked"
+    )
+    again = reads_workflow(workflow_id="aw_again", trace_id="atr_again")
+    world.clock.advance(timedelta(days=29))
+    assert world.workflows.shape_status(world.ctx, again.shape_hash) is ShapeStatus.REMOVED_RECENTLY
+    world.clock.advance(timedelta(days=2))
+    assert world.workflows.shape_status(world.ctx, again.shape_hash) is ShapeStatus.NEW
+    assert world.draft(again, event="evt_2").state is S.DRAFT
+
+
+def test_a_superseded_shape_is_taken_for_30_days_only(world: World) -> None:
+    wf = reads_workflow()
+    world.draft(wf)
+    move(world, wf, S.CHECKED)
+    move(world, wf, S.ACTIVE, ActivationVia.AUTO_READS)
+    fix = wf.model_copy(
+        update={"version": 2, "parent_version": 1, "shape_hash": "sha256:" + "7" * 64}
+    )
+    stored = world.workflows.new_version(world.ctx, fix, 1, ["event:evt_1"])
+    world.workflows.set_state(world.ctx, "aw_one", 2, S.CHECKED, stored.payload_hash)
+    world.workflows.set_state(
+        world.ctx, "aw_one", 2, S.ACTIVE, stored.payload_hash, ActivationVia.AUTO_READS
+    )
+    assert world.workflows.shape_status(world.ctx, wf.shape_hash) is ShapeStatus.REMOVED_RECENTLY
+    world.clock.advance(timedelta(days=31))
+    assert world.workflows.shape_status(world.ctx, wf.shape_hash) is ShapeStatus.NEW
 
 
 def test_store_refuses_a_shape_removed_under_30_days_ago_and_allows_it_later(

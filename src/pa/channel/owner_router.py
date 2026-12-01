@@ -215,6 +215,7 @@ _WORKFLOWS = re.compile(r"/workflows")
 
 class WorkflowsAction(StrEnum):
     LIST = "list"  # /workflows
+    ALL = "all"  # /workflows all: with the archived ones
     DETAIL = "detail"  # /workflows <name>
     OFF = "off"  # /workflows off <name>
     ON = "on"  # /workflows on <name>
@@ -226,6 +227,7 @@ class WorkflowsAction(StrEnum):
 _WORKFLOW_NAME = r"[A-Za-z0-9_.-]{1,64}"
 _WORKFLOWS_GRAMMAR: tuple[tuple[WorkflowsAction, re.Pattern[str]], ...] = (
     (WorkflowsAction.LIST, _WORKFLOWS),
+    (WorkflowsAction.ALL, re.compile(r"/workflows all")),
     *(
         (verb, re.compile(rf"/workflows {verb.value} (?P<argument>{_WORKFLOW_NAME})"))
         for verb in (
@@ -238,7 +240,9 @@ _WORKFLOWS_GRAMMAR: tuple[tuple[WorkflowsAction, re.Pattern[str]], ...] = (
     ),
     (
         WorkflowsAction.DETAIL,
-        re.compile(rf"/workflows (?!(?:off|on|delete|pin|unpin)$)(?P<argument>{_WORKFLOW_NAME})"),
+        re.compile(
+            rf"/workflows (?!(?:all|off|on|delete|pin|unpin)$)(?P<argument>{_WORKFLOW_NAME})"
+        ),
     ),
 )
 

@@ -133,18 +133,58 @@ def test_curator_a_second_sweep_inside_24_hours_does_nothing(world: UpkeepWorld)
     assert world.state(second) is S.STALE
 
 
-def test_curator_dst(world: UpkeepWorld) -> None:
+@pytest.mark.parametrize(
+    ("minutes_before", "moved", "state"),
+    [(1, 0, S.ACTIVE), (0, 1, S.STALE)],
+)
+def test_curator_dst(world: UpkeepWorld, minutes_before: int, moved: int, state: S) -> None:
     """Used at 25 Oct 2026 02:30 Brussels the second time (01:30 UTC, after the clocks go back):
-    stale exactly 30 days later in UTC, not an hour off."""
+    stale exactly 30 days later in UTC, not an hour off. One minute short, it is not."""
     used = datetime(2026, 10, 25, 1, 30, tzinfo=UTC)
     world.clock.set_wall(used)
     wf = reads_workflow()
     world.active(wf)
-    world.clock.set_wall(used + timedelta(days=30) - timedelta(minutes=1))
+    world.clock.set_wall(used + timedelta(days=30) - timedelta(minutes=minutes_before))
+    assert curate(world.deps()) == moved
+    assert world.state(wf) is state
+
+
+def test_curator_a_sweep_that_moved_nothing_is_still_not_repeated_inside_24_hours(
+    world: UpkeepWorld,
+) -> None:
+    """No history row marks a sweep that moved nothing, so the sweep itself is remembered."""
+    wf = reads_workflow()
+    world.active(wf)
+    days(world, 29.9)
+    assert curate(world.deps()) == 0  # nothing to move; no row written
+    assert world.count("action_workflow_history") == 3  # create, check, activate: no sweep row
+    days(world, 0.2)  # now 30.1 days unused, but the sweep was 0.2 days ago
     assert curate(world.deps()) == 0
-    world.clock.set_wall(used + timedelta(days=30))
+    assert world.state(wf) is S.ACTIVE
+    days(world, 1)
     assert curate(world.deps()) == 1
     assert world.state(wf) is S.STALE
+
+
+def test_curator_prune_waits_for_the_same_daily_sweep(world: UpkeepWorld) -> None:
+    from tests.action_workflow_support import trace_of
+
+    from pa.core.action_workflows import SkipReason, TraceStatus
+
+    def settled(trace_id: str) -> None:
+        assert world.traces.record(world.ctx, trace_of(trace_id, f"t_{trace_id}", event=trace_id))
+        assert world.traces.mark(world.ctx, trace_id, TraceStatus.SKIPPED, SkipReason.DAILY_CAP)
+
+    settled("atr_p")
+    days(world, 31)
+    assert curate(world.deps()) == 1  # the sweep prunes the settled trace past its 30 days
+    assert world.traces.get(world.ctx, "atr_p") is None
+    settled("atr_q")  # also old: its `at` is the fixture's, 31 days back
+    assert curate(world.deps()) == 0  # inside the same day: no sweep, so no prune
+    assert world.traces.get(world.ctx, "atr_q") is not None
+    days(world, 1.1)
+    assert curate(world.deps()) == 1
+    assert world.traces.get(world.ctx, "atr_q") is None
 
 
 def test_curator_an_unanswered_checked_workflow_is_retired_after_30_days(

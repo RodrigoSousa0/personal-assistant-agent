@@ -2,12 +2,14 @@
 
 It reads `runs.json` (what the run process observed) and `expected.json` (what a correct run
 looks like) and prints one row per family: first run against nth run, the wrong-workflow rate and
-the drafts. It never runs a model and never opens the network. It reads only a root named
-`action-workflows`, never `sim/development` or anything under a folder of that name: the frozen
-evaluation and its gold stay with `john eval score` (AD-35 section 11.6).
+the drafts. It never runs a model and never opens the network. It never reads this repository's
+`sim/development` (the resolved path, or anything under it): the frozen evaluation and its gold
+stay with `john eval score` (AD-35 section 11.6). A run of a family the expected file does not know
+is refused, not skipped.
 
-A family is enabled only when its nth run does not regress the first: the success rate is not
-lower and the median model calls are not higher, and the nth run succeeds at least once.
+A family is enabled only when it has at least `MIN_RUNS` runs of each mode and its nth run does not
+regress the first: the success rate is not lower and the median model calls are not higher, and the
+nth run succeeds at least once.
 """
 
 from __future__ import annotations
@@ -23,8 +25,8 @@ from pydantic import BaseModel, ConfigDict
 from pa.action_workflows.eval_families import DEFAULT_ROOT, SCHEMA, Mode, Observed
 from pa.core.results import ErrorCategory, PaError
 
-FROZEN = "development"
-ROOT_NAME = "action-workflows"
+FROZEN_ROOT = (DEFAULT_ROOT.parent / "development").resolve()
+MIN_RUNS = 3
 
 
 class Expected(BaseModel):
@@ -57,8 +59,8 @@ class FamilyRow:
 
 def _refuse_frozen(path: Path) -> Path:
     resolved = path.resolve()
-    if FROZEN in resolved.parts or (resolved.is_dir() and resolved.name != ROOT_NAME):
-        raise PaError(ErrorCategory.PERMISSION_DENIED, "the scorer reads only sim/action-workflows")
+    if resolved == FROZEN_ROOT or FROZEN_ROOT in resolved.parents:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "the scorer never reads sim/development")
     return resolved
 
 
@@ -96,6 +98,9 @@ def _row(runs: Sequence[Observed], expected: Expected) -> ModeRow:
 
 
 def score(runs: Sequence[Observed], expected: Mapping[str, Expected]) -> tuple[FamilyRow, ...]:
+    unknown = {r.family_id for r in runs} - expected.keys()
+    if unknown:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the runs name a family that is not expected")
     rows: list[FamilyRow] = []
     for family_id in sorted(expected):
         mine = [r for r in runs if r.family_id == family_id]
@@ -104,8 +109,8 @@ def score(runs: Sequence[Observed], expected: Mapping[str, Expected]) -> tuple[F
         nth = _row(nth_runs, expected[family_id])
         wrong = sum(r.workflow != expected[family_id].workflow for r in nth_runs)
         enabled = (
-            first.runs > 0
-            and nth.runs > 0
+            first.runs >= MIN_RUNS
+            and nth.runs >= MIN_RUNS
             and nth.successes > 0
             and nth.successes * first.runs >= first.successes * nth.runs  # the rates, no division
             and nth.calls <= first.calls

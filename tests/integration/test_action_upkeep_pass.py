@@ -165,3 +165,41 @@ async def test_upkeep_after_erasure(erasable: World) -> None:
     )  # the table takes it (no foreign key), but no review opens from a workflow with no row
     await upkeep_pass(deps)
     assert workflows.reviews(ctx, open_only=False) == ()
+
+
+def test_the_real_trace_store_lists_skipped_traces_by_reason_for_one_owner_bounded(
+    world: UpkeepWorld,
+) -> None:
+    from tests.action_workflow_support import OTHER, ctx_of
+
+    for n in range(5):
+        assert world.traces.record(world.ctx, trace_of(f"atr_s{n}", f"turn_s{n}", event=f"e{n}"))
+        reason = SkipReason.DUPLICATE_SHAPE if n < 4 else SkipReason.DAILY_CAP
+        assert world.traces.mark(world.ctx, f"atr_s{n}", TraceStatus.SKIPPED, reason)
+    pending = trace_of("atr_pending", "turn_pending", event="ep")
+    assert world.traces.record(world.ctx, pending)  # not settled: never listed
+    assert world.traces.record(ctx_of(OTHER), trace_of("atr_o", "turn_o", event="eo"))
+    assert world.traces.mark(
+        ctx_of(OTHER), "atr_o", TraceStatus.SKIPPED, SkipReason.DUPLICATE_SHAPE
+    )
+
+    found = world.traces.skipped(world.ctx, SkipReason.DUPLICATE_SHAPE)
+    assert {t.trace_id for t in found} == {f"atr_s{n}" for n in range(4)}  # not the cap, not theirs
+    assert len(world.traces.skipped(world.ctx, SkipReason.DUPLICATE_SHAPE, limit=2)) == 2
+    assert len(world.traces.skipped(world.ctx, SkipReason.DUPLICATE_SHAPE, limit=10**6)) == 4
+
+
+async def test_done_without_is_derived_in_production_through_the_real_store(
+    world: UpkeepWorld,
+) -> None:
+    from pa.core.action_workflows import SignalKind
+
+    wf = reads_workflow()
+    world.active(wf)
+    assert world.traces.record(world.ctx, trace_of("atr_dw", "turn_dw", event="edw"))
+    assert world.traces.mark(
+        world.ctx, "atr_dw", TraceStatus.SKIPPED, SkipReason.DUPLICATE_SHAPE, wf.shape_hash
+    )
+    await upkeep_pass(world.deps())
+    kinds = [s.kind for s in world.workflows.signals(world.ctx, wf.workflow_id)]
+    assert kinds == [SignalKind.DONE_WITHOUT]

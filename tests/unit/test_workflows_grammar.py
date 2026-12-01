@@ -20,6 +20,7 @@ def parse(text: str) -> tuple[WorkflowsAction, str] | None:
     ("text", "expected"),
     [
         ("/workflows", (WorkflowsAction.LIST, "")),
+        ("/workflows all", (WorkflowsAction.ALL, "")),
         ("/workflows what-is-on", (WorkflowsAction.DETAIL, "what-is-on")),
         ("/workflows aw_one", (WorkflowsAction.DETAIL, "aw_one")),
         ("/workflows off what-is-on", (WorkflowsAction.OFF, "what-is-on")),

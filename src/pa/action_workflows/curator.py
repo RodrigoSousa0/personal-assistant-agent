@@ -1,13 +1,16 @@
 """The daily curator of action workflows (AD-35 section 3.7; D7.6e). Code only, never a model.
 
 It stales what is unused, archives what stays unused, caps the live ones, retires offers nobody
-answered and drafts nobody checked. It never deletes a row and never touches a pinned workflow.
-The legal moves are `LEGAL_TRANSITIONS`: a live workflow cannot be archived in one move, so it goes
-`stale` first, and a `checked` one can only be removed (its row and history stay), not archived.
+answered and drafts nobody checked, and prunes settled traces. It never deletes a workflow row and
+never touches a pinned workflow. The legal moves are `LEGAL_TRANSITIONS`: a live workflow cannot be
+archived in one move, so it goes `stale` first, and a `checked` one can only be removed (its row and
+history stay), not archived.
 
-The only memory of a sweep is the history row each move writes (actor `curator`), so a restarted
-process waits out the same 24 hours. A sweep that moves nothing leaves no row, and is cheap.
-The thresholds are unmeasured defaults (AD-35 3.7).
+A sweep runs when the last one is over 24 hours old. The last one is the newer of two marks: the
+process's own memory of its last sweep (so a sweep that moved nothing, which writes no row, is still
+not repeated), and the newest history row written by the curator (so a restarted process waits out
+the same day after a sweep that moved something). A restart after a sweep that moved nothing runs
+one more idempotent sweep. The thresholds are unmeasured defaults (AD-35 3.7).
 """
 
 from __future__ import annotations
@@ -15,16 +18,16 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING
+from weakref import WeakKeyDictionary
 
-from pa.action_workflows.signals import by_workflow
+from pa.action_workflows.store import ActionWorkflowStore
 from pa.core.action_workflows import (
     ActionWorkflowState,
     HistoryActor,
     HistoryOp,
     StoredActionWorkflow,
 )
-from pa.core.models import TrustedContext
 from pa.core.results import PaError
 
 if TYPE_CHECKING:
@@ -32,6 +35,9 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 _S = ActionWorkflowState
+# Rows the curator can still move; archived, removed, rejected and superseded ones are left alone.
+_SWEPT_STATES = (_S.DRAFT, _S.CHECKED, _S.ACTIVE, _S.STALE, _S.OFF)
+_LAST_SWEEP: WeakKeyDictionary[ActionWorkflowStore, datetime] = WeakKeyDictionary()
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,33 +51,27 @@ class CuratorPolicy:
     trace_keep_days: int = 30
 
 
-@runtime_checkable
-class PrunableTraces(Protocol):
-    def prune_settled(self, ctx: TrustedContext, before: datetime) -> int: ...
-
-
-def prune_traces(deps: IdleDeps, policy: CuratorPolicy = CuratorPolicy()) -> int:  # noqa: B008
-    """Delete settled traces past their keep time, with their derivation rows. A pending trace
-    is the draft pass's work and stays."""
-    if not isinstance(deps.traces, PrunableTraces):
-        return 0
-    before = deps.clock.now() - timedelta(days=policy.trace_keep_days)
-    return deps.traces.prune_settled(deps.ctx, before)
-
-
 def last_used(stored: StoredActionWorkflow) -> datetime:
     """`max(last_used_at, activated_at)`; a never-activated row falls back to its creation."""
     return max(t for t in (stored.last_used_at, stored.activated_at, stored.created_at) if t)
 
 
 def curate(deps: IdleDeps, policy: CuratorPolicy = CuratorPolicy()) -> int:  # noqa: B008 - frozen
-    """One sweep, if the last one is over a day old; the number of workflows moved."""
+    """One sweep (and the trace prune with it), if the last one is over a day old; the number of
+    rows moved or pruned."""
     ctx, store, now = deps.ctx, deps.store, deps.clock.now()
-    rows = store.list(ctx)
-    history = {wid: store.history(ctx, wid) for wid in by_workflow(rows)}
-    swept = [h.at for rows_ in history.values() for h in rows_ if h.actor is HistoryActor.CURATOR]
-    if swept and now - max(swept) < timedelta(hours=policy.sweep_hours):
+    marks = (_LAST_SWEEP.get(store), store.last_actor_at(ctx, HistoryActor.CURATOR))
+    last = max((t for t in marks if t is not None), default=None)
+    if last is not None and now - last < timedelta(hours=policy.sweep_hours):
         return 0
+    moved = _sweep(deps, policy)
+    moved += deps.traces.prune_settled(ctx, now - timedelta(days=policy.trace_keep_days))
+    _LAST_SWEEP[store] = now
+    return moved
+
+
+def _sweep(deps: IdleDeps, policy: CuratorPolicy) -> int:
+    ctx, store, now = deps.ctx, deps.store, deps.clock.now()
 
     def move(
         stored: StoredActionWorkflow, to: ActionWorkflowState, reason: str
@@ -89,8 +89,7 @@ def curate(deps: IdleDeps, policy: CuratorPolicy = CuratorPolicy()) -> int:  # n
         except PaError as exc:  # it moved meanwhile: leave it to the next sweep
             _LOG.info("curator move skipped (%s)", exc.category.value)
             return None
-        if to is not _S.ARCHIVED:  # an archive goes through the lifecycle, which drops the index
-            _drop_from_index(deps, stored)
+        _drop_from_index(deps, stored)
         return done
 
     def retire(stored: StoredActionWorkflow, reason: str) -> bool:
@@ -99,40 +98,28 @@ def curate(deps: IdleDeps, policy: CuratorPolicy = CuratorPolicy()) -> int:  # n
         if staled is None:
             return False
         if reason == "over_cap" or now - last_used(staled) >= timedelta(days=policy.archive_days):
-            try:
-                deps.lifecycle.archive(
-                    ctx, staled.workflow.workflow_id, staled.workflow.version, HistoryActor.CURATOR
-                )
-            except PaError:
-                return False
+            return _archive(deps, staled)
         return True
 
     moved = 0
+    rows = store.list(ctx, _SWEPT_STATES)
     for stored in rows:
         age = now - stored.created_at
         if stored.state is _S.DRAFT and age >= timedelta(days=policy.unchecked_days):
             moved += move(stored, _S.REJECTED, "unchecked") is not None
         elif stored.state is _S.CHECKED:
-            checked = max(
-                (
-                    h.at
-                    for h in history[stored.workflow.workflow_id]
-                    if h.version == stored.workflow.version
-                    and h.op in (HistoryOp.CHECK, HistoryOp.RESTORE)
-                ),
-                default=stored.created_at,
-            )
-            if now - checked >= timedelta(days=policy.unanswered_days):
+            if now - _checked_at(deps, stored) >= timedelta(days=policy.unanswered_days):
                 moved += move(stored, _S.REMOVED, "unanswered") is not None
         elif stored.state in (_S.ACTIVE, _S.STALE, _S.OFF) and not stored.pinned:
             idle = now - last_used(stored)
             if stored.state is _S.ACTIVE and idle >= timedelta(days=policy.stale_days):
-                moved += retire(stored, "unused_30d")
+                moved += retire(stored, "unused_stale")
             elif stored.state is not _S.ACTIVE and idle >= timedelta(days=policy.archive_days):
-                if stored.state is _S.STALE:
-                    moved += retire(stored, "unused_90d")
-                else:
-                    moved += _archive(deps, stored)
+                moved += (
+                    retire(stored, "unused_archive")
+                    if stored.state is _S.STALE
+                    else _archive(deps, stored)
+                )
 
     live = store.list_active(ctx)
     excess = len(live) - policy.max_active
@@ -143,6 +130,19 @@ def curate(deps: IdleDeps, policy: CuratorPolicy = CuratorPolicy()) -> int:  # n
         )
         moved += sum(retire(v, "over_cap") for v in oldest[:excess])
     return moved
+
+
+def _checked_at(deps: IdleDeps, stored: StoredActionWorkflow) -> datetime:
+    """When this version was last checked or restored: only a `checked` row needs its history."""
+    rows = deps.store.history(deps.ctx, stored.workflow.workflow_id)
+    return max(
+        (
+            h.at
+            for h in rows
+            if h.version == stored.workflow.version and h.op in (HistoryOp.CHECK, HistoryOp.RESTORE)
+        ),
+        default=stored.created_at,
+    )
 
 
 def _archive(deps: IdleDeps, stored: StoredActionWorkflow) -> bool:

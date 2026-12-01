@@ -186,6 +186,7 @@ def test_commands_wrong_owner_and_state(world: UpkeepWorld) -> None:
     world.active(mine)
     foreign = named(reads_workflow("aw_f", "atr_f", shape="f"), "their-flow")
     theirs = ctx_of(OTHER)
+    world.event(OTHER, "evt_other")
     world.workflows.create_draft(theirs, foreign, "atr_f", ["event:evt_other"])
     twin_a = named(reads_workflow("aw_x", "atr_x", shape="x"), "twin")
     twin_b = named(reads_workflow("aw_y", "atr_y", shape="y"), "twin")
@@ -229,3 +230,27 @@ def test_lan_is_read_only(world: UpkeepWorld) -> None:
 def test_an_unknown_verb_is_a_typed_error_not_a_guess(world: UpkeepWorld) -> None:
     with pytest.raises(PaError):
         say(world, "eval", "run")
+
+
+def test_the_list_is_bounded_and_all_adds_the_archived(world: UpkeepWorld) -> None:
+    from pa.action_workflows.commands_service import MAX_LISTED
+
+    flows = world.many(MAX_LISTED + 5)
+    for i, wf in enumerate(flows):
+        world.active(wf, event=f"evt_{i}")
+    old = flows[0]
+    world.lifecycle.deactivate(world.ctx, old.workflow_id, 1, HistoryActor.OWNER)
+    world.lifecycle.archive(world.ctx, old.workflow_id, 1, HistoryActor.OWNER)
+
+    def entries(text: str) -> list[str]:
+        return [line for line in text.splitlines() if line.strip().startswith("flow-")]
+
+    default = say(world, "list").text
+    assert len(entries(default)) == MAX_LISTED  # capped
+    assert "and 4 more" in default  # 24 live ones, 20 shown
+    assert "1 archived: /workflows all lists them" in default
+    assert "flow-0 " not in default  # the archived one is not listed by default
+    everything = say(world, "all").text
+    assert len(entries(everything)) == MAX_LISTED  # still capped
+    assert "and 5 more" in everything and "archived:" not in everything
+    assert say(world, "detail", "flow-0").text.startswith("flow-0")  # but it can be shown

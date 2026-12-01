@@ -41,7 +41,8 @@ FAILED_WINDOW = timedelta(days=7)
 AMBIGUOUS_LIMIT = 3
 FIX_LIMIT = 2
 _S = ActionWorkflowState
-_GONE = (_S.REMOVED, _S.ARCHIVED)
+# A review covers a workflow that can still be used or offered; a removed or archived one has none.
+OPEN_STATES = (_S.DRAFT, _S.CHECKED, _S.ACTIVE, _S.OFF, _S.STALE)
 
 
 def asks_often(signals: Sequence[WorkflowSignal], version: int) -> bool:
@@ -65,7 +66,8 @@ def review_pass(deps: IdleDeps) -> int:
         r.workflow_id: r.closed_at for r in store.reviews(ctx, open_only=False) if r.closed_at
     }
     changed = 0
-    for workflow_id, versions in by_workflow(store.list(ctx)).items():
+    grouped = by_workflow(store.list(ctx, OPEN_STATES))
+    for workflow_id, versions in grouped.items():
         current = current_version(versions)
         signals = store.signals(ctx, workflow_id)
         last_close = closed_at.get(workflow_id)
@@ -77,7 +79,7 @@ def review_pass(deps: IdleDeps) -> int:
         if current is not None and current.state is _S.ACTIVE and fresh and not undone:
             # Narrowing comes first: an old unknown receipt still switches the workflow off.
             changed += _decide(deps, current, versions, signals)
-        if current is None or current.state in _GONE or undone or quiet:
+        if current is None or undone or quiet:
             if workflow_id in open_counts:
                 changed += store.close_review(ctx, workflow_id)
             continue
@@ -85,6 +87,8 @@ def review_pass(deps: IdleDeps) -> int:
             continue
         store.open_review(ctx, workflow_id)
         changed += open_counts.get(workflow_id) != len(signals)
+    for workflow_id in open_counts.keys() - grouped.keys():  # removed or archived since
+        changed += store.close_review(ctx, workflow_id)
     return changed
 
 

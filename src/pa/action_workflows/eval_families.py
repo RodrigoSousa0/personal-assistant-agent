@@ -89,13 +89,13 @@ class Observed(_Model):
 
 
 class Runner(Protocol):
-    def run(self, family: Family, mode: Mode, repeat: int) -> Observed: ...
+    def play(self, family: Family, mode: Mode, repeat: int) -> Observed: ...
 
 
 class ScriptedRunner:
     """Replays the manifest's own script: deterministic, offline, no model."""
 
-    def run(self, family: Family, mode: Mode, repeat: int) -> Observed:
+    def play(self, family: Family, mode: Mode, repeat: int) -> Observed:
         script = family.first if mode is Mode.FIRST else family.nth
         return Observed(
             family_id=family.family_id,
@@ -138,7 +138,7 @@ def run_families(
         if wanted is not None and family.family_id not in wanted:
             continue
         for repeat in range(manifest.repeats):
-            runs += [runner.run(family, mode, repeat) for mode in (Mode.FIRST, Mode.NTH)]
+            runs += [runner.play(family, mode, repeat) for mode in (Mode.FIRST, Mode.NTH)]
     return tuple(runs)
 
 

@@ -12,7 +12,7 @@ from tests.action_workflow_support import OTHER, ctx_of, reads_workflow, trace_o
 
 from pa.action_workflows.review import review_pass
 from pa.action_workflows.runner import RunStatus
-from pa.action_workflows.signals import UNDO_REASON, derive_signals
+from pa.action_workflows.signals import derive_signals
 from pa.core.action_workflows import (
     ActionTrace,
     HistoryActor,
@@ -53,25 +53,6 @@ def test_signals_idempotent(world: UpkeepWorld) -> None:
         assert derive_signals(world.deps()) == 0
     assert kinds(world) == expected
     assert all(s.turn_id for s in world.workflows.signals(world.ctx, "aw_one"))
-
-
-def test_an_undo_in_the_history_is_one_owner_undid_signal(world: UpkeepWorld) -> None:
-    wf = reads_workflow()
-    world.active(wf)
-    world.history_row(wf, "remove", "owner", UNDO_REASON)
-    world.history_row(wf, "pin", "owner", "pinned")  # other history rows are not undos
-    assert derive_signals(world.deps()) == 1
-    assert derive_signals(world.deps()) == 0
-    assert kinds(world) == ["owner_undid"]
-
-
-def test_an_undo_the_desk_already_signalled_is_not_counted_twice(world: UpkeepWorld) -> None:
-    wf = reads_workflow()
-    world.active(wf)
-    world.history_row(wf, "remove", "owner", UNDO_REASON)
-    world.signal(wf, K.OWNER_UNDID, turn="")  # D7.6c writes its own with no turn
-    assert derive_signals(world.deps()) == 0
-    assert kinds(world) == ["owner_undid"]
 
 
 def skipped_duplicate(world: UpkeepWorld, trace_id: str, turn: str, shape: str) -> ActionTrace:
@@ -124,7 +105,7 @@ def test_a_signal_on_a_removed_workflow_opens_no_review(world: UpkeepWorld) -> N
     wf = reads_workflow()
     world.active(wf)
     world.lifecycle.remove(world.ctx, wf.workflow_id, 1, HistoryActor.OWNER)
-    world.history_row(wf, "remove", "owner", UNDO_REASON)
+    world.signal(wf, K.OWNER_UNDID, turn="")  # D7.6c's Undo records its own signal
     world.run(wf, RunStatus.FAILED, turn="t1")
     derive_signals(world.deps())
     review_pass(world.deps())

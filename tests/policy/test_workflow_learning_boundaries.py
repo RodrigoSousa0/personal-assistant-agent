@@ -394,11 +394,16 @@ ACTION_MODULES = sorted(ACTION_PACKAGE.glob("*.py"))
 # owner port); the import-boundary test of the package itself bans them for the passes that matter.
 ACTION_PREFIX_EXEMPT: dict[str, tuple[str, ...]] = {
     "idle.py": ("pa.channel", "pa.ops"),
+    # The owner-facing tool and the step invoker reuse the channel's result lines and confirmation
+    # holds (D7.6c); no other module of the package may import the channel.
+    "chat_tool.py": ("pa.channel",),
+    "invoker.py": ("pa.channel",),
 }
 
 
-# Names that mean something else here: `IdlePass.check` is the check pass's report, no page action.
-ACTION_ATTRIBUTE_EXEMPT: dict[str, tuple[str, ...]] = {"idle.py": ("check",)}
+# Names that mean something else here: `.type` is a record field (`InputSlot.type`) and
+# `IdlePass.check` the check pass's report; neither is a page action.
+ACTION_ATTRIBUTE_OK = ("type", "check")
 
 
 @pytest.mark.parametrize("path", ACTION_MODULES, ids=lambda p: p.name)
@@ -417,8 +422,7 @@ def test_action_workflow_modules_call_no_dynamic_code_and_no_page_side_action(pa
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             assert node.func.id not in FORBIDDEN_CALLS, f"{path.name}: {node.func.id}()"
         if isinstance(node, ast.Attribute):
-            exempt = ACTION_ATTRIBUTE_EXEMPT.get(path.name, ())
-            assert node.attr in exempt or node.attr not in FORBIDDEN_ATTRIBUTES, (
+            assert node.attr in ACTION_ATTRIBUTE_OK or node.attr not in FORBIDDEN_ATTRIBUTES, (
                 f"{path.name}: .{node.attr}"
             )
 

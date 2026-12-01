@@ -76,7 +76,20 @@ FORBIDDEN_PREFIXES = (
 )
 FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__", "getattr", "setattr", "open"}
 BANNED_ARGUMENTS = {"owner", "owner_id", "url", "uri", "href", "script", "code", "html"}
-NO_CHANNEL = {"draft.py", "check.py", "upkeep.py"}  # they run without the owner
+NO_CHANNEL = {  # they run without the owner
+    "draft.py",
+    "check.py",
+    "upkeep.py",
+    "signals.py",
+    "review.py",
+    "curator.py",
+}
+# The one pass that may read `deps.channel`: it sends the single notice of a reads workflow it
+# switched on, and only to name where an Undo could not be held (D7.6c). Nothing reads `undos`.
+CHANNEL_READERS: dict[str, set[str]] = {"check.py": {"channel"}}
+# Upkeep makes no model call and asks the owner nothing: it reads neither the model, its lock nor
+# the offers off the deps object.
+UPKEEP = {"upkeep.py", "signals.py", "review.py", "curator.py"}
 
 MODULES = sorted(PACKAGE.glob("*.py"))
 
@@ -194,9 +207,8 @@ def test_the_passes_that_run_without_the_owner_never_read_the_channel_or_the_und
     """`IdleDeps` still carries `channel` and `undos`, so the import rule alone is not enough: a
     pass that runs with no owner in the loop must not read either one off the deps object."""
     attributes = {n.attr for n in ast.walk(tree_of(PACKAGE / name)) if isinstance(n, ast.Attribute)}
-    assert not attributes & {"channel", "undos"}, (
-        f"{name} reads {attributes & {'channel', 'undos'}}"
-    )
+    banned = {"channel", "undos"} - CHANNEL_READERS.get(name, set())
+    assert not attributes & banned, f"{name} reads {attributes & banned}"
 
 
 def test_only_the_check_the_lifecycle_the_store_and_core_name_the_automatic_way() -> None:
@@ -244,3 +256,10 @@ def test_f9_the_runner_reaches_only_step_tools_never_the_whole_tool_table() -> N
         if isinstance(n, ast.Subscript) and ast.unparse(n.value) == "TOOL_FUNCTIONS"
     ]
     assert [ast.unparse(n.slice) for n in uses] == ["tool.value"]  # one StepTool-keyed lookup
+
+
+@pytest.mark.parametrize("name", sorted(UPKEEP))
+def test_upkeep_never_reads_the_model_its_lock_or_the_offers(name: str) -> None:
+    attributes = {n.attr for n in ast.walk(tree_of(PACKAGE / name)) if isinstance(n, ast.Attribute)}
+    banned = {"model", "model_lock", "offers"}
+    assert not attributes & banned, f"{name} reads {attributes & banned}"

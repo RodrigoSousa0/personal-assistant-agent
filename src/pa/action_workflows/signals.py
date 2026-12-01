@@ -1,49 +1,40 @@
 """Signals of action workflows (AD-35 section 3.7; D7.6e): derived by code, never by a model.
 
-`derive_signals` reads rows that already exist (runs, the history of an Undo, traces skipped as a
-duplicate of a live workflow) and stores one signal per workflow, version, kind and turn, so the
-pass can run as often as the supervisor likes. A signal carries a kind, a version and a turn ID,
-never text. Declined confirmations are held in memory by the desk, not stored, so `owner_corrected`
-is recorded by whoever sees the decline (`ActionWorkflowStore.record_signal`), not derived here.
+`derive_signals` reads rows that already exist (runs, and traces skipped as a duplicate of a live
+workflow) and stores one signal per workflow, version, kind and turn, so the pass can run as often
+as the supervisor likes. A signal carries a kind, a version and a turn ID, never text.
+
+Two kinds are recorded by other code, because no row says them: D7.6c's Undo records
+`owner_undid` itself, and a declined confirmation is held in the desk's memory, so whoever sees the
+decline must record `owner_corrected` (`ActionWorkflowStore.record_signal`); nothing derives it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING
 
-from pa.action_workflows.runner import RunMode, RunStatus
+from pa.action_workflows.runner import RunMode, RunRecord, RunStatus
 from pa.action_workflows.store import WorkflowSignal
 from pa.core.action_workflows import (
-    ActionTrace,
     ActionWorkflowState,
-    HistoryOp,
     SignalKind,
     SkipReason,
     StoredActionWorkflow,
 )
-from pa.core.models import TrustedContext
 
 if TYPE_CHECKING:
     from pa.action_workflows.idle import IdleDeps
 
-# The reason code D7.6c's Undo writes on the history row of the removal it makes.
-UNDO_REASON = "owner_undid"
 COST_UP_BY = 3
 _RUN_SIGNALS = {
     RunStatus.FAILED: SignalKind.STEP_FAILED,
     RunStatus.AMBIGUOUS: SignalKind.PICK_AMBIGUOUS,
     RunStatus.UNKNOWN_RECEIPT: SignalKind.UNKNOWN_RECEIPT,
 }
-_DEAD = (ActionWorkflowState.REMOVED, ActionWorkflowState.REJECTED)
-
-
-@runtime_checkable
-class SkippedTraces(Protocol):
-    """The one read a trace store offers beyond `ActionTraceStore` (D7.6b): without it no
-    `done_without` signal is derived, and nothing else changes."""
-
-    def skipped(self, ctx: TrustedContext, reason: SkipReason) -> Sequence[ActionTrace]: ...
+_S = ActionWorkflowState
+# The states a workflow is used in: nothing else has runs or a shape a turn can duplicate.
+USED_STATES = (_S.ACTIVE, _S.OFF, _S.STALE)
 
 
 def by_workflow(rows: Sequence[StoredActionWorkflow]) -> dict[str, list[StoredActionWorkflow]]:
@@ -56,57 +47,48 @@ def by_workflow(rows: Sequence[StoredActionWorkflow]) -> dict[str, list[StoredAc
 def derive_signals(deps: IdleDeps) -> int:
     """Store every signal the existing rows imply; the number of new ones."""
     ctx, store = deps.ctx, deps.store
-    grouped = by_workflow(store.list(ctx))
+    used = store.list(ctx, USED_STATES)
+    turns: dict[str, set[str]] = {}  # the turns that ran each workflow, read once per workflow
     made = 0
-    live_by_shape = {
-        v.workflow.shape_hash: v
-        for versions in grouped.values()
-        for v in versions
-        if v.state is ActionWorkflowState.ACTIVE
-    }
-    for workflow_id, versions in grouped.items():
-        if any(v.state not in _DEAD for v in versions):
-            made += _from_runs(deps, workflow_id)
-        made += _from_undos(deps, workflow_id)
-    if isinstance(deps.traces, SkippedTraces):
-        for trace in deps.traces.skipped(ctx, SkipReason.DUPLICATE_SHAPE):
-            target = live_by_shape.get(trace.shape_hash or "")
-            if target is None:
-                continue
-            workflow_id = target.workflow.workflow_id
-            if trace.turn_id in {r.turn_id for r in store.runs(ctx, workflow_id, 200)}:
-                continue
-            made += store.record_signal(
-                ctx,
-                WorkflowSignal(
-                    workflow_id=workflow_id,
-                    version=target.workflow.version,
-                    kind=SignalKind.DONE_WITHOUT,
-                    at=trace.at,
-                    turn_id=trace.trace_id,  # the review reads the trace back through it
-                ),
-            )
+    for workflow_id in by_workflow(used):
+        runs = store.runs(ctx, workflow_id, 200)
+        turns[workflow_id] = {r.turn_id for r in runs}
+        made += _from_runs(deps, workflow_id, runs)
+    live_by_shape = {v.workflow.shape_hash: v for v in used if v.state is _S.ACTIVE}
+    if not live_by_shape:
+        return made
+    for trace in deps.traces.skipped(ctx, SkipReason.DUPLICATE_SHAPE):
+        target = live_by_shape.get(trace.shape_hash or "")
+        if target is None or trace.turn_id in turns[target.workflow.workflow_id]:
+            continue
+        made += store.record_signal(
+            ctx,
+            WorkflowSignal(
+                workflow_id=target.workflow.workflow_id,
+                version=target.workflow.version,
+                kind=SignalKind.DONE_WITHOUT,
+                at=trace.at,
+                turn_id=trace.trace_id,  # the review reads the trace back through it
+            ),
+        )
     return made
 
 
-def _from_runs(deps: IdleDeps, workflow_id: str) -> int:
-    ctx, store = deps.ctx, deps.store
-    live = sorted(
-        (
-            r
-            for r in store.runs(ctx, workflow_id, 200)
-            if r.mode is RunMode.LIVE and r.status is not RunStatus.MISMATCH
-        ),
-        key=lambda r: (r.at, r.run_id),
-    )
+def _counts(run: RunRecord) -> bool:
+    """A live run; the check pass's own mismatch is its verdict on a draft, not a use."""
+    return run.mode is RunMode.LIVE and run.status is not RunStatus.MISMATCH
+
+
+def _from_runs(deps: IdleDeps, workflow_id: str, runs: Sequence[RunRecord]) -> int:
+    live = sorted((r for r in runs if _counts(r)), key=lambda r: (r.at, r.run_id))
     made = 0
     for number, run in enumerate(live):
         kind = _RUN_SIGNALS.get(run.status)
         if kind is None and number and run.model_calls >= live[0].model_calls + COST_UP_BY:
             kind = SignalKind.COST_UP
         if kind is not None:
-            made += store.record_signal(
-                ctx,
+            made += deps.store.record_signal(
+                deps.ctx,
                 WorkflowSignal(
                     workflow_id=workflow_id,
                     version=run.version,
@@ -115,28 +97,4 @@ def _from_runs(deps: IdleDeps, workflow_id: str) -> int:
                     turn_id=run.turn_id,
                 ),
             )
-    return made
-
-
-def _from_undos(deps: IdleDeps, workflow_id: str) -> int:
-    ctx, store = deps.ctx, deps.store
-    seen = {s.version for s in store.signals(ctx, workflow_id) if s.kind is SignalKind.OWNER_UNDID}
-    made = 0
-    for row in store.history(ctx, workflow_id):
-        if (
-            row.op is HistoryOp.REMOVE
-            and row.reason_code == UNDO_REASON
-            and row.version not in seen
-        ):
-            made += store.record_signal(
-                ctx,
-                WorkflowSignal(
-                    workflow_id=workflow_id,
-                    version=row.version,
-                    kind=SignalKind.OWNER_UNDID,
-                    at=row.at,
-                    turn_id=f"h{row.seq}",
-                ),
-            )
-            seen.add(row.version)
     return made

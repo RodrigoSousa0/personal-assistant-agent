@@ -155,6 +155,24 @@ def fix_of(wf: ActionWorkflow) -> ActionWorkflow:
     )
 
 
+def keep_values(world: UpkeepWorld, trace: ActionTrace, wf: ActionWorkflow) -> None:
+    """Put the argument values back into the settled row. `mark` wipes them for good (data
+    minimisation), so a settled trace has no constants in production and the fix path below is
+    not live; these tests exercise it as coded, for the day a settled trace keeps them."""
+    settled = trace.model_copy(
+        update={
+            "status": TraceStatus.SKIPPED,
+            "skip_reason": SkipReason.DUPLICATE_SHAPE,
+            "shape_hash": wf.shape_hash,
+        }
+    )
+    with world.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE action_traces SET trace_json = ? WHERE owner_id = ? AND trace_id = ?",
+            (settled.model_dump_json(), world.ctx.owner_id, trace.trace_id),
+        )
+
+
 def done_without(
     world: UpkeepWorld, wf: ActionWorkflow, cls: BindingClass, *values: str | None
 ) -> None:
@@ -168,6 +186,7 @@ def done_without(
             SkipReason.DUPLICATE_SHAPE,
             wf.shape_hash,
         )
+        keep_values(world, trace, wf)
     settle(world)
 
 
