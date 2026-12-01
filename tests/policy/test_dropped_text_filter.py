@@ -23,6 +23,10 @@ _WRITE = re.compile(r"(INSERT( OR \w+)? INTO|DELETE FROM) source_bodies")
 # every sharer of it, whatever its state.
 ALLOWED_MODULES = {"db/erasure_reach.py"}
 
+# Statements that must also see dropped events: the retention pass looks for excluded-chat texts
+# again after a soft cap left one behind (audit 2, finding 14).
+ALLOWED_STATEMENTS = {"db/retention.py": "e.resource_id IN"}
+
 
 def _statements(path: Path) -> list[tuple[int, str]]:
     """Each call or assignment whose source mentions `source_bodies`, innermost only."""
@@ -56,6 +60,8 @@ def test_every_read_of_source_bodies_skips_dropped_events() -> None:
         for line, segment in _statements(path):
             seen += 1
             if _WRITE.search(segment) or _FILTERED.search(segment):
+                continue
+            if (marker := ALLOWED_STATEMENTS.get(relative)) and marker in segment:
                 continue
             unfiltered.append(f"{relative}:{line}")
     assert seen > 20, "the scan found almost no query: the rule is not being checked"

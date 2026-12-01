@@ -743,3 +743,39 @@ def test_an_excluded_chats_chunks_are_not_rebuilt_on_the_next_pass(w: MemWorld) 
         == 0
     )
     assert _count(w, "SELECT COUNT(*) FROM retrieval_chunks WHERE event_id = ?", str(other)) == 1
+
+
+def test_an_excluded_chats_text_goes_even_when_the_pass_limit_is_reached_first(
+    w: MemWorld,
+) -> None:
+    """Audit 2, finding 14: the pass marks the excluded chat's events dropped before the soft cap,
+    so a body the cap left behind must still be found by the next pass."""
+    others = [w.message(f"other text {i}", at=T0, key=f"o{i}") for i in range(3)]
+    excluded = w.message("excluded words zq8", at=T0, key="ex")
+    with w.store.writer.transaction() as conn:
+        for event in others:
+            conn.execute(
+                "UPDATE source_events SET resource_id = 'other_chat' WHERE event_id = ?",
+                (str(event),),
+            )
+    now = T0 + WEEK + timedelta(hours=1)
+    triage(w, now)
+    chunk_all(w)
+    rules = {"chat_fixture": BodyRule(7)}  # no digest wait: the three other texts are all due
+    epochs: list[int] = []
+    for _ in range(4):  # a bounded number of passes, each capped at two texts
+        drop_processed_bodies(
+            w.store,
+            w.ctx,
+            now,
+            rules,
+            limit=2,
+            excluded={"chat_fixture": frozenset({CHAT})},
+        )
+        epochs.append(_count(w, "SELECT epoch FROM context_versions"))
+    stored = (  # the row itself: `has_body` hides a dropped event's text anyway
+        "SELECT COUNT(*) FROM source_bodies WHERE content_hash ="
+        " (SELECT content_hash FROM source_events WHERE event_id = ?)"
+    )
+    assert _count(w, stored, str(excluded)) == 0
+    assert epochs[-1] == epochs[-2], "a repeat pass bumped the context epoch"
