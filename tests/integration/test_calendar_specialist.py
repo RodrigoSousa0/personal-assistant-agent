@@ -270,10 +270,19 @@ async def test_the_calendar_tool_alone_is_not_a_valid_tool_set(tmp_path: Path) -
 MALFORMED = {"start": "2025-12-27T00:00Z+01:00", "end": "2025-12-28T00:00:00+01:00"}
 
 
-def repairing_model(bounds: list[dict[str, str]], repairs: list[str]) -> FunctionModel:
-    """Calls calendar_busy with the next bounds each time the framework sends a repair."""
+def repairing_model(
+    bounds: list[dict[str, str]],
+    repairs: list[str],
+    requests: list[tuple[bool, object, str]] | None = None,
+) -> FunctionModel:
+    """Calls calendar_busy with the next bounds each time the framework sends a repair.
+    `requests` collects (is a repair, tool_choice, output_mode) of every request it receives."""
 
     def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if requests is not None:
+            repair = any(isinstance(p, RetryPromptPart) for p in messages[-1].parts)
+            choice = (info.model_settings or {}).get("tool_choice")
+            requests.append((repair, choice, info.model_request_parameters.output_mode))
         retries = [p for m in messages for p in m.parts if isinstance(p, RetryPromptPart)]
         repairs[:] = [str(p.content) for p in retries]
         returns = {
@@ -330,3 +339,43 @@ async def test_three_malformed_calls_end_typed_invalid_input_within_the_caps(
         ).prepare(ctx, h)
     assert ended.value.category is ErrorCategory.INVALID_INPUT
     assert len(repairs) == 2  # two repairs, then the third bad call ends the run
+
+
+async def test_the_repair_request_still_requires_calendar_busy(tmp_path: Path) -> None:
+    h, store = await world(tmp_path / "calendar-specialist-repair-choice.db")
+    ctx = issue_trusted_context(h.owner_id, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    requests: list[tuple[bool, object, str]] = []
+    with store:
+        output = await NextStepService(
+            store, VirtualClock(FIXTURE_NOW), repairing_model([MALFORMED, WINDOW], [], requests)
+        ).prepare(ctx, h)
+    repair = [r for r in requests if r[0]]
+    assert len(repair) == 1
+    # A failed read is not a read: the model is still made to call the tool, not to answer.
+    assert repair[0][1] == ["calendar_busy"] and repair[0][2] != "native"
+    # Its failed attempt never reaches the trace the evaluation reads.
+    assert output.trace.called_tools == ("current_context", "calendar_busy")
+    assert requests[-1][1] == "none"  # once the read returned, tool use closes as before
+
+
+async def test_a_preparation_whose_only_calendar_read_failed_is_not_complete(
+    tmp_path: Path,
+) -> None:
+    h, store = await world(tmp_path / "calendar-specialist-failed-read.db")
+    ctx = issue_trusted_context(h.owner_id, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    answer = repairing_model([MALFORMED], [])
+
+    def give_up(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if any(isinstance(p, RetryPromptPart) for p in messages[-1].parts):
+            draft = SpecialistDraft(next_step="Prepared without the calendar.", source_event_ids=())
+            return ModelResponse(parts=[TextPart(draft.model_dump_json())])
+        return answer.function(messages, info)  # type: ignore[misc]
+
+    with store, pytest.raises(PaError) as refused:
+        await NextStepService(
+            store,
+            VirtualClock(FIXTURE_NOW),
+            FunctionModel(give_up, profile={"supports_json_schema_output": True}),
+        ).prepare(ctx, h)
+    assert refused.value.category is ErrorCategory.VERIFIER_FAILED
+    assert "handoff missing" in refused.value.failure.message
