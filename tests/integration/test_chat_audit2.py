@@ -115,3 +115,42 @@ async def test_cross_turn_unknown_delete_shows_the_unknown_line(rig: ChatRig) ->
     again = Script([Call("calendar_delete", {"event": "E1"}), "Deleted it."])
     second = await rig.turn(again, "delete the dentist")
     assert unknown_line() in second.text
+
+
+# --- Audit2-4: identical creates are one effect, different ones are two ----------------------
+
+
+async def test_identical_creates_in_one_turn_make_one_event_and_one_task(rig: ChatRig) -> None:
+    event = Call("calendar_create", {"title": "Dentist", "start": "2026-10-30T15:00"})
+    await rig.turn(Script([event, event, "Added it."]), "add the dentist on 2026-10-30 at 15:00")
+    assert rig.world.calendar.creates == 1
+    task = Call("task_create", {"title": "Call the plumber"})
+    await rig.turn(Script([task, task, "Added it."]), "remind me to call the plumber")
+    rows = rig.rows("SELECT COUNT(*) AS n FROM obligations WHERE title = 'Call the plumber'")
+    assert rows[0]["n"] == 1
+
+
+async def test_different_creates_in_one_turn_make_two_each(rig: ChatRig) -> None:
+    script = Script(
+        [
+            Call("calendar_create", {"title": "Dentist", "start": "2026-10-30T15:00"}),
+            Call("calendar_create", {"title": "Gym", "start": "2026-10-31T10:00"}),
+            Call("task_create", {"title": "Call the plumber"}),
+            Call("task_create", {"title": "Book the car service"}),
+            "Added.",
+        ]
+    )
+    await rig.turn(script, "add both events and both tasks")
+    assert rig.world.calendar.creates == 2
+    rows = rig.rows(
+        "SELECT COUNT(*) AS n FROM obligations"
+        " WHERE title IN ('Call the plumber', 'Book the car service')"
+    )
+    assert rows[0]["n"] == 2
+
+
+async def test_a_redelivered_message_replays_the_same_create(rig: ChatRig) -> None:
+    create = Call("calendar_create", {"title": "Dentist", "start": "2026-10-30T15:00"})
+    for _ in range(2):
+        await rig.turn(Script([create, "Added it."]), "add the dentist", message_id="same_msg")
+    assert rig.world.calendar.creates == 1

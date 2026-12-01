@@ -103,6 +103,7 @@ from pa.channel.result_lines import (
     window_line,
 )
 from pa.channel.result_lines import unknown_line as unknown_line_for
+from pa.core.canonical import stable_key
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
@@ -838,8 +839,10 @@ async def calendar_create(
             raise PaError(ErrorCategory.INVALID_INPUT, "that time is already in the past")
         if needs_unavailable_confirmation(deps, CapabilityId.CALENDAR_CREATE_EVENT, guests=False):
             return unavailable_here(deps)
-        seq = deps.state.next_seq("calendar_create")
-        intent = f"chat_create:{deps.env.control_connection_id}:{deps.state.message_id}:{seq}"
+        # The payload, not the call count, names the intent: an identical repeat in this turn is
+        # the same effect (replayed as done), and a redelivered message makes the same keys.
+        same = stable_key("calendar_create", title, first, last)[-16:]
+        intent = f"chat_create:{deps.env.control_connection_id}:{deps.state.message_id}:{same}"
         payload = calendar_create_payload(
             deps.ctx.owner_id,
             calendar_id=deps.env.calendar_id,
@@ -1081,7 +1084,7 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
         clean = " ".join(title.split())
         if not clean or len(clean) > 200:
             raise PaError(ErrorCategory.INVALID_INPUT, "a task title is 1 to 200 characters")
-        seq = deps.state.next_seq("task_create")
+        same = stable_key("task_create", clean, window.model_dump_json())[-16:]
         if deps.state.tainted:
             return hold_for_owner(
                 deps,
@@ -1091,7 +1094,7 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
                     when=window.model_dump_json(),
                     preview=preview_of(task_added_line(clean, window, deps.state.language)),
                     turn_id=deps.state.turn_id,
-                    message_id=f"{deps.state.message_id}:task{seq}",
+                    message_id=f"{deps.state.message_id}:task{same}",
                     derived_from=_derived(deps),
                     connection_id=str(deps.env.control_connection_id),
                     chat_id=deps.env.control_chat_id,
@@ -1104,7 +1107,7 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
                 deps.ctx,
                 connection_id=deps.env.control_connection_id,
                 chat_id=deps.env.control_chat_id,
-                message_id=f"{deps.state.message_id}:task{seq}",
+                message_id=f"{deps.state.message_id}:task{same}",
                 title=clean,
                 due=window,
                 at=deps.state.sent_at,
