@@ -165,7 +165,7 @@ class Outbox:
         if not ack.provider_reference:
             return self._settle_failure(claim, DispatchOutcome.UNKNOWN, False, now)
 
-        receipt, verifier_error = self._verify(claim, ack, adapter)
+        receipt, verifier_error = _safe_verify(claim.payload, ack, adapter, claim.action.action_id)
         evidence_error = self._settle_confirmed(claim, ack, receipt, now)
         # The effect is recorded as confirmed first; a failed check is then reported, never
         # hidden and never turned into a second send.
@@ -371,12 +371,6 @@ class Outbox:
             set_state(conn, claim.action, ActionState.DISPATCHING, ActionState.CONFIRMED, now)
             _forget_approval_nonce(conn, claim)
             return _record_evidence(conn, claim.action, claim.spec, ack, receipt)
-
-    @staticmethod
-    def _verify(
-        claim: _Claim, ack: AdapterAck, adapter: EffectAdapter
-    ) -> tuple[ActionReceipt | None, PaError | None]:
-        return _safe_verify(claim.payload, ack, adapter, claim.action.action_id)
 
     # --- recovery ---------------------------------------------------------------------------
 

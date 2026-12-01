@@ -162,10 +162,6 @@ def _waiting(
     return action, shown
 
 
-def _waiting_preview(ctx: TrustedContext, store: Store, request: ConfirmationRequest) -> str:
-    return _waiting(ctx, store, request)[1]
-
-
 def confirmation_notice(action: StoredAction, preview: str, language: str | None = None) -> Styled:
     """The one notice that asks for a tap:
 
@@ -496,9 +492,8 @@ class CliConfirmations:
             )
         now = self._clock.now()
         try:
-            preview = _waiting_preview(self._ctx, self._store, request)
-            target = ActionService(self._store).get(self._ctx, ActionId(request.action_id))
-            payload = None if target is None else target.payload
+            target, preview = _waiting(self._ctx, self._store, request)
+            payload = target.payload
             if payload is None or self._effects.get(payload.capability) is None:
                 # No writer for this kind of change: nothing is asked or issued.
                 return ConfirmationResult(

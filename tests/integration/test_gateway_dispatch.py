@@ -609,3 +609,60 @@ def test_an_acknowledgement_without_a_provider_reference_is_unknown(w: World) ->
     with pytest.raises(PaError):
         w.outbox.dispatch(w.ctx, action_id, odd, w.clock.now())
     assert len(odd.log) == 1
+
+
+# --- a state change during reconcile (audit 14) and a stale pin on the ready list (audit 15) ---
+
+
+class ChangesStateOnLookup(FakeCalendar):
+    """Another process settles the action after the provider answered the lookup."""
+
+    store: Store | None = None
+
+    def lookup(self, correlation: str) -> tuple[AdapterAck, ...]:
+        found = super().lookup(correlation)
+        assert self.store is not None
+        with self.store.writer.transaction() as conn:
+            conn.execute("UPDATE actions SET state = 'known_not_sent' WHERE state = 'unknown'")
+        return found
+
+
+def test_an_action_that_changes_between_the_lookup_and_the_write_is_stale_and_untouched(
+    w: World,
+) -> None:
+    calendar = ChangesStateOnLookup(w.clock, CALENDAR_CONN)
+    calendar.store = w.store
+    calendar.add_event(EVENT_ID, EVENT_START, EVENT_END, etag="etag-1")
+    action_id = approved_move(w)
+    calendar.crash_after_accept_next()
+    assert (
+        w.outbox.dispatch(w.ctx, action_id, calendar, w.clock.now()).outcome
+        is DispatchOutcome.UNKNOWN
+    )
+
+    with pytest.raises(PaError) as caught:
+        w.outbox.reconcile(w.ctx, action_id, calendar, w.clock.now())
+
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+    assert action_state(w.store, action_id) == "known_not_sent"  # the other writer's state stays
+    assert count(w.store, "action_receipts") == 0
+
+
+def test_a_revised_obligations_ready_action_is_cancelled_and_a_replan_is_not_ambiguous(
+    w: World,
+) -> None:
+    from pa.core.models import CapabilityId
+    from pa.ops.prepare import dispatch_approved
+
+    action_id = approved_move(w)
+    bump_revision(w)
+
+    report = dispatch_approved(
+        w.ctx, w.store, {CapabilityId.CALENDAR_MOVE_EVENT: w.calendar}, w.clock, set()
+    )
+
+    assert (report.refused, report.confirmed) == (1, 0)
+    assert action_state(w.store, action_id) == "cancelled"  # no 10-minute wait holding the slot
+    assert w.calendar.moves == 0
+    replanned = propose_move(w, etag="etag-2", revision=2)
+    assert replanned.state is ActionState.AWAITING_APPROVAL
