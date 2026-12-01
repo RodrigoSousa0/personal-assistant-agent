@@ -207,8 +207,13 @@ class TurnState:
                 taken.append(alias)
         return taken
 
-    def drop_adopted(self, aliases: list[str]) -> None:
+    def drop_adopted(self, aliases: list[str], kept_refs: set[str]) -> None:
+        """Give back the adopted aliases the model cannot see. One a kept section still shows
+        stays, so numbering never reuses it for another target."""
         for alias in aliases:
+            entry = self.aliases.get(alias)
+            if entry is not None and entry.ref in kept_refs:
+                continue
             self.aliases.pop(alias, None)
             self.earlier.discard(alias)
 

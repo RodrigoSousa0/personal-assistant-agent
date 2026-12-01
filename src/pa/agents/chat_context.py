@@ -529,7 +529,9 @@ class ChatContextReader:
             dropped.append(last.name)
         kept_names = {s.name for s in keep}
         if "recent" not in kept_names:
-            state.drop_adopted(taken)
+            state.drop_adopted(
+                taken, {ref for d in drafts if d.name in kept_names for ref in d.refs}
+            )
         for draft in drafts:
             if draft.name in kept_names:
                 for ref in draft.refs:
