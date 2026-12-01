@@ -137,6 +137,39 @@ def test_a_constant_cannot_be_distilled_from_text_of_a_note_the_turn_showed() ->
     )
 
 
+def test_a_forgotten_note_still_blanks_the_values_of_its_turn() -> None:
+    deps = deps_for("put it in my calendar")
+    deps.state.supply("note:nt_1")
+    deps.state.unsupply("note:nt_1")  # the note was deleted later in the same turn
+    call = record(deps, "calendar_create", {"t": "Dinner at the Alma bistro"})
+    assert all(a.value is None for a in call.args)
+
+
+def test_an_unclassified_value_of_a_noted_turn_keeps_no_text_and_is_never_labelled() -> None:
+    from pa.action_workflows.distil import distil
+
+    deps = deps_for("what is on")
+    deps.state.supply("note:nt_1")
+    call = record(deps, "calendar_read", {"day": "the day the note names"})
+    assert [(a.binding_class, a.value) for a in call.args] == [(BindingClass.UNCLASSIFIED, None)]
+    trace = tracing.build_trace(
+        "owner",
+        deps.state,
+        (call,),
+        message_event="evt_1",
+        interface=OwnerInterface.TERMINAL,
+        resource_id="chat_1",
+        answered=True,
+    )
+    with pytest.raises(PaError):  # no NeedsLabel: the labeller is not asked about nothing
+        distil(trace, 1)
+
+
+def test_a_turn_without_a_note_still_keeps_owner_typed_values() -> None:
+    call = record(deps_for("find the landlord mail"), "search", {"q": "landlord", "s": "messages"})
+    assert [a.value for a in call.args] == ["landlord", "messages"]
+
+
 def test_a_pack_that_taints_directly_with_one_reason_still_taints_the_first_call() -> None:
     """A pack section that taints without inheriting (one direct reason) once looked like the first
     tool's own taint. `pack_tainted` is read before any tool, so it cannot be mistaken for one."""

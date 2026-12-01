@@ -67,6 +67,16 @@ ALIAS_COUNT = "aw_aliases"  # `TurnState.counters` key: aliases present after th
 _FAILED = f"error:{ErrorCategory.VERIFIER_FAILED.value}"
 
 
+_OWNER_TYPED = frozenset(
+    {
+        BindingClass.INPUT_TEXT,
+        BindingClass.INPUT_DATE,
+        BindingClass.INPUT_DATETIME,
+        BindingClass.INPUT_INT,
+    }
+)
+
+
 def trace_id_for(who: str, turn_id: str) -> str:
     """The same turn is the same trace ID: a replay of the message cannot make a second one."""
     return "atr_" + hashlib.sha256(f"{who}|{turn_id}".encode()).hexdigest()[:24]
@@ -204,7 +214,6 @@ def record_call(
     shown = {w.strip(".,:;()[]\"'") for w in result.split()}
     start = state.counters.get(ALIAS_COUNT, 0)
     new_ids = [a for a in list(state.aliases)[start:] if a in shown and 1 <= len(a) <= MAX_ALIAS]
-    noted = any(r.startswith("note:") for r in state.supplied)
     traced: list[TracedArg] = []
     for key, name in arg_names(tool).items():
         raw = args.get(key)
@@ -213,8 +222,10 @@ def record_call(
         bound, value = _classify(deps, tool, name, raw, earlier)
         spec = spec_of(tool, name)
         fixed = spec is not None and spec.choices is not None and value in spec.choices
-        if noted and bound is BindingClass.CONST and not fixed:
-            # a constant may be note text, and forgetting the note must not leave it in a draft
+        owned = bound in _OWNER_TYPED
+        if state.noted and not (fixed or owned or bound is BindingClass.RESULT_ID):
+            # A value may be note text, and the note can be forgotten later: keep none, and leave
+            # it unclassified (an alias is a code-made token and a pick needs it).
             bound, value = BindingClass.UNCLASSIFIED, None
         traced.append(TracedArg(name=name, binding_class=bound, value=None if before else value))
     kind, outcome = outcome_of(tool, result, category)

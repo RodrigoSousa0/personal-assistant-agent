@@ -93,6 +93,7 @@ class TurnState:
     taint_reasons: list[str] = field(default_factory=list)
     aliases: dict[str, AliasEntry] = field(default_factory=dict)
     supplied: dict[str, None] = field(default_factory=dict)  # refs the pack/tools put in front
+    noted: bool = False  # an owner note was shown this turn; never cleared, `unsupply` or not
     effects: list[str] = field(default_factory=list)
     footers: int = 0  # how many of the last `effects` are footers (`add_footer`)
     refused: dict[str, str] = field(default_factory=dict)  # tool -> its "Not done" line
@@ -244,6 +245,7 @@ class TurnState:
         a stored reply can cite are kept (`ConversationLog.live_cited` checks these)."""
         if ref.partition(":")[0] in CITED_KINDS:
             self.supplied.setdefault(ref, None)
+            self.noted = self.noted or ref.startswith("note:")
 
     def resolve(self, alias: str, kind: str) -> str:
         """The real reference behind an alias this turn may act on, or `invalid_input`. Exact
