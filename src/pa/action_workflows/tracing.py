@@ -204,12 +204,18 @@ def record_call(
     shown = {w.strip(".,:;()[]\"'") for w in result.split()}
     start = state.counters.get(ALIAS_COUNT, 0)
     new_ids = [a for a in list(state.aliases)[start:] if a in shown and 1 <= len(a) <= MAX_ALIAS]
+    noted = any(r.startswith("note:") for r in state.supplied)
     traced: list[TracedArg] = []
     for key, name in arg_names(tool).items():
         raw = args.get(key)
         if raw in (None, "", 0) or len(traced) >= MAX_TRACE_ARGS:
             continue  # an argument the model left at its default is not one
         bound, value = _classify(deps, tool, name, raw, earlier)
+        spec = spec_of(tool, name)
+        fixed = spec is not None and spec.choices is not None and value in spec.choices
+        if noted and bound is BindingClass.CONST and not fixed:
+            # a constant may be note text, and forgetting the note must not leave it in a draft
+            bound, value = BindingClass.UNCLASSIFIED, None
         traced.append(TracedArg(name=name, binding_class=bound, value=None if before else value))
     kind, outcome = outcome_of(tool, result, category)
     state.calls.append(
