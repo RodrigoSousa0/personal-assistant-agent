@@ -28,6 +28,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, cast, runtime_checkable
 
+from pa.action_workflows.commands_service import WorkflowCommands
 from pa.actions.approvals import ApprovalService, ReissuedApproval
 from pa.channel.bare_commands import bare_command_reply
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler, OwnerCommandServices
@@ -46,6 +47,7 @@ from pa.channel.owner_router import (
     SitesRequest,
     SkillsRequest,
     ToolsRequest,
+    WorkflowsRequest,
 )
 from pa.channel.tools_commands import ReplyShape, ToolsService
 from pa.cli.reply import Reply
@@ -61,7 +63,7 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
-from pa.memory.conversation import CLI_CHAT_ID
+from pa.memory.conversation import CLI_CHAT_ID, interface_of
 from pa.memory.feedback import FeedbackService
 from pa.ops.deletion_manifest import DeletionManifest
 from pa.ops.forget_preview import Held
@@ -210,6 +212,7 @@ class LocalOwnerChannel:
         self._probe = _SeenProbe(seen if seen is not None else InMemorySeenMessages())
         self._router = OwnerRouter(self._config, self._probe, clock)
         self._skills = SkillListing(store, clock)
+        self.workflows = WorkflowCommands.over(store, clock)  # replaceable, as the loop's
         # The confirmation desk's count, when this channel lives in the supervisor's process;
         # None in the standalone terminal (AD-38 S12).
         self.memory = MemoryView(store, clock, manifest, held=held)
@@ -315,6 +318,17 @@ class LocalOwnerChannel:
             answer = self._skills.handle(self.ctx, routed.action, routed.argument)
             return LocalResult(
                 answer.text, ErrorCategory.INVALID_INPUT.value if answer.refused else None
+            )
+        if isinstance(routed, WorkflowsRequest):
+            said = self.workflows.handle(
+                self.ctx,
+                routed.action.value,
+                routed.argument,
+                interface=interface_of(self._chat_id),
+                resource_id=self._chat_id,
+            )
+            return LocalResult(
+                said.text, ErrorCategory.INVALID_INPUT.value if said.refused else None
             )
         if isinstance(routed, MemoryRequest):
             return self._memory_request(routed)

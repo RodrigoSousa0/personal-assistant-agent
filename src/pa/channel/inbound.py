@@ -59,6 +59,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 
+from pa.action_workflows.commands_service import WorkflowCommands
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, new_button_token, with_buttons
 from pa.actions.outbox import Outbox
@@ -84,6 +85,7 @@ from pa.channel.owner_router import (
     SourceContent,
     StoredSentMessages,
     ToolsRequest,
+    WorkflowsRequest,
 )
 from pa.channel.owner_text import Styled, commands_as_code, format_for
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
@@ -100,7 +102,13 @@ from pa.channel.tools_commands import (
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId
-from pa.core.models import ActionState, CapabilityId, DispatchOutcome, TrustedContext
+from pa.core.models import (
+    ActionState,
+    CapabilityId,
+    DispatchOutcome,
+    OwnerInterface,
+    TrustedContext,
+)
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
@@ -207,6 +215,7 @@ HELP_TEXT = (
     "/wait <id> \u00b7 waiting for someone else; /resume #<id> takes it back\n"
     "/plan <id> \u00b7 the steps; /step <id> <n> done|skip or add <text>\n"
     "/skills \u00b7 the skills I have; /skills disable <skill> turns one off\n"
+    "/workflows \u00b7 what I learned to do; /workflows off <name> turns one off\n"
     "/memory \u00b7 what I remember about you; /memory forget <id> removes one\n"
     "/sites \u00b7 the web sites I may read\n"
     "/new \u00b7 start a new conversation\n"
@@ -303,6 +312,8 @@ class OwnerChannelLoop:
         self._window = window
         self._actions = ActionService(store)
         self._skills = SkillListing(store, clock)
+        # Replaceable: the runtime passes the one over its own index and desk (D7.6c).
+        self.workflows = WorkflowCommands.over(store, clock)
         # `held` is the confirmation desk's count: how many held confirmations a forget would also
         # take away (AD-38 S12). `john run` passes it; the standalone runner has none.
         self._memory = MemoryView(store, clock, held=held)
@@ -374,6 +385,8 @@ class OwnerChannelLoop:
             return self._conversation_request(routed, now)
         if isinstance(routed, SkillsRequest):
             return self._skills_request(routed, now)
+        if isinstance(routed, WorkflowsRequest):
+            return self._workflows_request(routed, now)
         if isinstance(routed, MemoryRequest):
             return self._memory_request(routed, now)
         if isinstance(routed, SitesRequest):
@@ -447,6 +460,19 @@ class OwnerChannelLoop:
     def _skills_request(self, request: SkillsRequest, now: datetime) -> LoopResult:
         try:
             reply = self._skills.handle(self._ctx, request.action, request.argument)
+        except PaError as exc:
+            return self._reply(request.message, _refusal_for(exc), now, refused=True)
+        return self._reply(request.message, reply.text, now, refused=reply.refused)
+
+    def _workflows_request(self, request: WorkflowsRequest, now: datetime) -> LoopResult:
+        try:
+            reply = self.workflows.handle(
+                self._ctx,
+                request.action.value,
+                request.argument,
+                interface=OwnerInterface.TELEGRAM,
+                resource_id=request.message.chat_id,
+            )
         except PaError as exc:
             return self._reply(request.message, _refusal_for(exc), now, refused=True)
         return self._reply(request.message, reply.text, now, refused=reply.refused)

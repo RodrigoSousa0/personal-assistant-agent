@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Protocol
 
 from pa.action_workflows.store import refuse_erased_sources
@@ -62,6 +63,16 @@ class ActionTraceStore(Protocol):
     def blank(self, ctx: TrustedContext, trace_id: str) -> bool:
         """Drop the argument values of a drafted trace (the check has decided its draft). False
         when it is gone or not drafted."""
+        ...
+
+    def skipped(
+        self, ctx: TrustedContext, reason: SkipReason, limit: int = MAX_PENDING_LIMIT
+    ) -> tuple[ActionTrace, ...]:
+        """The newest traces settled as skipped for `reason`, at most `limit` (D7.6e)."""
+        ...
+
+    def prune_settled(self, ctx: TrustedContext, before: datetime) -> int:
+        """Delete settled traces older than `before` with their derivation rows (D7.6e)."""
         ...
 
 
@@ -226,3 +237,33 @@ class SqliteActionTraceStore:
                 ),
             )
         return True
+
+    def skipped(
+        self, ctx: TrustedContext, reason: SkipReason, limit: int = MAX_PENDING_LIMIT
+    ) -> tuple[ActionTrace, ...]:
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            rows: Sequence[sqlite3.Row] = conn.execute(
+                "SELECT trace_json FROM action_traces WHERE owner_id = ? AND status = 'skipped'"
+                " AND skip_reason = ? ORDER BY at DESC, trace_id LIMIT ?",
+                (ctx.owner_id, reason.value, max(1, min(limit, MAX_PENDING_LIMIT))),
+            ).fetchall()
+        return tuple(ActionTrace.model_validate_json(r["trace_json"]) for r in rows)
+
+    def prune_settled(self, ctx: TrustedContext, before: datetime) -> int:
+        """Delete traces that are no longer pending and are older than `before`, with their
+        derivation rows, in one transaction (D7.6e). A pending trace is never touched."""
+        _require_trusted(ctx)
+        cutoff = to_text(before)
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "DELETE FROM action_workflow_derivations WHERE owner_id = ? AND"
+                " subject_kind = 'trace' AND subject_id IN (SELECT trace_id FROM action_traces"
+                " WHERE owner_id = ? AND status <> 'pending' AND at < ?)",
+                (ctx.owner_id, ctx.owner_id, cutoff),
+            )
+            done = conn.execute(
+                "DELETE FROM action_traces WHERE owner_id = ? AND status <> 'pending' AND at < ?",
+                (ctx.owner_id, cutoff),
+            )
+        return done.rowcount

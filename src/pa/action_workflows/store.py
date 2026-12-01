@@ -169,6 +169,11 @@ class ActionWorkflowStore(Protocol):
 
     def history(self, ctx: TrustedContext, workflow_id: str) -> tuple[HistoryRow, ...]: ...
 
+    def last_actor_at(self, ctx: TrustedContext, actor: HistoryActor) -> datetime | None:
+        """The time of the newest history row written by `actor`, or None (the curator's sweep
+        marker: one query, whatever the number of workflows)."""
+        ...
+
     def record_run(self, ctx: TrustedContext, run: RunRecord) -> bool: ...
 
     def runs(
@@ -383,16 +388,22 @@ class SqliteActionWorkflowStore:
     ) -> ShapeStatus:
         held = conn.execute(
             "SELECT 1 FROM action_workflows WHERE owner_id = ? AND shape_hash = ?"
-            " AND state <> 'removed' LIMIT 1",
+            " AND state NOT IN ('removed', 'rejected', 'superseded') LIMIT 1",
             (owner_id, shape_hash),
         ).fetchone()
         if held is not None:
             return ShapeStatus.EXISTS
+        # A removed, rejected or superseded shape is taken for 30 days only: the curator rejects
+        # drafts nobody checked, and that must not close the shape for good.
         cutoff = to_text(self._clock.now() - timedelta(days=REMOVED_SHAPE_DAYS))
         recent = conn.execute(
             "SELECT 1 FROM action_workflow_removed_shapes WHERE owner_id = ? AND shape_hash = ?"
-            " AND removed_at > ?",
-            (owner_id, shape_hash, cutoff),
+            " AND removed_at > ?"
+            " UNION ALL SELECT 1 FROM action_workflow_history AS h JOIN action_workflows AS w"
+            " ON w.owner_id = h.owner_id AND w.workflow_id = h.workflow_id"
+            " AND w.version = h.version WHERE h.owner_id = ? AND w.shape_hash = ?"
+            " AND h.op IN ('reject', 'supersede') AND h.at > ? LIMIT 1",
+            (owner_id, shape_hash, cutoff, owner_id, shape_hash, cutoff),
         ).fetchone()
         return ShapeStatus.REMOVED_RECENTLY if recent is not None else ShapeStatus.NEW
 
@@ -438,6 +449,14 @@ class SqliteActionWorkflowStore:
 
     def list_active(self, ctx: TrustedContext) -> tuple[StoredActionWorkflow, ...]:
         return self.list(ctx, (ActionWorkflowState.ACTIVE,))
+
+    def last_actor_at(self, ctx: TrustedContext, actor: HistoryActor) -> datetime | None:
+        _require_trusted(ctx)
+        (row,) = self._read(
+            "SELECT max(at) AS at FROM action_workflow_history WHERE owner_id = ? AND actor = ?",
+            (ctx.owner_id, actor.value),
+        )
+        return None if row["at"] is None else from_text(row["at"])
 
     def history(self, ctx: TrustedContext, workflow_id: str) -> tuple[HistoryRow, ...]:
         _require_trusted(ctx)

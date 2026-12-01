@@ -1517,5 +1517,39 @@ gap = "Before the 6 Dec delivery (Rodrigo, 30 Nov; AD-35 section 11.8; section 1
 
 [tasks."D7.6e"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"
-status = "not_started"
-gap = "Before the 6 Dec delivery (Rodrigo, 30 Nov; AD-35 section 11.8; section 11 updates the design for H1b holds and the S2 code, the full chat schema budget, the H5a erasure reach and the three interfaces). AD-35 upkeep and evidence: signals merged into one review per workflow, new versions through the check and switch-on again; the curator (30 days stale, 90 archived, never deletes, pin, cap 40 active); a history ledger; /workflows and john workflows; the D7 switch-on notice says 'procedure'; synthetic evaluation families (find a message, find free time, move an event, add a study block, create a task, flight offers) measured first run against nth run, with a per-family A/B against the plain tool loop and the failure cases of AD-35 section 7"
+status = "partial"
+code = [
+    "src/pa/action_workflows/signals.py",
+    "src/pa/action_workflows/review.py",
+    "src/pa/action_workflows/curator.py",
+    "src/pa/action_workflows/upkeep.py",
+    "src/pa/action_workflows/commands_service.py",
+    "src/pa/action_workflows/eval_families.py",
+    "src/pa/action_workflows/eval_score.py",
+    "src/pa/action_workflows/traces.py",
+    "src/pa/channel/owner_router.py",
+    "src/pa/channel/inbound.py",
+    "src/pa/cli/local_channel.py",
+    "src/pa/cli/program.py",
+    "src/pa/cli/session.py",
+    "src/pa/cli/voice.py",
+    "sim/action-workflows/manifest.json",
+    "sim/action-workflows/expected.json",
+]
+tests = [
+    "tests/unit/test_action_signals.py",
+    "tests/unit/test_action_review.py",
+    "tests/unit/test_action_curator.py",
+    "tests/unit/test_workflows_grammar.py",
+    "tests/unit/test_action_eval_score.py",
+    "tests/integration/test_workflows_commands.py",
+    "tests/integration/test_action_upkeep_pass.py",
+    "tests/integration/test_command_parity.py",
+    "tests/integration/test_migration_042.py",
+    "tests/policy/test_action_workflow_boundaries.py",
+    "tests/policy/test_owner_authority.py",
+    "tests/policy/test_chat_boundaries.py",
+    "tests/policy/test_workflow_learning_boundaries.py",
+    "tests/policy/test_skill_boundaries.py",
+]
+gap = "Built offline (30 Nov and 1 Dec 2026, on the merged D7.6b and D7.6c code): signals derived by code from runs (D7.6c records the undo signal itself) and traces skipped as duplicates, one review per workflow that only narrows (an unknown receipt or two failed steps in 7 days switch it off; a fix draft through redistil, which is a stub until D7.6b), the daily curator (30 days stale, 90 archived, cap 40, pin, never deletes; a checked offer nobody answered is removed, not archived, because LEGAL_TRANSITIONS has no checked-to-archived move), settled-trace pruning with derivation rows, /workflows and john workflows with parity across Telegram, the terminal session and the verb, and the AD-35 development families with their own scorer. done_without is derived through the real trace store's skipped(); the fix-draft path is NOT live (the skipped traces it reads are blanked when they settle, so redistil cannot recover constants, and duplicate-shape traces share the shape; D7.6w keeps only a drafted trace's values, until its check), its unit tests stay; an owner-off workflow coming back through a fix draft is deferred. Open: owner_corrected is never derived (declined holds are in the desk's memory); the real-model evaluation run is the orchestrator's GPU run and the scripted numbers are fixtures, not evidence; the app reaches /workflows through H1c's command branch when it merges; the runtime must pass its index and desk to WorkflowCommands (D7.6c)"
