@@ -41,7 +41,9 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ChatRig:
 async def test_a_stop_during_the_first_call_ends_the_turn_stopped_at_the_next_boundary(
     rig: ChatRig,
 ) -> None:
-    text = "Do I have any meetings this week?"
+    # A day far outside the pack's agenda window, so the first call must ask calendar_read and a
+    # second call would follow (measured: "this week" was answered from the pack in one call).
+    text = "What is on my calendar on 2027-03-15?"
     event = rig.message("owner_stop", text)
     settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
     agent = ChatAgent(build_agent_model(settings), ModelReplayClock(NOW), rig.env)
