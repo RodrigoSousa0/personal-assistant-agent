@@ -466,8 +466,8 @@ class EventRepository:
         if event.event_kind in (EventKind.DELETE, EventKind.EDIT) and (
             event.author_handle is not None
         ):
-            # An edit is judged against the original only: edits, refused ones included, are
-            # stored history and never prove who wrote the message.
+            # Authorship is proven by the original revision only: edits and deletes, refused ones
+            # included, are stored history and never vouch for their sender.
             is_edit = event.event_kind is EventKind.EDIT
             existing = conn.execute(
                 "SELECT event_id, author_handle, from_me, provider_principal FROM source_events"
@@ -478,7 +478,7 @@ class EventRepository:
                     event.connection_id,
                     event.provider_id,
                     EventKind.DELETE.value,
-                    EventKind.EDIT.value if is_edit else EventKind.DELETE.value,
+                    EventKind.EDIT.value,
                     event.event_id,
                 ),
             ).fetchall()

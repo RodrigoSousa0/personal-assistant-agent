@@ -1416,6 +1416,21 @@ def test_the_authors_repeated_edits_each_advance_the_head_in_order(w: World) -> 
         assert head is not None and head.event_id == edit[0].event_id
 
 
+def test_a_strangers_refused_edit_does_not_vouch_for_their_delete(w: World) -> None:
+    original = source_event("msg_a", "1", body="synthetic plan by alice friday", author=ALICE)
+    record(w, original)
+    record(
+        w,
+        source_event("msg_a", "edit:m", EventKind.EDIT, body="forged", minute=3, author=MALLORY),
+    )
+    revoke = source_event("msg_a", "revoked", EventKind.DELETE, minute=4, author=MALLORY)
+    record(w, revoke)
+    head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_a")
+    assert head is not None and head.event_id == original[0].event_id
+    assert not w.store.events.is_retracted(w.ctx, original[0].event_id)
+    assert count(w.store, "refused_deletes", "event_id = ?", revoke[0].event_id) == 1
+
+
 def test_a_refused_edit_text_is_not_searchable_or_readable(w: World) -> None:
     original = source_event("msg_a", "1", body="zebracorn plan by alice", author=ALICE)
     forged = source_event(
