@@ -142,3 +142,31 @@ def test_a_naive_request_time_is_rejected_for_a_heads_up_too() -> None:
             day_due(date(2026, 11, 1)),
             BRUSSELS,
         )
+
+
+# --- a whole-day due today, after the digest hour (Audit2-15a) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        # Mon 30 Nov 10:00 CET: this evening, 23:00 CET.
+        (utc(2026, 11, 30, 9, 0), utc(2026, 11, 30, 22, 0)),
+        # Sun 25 Oct 10:00 CET, a 25-hour day: 23:00 CET is still that day.
+        (utc(2026, 10, 25, 9, 0), utc(2026, 10, 25, 22, 0)),
+        # Sun 29 Mar 10:00 CEST, a 23-hour day.
+        (utc(2026, 3, 29, 8, 0), utc(2026, 3, 29, 21, 0)),
+        # 22:58 local: five minutes on, since the evening slot is nearly gone.
+        (utc(2026, 11, 30, 21, 58), utc(2026, 11, 30, 22, 3)),
+    ],
+)
+def test_a_whole_day_due_today_is_reminded_today_not_the_day_after(
+    sent: datetime, expected: datetime
+) -> None:
+    today = sent.astimezone(BRUSSELS).date()
+    assert reminder_time(sent, day_due(today), BRUSSELS) == expected
+
+
+def test_a_whole_day_due_before_today_still_falls_back_to_the_next_digest() -> None:
+    sent = utc(2026, 11, 30, 9, 0)
+    assert reminder_time(sent, day_due(date(2026, 11, 29)), BRUSSELS) == utc(2026, 12, 1, 7, 0)

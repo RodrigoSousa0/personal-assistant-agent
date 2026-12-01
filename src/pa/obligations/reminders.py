@@ -100,7 +100,13 @@ def reminder_time(
     midnight = datetime.combine(day, time.min, tzinfo=zone).astimezone(UTC)
     candidate = next_digest_time(midnight - timedelta(seconds=1), zone, hour)
     if point is None:
-        return candidate if candidate > now else base
+        if candidate > now:
+            return candidate
+        if day != now.astimezone(zone).date():
+            return base
+        # Due today and the digest hour has passed: remind this evening, not the day after.
+        end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone).astimezone(UTC)
+        return max(now + timedelta(minutes=5), min(base, end - timedelta(hours=1)))
     if point <= now:
         return base
     latest = min(
