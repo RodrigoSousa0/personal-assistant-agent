@@ -629,9 +629,17 @@ def test_the_help_text_lists_every_command_the_router_accepts_and_the_refusal_po
     accepted = {f"/{kind.value}" for kind in OwnerCommandKind} | {
         f"/{kind.value}" for kind in ObligationDecisionKind
     }
-    # D4.11 conversation commands, the D4.15 skills command and the D5.7 sites command (none of
-    # them an OwnerCommand).
-    assert listed == accepted | {"/help", "/new", "/forget", "/skills", "/sites"}
+    # D4.11 conversation commands, the D4.15 skills command, the D5.7 sites command and the
+    # D11.12 memory command and the AD-35 workflows command (none of them an OwnerCommand).
+    assert listed == accepted | {
+        "/help",
+        "/new",
+        "/forget",
+        "/skills",
+        "/sites",
+        "/memory",
+        "/workflows",
+    }
     assert {"/accept", "/dismiss"} <= listed
 
 
@@ -852,7 +860,7 @@ def test_new_and_forget_chat_change_only_the_conversation_and_the_confirmation_i
     assert "/forget chat confirm" in w.channel.log[-1].text and log.count(owner_ctx()) == 1
 
     loop.process(qmsg(w, "/forget chat confirm"))
-    assert w.channel.log[-1].text.startswith("Done.") and log.count(owner_ctx()) == 0
+    assert w.channel.log[-1].text.startswith("Erased on") and log.count(owner_ctx()) == 0
 
 
 def test_a_loop_without_conversation_still_answers_plain_words_with_the_help_text(

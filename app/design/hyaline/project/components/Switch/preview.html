@@ -1,0 +1,30 @@
+<!-- @dsCard group="Actions" height=270 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Switch — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <div class="hy-glass hy-pad hy-stack" style="width:min(440px,100%);gap:var(--space-4)">
+    <div class="hy-check-row">
+      <div><p class="hy-label" id="s1">Email me when a run finishes</p><p class="hy-meta">One message per run, sent to your school address.</p></div>
+      <button class="hy-switch" role="switch" aria-checked="true" aria-labelledby="s1"></button>
+    </div>
+    <hr class="hy-divider">
+    <div class="hy-check-row">
+      <div><p class="hy-label" id="s2">Stop runs that stall for 30 minutes</p><p class="hy-meta">Frees the GPU for the next run in the queue.</p></div>
+      <button class="hy-switch" role="switch" aria-checked="false" aria-labelledby="s2"></button>
+    </div>
+    <hr class="hy-divider">
+    <div class="hy-check-row">
+      <div><p class="hy-label hy-muted" id="s3">Share results with the team</p><p class="hy-meta">Join a team to turn this on.</p></div>
+      <button class="hy-switch" role="switch" aria-checked="false" aria-labelledby="s3" disabled></button>
+    </div>
+  </div>
+  <script>[].forEach.call(document.querySelectorAll('.hy-switch:not(:disabled)'), function (el) { Hyaline.toggle(el); });</script>
+</body>
+</html>

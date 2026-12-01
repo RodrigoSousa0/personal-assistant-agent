@@ -33,12 +33,18 @@ from __future__ import annotations
 import hashlib
 import threading
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from pa.actions.approvals import ApprovalService
-from pa.channel.conversation_text import FORGET_ASK_TEXT, FORGOT_TEXT, NEW_TEXT
+from pa.channel.conversation_text import (
+    NEW_TEXT,
+    NO_CHAT_FORGET_TEXT,
+    NOTHING_RUNNING_TEXT,
+    STOPPING_TEXT,
+)
 from pa.channel.owner_router import (
     MAX_CORRECTION_CHARS,
     ConversationAction,
@@ -76,6 +82,8 @@ from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE
 from pa.core.ids import ConnectionId, EntityId, EventId, JobId, OwnerId, new_id
 from pa.core.models import (
+    ERASED_STEP_LABEL,
+    MAX_STEPS_PER_OBLIGATION,
     OWNER_COMMAND_PROVIDER_PREFIX,
     ActionState,
     AnchorProvenance,
@@ -101,13 +109,18 @@ from pa.core.models import (
     OwnerCommandKind,
     RevisionAuthority,
     SourceEvent,
+    StepState,
     TemporalAnchor,
     TemporalPrecision,
     TimeWindow,
+    TrustedChannel,
     TrustedContext,
+    step_progress,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.connection import UPDATE_BACKUP_TEXT, UPDATE_RESTART_TEXT
 from pa.db.jobs import JobRepository
+from pa.db.obligation_steps import StepRepository
 from pa.db.obligations import find_ids_by_prefix
 from pa.db.retention import dropped_text_notes
 from pa.db.store import Store
@@ -115,13 +128,43 @@ from pa.memory.conversation import ConversationLog
 from pa.memory.evidence import require_owner_channel
 from pa.memory.feedback import FeedbackService
 from pa.memory.owner_profile import OwnerProfile
-from pa.obligations.reminders import SnoozeProblem, snooze_reminder, snooze_target
+from pa.obligations.reminders import (
+    SnoozeProblem,
+    add_reminder,
+    due_target,
+    follow_up_time,
+    snooze_reminder,
+    snooze_target,
+)
 from pa.obligations.service import (
     COMPLETABLE_STATES,
     ObligationService,
+    clean_owner_title,
     is_open,
-    is_owner_authored,
 )
+from pa.obligations.steps import StepService, clean_step_text, plan_entries, step_words
+from pa.obligations.trail import (
+    ActionEntry,
+    ChatReplyEntry,
+    ClosureEntry,
+    DecisionEntry,
+    DispatchEntry,
+    LinkEntry,
+    PreparationEntry,
+    ReceiptEntry,
+    RedactionEntry,
+    ReminderEntry,
+    RevisionEntry,
+    RunEntry,
+    SourceEntry,
+    StepEntry,
+    TextState,
+    Trail,
+    TrailEntry,
+    build_trail,
+    displayable,
+)
+from pa.ops.forget_preview import render_outcome, render_preview
 from pa.ops.run_status import RuntimeView, read_run_view
 
 _DECIDING = frozenset({OwnerCommandKind.APPROVE, OwnerCommandKind.DENY})
@@ -134,6 +177,10 @@ MAX_TITLE_CHARS = 80
 MAX_NEXT_ACTION_CHARS = 120
 MAX_EVIDENCE_SHOWN = 5
 MAX_ACTIONS_SHOWN = 5
+MAX_STEP_SHOWN_CHARS = 120
+# The Telegram command-reply cap (`pa.channel.inbound.MAX_REPLY_CHARS`; a test pins the two
+# equal). The trail block is filled up to it, so `clip_reply` never cuts a reply mid-trail.
+TRAIL_REPLY_BUDGET = 1500
 
 # A correction is free text, and the memory contract keys facts by a name, not by text. The
 # `preference.` family is the owner-authority free-text family `FeedbackService` accepts.
@@ -195,8 +242,21 @@ OWNER_SENTENCES = frozenset(
         EXPIRED_APPROVE_TEXT,
         EXPIRED_DENY_TEXT,
         STALE_APPROVAL_TEXT,
+        UPDATE_RESTART_TEXT,
+        UPDATE_BACKUP_TEXT,
     }
 )
+
+
+def owner_sentence(exc: PaError) -> str | None:
+    """The sentence the raising code wrote, when it marked it `owner_visible` and registered it in
+    `OWNER_SENTENCES`; None otherwise. The one rule for every surface (Telegram and the terminal):
+    the flag alone shows nothing, and the message is never `str(exc)`."""
+    if exc.owner_visible and exc.failure.message in OWNER_SENTENCES:
+        return exc.failure.message
+    return None
+
+
 _SNOOZE_EXAMPLE = (
     "For example: /snooze <id> tomorrow 9am, /snooze <id> in 2 hours or /snooze <id> friday."
 )
@@ -232,16 +292,20 @@ SNOOZE_PROBLEM_TEXT: dict[SnoozeProblem, str] = {
 }
 
 
-def snooze_problem_text(problem: SnoozeProblem, hours: int | None) -> str:
+def snooze_problem_text(problem: SnoozeProblem, hours: int | None, command: str = "snooze") -> str:
     """The fixed sentence for a time that cannot be used. The one question that repeats a number
-    ("14h": clock or wait?) builds it from the integer the reader parsed, never from the text."""
+    ("14h": clock or wait?) builds it from the integer the reader parsed, never from the text.
+    `command` is the owner's own command word (`snooze`, `due`, `remind`, `wait`): the same
+    sentences, with the examples naming the command that was sent."""
     if problem is SnoozeProblem.HOURS_OR_CLOCK and hours is not None:
-        return (
+        text = (
             f"Do you mean {hours:02d}:00 or in {hours} hours? Nothing was changed. Send "
             f"/snooze <id> {hours:02d}:00 for the clock time, or /snooze <id> in {hours} hours "
             "for the wait."
         )
-    return SNOOZE_PROBLEM_TEXT[problem]
+    else:
+        text = SNOOZE_PROBLEM_TEXT[problem]
+    return text if command == "snooze" else text.replace("/snooze", f"/{command}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,30 +407,63 @@ def due_text(window: TimeWindow) -> str:
     return due_plain(window)
 
 
+@dataclass(frozen=True, slots=True)
+class ConversationReply:
+    """What `/new` and `/forget chat [confirm]` answer, typed (H5a F3): a confirm that fails
+    half-way is a refusal that still carries its counts, so a transport sends `text` with
+    `refused` and never replaces it with the category's fixed sentence. `nothing_to_do` marks a
+    forget whose preview found nothing to erase (the terminal then asks no question)."""
+
+    text: str
+    refused: bool = False
+    category: ErrorCategory | None = None
+    nothing_to_do: bool = False
+
+
 class ConversationCommands:
     """`/new` and `/forget chat [confirm]` (D4.11). They change the conversation memory only and
-    reply with fixed text; nothing the owner typed is echoed.
+    reply with code-written text; nothing the owner typed is echoed.
 
-    Erasing goes through `OwnerProfile.forget_chat`: every stored chat message through the
-    ordinary erasure path, which removes the turns, the facts and the profile page that rested
-    on them. Questions still waiting for an answer go with their turns, so none is answered
-    from erased text."""
+    `/forget chat` changes nothing: it answers the counts the erasure would reach and what it
+    cannot. `/forget chat confirm` previews again, erases through `OwnerProfile.forget_chat` (every
+    stored chat message through the ordinary erasure path, which removes the turns, the facts and
+    the profile page that rested on them), reads back, and answers what was erased and what is
+    left. Questions still waiting for an answer go with their turns, so none is answered from
+    erased text."""
 
-    def __init__(self, log: ConversationLog, profile: OwnerProfile) -> None:
+    def __init__(
+        self,
+        log: ConversationLog,
+        profile: OwnerProfile,
+        stop: Callable[[], bool] | None = None,
+    ) -> None:
         self._log = log
         self._profile = profile
+        # Asks the supervisor to end its running turn; None where no supervisor runs (the
+        # terminal's own process: its turn is that process, and Ctrl+C stops it).
+        self.stop = stop
 
-    def handle(self, ctx: TrustedContext, action: ConversationAction) -> str:
+    def handle(self, ctx: TrustedContext, action: ConversationAction) -> ConversationReply:
         require_owner_channel(ctx)
         match action:
             case ConversationAction.NEW:
                 self._log.start_session(ctx)
-                return NEW_TEXT
+                return ConversationReply(NEW_TEXT)
             case ConversationAction.FORGET_ASK:
-                return FORGET_ASK_TEXT
+                preview = self._profile.preview_forget_chat(ctx)
+                if preview.empty:
+                    return ConversationReply(NO_CHAT_FORGET_TEXT, nothing_to_do=True)
+                return ConversationReply(render_preview(preview))
+            case ConversationAction.STOP:
+                stopping = self.stop is not None and self.stop()
+                return ConversationReply(STOPPING_TEXT if stopping else NOTHING_RUNNING_TEXT)
             case ConversationAction.FORGET_CONFIRM:
-                self._profile.forget_chat(ctx)
-                return FORGOT_TEXT
+                outcome = self._profile.forget_chat_checked(ctx)
+                return ConversationReply(
+                    render_outcome(outcome),
+                    refused=outcome.failure is not None,
+                    category=outcome.failure,
+                )
 
 
 class OwnerCommandHandler:
@@ -525,7 +622,10 @@ class OwnerCommandHandler:
             builder.add(f" \u00b7 {snapshot.expired_approvals} {label('expired')}")
         if snapshot.unknown_actions:
             builder.add(f"\n{GLYPHS[Marker.UNKNOWN][0]} {snapshot.unknown_actions} ")
-            builder.add("may have been sent, check them; not retried")
+            builder.add("may have been sent, being checked; not retried")
+        if snapshot.unknown_by_hand:
+            builder.add(f"\n{GLYPHS[Marker.UNKNOWN][0]} {snapshot.unknown_by_hand} ")
+            builder.add("may have been sent, check by hand; not retried")
         return builder.build()
 
     def _tasks(self, ctx: TrustedContext, services: OwnerCommandServices, now: datetime) -> Styled:
@@ -558,6 +658,12 @@ class OwnerCommandHandler:
         builder = StyledBuilder()
         number = 0
         handles = task_handles(o.obligation_id for o in (*shown_open, *shown_proposed))
+        progress = {
+            oid: step_progress(found)
+            for oid, found in StepRepository(services.store.db)
+            .steps_by_obligation(ctx, [o.obligation_id for o in (*shown_open, *shown_proposed)])
+            .items()
+        }
         groups = (
             (label("open_tasks"), open_ones, shown_open),
             (label("proposed"), proposed, shown_proposed),
@@ -570,7 +676,13 @@ class OwnerCommandHandler:
             builder.add(heading, Mark.STRONG).add(f" \u00b7 {len(everyone)}")
             for obligation in shown:
                 number += 1
-                _task_entry(builder, number, obligation, handles[obligation.obligation_id])
+                _task_entry(
+                    builder,
+                    number,
+                    obligation,
+                    handles[obligation.obligation_id],
+                    progress.get(obligation.obligation_id, (0, 0)),
+                )
             if len(everyone) > len(shown):
                 builder.add(f"\n+{len(everyone) - len(shown)} {label('more')}")
         # The footer shows each command with a real handle from the list, so the owner can see
@@ -612,13 +724,16 @@ class OwnerCommandHandler:
             return self._complete(ctx, service, obligation, decision, now)
         if decision.kind is ObligationDecisionKind.SNOOZE:
             return self._snooze(ctx, services, obligation, decision, now)
+        edit = self._task_edit(ctx, services, service, obligation, decision, now)
+        if edit is not None:
+            return edit
         if (
             decision.kind is ObligationDecisionKind.DISMISS
             and obligation.state is not ObligationState.PROPOSED
-            and is_owner_authored(obligation)
             and is_open(obligation.state)
         ):
-            # The undo of "remind me to ...": a task the owner asked for is taken back.
+            # An open task the owner no longer wants, whether they asked for it ("remind me
+            # to ...") or it was read from a message: it is taken back and stays closed.
             return self._take_back(ctx, service, obligation, now)
         if obligation.state is not ObligationState.PROPOSED:
             return _warning(
@@ -745,12 +860,329 @@ class OwnerCommandHandler:
         styled = builder.build()
         return CommandResult(executed=True, reply=styled.text, styled=styled)
 
+    # --- the owner's edits of a task and its steps (AD-37 section 2) -------------------------
+
+    def _task_edit(
+        self,
+        ctx: TrustedContext,
+        services: OwnerCommandServices,
+        service: ObligationService,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult | None:
+        """`/due`, `/rename`, `/remind`, `/wait`, `/resume`, `/step` and `/plan`; None for the
+        kinds that are not these. The same refusals as `/done` and `/snooze`: an unknown or foreign
+        ID is "not found" (before this), a task in a state the edit does not fit changes nothing
+        and says what it is, a revision that moved since the read is `stale_revision`, and a time
+        or text that cannot be used is asked about in fixed words. No model, no external effect."""
+        kind = decision.kind
+        handle = task_handle(obligation.obligation_id)
+        try:
+            match kind:
+                case ObligationDecisionKind.DUE:
+                    return self._due(ctx, service, obligation, decision, now)
+                case ObligationDecisionKind.RENAME:
+                    return self._rename(ctx, service, obligation, decision, now)
+                case ObligationDecisionKind.REMIND:
+                    return self._remind(ctx, services, obligation, decision, now)
+                case ObligationDecisionKind.WAIT:
+                    return self._wait(ctx, service, obligation, decision, now)
+                case ObligationDecisionKind.RESUME:
+                    return self._resume(ctx, service, obligation, now)
+                case ObligationDecisionKind.STEP:
+                    return self._step(ctx, services, obligation, decision, now)
+                case ObligationDecisionKind.PLAN:
+                    return self._plan(ctx, services, obligation, now)
+        except PaError as exc:
+            if exc.category is ErrorCategory.STALE_REVISION:
+                raise PaError(
+                    ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
+                ) from exc
+            if exc.category is ErrorCategory.RATE_LIMITED and kind is ObligationDecisionKind.REMIND:
+                return _warning(label("remind_full"), handle)
+            raise
+        return None
+
+    @staticmethod
+    def _finished_or_proposed(obligation: Obligation, why: str) -> CommandResult | None:
+        """The refusal for a task an edit does not fit: a proposed one is accepted first, a
+        finished one is over. `why` is the label of the reason (`cannot_change`, `cannot_wait`)."""
+        oid = obligation.obligation_id
+        if obligation.state is ObligationState.PROPOSED:
+            return _only_proposed(oid)
+        if not is_open(obligation.state):
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label(why)}.",
+                task_handle(oid),
+            )
+        return None
+
+    def _due(
+        self,
+        ctx: TrustedContext,
+        service: ObligationService,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/due <id> <when>`: the owner's words become the task's due, read against the message's
+        own time by the D4.10 resolver, never guessed. Any open state (a proposed task's date can
+        be fixed before it is accepted). The revision moves on purpose: a new due is material."""
+        if not is_open(obligation.state):
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label('cannot_change')}.",
+                task_handle(obligation.obligation_id),
+            )
+        if decision.when is None or decision.sent_at is None:  # the decision's own invariant
+            raise PaError(ErrorCategory.INVALID_INPUT, "a due names when")
+        outcome = due_target(decision.when, sent_at=decision.sent_at, now=now)
+        if outcome.window is None:
+            problem = outcome.problem or SnoozeProblem.UNREADABLE
+            return CommandResult(executed=False, reply=snooze_problem_text(problem, None, "due"))
+        edited = service.reschedule(
+            ctx,
+            obligation.obligation_id,
+            due=outcome.window,
+            expected_revision=obligation.revision,
+            now=now,
+        )
+        handle = task_handle(edited.obligation_id)
+        if edited.revision == obligation.revision:
+            return _warning(label("due_unchanged"), handle)
+        builder = StyledBuilder().add(f"{GLYPHS[Marker.DONE][0]} {label('due_set')} ")
+        builder.due(edited.due).add("\n").add(handle, Mark.CODE)
+        styled = builder.build()
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    def _rename(
+        self,
+        ctx: TrustedContext,
+        service: ObligationService,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/rename <id> <text>`: the owner's own title. The reply names the ID, never the title."""
+        handle = task_handle(obligation.obligation_id)
+        if not is_open(obligation.state):
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label('cannot_change')}.",
+                handle,
+            )
+        try:
+            title = clean_owner_title(decision.text or "")
+        except PaError:
+            return _warning(label("title_refused"), handle)
+        edited = service.rename(
+            ctx,
+            obligation.obligation_id,
+            title=title,
+            expected_revision=obligation.revision,
+            now=now,
+        )
+        if edited.revision == obligation.revision:
+            return _warning(label("title_unchanged"), handle)
+        styled = _short_reply(Marker.DONE, label("renamed"), handle)
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    def _remind(
+        self,
+        ctx: TrustedContext,
+        services: OwnerCommandServices,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/remind <id> <when>`: one more reminder at that time (an instant, or a day at 08:00),
+        by the `/snooze` reading rules. It cancels nothing and the task does not change."""
+        oid = obligation.obligation_id
+        if obligation.state is ObligationState.PROPOSED:
+            return _only_proposed(oid)
+        if obligation.state not in {ObligationState.ACTIVE, ObligationState.WAITING_EXTERNAL}:
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label('cannot_remind')}.",
+                task_handle(oid),
+            )
+        if decision.when is None or decision.sent_at is None:  # the decision's own invariant
+            raise PaError(ErrorCategory.INVALID_INPUT, "a reminder names when")
+        outcome = snooze_target(decision.when, sent_at=decision.sent_at, now=now)
+        if outcome.run_at is None:
+            problem = outcome.problem or SnoozeProblem.UNREADABLE
+            return CommandResult(
+                executed=False, reply=snooze_problem_text(problem, outcome.hours, "remind")
+            )
+        digest = hashlib.sha256(decision.provider_message_id.encode("utf-8")).hexdigest()[:32]
+        added = add_reminder(
+            services.store,
+            ctx,
+            oid,
+            expected_revision=obligation.revision,
+            run_at=outcome.run_at,
+            receipt_key=digest,
+            now=now,
+        )
+        key = "reminder_set" if added.applied else "reminder_replayed"
+        builder = StyledBuilder().add(f"{GLYPHS[Marker.REMINDER][0]} {label(key)} ")
+        builder.moment(added.run_at).add("\n").add(task_handle(oid), Mark.CODE)
+        styled = builder.build()
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    def _wait(
+        self,
+        ctx: TrustedContext,
+        service: ObligationService,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/wait <id> [until <when>]`: the task waits for someone else. The follow-up is at the
+        time given (read by the `/snooze` rules), else three days later at 08:00."""
+        oid = obligation.obligation_id
+        handle = task_handle(oid)
+        if obligation.state is ObligationState.WAITING_EXTERNAL:
+            return _warning(label("already_waiting"), handle)
+        refused = self._finished_or_proposed(obligation, "cannot_wait")
+        if refused is not None:
+            return refused
+        if obligation.state not in {ObligationState.ACTIVE, ObligationState.WAITING_USER}:
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label('cannot_wait')}.", handle
+            )
+        asked = None
+        if decision.when is not None:
+            if decision.sent_at is None:  # the decision's own invariant
+                raise PaError(ErrorCategory.INVALID_INPUT, "a follow-up names when")
+            outcome = snooze_target(decision.when, sent_at=decision.sent_at, now=now)
+            if outcome.run_at is None:
+                problem = outcome.problem or SnoozeProblem.UNREADABLE
+                return CommandResult(
+                    executed=False, reply=snooze_problem_text(problem, outcome.hours, "wait")
+                )
+            asked = outcome.run_at
+        waiting = service.wait_external(
+            ctx, oid, follow_up_at=asked, expected_revision=obligation.revision, now=now
+        )
+        builder = StyledBuilder().add(f"{GLYPHS[Marker.PROGRESS][0]} {label('now_waiting')} ")
+        builder.moment(follow_up_time(now, waiting.due, asked)).add("\n")
+        builder.add(handle, Mark.CODE)
+        styled = builder.build()
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    def _resume(
+        self,
+        ctx: TrustedContext,
+        service: ObligationService,
+        obligation: Obligation,
+        now: datetime,
+    ) -> CommandResult:
+        """`/resume #h`: a task that waits for someone else is back on the owner's list."""
+        oid = obligation.obligation_id
+        if obligation.state is ObligationState.PROPOSED:
+            return _only_proposed(oid)
+        if obligation.state is not ObligationState.WAITING_EXTERNAL:
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, "
+                f"{label('not_waiting_external')}.",
+                task_handle(oid),
+            )
+        resumed = service.resume(ctx, oid, expected_revision=obligation.revision, now=now)
+        styled = _short_reply(Marker.DONE, label("back_active"), task_handle(resumed.obligation_id))
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    def _step(
+        self,
+        ctx: TrustedContext,
+        services: OwnerCommandServices,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/step <id> <n> done|skip` and `/step <id> add <text>`. A step change never moves the
+        task's revision, so nothing else about the task changes. A repeat is a no-op reply."""
+        oid = obligation.obligation_id
+        handle = task_handle(oid)
+        if not is_open(obligation.state):
+            return _warning(
+                f"{label('it_is')} {_state_word(obligation.state)}, {label('cannot_change')}.",
+                handle,
+            )
+        steps = StepService(services.store)
+        if decision.step is None:
+            return self._add_step(ctx, steps, obligation, decision.text or "", now)
+        target = decision.step_state or StepState.DONE
+        found = next((s for s in steps.steps(ctx, oid) if s.ordinal == decision.step), None)
+        if found is None:
+            return _warning(label("step_unknown"), handle)
+        change = steps.mark(ctx, oid, decision.step, target, now=now)
+        if not change.changed:
+            key = "step_already_done" if target is StepState.DONE else "step_already_skipped"
+            return _warning(label(key), handle)
+        done, counted = step_progress(steps.steps(ctx, oid))
+        word = "step_marked_done" if target is StepState.DONE else "step_marked_skipped"
+        line = f"{label(word)} ({decision.step})" + (f" \u00b7 {done}/{counted}" if counted else "")
+        styled = _short_reply(Marker.DONE, line, handle)
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    @staticmethod
+    def _add_step(
+        ctx: TrustedContext,
+        steps: StepService,
+        obligation: Obligation,
+        text: str,
+        now: datetime,
+    ) -> CommandResult:
+        oid = obligation.obligation_id
+        handle = task_handle(oid)
+        try:
+            clean_step_text(text)
+        except PaError:
+            return _warning(label("step_text_refused"), handle)
+        if len(steps.steps(ctx, oid)) >= MAX_STEPS_PER_OBLIGATION:
+            return _warning(label("steps_full"), handle)
+        added = steps.add(ctx, oid, text, now=now)
+        styled = _short_reply(Marker.DONE, f"{label('step_added')} ({added.ordinal})", handle)
+        return CommandResult(executed=True, reply=styled.text, styled=styled)
+
+    @staticmethod
+    def _plan(
+        ctx: TrustedContext,
+        services: OwnerCommandServices,
+        obligation: Obligation,
+        now: datetime,
+    ) -> CommandResult:
+        """`/plan <id>`: the task's steps, each with its number, words, state and, when the task's
+        due is certain and the step has an offset, the day it is due by; then the progress. A read
+        of stored rows and code labels: no model. It names no title. A typed step is code text; the
+        owner's own step text sits on a line of its own that starts with the marker the minimal
+        mode drops, as it drops the next-step line of `/why`."""
+        steps = StepService(services.store).steps(ctx, obligation.obligation_id)
+        handle = task_handle(obligation.obligation_id)
+        done, counted = step_progress(steps)
+        builder = StyledBuilder().add(f"{WHY_MARK} ").add(label("plan"), Mark.STRONG)
+        if counted:
+            builder.add(f" \u00b7 {done}/{counted}")
+        if not steps:
+            builder.add(f"\n{label('no_steps')}\n")
+            builder.add(f"/step {handle} add <text>", Mark.CODE)
+            return _styled_result(builder.build())
+        for entry in plan_entries(steps, obligation.due):
+            state = label(f"s_step_{entry.state.value}")
+            builder.add(f"\n{entry.ordinal}. {entry.words} \u2014 {state}")
+            if entry.by is not None:
+                builder.add(f" \u00b7 {label('plan_by')} ").date(entry.by)
+            if entry.custom is not None:
+                text = clean_line(entry.custom or ERASED_STEP_LABEL, MAX_STEP_SHOWN_CHARS)
+                builder.add(f"\n{NEXT_STEP_MARK} {text}")
+        builder.add("\n\n").add(handle, Mark.CODE)
+        return _styled_result(builder.build())
+
     @staticmethod
     def _take_back(
         ctx: TrustedContext, service: ObligationService, obligation: Obligation, now: datetime
     ) -> CommandResult:
         try:
-            gone = service.cancel_owner_authored(
+            gone = service.dismiss_open_task(
                 ctx, obligation.obligation_id, expected_revision=obligation.revision, now=now
             )
         except PaError as exc:
@@ -787,11 +1219,21 @@ class OwnerCommandHandler:
         dropped = dropped_text_notes(services.store, ctx, [EventId(e) for e in seen])
         builder = StyledBuilder().add(f"{WHY_MARK} ").add(label("why_this_task"), Mark.STRONG)
         builder.add(f"\n{label('state')} \u00b7 {_state_word(obligation.state)}")
+        done, counted = step_progress(
+            StepRepository(services.store.db).list_steps(ctx, obligation.obligation_id)
+        )
+        if counted:
+            builder.add(f"\n{label('steps')} \u00b7 {done}/{counted}")
         count = len(seen)
         noun = label("message" if count == 1 else "messages")
         builder.add(f"\n{label('seen_in')} {count} {noun}")
         for event, at in list(seen.items())[:MAX_EVIDENCE_SHOWN]:
-            builder.add("\n\u2022 ").moment(at)
+            builder.add("\n\u2022 ")
+            if displayable(at):
+                builder.moment(at)
+            else:
+                # A provider time at year 9999 must not raise OverflowError and wedge `/why`.
+                builder.add(label("tr_time_out_of_range"))
             note = dropped.get(EventId(event))
             if note is not None:
                 builder.add(f" \u00b7 {label('no_longer_kept')}")
@@ -816,7 +1258,13 @@ class OwnerCommandHandler:
                 builder.add(str(action_id), Mark.CODE)
             if len(found) > MAX_ACTIONS_SHOWN:
                 builder.add(f"\n\u2022 +{len(found) - MAX_ACTIONS_SHOWN} {label('more')}")
-        builder.add("\n\n").add(task_handle(obligation.obligation_id), Mark.CODE)
+        # The follow-through trail (H4a): code phrases only, never a quote, a title or a step
+        # text, so the minimal mode (which drops only the next-step line) stays safe.
+        # `minimal=True` means no source body is read for it at all.
+        handle = task_handle(obligation.obligation_id)
+        room = TRAIL_REPLY_BUDGET - builder.length - len(f"\n\n{handle}")
+        builder.append(_trail_block(services.store, ctx, obligation.obligation_id, now, room))
+        builder.add("\n\n").add(handle, Mark.CODE)
         return _styled_result(builder.build())
 
     # --- connection state --------------------------------------------------------------------
@@ -1098,6 +1546,201 @@ def _action_word(state: ActionState) -> str:
     return _ACTION_WORDS.get(state, "in progress")
 
 
+# --- the follow-through trail, Telegram's short form (H4a) -------------------------------------
+#
+# One line per entry, from code values only: no quote, no title, no custom step text, no ID, no
+# payload hash and no raw state code. A line is `\u2022 <moment> \u00b7 <phrase>`.
+
+
+def _trail_where(channel: TrustedChannel | None) -> str:
+    """Where a decision was given. `cli` is the terminal or the app, which cannot be told apart
+    (both act as the `cli` channel), so it is never rendered as "terminal" alone."""
+    return label(f"tr_ch_{channel.value}") if channel is not None else ""
+
+
+def _trail_action_state(state: ActionState) -> str:
+    # `unknown` never reads as sent: the outcome is not known and it is not retried.
+    if state is ActionState.UNKNOWN:
+        return label("tr_unknown")
+    return label(f"tr_as_{state.value}")
+
+
+def _trail_action(entry: ActionEntry) -> str:
+    what = label(f"tr_act_{entry.capability.value}")
+    if entry.notice is not None:
+        what += f" ({label(f'tr_nk_{entry.notice}')})"
+    head = (
+        f"{what} \u00b7 {label('tr_content_erased')}"
+        if entry.redacted
+        else label("tr_proposed").format(what=what)
+    )
+    return f"{head} \u00b7 {label('tr_now')}: {_trail_action_state(entry.state)}"
+
+
+def _trail_source(entry: SourceEntry) -> str:
+    if entry.interface is not None:
+        words = label("tr_msg_yours").format(where=label(f"tr_if_{entry.interface.value}"))
+    else:
+        words = label("tr_msg_from").format(name=source_name(entry.provider))
+    suffix = {
+        TextState.ERASED: "tr_t_erased",
+        TextState.RETRACTED: "tr_t_retracted",
+        TextState.SOURCE_REMOVED: "tr_t_removed",
+        TextState.DROPPED: "tr_t_dropped",
+        TextState.UNQUOTABLE: "tr_t_unreadable",
+    }.get(entry.text)
+    return words if suffix is None else f"{words} \u00b7 {label(suffix)}"
+
+
+def _trail_revision(entry: RevisionEntry) -> str:
+    state = _state_word(entry.to_state)
+    if entry.from_state is None:
+        return label("tr_created_as").format(state=state)
+    who = label("tr_by").format(who=label(f"tr_by_{entry.actor.value}"))
+    return f"{label('tr_became').format(state=state)} \u00b7 {who}"
+
+
+def _trail_run(entry: RunEntry) -> str:
+    role = label(f"tr_role_{entry.role}" if entry.role else "tr_role_none")
+    calls = f"{entry.model_calls} {label('tr_call' if entry.model_calls == 1 else 'tr_calls')}"
+    status = label(f"tr_rs_{entry.status.value}")
+    return f"{role} \u00b7 {calls} \u00b7 {entry.seconds} s \u00b7 {status}"
+
+
+def _trail_step(entry: StepEntry) -> str:
+    words = label("tr_step").format(n=entry.ordinal, words=step_words(entry.step_kind))
+    text = f"{words} \u00b7 {label(f'tr_so_{entry.origin.value}')}"
+    if entry.state is not StepState.TODO:
+        text += f" \u00b7 {label(f's_step_{entry.state.value}')}"
+    return text
+
+
+def _trail_decision(entry: DecisionEntry) -> str:
+    where = _trail_where(entry.channel)
+    text = label(f"tr_d_{entry.how.value}").format(where=where)
+    if entry.for_this_payload is False:
+        text += f" \u00b7 {label('tr_wrong_payload')}"
+    return text
+
+
+def _trail_dispatch(entry: DispatchEntry) -> str:
+    if entry.outcome is None:
+        return label("tr_disp_in_flight")
+    if entry.outcome == "unknown":
+        return label("tr_unknown")
+    return label(f"tr_disp_{entry.outcome}").format(n=entry.attempt)
+
+
+def _trail_closure(entry: ClosureEntry) -> str:
+    prefix = "tr_close_" if entry.state is ObligationState.CLOSED else "tr_cancel_"
+    return label(prefix + entry.how.value)
+
+
+def _trail_phrase(entry: TrailEntry) -> str:
+    match entry:
+        case SourceEntry():
+            return _trail_source(entry)
+        case LinkEntry():
+            return label(f"tr_link_{entry.outcome.value}")
+        case RevisionEntry():
+            return _trail_revision(entry)
+        case RedactionEntry():
+            return label("tr_redaction")
+        case RunEntry():
+            return _trail_run(entry)
+        case PreparationEntry():
+            return label(f"tr_prep_{entry.state}")
+        case StepEntry():
+            return _trail_step(entry)
+        case ReminderEntry():
+            kind, state = label(f"tr_rem_{entry.reminder.value}"), entry.state.value
+            return f"{kind} \u00b7 {label(f'tr_rem_{state}')}"
+        case ActionEntry():
+            return _trail_action(entry)
+        case DecisionEntry():
+            return _trail_decision(entry)
+        case DispatchEntry():
+            return _trail_dispatch(entry)
+        case ReceiptEntry():
+            return label("tr_rc").format(phase=label(f"tr_ph_{entry.phase}"))
+        case ClosureEntry():
+            return _trail_closure(entry)
+        case ChatReplyEntry():
+            return label("tr_chat").format(where=label(f"tr_if_{entry.interface.value}"))
+
+
+def _trail_line(entry: TrailEntry) -> Styled:
+    builder = StyledBuilder().add("\n\u2022 ")
+    if displayable(entry.at):
+        builder.moment(entry.at)
+    else:
+        builder.add(label("tr_time_out_of_range"))
+    return builder.add(f" \u00b7 {_trail_phrase(entry)}").build()
+
+
+def _trail_unrecorded(trail: Trail) -> str:
+    words = ", ".join(label(f"tr_gap_{gap.role}") for gap in trail.gaps)
+    return f"\n\u2022 {label('tr_not_recorded')}: {words}"
+
+
+# What an unexpected stored value can raise while the trail is built or worded. A `PaError`
+# (permission_denied, for one) is not in this list and still propagates.
+_TRAIL_FAILURES = (ValueError, KeyError, LookupError, OverflowError)
+
+
+def _trail_block(
+    store: Store, ctx: TrustedContext, obligation_id: str, now: datetime, room: int
+) -> Styled:
+    """The trail block of `/why`, or one "trail unavailable" line when a stored value the code
+    did not expect breaks it: the rest of the reply must still answer."""
+    block = StyledBuilder()
+    try:
+        trail = build_trail(store, ctx, obligation_id, now, minimal=True)
+        if trail is not None:
+            _add_trail(block, trail, room)
+    except _TRAIL_FAILURES:
+        return StyledBuilder().add("\n\n" + label("tr_unavailable")).build()
+    return block.build()
+
+
+def _add_trail(builder: StyledBuilder, trail: Trail, room: int) -> None:
+    """The trail block: a head, a count of what is left out, as many of the newest entries as
+    fit in `room` characters (the reply budget minus everything else), and the roles that keep no
+    record. It fits by construction, and the count of what it leaves out is exact, so
+    `clip_reply` never has to cut it. When `room` cannot hold even the head and the last line,
+    nothing is added."""
+    lines = [_trail_line(entry) for entry in reversed(trail.entries)]  # newest first
+    total = len(trail.entries) + trail.omitted
+    at_least = "" if trail.complete else f"{label('tr_at_least')} "
+    noun = label("tr_entry" if total == 1 and trail.complete else "tr_entries")
+    unrecorded = _trail_unrecorded(trail)
+
+    def head(shown: int) -> str:
+        text = f"\n\n{label('tr_trail')} \u00b7 {at_least}{total} {noun}"
+        return text if shown else f"{text} \u00b7 {label('tr_terminal_shows')}"
+
+    def earlier(shown: int) -> str:
+        left = total - shown
+        return f"\n… {at_least}{left} {label('tr_earlier')}" if shown and left else ""
+
+    if len(head(0)) + len(unrecorded) > room:
+        return  # not even the smallest block fits: leave it out, never let the reply be clipped
+    used = [0]
+    for line in lines:
+        used.append(used[-1] + len(line.text))
+    shown = len(lines)
+    while shown > 0:
+        size = len(head(shown)) + len(earlier(shown)) + used[shown] + len(unrecorded)
+        if size <= room:
+            break
+        shown -= 1
+    builder.add(head(shown))
+    builder.add(earlier(shown))
+    for line in reversed(lines[:shown]):  # back into time order
+        builder.append(line)
+    builder.add(unrecorded)
+
+
 def _problem_text(connection: ConnectionStatus, now: datetime) -> str:
     """What is wrong with one source, in the owner's words; empty for a healthy source. Counts,
     an age and an error category only: never an item's identifier or content."""
@@ -1141,8 +1784,15 @@ def _source_line(
     return f"{name} \u00b7 {label('last_read')} {when_plain(connection.last_published_at)}"
 
 
-def _task_entry(builder: StyledBuilder, number: int, obligation: Obligation, handle: str) -> None:
-    """`1. <title>` and, indented, `<due> \u00b7 <id>`. The title is one cleaned line of at most
+def _task_entry(
+    builder: StyledBuilder,
+    number: int,
+    obligation: Obligation,
+    handle: str,
+    progress: tuple[int, int] = (0, 0),
+) -> None:
+    """`1. <title>` and, indented, `<due> \u00b7 <steps done>/<steps> \u00b7 <id>` (the steps only
+    when the task has some that count). The title is one cleaned line of at most
     `MAX_TITLE_LIST_CHARS`; a marker stands for a task that needs the owner."""
     title = one_line(obligation.title) or label("untitled")
     if len(title) > MAX_TITLE_LIST_CHARS:
@@ -1150,7 +1800,10 @@ def _task_entry(builder: StyledBuilder, number: int, obligation: Obligation, han
     marker = _STATE_MARKERS.get(obligation.state)
     glyph = "" if marker is None else f"{GLYPHS[marker][0]} "
     builder.add(f"\n{number}. {glyph}{title}\n   ")
-    builder.due(obligation.due).add(" \u00b7 ").add(handle, Mark.CODE)
+    builder.due(obligation.due).add(" \u00b7 ")
+    if progress[1]:
+        builder.add(f"{progress[0]}/{progress[1]} \u00b7 ")
+    builder.add(handle, Mark.CODE)
 
 
 def _correction_reply(fact: FactReceipt, *, repeat: bool) -> str:

@@ -20,16 +20,9 @@ async def test_native_output_cannot_skip_the_code_required_context_read(tmp_path
     choices: list[object] = []
 
     def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        names = {tool.name for tool in info.function_tools}
         returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
         choice = (info.model_settings or {}).get("tool_choice")
         choices.append(choice)
-        if "ask_specialist" in names:
-            return (
-                ModelResponse(parts=[TextPart("Delegated.")])
-                if returns
-                else ModelResponse(parts=[ToolCallPart("ask_specialist", {}, "delegate")])
-            )
         if (
             not returns
             and choice == ["current_context"]
@@ -61,7 +54,9 @@ async def test_native_output_cannot_skip_the_code_required_context_read(tmp_path
     with open_store(path) as store:
         output = await NextStepService(store, VirtualClock(FIXTURE_NOW), model).prepare(ctx, h)
     assert output.trace.called_tools == ("current_context",)
-    assert choices == [["ask_specialist"], ["current_context"], "none", "none"]
+    # The specialist is run directly (AD-37): forced to read, then tools closed for its answer.
+    assert choices == [["current_context"], "none"]
+    assert output.trace.orchestrator_calls == 0 and output.trace.specialist_calls == 2
 
 
 @pytest.mark.anyio
@@ -172,7 +167,7 @@ async def test_clock_only_fact_expiry_denies_cached_output_without_more_inferenc
         with pytest.raises(PaError):
             await service.prepare(ctx, h)
         with store.db.reader() as conn:
-            assert conn.execute("SELECT calls_used FROM episodes").fetchone()[0] == 5
+            assert conn.execute("SELECT calls_used FROM episodes").fetchone()[0] == 3
             assert conn.execute("SELECT state,output_json FROM specialist_runs").fetchone()[:] == (
                 "invalidated",
                 None,
@@ -197,7 +192,7 @@ async def test_episode_cancellation_denies_final_and_cached_publication(
 
         def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             if not on_replay and any(
-                isinstance(p, ToolReturnPart) and p.tool_name == "ask_specialist"
+                isinstance(p, ToolReturnPart) and p.tool_name == "current_context"
                 for m in messages
                 for p in m.parts
             ):

@@ -693,6 +693,46 @@ def test_dismiss_drops_an_invited_task_and_a_second_tap_changes_nothing(rig: Tap
     assert answers(rig) == [OK, NO]
 
 
+def test_dismiss_drops_an_open_task_that_is_still_at_the_notices_revision(rig: TapRig) -> None:
+    """DR1a (deep review F6, security M2): the button reaches the service `/dismiss` uses, which
+    takes back any open task. A task that is no longer proposed but was not revised since the
+    notice (its state changed without a new revision) is dismissed; a replay changes nothing."""
+    invited = Invitation(rig)
+    with rig.w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE obligations SET state = 'active' WHERE obligation_id = ?", (invited.id,)
+        )
+
+    for _ in range(2):
+        rig.tap(invited.tokens[KIND.DISMISS], message_id=invited.message_id)
+        rig.poll()
+
+    assert state_of(rig, invited.id) == "cancelled"
+    assert answers(rig) == [OK, NO]
+
+
+def test_dismiss_on_a_task_revised_since_the_notice_changes_nothing_and_is_not_sticky(
+    rig: TapRig,
+) -> None:
+    """Security M2: the notice described an older version. Accepting revises the task, so a
+    Dismiss tap on the old notice no longer carries its pin and is refused."""
+    invited = Invitation(rig)
+    task = rig.w.obligations.get_obligation(rig.w.ctx, invited.id)
+    assert task is not None
+    rig.w.obligations.decide_proposed(
+        rig.ctx, invited.id, accept=True, expected_revision=task.revision, now=rig.w.clock.now()
+    )
+    before = rig.w.obligations.get_obligation(rig.w.ctx, invited.id)
+
+    rig.tap(invited.tokens[KIND.DISMISS], message_id=invited.message_id)
+    rig.poll()
+
+    assert answers(rig) == [NO]
+    assert rig.w.obligations.get_obligation(rig.w.ctx, invited.id) == before
+    reasons = [e.reason for e in rig.w.obligations.history(rig.w.ctx, invited.id)]
+    assert "owner_dismissed" not in reasons
+
+
 def test_why_on_an_invitation_keeps_accept_and_dismiss(rig: TapRig) -> None:
     invited = Invitation(rig)
 

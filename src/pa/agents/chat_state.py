@@ -33,6 +33,9 @@ from pa.core.results import ErrorCategory, PaError
 from pa.memory import conversation
 
 if TYPE_CHECKING:
+    from pa.action_workflows.runner import Chooser
+    from pa.channel.edit_confirm import HeldEdit
+    from pa.core.action_workflows import TracedCall
     from pa.web.search import WebHit
 
 # `ConversationLog` caps a reply's reference list. One number, owned there: `cited` reads it when
@@ -48,6 +51,19 @@ MAX_TRACE = 24  # the stored plan keeps the first calls of a turn
 
 
 @dataclass(frozen=True, slots=True)
+class TurnLimits:
+    """What the interface that asked can do with this turn's answer (AD-38 N1, S12).
+
+    `writes` false is a read-only turn (a `lan` session): only the local read tools run and
+    nothing is written, held or confirmed. `confirm` false means the interface cannot show a
+    confirmation (a button pair or a y/N prompt), so a write that would need one is refused as
+    "unavailable here" instead of being created and lost. The defaults are today's behaviour."""
+
+    writes: bool = True
+    confirm: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class AliasEntry:
     ref: str  # `event:<id>`, `obligation:<id>` or `note:<id>`
     label: str  # a short code-written description, shown when the alias is replayed
@@ -59,12 +75,21 @@ class TurnState:
     message_id: str
     sent_at: datetime
     tainted: bool = False
+    # True when this turn itself brought third-party text in (a tool read, a shown title), not
+    # only by replaying an earlier tainted reply (D4.20). Stored in the plan: only a reply from a
+    # directly tainted turn taints the turns that replay it, so one read does not taint a whole
+    # session.
+    tainted_direct: bool = False
     # The transport's language code (Telegram's `language_code`, the terminal's locale), for the
     # words code writes in result lines (`pa.channel.owner_text`). English when None or unknown.
     language: str | None = None
     # Random per turn: the marker of the fence around untrusted text, so that text
     # cannot close it.
     fence: str = field(default_factory=lambda: secrets.token_hex(4))
+    limits: TurnLimits = field(default_factory=TurnLimits)
+    # When set, only these tools run; every other one answers "unavailable here" before its body
+    # (deny by default, so a tool added later is closed in a read-only turn). None: no limit.
+    allowed_tools: frozenset[str] | None = None
     taint_reasons: list[str] = field(default_factory=list)
     aliases: dict[str, AliasEntry] = field(default_factory=dict)
     supplied: dict[str, None] = field(default_factory=dict)  # refs the pack/tools put in front
@@ -75,6 +100,9 @@ class TurnState:
     private: list[str] = field(default_factory=list)
     private_template: str | None = None
     confirmations: list[ConfirmationRequest] = field(default_factory=list)
+    # Task and note changes of a tainted turn, held for the owner's tap (D4.20,
+    # `pa.channel.edit_confirm`). The transport holds each under a one-use code and shows it.
+    edits: list[HeldEdit] = field(default_factory=list)
     errors: dict[tuple[str, str, str], int] = field(default_factory=dict)
     blocked: set[str] = field(default_factory=set)
     text_call_reasks: int = 0
@@ -93,12 +121,25 @@ class TurnState:
     # (tool, error category or None) in call order, for the stored plan (D4.17f, E7): names and
     # categories only, never an argument or a result.
     tool_trace: list[tuple[str, str | None]] = field(default_factory=list)
+    # Learned action workflows (AD-35): the calls this turn made, as the trace hook records them
+    # (D7.6b); the quarantined chooser (D7.6c); the workflows the pack listed, which is what makes
+    # the `workflow` tool visible; and whether the turn ran one. `last_tool` and `last_category`
+    # are the newest call, uncapped, so a runner can read the category of the call it just made.
+    calls: list[TracedCall] = field(default_factory=list)
+    chooser: Chooser | None = None
+    listed_workflows: tuple[str, ...] = ()
+    workflow_run: bool = False
+    last_tool: str | None = None
+    last_category: str | None = None
     # The session's activity lines (D11.9c seam b): called once per tool call with the tool's name
     # and the result category (None for success), never an argument or a result. A transport that
     # does not show activity leaves it None and nothing changes.
     on_activity: Callable[[str, str | None], None] | None = None
     counters: dict[str, int] = field(default_factory=dict)
     forgot: bool = False  # a memory `forget` succeeded this turn (the owner-facts pass keys on it)
+    # The `memory` tool was called this turn, whatever came of it. Unlike `tool_trace` it is
+    # not capped, so the stored plan can always say the turn touched memory (MEM-1).
+    memory_touched: bool = False
     tool_calls: int = 0
     loaded_skills: set[str] = field(default_factory=set)
     # Owner-added servers whose tools `skill view` revealed this turn (D11.7f): a set of its own,
@@ -123,6 +164,8 @@ class TurnState:
     # crawler holds, flight offers, a replayed tainted reply). `web_search` refuses then, because
     # a query written after reading private third-party text could carry it out (D5.8).
     tainted_beyond_web: bool = False
+    # `tainted` as the context pack left it, before any tool ran (AD-35: the first traced call).
+    pack_tainted: bool = False
     # Text the model saw this turn that is not public web text: the context pack and the results
     # of every tool but the two web tools. The query overlap guard compares against it.
     seen_text: list[str] = field(default_factory=list)
@@ -130,10 +173,14 @@ class TurnState:
 
     # --- taint -----------------------------------------------------------------------------
 
-    def taint(self, reason: str, *, web_search: bool = False) -> None:
+    def taint(self, reason: str, *, web_search: bool = False, inherited: bool = False) -> None:
         """Third-party text entered this turn. Code calls this; a model cannot. `web_search` marks
-        the one source that does not stop a later web search: Tavily hits and pages."""
+        the one source that does not stop a later web search: Tavily hits and pages. `inherited`
+        marks the replay of an earlier reply that read such text (D4.20): the turn is tainted, but
+        it read nothing itself, so its own reply does not taint the turns that replay it."""
         self.tainted = True
+        if not inherited:
+            self.tainted_direct = True
         if not web_search:
             self.tainted_beyond_web = True
         if reason not in self.taint_reasons:
@@ -259,6 +306,9 @@ class TurnState:
         return False
 
     def trace(self, tool: str, category: str | None) -> None:
+        self.last_tool, self.last_category = tool, category
+        if tool == "memory":
+            self.memory_touched = True
         if len(self.tool_trace) < MAX_TRACE:
             self.tool_trace.append((tool, category))
         if self.on_activity is not None:
@@ -332,6 +382,7 @@ __all__ = [
     "MAX_CITED",
     "MAX_TEXT_CALL_REASKS",
     "AliasEntry",
+    "TurnLimits",
     "TurnState",
     "aliases_from_plan",
     "same_words",

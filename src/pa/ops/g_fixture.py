@@ -238,9 +238,7 @@ async def run_g1_demo(path: Path | None = None) -> dict[str, Any]:
         handoff = handoff.model_copy(update={"owner_epoch": _epoch(store, ctx)})
         prepared = await NextStepService(store, clock, fixture_role_model()).prepare(ctx, handoff)
         report["next_step_status"] = prepared.result.status
-        report["specialist_separate"] = (
-            prepared.trace.specialist_calls > 0 and prepared.trace.orchestrator_calls > 0
-        )
+        report["specialist_separate"] = prepared.trace.specialist_calls > 0
 
         # Owner notice through the gateway, then its transport echo comes back.
         channel = _owner_channel(clock)

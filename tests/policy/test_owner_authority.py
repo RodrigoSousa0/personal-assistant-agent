@@ -36,6 +36,11 @@ ALLOWED_PREFIXES = ("actions/",)
 ALLOWED_MODULES: dict[str, str] = {
     "channel/commands.py": "the exact /approve and /deny commands (ApprovalService.record)",
     "channel/inbound.py": "the owner's chat messages (D4.17 calendar tools)",
+    "channel/held_changes.py": "the confirmation desk: a held change decided from the app or "
+    "the terminal; a calendar write is answered through `answer_confirmation_here` (H1b-C)",
+    "appserver/approve.py": "the app's approval routes: the exact approval of a background "
+    "proposal with a spent app code, and its deny (`approve_exact_by_code`, `deny_exact_here`; "
+    "H1b-D)",
     "channel/tap_handler.py": "a tap on a confirm or cancel button: consume or decline the "
     "confirmation, from the paired owner's own chat (D4.17a)",
     "channel/confirmations.py": "puts a confirmation to the owner: the Telegram buttons and the "
@@ -58,6 +63,7 @@ FORBIDDEN_PREFIXES = (
     "browser/",
     "web/",
     "mcp_servers/",
+    "action_workflows/",  # learned workflows decide nothing for the owner (AD-35)
     "memory/",
     "db/",
     "core/",
@@ -74,6 +80,9 @@ CONFIRMATION_NAMES = {
     "issue_proposal_button",
     "consume_confirmation",
     "decline_confirmation",
+    "approve_exact_by_code",
+    "answer_confirmation_here",
+    "deny_exact_here",
 }
 
 
@@ -147,8 +156,10 @@ def test_today_only_the_mechanism_the_approval_command_the_chat_tools_and_the_ta
         "actions/policy.py",
         "actions/proposals.py",
         "agents/chat_tools.py",
+        "appserver/approve.py",
         "channel/commands.py",
         "channel/confirmations.py",
+        "channel/held_changes.py",
         "channel/tap_handler.py",
     }
 

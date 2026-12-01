@@ -81,10 +81,13 @@ def test_accept_and_dismiss_are_buttons_with_symbols_and_survive_the_argument_ro
         ButtonKind.SKILL_UNDO: "\u21a9\ufe0f",
         ButtonKind.WF_ON: "\u25b6\ufe0f",
         ButtonKind.WF_NO: "\u23f8\ufe0f",
+        ButtonKind.EDIT_YES: "\u2705",
+        ButtonKind.EDIT_NO: "\u2716\ufe0f",
     }
-    # Fifteen symbols for eighteen kinds: done, confirm and the source Yes share one on purpose
-    # (all say yes); cancel and the source No share another; accept, dismiss, why, later, the skill
-    # Undo, the workflow Switch on and Not now, and every hub page never share one.
+    # Fifteen symbols for twenty kinds: done, confirm, the source Yes and the held-edit Yes share
+    # one on purpose (all say yes); cancel, the source No and the held-edit No share another;
+    # accept, dismiss, why, later, the skill Undo, the workflow Switch on and Not now, and every hub
+    # page never share one.
     assert len({BUTTON_LABELS[k] for k in ButtonKind}) == 15
 
 

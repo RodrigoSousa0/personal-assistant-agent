@@ -22,6 +22,19 @@ from pa.db.writer import Writer
 
 BUSY_TIMEOUT_MS = 5_000
 
+# The two sentences of the update path (DR1c). The openers raise them as `owner_visible` errors, so
+# `pa.channel.commands.OWNER_SENTENCES` registers them. Like every code-rendered sentence they are
+# fixed English text (AD-30). They live here, with the pending-migration check, so the database
+# layer needs nothing from the chat side. Neither names a path, an account or a version.
+UPDATE_RESTART_TEXT = (
+    "John AI was updated. If John AI is running, close it (or sign out of Windows and back in). "
+    "Then start it with `john run`; it backs up your data before it finishes the update."
+)
+UPDATE_BACKUP_TEXT = (
+    "John AI could not back up your data before updating it, so nothing was changed. Run "
+    "`john doctor`."
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Migration:
@@ -139,17 +152,34 @@ def migrate(conn: sqlite3.Connection) -> None:
 
 
 class Database:
-    """A migrated database file: the one writer plus short-lived read-only connections."""
+    """A migrated database file: the one writer plus short-lived read-only connections.
 
-    def __init__(self, path: Path) -> None:
+    `migrate=False` is for the openers that must not upgrade an existing database on their own
+    (DR1c): a new or empty file is still migrated, but one that sits at an older schema is left
+    as it is and reported in `pending` as `(found, supported)`. The opener then either refuses,
+    or (only `open_runtime_store`, which holds the instance lock) backs up and calls `upgrade`.
+    """
+
+    def __init__(self, path: Path, *, migrate: bool = True) -> None:
         self.path = path
         write_conn = connect(path)
+        self._write_conn = write_conn
+        self.pending: tuple[int, int] | None = None
         try:
-            migrate(write_conn)
+            found = schema_version(write_conn)
+            if not migrate and 0 < found < SUPPORTED_SCHEMA_VERSION:
+                self.pending = (found, SUPPORTED_SCHEMA_VERSION)
+            elif migrate or found == 0:
+                self.upgrade()
         except BaseException:
             write_conn.close()
             raise
         self.writer = Writer(write_conn)
+
+    def upgrade(self) -> None:
+        """Apply every pending migration in one transaction (a no-op when current)."""
+        migrate(self._write_conn)
+        self.pending = None
 
     @contextmanager
     def reader(self) -> Iterator[sqlite3.Connection]:

@@ -15,6 +15,7 @@ import json
 import sqlite3
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -37,7 +38,9 @@ from pa.mcp_client.launch import plan_launch
 from pa.mcp_client.registry import McpRegistry
 from pa.mcp_client.runner import CallResult, Discovery, LaunchSpec, McpRunner
 from pa.mcp_client.service import McpService
+from pa.memory.notes import NoteKind, NoteSource
 from tests.integration.chat_support import Call, ChatRig, Script, make_rig, owner_ctx
+from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN
 
 pytestmark = pytest.mark.anyio
 
@@ -406,7 +409,7 @@ async def test_the_answer_is_fenced_with_a_random_marker_and_taints_the_turn(rig
     assert result.state.tainted and result.state.taint_reasons
 
 
-async def test_after_the_answer_memory_and_task_changes_are_refused_and_a_create_asks(
+async def test_after_the_answer_memory_and_task_changes_wait_for_a_tap_and_a_create_asks(
     rig: McpRig,
 ) -> None:
     source = rig.chat.message("owner_msg", "Rain in Ghent?")
@@ -423,12 +426,13 @@ async def test_after_the_answer_memory_and_task_changes_are_refused_and_a_create
     )
     tasks = rig.rows("SELECT COUNT(*) AS n FROM obligations")[0]["n"]
     result = await rig.turn(script, message_event=source)
-    assert "error: permission_denied" in result_of(script.shown[3])
-    assert "error: permission_denied" in result_of(script.shown[4])
+    assert result_of(script.shown[3]).startswith("needs_confirmation")
+    assert result_of(script.shown[4]).startswith("needs_confirmation")
     assert [n.text for n in rig.chat.notes.list(owner_ctx())] == ["Owner likes sun"]
     assert rig.rows("SELECT COUNT(*) AS n FROM obligations")[0]["n"] == tasks
     assert rig.chat.world.calendar.creates == 0
     assert len(result.confirmations) == 1  # one-use buttons instead of running
+    assert [e.kind for e in result.edits] == ["note_update", "task_create"]  # held for a tap
 
 
 # --- 7. injection -------------------------------------------------------------------------------
@@ -526,6 +530,66 @@ async def test_the_reply_ends_with_the_footer_and_cites_the_call_and_forget_eras
     turns = rig.rows("SELECT text, cited_json FROM conversation_turns WHERE role='assistant'")
     assert [(r["text"], r["cited_json"]) for r in turns] == [("[erased]", "[]")]
     assert rig.rows("SELECT * FROM mcp_calls") == []
+
+
+async def test_the_footer_still_ends_the_record_after_held_and_saved_lines(rig: McpRig) -> None:
+    """D4.19c: a held edit, a pass's `Saved` line and the program footer in one reply, in that
+    order, with the footer last."""
+    chat = rig.chat
+    first = chat.log.record_owner_message(
+        chat.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="tg_first",
+        text="Hello there, nice day",
+    )
+    opening = await chat.turn(
+        Script(["Hi."]),
+        first.text,
+        message_id="tg_first",
+        message_event=first.event_id,
+        session_id=first.session_id,
+        before_seq=first.seq,
+    )
+    chat.log.record_reply(chat.ctx, first, opening.text, cited=opening.cited, plan=opening.plan)
+    chat.clock.advance(timedelta(seconds=30))
+    assert first.event_id is not None
+    chat.notes.save(
+        chat.ctx,
+        kind=NoteKind.NOTE,
+        text="Owner likes sun",
+        source=NoteSource.MODEL_FROM_MESSAGE,
+        turn_id="facts_turn_1",
+        derived_from=(f"event:{first.event_id}",),
+    )
+    second = chat.log.record_owner_message(
+        chat.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="tg_second",
+        text="Rain in Ghent?",
+    )
+    script = Script(
+        [
+            VIEW,
+            FORECAST,
+            Call("memory", {"action": "update", "note": "N1", "text": "Owner likes rain"}),
+            "ok",
+        ]
+    )
+    result = await chat.turn(
+        script,
+        second.text,
+        message_id="tg_second",
+        message_event=second.event_id,
+        session_id=second.session_id,
+        before_seq=second.seq,
+    )
+    lines = result.text.split("\n")
+    needs = next(i for i, line in enumerate(lines) if "Needs confirmation" in line)
+    saved = lines.index("✅ Saved: Owner likes sun")
+    assert needs < saved < len(lines) - 1
+    assert lines[-1] == footer_for(rig)
 
 
 async def test_a_reply_that_cites_a_call_that_is_gone_is_not_live(rig: McpRig) -> None:

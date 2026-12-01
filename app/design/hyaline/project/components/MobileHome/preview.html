@@ -1,0 +1,49 @@
+<!-- @dsCard group="Pages" height=900 width=440 subtitle="A phone home screen, everything together" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MobileHome — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-stage hy-stage--center" style="background:var(--canvas);padding:12px">
+  <div class="hy-phone hy-backdrop hy-backdrop--grain" style="height:844px">
+    <div class="hy-statusbar"><span>15:40</span><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20h.01"/> <path d="M7 20v-4"/> <path d="M12 20v-8"/> <path d="M17 20V8"/> <path d="M22 4v16"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h.01"/> <path d="M2 8.82a15 15 0 0 1 20 0"/> <path d="M5 12.859a10 10 0 0 1 14 0"/> <path d="M8.5 16.429a5 5 0 0 1 7 0"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 10v4"/> <path d="M14 10v4"/> <path d="M22 14v-4"/> <path d="M6 10v4"/> <rect x="2" y="6" width="16" height="12" rx="2"/></svg></span></div>
+    <header class="hy-appbar" style="padding:0 var(--space-2) 0 var(--space-4)"><div class="hy-grow"><p class="hy-meta">Friday 27 November</p><h1 class="hy-appbar__title" style="font-size:24px">Good afternoon, Rodrigo</h1></div><button class="hy-btn hy-btn--ghost hy-btn--icon" aria-label="Notifications, 2 new"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.268 21a2 2 0 0 0 3.464 0"/> <path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></svg></button></header>
+    <main class="hy-phone__body hy-phone__body--tabs" id="mh">
+      <section class="hy-glass hy-glass--card hy-pad--sm hy-row" style="justify-content:space-between;flex-wrap:nowrap">
+        <div class="hy-xp" style="flex:1 1 0;min-width:0"><span class="hy-xp__level" style="width:40px;height:40px;font-size:18px;border-radius:12px" aria-label="Level 12">12</span><div class="hy-meter"><div class="hy-meter__head"><span class="hy-meta">Rank C</span><span class="hy-meta hy-num">1,840 of 2,400 XP</span></div><div class="hy-meter__track" style="height:6px"><div class="hy-meter__fill" style="--hy-value:.767"></div></div></div></div>
+        <div class="hy-cell" style="gap:6px;padding-left:var(--space-3)"><span class="hy-cellrow__icon" style="border:0;background:none;color:var(--accent-text);width:20px;height:20px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4"/></svg></span><span class="hy-label hy-num">46</span></div>
+      </section>
+      <section class="hy-glass hy-glass--card hy-quest" aria-labelledby="mh-q">
+        <div class="hy-card__head"><div><p class="hy-meta">Daily quest, 4 h 12 min left</p><p class="hy-title" id="mh-q">Get moving</p></div><span class="hy-reward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z"/></svg>120 XP</span></div>
+        <div class="hy-meter__track" style="height:6px"><div class="hy-meter__fill" style="--hy-value:.5"></div></div>
+        <div class="hy-stack" style="gap:0">
+          <label class="hy-check"><input type="checkbox" checked><span class="hy-check__text">50 push-ups</span></label>
+          <label class="hy-check"><input type="checkbox" checked><span class="hy-check__text">Drink 2 litres of water</span></label>
+          <label class="hy-check"><input type="checkbox"><span class="hy-check__text">Run 5 km<span class="hy-meta">3.2 km logged</span></span></label>
+          <label class="hy-check"><input type="checkbox"><span class="hy-check__text">Cook a meal</span></label>
+        </div>
+      </section>
+      <div class="hy-glass hy-glass--card hy-cells">
+        <a class="hy-cellrow" href="#"><span class="hy-cellrow__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg></span><span class="hy-cellrow__text">3 apps shielded<span class="hy-meta">Until the quest is done</span></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></a>
+        <a class="hy-cellrow" href="#"><span class="hy-cellrow__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.596 12.768a2 2 0 1 0 2.829-2.829l-1.768-1.767a2 2 0 0 0 2.828-2.829l-2.828-2.828a2 2 0 0 0-2.829 2.828l-1.767-1.768a2 2 0 1 0-2.829 2.829z"/> <path d="m2.5 21.5 1.4-1.4"/> <path d="m20.1 3.9 1.4-1.4"/> <path d="M5.343 21.485a2 2 0 1 0 2.829-2.828l1.767 1.768a2 2 0 1 0 2.829-2.829l-6.364-6.364a2 2 0 1 0-2.829 2.829l1.768 1.767a2 2 0 0 0-2.828 2.829z"/> <path d="m9.6 14.4 4.8-4.8"/></svg></span><span class="hy-cellrow__text">Gym, push day<span class="hy-meta">In 2 h 20 min</span></span><span class="hy-cellrow__value">18:00</span></a>
+      </div>
+      <p class="hy-cells__title">Side quests</p>
+      <div class="hy-swipe"><div class="hy-swipe__actions"><button class="is-later"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/> <path d="M12 6v6l4 2"/></svg>Later</button><button><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Done</button></div><div class="hy-swipe__row"><span class="hy-cellrow__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v16"/> <path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/></svg></span><span class="hy-cellrow__text"><span class="hy-label" style="font-size:16px">Read 20 pages</span><span class="hy-meta">Before bed</span></span><span class="hy-reward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z"/></svg>20 XP</span></div></div>
+    </main>
+    <nav class="hy-glass hy-tabbar" aria-label="Main">
+      <a class="hy-tabbar__item" href="#" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/> <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Today</a>
+      <a class="hy-tabbar__item" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 12h-5"/> <path d="M15 8h-5"/> <path d="M19 17V5a2 2 0 0 0-2-2H4"/> <path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/></svg>Quests</a>
+      <button class="hy-tabbar__action" aria-label="Start a focus session"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/> <path d="M12 5v14"/></svg></button>
+      <a class="hy-tabbar__item" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>Shields</a>
+      <a class="hy-tabbar__item" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/> <circle cx="12" cy="7" r="4"/></svg>You</a>
+    </nav>
+  </div>
+  <script>Hyaline.ready(function () { Hyaline.swipe(document.querySelector('.hy-swipe')); Hyaline.materialise('#mh > *', { stagger: true }); });</script>
+</body>
+</html>

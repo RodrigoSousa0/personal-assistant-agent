@@ -18,5 +18,5 @@ Telegram
 Tasks
   + Open               2
   + Proposed tasks     none waiting
-  ! Approvals          1 sent but never confirmed (John AI will not retry)
+  ! Approvals          1 outcome unknown (John AI will not retry)
       -> Check the result yourself, then run john why 3f2a9c

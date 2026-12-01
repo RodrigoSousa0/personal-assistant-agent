@@ -5,6 +5,10 @@
   - He then narrowed it: "Only use the templates idea if necessary".
   - The first draft of this record proposed a workflow runner, moving every role into files, and a librarian agent. That draft is withdrawn. This record keeps only what is needed.
 - **Builds on:** AD-30 §3 (the `john.agent.md` format) and the AGENTS.md rule "Guide the model with templates, not with code".
+- **Note (18 Nov 2026):** [AD-35](AD-35-learned-workflows-for-every-action.md), adopted on 30 Nov 2026,
+  amends §3 for learned action workflows only. They get a code-owned runner over typed steps that
+  code distils from an executed owner turn. The worker's own step order stays in code as §3 says,
+  and step sequences the model follows across turns stay text skills.
 
 ## Decision
 

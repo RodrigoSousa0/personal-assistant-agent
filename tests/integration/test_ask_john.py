@@ -729,7 +729,7 @@ async def test_a_failing_question_gets_the_fixed_reply_after_a_second_failure_no
     assert models.kinds().count("ask") <= 2  # bounded, never a hot loop
 
 
-async def test_without_a_telegram_pairing_the_ask_step_is_not_built(tmp_path: Path) -> None:
+async def test_h1a2_without_a_telegram_pairing_the_ask_step_is_still_built(tmp_path: Path) -> None:
     from tests.integration.telegram_support import memory_secrets
     from tests.integration.test_run_supervisor import settings_for
 
@@ -739,7 +739,7 @@ async def test_without_a_telegram_pairing_the_ask_step_is_not_built(tmp_path: Pa
         RuntimeSeams(secrets=memory_secrets(), model=lambda: Models().build()),
     )
     with open_store(tmp_path / "unpaired.db") as store:
-        assert parts.ask is not None and parts.ask(store) is None
+        assert parts.ask is not None and parts.ask(store) is not None  # app and terminal ask
     await close()
 
 
@@ -802,16 +802,20 @@ async def test_forget_chat_cancels_and_redacts_an_answer_that_was_not_sent_yet(
     models = Models(ask=lambda prompt: DENTIST_ANSWER)
     world = ask_world(prepared, models)
     async with running(world.supervisor):
-        # The answer and both retries are refused: provably not sent, so the gateway keeps the
-        # text for a retry, and after the last try the action is left holding it.
+        # The answer and both retries are refused: provably not sent. Since DR1b, giving up on a
+        # held answer cancels and redacts its stored action, so no text is left to forget; the
+        # forget below must still answer and leave nothing behind.
         world.fake.script["sendMessage"] = [lambda _r: failure(400, "Bad Request: refused")] * 3
         world.say("who is my dentist?")
         await settle(world, lambda: world.fake.count("sendMessage") >= 4, seconds=240)
         await world.vt.run_for(timedelta(seconds=40))
-        assert [row[1] for row in action_text_rows(world)] == ["known_not_sent"]
+        assert action_text_rows(world) == []
+        assert world.query(
+            "SELECT count(*) FROM actions WHERE redacted = 1 AND state = 'cancelled'"
+        ) == [(1,)]
 
         (done,) = await say_and_wait(world, "/forget chat confirm")
-        assert done.startswith("Done.")
+        assert done.startswith("Erased on")
         await world.vt.run_for(timedelta(minutes=2))  # the retry passes find nothing to send
 
     assert action_text_rows(world) == []

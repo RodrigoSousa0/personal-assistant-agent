@@ -1,0 +1,388 @@
+import { CircleAlert, Monitor, RefreshCw, Send, Terminal, TriangleAlert, X, type LucideIcon } from "lucide-react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
+import type { ApiError } from "@/api/client"
+import type { Interface } from "@/api/types"
+import type { Resource } from "@/api/useResource"
+import { phaseKeys } from "@/lib/phases"
+import { useI18n } from "@/i18n"
+
+/** A panel's heading: an optional mark, the words and the count. The count is part of the heading's
+ * text, so a screen reader hears "Needs you 5" and the eye reads it as data (Geist Mono). */
+export function SectionTitle(props: { id: string; icon?: LucideIcon; count?: number; children: ReactNode }) {
+  const Icon = props.icon
+  return (
+    <h2 className="hy-title john-section-title" id={props.id}>
+      {Icon ? <Icon aria-hidden="true" /> : null}
+      <span className="min-w-0">{props.children}</span>
+      {props.count === undefined ? null : <span className="john-count">{props.count}</span>}
+    </h2>
+  )
+}
+
+/** A key cap: shortcuts and commands, in Geist Mono. */
+export function Kbd({ children }: { children: ReactNode }) {
+  return <kbd className="hy-kbd">{children}</kbd>
+}
+
+/**
+ * The tooltip of an icon-only button (Hyaline Tooltip, improved): the button's own label and, when
+ * there is one, its shortcut, shown on hover with a pointer and on keyboard focus, hidden again with
+ * Escape. It repeats the accessible name, so it is hidden from screen readers.
+ */
+export function Tip(props: {
+  label: string
+  shortcut?: string
+  align?: "center" | "end" | "start"
+  side?: "bottom" | "top" | "right"
+  children: ReactNode
+}) {
+  const [hidden, setHidden] = useState(false)
+  return (
+    <span
+      className="john-tip"
+      data-align={props.align === "end" || props.align === "start" ? props.align : undefined}
+      data-side={props.side === "top" || props.side === "right" ? props.side : undefined}
+      data-hidden={hidden ? "" : undefined}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") setHidden(true)
+      }}
+      onPointerLeave={() => setHidden(false)}
+      onBlur={() => setHidden(false)}
+    >
+      {props.children}
+      <span className="hy-tip" aria-hidden="true">
+        {props.label}
+        {props.shortcut ? <span className="hy-kbd">{props.shortcut}</span> : null}
+      </span>
+    </span>
+  )
+}
+
+/**
+ * A square icon-only button with its tooltip (VectorLab icon-buttons): the label is the accessible
+ * name and the tooltip, the shortcut is shown in the tooltip only. `size` follows the touch floor of
+ * the layout it sits in.
+ */
+export function IconButton(props: {
+  label: string
+  icon: LucideIcon
+  onClick: () => void
+  shortcut?: string
+  size?: string
+  align?: "center" | "end" | "start"
+  side?: "bottom" | "top" | "right"
+  pressed?: boolean
+  className?: string
+}) {
+  const Icon = props.icon
+  return (
+    <Tip label={props.label} shortcut={props.shortcut} align={props.align} side={props.side}>
+      <button
+        type="button"
+        className={`hy-btn hy-btn--ghost hy-btn--icon ${props.size ?? "size-9"} ${props.className ?? ""}`}
+        aria-label={props.label}
+        aria-pressed={props.pressed}
+        onClick={props.onClick}
+      >
+        <Icon aria-hidden="true" />
+      </button>
+    </Tip>
+  )
+}
+
+/** A segmented control (one of a few views or filters): buttons in a group, the current one pressed. */
+export function SegmentedControl<V extends string>(props: {
+  label: string
+  labelId?: string
+  value: V
+  options: { value: V; label: string; icon?: LucideIcon }[]
+  onChange: (value: V) => void
+  className?: string
+}) {
+  return (
+    <div
+      className={`jc-seg ${props.className ?? ""}`}
+      role="group"
+      aria-label={props.labelId ? undefined : props.label}
+      aria-labelledby={props.labelId}
+    >
+      {props.options.map((option) => {
+        const Icon = option.icon
+        return (
+          <button key={option.value} type="button" aria-pressed={props.value === option.value} onClick={() => props.onChange(option.value)}>
+            {Icon ? <Icon aria-hidden="true" /> : null}
+            {option.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Hyaline's switch with a 44px hit area. Read-only switches say why under their label. */
+export function Switch(props: { id?: string; checked: boolean; labelledBy: string; describedBy?: string; disabled?: boolean; onChange?: (next: boolean) => void }) {
+  return (
+    <button
+      id={props.id}
+      type="button"
+      role="switch"
+      className="hy-switch"
+      aria-checked={props.checked}
+      aria-labelledby={props.labelledBy}
+      aria-describedby={props.describedBy}
+      disabled={props.disabled}
+      onClick={() => props.onChange?.(!props.checked)}
+    />
+  )
+}
+
+/**
+ * The follow-through line, John's signature: Noticed, Remembered, Prepared, Acted, Verified, drawn
+ * from what the data proves. `full` is the labelled version that heads a task; the thin one sits on
+ * every task row. A segment fills (scaleX, 180 ms) when the state advances; reduced motion turns
+ * the fill instant.
+ */
+export function FollowThrough({ on, full = false }: { on: boolean[]; full?: boolean }) {
+  const { t } = useI18n()
+  const last = on.lastIndexOf(true)
+  const names = phaseKeys.filter((_, i) => on[i]).map((k) => t(k))
+  // The full line is the task's progress; a row's thin line names itself apart, so a screen with
+  // both still has one "Progress" image.
+  const label = t(full ? "phaseLabel" : "rowPhaseLabel", { names: names.length ? names.join(", ") : t("phaseNone") })
+  const line = (
+    <div className={`jc-ft${full ? " jc-ft--full" : ""}`} role="img" aria-label={label}>
+      {on.map((value, i) => (
+        <i key={i} className={i === last ? "is-now" : value ? "is-on" : undefined} />
+      ))}
+    </div>
+  )
+  if (!full) return line
+  return (
+    <div className="hy-stack gap-0" data-testid="follow-through">
+      {line}
+      <ol className="jc-ft-names" aria-hidden="true">
+        {phaseKeys.map((key, i) => (
+          <li key={key} className={i === last ? "is-now" : on[i] ? "is-on" : undefined}>
+            {t(key)}
+          </li>
+        ))}
+      </ol>
+    </div>
+  )
+}
+
+const ifaceIcons: Record<Interface, LucideIcon> = { telegram: Send, terminal: Terminal, app: Monitor }
+const ifaceKeys = { telegram: "ifaceTelegram", terminal: "ifaceTerminal", app: "ifaceApp" } as const
+
+/** Where something was asked: one badge for John's three interfaces, everywhere it appears. */
+export function InterfaceBadge({ iface, label }: { iface: Interface; label?: string }) {
+  const { t } = useI18n()
+  const Icon = ifaceIcons[iface] ?? Monitor
+  return (
+    <span className="jc-iface" data-iface={iface}>
+      <Icon aria-hidden="true" />
+      {label ?? t(ifaceKeys[iface] ?? "ifaceApp")}
+    </span>
+  )
+}
+
+/** A budget meter: used of the cap, as a bar and as numbers (the numbers carry it, not the colour). */
+export function Meter(props: { name: string; used: number; cap: number; unit?: string }) {
+  const { t } = useI18n()
+  const cap = Math.max(props.cap, 0)
+  const fraction = cap === 0 ? 0 : Math.min(1, Math.max(0, props.used / cap))
+  const level = fraction >= 1 ? "full" : fraction >= 0.75 ? "high" : "ok"
+  const used = `${props.used}${props.unit ?? ""}`
+  const capText = `${props.cap}${props.unit ?? ""}`
+  return (
+    <div className="jc-meter" data-level={level} role="meter" aria-valuemin={0} aria-valuemax={cap} aria-valuenow={Math.min(props.used, cap)} aria-label={t("meterLabel", { name: props.name, used, cap: capText })}>
+      <span>{props.name}</span>
+      <span className="jc-meter__track" aria-hidden="true">
+        <span className="jc-meter__fill block" style={{ width: `${Math.round(fraction * 100)}%` }} />
+      </span>
+      <span aria-hidden="true">
+        {used}/{capText}
+      </span>
+    </div>
+  )
+}
+
+/**
+ * A slide-over sheet (Hyaline Sheet): a modal panel from the right. Focus moves into it, Tab stays
+ * inside, Escape and the close button call `onClose`, and focus returns to what opened it.
+ */
+export function Sheet(props: { label: string; onClose: () => void; children: ReactNode; testId?: string }) {
+  const { t } = useI18n()
+  const panel = useRef<HTMLElement>(null)
+  const { onClose } = props
+  useEffect(() => {
+    const opener = document.activeElement
+    panel.current?.focus()
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
+    }
+  }, [])
+  return (
+    <>
+      <div className="jc-sheet-scrim" onMouseDown={onClose} aria-hidden="true" />
+      <aside
+        ref={panel}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.label}
+        className="jc-sheet outline-none"
+        data-testid={props.testId}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation()
+            onClose()
+            return
+          }
+          if (event.key !== "Tab") return
+          const focusable = Array.from(
+            panel.current?.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex='0']") ?? [],
+          )
+          const first = focusable[0]
+          const last = focusable[focusable.length - 1]
+          if (!first || !last) return
+          if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) {
+            event.preventDefault()
+            last.focus()
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault()
+            first.focus()
+          }
+        }}
+      >
+        <div className="jc-sheet__head">
+          <p className="hy-label">{props.label}</p>
+          <IconButton label={t("closeSheet")} icon={X} onClick={onClose} shortcut="Esc" align="end" />
+        </div>
+        <div className="jc-sheet__body">{props.children}</div>
+      </aside>
+    </>
+  )
+}
+
+/** Untrusted text goes through here: a React text node, or "Hidden" when the server sent null. */
+export function Text({ value }: { value: string | null | undefined }) {
+  const { t } = useI18n()
+  return value === null || value === undefined ? (
+    <span className="text-ink-muted italic">{t("hidden")}</span>
+  ) : (
+    <bdi>{value}</bdi>
+  )
+}
+
+/** Loading: panels in the final layout (a heading line, then rows), never a spinner. */
+export function Skeleton({ rows = 3 }: { rows?: number }) {
+  const { t } = useI18n()
+  return (
+    <div aria-busy="true" aria-label={t("loading")} role="status" className="hy-stack gap-3">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="hy-glass hy-glass--card hy-stack gap-3 p-4">
+          <div className="hy-skel h-3 w-1/4" />
+          <div className="hy-skel h-4 w-3/4" />
+          <div className="hy-skel h-3 w-1/2" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** First use or no results: what belongs here, one sentence, and the action that fills it. The
+ * empty state is the one place the grid shows through. */
+export function EmptyState(props: {
+  icon: LucideIcon
+  title: string
+  body?: string
+  children?: ReactNode
+}) {
+  const Icon = props.icon
+  return (
+    <div className="hy-glass hy-glass--card hy-empty jc-empty-field w-full max-w-none p-6 md:p-8">
+      <span className="hy-empty__icon bg-[var(--surface)]">
+        <Icon aria-hidden="true" />
+      </span>
+      <div className="hy-stack max-w-[60ch] gap-1">
+        <h2 className="hy-title">{props.title}</h2>
+        {props.body ? <p className="hy-secondary">{props.body}</p> : null}
+      </div>
+      {props.children ? <div className="hy-row gap-2">{props.children}</div> : null}
+    </div>
+  )
+}
+
+export function ErrorState({ error, retry }: { error: ApiError | null; retry: () => void }) {
+  const { t } = useI18n()
+  const missing = error?.status === 404
+  return (
+    <div className="hy-glass hy-glass--card hy-empty w-full max-w-none p-6 md:p-8" role="alert">
+      <span className="hy-empty__icon">
+        <TriangleAlert aria-hidden="true" />
+      </span>
+      <div className="hy-stack max-w-[60ch] gap-1">
+        <h2 className="hy-title">{missing ? t("notFoundTitle") : t("errorTitle")}</h2>
+        <p className="hy-secondary">{missing ? t("notFoundBody") : t("errorBody")}</p>
+      </div>
+      {missing ? null : (
+        <div className="hy-row">
+          <button type="button" className="hy-btn min-h-12 md:min-h-9" onClick={retry}>
+            <RefreshCw aria-hidden="true" />
+            {t("retry")}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** The line shown when a refresh failed but earlier data is still on screen (the "partial" state). */
+export function PartialNote() {
+  const { t } = useI18n()
+  return (
+    <p className="hy-banner hy-banner--warning" role="status">
+      <CircleAlert aria-hidden="true" />
+      <span className="hy-banner__body">{t("errorPartial")}</span>
+    </p>
+  )
+}
+
+/**
+ * The five states of 03-layout.md for one resource: skeleton, empty, error with retry and partial.
+ * (No results is the screen's own, because only the screen knows the query.)
+ */
+export function DataView<T>(props: {
+  resource: Resource<T>
+  skeletonRows?: number
+  isEmpty?: (data: T) => boolean
+  empty?: ReactNode
+  children: (data: T) => ReactNode
+}) {
+  const { resource } = props
+  if (resource.status === "loading") return <Skeleton rows={props.skeletonRows} />
+  if (resource.status === "error" || resource.data === null) {
+    return <ErrorState error={resource.error} retry={resource.retry} />
+  }
+  if (props.isEmpty?.(resource.data) && props.empty) return <>{props.empty}</>
+  return (
+    <>
+      {resource.partial ? <PartialNote /> : null}
+      {props.children(resource.data)}
+    </>
+  )
+}
+
+export function Badge(props: {
+  tone?: "positive" | "warning" | "danger" | "info" | "accent"
+  children: ReactNode
+}) {
+  return (
+    <span className={`hy-badge${props.tone ? ` hy-badge--${props.tone}` : ""}`}>{props.children}</span>
+  )
+}
+
+export function PageTitle({ children }: { children: ReactNode }) {
+  return <h1 className="hy-display-sm px-0.5">{children}</h1>
+}

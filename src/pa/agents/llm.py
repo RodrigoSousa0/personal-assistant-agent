@@ -55,7 +55,7 @@ class _AdmittedOllamaModel(OllamaModel):
                     raise cause from None
                 cause = cause.__cause__
             raise
-        # The one class that reaches Ollama, so every role (triage, orchestrator, specialist,
+        # The one class that reaches Ollama, so every role (triage, specialist,
         # skill author, labeller) passes this check. Offline FunctionModel and TestModel report
         # synthetic usage and never reach it: the tripwire judges only provider-reported usage.
         check_response_usage(
@@ -90,6 +90,13 @@ def is_guarded_model(model: Model) -> bool:
         return inner is None or is_guarded_model(inner)
     hosted = sys.modules.get("pa.agents.hosted_llm")
     return hosted is not None and hosted.is_guarded_hosted_model(model)
+
+
+def is_real_model(model: Model) -> bool:
+    """True for a guarded model that reaches a real model (the local Ollama model or the hosted
+    one), False for an offline test model. Behaviour that only makes sense with a real model
+    (the voice, D4.18) asks this, so a scripted test keeps the text code wrote."""
+    return is_guarded_model(model) and not isinstance(model, (FunctionModel, TestModel))
 
 
 def model_wait(model: Model) -> HostedWait | None:

@@ -44,7 +44,7 @@ from pa.channel.reply_context import quoted_provider_id
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId, OwnerId
-from pa.core.models import OwnerCommand, OwnerCommandKind, TrustedChannel
+from pa.core.models import OwnerCommand, OwnerCommandKind, StepState, TrustedChannel
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
@@ -68,7 +68,10 @@ _GRAMMAR: tuple[tuple[OwnerCommandKind, re.Pattern[str]], ...] = (
     (OwnerCommandKind.WHY, re.compile(rf"/why (?P<argument>{_TASK_REF})")),
     (OwnerCommandKind.CORRECT, re.compile(rf"/correct (?P<argument>{_FREE_TEXT})")),
     (OwnerCommandKind.PAUSE, re.compile(rf"/pause (?P<argument>{_ID})")),
-    (OwnerCommandKind.RESUME, re.compile(rf"/resume (?P<argument>{_ID})")),
+    # A task is resumed with a leading `#` or `obl_` (`/resume #h`, AD-37); every other token is a
+    # source, as before. A connection whose ID starts with `obl_` is therefore reached by neither
+    # reading of this rule: the line is the task form, and the task is not found.
+    (OwnerCommandKind.RESUME, re.compile(rf"/resume (?!obl_)(?P<argument>{_ID})")),
     (OwnerCommandKind.DENY, re.compile(rf"/deny (?P<action_id>{_ID})")),
     (
         OwnerCommandKind.APPROVE,
@@ -82,6 +85,14 @@ class ObligationDecisionKind(StrEnum):
     DISMISS = "dismiss"
     COMPLETE = "done"
     SNOOZE = "snooze"
+    # The owner's edits of a task and its steps (AD-37 section 2, TV2-a).
+    DUE = "due"
+    RENAME = "rename"
+    REMIND = "remind"
+    WAIT = "wait"
+    RESUME = "resume"
+    STEP = "step"
+    PLAN = "plan"
 
 
 # `/accept` and `/dismiss` act on an obligation the owner was only invited to, `/done` finishes
@@ -98,7 +109,49 @@ _DECISION_GRAMMAR: tuple[tuple[ObligationDecisionKind, re.Pattern[str]], ...] = 
         ObligationDecisionKind.SNOOZE,
         re.compile(rf"/snooze (?P<obligation_id>{_TASK_REF}) (?P<when>{_FREE_TEXT})"),
     ),
+    # AD-37: the owner's edits of a task. Whole line, structure only: the words after the ID are
+    # one line of the owner's own text that the handler bounds and reads (a time with the D4.10
+    # resolver, a title or a step text as the owner's words), never the router.
+    (
+        ObligationDecisionKind.DUE,
+        re.compile(rf"/due (?P<obligation_id>{_TASK_REF}) (?P<when>{_FREE_TEXT})"),
+    ),
+    (
+        ObligationDecisionKind.RENAME,
+        re.compile(rf"/rename (?P<obligation_id>{_TASK_REF}) (?P<text>{_FREE_TEXT})"),
+    ),
+    (
+        ObligationDecisionKind.REMIND,
+        re.compile(rf"/remind (?P<obligation_id>{_TASK_REF}) (?P<when>{_FREE_TEXT})"),
+    ),
+    (
+        ObligationDecisionKind.WAIT,
+        re.compile(rf"/wait (?P<obligation_id>{_TASK_REF}) until (?P<when>{_FREE_TEXT})"),
+    ),
+    (ObligationDecisionKind.WAIT, re.compile(rf"/wait (?P<obligation_id>{_TASK_REF})")),
+    (
+        ObligationDecisionKind.RESUME,
+        re.compile(rf"/resume (?P<obligation_id>#{_ID}|obl_[A-Za-z0-9_.-]{{0,124}})"),
+    ),
+    (
+        ObligationDecisionKind.STEP,
+        re.compile(
+            rf"/step (?P<obligation_id>{_TASK_REF}) (?P<number>[0-9]{{1,2}}) (?P<action>done|skip)"
+        ),
+    ),
+    (
+        ObligationDecisionKind.STEP,
+        re.compile(rf"/step (?P<obligation_id>{_TASK_REF}) add (?P<text>{_FREE_TEXT})"),
+    ),
+    (ObligationDecisionKind.PLAN, re.compile(rf"/plan (?P<obligation_id>{_TASK_REF})")),
 )
+
+# What each kind of decision carries besides the task: the owner's words about when (read against
+# the time the message itself was sent), or the owner's own text.
+_NEEDS_WHEN = frozenset(
+    {ObligationDecisionKind.SNOOZE, ObligationDecisionKind.DUE, ObligationDecisionKind.REMIND}
+)
+_STEP_ACTIONS = {"done": StepState.DONE, "skip": StepState.SKIPPED}
 
 # `/help` takes no argument and changes nothing, so it is answered with fixed text by the loop and
 # needs no command record; like `/accept` it has its own result type (core enum, see above). A bare
@@ -111,6 +164,7 @@ class ConversationAction(StrEnum):
     NEW = "new"  # /new: start a fresh conversation session
     FORGET_ASK = "forget_ask"  # /forget chat: say what would be erased and how to confirm
     FORGET_CONFIRM = "forget_confirm"  # /forget chat confirm: erase the conversation
+    STOP = "stop"  # /stop: end the turn being answered at its next model call (AD-38 H3)
 
 
 # The confirmation is the exact line, so a casual "/forget chat" never erases anything.
@@ -118,6 +172,7 @@ _CONVERSATION_GRAMMAR: tuple[tuple[ConversationAction, re.Pattern[str]], ...] = 
     (ConversationAction.NEW, re.compile(r"/new")),
     (ConversationAction.FORGET_ASK, re.compile(r"/forget chat")),
     (ConversationAction.FORGET_CONFIRM, re.compile(r"/forget chat confirm")),
+    (ConversationAction.STOP, re.compile(r"/stop")),
 )
 
 # `/skills` lists the skills John AI has (D4.17c). D11.7g brings `/skills <skill>` (one skill in
@@ -151,6 +206,82 @@ _SKILLS_GRAMMAR: tuple[tuple[SkillsAction, re.Pattern[str]], ...] = (
         SkillsAction.DETAIL,
         re.compile(rf"/skills (?!(?:enable|disable|delete|learning)$)(?P<argument>{_SKILL_NAME})"),
     ),
+)
+
+
+# `/workflows` (AD-35, D7.6e): the action workflows John AI learned. A workflow is named by one
+# space-free token (its name or its ID); the service matches it exactly among the owner's own, so
+# the token is never a command. The verbs come first and the bare name refuses them.
+_WORKFLOWS = re.compile(r"/workflows")
+
+
+class WorkflowsAction(StrEnum):
+    LIST = "list"  # /workflows
+    ALL = "all"  # /workflows all: with the archived ones
+    DETAIL = "detail"  # /workflows <name>
+    OFF = "off"  # /workflows off <name>
+    ON = "on"  # /workflows on <name>
+    DELETE = "delete"  # /workflows delete <name>
+    PIN = "pin"  # /workflows pin <name>
+    UNPIN = "unpin"  # /workflows unpin <name>
+
+
+_WORKFLOW_NAME = r"[A-Za-z0-9_.-]{1,64}"
+_WORKFLOWS_GRAMMAR: tuple[tuple[WorkflowsAction, re.Pattern[str]], ...] = (
+    (WorkflowsAction.LIST, _WORKFLOWS),
+    (WorkflowsAction.ALL, re.compile(r"/workflows all")),
+    *(
+        (verb, re.compile(rf"/workflows {verb.value} (?P<argument>{_WORKFLOW_NAME})"))
+        for verb in (
+            WorkflowsAction.OFF,
+            WorkflowsAction.ON,
+            WorkflowsAction.DELETE,
+            WorkflowsAction.PIN,
+            WorkflowsAction.UNPIN,
+        )
+    ),
+    (
+        WorkflowsAction.DETAIL,
+        re.compile(
+            rf"/workflows (?!(?:all|off|on|delete|pin|unpin)$)(?P<argument>{_WORKFLOW_NAME})"
+        ),
+    ),
+)
+
+
+class MemoryAction(StrEnum):
+    SHOW = "show"  # /memory
+    FORGET = "forget"  # /memory forget <id>: the preview, changes nothing (H5a, D3)
+    FORGET_CONFIRM = "forget_confirm"  # /memory forget <id> confirm: forgets and reads back
+    # H5b: the same note, and the owner's own messages it came from. The preview changes nothing.
+    FORGET_SOURCES = "forget_sources"  # /memory forget <id> messages
+    FORGET_SOURCES_CONFIRM = "forget_sources_confirm"  # /memory forget <id> messages confirm
+    PIN = "pin"  # /memory pin <id>
+    UNPIN = "unpin"  # /memory unpin <id>
+
+
+# `/memory` (D11.12): the owner's saved memories, and forget, pin and unpin by ID. The ID is one
+# space-free token (the short form the view shows, or the stored one); the handler resolves it
+# among the owner's own notes, so it is never a command. Exporting is `john memory export`, on the
+# owner's computer only.
+_MEMORY_REF = r"#?[A-Za-z0-9_]{1,64}"
+_MEMORY_GRAMMAR: tuple[tuple[MemoryAction, re.Pattern[str]], ...] = (
+    (MemoryAction.SHOW, re.compile(r"/memory")),
+    (MemoryAction.FORGET, re.compile(rf"/memory forget (?P<argument>{_MEMORY_REF})")),
+    (
+        MemoryAction.FORGET_CONFIRM,
+        re.compile(rf"/memory forget (?P<argument>{_MEMORY_REF}) confirm"),
+    ),
+    (
+        MemoryAction.FORGET_SOURCES,
+        re.compile(rf"/memory forget (?P<argument>{_MEMORY_REF}) messages"),
+    ),
+    (
+        MemoryAction.FORGET_SOURCES_CONFIRM,
+        re.compile(rf"/memory forget (?P<argument>{_MEMORY_REF}) messages confirm"),
+    ),
+    (MemoryAction.PIN, re.compile(rf"/memory pin (?P<argument>{_MEMORY_REF})")),
+    (MemoryAction.UNPIN, re.compile(rf"/memory unpin (?P<argument>{_MEMORY_REF})")),
 )
 
 
@@ -263,11 +394,13 @@ class OwnerChannelConfig:
 
 @dataclass(frozen=True, slots=True)
 class ObligationDecision:
-    """The owner's `/accept`, `/dismiss`, `/done` or `/snooze` of one obligation, built from
-    transport facts: by the router for a command, or by the plain-language actions (D4.12) for an
-    ID that code resolved from the owner's own message. The ID is the only thing the text
-    supplies, except for a snooze, which also carries the owner's words about when (`when`) and the
-    time the message itself was sent (`sent_at`): the words are read against that time."""
+    """The owner's `/accept`, `/dismiss`, `/done`, `/snooze`, `/due`, `/rename`, `/remind`,
+    `/wait`, `/resume`, `/step` or `/plan` of one obligation, built from transport facts: by the
+    router for a command, or by the plain-language actions (D4.12) for an ID that code resolved
+    from the owner's own message. The ID is the only thing the text supplies, except for the
+    commands that carry the owner's own words: about when (`when`, with the time the message itself
+    was sent, `sent_at`: the words are read against that time), a title or a step's text (`text`),
+    and a step's number and new state (`step`, `step_state`)."""
 
     owner_id: OwnerId
     kind: ObligationDecisionKind
@@ -277,16 +410,41 @@ class ObligationDecision:
     obligation_id: str
     when: str | None = None
     sent_at: datetime | None = None
+    text: str | None = None
+    step: int | None = None
+    step_state: StepState | None = None
 
     def __post_init__(self) -> None:
         if not (self.owner_id and self.provider_message_id and self.obligation_id):
             raise PaError(ErrorCategory.INVALID_INPUT, "an obligation decision names its parts")
-        snoozing = self.kind is ObligationDecisionKind.SNOOZE
-        if snoozing != (self.when is not None) or (snoozing and self.sent_at is None):
+        kind = self.kind
+        # `/wait` may or may not name a time; the three others always do. Whenever there are words
+        # about when, the message time comes with them.
+        timed = kind in _NEEDS_WHEN
+        if (timed and self.when is None) or (
+            not timed and kind is not ObligationDecisionKind.WAIT and self.when is not None
+        ):
             raise PaError(
                 ErrorCategory.INVALID_INPUT,
-                "only a snooze carries words about when, and it carries the message time",
+                "only a snooze, due, remind or wait carries words about when",
             )
+        if (self.when is not None) != (self.sent_at is not None):
+            raise PaError(ErrorCategory.INVALID_INPUT, "words about when carry the message time")
+        marks = self.step is not None
+        if kind is ObligationDecisionKind.RENAME and self.text is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "a rename carries the new title")
+        if kind is ObligationDecisionKind.STEP:
+            if marks != (self.step_state is not None) or marks == (self.text is not None):
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT, "a step is marked by number or added by text"
+                )
+        elif marks or self.step_state is not None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "only a step carries a step number")
+        if self.text is not None and kind not in {
+            ObligationDecisionKind.RENAME,
+            ObligationDecisionKind.STEP,
+        }:
+            raise PaError(ErrorCategory.INVALID_INPUT, "only a rename or a step carries text")
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +470,26 @@ class SkillsRequest:
     message: InboundMessage
     action: SkillsAction = SkillsAction.LIST
     argument: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowsRequest:
+    """The owner sent `/workflows`, `/workflows <name>` or `/workflows off|on|delete|pin|unpin
+    <name>`. `argument` is one space-free token, or empty for the list."""
+
+    message: InboundMessage
+    action: WorkflowsAction = WorkflowsAction.LIST
+    argument: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryRequest:
+    """The owner sent `/memory`, `/memory forget <id>`, `/memory pin <id>` or `/memory unpin <id>`.
+    `argument` is one space-free token naming a memory, or empty for the view."""
+
+    action: MemoryAction
+    argument: str
+    message: InboundMessage
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,6 +643,8 @@ class OwnerRouter:
         | HelpRequest
         | ConversationRequest
         | SkillsRequest
+        | WorkflowsRequest
+        | MemoryRequest
         | SitesRequest
         | ToolsRequest
         | OwnerQuestion
@@ -541,8 +721,14 @@ class OwnerRouter:
             if decided is None:
                 continue
             obligation_id = decided["obligation_id"]
-            when = decided.groupdict().get("when")
-            if any(unicodedata.category(ch) in {"Cc", "Cf"} for ch in obligation_id + (when or "")):
+            fields = decided.groupdict()
+            when = fields.get("when")
+            text = fields.get("text")
+            number = fields.get("number")
+            if any(
+                unicodedata.category(ch) in {"Cc", "Cf"}
+                for ch in obligation_id + (when or "") + (text or "")
+            ):
                 raise PaError(ErrorCategory.INVALID_INPUT, "command text has control characters")
             return ObligationDecision(
                 owner_id=config.owner_id,
@@ -553,6 +739,9 @@ class OwnerRouter:
                 obligation_id=obligation_id,
                 when=when,
                 sent_at=message.sent_at if when is not None else None,
+                text=text,
+                step=None if number is None else int(number),
+                step_state=_STEP_ACTIONS.get(fields.get("action") or ""),
             )
 
         if _HELP.fullmatch(message.text):
@@ -567,6 +756,20 @@ class OwnerRouter:
             if matched is not None:
                 return SkillsRequest(
                     message, skills_action, matched.groupdict().get("argument") or ""
+                )
+
+        for workflows_action, workflows_pattern in _WORKFLOWS_GRAMMAR:
+            matched = workflows_pattern.fullmatch(message.text)
+            if matched is not None:
+                return WorkflowsRequest(
+                    message, workflows_action, matched.groupdict().get("argument") or ""
+                )
+
+        for memory_action, memory_pattern in _MEMORY_GRAMMAR:
+            matched = memory_pattern.fullmatch(message.text)
+            if matched is not None:
+                return MemoryRequest(
+                    memory_action, matched.groupdict().get("argument") or "", message
                 )
 
         for tools_action, tools_pattern in _TOOLS_GRAMMAR:

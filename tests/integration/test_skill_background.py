@@ -475,11 +475,11 @@ async def test_the_supervisor_drafts_tests_and_offers_once_and_activates_nothing
         prepare(sw, E2E)
     async with running(world.supervisor):
         await say_and_wait(world, "hello")
-        await settle(world, lambda: any("I learned a workflow" in r for r in world.replies()))
+        await settle(world, lambda: any("I learned a procedure" in r for r in world.replies()))
         await settle(world, lambda: False, seconds=7200)  # more idle time: still one of each
     # The authored parent (validated by hand in the fixture) is offered on its own merits; the
     # draft is offered exactly once.
-    notices = [r for r in world.replies() if "I learned a workflow" in r]
+    notices = [r for r in world.replies() if "I learned a procedure" in r]
     drafted = [r for r in notices if f"{SKILL} vl-" in r]
     assert len(notices) == 2 and len(drafted) == 1
     index = next(i for i, m in enumerate(world.fake.sent) if str(m["text"]) == drafted[0])

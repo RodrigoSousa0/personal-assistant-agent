@@ -27,14 +27,23 @@ from pydantic_ai.usage import RequestUsage
 
 from pa.agents.ask_sources import SourceStatusReader
 from pa.agents.chat import ChatAgent
-from pa.agents.chat_context import ChatContextReader
+from pa.agents.chat_context import ChatContextReader, Pack
+from pa.agents.chat_state import TurnState
 from pa.agents.chat_tools import ChatEnv
 from pa.agents.role_tools import ChatBudget
 from pa.agents.shipped_skills import shipped_skills
 from pa.core.clock import VirtualClock
 from pa.core.ids import EpisodeId, EventId, new_id
 from pa.core.models import EpisodeBudget, TrustedChannel, TrustedContext
-from pa.memory.conversation import ConversationLog
+from pa.memory.conversation import ConversationLog, Turn
+from pa.memory.digest import (
+    DigestFields,
+    DigestItem,
+    DigestKind,
+    Relation,
+    canonical_key,
+    write_digest_items,
+)
 from pa.memory.identity import IdentityService
 from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.memory.retrieval import EvidenceRetriever
@@ -49,13 +58,19 @@ from tests.integration.d6_support import (
 )
 
 __all__ = [
+    "Asked",
     "Call",
     "ChatRig",
     "Script",
+    "ask",
+    "build_pack",
     "make_rig",
     "owner_ctx",
+    "reader_with",
     "rig_over",
     "say",
+    "section_text",
+    "seed_digest",
 ]
 
 
@@ -306,3 +321,127 @@ def rig_over(world: World, *, edits: bool = True) -> ChatRig:
 def make_rig(tmp_path: Path, *, edits: bool = True) -> ChatRig:
     """The D6 world plus the owner's calendar connection, as `pa run` has it after setup."""
     return rig_over(start_world(build_world(tmp_path)), edits=edits)
+
+
+# --- MEM-1: memory recall helpers ----------------------------------------------------------------
+
+
+@dataclass
+class Asked:
+    """One owner turn the way both transports run it: the question is stored first, the agent runs
+    on the stored turn, and the reply is stored with the references it cited."""
+
+    result: Any
+    turn: Turn
+    reply: Turn | None
+
+
+async def ask(
+    rig: ChatRig,
+    script: Script,
+    text: str,
+    *,
+    message_id: str | None = None,
+    chat_id: str = CONTROL_CHAT,
+    sent_at: datetime | None = None,
+    minimal: bool = False,
+) -> Asked:
+    """Store `text` as the owner's message, run a chat turn on the stored turn (as
+    `ask_compose.answer_chat` does) and store the reply. A redelivery (the same `message_id`)
+    returns the turn that is stored already."""
+    rig.counter += 1
+    mid = message_id or f"pm_{rig.counter}"
+    turn = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=CONTROL_CONN,
+        chat_id=chat_id,
+        provider_message_id=mid,
+        text=text,
+        sent_at=sent_at,
+    )
+    result = await rig.agent(script).run(
+        rig.ctx,
+        turn.text,
+        sent_at=turn.created_at,
+        message_id=mid,
+        turn_id=turn.turn_id,
+        session_id=turn.session_id,
+        before_seq=turn.seq,
+        message_event=turn.event_id,
+        episode=EpisodeBudget(episode_id=EpisodeId(new_id("episode"))),
+        language=None,
+        minimal=minimal,
+        budget=None,
+    )
+    reply = rig.log.record_reply(rig.ctx, turn, result.text, cited=result.cited, plan=result.plan)
+    return Asked(result, turn, reply)
+
+
+def build_pack(
+    rig: ChatRig,
+    text: str,
+    *,
+    session_id: str | None = None,
+    before_seq: int | None = None,
+    reader: ChatContextReader | None = None,
+    message_event: EventId | None = None,
+) -> tuple[Pack, TurnState]:
+    """The pack for `text` as the context reader builds it, and the turn state it filled."""
+    state = TurnState("turn_x", "msg_x", rig.clock.now())
+    pack = (reader or rig.context).build(
+        rig.ctx,
+        state,
+        text,
+        session_id=session_id,
+        before_seq=before_seq,
+        message_event=message_event,
+    )
+    return pack, state
+
+
+def reader_with(rig: ChatRig, **options: Any) -> ChatContextReader:
+    """A context reader over the rig's store with the rig's own wiring, and `options` (a budget, a
+    scan limit) changed."""
+    return ChatContextReader(
+        rig.world.store,
+        rig.clock,
+        sources=rig.env.sources,
+        notes=rig.notes,
+        log=rig.log,
+        skills=rig.skills,
+        retriever=rig.env.retriever,
+        shipped_skills=shipped_skills(),
+        **options,
+    )
+
+
+def section_text(pack: Pack, name: str) -> str:
+    """The text of one pack section, or an empty string when it was not kept."""
+    return next((s.text for s in pack.sections if s.name == name), "")
+
+
+def seed_digest(
+    rig: ChatRig,
+    text: str,
+    sources: Sequence[EventId],
+    *,
+    kind: DigestKind = DigestKind.PLAN,
+    relation: Relation | None = None,
+    when: str | None = None,
+    with_whom: str | None = None,
+    from_owner: bool = False,
+    window_id: str = "win_mem",
+) -> str:
+    """One chat-digest line as the digest step stores it, resting on `sources`. Returns the note
+    ID. The text is synthetic."""
+    fields = DigestFields(kind, text, relation, when, with_whom)
+    write_digest_items(
+        rig.world.store,
+        rig.clock,
+        rig.ctx,
+        [DigestItem(fields, tuple(sources), from_owner)],
+        window_id=window_id,
+    )
+    stored = rig.notes.get_by_key(rig.ctx, NoteKind.INFO, canonical_key(fields))
+    assert stored is not None
+    return str(stored.note_id)

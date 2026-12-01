@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from pa.db.connection import _statements, connect, load_migrations
-from pa.db.store import open_store
+from pa.db.connection import Database, _statements, connect, load_migrations
+from pa.db.store import Store, open_store
 
 STAMP = "2026-10-24T09:00:00.000000Z"
 HASH = "sha256:" + "c" * 64
@@ -33,7 +33,7 @@ def test_upgrade_from_005_preserves_epochs_and_reopens(tmp_path: Path) -> None:
     conn.execute("UPDATE context_versions SET epoch=12")
     conn.close()
     for _ in range(2):
-        with open_store(path) as store, store.db.reader() as reader:
+        with Store(Database(path)) as store, store.db.reader() as reader:
             # Contract migration009 invalidates old contexts once; reopening does not bump again.
             assert reader.execute("SELECT epoch FROM context_versions").fetchone()[0] == 13
             assert reader.execute("SELECT count(*) FROM context_buffers").fetchone()[0] == 0

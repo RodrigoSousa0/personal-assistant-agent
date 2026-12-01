@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -13,7 +13,9 @@ from pa.core.clock import OWNER_TIMEZONE
 from pa.core.models import (
     Commitment,
     ConversationWindow,
+    EventKind,
     EvidenceRef,
+    LinkAuthor,
     LinkIntent,
     ObligationKind,
     ObligationLinkCommand,
@@ -282,6 +284,36 @@ def _owner_committed(
     return False
 
 
+def _owner_wrote(message: TriageMessage) -> bool:
+    """Whether the words of this message are the owner's own wording. The transport flag says who
+    sent it, not who wrote it: a forwarded message carries a stranger's words, and an email body
+    cannot be split into the owner's lines and the text quoted below them (a sent reply holds the
+    contact's earlier mail), so neither counts (DR1a, security M1). The kinds are an allowlist of
+    chat lines the owner typed, so a kind added later starts as not the owner's wording."""
+    return (
+        message.is_owner
+        and not message.event.forwarded
+        and message.event.event_kind in _OWNER_TYPED_KINDS
+    )
+
+
+_OWNER_TYPED_KINDS = frozenset({EventKind.MESSAGE, EventKind.EDIT})
+
+
+def _link_author(quoted: Sequence[TriageMessage], new: Sequence[TriageMessage]) -> LinkAuthor:
+    """Whose wording a command rests on, over the quoted messages and every new message of the
+    window (DR1a-2). Authorship is the transport's flags (`_owner_wrote`), never the text or the
+    model. The model picks the quote, so a quote of the owner's words in a window where a contact
+    wrote the cancel is not the owner's alone: every new message counts too (DR1a, F5). No quote
+    is `others`; a split between the owner's typed lines and anything else is `mixed`."""
+    if not quoted:
+        return LinkAuthor.OTHERS
+    wrote = [_owner_wrote(m) for m in (*quoted, *new)]
+    if all(wrote):
+        return LinkAuthor.OWNER
+    return LinkAuthor.MIXED if any(wrote) else LinkAuthor.OTHERS
+
+
 DEFAULT_UNDATED_MAX_AGE = timedelta(days=14)
 SKIPPED_PREFIX = "skipped:"
 
@@ -388,6 +420,7 @@ def derive_command(
         when_key=when_key,
         evidence=tuple(dict.fromkeys(evidence)),
         requested_at=requested_at,
+        author=_link_author(quote_messages, context.new),
     )
     slots = _travel_slots(answer.kind, intent, quotes, quoted_at)
     if slots:

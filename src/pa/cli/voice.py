@@ -19,7 +19,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from pa.channel.conversation_text import no_conversation
+from pa.channel.owner_text import WHY_MARK
 from pa.cli.render import Marker
+
+# Moved to `pa.memory.source_labels` so `pa.memory` never imports `pa.cli`; re-exported here.
+from pa.memory.source_labels import SOURCE_NAMES as SOURCE_NAMES
+from pa.memory.source_labels import source_name as source_name
 from pa.ops.setup_steps import fix_copy
 
 PROPOSED = "proposed"
@@ -60,31 +65,11 @@ ACTION_PHRASES = {
     "dispatching": "sending",
     "confirmed": "sent and confirmed",
     "known_not_sent": "not sent",
-    "unknown": "sent, never confirmed",
+    "unknown": "outcome unknown, not retried",
     "denied": "refused",
     "expired": "expired without an answer",
     "cancelled": "cancelled",
 }
-
-SOURCE_NAMES = {
-    "gmail": "Gmail",
-    "google_calendar": "Google Calendar",
-    "whatsapp": "WhatsApp",
-    "telegram": "Telegram",
-    # Synthetic providers of the demo mode: the word "fixture" is internal.
-    "chat_fixture": "Demo chat",
-    "calendar_fixture": "Demo calendar",
-    "fake_mail": "Demo mail",
-    "mail_fixture": "Demo mail",
-}
-
-
-def source_name(provider: str) -> str:
-    known = SOURCE_NAMES.get(provider)
-    if known:
-        return known
-    words = provider.replace("_", " ").replace("fixture", "demo").strip()
-    return words.capitalize() or "Source"
 
 
 def number_duplicates(names: list[str]) -> list[str]:
@@ -217,6 +202,80 @@ COMMANDS: tuple[CommandSpec, ...] = (
         ),
     ),
     CommandSpec(
+        "due",
+        "<task> <when>",
+        "Change when one of your tasks is due",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        short="Change a task's due date",
+        detail=(
+            "Sets the due date of one of your tasks from the words you give, read from the time "
+            "you typed them, for example /due <task> friday 10:00, /due <task> by 2026-12-20 or "
+            "/due <task> 25 Oct 02:30 CET. John AI asks when a time can mean two things and "
+            "never guesses. The reminders follow the new date."
+        ),
+    ),
+    CommandSpec(
+        "rename",
+        "<task> <text>",
+        "Give one of your tasks another title",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        short="Change a task's title",
+        detail="Changes the title of one of your tasks to the words you type, one line.",
+    ),
+    CommandSpec(
+        "remind",
+        "<task> <when>",
+        "One more reminder for a task, at a time you pick",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        short="Add a reminder",
+        detail=(
+            "Adds one reminder at the time you give, for example /remind <task> tomorrow 15:00. "
+            "It changes nothing else about the task, and a task keeps at most five waiting."
+        ),
+    ),
+    CommandSpec(
+        "wait",
+        "<task>",
+        "A task waits for someone else",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        short="Wait for someone else",
+        detail=(
+            "Parks one of your tasks as waiting for someone else. John AI asks again at the time "
+            "you give (/wait <task> until monday 9:00), else three days later at 08:00. "
+            "/resume <task> takes it back."
+        ),
+    ),
+    CommandSpec(
+        "step",
+        "<task> <step>",
+        "Tick off, skip or add a step of a task",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        short="Tick off or add a step",
+        detail=(
+            "/step <task> 2 done ticks step 2 off, /step <task> 3 skip skips it and "
+            "/step <task> add <text> adds a step of your own. /plan <task> shows the numbers."
+        ),
+    ),
+    CommandSpec(
+        "plan",
+        "<task>",
+        "The steps of a task and how far along it is",
+        GROUPS[0],
+        "task",
+        short="A task's steps",
+        detail="Lists the steps of one task with their numbers and states, and the progress.",
+    ),
+    CommandSpec(
         "approve",
         "<approval>",
         "Approve an action, after you have seen it",
@@ -309,11 +368,14 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(
         "resume",
         "<source>",
-        "Start reading it again",
+        "Start reading it again, or take a waiting task back",
         GROUPS[3],
         "source",
         mutating=True,
-        detail="John AI starts reading a paused source again.",
+        detail=(
+            "John AI starts reading a paused source again. With a task (a # and its ID, as "
+            "/tasks shows it) it brings a task that waits for someone else back to your list."
+        ),
     ),
     CommandSpec(
         "skills",
@@ -327,6 +389,38 @@ COMMANDS: tuple[CommandSpec, ...] = (
             "Lists the skills that ship with John AI, the ones John AI wrote for you and the ones "
             "you installed. /skills <skill> shows one; /skills enable <skill> and /skills "
             "disable <skill> turn it on or off. To change or remove one, ask John AI in the chat."
+        ),
+    ),
+    CommandSpec(
+        "workflows",
+        "[name]",
+        "What John AI learned to do; on, off, pin, delete",
+        GROUPS[3],
+        mutating=True,
+        optional_arg=True,
+        short="What John AI learned to do",
+        detail=(
+            "Lists the routines John AI learned from what you asked, each with whether it reads or "
+            "changes things, its state and how often it was used. /workflows <name> shows its "
+            "steps; /workflows off <name> and /workflows on <name> switch it; /workflows pin "
+            "<name> stops John AI retiring it; /workflows delete <name> removes it. One that "
+            "changes things never switches on without your confirmation."
+        ),
+    ),
+    CommandSpec(
+        "memory",
+        "[forget <id>]",
+        "What John AI remembers; forget, pin or unpin one",
+        GROUPS[3],
+        mutating=True,
+        optional_arg=True,
+        short="What John AI remembers about you",
+        detail=(
+            "Lists everything John AI remembers about you, each with a short ID. /memory forget "
+            "<id> shows what removing one reaches and asks first; when it came from your own "
+            "messages, /memory forget <id> messages shows what erasing them too reaches. "
+            "/memory pin <id> keeps it for good and /memory unpin <id> lets it go again. "
+            "`john memory export --out <file.md>` writes a copy on this computer."
         ),
     ),
     CommandSpec(
@@ -354,6 +448,17 @@ COMMANDS: tuple[CommandSpec, ...] = (
         detail="Starts a fresh conversation. John AI still remembers what you told it.",
     ),
     CommandSpec(
+        "stop",
+        "",
+        "End the answer John AI is working on",
+        GROUPS[2],
+        mutating=True,
+        detail=(
+            "Ends the answer John AI is working on before its next step; a change it is already "
+            "making finishes first. It works while `john run` is up. Ctrl-C only stops waiting."
+        ),
+    ),
+    CommandSpec(
         "forget",
         "chat",
         "Erase our conversation",
@@ -361,7 +466,8 @@ COMMANDS: tuple[CommandSpec, ...] = (
         mutating=True,
         detail=(
             "Erases what John AI stored from your chat: your messages, its replies, what you told "
-            "it about yourself and the profile built from that. It asks first."
+            "it about yourself and the profile built from that. It first shows how much of each "
+            "that reaches and what it cannot reach, asks, and afterwards reads back what is left."
         ),
     ),
     CommandSpec(
@@ -477,6 +583,14 @@ class Reply:
 
 
 _ID = r"#?[A-Za-z0-9_.-]+"  # an ID or a task handle (D11.10)
+# How `pa.ops.forget_preview.render_outcome` opens a report of a forget that failed or could not be
+# read back; a test pins both against that renderer.
+REPORT_PREFIXES = ("Not finished (", "Could not check afterwards")
+_REPORT_COMMANDS = frozenset({"forget", "forget_confirm", "memory", "memory_forget"})
+# The commands that read the owner's words about a time, and every command that edits a task or its
+# steps (AD-37): their refusals are the chat's fixed sentences, so they are shown as written.
+TIMED_TASK_COMMANDS = frozenset({"snooze", "due", "remind", "wait"})
+TASK_EDIT_COMMANDS = frozenset({"due", "rename", "remind", "wait", "resume", "step"})
 
 
 def reword_reply(
@@ -566,9 +680,16 @@ def reword_reply(
         return Reply(
             Marker.DONE, f"Snoozed {match['id']}. John AI will remind you again on {match['when']}."
         )
-    if command == "snooze" and "othing was changed" in text:
+    if command == "plan" and text.startswith(WHY_MARK):
+        # The plan's lines as the chat wrote them; the marker is drawn by the Reply.
+        return Reply(Marker.DONE, text.removeprefix(WHY_MARK).lstrip())
+    if command in TIMED_TASK_COMMANDS and "othing was changed" in text:
         # A time that could not be used, in the chat's own words: nothing moved.
         return Reply(Marker.ATTENTION, text)
+    if command in TASK_EDIT_COMMANDS and "Nothing changed" in text:
+        # The chat's fixed line for an edit that did not fit the task; the ID is its last line.
+        head, _, ident = text.rpartition("\n")
+        return Reply(Marker.SKIPPED, f"{head.removeprefix('⚠️ ')} {ident}".strip())
     if text == "Command recognised; not available yet.":
         return Reply(Marker.ATTENTION, f"/{command} is not available in this session yet.")
     name = source_label or "the source"
@@ -594,10 +715,11 @@ def reword_reply(
         # no instead.
         head, ask, _ = text.partition("\nConfirm within")
         return Reply(Marker.ATTENTION if ask else Marker.DONE, head)
-    if text.startswith("This erases everything I stored"):
-        # The chat ends with the exact line to send; the session asks instead.
-        head, _, _ = text.partition(" Send /forget chat confirm")
-        return Reply(Marker.ATTENTION, head)
+    if command in {"forget", "memory_forget"}:
+        # The preview: every line but the last, which is the chat's exact line to send (the
+        # session asks instead). Structural, so no count is ever dropped with it.
+        head, _, _ = text.rpartition("\n")
+        return Reply(Marker.ATTENTION, head or text)
     if command == "skills" and text.startswith("\u2713 "):
         return Reply(Marker.DONE, text.removeprefix("\u2713 "))  # the marker is drawn by the Reply
     if text.startswith(("✅ Correction recorded", "✅ Correction already recorded")):
@@ -615,6 +737,13 @@ def command_argument_hint(source_label: str | None) -> str:
     return source_label.lower()
 
 
+def _known_sentences() -> frozenset[str]:
+    from pa.appserver.auth import error_messages
+    from pa.cli.harness_client import CLIENT_SENTENCES
+
+    return CLIENT_SENTENCES | error_messages()
+
+
 def _reword_refusal(
     command: str,
     category: str | None,
@@ -622,6 +751,10 @@ def _reword_refusal(
     source_label: str | None,
     subject: str | None = None,
 ) -> Reply:
+    bare = message.removeprefix(f"{category}: ") if category else message  # `PaError`'s own prefix
+    if command == "ask" and bare in _known_sentences():
+        # H2a: the terminal's own sentence or one the app server can say, from closed tables.
+        return Reply(Marker.FAILED, bare, None, category)
     if command == "sites":
         # The service words its own refusals (a fixed sentence that never echoes the input); the
         # router's generic ones are replaced.
@@ -630,6 +763,13 @@ def _reword_refusal(
         return Reply(
             Marker.FAILED, "John AI does not understand that.", "`/help sites` shows how.", category
         )
+    if command in _REPORT_COMMANDS and message.startswith(REPORT_PREFIXES):
+        # A forget that did not finish: its text holds the counts and what is left (H5a F3), so it
+        # is shown as written, not as the category's fixed sentence.
+        return Reply(Marker.FAILED, message, None, category)
+    if command in {"memory", "memory_forget"} and message.startswith("Not done: "):
+        # The memory view words its own refusals (fixed sentences that never hold a note).
+        return Reply(Marker.FAILED, message.removeprefix("Not done: "), None, category)
     if command == "skills" and message.startswith("\u2717 "):
         # The skills view words its own refusals (a fixed sentence plus a skill name the router
         # already limited to one plain token).
@@ -765,7 +905,7 @@ ACTION_LOG: dict[str, tuple[Marker, str]] = {
     "ready": (Marker.DONE, "approved, ready to send"),
     "confirmed": (Marker.DONE, "sent and confirmed"),
     "known_not_sent": (Marker.ATTENTION, "not sent"),
-    "unknown": (Marker.ATTENTION, "sent, never confirmed"),
+    "unknown": (Marker.ATTENTION, "outcome unknown, not retried"),
     "denied": (Marker.SKIPPED, "refused"),
     "expired": (Marker.SKIPPED, "expired without an answer"),
 }
@@ -802,7 +942,7 @@ ACTIVITY_PHRASES: dict[tuple[str, str], tuple[Marker, str]] = {
     ("action", "awaiting_approval"): (Marker.ATTENTION, "waiting for approval"),
     ("action", "approved"): (Marker.DONE, "approved, ready to send"),
     ("action", "sent"): (Marker.DONE, "sent and confirmed"),
-    ("action", "unknown"): (Marker.ATTENTION, "sent, never confirmed"),
+    ("action", "unknown"): (Marker.ATTENTION, "outcome unknown, not retried"),
     # MCP servers the owner added (D11.7e). `{src}` is the server's name, `{tool}` the tool; no
     # argument and no output is ever logged.
     ("mcp", "added"): (Marker.DONE, "{src}: added by you"),

@@ -31,6 +31,7 @@ from pa.channel.owner_text import ascii_line, task_handle
 from pa.channel.quiet_hours import QuietHours
 from pa.cli import activity, screens, voice, words
 from pa.cli.appearance import run_skin, run_theme
+from pa.cli.harness_client import STAGE
 from pa.cli.local_channel import LocalOwnerChannel, LocalResult, ReplyKind
 from pa.cli.prefs import PrefsLoad
 from pa.cli.render import Marker, Ui, mask_id, short_id, shorten, strip_controls, t
@@ -64,6 +65,7 @@ from pa.core.models import ObligationState
 from pa.core.results import PaError
 from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
+from pa.obligations.trail import build_trail
 from pa.ops.tools_catalog import Mark, SkillEntry, SourceEntry, ToolsOverview
 
 __all__ = [
@@ -247,6 +249,7 @@ class Session:
         self._prompt = prompt
         self._menus = menus
         self._stop = stop
+        self._set_stage: Callable[[str], None] = lambda _label: None  # the live spinner's label
         self._prefill = ""  # a command line a menu started for the owner to finish
         self._menu_pick = False  # the next command line came from a menu: echo it (P14)
         # Hints name slash commands (`/tasks`) inside the session and shell verbs (`john tasks`)
@@ -404,6 +407,10 @@ class Session:
                 self._decide(name, argument)
             case "snooze":
                 self._snooze(argument)
+            case "due" | "rename" | "remind" | "wait" | "step":
+                self._task_edit(name, argument)
+            case "plan":
+                self._plan(argument)
             case "approve":
                 self._approve(argument)
             case "deny":
@@ -416,6 +423,10 @@ class Session:
                 self._pause_resume(name, argument)
             case "skills":
                 self._skills(argument)
+            case "workflows":
+                self._simple(name, f"/workflows {argument}".strip(), argument)
+            case "memory":
+                self._memory(argument)
             case "sites":
                 self._sites(argument)
             case "tools":
@@ -430,6 +441,8 @@ class Session:
                 self._send("new", "/new", "")
             case "forget":
                 self._forget(argument)
+            case "stop":
+                self._stop_turn()
         return False
 
     # --- free text ----------------------------------------------------------------------------
@@ -438,14 +451,19 @@ class Session:
         """Plain words go through the owner router like a Telegram message: a greeting gets the
         help text, a question the answer. The answer is model text: controls are stripped."""
         ui = self._ui
+        for late in self._s.channel.late_answers():  # an answer the owner stopped waiting for
+            ui.reply(late, self._s.clock.now())
         if ui.profile.screen_reader:
             ui.line(WORKING_LINE)  # no animation: one line, then the result (v2 section 5.4)
         try:
             with ui.spinner(
                 f"Thinking{ui.glyphs.ellipsis}", hint=words.slow_first_answer(self._s.language)
-            ):
+            ) as self._set_stage:
                 result: LocalResult = self._answer(text)
-        except _Stopped:
+        except (_Stopped, KeyboardInterrupt) as stopped:
+            self._s.channel.stop_waiting()  # H2a: the question stays on the server
+            if isinstance(stopped, KeyboardInterrupt):
+                raise
             ui.note(Marker.SKIPPED, ("Stopped.", Role.BOLD), " John AI did not finish this answer.")
             return
         if result.refused:
@@ -510,7 +528,21 @@ class Session:
             return box[0]
         raise _Stopped
 
+    def _stop_turn(self) -> None:
+        """`/stop`: to the supervisor while `john run` is up, else the local channel's own
+        answer (nothing runs in this process between prompts)."""
+        text = self._s.channel.stop_running()
+        if text is None:
+            self._send("stop", "/stop", "")
+            return
+        for piece in text.splitlines():
+            if clean := strip_controls(piece).strip():
+                self._ui.line(clean)
+
     def _on_activity(self, tool: str, category: str | None) -> None:
+        if tool == STAGE:  # the harness's stage: replace the one spinner line, print nothing
+            self._set_stage(category or "")
+            return
         line = activity.activity_line(tool, category, self._s.language)
         self._ui.activity(line.family, line.phrase)
 
@@ -547,7 +579,7 @@ class Session:
         ui = self._ui
         words = argument.lower().split()
         if words == ["chat", "confirm"]:
-            self._send("forget", "/forget chat confirm", "")
+            self._send("forget_confirm", "/forget chat confirm", "")
             return
         if words != ["chat"]:
             self.failed = True
@@ -569,7 +601,40 @@ class Session:
         if not self._confirm("Erase it?", default=False):
             ui.note(Marker.SKIPPED, "Nothing was erased.")
             return
-        self._send("forget", "/forget chat confirm", "")
+        self._send("forget_confirm", "/forget chat confirm", "")
+
+    def _memory(self, argument: str) -> None:
+        """`/memory ...`. `forget <id>` is two steps, as in the chat: the preview changes nothing,
+        then the question, then `/memory forget <id> confirm` (which, typed as that exact line,
+        runs at once). Everything else is sent as typed."""
+        words = argument.split()
+        sources = len(words) == 3 and words[2] == "messages"  # H5b: the note and its messages
+        if not (len(words) == 2 or sources) or words[0].lower() != "forget":
+            self._simple("memory", f"/memory {argument}".strip(), argument)
+            return
+        ui = self._ui
+        ref = words[1]
+        scope = " messages" if sources else ""
+        if self._menu_pick:
+            self._echo(f"/memory forget {ref}{scope}")
+            self._menu_pick = False
+        result = self._s.channel.run(f"/memory forget {ref}{scope}")
+        reply = voice.reword_reply("memory_forget", result.text, category=result.category)
+        screens.draw_reply(ui, reply)
+        self._cache.at = -1.0
+        if result.refused:
+            self.failed = True
+            return
+        if not (self._assume_yes or self._interactive or self._ui.in_session):
+            # A verb run without a terminal is not answered by guessing (spec 5.2).
+            self.failed = True
+            screens.draw_not_a_terminal(ui)
+            return
+        question = "Forget it and erase the messages?" if sources else "Forget it?"
+        if not self._confirm(question, default=False):
+            ui.note(Marker.SKIPPED, "Nothing was erased." if sources else "Nothing was forgotten.")
+            return
+        self._send("memory", f"/memory forget {ref}{scope} confirm", ref)
 
     def _sites(self, argument: str) -> None:
         """`/sites ...`. Listing, confirming and refreshing are sent as typed. `add` and `remove`
@@ -766,6 +831,17 @@ class Session:
             self._not_found("task", "/tasks")
             return
         screens.draw_why(ui, view, now)
+        # The follow-through trail goes under the why screen (H4a); with minimal replies on
+        # it shows `hidden` for every quote and step text.
+        # An unexpected stored value yields one line; a `PaError` still propagates.
+        try:
+            trail = build_trail(
+                self._s.store, self._s.channel.ctx, full, now, minimal=self._s.minimal
+            )
+            if trail is not None:
+                screens.draw_trail(ui, trail, now)
+        except (ValueError, KeyError, LookupError, OverflowError):
+            screens.draw_trail_unavailable(ui)
 
     def _inbox(self) -> None:
         view, _ = build_inbox_view(
@@ -813,12 +889,49 @@ class Session:
         if full is not None:
             self._simple("snooze", f"/snooze {full} {when.strip()}", full)
 
+    def _task_edit(self, name: str, argument: str) -> None:
+        """`/due`, `/rename`, `/remind`, `/wait`, `/step` and the task form of `/resume`: the task
+        by the first characters of its ID, then the owner's own words, which the command service
+        reads exactly as the chat does (a time with the D4.10 resolver, a title or a step as
+        typed). Only the task is resolved here; nothing the owner typed after it is read."""
+        typed, _, rest = argument.partition(" ")
+        rest = rest.strip()
+        if not typed or (name in {"due", "rename", "remind", "step"} and not rest):
+            self.failed = True
+            self._ui.note(Marker.FAILED, "Say which task and what.")
+            self._ui.fix(self._ui.fix_copy(f"`/help {name}` shows how."), indent=2)
+            return
+        full = self._resolve("task", typed, self._task_ids(None), "/tasks")
+        if full is not None:
+            self._simple(name, f"/{name} {full}" + (f" {rest}" if rest else ""), full)
+
+    def _plan(self, argument: str) -> None:
+        """`/plan <task>`: the steps with their numbers and states, as the chat words them: the
+        first line carries the marker, each step is one line under it."""
+        full = self._resolve("task", argument, self._task_ids(None), "/tasks")
+        if full is not None:
+            self._send("plan", f"/plan {full}", full)
+
     def _deny(self, argument: str) -> None:
         full = self._resolve(
             "approval", argument, self._approval_ids(), "/inbox", self._approval_picker
         )
-        if full is not None:
+        if full is not None and not self._via_app(full, deny=True):
             self._simple("deny", f"/deny {full}", full)
+
+    def _via_app(self, action_id: str, *, deny: bool = False) -> bool:
+        """While `john run` and its app are up and a person is at the terminal, approve and deny
+        go through the app's routes (the card first, the app code printed and read back); False
+        means today's local path (H2a, Q13)."""
+        if not self._interactive:
+            return False
+        line = self._s.channel.approve_by_id(action_id, deny=deny)
+        if line is None:
+            return False
+        for piece in line.splitlines():
+            if clean := strip_controls(piece).strip():
+                self._ui.line(clean)
+        return True
 
     def _approve(self, argument: str) -> None:
         ui = self._ui
@@ -839,7 +952,7 @@ class Session:
         full = self._resolve(
             "approval", argument, self._approval_ids(), "/inbox", self._approval_picker
         )
-        if full is None:
+        if full is None or self._via_app(full):
             return
         _, inbox = build_inbox_view(
             self._s.store, self._s.channel.ctx, self._s.clock.now(), minimal=self._s.minimal
@@ -943,6 +1056,10 @@ class Session:
             ui.line(t(("Approve: ", Role.MUTED), (line, Role.CMD)), indent=2)
 
     def _pause_resume(self, name: str, argument: str) -> None:
+        if name == "resume" and argument.startswith(("#", "obl_")):
+            # The task form of `/resume` (AD-37): a `#` or `obl_` makes it a task, as in the chat.
+            self._task_edit("resume", argument)
+            return
         sources = [(s.connection_id, s.provider) for s in self._s.status_inputs(False).sources]
         candidates = self._source_candidates(argument, sources)
         if not candidates:

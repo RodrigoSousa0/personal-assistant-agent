@@ -11,6 +11,7 @@ import importlib
 import json
 import os
 import platform
+import subprocess
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Sequence
@@ -41,7 +42,9 @@ from pa.channel.telegram import (
     open_telegram_channel,
     run_telegram_command,
     telegram_connection_id,
+    tools_service,
 )
+from pa.channel.tools_commands import ToolsService
 from pa.cli.main import add_global_flags
 from pa.cli.parser import ProgramParser
 from pa.cli.program import (
@@ -63,6 +66,7 @@ from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatBridge, ChatExclusions
 from pa.core.clock import Clock, ModelReplayClock, SystemClock, VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
+    LOCAL_OWNER_CONNECTION_ID,
     Connection,
     ConnectionState,
     JobKind,
@@ -118,7 +122,7 @@ from pa.ops.probes import (
     write_report,
 )
 from pa.ops.recovery import HoldScope
-from pa.ops.run_status import lock_is_held
+from pa.ops.run_status import lock_is_held, pid_alive
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import (
     GoogleApis,
@@ -147,6 +151,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.agents.chat_web import capability_gaps, skills_view
     from pa.agents.llm import build_agent_model
     from pa.agents.shipped_skills import shipped_skills
+    from pa.channel.held_changes import ConfirmationDesk
     from pa.channel.skill_confirm import SkillUndos
     from pa.connectors.calendar_write import LiveCalendarAdapter
     from pa.ingest.digest import digest_prompt_version
@@ -154,6 +159,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.mcp_client.service import McpService
     from pa.memory.notes import OwnerNotes
     from pa.ops.ask_compose import ChatParts, john_md_reader
+    from pa.ops.awf_wiring import WiredWorkflows, wire_action_workflows
     from pa.ops.move_planner import lazy_calendar_move_planner
     from pa.ops.runtime import (
         AskDeps,
@@ -189,6 +195,8 @@ _LAZY: dict[str, tuple[str, str]] = {
     "OwnerNotes": ("pa.memory.notes", "OwnerNotes"),
     "SkillRegistry": ("pa.skills.registry", "SkillRegistry"),
     "SkillUndos": ("pa.channel.skill_confirm", "SkillUndos"),
+    "wire_action_workflows": ("pa.ops.awf_wiring", "wire_action_workflows"),
+    "ConfirmationDesk": ("pa.channel.held_changes", "ConfirmationDesk"),
     "ChatParts": ("pa.ops.ask_compose", "ChatParts"),
     "john_md_reader": ("pa.ops.ask_compose", "john_md_reader"),
     "build_agent_model": ("pa.agents.llm", "build_agent_model"),
@@ -398,6 +406,19 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
     sync.add_argument("connection", help="connection ID")
     sync.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR and PA_MODE)")
     sync.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
+
+    app_command = commands.add_parser(
+        "app",
+        help="open the John AI app (needs john run)",
+        description="Opens the John AI app, signed in with a one-time link. It works only while "
+        "`john run` is running; it never starts John AI itself.",
+    )
+    app_command.add_argument(
+        "--no-open", action="store_true", help="print the sign-in link instead of opening a window"
+    )
+    app_command.add_argument(
+        "--db", type=Path, help="SQLite file (default: from PA_DATA_DIR and PA_MODE)"
+    )
 
     add_owner_subcommands(commands)
     add_telegram_subcommands(commands)
@@ -680,7 +701,9 @@ def run_recovery(args: argparse.Namespace) -> int:
                 print(f"  hold {hold.scope.value} {hold.scope_id} generation {hold.generation}")
             return 0
     except PaError as exc:
-        print(f"{exc.category.value}: {exc}")
+        from pa.channel.commands import owner_sentence  # lazy: the chat side is heavy
+
+        print(owner_sentence(exc) or f"{exc.category.value}: {exc.failure.message}")
         return 1
     except OSError:
         # The identity file could not be read or written; the message never carries a path.
@@ -882,6 +905,58 @@ def _runtime_parts(
             shared_sites.append(build_sites_service(store, clock, settings))
         return shared_sites[0]
 
+    # The Tools service, once for the process (AD-38 H1b, D12): its pending disconnect requests
+    # live in it, so they outlive a Telegram channel reopen and every interface sees the same
+    # list. The standalone `john telegram run` and the terminal keep building their own.
+    shared_tools: list[ToolsService] = []
+
+    def tools(store: Store) -> ToolsService:
+        if not shared_tools:
+            shared_tools.append(
+                tools_service(
+                    store,
+                    env,
+                    lambda: web_search_state(settings.web_search, secrets).value,
+                    lambda: registry,
+                )
+            )
+        return shared_tools[0]
+
+    # The confirmation desk, once for the process (AD-38 H1b): it lists and decides every held
+    # change for the app over the books above, and its count is the `held` seam of every forget.
+    shared_desk: list[ConfirmationDesk] = []
+    shared_workflows: list[WiredWorkflows] = []
+
+    def workflows(store: Store) -> WiredWorkflows | None:
+        """Learned action workflows (AD-35), once for the process, personal mode only like the
+        skill learner: a fixture or evaluation run learns nothing. The Telegram loop and the
+        local channel get `.commands` (`/workflows`); the chat agent gets `.services`."""
+        if personal and not shared_workflows:
+            shared_workflows.append(
+                wire_action_workflows(
+                    store,
+                    clock,
+                    undos=skill_undos,
+                    model=agent_model(),
+                    ctx=issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode),
+                )
+            )
+        return shared_workflows[0] if shared_workflows else None
+
+    def confirmations(store: Store) -> ConfirmationDesk:
+        if not shared_desk:
+            shared_desk.append(
+                ConfirmationDesk(
+                    store,
+                    clock,
+                    owner,
+                    skill_undos=skill_undos,
+                    sites=sites(store),
+                    tools=tools(store),
+                )
+            )
+        return shared_desk[0]
+
     def web(store: Store) -> WebServices | None:
         if shared_web:
             return shared_web[0]
@@ -909,11 +984,11 @@ def _runtime_parts(
 
     def ask(store: Store) -> AskDeps | None:
         """The owner's free-text questions (D4.11): the guarded model shared with triage, the
-        conversation memory of the paired control chat, and the configured retrieval (lexical, or
-        hybrid when the profile is on and its index exists). Needs the Telegram pairing."""
+        conversation memory of the local owner connection (and the paired Telegram chat, when
+        there is one), and the configured retrieval (lexical, or hybrid when the profile is on
+        and its index exists). No Telegram pairing is needed (H1a-2): an owner without Telegram
+        asks from the app and the terminal."""
         binding = load_binding(secrets)
-        if binding is None:
-            return None
         model = agent_model()
         lexical = EvidenceRetriever(store)
         shared = index(store)
@@ -922,7 +997,16 @@ def _runtime_parts(
             hybrid = HybridEvidenceRetriever(store, shared, lexical)
         ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         log, profile = conversation_services(
-            store, ctx, clock, telegram_connection_id(binding.bot_id)
+            store,
+            ctx,
+            clock,
+            LOCAL_OWNER_CONNECTION_ID,
+            held=confirmations(store).count,
+            # The profile reads the facts of both control connections; an old, re-paired bot is
+            # not among them. A pairing made after this start counts from the next one.
+            also_connection_ids=(
+                () if binding is None else (telegram_connection_id(binding.bot_id),)
+            ),
         )
         retrieval: AskRetrieval | None = None
         if shared is not None and hybrid is not None:
@@ -957,6 +1041,7 @@ def _runtime_parts(
         # Programs the owner added (`john mcp add`, D11.7f): their tools reach the chat agent
         # only after `skill view <server>`; nothing starts until a real call.
         mcp = McpService(store, clock, data_dir=settings.data_dir, secrets=secrets)
+        wired = workflows(store)
         chat_agent = ChatParts(
             context=ChatContextReader(
                 store,
@@ -971,6 +1056,7 @@ def _runtime_parts(
                 shipped_skills=lambda: skills_view(shipped_skills(), web),
                 program_skills=lambda ctx: skill_lines(mcp.registry, ctx),
                 capability_gaps=lambda: capability_gaps(web),
+                action_workflows=None if wired is None else wired.services,
             ),
             notes=notes,
             skills=skills,
@@ -983,6 +1069,16 @@ def _runtime_parts(
             web=web,
             mcp=mcp,
         )
+        if wired is not None:
+            wired.index.bind_parts(
+                chat_agent,
+                clock=clock,
+                store=store,
+                owner=owner,
+                control_connection_id=LOCAL_OWNER_CONNECTION_ID,
+                owner_entity=profile.owner_entity,
+                sites=sites(store),
+            )
         return AskDeps(
             model=model,
             log=log,
@@ -995,6 +1091,12 @@ def _runtime_parts(
             # Skills John AI learns from what the owner asks repeatedly (AD-33, D4.17j). Personal
             # mode only, like the facts pass: a fixture or evaluation run learns nothing.
             skill_undos=skill_undos if personal else None,
+            # A tainted chat turn's task or note change waits for a tap in every mode (D4.20):
+            # the same book the Telegram tap handler redeems from.
+            chat_edits=skill_undos.edits,
+            action_workflows=None if wired is None else wired.services,
+            awf_channel=None if wired is None else wired.channel,
+            awf_commands=None if wired is None else wired.commands,
         )
 
     async def close() -> None:
@@ -1072,6 +1174,9 @@ def _runtime_parts(
             web_search=lambda: web_search_state(settings.web_search, secrets).value,
             registry=lambda: registry,
             skill_undos=skill_undos,
+            tools=tools(store),
+            held=confirmations(store).count,
+            workflows=None if (w := workflows(store)) is None else w.commands,
         ),
         # Presence only: tells "no bot token" from "no pairing" in the line `john run` prints.
         telegram_configured=lambda: env.secret_store().get(TOKEN_KEY) is not None,
@@ -1098,6 +1203,7 @@ def _runtime_parts(
         ),
         index=index,
         sites=sites,
+        confirmations=confirmations,
         web=web,
         retention=retention,
     )
@@ -1175,6 +1281,92 @@ def _run_sync_now(args: argparse.Namespace, settings: Settings) -> int:
     return anyio.run(once)
 
 
+# --- `john app` (AD-36) -------------------------------------------------------------------------
+
+
+def _find_edge() -> Path | None:
+    """Edge from its standard install folders. Never from the PATH or the working directory, so a
+    planted `msedge.exe` is never run."""
+    for variable in ("ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(variable)
+        if base:
+            candidate = Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def open_app_window(url: str) -> bool:
+    """An Edge app window on Windows (no tabs, no address bar). True when one was started; False
+    when Edge is not in its standard folder, and the caller prints the link instead. There is no
+    fallback to the default browser: `BROWSER` or the registry would choose the program. The URL
+    is one argument of an argument list, never a shell line. The window uses the owner's default
+    Edge profile, which is acceptable: the session is a token kept for this origin alone."""
+    if sys.platform != "win32":
+        return False
+    edge = _find_edge()
+    if edge is None:
+        return False
+    try:
+        subprocess.Popen(  # noqa: S603 - a fixed program path and one argument, no shell
+            [str(edge), f"--app={url}"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+    except OSError:
+        return False
+    return True
+
+
+def run_app_command(
+    args: argparse.Namespace,
+    settings: Settings,
+    *,
+    say: Callable[[str], None] = print,
+    open_window: Callable[[str], bool] = open_app_window,
+    held: Callable[[Path], bool] | None = None,
+    alive: Callable[[int], bool] | None = None,
+    clock: Clock | None = None,
+) -> int:
+    """`john app`: mint a one-time sign-in link for the running app and open it.
+
+    Exit 1 when `john run` is not running or the app is off; 0 when the link was opened or, with
+    no window to open, printed. It opens no database and calls no model. The code appears only in
+    the link it opens or prints, and a failure prints a fixed sentence, never the code."""
+    from pa.appserver.auth import LOGIN_TTL, LoginCodes
+    from pa.appserver.files import HOST, find_running_app, login_file
+    from pa.ops.file_lock import LockBusy
+
+    if not settings.app_enabled:
+        say("The John AI app is off. Set PA_APP_ENABLED=true and restart john run to turn it on.")
+        return 1
+    db = getattr(args, "db", None) or database_path(settings)
+    running = (
+        find_running_app(settings, db, held=held or lock_is_held, alive=alive or pid_alive)
+        is not None
+    )
+    if not running:
+        say(
+            "John AI is not running, so there is no app to open. "
+            f"Start it with {owner_command('run')}."
+        )
+        return 1
+    try:
+        code = LoginCodes(login_file(settings.data_dir), clock or SystemClock()).mint()
+    except (OSError, LockBusy):
+        say("John AI could not write the sign-in link. Check that its data folder can be written.")
+        return 1
+    url = f"http://{HOST}:{settings.app_port}/#login={code}"
+    minutes = int(LOGIN_TTL.total_seconds() // 60)
+    if not args.no_open and open_window(url):
+        say(f"Opening the John AI app. The link works once, for {minutes} minutes.")
+        return 0
+    say(f"Open this link in your browser; it works once, for {minutes} minutes:\n{url}")
+    return 0
+
+
 def _run_is_active(args: argparse.Namespace) -> bool:
     """Does a `pa run` hold the instance lock of the database this consent is for (`--db`, else
     the default one)?"""
@@ -1219,6 +1411,10 @@ def main(
         from pa.cli.developer import run_evaluation
 
         return run_evaluation(words[1:], prog)
+    # Registers the note eraser the deletion manifest's reapply needs (restore, start): without
+    # it a listed note would fail closed. Explicit here, not left to a lazy import elsewhere.
+    import pa.memory.notes  # noqa: F401  # imported for its registration
+
     args = build_parser(prog).parse_args(words)
     if args.command in SCREEN_OWNER_VERBS and args.db is None and args.owner is None:
         # The designed screens. With an explicit database or owner the old plain text stays.
@@ -1308,6 +1504,8 @@ def main(
         # Reads its own settings (the `.env` it may be about to create), so it comes first.
         return run_onboard_command(args, prog=prog, seams=seams)
     settings = load_settings(seams)
+    if args.command == "app":
+        return run_app_command(args, settings)
     if args.command is None and prog == "john":
         return run_bare_session(args, settings, prog=prog, seams=seams)
     gate = first_run_for(args, settings, prog=prog, seams=seams)

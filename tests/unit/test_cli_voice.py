@@ -205,6 +205,11 @@ def test_the_command_table_is_consistent() -> None:
         "dismiss",
         "done",
         "snooze",
+        "due",
+        "rename",
+        "remind",
+        "wait",
+        "step",
         "approve",
         "deny",
         "reissue",
@@ -213,8 +218,11 @@ def test_the_command_table_is_consistent() -> None:
         "resume",
         "sites",
         "skills",
+        "workflows",
+        "memory",
         "sources",
         "new",
+        "stop",
         "forget",
     }
     assert {s.group for s in voice.COMMANDS} == set(voice.GROUPS)
@@ -389,3 +397,121 @@ def test_demo_providers_are_never_called_fixture_and_duplicates_are_numbered() -
         "Demo chat 1",
         "Demo chat 2",
     ]
+
+
+# --- H5a part C: the forget preview and report in the terminal ----------------------------
+
+PREVIEW_LINES = [
+    "This erases everything I stored from our chat. It reaches:",
+    "· messages: 3",
+    "· your turns: 3; replies: 2",
+    "Not reached: backups made before now keep it until they rotate out.",
+]
+CONFIRM_LINE = "Send /forget chat confirm to do it."
+
+
+@pytest.mark.parametrize("command", ["forget", "memory_forget"])
+def test_the_voice_keeps_every_preview_line_and_drops_only_the_confirm_line(command: str) -> None:
+    """Item 33: the terminal asks y/N itself, so the last line (the chat's exact confirm) goes
+    and every other line, counts included, stays."""
+    text = "\n".join([*PREVIEW_LINES, CONFIRM_LINE])
+    reply = voice.reword_reply(command, text)
+    assert reply.marker is Marker.ATTENTION
+    assert reply.text.splitlines() == PREVIEW_LINES
+    assert "confirm" not in reply.text
+
+
+def test_a_preview_of_one_line_is_not_emptied() -> None:
+    assert voice.reword_reply("forget", CONFIRM_LINE).text == CONFIRM_LINE
+
+
+@pytest.mark.parametrize("command", ["forget_confirm", "memory", "forget"])
+def test_a_failed_forget_shows_its_counts_not_the_categorys_fixed_sentence(command: str) -> None:
+    """F3 in the terminal: the after-report of a half-way failure is the refusal's text."""
+    report = "Not finished (source_unavailable): 1 of 3 messages erased; 2 still stored."
+    reply = voice.reword_reply(command, report, category="source_unavailable")
+    assert reply.marker is Marker.FAILED and reply.text == report
+    assert reply.category == "source_unavailable"
+    fixed = voice.error_copy("source_unavailable")[0]
+    assert fixed not in reply.text
+
+
+def test_the_report_prefixes_are_the_ones_the_renderer_writes() -> None:
+    """The voice recognises a failed report by how `render_outcome` opens it; if the renderer's
+    words change, this fails instead of the counts silently disappearing."""
+    from datetime import UTC, datetime
+
+    from pa.core.results import ErrorCategory
+    from pa.db.erasure_reach import ErasureStore, ReadBack
+    from pa.ops.forget_preview import (
+        ErasurePreview,
+        ForgetOutcome,
+        ManifestState,
+        ScopeKind,
+        render_outcome,
+    )
+
+    now = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
+    preview = ErasurePreview(
+        ScopeKind.CHAT, {ErasureStore.MESSAGES: 3}, {}, (), ManifestState.AT_NEXT_START, now
+    )
+    unread = render_outcome(
+        ForgetOutcome(preview, None, ErrorCategory.SOURCE_UNAVAILABLE, now), "again"
+    )
+    left = ReadBack({ErasureStore.MESSAGES: 2}, {}, 0, True)
+    partial = render_outcome(
+        ForgetOutcome(preview, left, ErrorCategory.SOURCE_UNAVAILABLE, now), "again"
+    )
+    for text in (unread, partial):
+        assert text.startswith(voice.REPORT_PREFIXES)
+        reply = voice.reword_reply("forget_confirm", text, category="source_unavailable")
+        assert reply.text == text
+
+
+# --- H5b: the offer line and the messages reports in the terminal ---------------------------
+
+OFFER_LINE = (
+    "It came from 2 of your messages, which stay stored. To see what erasing them too reaches, "
+    "send /memory forget #3fa2c1d0 messages."
+)
+MESSAGES_CONFIRM = "Send /memory forget #3fa2c1d0 messages confirm to do it."
+
+
+def test_the_offer_line_is_never_the_line_the_voice_drops() -> None:
+    """The note preview ends with the offer line and then the confirm line; the voice drops only
+    the confirm, so the terminal owner still reads how to see what erasing the messages reaches."""
+    preview = "\n".join([*PREVIEW_LINES[:-1], PREVIEW_LINES[-1], OFFER_LINE, CONFIRM_LINE])
+    reply = voice.reword_reply("memory_forget", preview)
+    assert reply.text.splitlines()[-1] == OFFER_LINE
+    assert CONFIRM_LINE not in reply.text
+
+
+def test_the_messages_preview_drops_only_its_confirm_line_and_its_reports_stay_whole() -> None:
+    preview = "\n".join(
+        [
+            "This forgets this note and erases the 2 messages of yours it came from. It reaches:",
+            "· messages: messages: 2; texts: 2",
+            "Also built on these messages, and erased with them: other notes 2 (1 pinned).",
+            "Not reached: backups made before now keep it until they rotate out.",
+            MESSAGES_CONFIRM,
+        ]
+    )
+    reply = voice.reword_reply("memory_forget", preview)
+    assert reply.text.splitlines() == preview.splitlines()[:-1]
+    assert "Also built on these messages" in reply.text
+    for report in (
+        "Not finished (source_unavailable): the note is forgotten; 1 of 2 messages erased; "
+        "1 still stored with what was built from them:\n· messages: messages: 1",
+        "Not finished (source_unavailable): 1 note still stored; nothing else changed.",
+    ):
+        shown = voice.reword_reply("memory", report, category="source_unavailable")
+        assert shown.marker is Marker.FAILED and shown.text == report
+    refusal = "Not done: this note did not come from a message of yours; /memory forget #a confirm."
+    assert voice.reword_reply("memory_forget", refusal, category="invalid_input").text == (
+        refusal.removeprefix("Not done: ")
+    )
+
+
+def test_the_help_of_memory_names_the_messages_word() -> None:
+    spec = next(c for c in voice.COMMANDS if c.name == "memory")
+    assert "/memory forget <id> messages" in spec.detail

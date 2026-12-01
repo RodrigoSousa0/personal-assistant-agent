@@ -159,6 +159,45 @@ def object_line(
     return builder.record()
 
 
+def source_stays_line(short_id: str, language: str | None = None) -> RecordLine:
+    """`⏳ Still stored: the message it came from · /memory forget #3fa2c1d0 messages`: written
+    under a chat forget of a note that came from the owner's own message. The forget erased the
+    note only; the command previews erasing the message too. `short_id` is the note's handle
+    (hex), never text."""
+    builder = start_line(
+        Marker.PROGRESS,
+        f"{label('still_stored', language)}: {label('source_message', language)} · ",
+    )
+    return builder.add(f"/memory forget #{short_id} messages", Mark.CODE).record()
+
+
+def due_line(
+    label_key: str, title: str | None, due: TimeWindow, language: str | None = None
+) -> RecordLine:
+    """`✅ Due date changed: <title> · due 2026-11-07 09:00`: a done line about a task and its new
+    due, drawn as the due is stored (an instant, a day, or a deadline's end)."""
+    builder = titled(Marker.DONE, label_key, title, language)
+    builder.add(f" · {label('due', language)} ").due(due, language)
+    return builder.record()
+
+
+def step_done_line(
+    title: str | None,
+    ordinal: int,
+    words: str,
+    custom: str | None,
+    language: str | None = None,
+) -> RecordLine:
+    """`✅ Step done: <title> (2: Look at the options)`. A typed step is named by the code's words
+    (`words`); a custom step by the owner's own one line (`custom`), through `one_line`."""
+    name = one_line(custom) if custom is not None else words
+    return (
+        titled(Marker.DONE, "step_marked_done", title, language)
+        .add(f" ({ordinal}: {name})")
+        .record()
+    )
+
+
 def program_footer(name: str, at: datetime, language: str | None = None) -> RecordLine:
     """`From weather, a program you added, 14:32. John AI did not check it.`: the line under a
     reply that quoted another program's answer (AD-29 5.2.6). Written by code from the owner's
@@ -235,6 +274,7 @@ __all__ = [
     "TASK_CHANGED_LINE",
     "UNKNOWN_LINE",
     "delete_line",
+    "due_line",
     "effect_line",
     "event_span",
     "in_progress_line",
@@ -244,6 +284,7 @@ __all__ = [
     "one_line",
     "refusal_line",
     "start_line",
+    "step_done_line",
     "task_added_line",
     "task_changed_line",
     "titled",

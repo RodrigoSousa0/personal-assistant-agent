@@ -1,0 +1,168 @@
+{
+  "schema": 1,
+  "repeats": 3,
+  "families": [
+    {
+      "family_id": "find_message",
+      "request": "Find the message about the parcel pickup.",
+      "result": {
+        "found": 1,
+        "kind": "message"
+      },
+      "first": {
+        "tools": [
+          "search"
+        ],
+        "model_calls": 3,
+        "tokens": 2400,
+        "seconds": 9.0,
+        "workflow": null
+      },
+      "nth": {
+        "tools": [
+          "search"
+        ],
+        "model_calls": 1,
+        "tokens": 900,
+        "seconds": 3.5,
+        "workflow": "find-a-message"
+      }
+    },
+    {
+      "family_id": "find_free_time",
+      "request": "When am I free on Friday afternoon?",
+      "result": {
+        "slots": 2,
+        "kind": "free_time"
+      },
+      "first": {
+        "tools": [
+          "calendar_read"
+        ],
+        "model_calls": 3,
+        "tokens": 2600,
+        "seconds": 10.0,
+        "workflow": null
+      },
+      "nth": {
+        "tools": [
+          "calendar_read"
+        ],
+        "model_calls": 1,
+        "tokens": 800,
+        "seconds": 3.0,
+        "workflow": "find-free-time"
+      }
+    },
+    {
+      "family_id": "move_event",
+      "request": "Move my dentist visit to Tuesday at 10.",
+      "result": {
+        "moved": 1,
+        "kind": "event"
+      },
+      "first": {
+        "tools": [
+          "calendar_read",
+          "calendar_move"
+        ],
+        "model_calls": 4,
+        "tokens": 3200,
+        "seconds": 12.0,
+        "workflow": null
+      },
+      "nth": {
+        "tools": [
+          "calendar_read",
+          "calendar_move"
+        ],
+        "model_calls": 2,
+        "tokens": 1500,
+        "seconds": 5.5,
+        "workflow": "move-an-event"
+      }
+    },
+    {
+      "family_id": "study_block_after_event",
+      "request": "Add a study block after my lecture.",
+      "result": {
+        "created": 1,
+        "kind": "event"
+      },
+      "first": {
+        "tools": [
+          "calendar_read",
+          "calendar_create"
+        ],
+        "model_calls": 4,
+        "tokens": 3300,
+        "seconds": 12.5,
+        "workflow": null
+      },
+      "nth": {
+        "tools": [
+          "calendar_read",
+          "calendar_create"
+        ],
+        "model_calls": 2,
+        "tokens": 1600,
+        "seconds": 6.0,
+        "workflow": "study-block-after-event"
+      }
+    },
+    {
+      "family_id": "create_task",
+      "request": "Remind me to renew the library card.",
+      "result": {
+        "created": 1,
+        "kind": "task"
+      },
+      "first": {
+        "tools": [
+          "task_create"
+        ],
+        "model_calls": 2,
+        "tokens": 1500,
+        "seconds": 6.0,
+        "workflow": null
+      },
+      "nth": {
+        "tools": [
+          "task_create"
+        ],
+        "model_calls": 1,
+        "tokens": 700,
+        "seconds": 3.0,
+        "workflow": "create-a-task"
+      }
+    },
+    {
+      "family_id": "flight_offers",
+      "request": "Show me flight options for the school holiday.",
+      "result": {
+        "offers": 3,
+        "kind": "flight_offers"
+      },
+      "first": {
+        "tools": [
+          "calendar_read",
+          "use_flight_offers"
+        ],
+        "model_calls": 5,
+        "tokens": 4200,
+        "seconds": 16.0,
+        "workflow": null
+      },
+      "nth": {
+        "tools": [
+          "calendar_read",
+          "use_flight_offers"
+        ],
+        "model_calls": 3,
+        "tokens": 2300,
+        "seconds": 9.0,
+        "workflow": "flight-offers"
+      }
+    }
+  ]
+}

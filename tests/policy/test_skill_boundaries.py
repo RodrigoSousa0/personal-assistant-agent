@@ -109,13 +109,16 @@ def test_only_the_owners_own_surfaces_import_the_skill_switches() -> None:
     """D11.7g (H-3 as amended by AD-30): `SkillListing.switch` is the one caller of
     `issue_owner_consent`, and the only modules that import it are the Telegram loop, the terminal
     channel and program, and the one-tap workflow switch-on (AD-33 part 2, whose tap handler hands
-    it the context the transport built from the owner's own channel). The worker, the agents, the
-    connectors and the learning code never import it, so nothing but an owner command can turn a
-    learned skill on. The check reads the syntax tree, so
+    it the context the transport built from the owner's own channel), and the confirmation desk
+    (H1b-C), which switches on exactly the offered version only after the owner's typed app code
+    for it (a loopback session reaches the desk, never a tool or an agent). The worker, the
+    agents, the connectors and the learning code never import it, so nothing but an owner command
+    can turn a learned skill on. The check reads the syntax tree, so
     `from pa.skills import listing` and `import pa.skills.listing as x` count too."""
     root = SKILLS.parent
     importers = {p.relative_to(root).as_posix() for p in root.rglob("*.py") if _imports_listing(p)}
     assert importers == {
+        "channel/held_changes.py",
         "channel/inbound.py",
         "channel/workflow_switch.py",
         "cli/local_channel.py",
@@ -362,3 +365,26 @@ def test_the_whole_supervisor_never_activates_or_switches_on() -> None:
     lives in the channel modules, never in the supervisor."""
     tree = tree_of(SKILLS.parent / "ops" / "runtime.py")
     assert not _called_names(tree) & (FORBIDDEN_SWITCHES | {"set_learning_policy"})
+
+
+@pytest.mark.parametrize(
+    "name", ["signals.py", "review.py", "curator.py", "upkeep.py", "draft.py", "trace_hooks.py"]
+)
+def test_the_action_workflow_passes_that_run_alone_never_activate_or_use_a_consent(
+    name: str,
+) -> None:
+    """AD-35, as AD-33 for skills: drafting, reviewing and curating run without the owner and
+    never switch anything on. Only the check pass (a `reads` workflow, by its own rule), the
+    lifecycle and the owner's command do."""
+    path = SKILLS.parent / "action_workflows" / name
+    assert not _called_names(tree_of(path)) & FORBIDDEN_SWITCHES, name
+    assert "issue_owner_consent" not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["signals.py", "review.py", "curator.py", "upkeep.py"])
+def test_the_upkeep_modules_involve_no_model(name: str) -> None:
+    path = SKILLS.parent / "action_workflows" / name
+    assert not any(
+        n.startswith(("pydantic_ai", "openai", "anthropic", "pa.agents"))
+        for n in imported_names(tree_of(path))
+    ), name

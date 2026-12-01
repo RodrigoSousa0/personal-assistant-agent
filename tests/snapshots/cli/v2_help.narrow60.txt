@@ -5,25 +5,36 @@
   <ESC>[1m/tasks<ESC>[0m                 Open and proposed tasks
   <ESC>[1m/why<ESC>[0m <ESC>[38;2;163;158;147m<task><ESC>[0m            Why a task exists
   <ESC>[1m/inbox<ESC>[0m                 Approvals waiting for you
+  <ESC>[1m/plan<ESC>[0m <ESC>[38;2;163;158;147m<task><ESC>[0m           A task's steps
 <ESC>[1;38;2;249;199;79mDecide<ESC>[0m
   <ESC>[1m/accept<ESC>[0m <ESC>[38;2;163;158;147m<task><ESC>[0m         Keep a proposed task
   <ESC>[1m/dismiss<ESC>[0m <ESC>[38;2;163;158;147m<task><ESC>[0m        Drop a proposed task
   <ESC>[1m/done<ESC>[0m <ESC>[38;2;163;158;147m<task><ESC>[0m           Mark one of your tasks as finished
   <ESC>[1m/snooze<ESC>[0m <ESC>[38;2;163;158;147m<task> <when><ESC>[0m  Move a task's reminder
+  <ESC>[1m/due<ESC>[0m <ESC>[38;2;163;158;147m<task> <when><ESC>[0m     Change a task's due date
+  <ESC>[1m/rename<ESC>[0m <ESC>[38;2;163;158;147m<task> <text><ESC>[0m  Change a task's title
+  <ESC>[1m/remind<ESC>[0m <ESC>[38;2;163;158;147m<task> <when><ESC>[0m  Add a reminder
+  <ESC>[1m/wait<ESC>[0m <ESC>[38;2;163;158;147m<task><ESC>[0m           Wait for someone else
+  <ESC>[1m/step<ESC>[0m <ESC>[38;2;163;158;147m<task> <step><ESC>[0m    Tick off or add a step
   <ESC>[1m/approve<ESC>[0m <ESC>[38;2;163;158;147m<approval><ESC>[0m    Approve an action
   <ESC>[1m/deny<ESC>[0m <ESC>[38;2;163;158;147m<approval><ESC>[0m       Refuse an action
   <ESC>[1m/reissue<ESC>[0m <ESC>[38;2;163;158;147m<approval><ESC>[0m    New approval code
 <ESC>[1;38;2;249;199;79mTeach and control<ESC>[0m
   <ESC>[1m/correct<ESC>[0m <ESC>[38;2;163;158;147m<text><ESC>[0m        Tell John AI something it got wrong
   <ESC>[1m/new<ESC>[0m                   Start a new conversation
+  <ESC>[1m/stop<ESC>[0m                  End the answer John AI is working
+                         on
   <ESC>[1m/forget<ESC>[0m <ESC>[38;2;163;158;147mchat<ESC>[0m           Erase our conversation
 <ESC>[1;38;2;249;199;79mTools and sources<ESC>[0m
   <ESC>[1m/tools<ESC>[0m                 Everything John AI uses
   <ESC>[1m/sources<ESC>[0m <ESC>[38;2;163;158;147m[source]<ESC>[0m      What John AI reads
   <ESC>[1m/mcp<ESC>[0m <ESC>[38;2;163;158;147m[server]<ESC>[0m          MCP servers
   <ESC>[1m/pause<ESC>[0m <ESC>[38;2;163;158;147m<source><ESC>[0m        Stop reading a source
-  <ESC>[1m/resume<ESC>[0m <ESC>[38;2;163;158;147m<source><ESC>[0m       Start reading it again
+  <ESC>[1m/resume<ESC>[0m <ESC>[38;2;163;158;147m<source><ESC>[0m       Start reading it again, or take a
+                         waiting task back
   <ESC>[1m/skills<ESC>[0m <ESC>[38;2;163;158;147m[skill]<ESC>[0m        The skills John AI has
+  <ESC>[1m/workflows<ESC>[0m <ESC>[38;2;163;158;147m[name]<ESC>[0m      What John AI learned to do
+  <ESC>[1m/memory<ESC>[0m <ESC>[38;2;163;158;147m[forget <id>]<ESC>[0m  What John AI remembers about you
   <ESC>[1m/sites<ESC>[0m                 Web sites John AI may read
 <ESC>[1;38;2;249;199;79mThis session<ESC>[0m
   <ESC>[1m/help<ESC>[0m <ESC>[38;2;163;158;147m[command]<ESC>[0m        This list, or details for one

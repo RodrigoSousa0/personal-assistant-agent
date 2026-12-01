@@ -50,7 +50,13 @@ from pa.core.canonical import canonical_json
 from pa.core.models import RuntimeMode
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
-from pa.db.connection import SUPPORTED_SCHEMA_VERSION, Database, schema_version
+from pa.db.connection import (
+    SUPPORTED_SCHEMA_VERSION,
+    UPDATE_BACKUP_TEXT,
+    UPDATE_RESTART_TEXT,
+    Database,
+    schema_version,
+)
 from pa.db.store import Store, open_store
 from pa.ops.deletion_manifest import (
     MANIFEST_FILE_NAME,
@@ -378,6 +384,58 @@ def create_backup(
     return CreatedBackup(target, record, prune_backups(folder, keep))
 
 
+def _newest_backup_covers(store: Store, dest: Path) -> bool:
+    """Is the newest backup already a copy of this database as it is now?
+
+    True only when its sidecar records the same schema version, instance and deletion-manifest
+    sequence AND the backup file is not older than the database or its -wal (so nothing was
+    committed since). A crash-looping start would otherwise add one backup per attempt and push
+    the older daily backups out. Any doubt (no backup, unreadable sidecar, a newer write) is
+    False: an extra backup is safe, a skipped one is not."""
+    manifest = store.deletion_manifest
+    found = list_backups(dest)
+    if manifest is None or not found:
+        return False
+    newest = found[-1]
+    try:
+        record = BackupRecord.from_json(sidecar_path(newest).read_text(encoding="utf-8"))
+        with store.db.reader() as conn:
+            version = schema_version(conn)
+            row = conn.execute("SELECT instance_id FROM instance_identity").fetchone()
+        live = [store.db.path, store.db.path.with_name(store.db.path.name + "-wal")]
+        written = max(p.stat().st_mtime_ns for p in live if p.exists())
+        copied = newest.stat().st_mtime_ns
+    except (OSError, ValueError, sqlite3.Error, KeyError):
+        return False
+    return (
+        record.schema_version == version
+        and row is not None
+        and record.instance_id == row[0]
+        and record.deletion_manifest_sequence == manifest.highest_sequence
+        and copied >= written
+    )
+
+
+def backup_before_upgrade(
+    store: Store, dest: Path, *, now: datetime, keep: int = BACKUP_KEEP
+) -> CreatedBackup | None:
+    """The backup an upgrade of an existing database must have first (DR1c, finding F8).
+
+    None when the newest backup already is a copy of this exact state (a retry after a failed
+    start). Any failure (an unwritable or repository folder, no deletion manifest, a name
+    collision, a database error) becomes one `source_unavailable` refusal with the backup
+    sentence, so the caller does not migrate and the owner is told to run `john doctor`. The
+    cause is chained for the log, never shown."""
+    try:
+        if _newest_backup_covers(store, dest):
+            return None
+        return create_backup(store, dest, now=now, keep=keep)
+    except (PaError, OSError, sqlite3.Error) as exc:
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE, UPDATE_BACKUP_TEXT, owner_visible=True
+        ) from exc
+
+
 def list_backups(folder: Path) -> list[Path]:
     """Backup files in `folder`, oldest first (the timestamp in the name sorts as time)."""
     if not folder.is_dir():
@@ -544,13 +602,21 @@ def _reconcile_live_database(db_path: Path, manifest: DeletionManifest, now: dat
     try:
         if not db_path.is_file() or db_path.stat().st_size == 0:
             return
-        live = Store(Database(db_path), manifest)
+        # Never migrates: this runs under the instance lock, but a live file behind the code is
+        # upgraded by `john run` after its backup, not by a restore that is about to replace it.
+        database = Database(db_path, migrate=False)
+        if database.pending is not None:
+            database.close()
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, UPDATE_RESTART_TEXT, owner_visible=True)
+        live = Store(database, manifest)
     except (sqlite3.Error, OSError):
         raise _fail(
             "the live database cannot be read, so its erasures cannot be recorded; "
             "nothing was changed"
         ) from None
     except PaError as exc:
+        if exc.owner_visible:
+            raise
         raise _fail(
             f"the live database cannot be opened ({exc.failure.message}); nothing was changed"
         ) from None

@@ -22,6 +22,10 @@ from pa.evaluation.freeze import (
     sut_problems,
     write_sut_freeze,
 )
+from pa.evaluation.sut_freeze import (
+    SUT_FREEZE_SCHEMA,
+    _seal_sut,  # pyright: ignore[reportPrivateUsage]  # re-seal a hand-made record
+)
 
 SENTINEL = "placeholder-prompt-text-do-not-echo"
 DIGEST = "sha256:" + "d" * 64
@@ -172,14 +176,42 @@ def test_the_file_cannot_be_edited_without_the_check_noticing(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("roles", [("triage",), (*EVALUATION_ROLES, "ask"), ()])
-def test_only_the_five_evaluation_roles_are_in_the_record(roles: tuple[str, ...]) -> None:
+def test_only_the_four_evaluation_roles_are_in_the_record(roles: tuple[str, ...]) -> None:
     with pytest.raises(PaError) as caught:
         build(prompts={role: "text" for role in roles})
     assert caught.value.category is ErrorCategory.INVALID_INPUT
 
 
-def test_the_five_roles_are_the_evaluated_ones_and_no_chat_role_is_among_them() -> None:
-    assert EVALUATION_ROLES == ("triage", "specialist", "orchestrator", "labeller", "skill_author")
+def test_the_four_roles_are_the_evaluated_ones_without_chat_planner_or_orchestrator() -> None:
+    assert EVALUATION_ROLES == ("triage", "specialist", "labeller", "skill_author")
+    assert "orchestrator" not in EVALUATION_ROLES and "planner" not in EVALUATION_ROLES
+    assert SUT_FREEZE_SCHEMA == 2
+
+
+def test_a_schema_1_freeze_that_names_the_orchestrator_is_refused_on_read(tmp_path: Path) -> None:
+    """AD-37: the orchestrator is gone, so a freeze written before names a role that no longer
+    exists. The file is refused outright; it cannot be read as a freeze of today's system."""
+    path = tmp_path / "sut_freeze.json"
+    write_sut_freeze(path, build())
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["schema_version"] = 1
+    data["prompt_hashes"]["orchestrator"] = "sha256:" + "2" * 64
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(PaError) as caught:
+        read_sut_freeze(path)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+def test_a_record_of_schema_1_is_refused_against_the_live_schema_2() -> None:
+    old = build().model_copy(update={"schema_version": 1})
+    # Re-seal so the only difference the check can find is the version itself.
+    sealed = SutFreeze.model_validate(
+        {
+            **old.model_dump(mode="python"),
+            "content_hash": _seal_sut(old.model_dump(mode="python")),
+        }
+    )
+    assert "another schema version" in refused(sealed, build())
 
 
 def test_a_hand_written_record_with_a_chat_role_is_refused_on_read(tmp_path: Path) -> None:

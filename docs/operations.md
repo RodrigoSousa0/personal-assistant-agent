@@ -127,6 +127,30 @@ Two different acts, tested separately and in both orders (`tests/integration/tes
   wal_checkpoint_pending` is set (`Writer.checkpoint_pending()`); the next successful checkpoint or
   a clean close clears it. Until then pre-erasure bytes may remain in the `-wal` file.
 
+### What John AI remembers: `john memory` and `/memory` (D11.12)
+
+- `john memory` (and `/memory` in Telegram or the session) lists every saved note and profile line,
+  each with a short ID (the first 8 characters after `note_`), where it came from (`pinned`, or
+  `from your message <date>` and `evictable`), and each list's use of its cap
+  (`[42% - 924/2,200 chars]`). Notes that do not fit in the context pack are listed too.
+  `john memory forget|pin|unpin <id>` and `/memory forget|pin|unpin <id>` change one. The same
+  short ID works in chat ("forget 3fa2c1d0"). A forget is written to the deletion manifest, so a
+  restored backup does not bring the note back; where the manifest cannot be opened the forget is
+  refused rather than done without that record.
+- The listing is said by the voice (`PA_VOICE=model`), in pieces. Every entry's ID and each
+  usage figure are checked as exact pieces: a draft that drops or invents an entry is refused,
+  and after the last try the listing goes out as code wrote it (counted as a voice fallback).
+  With `PA_VOICE=off` or no real model, the code listing is shown. `--counts`, `history`, the
+  export and the one-line result of forget, pin and unpin are always code-written.
+- In a minimal-reply Telegram chat `/memory` answers with a pointer to `john memory`; the notes are
+  never put in that chat. Telegram messages are plain text with no entities taken from note text.
+- `john memory export --out <file.md>` writes a Markdown copy, from the terminal only. Every entry
+  is escaped (no heading, list, link, code or HTML can come from a note), chat-digest lines sit
+  under `## Read from your chats (never imported)`, and the file is refused inside a git working
+  tree or over an existing file. **An export is a personal copy outside erasure**: forgetting or
+  erasing something in John AI does not change a file you already exported. Keep it private and
+  delete it yourself.
+
 ### One-time VACUUM after upgrading an older database
 
 `secure_delete` only scrubs pages freed **after** it was switched on (migration 010). A database
@@ -252,11 +276,24 @@ john backup restore <backup>.db --db <pa.db>
 - **Deletion manifest.** `<data_dir>\deletion-manifest.jsonl` is append-only JSON lines: a sequence,
   a kind (`event_erased`, `connection_forgotten`, or `key` for a key epoch), an HMAC-SHA256 of the
   identity and a time. No plaintext identifier is written. The HMAC key is random per install and
-  lives in the Credential Manager (`deletion_manifest_key`). An entry is appended after the
-  database erase commits and the WAL is checkpointed; a crash in between is repaired on the next
-  open (a store opened with the manifest records the missing lines once). A store opened with it
+  lives in the Credential Manager (`deletion_manifest_key`). For an erased event an entry is
+  appended after the database erase commits and the WAL is checkpointed; a crash in between is
+  repaired on the next open (a store opened with the manifest records the missing lines once).
+  Forgetting a note or removing a chat skill (D4.19e) is the other way round: the lines are
+  written to the manifest **before** the database change, because a note's lines need its text,
+  which the change scrubs. A busy lock (`source_unavailable`) or a manifest that cannot be
+  trusted (`verifier_failed`) therefore refuses the forget with nothing changed, and the owner
+  retries. A failure after the append leaves a listed note that still exists; the next open or
+  restore removes it, and a retry records nothing twice. A note edited while the lines were being
+  written is refused with `stale_revision` and nothing changes (retry). A store opened with it
   also erases whatever the manifest lists that the database still holds, and refuses to store a
   listed revision or any event of a listed connection (`permission_denied`, "forgotten source").
+- **A manifest that "cannot be trusted"** (`verifier_failed`: a line does not parse, the chain,
+  head or keyring mark disagree) stops every append, restore and open that needs it; nothing is
+  treated as empty and nothing is repaired in place. What the code supports: `john backup verify`
+  on the last backup and `john backup restore` of that backup together with the manifest file
+  (and its `.head`) copied off-machine with it. For a lost or replaced key see the next item. The
+  code has no command that rewrites or truncates a damaged manifest.
 - **Losing the key** (the keyring entry is deleted or the machine changes) fails closed. With
   entries in the file and no key in the keyring, opening the manifest raises instead of making a
   new key. If a different key is in the keyring, old lines stay but match nothing: `open_store`
@@ -395,7 +432,8 @@ Facts to know:
   carry the preview you need to decide. The default is off.
 - **Eight Bot API methods only:** `getMe`, `getUpdates`, `sendMessage`, `sendChatAction`,
   `deleteWebhook`, `setMyCommands`, `answerCallbackQuery`, `editMessageReplyMarkup`. No webhook,
-  no listening port, no formatting, link previews off. Inline buttons exist only on notices that
+  no listening port of its own (the app below listens on loopback), no formatting, link previews
+  off. Inline buttons exist only on notices that
   code builds (see "Telegram buttons, taps and swipe-replies (D4.17a)" below). `run` and `pair`
   call `deleteWebhook` once (without dropping pending updates) so `getUpdates` works.
 - **Only your account counts.** Messages from any other user, group, bot or channel are dropped
@@ -597,6 +635,15 @@ own forget or erase; the assistant just never uses them again.
 `john run`, `john backup restore` or `john sync --now` is refused while it runs ("john run is active; it
 will sync on its own" for the last). It reads its owner from `PA_RUN_OWNER` (or `--owner`) and its
 database from `PA_DATA_DIR` and `PA_MODE` (or `--db`); `PA_RUN_*` settings tune the intervals.
+
+While `john run` runs (and its app is on), the terminal is a client of it (AD-38 R7, H2a): a question
+goes to `john run`'s one model user through the loopback app API, signed in through the terminal login
+slot (`login-terminal.json`; nothing is shown or typed), for the local and the hosted model alike. A
+change `john run` holds for the terminal is decided there (y/N, or the app code printed and read back),
+and `/approve <id>` and `/deny <id>` use the app's approval routes while a person is at the terminal.
+When the app is off or not answering the terminal says so in one sentence and never starts a model of
+its own. Without `john run` the terminal works alone, as before. A terminal session ends after 12 hours
+idle or 24 hours in all.
 
 Start-up order: settings; in personal mode a `--db` outside the data directory is refused (the
 storage gate and the manifest key belong to that directory), then personal mode is refused unless
@@ -2038,8 +2085,8 @@ the same name. (The older program name still starts the same entry, for develope
   `john run` also ignores the terminal chat (`CLI_CHAT_ID`, filtered in
   `ConversationLog.unanswered(exclude_chats=...)` from `Supervisor._fresh_questions`), so it never
   answers or sends a terminal question to Telegram.
-- **One process runs the model.** While `john run` holds the instance lock the terminal answers
-  with a fixed line (ask on Telegram, or stop `john run`) and builds nothing; two `john` sessions
+- **One process runs the model.** While `john run` holds the instance lock the terminal asks it
+  through the app API (H2a) and builds no model; failing, it says so in one typed sentence; two `john` sessions
   share an OS file lock in the data directory (`john-model.instance.lock`), held only around the
   model call, and the second is told to ask again in a moment. The hourly cap counts the owner's
   questions from the stored conversation, so Telegram and terminal questions share it; the
@@ -3140,3 +3187,43 @@ The few problems an owner meets first, each with its one next step. Longer table
 | `model_unavailable` | Restart Ollama (quit it from the tray and start it again), then ask again. Ollama 0.40.15 does this now and then. |
 | A long email is cut | Expected: the model reads at most what fits its context, and the rest is not read. |
 | John AI drafts workflows you do not want, or none you do | `/skills learning off` stops the drafting (skills already on stay on); `/skills learning on` starts it again. You still switch each workflow on yourself. |
+
+## The John AI app: port and sign-in (AD-36, APP-1)
+
+`john run` starts one extra task, a web server bound to `127.0.0.1` on `PA_APP_PORT` (default 8765;
+`PA_APP_ENABLED=false` opens nothing). It serves the built app from `src/pa/appserver/static/` and a
+read-only JSON API under `/api/v1` (contract: `docs/slices/APP-api-v1.md`). It runs in the supervisor's
+process, so it reads the same store; it calls no model and writes nothing except its own session.
+
+- **The port.** Loopback only: another device on the Wi-Fi is refused by the bind itself. If the port
+  is taken, `john status` shows `app: port 8765 in use` and the other loops keep running; pick another
+  port with `PA_APP_PORT` and restart. A stop (Ctrl-C, SIGTERM, Ctrl-Break) closes it within the
+  shutdown grace.
+- **Signing in.** `john run` writes `app/listening.json` (port, pid, time) in the data folder once its
+  socket is bound and removes it on stop. `john app` refuses unless that file names a live process
+  that holds the instance lock and the configured port; then it writes the SHA-256 of a fresh code
+  and its expiry (two minutes) to `app/login.json`, owner-only, under the OS lock, and opens
+  `http://127.0.0.1:<port>/#login=<code>` in an Edge app window. The code sits after the `#`, which a
+  browser never sends, so it is in no request line and no log. When Edge is not in its standard
+  folder, `john app` prints the link and exits 0; it never asks the default browser (the `BROWSER`
+  variable would choose the program). The page posts the code once to `POST /api/v1/session`; the
+  server compares hashes in constant time, deletes the code and answers
+  `200 {"schema": 1, "token": ...}`. There is no cookie: a browser sends a cookie to every port on
+  `127.0.0.1`, so another local server could receive it. The app keeps the token in `localStorage`
+  (scoped to its own origin) and sends it as `Authorization: Bearer` on every call. A wrong code
+  never spends the real one; nothing counts wrong codes (a lockout would only let a local program
+  deny you the sign-in, and the code is 256 bits). Tokens live in memory (a restart of `john run`
+  signs the browser out) for 30 days from last use and 90 days in all.
+- **Every request** must name the loopback address in `Host` (else 421), pass the origin rule (an
+  `Origin` of this app's own address and a `Sec-Fetch-Site` of `same-origin` or `none`, else 403),
+  carry the bearer token for `/api` (else 401), and gets no CORS. Responses carry a strict
+  Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer`;
+  `/api` responses are `no-store`. Nothing logs a code, a token, a title or a request.
+- **Limits.** The server accepts at most 64 connections at once (`limit_concurrency`) and caps an
+  unfinished request head at 16,384 bytes (`h11_max_incomplete_event_size`, so uvicorn runs its h11
+  parser). A half-open connection is bounded only by these two limits and by uvicorn's 5-second
+  keep-alive; there is no per-client limit, because every client is this computer.
+- **Known and accepted.** While the link is open, the code is visible in the Windows process list
+  (the Edge command line) for at most two minutes and works once. The Edge app window uses your
+  default Edge profile. A complete request head larger than 16 KiB sent in one packet is not
+  refused by the parser; only an unfinished one is.

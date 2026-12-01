@@ -504,7 +504,7 @@ async def test_injected_instructions_in_a_result_start_nothing(tmp_path: Path) -
 # --- acceptance 8: the turn is tainted ----------------------------------------------------------
 
 
-async def test_after_a_search_memory_is_refused_and_a_calendar_write_asks_for_a_tap(
+async def test_after_a_search_memory_and_a_calendar_write_each_ask_for_a_tap(
     rig: WebRig,
 ) -> None:
     source = rig.chat.message("owner_msg", "look it up")
@@ -519,10 +519,11 @@ async def test_after_a_search_memory_is_refused_and_a_calendar_write_asks_for_a_
         ]
     )
     result = await rig.turn(script, message_event=source)
-    assert "error: permission_denied" in result_of(script.shown[3])
+    assert result_of(script.shown[3]).startswith("needs_confirmation")
     assert [n.text for n in rig.chat.notes.list(owner_ctx())] == ["Owner likes trains"]
     assert rig.chat.world.calendar.creates == 0
     assert len(result.confirmations) == 1  # type: ignore[attr-defined]
+    assert len(result.edits) == 1  # type: ignore[attr-defined]  # the note change waits for a tap
 
 
 async def test_a_read_taints_the_turn_too(rig: WebRig) -> None:

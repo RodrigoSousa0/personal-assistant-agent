@@ -32,6 +32,7 @@ from pa.cli.render import (
     fmt_when,
     overdue_days,
     plural,
+    safe_text,
     short_id,
     shorten_path,
     t,
@@ -54,6 +55,27 @@ from pa.cli.views import (
     task_due_text,
 )
 from pa.mcp_client import words
+from pa.obligations.steps import step_words
+from pa.obligations.trail import (
+    ActionEntry,
+    ChatReplyEntry,
+    ClosureEntry,
+    DecisionEntry,
+    DispatchEntry,
+    LinkEntry,
+    PreparationEntry,
+    ReceiptEntry,
+    RedactionEntry,
+    ReminderEntry,
+    RevisionEntry,
+    RunEntry,
+    SourceEntry,
+    StepEntry,
+    TextState,
+    Trail,
+    TrailEntry,
+    displayable,
+)
 from pa.ops.doctor import Status
 from pa.ops.tools_catalog import Mark, McpServerEntry, McpToolEntry, ToolsOverview
 
@@ -350,8 +372,14 @@ def draw_free_text(ui: Ui) -> None:
 
 
 def draw_reply(ui: Ui, reply: voice.Reply, taken: Sequence[str] = ()) -> None:
-    """A reworded command reply: one marker line, then its fix at indent 2."""
-    ui.line(ui.marker(reply.marker), " ", with_ids(ui, reply.text, taken), hang=2)
+    """A reworded command reply: one marker line, then its fix at indent 2. A reply of several
+    lines (the `/memory` listing) keeps them: the first carries the marker, the rest are drawn at
+    indent 2, so a list is never wrapped into one paragraph."""
+    first, *rest = reply.text.splitlines() or [""]
+    ui.line(ui.marker(reply.marker), " ", with_ids(ui, first, taken), hang=2)
+    for piece in rest:
+        if piece.strip():
+            ui.line(with_ids(ui, piece.strip(), taken), indent=2, hang=4)
     if reply.fix:
         ui.fix(ui.fix_copy(reply.fix), indent=2)
     if ui.verbose and reply.category:
@@ -432,6 +460,7 @@ def _task_list(
     from pa.cli.views import TaskItem
 
     items = [task for task in tasks if isinstance(task, TaskItem)]
+    with_steps = any(item.steps_total for item in items)
     if ui.profile.compact:
         word_width = max(
             (len(voice.TASK_STATE_WORDS.get(i.state, i.state)) for i in items), default=0
@@ -442,19 +471,26 @@ def _task_list(
                 word = voice.TASK_STATE_WORDS.get(item.state, item.state)
                 head = t(head, "  ", _state_cell(item.state), " " * (word_width - len(word)))
             head = t(head, "  ", _due_cell(ui, item, now))
+            if item.steps_total:
+                head = t(head, "  ", f"{item.steps_done}/{item.steps_total}")
             body = t((hidden, Role.MUTED)) if hidden else t(item.title)
             ui.stacked(head, body)
         return
     columns = [Column("ID")]
     if with_state:
         columns.append(Column("State"))
-    columns += [Column("Due"), Column("Task", flex=True)]
+    columns.append(Column("Due"))
+    if with_steps:
+        columns.append(Column("Steps"))
+    columns.append(Column("Task", flex=True))
     rows: list[list[Text | str]] = []
     for item in items:
         row: list[Text | str] = [t((shown[item.obligation_id], Role.ID))]
         if with_state:
             row.append(_state_cell(item.state))
         row.append(_due_cell(ui, item, now))
+        if with_steps:
+            row.append(f"{item.steps_done}/{item.steps_total}" if item.steps_total else "")
         row.append(t((hidden, Role.MUTED)) if hidden else t(item.title))
         rows.append(row)
     ui.table(columns, rows)
@@ -497,6 +533,8 @@ def draw_why(ui: Ui, view: WhyView, now: datetime) -> None:
         ("Next step", hidden if view.titles_hidden else t(view.next_step or "none")),
         ("Waiting on", waiting),
     ]
+    if view.steps_total:
+        rows.insert(3, ("Steps", t(f"{view.steps_done}/{view.steps_total}")))
     column = max(len(label) for label, _ in rows) + 1
     for label, value in rows:
         ui.line(t((label.ljust(column), Role.MUTED), " ", value), indent=2, hang=2 + column + 1)
@@ -504,6 +542,380 @@ def draw_why(ui: Ui, view: WhyView, now: datetime) -> None:
         ui.para(f"(state {view.state}, revision {view.revision})", indent=2, muted=True)
     if view.titles_hidden:
         ui.para("Titles are hidden because minimal replies are on.", indent=2, muted=True)
+
+
+# --- the follow-through trail (H4a) -----------------------------------------------------------
+
+MAX_TERMINAL_ENTRIES = 40  # the first TRAIL_FIRST and the newest of the rest, `... N more` between
+TRAIL_FIRST = 5
+_OUT_OF_RANGE = "time out of range"
+_TRAIL_ROLES = {"triage": "reading", "specialist": "preparation", "planner": "planning"}
+_TRAIL_KINDS = {
+    "message": "message",
+    "edit": "edit",
+    "delete": "deletion",
+    "email": "email",
+    "calendar_change": "calendar change",
+}
+_TRAIL_TEXT = {
+    TextState.ERASED: "text erased",
+    TextState.RETRACTED: "deleted by the sender",
+    TextState.SOURCE_REMOVED: "source removed",
+    TextState.DROPPED: "text no longer kept",
+    TextState.UNQUOTABLE: "text not readable",
+}
+_TRAIL_LINKS = {
+    "created": "a message made this task",
+    "linked": "a message was added to this task",
+    "reopened": "a message reopened this task",
+    "cancelled": "a message cancelled this task",
+    "unchanged": "a message changed nothing",
+    "no_match": "a message matched no task",
+    "ambiguous": "a message matched several tasks",
+}
+_TRAIL_ACTORS = {
+    "owner": "you",
+    "sweep": "John AI's tidy-up",
+    "receipt": "a verified receipt",
+    "source": "a message",
+    "unknown": "unknown",
+}
+_TRAIL_STATUS = {
+    "completed": "done",
+    "waiting_user": "waiting for you",
+    "waiting_external": "waiting",
+    "denied": "denied",
+    "unavailable": "unavailable",
+    "failed": "failed",
+    "budget_exhausted": "out of budget",
+    "unknown": "result unknown",
+}
+_TRAIL_STEP_ORIGINS = {"planner": "added by the planner", "owner": "added by you"}
+_TRAIL_STEP_STATES = {"todo": "to do", "done": "done", "skipped": "skipped"}
+_TRAIL_REMINDERS = {
+    "derived": "reminder planned",
+    "snooze": "snoozed reminder",
+    "remind": "reminder you asked for",
+    "follow_up": "follow-up planned",
+}
+_TRAIL_CAPABILITIES = {
+    "notify_owner": "notice",
+    "calendar_move_event": "calendar move",
+    "calendar_create_event": "calendar event",
+    "calendar_delete_event": "calendar removal",
+}
+_TRAIL_NOTICES = {
+    "reminder": "reminder",
+    "reminder_digest": "reminder digest",
+    "follow_up": "follow-up",
+    "briefing": "briefing",
+    "next_step": "next step",
+    "new_task": "new task",
+    "prepared": "prepared plan",
+    "approval_request": "approval request",
+}
+_TRAIL_MODES = {
+    "automatic": "no approval needed",
+    "exact": "exact approval",
+    "direct": "asked in your chat turn",
+    "confirm_token": "Yes button",
+}
+# `unknown` is never worded as sent: the outcome is not known and it is not retried.
+_TRAIL_ACTION_STATES = {
+    "proposed": "waiting for your approval",
+    "awaiting_approval": "waiting for your approval",
+    "ready": "approved, waiting its turn",
+    "dispatching": "in progress",
+    "confirmed": "done and confirmed",
+    "known_not_sent": "not sent",
+    "unknown": "outcome unknown, not retried",
+    "denied": "denied",
+    "expired": "expired",
+    "cancelled": "cancelled",
+}
+_TRAIL_CHANNELS = {
+    "cli": "terminal or app",
+    "owner_chat": "Telegram",
+    "fixture": "a test channel",
+    "worker": "a background job",
+}
+_TRAIL_INTERFACES = {"telegram": "Telegram", "terminal": "the terminal", "app": "the app"}
+_TRAIL_DECISIONS = {
+    "approved": "approved in {where}",
+    "denied": "denied in {where}",
+    "confirmed": "confirmed in {where}",
+    "declined": "declined in {where}",
+    "expired": "confirmation expired",
+    "superseded": "confirmation replaced",
+    "reissued": "approval renewed in {where}",
+    "automatic": "no approval needed",
+    "direct": "asked in your chat turn",
+}
+_TRAIL_PHASES = {
+    "accepted": "accepted",
+    "delivered": "delivered",
+    "read": "read",
+    "domain_completed": "completed at the provider",
+}
+_TRAIL_CLOSED = {
+    "receipt": "closed on a verified receipt",
+    "owner": "closed by you",
+    "unreadable": "closed, proof not readable",
+}
+_TRAIL_CANCELLED = {
+    "owner": "cancelled by you",
+    "sweep": "set aside by John AI",
+    "source": "cancelled by a message",
+    "unreadable": "cancelled, reason not readable",
+}
+_TRAIL_GAPS = {
+    "chat": "chat",
+    "owner_facts": "owner facts",
+    "skill_learner": "skill learning",
+    "briefer": "briefing",
+}
+_TRAIL_UNAVAILABLE = "Follow-through unavailable: a stored value could not be read."
+_TRAIL_NOT_RECORDED = {
+    "link_author": "who wrote each link",
+    "step_history": "a step's earlier states",
+    "edit_interface": "where an edit came from",
+}
+
+
+def _trail_when(value: datetime, now: datetime) -> str:
+    """Brussels time with the zone only inside the repeated hour; an absurd provider time is
+    named, never converted (`OverflowError` must not wedge `/why`)."""
+    return fmt_when(value, now) if displayable(value) else _OUT_OF_RANGE
+
+
+def _their_time(entry: SourceEntry) -> str | None:
+    """The sender's own wall time, when their zone's offset differs from Brussels at that
+    instant; None when it adds nothing or cannot be computed."""
+    sent = entry.sent
+    if not isinstance(sent, datetime) or entry.source_zone is None or not displayable(sent):
+        return None
+    try:
+        theirs = sent.astimezone(ZoneInfo(entry.source_zone))
+    except (ValueError, OverflowError, KeyError, OSError):
+        return None
+    if theirs.utcoffset() == sent.astimezone(_BRUSSELS).utcoffset():
+        return None
+    month = _MONTH_NAMES[theirs.month - 1]
+    return f"sender's time {theirs:%H:%M} on {theirs.day} {month} ({entry.source_zone})"
+
+
+_MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _trail_source(entry: SourceEntry, trail: Trail, verbose: bool) -> tuple[str, list[Text]]:
+    if entry.interface is not None:
+        who = f"you, in {_TRAIL_INTERFACES[entry.interface.value]}"
+    elif entry.from_owner_account:
+        who = "you, from your own account"
+    else:
+        who = "someone else"
+    words = [f"{_TRAIL_KINDS.get(entry.event_kind, 'message')} from {who}"]
+    words.append(voice.source_name(entry.provider))
+    if entry.forwarded:
+        words.append("forwarded")
+    their = _their_time(entry)
+    if their is not None:
+        words.append(their)
+    elif (
+        entry.sent is not None and isinstance(entry.sent, datetime) and not displayable(entry.sent)
+    ):
+        words.append(f"sent: {_OUT_OF_RANGE}")
+    if entry.text is not TextState.KEPT:
+        words.append(_TRAIL_TEXT[entry.text])
+    if verbose and entry.added_in is not None:
+        words.append(f"added in revision {entry.added_in}")
+    extra: list[Text] = []
+    if entry.text is TextState.KEPT:
+        shown = (
+            t(("hidden", Role.MUTED)) if entry.quote is None else t(f'"{safe_text(entry.quote)}"')
+        )
+        extra.append(t(("quoted: ", Role.MUTED), shown))
+    return " \u00b7 ".join(words), extra
+
+
+def _trail_run(entry: RunEntry, verbose: bool) -> str:
+    role = _TRAIL_ROLES.get(entry.role or "", "a model run")
+    calls = plural(entry.model_calls, "call")
+    words = [
+        f"{role} [{entry.label}]",
+        calls,
+        f"{entry.seconds} s",
+        _TRAIL_STATUS[entry.status.value],
+    ]
+    if entry.failure is not None:
+        words.append(entry.failure)
+    if verbose:
+        if entry.revision is not None:
+            words.append(f"revision {entry.revision}")
+        if entry.attempt is not None:
+            words.append(f"attempt {entry.attempt}")
+        words.append(entry.model_id)
+        if entry.budget is not None:
+            b = entry.budget
+            words.append(
+                f"episode {b.calls_used}/{b.max_calls} calls, "
+                f"{b.active_seconds_used}/{b.max_active_seconds} s active"
+            )
+    return " \u00b7 ".join(words)
+
+
+def _trail_action(entry: ActionEntry, verbose: bool) -> str:
+    what = _TRAIL_CAPABILITIES[entry.capability.value]
+    if entry.notice is not None:
+        what += f" ({_TRAIL_NOTICES[entry.notice]})"
+    words = [f"{what} {short_id(entry.action_id)}"]
+    if entry.redacted:
+        words.append("content erased")
+    else:
+        words.append(_TRAIL_MODES[entry.approval_mode.value])
+        if entry.payload_hash is not None:
+            words.append(entry.payload_hash)
+    words.append(f"now: {_TRAIL_ACTION_STATES[entry.state.value]}")
+    if entry.cancel_reason is not None:
+        words.append(entry.cancel_reason.replace("_", " "))
+    if verbose and entry.revision is not None:
+        words.append(f"pinned to revision {entry.revision}")
+    return " \u00b7 ".join(words)
+
+
+def _trail_line(
+    entry: TrailEntry, trail: Trail, verbose: bool, now: datetime
+) -> tuple[str, list[Text]]:
+    """The one line an entry draws, and the lines under it (a quote). Words come from the closed
+    tables above, never from a stored string except the cleaned quote and step label."""
+    match entry:
+        case SourceEntry():
+            return _trail_source(entry, trail, verbose)
+        case LinkEntry():
+            return _TRAIL_LINKS[entry.outcome.value], []
+        case RevisionEntry():
+            state = voice.TASK_STATE_WORDS.get(entry.to_state.value, entry.to_state.value)
+            if entry.from_state is None:
+                words = f"task created as {state}"
+            else:
+                words = f"became {state} \u00b7 by {_TRAIL_ACTORS[entry.actor.value]}"
+            if verbose:
+                words += f" \u00b7 revision {entry.revision} \u00b7 {entry.reason}"
+            return words, []
+        case RedactionEntry():
+            return "source erased, its text was cleared", []
+        case RunEntry():
+            return _trail_run(entry, verbose), []
+        case PreparationEntry():
+            word = "ready" if entry.state == "ready" else "set aside"
+            return f"preparation {word}", []
+        case StepEntry():
+            return _trail_step(entry, trail)
+        case ReminderEntry():
+            words = f"{_TRAIL_REMINDERS[entry.reminder.value]} \u00b7 {entry.state.value}"
+            return f"{words} \u00b7 due {_trail_when(entry.run_at, now)}", []
+        case ActionEntry():
+            return _trail_action(entry, verbose), []
+        case DecisionEntry():
+            where = _TRAIL_CHANNELS.get(entry.channel.value, "") if entry.channel else ""
+            words = _TRAIL_DECISIONS[entry.how.value].format(where=where)
+            if entry.for_this_payload is False:
+                words += " \u00b7 not for this version of the action"
+            return f"{short_id(entry.action_id)} \u00b7 {words}", []
+        case DispatchEntry():
+            return _trail_dispatch(entry, now), []
+        case ReceiptEntry():
+            phase = _TRAIL_PHASES[entry.phase]
+            return (
+                f"receipt: {phase} \u00b7 {short_id(entry.action_id)} \u00b7 {entry.verifier}",
+                [],
+            )
+        case ClosureEntry():
+            return _trail_closure(entry), []
+        case ChatReplyEntry():
+            return f"answered in {_TRAIL_INTERFACES[entry.interface.value]}", []
+
+
+def _trail_step(entry: StepEntry, trail: Trail) -> tuple[str, list[Text]]:
+    origin = (
+        f"from the {trail.kind} template"
+        if entry.origin.value == "template"
+        else _TRAIL_STEP_ORIGINS[entry.origin.value]
+    )
+    words = f"step {entry.ordinal}: {step_words(entry.step_kind)} \u00b7 {origin}"
+    words += f" \u00b7 {_TRAIL_STEP_STATES[entry.state.value]}"
+    extra: list[Text] = []
+    if entry.label_erased:
+        extra.append(t(("step text: ", Role.MUTED), "erased"))
+    elif entry.step_kind.value == "custom":
+        shown = (
+            t(("hidden", Role.MUTED)) if entry.label is None else t(f'"{safe_text(entry.label)}"')
+        )
+        extra.append(t(("step text: ", Role.MUTED), shown))
+    return words, extra
+
+
+def _trail_dispatch(entry: DispatchEntry, now: datetime) -> str:
+    del now
+    if entry.outcome is None:
+        words = "sending, no outcome recorded"
+    elif entry.outcome == "unknown":
+        words = _TRAIL_ACTION_STATES["unknown"]
+    elif entry.outcome == "known_not_sent":
+        words = f"attempt {entry.attempt} not sent"
+    else:
+        words = f"attempt {entry.attempt} confirmed"
+    return f"{short_id(entry.action_id)} \u00b7 {words}"
+
+
+def _trail_closure(entry: ClosureEntry) -> str:
+    if entry.state.value == "cancelled":
+        return _TRAIL_CANCELLED[entry.how.value]
+    words = _TRAIL_CLOSED[entry.how.value]
+    if entry.action_id is not None and entry.capability is not None:
+        capability = _TRAIL_CAPABILITIES[entry.capability.value]
+        words += f" \u00b7 {short_id(entry.action_id)} \u00b7 {capability}"
+        if entry.phase is not None:
+            words += f" \u00b7 {_TRAIL_PHASES[entry.phase]}"
+    return words
+
+
+def draw_trail_unavailable(ui: Ui) -> None:
+    """One line in place of the trail when a stored value the code did not expect broke it."""
+    ui.blank()
+    ui.para(_TRAIL_UNAVAILABLE, indent=2, muted=True)
+
+
+def draw_trail(ui: Ui, trail: Trail, now: datetime) -> None:
+    """The follow-through trail under the why screen: what John recorded, oldest first, at most
+    `MAX_TERMINAL_ENTRIES` (the first few and the newest), the count of what is left out, then the
+    roles that keep no run record. The default screen never prints the word "revision"; revision
+    numbers, model IDs and episode budgets appear only with `--verbose`."""
+    entries = trail.entries
+    total = len(entries) + trail.omitted
+    ui.blank()
+    ui.heading("Follow-through", total)
+    shown: list[TrailEntry | None] = list(entries)
+    if len(entries) > MAX_TERMINAL_ENTRIES:
+        recent = MAX_TERMINAL_ENTRIES - TRAIL_FIRST
+        shown = [*entries[:TRAIL_FIRST], None, *entries[-recent:]]
+    for entry in shown:
+        if entry is None:
+            left = total - MAX_TERMINAL_ENTRIES
+            at_least = "" if trail.complete else "at least "
+            ui.line(t((f"\u2026 {at_least}{left} more", Role.MUTED)), indent=2)
+            continue
+        words, extra = _trail_line(entry, trail, ui.verbose, now)
+        ui.line(t((_trail_when(entry.at, now), Role.MUTED), "  ", words), indent=2, hang=4)
+        for line in extra:
+            ui.line(line, indent=6, hang=6)
+    if len(entries) <= MAX_TERMINAL_ENTRIES and trail.omitted:
+        at_least = "" if trail.complete else "at least "
+        ui.line(t((f"\u2026 {at_least}{trail.omitted} more", Role.MUTED)), indent=2)
+    gaps = ", ".join(_TRAIL_GAPS[gap.role] for gap in trail.gaps)
+    ui.para(f"These keep no run record: {gaps}.", indent=2, muted=True)
+    missing = ", ".join(_TRAIL_NOT_RECORDED[item] for item in trail.not_recorded)
+    ui.para(f"Not recorded: {missing}.", indent=2, muted=True)
 
 
 def draw_inbox(ui: Ui, view: InboxView) -> None:
@@ -589,9 +1001,10 @@ def draw_status(ui: Ui, view: StatusView) -> None:
         ui.blank()
         draw_demo_block(ui, view.env_path)
     ui.blank()
-    rows = [_row_from(ui, row) for _, group in view.blocks for row in group]
+    blocks = (*view.blocks, ("Evidence", view.evidence_rows)) if view.evidence_rows else view.blocks
+    rows = [_row_from(ui, row) for _, group in blocks for row in group]
     width = ui.label_width(rows)
-    for heading, group in view.blocks:
+    for heading, group in blocks:
         ui.heading(heading)
         for row in group:
             built = _row_from(ui, row)

@@ -40,7 +40,7 @@ from tests.integration.test_end_to_end import (
     start_world,
 )
 from tests.integration.test_flight_preparation import Replay, research_setup
-from tests.integration.test_run_prepares import CALLS_PER_EPISODE, Model
+from tests.integration.test_run_prepares import SPECIALIST_CALLS, Model
 from tests.integration.test_run_supervisor import running
 
 pytestmark = pytest.mark.anyio
@@ -211,7 +211,12 @@ async def test_a_christmas_chat_becomes_a_travel_task_that_is_researched_and_ann
         "passengers": 1,
         "return_date": None,
     }
-    assert len(model.calls) == CALLS_PER_EPISODE  # one preparation; the read added no call
+    # One preparation; the read added no call. The planner's one call is answered by the world's
+    # own model (it has no tools), so the specialist's two are all this script sees.
+    assert len(model.calls) == SPECIALIST_CALLS
+    assert world.query("SELECT status FROM runs WHERE prompt_version = 'plan-v1'") == [
+        ("completed",)
+    ]
 
     # 3. The owner got one notice with the typed options, in language-neutral dates, and was told
     #    where to book. It says what is still open; it contains no source or model text.
@@ -314,7 +319,7 @@ async def test_an_invitation_the_owner_accepts_is_prepared_with_options(
         await world.vt.run_for(timedelta(minutes=40))
 
     assert one_obligation(world)[2] == ObligationState.ACTIVE.value
-    assert replay.runs == 1 and len(model.calls) == CALLS_PER_EPISODE
+    assert replay.runs == 1 and len(model.calls) == SPECIALIST_CALLS
     (notice,) = notices(world)
     assert "2026-12-20" in notice and "07:00" in notice and "3 flights" in notice
     assert world.query("SELECT DISTINCT capability FROM actions") == [("notify_owner",)]

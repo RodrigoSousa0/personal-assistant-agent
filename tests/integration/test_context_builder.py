@@ -921,3 +921,118 @@ def test_a_fact_stays_in_context_after_retention_dropped_the_text_it_rests_on(
         assert result.facts[0].status is FactQueryStatus.SUPPORTED
         assert [a.value for a in result.facts[0].assertions] == ["north"]
         assert all(h.evidence.source_event_id != "evt_context_kept" for h in result.history)
+
+
+# --- DR1d: a slot with too many mutation rows degrades instead of failing the build ---------
+
+
+def fill_candidate_slot(w: World, rows: int, predicate: str = "obligation.bill.when") -> None:
+    ref = w.source("growth_support")
+    for n in range(rows):
+        w.facts.apply(
+            context(),
+            FactDelta(
+                mutation_key=f"growth_{n}",
+                subject_id=w.subject,
+                predicate=predicate,
+                operation=FactOperation.ASSERT,
+                value=TimeWindow(label=f"label {n}", uncertain=True),
+                effective=TimeWindow(uncertain=True),
+                observed_at=T0,
+                evidence=(ref,),
+                authority=FactAuthority.CANDIDATE,
+                expected_revision=n,
+            ),
+        )
+
+
+def slot_rows(w: World, predicate: str) -> int:
+    with w.store.db.reader() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM fact_changes WHERE owner_id=? AND subject_id=? AND predicate=?",
+            (OWNER, w.subject, predicate),
+        ).fetchone()[0]
+
+
+@pytest.mark.parametrize("erased", (0, 200))
+def test_a_capped_slot_becomes_an_uncertain_truncated_slot(tmp_path: Path, erased: int) -> None:
+    with world(tmp_path) as w:
+        w.assert_fact(
+            "calendar_fact",
+            predicate="calendar.busy",
+            value=TimeWindow(start=T0, end=T0 + HOUR, uncertain=False),
+        )
+        rows = 300 if erased == 0 else 257
+        fill_candidate_slot(w, rows)
+        if erased:
+            with w.store.writer.transaction() as conn:
+                conn.execute(
+                    "UPDATE fact_changes SET erased=1, payload_json=NULL WHERE rowid IN"
+                    " (SELECT rowid FROM fact_changes"
+                    " WHERE predicate='obligation.bill.when' LIMIT ?)",
+                    (erased,),
+                )
+        assert slot_rows(w, "obligation.bill.when") == rows
+        with pytest.raises(PaError) as direct:  # the service itself is unchanged
+            w.facts.query(
+                context(),
+                w.subject,
+                "obligation.bill.when",
+                valid_at=T0,
+                known_at=w.clock.now(),
+                connection_ids=(CID,),
+            )
+        assert direct.value.category is ErrorCategory.BUDGET_EXHAUSTED
+        result = w.build(
+            w.request(
+                ContextCondition.B3,
+                fact_queries=(
+                    FactQuery(subject_id=w.subject, predicate="obligation.bill.when"),
+                    FactQuery(subject_id=w.subject, predicate="calendar.busy"),
+                ),
+            )
+        )
+        capped, calendar = result.facts
+        assert (capped.predicate, capped.status, capped.truncated, capped.assertions) == (
+            "obligation.bill.when",
+            FactQueryStatus.UNCERTAIN,
+            True,
+            (),
+        )
+        assert calendar.status is FactQueryStatus.SUPPORTED and not calendar.truncated
+        assert len(calendar.assertions) == 1
+        assert result.truncated is True
+
+
+def test_the_memory_lane_slot_query_still_raises_on_a_capped_slot(tmp_path: Path) -> None:
+    """`_memory_slots` drops a slot whose query raises (it catches PaError). Only the primary
+    path degrades, so the shared slot builder keeps raising unless asked to degrade."""
+    with world(tmp_path) as w:
+        fill_candidate_slot(w, 257)
+        from pa.agents.context_builder import ContextBuilder
+
+        builder = ContextBuilder(w.store, w.clock, cast("EvidenceRetriever", w.retriever))
+        query = FactQuery(subject_id=w.subject, predicate="obligation.bill.when")
+        service = FactService(w.store, w.clock)
+        with pytest.raises(PaError) as caught:
+            builder._fact_slot(service, context(), w.request(), query)
+        assert caught.value.category is ErrorCategory.BUDGET_EXHAUSTED
+
+
+@pytest.mark.parametrize("category", (ErrorCategory.STALE_REVISION, ErrorCategory.INVALID_INPUT))
+def test_other_slot_errors_still_fail_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, category: ErrorCategory
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise PaError(category, "synthetic")
+
+    monkeypatch.setattr(FactService, "query", refuse)
+    with world(tmp_path) as w:
+        with pytest.raises(PaError) as caught:
+            w.build(
+                w.request(
+                    ContextCondition.B3,
+                    fact_queries=(FactQuery(subject_id=w.subject, predicate="destination"),),
+                )
+            )
+        assert caught.value.category is category

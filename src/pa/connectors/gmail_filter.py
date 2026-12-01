@@ -43,7 +43,7 @@ import os
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -243,17 +243,16 @@ def _file_lock(path: Path) -> Iterator[None]:
     answers "access denied" while a deleted file is still going away, which ended one of several
     writers with an untyped error, and two writers that both judged an old lock stale could both
     break it and both go in. Waiting is bounded by `LOCK_WAIT_S`."""
-    held = exclusive_file_lock(path.with_name(path.name + ".lock"), timeout_s=LOCK_WAIT_S)
-    try:
-        held.__enter__()
-    except LockDenied:
-        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, _LOCK_DENIED) from None
-    except LockBusy:
-        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, _LOCK_BUSY) from None
-    try:
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(
+                exclusive_file_lock(path.with_name(path.name + ".lock"), timeout_s=LOCK_WAIT_S)
+            )
+        except LockDenied:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, _LOCK_DENIED) from None
+        except LockBusy:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, _LOCK_BUSY) from None
         yield
-    finally:
-        held.__exit__(None, None, None)
 
 
 class SenderExclusions:

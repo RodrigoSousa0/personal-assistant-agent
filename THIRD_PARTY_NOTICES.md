@@ -51,6 +51,27 @@ the Odysseus source adaptation on 23 October 2026; its original license remains 
 | [rich](https://pypi.org/project/rich/) 15.0 | MIT | Styled terminal output for the `john` command line (`src/pa/cli/`): text styles, the live spinner line and the colour system; layout is computed by this project; added by D11.2 |
 | [prompt_toolkit](https://pypi.org/project/prompt-toolkit/) 3.0.53 | BSD-3-Clause | Interactive `john` session on Windows and POSIX (`src/pa/cli/`): line editing, slash-command completion, history and the bottom toolbar; imported only by the interactive session and menus; added by D11.9c |
 | [wcwidth](https://pypi.org/project/wcwidth/) (prompt_toolkit dependency) | MIT | Terminal cell width of characters, used by prompt_toolkit; not imported by this project; added by D11.9c |
+| [starlette](https://pypi.org/project/starlette/) 1.9 | BSD-3-Clause | The John AI app's local server (`src/pa/appserver/`, AD-36); already present through FastMCP, made direct by APP-0; approved by Rodrigo 24 Nov 2026 |
+| [uvicorn](https://pypi.org/project/uvicorn/) 0.54 | BSD-3-Clause | Runs the app server inside `john run` (AD-36); already present through FastMCP, made direct by APP-0; approved by Rodrigo 24 Nov 2026 |
+
+## The John AI app (`app/`, built into `src/pa/appserver/static/`, AD-36)
+
+These ship inside the committed build (`npm run build` in `app/`); exact versions are in
+`app/package-lock.json`. Development-only packages (Vite, the Vite React plugin, Tailwind's Vite
+plugin, TypeScript, Vitest, jsdom, Testing Library and type packages) are not distributed.
+
+| Package or asset | Licence | Used for |
+|---|---|---|
+| [react](https://www.npmjs.com/package/react), [react-dom](https://www.npmjs.com/package/react-dom) 19.3 | MIT | User interface |
+| [motion](https://www.npmjs.com/package/motion) 14.12 | MIT | Component enter and exit, layout and gesture motion (Hyaline's Motion presets) |
+| [animejs](https://www.npmjs.com/package/animejs) 4.5 | MIT | Timelines, stagger, SVG drawing and counting (Hyaline) |
+| [lucide-react](https://www.npmjs.com/package/lucide-react) 1.71 | ISC | Icons |
+| [qrcode](https://www.npmjs.com/package/qrcode) 1.5 | MIT | The phone-pairing QR code, drawn in the browser |
+| [clsx](https://www.npmjs.com/package/clsx), [tailwind-merge](https://www.npmjs.com/package/tailwind-merge), [class-variance-authority](https://www.npmjs.com/package/class-variance-authority) | MIT, MIT, Apache-2.0 | Class names for shadcn-style components |
+| [tailwindcss](https://www.npmjs.com/package/tailwindcss) 4.3 (generated CSS only) | MIT | Utility CSS in the built stylesheet |
+| Geist and Geist Mono via [@fontsource/geist-sans](https://www.npmjs.com/package/@fontsource/geist-sans) and [@fontsource/geist-mono](https://www.npmjs.com/package/@fontsource/geist-mono) 5.3, Latin subsets | SIL Open Font License 1.1 | The app's typefaces, served locally |
+| Hyaline design system v4 (`app/design/hyaline/`, `app/public/hyaline/`) | Rodrigo Eloi De Sousa's own design system; its Lucide icons are ISC | Tokens, `bundle.css`, `bundle.js`, logos, backdrops and component references |
+| [KokonutUI](https://kokonutui.com) components, when a slice adds one from the shadcn registry | MIT, (c) 2025 kokonutUI; the notice travels with each copied component | Specific interactive components |
 
 ## Python packages (development only, not distributed)
 

@@ -220,9 +220,11 @@ def test_a_decision_on_an_obligation_that_is_not_proposed_changes_nothing(
     assert result.executed is False
     assert "Not waiting for a decision \u2014 it is open" in result.reply
     assert state_of(w, w.obligation_id) == (ObligationState.ACTIVE.value, 1)
+    # `/dismiss` does take an open extracted task back (DR1a, deep review F6); only `/accept`
+    # is for a proposal.
     dismissed = s.run(f"/dismiss {w.obligation_id}")
-    assert dismissed.executed is False
-    assert state_of(w, w.obligation_id) == (ObligationState.ACTIVE.value, 1)
+    assert dismissed.executed is True
+    assert state_of(w, w.obligation_id) == (ObligationState.CANCELLED.value, 2)
 
 
 def test_an_unknown_obligation_is_not_found_without_echoing_the_id(w: World, s: Session) -> None:

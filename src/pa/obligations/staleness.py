@@ -161,7 +161,11 @@ def expire_unanswered(
     service = ObligationService(store)
     repo = ObligationRepository(store.db)
     cancelled = 0
-    for obligation in repo.list_obligations(ctx, ObligationState.PROPOSED):
+    # Untouched for longer than the shortest expiry is necessary for every sweep reason, so the
+    # store returns only those instead of every proposal on each pass.
+    for obligation in repo.list_obligations(
+        ctx, ObligationState.PROPOSED, updated_before=now - PROPOSAL_EXPIRY
+    ):
         if cancelled >= limit:
             break
         if is_owner_authored(obligation):

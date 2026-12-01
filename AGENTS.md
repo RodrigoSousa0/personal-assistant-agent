@@ -57,13 +57,17 @@ uv run john eval validate sim/development     # evaluation commands (developer)
   migrations, `uv.lock` and action policy, one change at a time. Need a change? Report it.
 - Connectors never decide obligations; ingest never executes tools; agents never hold secrets,
   change policy or write to providers; `actions` is the only path to an external effect; skills
-  never add tools or run generated code; the worker never re-prompts the model for unchanged input.
+  and learned workflows never add tools or capabilities or run generated code (a learned workflow
+  only composes tools the owner's chat agent already has, and each step passes the same checks as
+  a direct call, AD-35); the worker never re-prompts the model for unchanged input.
 - Owner identity comes from trusted runtime or transport, never from a model argument or source
   text. A third party writing "approved" is source content, not approval.
 - Model output is untrusted data. Code validates it and never executes it. No model-facing
   capability creates jobs or schedules, edits policy, capability specs, agent templates or code,
   or grants a capability. Within size caps and with history, the chat agent may write owner
-  notes, profile lines and text-only chat skills (AD-30, amending architecture H-3).
+  notes, profile lines and text-only chat skills (AD-30, amending architecture H-3). Learned
+  action workflows are data run by a code-owned runner; code distils them from an executed owner
+  turn, never from model-written steps (AD-35).
 - Guide the model with templates (`src/pa/agents/templates/`, `SKILL.md`), not with code. Never
   route or check the owner's or the model's natural language with regexes, keyword lists or phrase
   lists; code checks structure (types, ranges, ID provenance, limits, budget). The chat agent

@@ -1,0 +1,32 @@
+<!-- @dsCard group="KokonutUI" height=220 subtitle="The real component, captured at rest" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KokonutSlideToConfirm — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5"></script>
+<style type="text/tailwindcss">
+@custom-variant dark (&:where(:root:not([data-theme="day"]) *));
+@theme {
+  --font-sans: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --radius-lg: 0.5rem;
+  --radius-md: calc(0.5rem - 2px);
+  --radius-sm: calc(0.5rem - 4px);
+  --color-background: var(--canvas);
+  --color-foreground: var(--ink);
+}
+</style>
+<style>/* Hyaline's unlayered form reset would outrank Tailwind's layered utilities inside the capture: hand those properties back. */
+.kk { display: contents; } .kk :where(button, input, select, textarea) { font: revert-layer; color: revert-layer; }</style>
+</head>
+<body class="hy-backdrop hy-stage hy-stage--center">
+<!-- KokonutUI "slide-to-confirm", MIT licence, (c) 2025 kokonutUI. Markup inside .kk captured unchanged from github.com/kokonut-labs/kokonutui at 7e4bd77. -->
+<div class="kk">
+<div class="relative w-full max-w-sm select-none" data-phase="idle"><div class="relative overflow-hidden rounded-full border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900" style="height: 56px;"><span aria-hidden="true" class="absolute inset-0 flex items-center justify-center whitespace-nowrap pl-6 font-medium text-sm text-zinc-500 dark:text-zinc-400" style="opacity: 1;">Slide to pay $48.00</span><div aria-hidden="true" class="absolute inset-0 transition-colors duration-300 ease-out motion-reduce:transition-none bg-zinc-900 dark:bg-zinc-100" style="clip-path: inset(0px 356px 0px 0px round 56px); opacity: 0;"><span class="absolute inset-0 flex items-center justify-center gap-2 whitespace-nowrap font-medium text-sm text-white dark:text-zinc-900 pl-6" style="opacity: 1; filter: blur(0px); transform: none;">Slide to pay $48.00</span></div><button aria-disabled="false" aria-label="Slide to pay $48.00. Press Enter to confirm." class="absolute flex touch-none items-center justify-center rounded-full outline-none bg-white text-zinc-900 shadow-[0_1px_2px_rgb(0_0_0/0.12),0_0_0_1px_rgb(0_0_0/0.06)] dark:bg-zinc-800 dark:text-zinc-100 dark:shadow-[0_1px_2px_rgb(0_0_0/0.5),0_0_0_1px_rgb(255_255_255/0.08)] focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-100 dark:focus-visible:ring-offset-zinc-900 cursor-grab" type="button" style="left: 3px; top: 3px; width: 48px; height: 48px; transform: none;"><span class="relative size-5"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-right absolute inset-0 size-5 transition-[opacity,translate,filter] duration-200 ease-out motion-reduce:transition-none" aria-hidden="true"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check absolute inset-0 size-5 text-emerald-600 transition-[opacity,scale,filter] duration-200 ease-out motion-reduce:transition-none dark:text-emerald-400 scale-50 opacity-0 blur-[2px]" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg><svg aria-hidden="true" class="absolute -inset-0.5 size-6 animate-spin transition-opacity duration-200 [animation-duration:700ms] opacity-0 [animation-play-state:paused]" viewBox="0 0 24 24"><title>Working</title><circle class="stroke-zinc-200 dark:stroke-zinc-700" cx="12" cy="12" fill="none" r="9" stroke-width="2.5"></circle><circle class="stroke-current" cx="12" cy="12" fill="none" r="9" stroke-dasharray="14 43" stroke-linecap="round" stroke-width="2.5"></circle></svg></span></button></div><span aria-live="polite" class="sr-only"></span></div>
+</div>
+</body>
+</html>

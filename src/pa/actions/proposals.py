@@ -629,6 +629,7 @@ class ActionService:
                 " AND redacted = 0 AND created_at <= ?"
                 " AND (json_extract(payload_json, '$.arguments.buttons') LIKE ?"
                 " OR json_extract(payload_json, '$.arguments.buttons') LIKE ?"
+                " OR json_extract(payload_json, '$.arguments.buttons') LIKE ?"
                 " OR json_extract(payload_json, '$.arguments.buttons') LIKE ?)"
                 " ORDER BY rowid LIMIT 500",
                 (
@@ -638,6 +639,7 @@ class ActionService:
                     f'%"kind":"{ButtonKind.SOURCE_YES.value}"%',
                     f'%"kind":"{ButtonKind.SKILL_UNDO.value}"%',
                     f'%"kind":"{ButtonKind.WF_ON.value}"%',
+                    f'%"kind":"{ButtonKind.EDIT_YES.value}"%',
                 ),
             ).fetchall()
         if not found:
@@ -661,6 +663,8 @@ class ActionService:
                     ButtonKind.SKILL_UNDO,
                     ButtonKind.WF_ON,
                     ButtonKind.WF_NO,
+                    ButtonKind.EDIT_YES,
+                    ButtonKind.EDIT_NO,
                 }
                 for b in buttons_of(notice.payload)
             )

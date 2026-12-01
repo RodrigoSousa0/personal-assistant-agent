@@ -71,6 +71,12 @@ place to decide that a skill should exist: a single "remember" is a fact, not a 
   before it runs (H-3, AD-25). When the later workflow slice drafts and tests one alone, the tap
   is the switch-on; the learner here neither drafts, stores nor activates a workflow, and no model
   output creates a job or schedule.
+- **Note (18 Nov 2026, updated 30 Nov):** [AD-35](AD-35-learned-workflows-for-every-action.md)
+  (design adopted 30 Nov 2026) is that later workflow slice, widened to every owner action. Code
+  drafts an action workflow from the first clean, confirmed occurrence of a new action. A `reads`
+  workflow switches on with an Undo; a `changes` workflow switches on through a held
+  `workflow_on` item, with the typed app code in the app and the terminal (AD-35 section 11.1).
+  Text skills keep the rule of 3 or more turns above.
 - Model output stays untrusted data: the learner's text is validated by code and written as data;
   nothing in it is executed.
 - Third-party text never reaches the learner: only conversation turns the owner wrote, and not the

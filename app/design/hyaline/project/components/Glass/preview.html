@@ -1,0 +1,29 @@
+<!-- @dsCard group="Foundations" height=420 subtitle="Three fills, one material" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glass — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<style>
+  .g { flex: 1 1 220px; min-height: 150px; padding: var(--space-5); display: flex; flex-direction: column; gap: var(--space-2); justify-content: flex-end; }
+  .hy-stack > .g { flex: 0 0 auto; }
+  .g-wrap { flex: 2 1 460px; padding: var(--space-4); display: flex; gap: var(--space-4); flex-wrap: wrap; align-items: stretch; }
+</style>
+</head>
+<body class="hy-backdrop hy-backdrop--grain hy-stage hy-stage--top">
+  <div class="hy-glass g-wrap">
+    <div class="g" style="flex-basis:100%;min-height:0;padding:var(--space-2) var(--space-2) 0">
+      <p class="hy-label">glass-1 panel</p><p class="hy-meta">Blurs the field. The only glass allowed directly on the backdrop.</p>
+    </div>
+    <div class="hy-glass hy-glass--2 g"><p class="hy-label">glass-2 card</p><p class="hy-meta">Nested. Fill and rim only, no second blur.</p></div>
+    <div class="hy-glass hy-glass--2 g"><p class="hy-label">glass-2 card</p><p class="hy-meta">Lifts off the panel by one step.</p></div>
+  </div>
+  <div class="hy-stack" style="flex:1 1 240px">
+    <div class="hy-glass hy-glass--3 g"><p class="hy-label">glass-3 overlay</p><p class="hy-meta">Menus, dialogs, toasts. Near-opaque.</p></div>
+    <div class="hy-glass hy-glass--card g" data-glass="solid"><p class="hy-label">Tier 0, solid</p><p class="hy-meta">What every surface becomes without blur.</p></div>
+  </div>
+</body>
+</html>

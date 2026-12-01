@@ -1,0 +1,24 @@
+<!-- @dsCard group="Foundations" height=420 subtitle="The field glass sits on" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backdrop — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<style>
+  .bd { flex: 1 1 200px; height: 170px; border-radius: var(--radius-xl); overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding: var(--space-4); border: 1px solid var(--glass-edge); }
+  .bd--solid { background: var(--canvas); }
+  .bd--photo { --hy-photo: repeating-linear-gradient(115deg, var(--field-warm) 0 56px, var(--field-glow) 56px 132px, var(--field-deep) 132px 220px); }
+  .bd .hy-glass { padding: var(--space-2) var(--space-3); }
+</style>
+</head>
+<body class="hy-stage" style="background:var(--canvas)">
+  <div class="bd hy-backdrop hy-backdrop--grain"><div class="hy-glass hy-glass--card"><p class="hy-label">Gradient field</p><p class="hy-meta">The default, with grain.</p></div></div>
+  <div class="bd hy-backdrop hy-backdrop--dots"><div class="hy-glass hy-glass--card"><p class="hy-label">Dot field</p><p class="hy-meta">For tools and canvases.</p></div></div>
+  <div class="bd hy-backdrop hy-backdrop--grid"><div class="hy-glass hy-glass--card"><p class="hy-label">Grid</p><p class="hy-meta">For technical products.</p></div></div>
+  <div class="bd bd--photo hy-backdrop hy-backdrop--photo"><div class="hy-glass hy-glass--card"><p class="hy-label">Photo, veiled</p><p class="hy-meta">Any image, under field-veil.</p></div></div>
+  <div class="bd bd--solid"><p class="hy-label">Solid canvas</p><p class="hy-meta">Reading pages. No glass here.</p></div>
+</body>
+</html>

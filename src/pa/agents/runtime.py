@@ -12,10 +12,12 @@ from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
 from anyio import fail_after, to_thread
-from pydantic import ValidationError
+from pydantic import ValidationError, create_model
+from pydantic.fields import FieldInfo
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import ModelRetry, UnexpectedModelBehavior
 from pydantic_ai.models import Model
+from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
 from pydantic_core import to_jsonable_python
 
 from pa.agents.context_builder import OWNER_SCOPE_PREDICATES, ContextBuilder, RetrievalProvenance
@@ -24,10 +26,10 @@ from pa.agents.llm import is_guarded_model
 from pa.agents.request_guard import FRAMING_RESERVE, INPUT_LIMIT
 from pa.agents.research import RESEARCH_PREDICATES, CalendarCheck, evaluate_offers
 from pa.agents.role_tools import ActiveBudget, ChargedRoleModel
-from pa.agents.roles import ORCHESTRATOR, SPECIALIST
+from pa.agents.roles import SPECIALIST
 from pa.core.canonical import canonical_json, payload_hash, stable_key
 from pa.core.clock import Clock, to_owner_local
-from pa.core.ids import ConnectionId, EntityId
+from pa.core.ids import ConnectionId, EntityId, EventId
 from pa.core.models import (
     BrowserStop,
     ContextCondition,
@@ -38,6 +40,7 @@ from pa.core.models import (
     FactReceipt,
     FlightOption,
     JobKind,
+    ModelOutput,
     Obligation,
     PreparationRequest,
     RepairState,
@@ -126,10 +129,6 @@ def _called_unknown_tool(exc: BaseException) -> bool:
     return False
 
 
-_ORCHESTRATOR = (
-    "Delegate once through ask_specialist. After its result, reply briefly. "
-    "Do not solve the task yourself or authorize effects."
-)
 _PROMPT = "Prepare the pinned next step."
 
 # D7b: the owner's learned procedure is admitted to the specialist's request as data, in one
@@ -161,6 +160,53 @@ _CONTACT_OR_LINK = re.compile(
 # guard's own counter (and fails at a reserve of 0); test_a_maximal_procedure_and_the_heaviest_
 # fixture_request_fit_the_wire_guard does the same for a 2 KiB block.
 _REQUEST_RESERVE = 1536
+
+
+# SpecialistDraft caps `source_event_ids` at 16 (a test pins that this equals the model's own).
+_MAX_CITED = 16
+
+
+def specialist_draft_model(shown: Sequence[str]) -> type[ModelOutput]:
+    """The draft's output model for one call: `SpecialistDraft`'s fields, with the IDs the
+    specialist was shown listed as an `enum` on the items of `source_event_ids` (H6-b).
+
+    A local model decodes against the JSON schema it is sent, and without the list the 4B model
+    cited IDs it was not shown or none (dev-c03 failed 3 of 3, finding 1). The items stay plain
+    `str` in Python, as `owner_facts.RawFactItem` does, never `Literal`: the enum steers the
+    decoder only, so a model that ignores it still reaches the gate in `NextStepService.prepare`,
+    the one refusal. `SpecialistDraft` itself is untouched; the result converts to it.
+    """
+    ids = tuple(dict.fromkeys(shown))
+    if not ids:  # an empty enum is invalid JSON Schema: refuse before any model call
+        raise PaError(ErrorCategory.INVALID_INPUT, _citation_message(0, 0, 0))
+    fields: dict[str, Any] = {
+        name: (info.annotation, info)
+        for name, info in SpecialistDraft.model_fields.items()
+        if name != "source_event_ids"
+    }
+    fields["source_event_ids"] = (
+        tuple[str, ...],
+        FieldInfo(
+            max_length=_MAX_CITED,
+            title=SpecialistDraft.model_fields["source_event_ids"].title,
+            json_schema_extra={"items": {"type": "string", "enum": list(ids)}},
+        ),
+    )
+    return create_model(
+        "SpecialistDraft", __base__=ModelOutput, __doc__=SpecialistDraft.__doc__, **fields
+    )
+
+
+def _citation_message(cited: int, shown: int, both: int) -> str:
+    """Why a citation was refused, as three counts only: the run record keeps the category, so
+    the message is where an operator reads how it failed, and it never carries an ID or text."""
+    return f"specialist cited unavailable evidence (cited {cited}, shown {shown}, both {both})"
+
+
+def _schema_bytes(output: type[ModelOutput]) -> int:
+    """The bytes of the output schema as the OpenAI-compatible wire carries it."""
+    schema = OpenAIJsonSchemaTransformer(output.model_json_schema()).walk()
+    return len(json.dumps(schema).encode())
 
 
 class ProcedureSource(Protocol):
@@ -1053,9 +1099,13 @@ class NextStepService:
         # preparation's evidence, but a result must not cite what the model never read.
         shown_ids = _shown_source_ids(payload, selection, source_ids, refs)
         instructions = specialist_instructions(h.allowed_tool_ids)
+        draft_model = specialist_draft_model(shown_ids)
+        # `_REQUEST_RESERVE` already holds the plain draft schema; the listed IDs are the extra.
+        enum_bytes = _schema_bytes(draft_model) - _schema_bytes(SpecialistDraft)
         fixed = (
             FRAMING_RESERVE
             + _REQUEST_RESERVE
+            + enum_bytes
             + len(instructions.encode())
             + len(_PROMPT.encode())
             # the data the specialist reads comes back inside a JSON string: count it escaped
@@ -1063,17 +1113,6 @@ class NextStepService:
             + (0 if repair is None else len(json.dumps(repair.model_dump_json()).encode()))
         )
         prompt = self._prompt(ctx, episode.episode_id, procedure, fixed)
-        outer_model = ChargedRoleModel(
-            self.model,
-            self.store,
-            self.clock,
-            ctx,
-            episode,
-            h.request_key,
-            h.owner_epoch,
-            active,
-            required_tools=lambda: ("ask_specialist",) if not invoked else (),
-        )
         inner_model = ChargedRoleModel(
             self.model,
             self.store,
@@ -1097,46 +1136,23 @@ class NextStepService:
             calendar=lambda start, end: projection.busy(ctx, start, end),
         )
         toolset = PinnedContextToolset(server, h.allowed_tool_ids)
-        draft: SpecialistDraft | None = None
-        invoked = False
-
-        async def ask_specialist() -> str:
-            """Delegate the pinned read-only preparation to its scoped specialist."""
-            nonlocal draft, invoked
-            if invoked:
-                raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "specialist was already invoked")
-            invoked = True
-            specialist = Agent(
-                inner_model,
-                output_type=NativeOutput(SpecialistDraft),
-                instructions=instructions,
-                toolsets=[toolset],
-                retries=0,
-                model_settings=SPECIALIST.settings(timeout_s=60),
-                max_concurrency=1,
-            )
-            result = await specialist.run(
-                prompt,
-                usage_limits=SPECIALIST.usage_limits(),
-            )
-            draft = result.output
-            return "Specialist preparation buffered for code validation."
-
-        orchestrator = Agent(
-            outer_model,
-            instructions=_ORCHESTRATOR,
-            tools=[ask_specialist],
+        specialist = Agent(
+            inner_model,
+            output_type=NativeOutput(draft_model),
+            instructions=instructions,
+            toolsets=[toolset],
             retries=0,
-            model_settings=ORCHESTRATOR.settings(timeout_s=60),
+            model_settings=SPECIALIST.settings(timeout_s=60),
             max_concurrency=1,
         )
+        draft: SpecialistDraft | None = None
         try:
             async with toolset:
                 await toolset.list_tools()
-                await orchestrator.run(
-                    "Prepare the selected source obligation.",
-                    usage_limits=ORCHESTRATOR.usage_limits(),
-                )
+                ran = await specialist.run(prompt, usage_limits=SPECIALIST.usage_limits())
+                # Plain strings came off the wire; the core model is what the rest sees. Its
+                # limits equal the wire model's, so this adds no second kind of refusal.
+                draft = SpecialistDraft.model_validate(ran.output.model_dump())
                 protocol = toolset.protocol_version
         except UnexpectedModelBehavior as exc:
             # Tools allow no retries, so an unknown tool name surfaces as "exceeded max retries"
@@ -1152,11 +1168,14 @@ class NextStepService:
             raise PaError(
                 ErrorCategory.VERIFIER_FAILED,
                 "required specialist/MCP handoff missing "
-                f"(delegated={invoked}, outer={outer_model.calls}, inner={inner_model.calls}, "
-                f"reads={len(toolset.called_tools)})",
+                f"(specialist={inner_model.calls}, reads={len(toolset.called_tools)})",
             )
-        if not draft.source_event_ids or not set(draft.source_event_ids) <= set(shown_ids):
-            raise PaError(ErrorCategory.INVALID_INPUT, "specialist cited unavailable evidence")
+        if not draft.source_event_ids or not set(draft.source_event_ids).issubset(shown_ids):
+            cited = set(draft.source_event_ids)
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                _citation_message(len(cited), len(shown_ids), len(cited & set(shown_ids))),
+            )
         known = tuple(
             f"{f.predicate}: supported"
             for f in selection.facts
@@ -1227,7 +1246,7 @@ class NextStepService:
                 *_procedure_trace(procedure, preference_not_met),
                 *_retrieval_trace(provenance),
             ),
-            source_event_ids=shown_ids,
+            source_event_ids=tuple(EventId(item) for item in shown_ids),
             stop_reason=reason,
             repair=repair,
             offers=offers,
@@ -1265,9 +1284,9 @@ class NextStepService:
                 protocol_version=protocol,
                 discovered_tools=toolset.discovered_tools,
                 called_tools=tuple(toolset.called_tools),
-                orchestrator_calls=outer_model.calls,
+                orchestrator_calls=0,  # kept so stored publications still validate (AD-37)
                 specialist_calls=inner_model.calls,
-                request_accounting=tuple((*outer_model.accounting, *inner_model.accounting)),
+                request_accounting=tuple(inner_model.accounting),
             ),
         )
         encoded = canonical_json(publication)

@@ -3,25 +3,34 @@ What is happening
   /tasks                 Your open tasks and the ones John AI proposes
   /why <task>            Why a task exists: evidence and next step
   /inbox                 Approvals waiting for you
+  /plan <task>           The steps of a task and how far along it is
 Decide
   /accept <task>         Keep a proposed task
   /dismiss <task>        Drop a proposed task
   /done <task>           Mark one of your tasks as finished
   /snooze <task> <when>  Move the reminder of one of your tasks
+  /due <task> <when>     Change when one of your tasks is due
+  /rename <task> <text>  Give one of your tasks another title
+  /remind <task> <when>  One more reminder for a task, at a time you pick
+  /wait <task>           A task waits for someone else
+  /step <task> <step>    Tick off, skip or add a step of a task
   /approve <approval>    Approve an action, after you have seen it
   /deny <approval>       Refuse an action
   /reissue <approval>    New approval code when the old one is lost
 Teach and control
   /correct <text>        Tell John AI something it got wrong
   /new                   Start a new conversation
+  /stop                  End the answer John AI is working on
   /forget chat           Erase our conversation
 Tools and sources
   /tools                 Everything John AI uses, on one screen
   /sources [source]      What John AI reads, and what it cannot see
   /mcp [server]          Tools from other programs (MCP servers)
   /pause <source>        Stop reading a source, for example gmail
-  /resume <source>       Start reading it again
+  /resume <source>       Start reading it again, or take a waiting task back
   /skills [skill]        The skills John AI has; turn one on or off
+  /workflows [name]      What John AI learned to do; on, off, pin, delete
+  /memory [forget <id>]  What John AI remembers; forget, pin or unpin one
   /sites                 Web sites John AI may read: list, add, remove
 This session
   /help [command]        This list, or details for one command

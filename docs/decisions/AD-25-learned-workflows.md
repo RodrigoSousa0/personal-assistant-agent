@@ -1,7 +1,11 @@
 # AD-25 — Learned workflows: discover, distill, approve, replay, refine
 
-- **Status:** adopted by Rodrigo on 26 October 2026; not implemented. Backlog item D5.6, after
-  the D1–D4 foundation and the D4 RAG upgrade.
+- **Status:** adopted by Rodrigo on 26 October 2026. Implemented in fixture mode as D5.6a–f
+  (replay, discovery and approval, honing and curator, navigation, workflow memory, ladder
+  wiring), on `main` since v1.0.0; see `docs/delivery/traceability.toml`. No live site is
+  admitted yet (D5.4 and the owner's public-site check). Generalised by
+  [AD-35](AD-35-learned-workflows-for-every-action.md) (design adopted 30 Nov 2026, built before the 6 Dec delivery): a learned
+  workflow for every owner action, of which this record's web workflows are one step kind.
 - **Amends:** AD-20/AD-21 and the AGENTS.md rule that skills never add tools, now worded as:
   *learned workflows add no capability beyond a fixed, code-owned interpreter, and every new
   host, outbound field or effect step needs owner approval*. H-4 is unchanged at run time: the

@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, TextIO
 import httpx
 
 from pa.channel.commands import ConversationCommands
+from pa.channel.confirmations import yes_answers
 from pa.channel.telegram import (
     TOKEN_KEY,
     TOKEN_SHAPE,
@@ -50,6 +51,7 @@ from pa.channel.tools_commands import ToolsService
 from pa.channel.transport_language import cli_language
 from pa.cli import appearance, screens, voice
 from pa.cli.console import RichConsole
+from pa.cli.harness_client import HarnessClient
 from pa.cli.keyboard import KeyboardFactory, default_keyboard, interactive_ui, menus_enabled
 from pa.cli.lazy_ask import LazyCliAsk
 from pa.cli.lifecycle import LifecycleContext, run_uninstall, run_update
@@ -101,11 +103,13 @@ from pa.cli.views import (
 )
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import EntityId, OwnerId
-from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
+from pa.core.models import ConnectionState, RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.core.results import PaError
 from pa.db.store import Store, open_store
+from pa.memory.conversation import ensure_local_owner_connection
 from pa.obligations.service import ObligationService
 from pa.ops.config import ModelProvider, Settings
+from pa.ops.deletion_manifest import MANIFEST_FILE_NAME, DeletionManifest, open_deletion_manifest
 from pa.ops.doctor import display_url, run_checks, stored_hosted_key
 from pa.ops.install import InstallHost
 from pa.ops.logging import log_path, read_activity
@@ -161,12 +165,20 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "dismiss": "dismiss",
     "done": "done",
     "snooze": "snooze",
+    "due": "due",
+    "rename": "rename",
+    "remind": "remind",
+    "wait": "wait",
+    "step": "step",
+    "plan": "plan",
     "approve": "approve",
     "deny": "deny",
     "correct": "correct",
     "pause": "pause",
     "resume": "resume",
     "skills": "skills",
+    "workflows": "workflows",
+    "memory": "memory",
     "sites": "sites",
     "tools": "tools",
     "sources": "sources",
@@ -174,6 +186,7 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "help": "help",
     "new": "new",
     "forget": "forget",
+    "stop": "stop",
 }
 
 
@@ -235,6 +248,45 @@ def _skills_line(a: argparse.Namespace) -> str:
     return "/skills" + "".join(f" {word}" for word in getattr(a, "words", None) or ())
 
 
+def _workflows_line(a: argparse.Namespace) -> str:
+    """`/workflows`, `/workflows <name>` and `/workflows off|on|delete|pin|unpin <name>`: the
+    chat's own grammar. `eval` is a developer verb and never reaches it."""
+    return "/workflows" + "".join(f" {word}" for word in getattr(a, "words", None) or ())
+
+
+def _memory_line(a: argparse.Namespace) -> str:
+    """`/memory`, or `/memory forget|pin|unpin <id>`: the chat's own grammar. Export, history and
+    `--counts` are data for this computer and never reach the router."""
+    action = getattr(a, "action", None) or "show"
+    if action == "show":
+        return "/memory"
+    line = f"/memory {action} {getattr(a, 'target', '') or ''}"
+    # `john memory forget <id> [messages] [confirm]` is the chat's own line (H5a D3, H5b): the
+    # words go through as typed, in the one order the grammar knows.
+    if action == "forget":
+        words = [w for w in (getattr(a, "confirm", None), getattr(a, "last", None)) if w]
+        return " ".join([line, *words])
+    return line
+
+
+MEMORY_FORGET_WORDS: tuple[tuple[str, ...], ...] = (
+    (),
+    ("confirm",),
+    ("messages",),
+    ("messages", "confirm"),
+)
+
+
+def _memory_words(a: argparse.Namespace) -> tuple[str, ...]:
+    return tuple(w for w in (getattr(a, "confirm", None), getattr(a, "last", None)) if w)
+
+
+def _answered(a: argparse.Namespace) -> bool:
+    """`--yes`, or a `confirm` word typed with the verb: the question is skipped. `messages` alone
+    only chooses the scope, so it is never an answer."""
+    return bool(getattr(a, "yes", False)) or "confirm" in _memory_words(a)
+
+
 def _mcp_line(a: argparse.Namespace) -> str:
     """`/mcp`, `/mcp <server>`, `/mcp disable <server> <tool>` and `/mcp off <server>`: the chat's
     own grammar. The verbs that exist on the shell only (`add`, `enable`, ...) never reach it."""
@@ -254,12 +306,21 @@ _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "dismiss": lambda a: f"/dismiss {a.task}",
     "done": lambda a: f"/done {a.task}",
     "snooze": lambda a: f"/snooze {a.task} {' '.join(a.when)}",
+    "due": lambda a: f"/due {a.task} {' '.join(a.when)}",
+    "rename": lambda a: f"/rename {a.task} {' '.join(a.title)}",
+    "remind": lambda a: f"/remind {a.task} {' '.join(a.when)}",
+    "wait": lambda a: f"/wait {a.task}" + "".join(f" {word}" for word in a.until),
+    "step": lambda a: f"/step {a.task} {' '.join(a.words)}",
+    "plan": lambda a: f"/plan {a.task}",
     "pause": lambda a: f"/pause {a.source}",
     "resume": lambda a: f"/resume {a.source}",
     "correct": lambda a: "/correct " + " ".join(a.text),
     "skills": _skills_line,
+    "workflows": _workflows_line,
+    "memory": _memory_line,
     "sites": _sites_line,
     "new": lambda _a: "/new",
+    "stop": lambda _a: "/stop",
     "forget": lambda a: "/forget chat" + (" confirm" if a.confirm else ""),
     "help": lambda a: "/help" + (f" {a.topic}" if a.topic else ""),
 }
@@ -372,6 +433,31 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     snooze.add_argument(
         "when", nargs="+", help="when to remind you, for example tomorrow 9am, in 2 hours or friday"
     )
+    due = commands.add_parser("due", help="change when one of your tasks is due")
+    due.add_argument("task", help="the task ID, or the first characters of it")
+    due.add_argument(
+        "when", nargs="+", help="the new due date, for example friday 10:00 or by 2026-12-20"
+    )
+    rename = commands.add_parser("rename", help="give one of your tasks another title")
+    rename.add_argument("task", help="the task ID, or the first characters of it")
+    rename.add_argument("title", nargs="+", help="the new title")
+    remind = commands.add_parser("remind", help="add one more reminder for one of your tasks")
+    remind.add_argument("task", help="the task ID, or the first characters of it")
+    remind.add_argument(
+        "when", nargs="+", help="when to remind you, for example tomorrow 15:00 or in 2 hours"
+    )
+    wait = commands.add_parser("wait", help="a task waits for someone else")
+    wait.add_argument("task", help="the task ID, or the first characters of it")
+    wait.add_argument(
+        "until", nargs="*", help="optionally: until <when>, for example until monday 9:00"
+    )
+    step = commands.add_parser("step", help="tick off, skip or add a step of a task")
+    step.add_argument("task", help="the task ID, or the first characters of it")
+    step.add_argument(
+        "words", nargs="+", help="<n> done, <n> skip, or add <text>, for example 2 done"
+    )
+    plan = commands.add_parser("plan", help="the steps of a task and how far along it is")
+    plan.add_argument("task", help="the task ID, or the first characters of it")
     correct = commands.add_parser("correct", help="tell John AI something it got wrong")
     correct.add_argument("text", nargs="+", help="what John AI should know")
     for name, text in (("pause", "stop reading a source"), ("resume", "read a source again")):
@@ -387,6 +473,48 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     )
     skills.add_argument("words", nargs="*", metavar="skill-or-verb", help="see the description")
     skills.add_argument("--yes", action="store_true", help="skip the question (delete only)")
+    workflows = commands.add_parser(
+        "workflows",
+        help="what John AI learned to do: list, show, on, off",
+        description="Without a word it lists the learned workflows; `john workflows <name>` shows "
+        "one. Verbs: off <name>, on <name>, delete <name>, pin <name>, unpin <name>. "
+        "Developer: `eval run --scripted --out runs.json`, then `eval score runs.json`, in "
+        "two processes (the AD-35 families under sim/action-workflows).",
+    )
+    workflows.add_argument("words", nargs="*", metavar="name-or-verb", help="see the description")
+    workflows.add_argument("--out", type=Path, help="eval run: where to write runs.json")
+    workflows.add_argument(
+        "--scripted", action="store_true", help="eval run: the offline scripted runner"
+    )
+    memory = commands.add_parser(
+        "memory",
+        help="what John AI remembers about you: show, forget, pin, export",
+        description="Without a word it shows everything John AI remembers about you. Verbs: "
+        "forget <id> (shows what it reaches, then asks), pin <id> (keep it for good), "
+        "unpin <id>, history, and export --out <file> "
+        "(a Markdown copy on this computer; it stays outside erasure). --counts prints numbers "
+        "only.",
+    )
+    memory.add_argument(
+        "action",
+        nargs="?",
+        default="show",
+        choices=("show", "forget", "pin", "unpin", "history", "export"),
+    )
+    memory.add_argument("target", nargs="?", help="the memory's ID, from `john memory`")
+    memory.add_argument(
+        "confirm",
+        nargs="?",
+        choices=("confirm", "messages"),
+        help="forget only: `messages` also erases the messages the note came from; `confirm` "
+        "skips the question",
+    )
+    memory.add_argument(
+        "last", nargs="?", choices=("confirm",), help="skip the question (after `messages`)"
+    )
+    memory.add_argument("--yes", action="store_true", help="skip the question (forget only)")
+    memory.add_argument("--counts", action="store_true", help="numbers only, no text")
+    memory.add_argument("--out", type=Path, help="where export writes the Markdown file")
     tools = commands.add_parser("tools", help="everything John AI uses, on one screen")
     mcp = commands.add_parser(
         "mcp",
@@ -429,6 +557,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     new = commands.add_parser(
         "new", help="start a new conversation (John AI keeps what it learned)"
     )
+    commands.add_parser("stop", help="end the answer John AI is working on (needs john run)")
     forget = commands.add_parser(
         "forget", help="erase the conversation John AI stored (asks first)"
     )
@@ -442,8 +571,16 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         dismiss,
         done,
         snooze,
+        due,
+        rename,
+        remind,
+        wait,
+        step,
+        plan,
         correct,
         skills,
+        workflows,
+        memory,
         sites,
         new,
         forget,
@@ -632,12 +769,23 @@ def open_world(
         if secrets is not None:
             with contextlib.suppress(PaError):
                 binding = load_binding(secrets)
-        control = None if binding is None else telegram_connection_id(binding.bot_id)
-        if control is not None and store.connections.get_connection(ctx, control) is None:
-            control = None  # paired in the keyring, but this database does not know the bot
+        telegram = None if binding is None else telegram_connection_id(binding.bot_id)
+        if telegram is not None and store.connections.get_connection(ctx, telegram) is None:
+            telegram = None  # paired in the keyring, but this database does not know the bot
+        # Every terminal turn is stored on the one local owner connection, paired or not (H1a-2),
+        # so a later pairing never moves the history. A row that is not active (a hand-edited
+        # database) leaves the terminal without an ask path; `john doctor` says so.
+        local = ensure_local_owner_connection(store, ctx, clock)
+        control = local.connection_id if local.state is ConnectionState.ACTIVE else None
         conversation = None
         if control is not None:
-            log, profile = conversation_services(store, ctx, clock, control)
+            log, profile = conversation_services(
+                store,
+                ctx,
+                clock,
+                control,
+                also_connection_ids=() if telegram is None else (telegram,),
+            )
             conversation = ConversationCommands(log, profile)
         # One service for the session's commands and for the ask path's `add_site` action: the
         # pending confirmation codes live in it.
@@ -649,6 +797,15 @@ def open_world(
             ),
             available=control is not None,
             db_path=db,
+            harness=HarnessClient(
+                settings,
+                db,
+                clock=clock,
+                language=lambda: cli_language(),
+                prompt=relay,
+                interactive=_stdin_tty(seams),
+                yes_answers=yes_answers,
+            ),
         )
         minimal = minimal_replies_setting(
             TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode, secrets=secrets)
@@ -664,8 +821,10 @@ def open_world(
             ask=ask,
             sites=sites,
             tools=_tools_service(
-                settings, owner, store, secrets, clock, paired=control is not None
+                settings, owner, store, secrets, clock, paired=telegram is not None
             ),
+            memory_voice=_memory_voice(settings, owner, store, secrets, seams, db),
+            manifest=lambda: _deletion_manifest(settings, secrets),
         )
         return World(
             settings,
@@ -684,6 +843,78 @@ def open_world(
     except BaseException:
         store.close()
         raise
+
+
+def _deletion_manifest(settings: Settings, secrets: SecretStore | None) -> DeletionManifest | None:
+    """The deletion manifest of this installation, opened when a forget needs to record itself
+    (the terminal's store is opened without it). None in fixture mode, without a keyring, or when
+    the manifest cannot be read: the caller then refuses the forget rather than skip the record."""
+    if secrets is None or settings.mode is not RuntimeMode.PERSONAL:
+        return None
+    try:
+        return open_deletion_manifest(settings.data_dir / MANIFEST_FILE_NAME, secrets)
+    except PaError:
+        return None
+
+
+def _memory_voice(
+    settings: Settings,
+    owner: OwnerId,
+    store: Store,
+    secrets: SecretStore | None,
+    seams: ProgramSeams,
+    db: Path,
+) -> Callable[[str], str | None] | None:
+    """Says the `/memory` listing in the voice's words (D4.18, OD-6), or None when the voice is off
+    or there is no way to reach a model here. The model is the same one the terminal's questions
+    use, under the same lock; never while `john run` runs. A chunk the
+    voice cannot say faithfully is sent as code wrote it, so no entry is ever lost (counted in the
+    log)."""
+    factory = seams.ask_deps
+    if settings.voice != "model" or factory is None:
+        return None
+
+    def say(listing: str) -> str | None:
+        import asyncio
+        import inspect
+
+        from pa.agents.voice import VoiceWriter
+        from pa.cli.ask import model_lock_base
+        from pa.ops.backup import instance_lock
+        from pa.ops.logging import log_activity
+        from pa.ops.memory_view import say_listing
+
+        if lock_is_held(db):
+            return None  # `john run` owns the model: the listing stays as code wrote it
+        try:
+            with instance_lock(model_lock_base(db)):
+                deps, closer = factory(settings, owner, store, secrets)
+                if deps is None:
+                    return None
+                writer = VoiceWriter(deps.model)
+
+                async def speak(chunk: str, kind: str) -> str | None:
+                    return (await writer.write(chunk, kind)).text
+
+                async def run() -> tuple[str, int]:
+                    try:
+                        return await say_listing(listing, speak)
+                    finally:
+                        closed = closer()
+                        if inspect.isawaitable(closed):
+                            await closed
+
+                text, fallbacks = asyncio.run(run())
+        except Exception:
+            # No real model, a busy lock, no key or a model that failed: the listing as code wrote
+            # it, so the owner always sees every entry.
+            log_activity("memory", "voice_unavailable")
+            return None
+        if fallbacks:
+            log_activity("memory", "voice_fallback", count=fallbacks)
+        return text
+
+    return say
 
 
 def _tools_service(
@@ -761,6 +992,16 @@ def _ask_builder(
         from pa.channel.confirmations import CliConfirmations, calendar_writers
         from pa.cli.ask import CliAsk
 
+        # The chat agent's `memory` tool forgets at once and `OwnerNotes.forget` writes the deletion
+        # record only when one is attached to the store; `open_world` opens the terminal's store
+        # without it. Attach it before the agent is built, so a forget in chat is recorded as in
+        # Telegram (H5b D5). None in fixture mode, without a keyring or when the record cannot be
+        # read: the tool then refuses a forget in personal mode instead of skipping the record.
+        if store.deletion_manifest is None:
+            opened = _deletion_manifest(settings, secrets)
+            if opened is not None:
+                opened.attach_directory(store.connections.identity_of)  # the principal twins
+            store.deletion_manifest = opened
         deps, closer = factory(settings, owner, store, secrets)
         if deps is None:
             return None
@@ -946,6 +1187,21 @@ def _dispatch(
         return _help(args, ui)
     if name == "sites" and (getattr(args, "allow_http", False) or args.every is not None):
         return _sites_with_options(args, settings, ui, seams, read)
+    if name == "memory" and (
+        (args.action != "forget" and (args.confirm or args.last or args.yes))
+        or (args.action == "forget" and _memory_words(args) not in MEMORY_FORGET_WORDS)
+    ):
+        # `confirm`, `messages` and `--yes` belong to a forget's question; on another action, or in
+        # another order, they would be silently ignored, so say so instead.
+        ui.error(
+            "`confirm`, `messages` and `--yes` only go with `john memory forget <id>`, as "
+            "`[messages] [confirm]`.",
+            None,
+            ui.fix_copy("`john memory forget <id> messages confirm`"),
+        )
+        return 2
+    if name == "workflows" and (getattr(args, "words", None) or [""])[0] == "eval":
+        return _workflows_eval(args, ui)  # developer: no database, no owner
     world = open_world(args, settings, ui, seams)
     if world is None:
         return 0 if name == "session" else 1
@@ -954,6 +1210,8 @@ def _dispatch(
             return _skills_delete(args, world, ui, seams, read)
         if name == "mcp" and _mcp_shell_verb(args):
             return _mcp_shell(args, world, ui, seams, read)
+        if name == "memory" and _memory_data_verb(args):
+            return _memory_data(args, world, ui)
         if name == "status":
             return _status(args, world, ui, _writer(seams))
         if name in _JSON_VERBS and getattr(args, "json", False):
@@ -980,11 +1238,42 @@ def _dispatch(
             line,
             read,
             interactive=_stdin_tty(seams),
-            assume_yes=bool(getattr(args, "yes", False)) or bool(getattr(args, "confirm", None)),
+            assume_yes=_answered(args)
+            if name == "memory"
+            else (bool(getattr(args, "yes", False)) or bool(getattr(args, "confirm", None))),
             remove_google_signin=bool(getattr(args, "remove_google_signin", False)),
         )
     finally:
         world.close()
+
+
+def _memory_data_verb(args: argparse.Namespace) -> bool:
+    """`john memory export|history` and `--counts`: data for this computer, code-written."""
+    return bool(args.counts) or args.action in {"export", "history"}
+
+
+def _memory_data(args: argparse.Namespace, world: World, ui: Ui) -> int:
+    """The memory as data: numbers (`--counts`), the change log, or a Markdown export. Terminal
+    only (OD-5): a chat message can never write a file. The export is refused inside a git working
+    tree; its header says the copy is outside erasure."""
+    ctx = world.channel.ctx
+    view = world.channel.memory
+    try:
+        if args.counts:
+            text = view.counts(ctx)
+        elif args.action == "history":
+            text = view.history(ctx)
+        else:
+            if args.out is None:
+                ui.error("john memory export needs a file.", None, ui.fix_copy("`--out <file.md>`"))
+                return 2
+            text = view.export(ctx, args.out)
+    except PaError as exc:
+        ui.error(exc.failure.message, None, None)
+        return 1
+    for line in text.splitlines():
+        ui.line(line)
+    return 0
 
 
 def _recheck_mail(world: World, ui: Ui, seams: ProgramSeams) -> int:
@@ -1108,6 +1397,38 @@ def _sites_with_options(
         interactive=_stdin_tty(seams),
         clock=seams.clock,
     )
+
+
+def _workflows_eval(args: argparse.Namespace, ui: Ui) -> int:
+    """`john workflows eval run|score`: the AD-35 families, run and scored in separate processes.
+    `run` never reads the expected results; `score` never runs a model."""
+    from pa.action_workflows.eval_families import ScriptedRunner, run_families, write_runs
+    from pa.action_workflows.eval_score import score_files
+
+    words = list(args.words)[1:]
+    try:
+        if words == ["run"]:
+            if not args.scripted or args.out is None:
+                ui.error(
+                    "Only the scripted runner is built here; the real-model run is the "
+                    "orchestrator's.",
+                    None,
+                    ui.fix_copy("`john workflows eval run --scripted --out runs.json`"),
+                )
+                return 2
+            runs = run_families(ScriptedRunner())
+            write_runs(runs, args.out)
+            ui.line(f"{len(runs)} runs written to {args.out}.", indent=2)
+            return 0
+        if len(words) == 2 and words[0] == "score":
+            for line in score_files(Path(words[1])).splitlines():
+                ui.line(line)
+            return 0
+    except PaError as exc:
+        ui.error(exc.failure.message, None, None)
+        return 1
+    ui.error("john workflows eval takes `run` or `score <runs.json>`.", None, None)
+    return 2
 
 
 def _skills_delete(

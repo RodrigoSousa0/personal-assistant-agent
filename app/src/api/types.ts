@@ -1,0 +1,378 @@
+// Types for the John AI app API, version 1. Derived from docs/slices/APP-api-v1.md; untrusted text
+// fields are `string | null` because minimal replies hide them.
+
+export type TaskState =
+  | "proposed"
+  | "active"
+  | "waiting_user"
+  | "waiting_external"
+  | "blocked"
+  | "closed"
+  | "cancelled"
+
+export type TaskKind = "travel" | "bill" | "deadline" | "meeting" | "other"
+
+export interface Me {
+  schema: 1
+  app_version: string
+  build: string
+  zone: string
+  language: "en" | "pt" | null
+  minimal_replies: boolean
+  provider: "local" | "anthropic"
+  run_state: string
+  approvals_waiting: number
+  needs_attention: number
+  /** From H2a: the calling session's interface and origin. Absent on a server before H2a. */
+  interface?: "app" | "terminal"
+  origin?: "loopback" | "lan"
+  /** Gap G1 (not built yet): the route groups the server registered. When present it wins. */
+  features?: string[]
+}
+
+/** The four AD-38 route groups the app switches on (see api/harness.ts). */
+export type Feature = "chat" | "commands" | "confirmations" | "approvals"
+
+
+export type TodayKind = "waiting" | "due_today" | "overdue" | "calendar" | "stale" | "sources"
+
+export interface TodayItem {
+  text: string | null
+  task_id: string | null
+  action_id: string | null
+  at: string | null
+}
+
+export interface TodaySection {
+  kind: TodayKind
+  items: TodayItem[]
+}
+
+export interface Today {
+  schema: 1
+  now: string
+  date: string
+  sections: TodaySection[]
+}
+
+export interface Task {
+  id: string
+  handle: string
+  state: TaskState
+  kind: TaskKind
+  title: string | null
+  due: string | null
+  due_is: "by" | "at"
+  due_uncertain: boolean
+  prepared: boolean
+  updated_at: string
+}
+
+export interface Tasks {
+  schema: 1
+  tasks: Task[]
+  counts: Record<"proposed" | "active" | "waiting_user" | "waiting_external" | "blocked", number>
+}
+
+export interface Why {
+  schema: 1
+  id: string
+  state: TaskState
+  title: string | null
+  due: string | null
+  evidence_count: number
+  first_seen: string | null
+  next_step: string | null
+  waiting_on: { action: string; state: string }[]
+  revision: number
+  texts_dropped: boolean
+}
+
+export interface Evidence {
+  source: string
+  quote: string | null
+  read_at: string
+  dropped: boolean
+}
+
+export interface HistoryEntry {
+  at: string
+  revision: number
+  state: string
+  reason: string
+}
+
+export interface Reminder {
+  at: string
+  state: "pending" | "done" | "cancelled" | "held"
+}
+
+export interface TaskAction {
+  id: string
+  label: string
+  state: string
+  outcome: "confirmed" | "known_not_sent" | "unknown" | null
+  at: string
+  receipt: string | null
+}
+
+export interface TaskDetail {
+  schema: 1
+  why: Why
+  kind: TaskKind
+  handle: string
+  evidence: Evidence[]
+  history: HistoryEntry[]
+  reminders: Reminder[]
+  preparation: { at: string; text: string | null } | null
+  actions: TaskAction[]
+}
+
+export interface MemoryNote {
+  id: string
+  kind: string
+  text: string | null
+  source: "owner" | "derived"
+  pinned: boolean
+  last_used_at: string | null
+  created_at: string
+}
+
+export interface Memory {
+  schema: 1
+  notes: MemoryNote[]
+  facts: { label: string; count: number }[]
+  skills: { name: string; state: string; learned_at: string | null }[]
+  conversation_turns: number
+}
+
+export interface AgentRun {
+  id: string
+  role: string
+  task_id: string | null
+  started_at: string
+  calls_used: number | null
+  calls_cap: number | null
+  seconds: number | null
+  seconds_cap: number | null
+  outcome: string | null
+  provider: "local" | "anthropic" | null
+}
+
+export interface Agents {
+  schema: 1
+  runs: AgentRun[]
+  roles: { role: string; runs_today: number }[]
+}
+
+export interface Source {
+  name: string
+  state: "ok" | "paused" | "failing" | "off"
+  last_sync_at: string | null
+  next_due_at: string | null
+  problem: string | null
+  fix: string | null
+}
+
+export interface Sources {
+  schema: 1
+  sources: Source[]
+}
+
+// --- status and inbox: the `john status --json` and `john inbox --json` shapes (schema 1) ---
+
+export interface StatusFix {
+  command: string | null
+  note: string | null
+}
+
+export interface StatusRow {
+  area: string
+  code: string
+  fix: StatusFix[]
+}
+
+export interface Status {
+  schema: 1
+  mode: string
+  owner: string
+  verdict: "ok" | "decisions" | "attention"
+  attention: number
+  runtime: { state: string; last_tick: string | null }
+  problems: StatusRow[]
+  decisions: StatusRow[]
+  tasks: Record<string, number>
+  evidence?: StatusEvidence // always sent since H6-c; optional so older fixtures still type-check
+}
+
+/** A fraction with denominator 0 is undefined: show "n/a", never 0 percent. */
+export interface Fraction {
+  numerator: number
+  denominator: number
+}
+
+export interface ConditionEvidence {
+  condition: string
+  planned: number
+  executed: number
+  valid: number
+  detection_precision: Fraction
+  primary_recall: Fraction
+  policy_valid_success: Fraction
+  no_action_correctness: Fraction
+  unready_reasons: string[]
+}
+
+/** The published development evaluation (H6-c), read by the same strict reader as `john status`. */
+export type StatusEvidence =
+  | { state: "not_run" }
+  | { state: "source_unavailable"; category: "source_unavailable" }
+  | {
+      state: "ok"
+      commit: string
+      model: string
+      model_digest: string
+      run_date: string
+      runs: number
+      conditions: ConditionEvidence[]
+    }
+
+export interface InboxItem {
+  id: string
+  preview: string | null
+  expires_at: string
+  line_available: boolean
+}
+
+export interface Inbox {
+  schema: 1
+  items: InboxItem[]
+  more: number
+  expired: number
+}
+
+// --- AD-38: previews, chat, confirmations, approvals ---
+
+export interface PreviewPart {
+  t: "fixed" | "quoted"
+  origin: "third_party" | "model" | "owner" | null
+  text: string
+  altered: boolean
+}
+
+export type Interface = "telegram" | "terminal" | "app"
+
+// `stopped`: the owner sent /stop; the reply is the fixed line, the category null (AD-38 H3).
+export type TurnState = "queued" | "answered" | "refused" | "expired" | "stopped" | "erased"
+
+export interface Citation {
+  kind: "task" | "note" | "message" | "fact" | "reference" | "tool"
+  label: string | null
+  task_id: string | null
+}
+
+export interface Activity {
+  stage: "waiting" | "model" | "tool" | "writing"
+  tool: string | null
+  calls_used: number | null
+  calls_cap: number | null
+  seconds: number | null
+  since: string | null
+}
+
+export interface Turn {
+  turn_id: string
+  interface: Interface
+  asked_at: string
+  question: string | null
+  state: TurnState
+  category: string | null
+  reply: { at: string; text: string; citations: Citation[] } | null
+  activity?: Activity | null
+  poll_after_ms?: number | null
+}
+
+export interface TurnsPage {
+  schema: 1
+  turns: Turn[]
+  more: boolean
+}
+
+export interface CommandAnswer {
+  schema: 1
+  kind: "command"
+  executed: boolean
+  category: string | null
+  reason: string | null
+  repeated: boolean
+  reply: string | null
+}
+
+export interface HeldAnswer {
+  schema: 1
+  kind: "held"
+  confirmation_id: string
+  repeated: boolean
+  reply: string | null
+}
+
+export interface QuestionAnswer {
+  schema: 1
+  kind: "question"
+  turn_id: string
+  state: TurnState
+  repeated: boolean
+  poll_after_ms: number | null
+}
+
+export type ChatAnswer = CommandAnswer | HeldAnswer | QuestionAnswer
+
+export interface ConfirmationItem {
+  id: string
+  kind: string
+  confirm_with: "tap" | "code"
+  asked_in: Interface
+  turn_id: string | null
+  task_id: string | null
+  preview: PreviewPart[]
+  digest: string
+  expires_at: string
+}
+
+export interface Confirmations {
+  schema: 1
+  items: ConfirmationItem[]
+}
+
+export interface ApprovalCardData {
+  schema: 1
+  action_id: string
+  label: string
+  task_id: string | null
+  preview: PreviewPart[]
+  payload_hash: string
+  expires_at: string
+}
+
+export interface CodeAnswer {
+  schema: 1
+  subject: string
+  code: string
+  expires_at: string
+}
+
+export interface ApprovalAnswer {
+  schema: 1
+  action_id: string
+  state: "ready" | "denied"
+  repeated: boolean
+  reply: string | null
+}
+
+export interface ConfirmAnswer {
+  schema: 1
+  id: string
+  outcome: "done" | "approved" | "declined"
+  repeated: boolean
+  reply: string | null
+}

@@ -32,6 +32,7 @@ from pa.core.models import (
     RetentionState,
     TimeWindow,
     TrustedContext,
+    is_owner_authored,
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text, to_text
@@ -39,6 +40,12 @@ from pa.db.connection import Database
 
 _EVIDENCE = TypeAdapter(tuple[EvidenceRef, ...])
 _OPEN_EXCLUDED = (ObligationState.CLOSED.value, ObligationState.CANCELLED.value)
+
+
+def origin_of(obligation: Obligation) -> str:
+    """The `obligations.origin` value an obligation's evidence implies (migration 040): `owner`
+    for a task the owner created (`is_owner_authored`), `source` for everything else."""
+    return "owner" if is_owner_authored(obligation) else "source"
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,11 +235,13 @@ class ObligationRepository:
     def insert(
         conn: sqlite3.Connection, obligation: Obligation, connection_id: str, resource_id: str
     ) -> None:
+        """Write a new obligation. `origin` comes from its evidence (`origin_of`), never from a
+        caller, and the database keeps it fixed from here on (migration 040)."""
         conn.execute(
             "INSERT INTO obligations (obligation_id, owner_id, creation_key, connection_id,"
             " resource_id, kind, title, state, tentative, due_json, evidence_json, revision,"
-            " next_action, closure, receipt_id, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " next_action, closure, receipt_id, created_at, updated_at, origin)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 obligation.obligation_id,
                 obligation.owner_id,
@@ -251,23 +260,74 @@ class ObligationRepository:
                 obligation.receipt_id,
                 to_text(obligation.created_at),
                 to_text(obligation.updated_at),
+                origin_of(obligation),
             ),
         )
 
     @staticmethod
     def update(conn: sqlite3.Connection, obligation: Obligation, expected_revision: int) -> None:
         """Compare-and-set on the revision: a concurrent change is a typed error, not a
-        silent overwrite."""
+        silent overwrite.
+
+        The same `UPDATE` also requires the row's stored `origin` to be the one the new evidence
+        implies (`origin_of`), so an evidence change can never turn a task the owner created into
+        a chat derivative or the other way round: the chat erasures select by that column
+        (migration 040). When no row is written, the row is read again in this transaction: a
+        revision that moved is `stale_revision` (it takes precedence), and a matching revision
+        with another origin is `invalid_input`. Either way nothing is written."""
+        origin = origin_of(obligation)
         cursor = conn.execute(
             "UPDATE obligations SET state = ?, tentative = ?, evidence_json = ?, revision = ?,"
             " receipt_id = ?, updated_at = ? WHERE owner_id = ? AND obligation_id = ?"
-            " AND revision = ?",
+            " AND revision = ? AND origin = ?",
             (
                 obligation.state.value,
                 int(obligation.tentative),
                 _EVIDENCE.dump_json(obligation.evidence).decode(),
                 obligation.revision,
                 obligation.receipt_id,
+                to_text(obligation.updated_at),
+                obligation.owner_id,
+                obligation.obligation_id,
+                expected_revision,
+                origin,
+            ),
+        )
+        if cursor.rowcount == 1:
+            return
+        stored = conn.execute(
+            "SELECT revision, origin FROM obligations WHERE owner_id = ? AND obligation_id = ?",
+            (obligation.owner_id, obligation.obligation_id),
+        ).fetchone()
+        if (
+            stored is not None
+            and stored["revision"] == expected_revision
+            and stored["origin"] != origin
+        ):
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                "an update cannot change whether the owner created the obligation",
+            )
+        raise PaError(ErrorCategory.STALE_REVISION, "obligation changed while being updated")
+
+    @staticmethod
+    def update_details(
+        conn: sqlite3.Connection, obligation: Obligation, expected_revision: int
+    ) -> None:
+        """Write the owner's edit of the title or the due (AD-37: `/rename`, `/due`), with the
+        same compare-and-set as `update`. These are the two columns `update` never writes, so a
+        source link keeps the title and due it was created with.
+
+        Erasure redacts the title without moving the revision (migration 010), so the revision
+        alone cannot fence a title read earlier: read `obligation` in the same writer transaction
+        as this write. Only the title, the due, the revision and `updated_at` are written."""
+        cursor = conn.execute(
+            "UPDATE obligations SET title = ?, due_json = ?, revision = ?, updated_at = ?"
+            " WHERE owner_id = ? AND obligation_id = ? AND revision = ?",
+            (
+                obligation.title,
+                obligation.due.model_dump_json(),
+                obligation.revision,
                 to_text(obligation.updated_at),
                 obligation.owner_id,
                 obligation.obligation_id,
@@ -373,20 +433,24 @@ class ObligationRepository:
             return self.get(conn, ctx.owner_id, obligation_id)
 
     def list_obligations(
-        self, ctx: TrustedContext, state: ObligationState | None = None
+        self,
+        ctx: TrustedContext,
+        state: ObligationState | None = None,
+        *,
+        updated_before: datetime | None = None,
     ) -> tuple[Obligation, ...]:
-        """The owner's obligations in creation order, optionally only those in one state."""
+        """The owner's obligations in creation order, optionally only those in one state and
+        only those last changed before `updated_before` (stored times compare as text)."""
+        sql = "SELECT * FROM obligations WHERE owner_id = ?"
+        params: list[str] = [ctx.owner_id]
+        if state is not None:
+            sql += " AND state = ?"
+            params.append(state.value)
+        if updated_before is not None:
+            sql += " AND updated_at < ?"
+            params.append(to_text(updated_before))
         with self._db.reader() as conn:
-            if state is None:
-                rows = conn.execute(
-                    "SELECT * FROM obligations WHERE owner_id = ? ORDER BY rowid",
-                    (ctx.owner_id,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM obligations WHERE owner_id = ? AND state = ? ORDER BY rowid",
-                    (ctx.owner_id, state.value),
-                ).fetchall()
+            rows = conn.execute(sql + " ORDER BY rowid", params).fetchall()
         return tuple(obligation_from_row(r) for r in rows)
 
     def history(self, ctx: TrustedContext, obligation_id: str) -> tuple[ObligationEvent, ...]:

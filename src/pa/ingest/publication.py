@@ -124,13 +124,15 @@ class FactPublishingLinker:
         with self._store.writer.transaction() as conn:
             for ref in command.evidence:
                 validate_evidence(conn, ctx, ref, connection_ids=(command.connection_id,))
+            result = self._obligations.create_or_link_in(conn, ctx, command)
+            # After the link, so the obligation (and the windows that already mention it) is
+            # known: the same label for the same obligation is not published twice (DR1d).
             if (
                 command.intent is LinkIntent.UPSERT
                 and command.due.label is not None
                 and (subject := self._subject(conn, ctx, command.connection_id)) is not None
             ):
-                self._publish_candidate(conn, ctx, command, subject)
-            result = self._obligations.create_or_link_in(conn, ctx, command)
+                self._publish_candidate(conn, ctx, command, subject, result)
             # A trip's destination is set by whoever creates the trip or by the owner's own
             # commitment (an ACTIVE command: triage only makes one from the owner's words). A
             # proposed command that merely links to an existing trip, a third party's line, is
@@ -181,6 +183,7 @@ class FactPublishingLinker:
         ctx: TrustedContext,
         command: ObligationLinkCommand,
         subject: EntityId,
+        result: LinkResult,
     ) -> None:
         label = command.due.label
         refs: list[EvidenceRef] = []
@@ -211,16 +214,73 @@ class FactPublishingLinker:
                 "candidate fact skipped: its label overlaps text that looks like instructions"
             )
             return
+        predicate = f"obligation.{command.kind.value}.when"
+        if (
+            result.obligation_id is not None
+            and label is not None
+            and self._label_already_live(
+                conn, ctx, command.window_id, result.obligation_id, subject, predicate, label
+            )
+        ):
+            return
         self._publish_fact(
             conn,
             ctx,
             command,
             subject,
-            f"obligation.{command.kind.value}.when",
+            predicate,
             TimeWindow(label=label, uncertain=True),
             TimeWindow(uncertain=True),
             refs,
         )
+
+    @staticmethod
+    def _candidate_key(window_id: str, subject: EntityId, predicate: str) -> str:
+        return "triage-" + stable_key(window_id, subject, predicate).removeprefix("sha256:")
+
+    def _label_already_live(
+        self,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        window_id: str,
+        obligation_id: str,
+        subject: EntityId,
+        predicate: str,
+        label: str,
+    ) -> bool:
+        """Whether an earlier window of this obligation already published this exact label.
+
+        Only a live row counts (an erased one never does), and only identical label text: a new
+        phrasing of the same day writes a new row. No clock is read. A window that already has
+        its own row is never skipped here, so a replay still reaches the changed-content check.
+        A row too large to read or that is not valid JSON is not a match."""
+        own = self._candidate_key(window_id, subject, predicate)
+        if conn.execute(
+            "SELECT 1 FROM fact_changes WHERE owner_id=? AND mutation_key=?", (ctx.owner_id, own)
+        ).fetchone():
+            return False
+        keys = [
+            self._candidate_key(row[0], subject, predicate)
+            for row in conn.execute(
+                "SELECT window_id FROM obligation_links WHERE owner_id=? AND obligation_id=?",
+                (ctx.owner_id, obligation_id),
+            )
+        ]
+        for start in range(0, len(keys), 400):
+            chunk = keys[start : start + 400]
+            marks = ",".join("?" * len(chunk))
+            query = (
+                "SELECT 1 FROM fact_changes WHERE owner_id=? AND erased=0"  # noqa: S608
+                f" AND mutation_key IN ({marks})"
+                " AND CASE WHEN length(CAST(payload_json AS BLOB))<=? AND json_valid(payload_json)"
+                " THEN json_extract(payload_json, '$.value.label') END = ? LIMIT 1"
+            )
+            found = conn.execute(
+                query, (ctx.owner_id, *chunk, MAX_CONTEXT_FACT_BYTES, label)
+            ).fetchone()
+            if found is not None:
+                return True
+        return False
 
     def _publish_slot(
         self,
@@ -272,7 +332,7 @@ class FactPublishingLinker:
         effective: TimeWindow,
         refs: list[EvidenceRef],
     ) -> None:
-        key = "triage-" + stable_key(command.window_id, subject, predicate).removeprefix("sha256:")
+        key = self._candidate_key(command.window_id, subject, predicate)
         prior = conn.execute(
             "SELECT erased,length(CAST(payload_json AS BLOB)) AS bytes,"
             " CASE WHEN length(CAST(payload_json AS BLOB))<=? THEN payload_json END AS payload_json"

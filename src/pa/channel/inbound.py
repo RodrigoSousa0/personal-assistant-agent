@@ -59,20 +59,24 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 
-from pa.actions.adapters import OwnerChannelAdapter
+from pa.action_workflows.commands_service import WorkflowCommands
+from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, new_button_token, with_buttons
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.channel.bare_commands import bare_command_reply
 from pa.channel.button_tap import ButtonTap, TapAnswer, TapHandler, TapOutcome
-from pa.channel.commands import OWNER_SENTENCES, ConversationCommands, OwnerCommandHandler
+from pa.channel.commands import ConversationCommands, OwnerCommandHandler, owner_sentence
 from pa.channel.conversation_text import no_conversation
 from pa.channel.fallback_text import fallback
-from pa.channel.notifications import notify_owner_payload
+from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
 from pa.channel.owner_router import (
     AssistantEcho,
+    ConversationAction,
     ConversationRequest,
     HelpRequest,
+    MemoryAction,
+    MemoryRequest,
     OwnerChannelConfig,
     OwnerQuestion,
     OwnerRouter,
@@ -81,6 +85,7 @@ from pa.channel.owner_router import (
     SourceContent,
     StoredSentMessages,
     ToolsRequest,
+    WorkflowsRequest,
 )
 from pa.channel.owner_text import Styled, commands_as_code, format_for
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
@@ -97,12 +102,20 @@ from pa.channel.tools_commands import (
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId
-from pa.core.models import ActionState, DispatchOutcome, TrustedContext
+from pa.core.models import (
+    ActionState,
+    CapabilityId,
+    DispatchOutcome,
+    OwnerInterface,
+    TrustedContext,
+)
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.memory.conversation import MAX_TURN_CHARS, ConversationLog
 from pa.memory.owner_profile import OwnerProfile
+from pa.ops.forget_preview import Held
+from pa.ops.memory_view import MEMORY_TEMPLATE, MemoryView, split_listing
 from pa.ops.source_admin import SourceActions
 from pa.skills.listing import SkillListing
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, ReplyKind, SitesCaller, SitesService
@@ -114,6 +127,16 @@ REPLY_WINDOW = timedelta(minutes=1)
 MAX_REPLIES_PER_WINDOW = 10
 MAX_REPLY_CHARS = 1500
 REPLY_TEMPLATE = "owner_reply"
+# Forget previews and reports: code-written counts the voice must never re-word. Also listed in
+# `pa.channel.telegram.VOICE_EXEMPT` (a test pins the two equal).
+FORGET_TEMPLATE = "forget_report"
+# What a minimal-reply channel gets for `/memory`: the memories are never put in the chat there.
+MEMORY_POINTER = "Your saved memories are listed on your computer: run john memory."
+MEMORY_TOO_LONG = (
+    "Your memory list is too long to send in one go right now. Send /memory again in a "
+    "minute, or run john memory on your computer."
+)
+MEMORY_CUT_SHORT = "That list was cut short. Send /memory again to see all of it."
 ANSWER_TEMPLATE = "owner_answer"  # John's answer to a question: rendered by code, never minimised
 DEFAULT_ASK_PER_HOUR = 20
 # A question the transport says was sent longer ago than this is not answered (the bot was off):
@@ -186,12 +209,19 @@ HELP_TEXT = (
     "/dismiss <id> \u00b7 drop it\n"
     "/done <id> \u00b7 finish a task\n"
     "/snooze <id> <when> \u00b7 move a reminder\n"
+    "/remind <id> <when> \u00b7 one more reminder\n"
+    "/due <id> <when> \u00b7 change the due date\n"
+    "/rename <id> <title> \u00b7 change the title\n"
+    "/wait <id> \u00b7 waiting for someone else; /resume #<id> takes it back\n"
+    "/plan <id> \u00b7 the steps; /step <id> <n> done|skip or add <text>\n"
     "/skills \u00b7 the skills I have; /skills disable <skill> turns one off\n"
+    "/workflows \u00b7 what I learned to do; /workflows off <name> turns one off\n"
+    "/memory \u00b7 what I remember about you; /memory forget <id> removes one\n"
     "/sites \u00b7 the web sites I may read\n"
     "/new \u00b7 start a new conversation\n"
     "/forget chat \u00b7 erase our conversation\n"
-    "/pause <id> \u00b7 stop reading a source\n"
-    "/resume <id> \u00b7 read it again\n"
+    "/pause <source> \u00b7 stop reading a source\n"
+    "/resume <source> \u00b7 read a paused source again\n"
     "/correct <text> \u00b7 fix something I got wrong\n"
     "/approve and /deny \u00b7 answer an approval request\n"
     "/help \u00b7 this list"
@@ -253,6 +283,8 @@ class OwnerChannelLoop:
         taps: TapHandler | None = None,
         language_of: Callable[[str], str | None] | None = None,
         tools: ToolsService | None = None,
+        held: Held | None = None,
+        workflows: WorkflowCommands | None = None,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")
@@ -281,6 +313,12 @@ class OwnerChannelLoop:
         self._window = window
         self._actions = ActionService(store)
         self._skills = SkillListing(store, clock)
+        # `pa run` passes the one over its own index and desk (D7.6w); a standalone loop has
+        # neither, so its switch-ons say they cannot ask.
+        self.workflows = workflows or WorkflowCommands.over(store, clock)
+        # `held` is the confirmation desk's count: how many held confirmations a forget would also
+        # take away (AD-38 S12). `john run` passes it; the standalone runner has none.
+        self._memory = MemoryView(store, clock, held=held)
         self._language_of = language_of
         # The Tools commands (D11.7). A loop built without one gets a service of its own, whose
         # pending disconnect codes then live only here; `build_telegram_channel` passes the one
@@ -349,6 +387,10 @@ class OwnerChannelLoop:
             return self._conversation_request(routed, now)
         if isinstance(routed, SkillsRequest):
             return self._skills_request(routed, now)
+        if isinstance(routed, WorkflowsRequest):
+            return self._workflows_request(routed, now)
+        if isinstance(routed, MemoryRequest):
+            return self._memory_request(routed, now)
         if isinstance(routed, SitesRequest):
             return self._sites_request(routed, now)
         if isinstance(routed, ToolsRequest):
@@ -424,6 +466,69 @@ class OwnerChannelLoop:
             return self._reply(request.message, _refusal_for(exc), now, refused=True)
         return self._reply(request.message, reply.text, now, refused=reply.refused)
 
+    def _workflows_request(self, request: WorkflowsRequest, now: datetime) -> LoopResult:
+        try:
+            reply = self.workflows.handle(
+                self._ctx,
+                request.action.value,
+                request.argument,
+                interface=OwnerInterface.TELEGRAM,
+                resource_id=request.message.chat_id,
+            )
+        except PaError as exc:
+            return self._reply(request.message, _refusal_for(exc), now, refused=True)
+        return self._reply(request.message, reply.text, now, refused=reply.refused)
+
+    def _memory_request(self, request: MemoryRequest, now: datetime) -> LoopResult:
+        """`/memory ...` from the owner's control chat (D11.12). The view goes out as plain text in
+        whole-entry pieces, each its own notice that the voice says and checks (OD-6). A minimal
+        reply channel gets a pointer and the listing is not even rendered. The pieces are counted
+        against the reply cap before the first is sent, and a list that stops midway (a held
+        voice, a flood wait) says so in one fixed line, so a list is never silently short. A piece
+        that was not sent keeps no text. Forget, pin and unpin answer with one record line that
+        holds an ID and never a note. No entity is built from a note's text."""
+        message = request.message
+        if request.action is MemoryAction.SHOW and self._adapter.minimal_replies:
+            return self._reply(message, MEMORY_POINTER, now, refused=False)
+        try:
+            reply = self._memory.handle(self._ctx, request.action.value, request.argument)
+        except PaError as exc:
+            return self._reply(message, _refusal_for(exc), now, refused=True)
+        if not reply.listing:
+            forgetting = request.action in (
+                MemoryAction.FORGET,
+                MemoryAction.FORGET_CONFIRM,
+                MemoryAction.FORGET_SOURCES,
+                MemoryAction.FORGET_SOURCES_CONFIRM,
+            )
+            return self._reply(
+                message,
+                reply.text,
+                now,
+                refused=reply.refused,
+                commands=reply.refused,
+                template=FORGET_TEMPLATE if forgetting else REPLY_TEMPLATE,
+            )
+        pieces = split_listing(reply.text)
+        # One reply stays in hand for the line that says the list was cut short.
+        if len(pieces) + 1 > self._reply_room(now):
+            return self._reply(message, MEMORY_TOO_LONG, now, refused=False, commands=True)
+        result = LoopResult(LoopOutcome.REPLIED)
+        for part, piece in enumerate(pieces):
+            result = self._reply(
+                message, piece, now, refused=False, template=MEMORY_TEMPLATE, part=part
+            )
+            if result.outcome is LoopOutcome.REPLIED:
+                continue
+            if result.action_id is not None:
+                self._outbox.discard_unsent_memory(self._ctx, result.action_id, now)
+            if result.outcome is not LoopOutcome.DUPLICATE:  # a replay has its answer already
+                self._reply(
+                    message, MEMORY_CUT_SHORT, now, refused=False, commands=True, part=len(pieces)
+                )
+            break
+        return result
+
     def _sites_request(self, request: SitesRequest, now: datetime) -> LoopResult:
         """`/sites ...` from the owner's control chat. Who is asking comes from this loop's
         trusted configuration (the owner, the owner-chat channel, the configured control chat),
@@ -492,6 +597,11 @@ class OwnerChannelLoop:
             f"{message.provider_message_id}:{message.revision}"
         )
 
+    def set_stop(self, stop: Callable[[], bool]) -> None:
+        """The supervisor's `/stop`, bound once its channel is open (AD-38 H3)."""
+        if self._conversation_commands is not None:
+            self._conversation_commands.stop = stop
+
     def _conversation_request(self, request: ConversationRequest, now: datetime) -> LoopResult:
         commands = self._conversation_commands
         if commands is None:
@@ -501,10 +611,32 @@ class OwnerChannelLoop:
             reply = commands.handle(self._ctx, request.action)
         except PaError as exc:
             return self._reply(request.message, _refusal_for(exc), now, refused=True)
-        return self._reply(request.message, reply, now, refused=False)
+        # A failed confirm is a refusal that keeps its counts: the text is sent as it is, never
+        # replaced by the category's fixed sentence (H5a F3).
+        return self._reply(
+            request.message,
+            reply.text,
+            now,
+            refused=reply.refused,
+            template=(
+                FORGET_TEMPLATE
+                if request.action
+                in (ConversationAction.FORGET_ASK, ConversationAction.FORGET_CONFIRM)
+                else REPLY_TEMPLATE
+            ),
+        )
 
     def _admit_question(self, now: datetime) -> bool:
-        """The hourly cap on accepted questions (in memory: a restart starts a new window)."""
+        """The hourly cap on accepted questions. The database is asked first, so the cap is one
+        number for the three interfaces and survives a restart (an app or terminal question counts
+        too); a refusal by it never takes a slot of the in-memory window. The count and the
+        question's insert are separate transactions, so one hour may hold one more than the cap
+        (an app question stored in between): accepted, one question at most."""
+        log = self._conversation
+        if log is not None and (
+            log.owner_questions_since(self._ctx, now - ASK_WINDOW) >= self._ask_per_hour
+        ):
+            return False
         with self._lock:
             while self._asked and now - self._asked[0] >= ASK_WINDOW:
                 self._asked.popleft()
@@ -564,6 +696,7 @@ class OwnerChannelLoop:
         styled: Styled | None = None,
         commands: bool = False,
         buttons: tuple[NoticeButton, ...] = (),
+        part: int = 0,
     ) -> LoopResult:
         """`styled` carries the spans of a reply code built (a list, a status). `commands` marks
         the commands named in fixed text as code; a refusal is always fixed text, so it is marked
@@ -586,6 +719,8 @@ class OwnerChannelLoop:
         # Transport IDs only, never text. The revision is part of the key: an edit of a message
         # is a different message and gets its own (refusing) reply.
         intent_key = self._reply_intent(message)
+        if part:
+            intent_key = f"{intent_key}:part{part}"  # a view sent in pieces: one intent each
         try:
             proposed = self._actions.propose(
                 self._ctx,
@@ -630,6 +765,13 @@ class OwnerChannelLoop:
         self._bump("replied")
         return LoopResult(LoopOutcome.REPLIED, action_id, refused)
 
+    def _reply_room(self, now: datetime) -> int:
+        """How many more replies the cap allows right now."""
+        with self._lock:
+            while self._recent and now - self._recent[0] >= self._window:
+                self._recent.popleft()
+            return self._max_replies - len(self._recent)
+
     def _capped(self, now: datetime) -> bool:
         with self._lock:
             while self._recent and now - self._recent[0] >= self._window:
@@ -647,13 +789,15 @@ def _refusal_text(category: ErrorCategory) -> str:
     return REFUSAL_TEXT.get(category, DEFAULT_REFUSAL_TEXT)
 
 
-def _refusal_for(exc: PaError) -> str:
+def refusal_for(exc: PaError) -> str:
     """What the owner reads for a refused command: the sentence the raising code wrote when it
     marked it `owner_visible` and registered it in `OWNER_SENTENCES`, else the fixed text of the
-    category. The flag alone shows nothing. Never `str(exc)`."""
-    if exc.owner_visible and exc.failure.message in OWNER_SENTENCES:
-        return exc.failure.message
-    return _refusal_text(exc.category)
+    category. The flag alone shows nothing. Never `str(exc)`. Public so the app API gives the
+    router's own sentence for a line the router refuses (AD-38 D7)."""
+    return owner_sentence(exc) or _refusal_text(exc.category)
+
+
+_refusal_for = refusal_for  # the loop's own call sites keep their name
 
 
 def clip_reply(text: str, limit: int = MAX_REPLY_CHARS, *, hint: str | None = None) -> str:
@@ -763,6 +907,216 @@ def _clip_words(text: str, limit: int) -> str:
     return f"{body}\n+{len(text) - len(body)} more characters"
 
 
+# A reply younger than this is still in the hands of the poller thread that proposed it.
+HELD_REPLY_GRACE = timedelta(seconds=10)
+HELD_REPLY_BATCH = 20  # replies one pass dispatches
+HELD_REPLY_SCAN = 200  # rows one pass looks at, so rows that are refused cannot hide newer ones
+# A reply or answer that a hold kept back this long is not sent any more: it is cancelled and its
+# text erased. The owner has long since asked again, and a text that waits is a text that an
+# erasure of its source could miss.
+HELD_MAX_AGE = timedelta(minutes=60)
+
+
+@dataclass(frozen=True, slots=True)
+class HeldReplyReport:
+    """Counts and fixed category words only; never an ID or text. `reasons` are the categories
+    that kept a reply from being sent (an expired or stale action, a paused connection);
+    `dropped` replies were older than `HELD_MAX_AGE` and were cancelled and redacted; `failed`
+    replies spent their last attempt without being sent."""
+
+    sent: int = 0
+    held: bool = False
+    reasons: tuple[str, ...] = ()
+    dropped: int = 0
+    failed: int = 0
+
+
+def _cancel_and_redact(
+    store: Store, owner_id: str, now: datetime, where: str, params: tuple[object, ...]
+) -> int:
+    """Cancel unsent notices and erase their stored text (the way an erasure trigger does)."""
+    with store.db.reader() as conn:  # a pass that finds nothing must not take the writer
+        pending = conn.execute(
+            "SELECT 1 FROM actions WHERE owner_id = ? AND capability = ? AND state IN (?, ?)"  # noqa: S608 - fixed fragments
+            f" AND {where} LIMIT 1",
+            (
+                owner_id,
+                CapabilityId.NOTIFY_OWNER.value,
+                ActionState.READY.value,
+                ActionState.KNOWN_NOT_SENT.value,
+                *params,
+            ),
+        ).fetchone()
+    if pending is None:
+        return 0
+    with store.writer.transaction() as conn:
+        cursor = conn.execute(
+            "UPDATE actions SET state = ?, updated_at = ?, payload_json = NULL, preview = NULL,"  # noqa: S608 - fixed fragments
+            " redacted = 1 WHERE owner_id = ? AND capability = ? AND state IN (?, ?)"
+            f" AND {where}",
+            (
+                ActionState.CANCELLED.value,
+                to_text(now),
+                owner_id,
+                CapabilityId.NOTIFY_OWNER.value,
+                ActionState.READY.value,
+                ActionState.KNOWN_NOT_SENT.value,
+                *params,
+            ),
+        )
+        return cursor.rowcount
+
+
+def deliver_held_replies(
+    ctx: TrustedContext, store: Store, adapter: OwnerChannelAdapter, clock: Clock
+) -> HeldReplyReport:
+    """Send the command replies that a hold kept from going out (F3).
+
+    A reply that met a flood wait, an outage or a stopped token is left `ready` (or
+    `known_not_sent` after a refused request) and the poller never redelivers a handled update,
+    so nothing else would send it. This finds those `owner_reply` actions after the hold and
+    dispatches each through the outbox's own claim and checks: an expired, stale or revoked
+    action is refused there and never sent, an `unknown` outcome is not in the scan, and the
+    claim makes a second dispatch of the same reply impossible. A reply older than
+    `HELD_MAX_AGE` is cancelled and redacted instead of sent. Only replies for this adapter's
+    own connection are looked at. Blocking: call it from a worker thread."""
+    now = clock.now()
+    dropped = _cancel_and_redact(
+        store,
+        ctx.owner_id,
+        now,
+        "json_extract(payload_json, '$.arguments.template') IN (?, ?) AND created_at <= ?"
+        " AND target_connection_id = ?",
+        (REPLY_TEMPLATE, FORGET_TEMPLATE, to_text(now - HELD_MAX_AGE), adapter.connection_id),
+    )
+    if send_hold(adapter) is not None:
+        return HeldReplyReport(held=True, dropped=dropped)
+    with store.db.reader() as conn:
+        found = conn.execute(
+            "SELECT action_id, state FROM actions WHERE owner_id = ? AND capability = ?"
+            " AND json_extract(payload_json, '$.arguments.template') IN (?, ?)"
+            " AND ((state = ? ) OR (state = ? AND attempts < ?)) AND updated_at <= ?"
+            " AND target_connection_id = ?"
+            " ORDER BY updated_at, action_id LIMIT ?",
+            (
+                ctx.owner_id,
+                CapabilityId.NOTIFY_OWNER.value,
+                REPLY_TEMPLATE,
+                FORGET_TEMPLATE,
+                ActionState.READY.value,
+                ActionState.KNOWN_NOT_SENT.value,
+                MAX_ATTEMPTS,
+                to_text(now - HELD_REPLY_GRACE),
+                adapter.connection_id,
+                HELD_REPLY_SCAN,
+            ),
+        ).fetchall()
+    outbox = Outbox(store)
+    sent = failed = tried = 0
+    reasons: set[str] = set()
+    for row in found:
+        if tried >= HELD_REPLY_BATCH:
+            break
+        if send_hold(adapter) is not None:
+            return HeldReplyReport(sent, True, tuple(sorted(reasons)), dropped, failed)
+        action_id = ActionId(row["action_id"])
+        try:
+            if row["state"] == ActionState.KNOWN_NOT_SENT.value:
+                result = outbox.retry_known_not_sent(ctx, action_id, adapter, now)
+            else:
+                result = outbox.dispatch(ctx, action_id, adapter, now)
+        except PaError as exc:
+            reasons.add(exc.category.value)  # refused before any claim: costs no slot
+            continue
+        tried += 1
+        sent += result.outcome is DispatchOutcome.CONFIRMED
+        if result.outcome is DispatchOutcome.KNOWN_NOT_SENT and result.attempt >= MAX_ATTEMPTS:
+            failed += 1  # the scan no longer finds it: say so, do not drop it silently
+    return HeldReplyReport(sent, False, tuple(sorted(reasons)), dropped, failed)
+
+
+def sweep_stale_answers(
+    ctx: TrustedContext, store: Store, adapter: OwnerChannelAdapter, clock: Clock
+) -> int:
+    """Cancel and redact this connection's unsent answers older than `HELD_MAX_AGE`.
+
+    The supervisor's queue of held answers lives in memory, so after a restart nothing else would
+    age a stored `ready` or `known_not_sent` answer out before its 24 h expiry. Covers every
+    template `_deliver` queues (the answer, an approval request, a one-use code)."""
+    now = clock.now()
+    return _cancel_and_redact(
+        store,
+        ctx.owner_id,
+        now,
+        "json_extract(payload_json, '$.arguments.template') IN (?, ?, ?)"
+        " AND created_at <= ? AND target_connection_id = ?",
+        (
+            ANSWER_TEMPLATE,
+            APPROVAL_TEMPLATE,
+            SITES_PROPOSAL_TEMPLATE,
+            to_text(now - HELD_MAX_AGE),
+            adapter.connection_id,
+        ),
+    )
+
+
+def discard_held_answer(ctx: TrustedContext, store: Store, clock: Clock, action_id: str) -> None:
+    """Cancel one unsent answer and erase its stored text (a hold outlasted `HELD_MAX_AGE`)."""
+    _cancel_and_redact(store, ctx.owner_id, clock.now(), "action_id = ?", (action_id,))
+
+
+def deliver_stored_answer(
+    ctx: TrustedContext,
+    store: Store,
+    adapter: OwnerChannelAdapter,
+    clock: Clock,
+    action_id: str,
+    refusals: list[ErrorCategory] | None = None,
+) -> DispatchOutcome | None:
+    """Send an answer that is already stored, by its action ID, never from remembered text.
+
+    The row is read first. A cancelled, expired or redacted action (an erasure cancelled it, or
+    its lifetime ran out) is not sent and nothing new is proposed for it, so text an erasure
+    removed can never come back. Otherwise it is dispatched through the outbox's own claim."""
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT state, redacted FROM actions WHERE owner_id = ? AND action_id = ?"
+            " AND capability = ?",
+            (ctx.owner_id, action_id, CapabilityId.NOTIFY_OWNER.value),
+        ).fetchone()
+
+    def refuse(category: ErrorCategory) -> None:
+        if refusals is not None:
+            refusals.append(category)
+
+    if row is None:
+        refuse(ErrorCategory.INVALID_INPUT)
+        return None
+    state = ActionState(row["state"])
+    if row["redacted"] and state in {ActionState.READY, ActionState.KNOWN_NOT_SENT}:
+        refuse(ErrorCategory.PERMISSION_DENIED)  # the content was erased
+        return None
+    if state is ActionState.CONFIRMED:
+        return DispatchOutcome.CONFIRMED
+    if state is ActionState.UNKNOWN:
+        return DispatchOutcome.UNKNOWN  # never sent again
+    if state not in {ActionState.READY, ActionState.KNOWN_NOT_SENT}:
+        refuse(
+            ErrorCategory.APPROVAL_EXPIRED
+            if state is ActionState.EXPIRED
+            else ErrorCategory.STALE_REVISION
+        )
+        return None
+    outbox = Outbox(store)
+    try:
+        if state is ActionState.READY:
+            return outbox.dispatch(ctx, ActionId(action_id), adapter, clock.now()).outcome
+        return outbox.retry_known_not_sent(ctx, ActionId(action_id), adapter, clock.now()).outcome
+    except PaError as exc:
+        refuse(exc.category)
+        return None
+
+
 def deliver_owner_answer(
     ctx: TrustedContext,
     store: Store,
@@ -773,6 +1127,8 @@ def deliver_owner_answer(
     text: str,
     template: str = ANSWER_TEMPLATE,
     format: str | None = None,
+    refusals: list[ErrorCategory] | None = None,
+    action_ref: list[str] | None = None,
 ) -> DispatchOutcome | None:
     """Send John's answer to one question through the ordinary effects path (D4.11).
 
@@ -784,7 +1140,8 @@ def deliver_owner_answer(
     and never sends a second answer; a different text for the same question is refused, not
     sent. The target is the control chat from trusted configuration, never from the model.
     Returns the dispatch outcome, or None when nothing was sent from here (the control
-    connection is inactive, the action was already settled, or it is held)."""
+    connection is inactive, the action was already settled, or it is held). The category of a
+    refusal is appended to `refusals` when the caller gives a list."""
     now = clock.now()
     actions = ActionService(store)
     sent_text = (
@@ -810,11 +1167,15 @@ def deliver_owner_answer(
             target_connection_id=ConnectionId(adapter.connection_id),
         )
         action_id = proposed.proposal.action_id
+        if action_ref is not None:
+            action_ref.append(str(action_id))  # what a held answer is queued by, never its text
         outbox = Outbox(store)
         if proposed.state is ActionState.READY:
             return outbox.dispatch(ctx, action_id, adapter, now).outcome
         if proposed.state is ActionState.KNOWN_NOT_SENT:
             return outbox.retry_known_not_sent(ctx, action_id, adapter, now).outcome
-    except PaError:
+    except PaError as exc:
+        if refusals is not None:
+            refusals.append(exc.category)  # why, for the caller's health line; never text
         return None
     return None  # confirmed, in flight or unresolved: nothing to send from here

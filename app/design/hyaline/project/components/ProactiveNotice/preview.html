@@ -1,0 +1,46 @@
+<!-- @dsCard group="Assistant" height=800 width=440 subtitle="Phone: the notification the assistant sends first" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProactiveNotice — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-stage hy-stage--center" style="background:var(--canvas);padding:12px">
+  <div class="hy-phone hy-backdrop hy-backdrop--plain" style="height:760px">
+    <div class="hy-statusbar"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/> <path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20h.01"/> <path d="M7 20v-4"/> <path d="M12 20v-8"/> <path d="M17 20V8"/> <path d="M22 4v16"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h.01"/> <path d="M2 8.82a15 15 0 0 1 20 0"/> <path d="M5 12.859a10 10 0 0 1 14 0"/> <path d="M8.5 16.429a5 5 0 0 1 7 0"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 10v4"/> <path d="M14 10v4"/> <path d="M22 14v-4"/> <path d="M6 10v4"/> <rect x="2" y="6" width="16" height="12" rx="2"/></svg></span></div>
+    <div style="padding:var(--space-8) 0 var(--space-6)"><p class="hy-secondary" style="text-align:center">Tuesday 24 November</p><p class="hy-lock__time">08:12</p></div>
+    <main class="hy-phone__body" id="pn" style="gap:var(--space-2)">
+      <article class="hy-glass hy-glass--card hy-notice" id="pn-main">
+        <div class="hy-notice__head"><span class="hy-msg__mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/> <path d="M20 2v4"/> <path d="M22 4h-4"/> <circle cx="4" cy="20" r="2"/></svg></span><span class="hy-grow">Assistant</span><span>now</span></div>
+        <p class="hy-label" style="font-size:15px">Lab moved to Thursday 09:00</p>
+        <p class="hy-secondary">That is when you have gym. I can move gym to 18:00 and remind you on Wednesday evening.</p>
+        <div class="hy-notice__actions" id="pn-actions"><button class="hy-btn hy-btn--primary" id="pn-yes">Approve</button><button class="hy-btn" id="pn-open">See the change</button></div>
+        <p class="hy-meta" id="pn-done" role="status" hidden></p>
+      </article>
+      <article class="hy-glass hy-glass--card hy-notice" style="opacity:.82">
+        <div class="hy-notice__head"><span class="hy-msg__mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/> <path d="M20 2v4"/> <path d="M22 4h-4"/> <circle cx="4" cy="20" r="2"/></svg></span><span class="hy-grow">Assistant</span><span>07:30</span></div>
+        <p class="hy-label" style="font-size:15px">Your day: 2 things need you</p>
+        <p class="hy-secondary">3 were handled since yesterday evening.</p>
+      </article>
+      <article class="hy-glass hy-glass--card hy-notice" style="opacity:.64">
+        <div class="hy-notice__head"><span class="hy-msg__mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/> <path d="M20 2v4"/> <path d="M22 4h-4"/> <circle cx="4" cy="20" r="2"/></svg></span><span class="hy-grow">Assistant</span><span>Yesterday</span></div>
+        <p class="hy-label" style="font-size:15px">Dentist moved to 2 December</p>
+        <p class="hy-secondary">Done and checked in your calendar.</p>
+      </article>
+    </main>
+  </div>
+  <script>
+    Hyaline.ready(function () {
+      var main = document.getElementById('pn-main'), acts = document.getElementById('pn-actions'), done = document.getElementById('pn-done');
+      if (window.Motion && !Hyaline.reduced()) Motion.animate(main, { opacity: [0, 1], y: [-12, 0] }, { duration: 0.3, delay: 0.3 });
+      document.getElementById('pn-yes').addEventListener('click', function () { acts.hidden = true; done.hidden = false; done.textContent = 'Approved. Gym is at 18:00 on Thursday.'; });
+      document.getElementById('pn-open').addEventListener('click', function () { acts.hidden = true; done.hidden = false; done.textContent = 'Opens the ApprovalSheet in the app.'; });
+    });
+  </script>
+</body>
+</html>

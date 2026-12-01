@@ -1,0 +1,214 @@
+/* Hyaline — Glass Design System — generated from tokens.json */
+:root, [data-theme="dusk"] {
+  --field-base: #070808; /* Backdrop ground behind all glass. Never under long-form text: use `canvas` for reading pages. */
+  --field-deep: #000000; /* Second backdrop tone; the far end of the field gradient. */
+  --field-glow: #161818; /* The one soft light in the backdrop, top-left by default: a lighter patch of the same neutral, never a colour. Shape only, never a fill for UI. */
+  --field-warm: #1a1712; /* A faint warm-neutral patch low in the backdrop, so glass has a second tone to pass. At most one per view. */
+  --field-veil: rgba(0,0,0,0.6); /* Wash laid over a photographic backdrop so it meets the backdrop contract before any glass goes on top. */
+  --canvas: #050505; /* Solid page ground for text-heavy screens (docs, settings, long forms) where glass is not allowed. */
+  --surface: #0a0a0a; /* Solid panel. Also the tier-0 fallback that replaces `glass-1` when blur is unsupported or transparency is reduced. */
+  --surface-raised: #141415; /* Solid card on `surface`. Tier-0 fallback for `glass-2` and `glass-control`. */
+  --surface-overlay: #101011; /* Solid menu, dialog and toast ground. Tier-0 fallback for `glass-3`. */
+  --glass-1: rgba(255,255,255,0.04); /* The only glass allowed directly on the field: panels, sidebar, nav bar, dock, and cards that sit on the backdrop. Pair with `blur-lg`. */
+  --glass-2: rgba(255,255,255,0.05); /* Card glass nested inside a `glass-1` panel or on a solid surface. Never directly on the field: it lifts, so it needs something to lift from. Pair with `blur-md`. */
+  --glass-3: rgba(14,14,15,0.86); /* Overlay glass: menu, dialog, toast, tooltip. Near-opaque so text never depends on what is behind. Pair with `blur-xl`. */
+  --glass-control: rgba(255,255,255,0.06); /* Resting fill of inputs, quiet buttons, segmented tracks. */
+  --glass-control-hover: rgba(255,255,255,0.11); /* Hover and selected fill of the same controls. */
+  --glass-rim: rgba(255,255,255,0.14); /* The 1px lit edge of every glass surface: border colour and top inset highlight. */
+  --glass-edge: rgba(0,0,0,0.4); /* Outer hairline that separates glass from the field where the rim alone would vanish. */
+  --scrim: rgba(0,0,0,0.6); /* Dimmer under dialogs and sheets. No blur on the scrim itself. */
+  --ink: #f4f4f5; /* Primary text and icons on `glass-1`, `glass-2`, `glass-3`, `surface`, `surface-raised`, `surface-overlay`, `canvas`, and display type on the field. */
+  --ink-muted: #a9a9b2; /* Secondary text on the same grounds as `ink`: descriptions, table meta, placeholders. */
+  --ink-disabled: #6b6b74; /* Disabled labels and decorative marks only. Below 4.5:1 by design; never for readable copy. */
+  --line: rgba(255,255,255,0.1); /* Hairline dividers and row rules inside panels and tables. */
+  --line-strong: rgba(255,255,255,0.46); /* Boundary of inputs, switches and checkboxes: the 3:1 edge a control is identified by. */
+  --accent: #f4f4f5; /* The interactive fill: primary action, selected mark, progress. In the default Mono preset it is the ink itself, inverted; a product may swap in a hue. At most 10% of a view. */
+  --on-accent: #0a0a0a; /* Text and icons on an `accent` fill. */
+  --accent-text: #f4f4f5; /* Links and accent-coloured text on glass and solid grounds. */
+  --accent-soft: rgba(255,255,255,0.1); /* Tint behind a selected row, an active nav item, an accent badge. */
+  --focus: #f4f4f5; /* Keyboard focus ring: solid 2px, offset 2px, on every ground. */
+  --positive: #3ddc97; /* Success, online, on-track. Always with a word or an icon, never colour alone. */
+  --warning: #ffcc2a; /* Needs attention soon. Never used as an action colour. */
+  --danger: #ff8080; /* Errors, destructive actions, overdue. */
+  --info: #8ab4ff; /* Neutral notices and secondary data series. */
+  --shadow-rim: inset 0 1px 0 rgba(255,255,255,0.07); /* The lit top edge and the shaded bottom edge of every glass surface: what gives the pane thickness. Combine with a float or overlay shadow. */
+  --shadow-float: 0 1px 2px rgba(0,0,0,0.3), 0 8px 24px -12px rgba(0,0,0,0.55); /* Cards, panels, nav bar, dock: glass resting above the field. */
+  --shadow-overlay: 0 2px 6px rgba(0,0,0,0.4), 0 24px 48px -16px rgba(0,0,0,0.7); /* Menus, dialogs, toasts: glass lifted off the page. */
+  --shadow-press: inset 0 1px 2px rgba(0,0,0,0.4); /* Pressed state of glass controls and the sunken track of a segmented control or meter. */
+}
+[data-theme="day"] {
+  --field-base: #f3f3f1;
+  --field-deep: #e9e9e6;
+  --field-glow: #ffffff;
+  --field-warm: #fbf6ee;
+  --field-veil: rgba(255,255,255,0.6);
+  --canvas: #ffffff;
+  --surface: #ffffff;
+  --surface-raised: #fafafa;
+  --surface-overlay: #ffffff;
+  --glass-1: rgba(255,255,255,0.62);
+  --glass-2: rgba(255,255,255,0.7);
+  --glass-3: rgba(255,255,255,0.92);
+  --glass-control: rgba(0,0,0,0.04);
+  --glass-control-hover: rgba(0,0,0,0.08);
+  --glass-rim: rgba(0,0,0,0.13);
+  --glass-edge: rgba(0,0,0,0.03);
+  --scrim: rgba(0,0,0,0.3);
+  --ink: #0a0a0a;
+  --ink-muted: #52525c;
+  --ink-disabled: #8f8f97;
+  --line: rgba(0,0,0,0.1);
+  --line-strong: rgba(0,0,0,0.45);
+  --accent: #0a0a0a;
+  --on-accent: #ffffff;
+  --accent-text: #0a0a0a;
+  --accent-soft: rgba(0,0,0,0.07);
+  --focus: #0a0a0a;
+  --positive: #036b4d;
+  --warning: #8a5a00;
+  --danger: #b91c1c;
+  --info: #1450d8;
+  --shadow-rim: inset 0 1px 0 rgba(255,255,255,0.9);
+  --shadow-float: 0 1px 2px rgba(0,0,0,0.04), 0 8px 24px -12px rgba(0,0,0,0.07);
+  --shadow-overlay: 0 2px 6px rgba(0,0,0,0.05), 0 24px 48px -16px rgba(0,0,0,0.075);
+  --shadow-press: inset 0 1px 2px rgba(0,0,0,0.07);
+}
+:root {
+  --space-half: 2px; /* Icon-to-edge nudges and optical corrections only. */
+  --space-1: 4px; /* Gap between an icon and its label; chip padding. */
+  --space-2: 8px; /* Gap inside controls; padding of dense rows. */
+  --space-3: 12px; /* Control padding; gap between related controls. */
+  --space-4: 16px; /* Card padding (compact); gap between cards in a grid. */
+  --space-5: 20px; /* Card padding (default). */
+  --space-6: 24px; /* Panel padding; gutter between panels. */
+  --space-8: 32px; /* Gap between sections inside a panel. */
+  --space-10: 40px; /* Page margin on wide viewports. */
+  --space-12: 48px; /* Gap between page sections. */
+  --space-16: 64px; /* Hero spacing; top of a marketing section. */
+  --space-24: 96px; /* Largest vertical rhythm step, marketing pages only. */
+  --radius-xs: 4px; /* Badges, keyboard keys, table cell highlights. */
+  --radius-sm: 6px; /* Menu items, list rows, the thumb of a segmented control. */
+  --radius-md: 8px; /* Inputs, buttons, menus. */
+  --radius-lg: 12px; /* Cards and tiles. */
+  --radius-xl: 16px; /* Panels, sidebars, dialogs, sheets. */
+  --radius-full: 999px; /* Pills: switches, avatars, search, status dots and the phone tab bar. Not buttons. */
+  --blur-sm: 8px; /* Chips, tooltips and controls sitting on glass. */
+  --blur-md: 12px; /* Cards (`glass-2`). */
+  --blur-lg: 20px; /* Panels, nav bar, dock (`glass-1`). */
+  --blur-xl: 32px; /* Overlays (`glass-3`). */
+  --glass-saturate: 1.2; /* Saturation lift applied with every blur so colour behind glass stays alive instead of going grey. */
+  --glass-stroke: 1px; /* Width of the rim and edge. Never thicker. */
+  --dur-instant: 100ms; /* Hover, press and colour feedback. */
+  --dur-fast: 150ms; /* Exits; small state changes. */
+  --dur-base: 200ms; /* Enters; toggles, menus, tooltips. */
+  --dur-slow: 300ms; /* Dialogs, sheets, page materialise. */
+  --dur-scene: 600ms; /* Total budget of the one orchestrated moment a view may have, stagger included. */
+  --stagger-step: 40ms; /* Delay between siblings in a staggered entrance. Cap the group at `dur-scene`. */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); /* Everything entering or responding. */
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0); /* Everything leaving. */
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1); /* Position changes that both start and stop on screen. */
+  --z-base: 0; /* Field and page content. */
+  --z-raised: 10; /* Sticky table headers, raised cards. */
+  --z-nav: 100; /* Nav bar, dock, sidebar. */
+  --z-overlay: 1000; /* Scrim, dialog, sheet, menu. */
+  --z-toast: 1100; /* Toasts and tooltips, above overlays. */
+  --font-display: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-text: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --text-display-xl: 600 72px/0.95 var(--font-display); /* One per marketing page. Sits directly on the field in `ink`. */
+  --text-display: 600 56px/1 var(--font-display); /* Page hero or a dashboard greeting on the field. */
+  --text-display-sm: 600 40px/1.05 var(--font-display); /* Page title on the field or at the top of a panel. */
+  --text-heading: 600 26px/1.2 var(--font-display); /* Section heading inside a panel; dialog title. */
+  --text-title: 600 17px/1.35 var(--font-display); /* Card title, sidebar product name. */
+  --text-stat: 600 34px/1.05 var(--font-display); /* The number in a stat card. Always with tabular figures. */
+  --text-lead: 400 17px/1.6 var(--font-text); /* One intro paragraph under a display heading. */
+  --text-body: 400 16px/1.55 var(--font-text); /* Default reading size: paragraphs, table cells, form values. */
+  --text-secondary: 400 14px/1.5 var(--font-text); /* Supporting text and dense table cells, in `ink-muted`. */
+  --text-label: 500 14px/1.2 var(--font-text); /* Buttons, nav items, field labels, tabs. */
+  --text-meta: 400 12px/1.45 var(--font-text); /* Timestamps, helper text, badge text, keyboard hints. Never the main content of a view. */
+  --text-code: 400 13px/1.6 var(--font-mono); /* Code blocks and inline code. The same face at 12px sets data labels: timestamps, counts, keys, table headers. */
+}
+.display-xl {
+  font-family: var(--font-display);
+  font-size: 72px;
+  line-height: 0.95;
+  font-weight: 600;
+  letter-spacing: -0.045em;
+}
+.display {
+  font-family: var(--font-display);
+  font-size: 56px;
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+}
+.display-sm {
+  font-family: var(--font-display);
+  font-size: 40px;
+  line-height: 1.05;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+.heading {
+  font-family: var(--font-display);
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+.title {
+  font-family: var(--font-display);
+  font-size: 17px;
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.stat {
+  font-family: var(--font-display);
+  font-size: 34px;
+  line-height: 1.05;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+.lead {
+  font-family: var(--font-text);
+  font-size: 17px;
+  line-height: 1.6;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.body {
+  font-family: var(--font-text);
+  font-size: 16px;
+  line-height: 1.55;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.secondary {
+  font-family: var(--font-text);
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.label {
+  font-family: var(--font-text);
+  font-size: 14px;
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.meta {
+  font-family: var(--font-text);
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  font-weight: 400;
+  letter-spacing: 0;
+}

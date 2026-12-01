@@ -32,6 +32,7 @@ import sqlite3
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pa.core.canonical import stable_key
 from pa.core.clock import Clock, ensure_utc
@@ -54,12 +55,16 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.retention import Swept
 from pa.db.store import Store
 from pa.memory.conversation import CHAT_PROVIDER_PREFIX, ConversationLog
 from pa.memory.core_projection import ProjectionService
 from pa.memory.evidence import require_owner_channel
 from pa.memory.facts import FactService
 from pa.memory.feedback import FeedbackService
+
+if TYPE_CHECKING:
+    from pa.ops.forget_preview import ErasurePreview, ForgetOutcome, Held
 
 PROFILE_PREDICATE_PREFIX = "preference.profile."
 PROFILE_SECTIONS = (
@@ -130,6 +135,65 @@ def _section(raw: str) -> str:
     return name if name in PROFILE_SECTIONS else "other"
 
 
+_PROFILE_PAGES_WHERE = "owner_id = ? AND (page_id = ? OR page_id GLOB ?)"
+
+# John's answers were sent as notify_owner actions. A settled send dropped its text already; one
+# still unsent (known_not_sent, which the gateway may retry) is cancelled by the sweep and loses
+# its text, and any other copy is cleared too. An answer in flight keeps its state, as every
+# erasure does.
+_OWNER_ANSWERS_WHERE = (
+    "owner_id = ? AND redacted = 0 AND capability = 'notify_owner'"
+    " AND state <> 'dispatching'"
+    " AND json_extract(payload_json, '$.arguments.template') = 'owner_answer'"
+)
+
+
+def sweep_profile_pages(conn: sqlite3.Connection, ctx: TrustedContext, *, apply: bool) -> Swept:
+    """The profile pages (`owner-profile`, `owner-profile-N`): a backstop for a page the triggers
+    left stale, so none stays readable. With `apply` the update runs as it always did; without it
+    the same pages are read as `(page_id,)` keys and nothing is written."""
+    params = (ctx.owner_id, PAGE_ID, f"{PAGE_ID}-[0-9]*")
+    if apply:
+        return Swept(
+            conn.execute(
+                "UPDATE memory_pages SET state = 'erased', page_json = NULL WHERE "  # noqa: S608 - constant
+                + _PROFILE_PAGES_WHERE,
+                params,
+            ).rowcount
+        )
+    keys = tuple(
+        (r["page_id"],)
+        for r in conn.execute(
+            "SELECT page_id FROM memory_pages WHERE " + _PROFILE_PAGES_WHERE,  # noqa: S608 - constant
+            params,
+        )
+    )
+    return Swept(len(keys), keys)
+
+
+def sweep_owner_answers(conn: sqlite3.Connection, ctx: TrustedContext, *, apply: bool) -> Swept:
+    """Every owner answer notice that is not in flight: cancelled when unsent, redacted in every
+    state. The sweep is broader than the triggers' (F24) and stays so. Without `apply` the same
+    rows are read as `(action_id, state)` keys and nothing is written."""
+    if apply:
+        return Swept(
+            conn.execute(
+                "UPDATE actions SET state = CASE WHEN state IN ('proposed', 'awaiting_approval',"  # noqa: S608 - constant
+                " 'ready', 'known_not_sent') THEN 'cancelled' ELSE state END,"
+                " payload_json = NULL, preview = NULL, redacted = 1 WHERE " + _OWNER_ANSWERS_WHERE,
+                (ctx.owner_id,),
+            ).rowcount
+        )
+    keys = tuple(
+        (r["action_id"], r["state"])
+        for r in conn.execute(
+            "SELECT action_id, state FROM actions WHERE " + _OWNER_ANSWERS_WHERE,  # noqa: S608 - constant
+            (ctx.owner_id,),
+        )
+    )
+    return Swept(len(keys), keys)
+
+
 class OwnerProfile:
     def __init__(
         self,
@@ -139,11 +203,20 @@ class OwnerProfile:
         *,
         control_connection_id: ConnectionId,
         owner_entity: EntityId,
+        held: Held | None = None,
+        also_connection_ids: tuple[ConnectionId, ...] = (),
     ) -> None:
+        # `also_connection_ids` are the other connections that carry the owner's own turns (H1a-2:
+        # the local owner connection beside a paired Telegram chat). Support and the projection
+        # span all of them; an old, re-paired bot is not among them, as before.
+        # How many held confirmations a chat forget would also take away (AD-38 S12); a call that
+        # passes its own `held` overrides it. None: a forget counts none.
+        self._held = held
         self._store = store
         self._clock = clock
         self._log = log
         self._connection = control_connection_id
+        self._connections = tuple(dict.fromkeys((control_connection_id, *also_connection_ids)))
         self._entity = owner_entity
         self._facts = FactService(store, clock)
         self._feedback = FeedbackService(store, clock)
@@ -194,21 +267,23 @@ class OwnerProfile:
         return ProfileUpdate(facts=tuple(receipts), skipped=skipped)
 
     def _own_chat_message(self, ctx: TrustedContext, event_id: EventId) -> tuple[SourceEvent, str]:
-        """The retained chat message of this owner on the control connection, with its text.
+        """The retained chat message of this owner on a control connection (the paired chat or
+        the local owner connection), with its text.
 
         Support is the owner's own words: the event must carry the reserved chat provider prefix
-        (only `ConversationLog` can write it), sit on the control connection and have an owner
+        (only `ConversationLog` can write it), sit on one of those connections and have an owner
         turn. Anything else is source content or another owner's, and never profile support."""
+        marks = ", ".join("?" for _ in self._connections)  # placeholders only, never a value
         with self._store.db.reader() as conn:
             row = conn.execute(
-                "SELECT e.event_id FROM source_events e JOIN conversation_turns t"
+                "SELECT e.event_id FROM source_events e JOIN conversation_turns t"  # noqa: S608 - one "?" per id
                 " ON t.owner_id = e.owner_id AND t.event_id = e.event_id AND t.role = 'owner'"
-                " WHERE e.owner_id = ? AND e.event_id = ? AND e.connection_id = ?"
+                f" WHERE e.owner_id = ? AND e.event_id = ? AND e.connection_id IN ({marks})"
                 " AND e.retention = 'retained' AND substr(e.provider_id, 1, ?) = ?",
                 (
                     ctx.owner_id,
                     event_id,
-                    self._connection,
+                    *self._connections,
                     len(CHAT_PROVIDER_PREFIX),
                     CHAT_PROVIDER_PREFIX,
                 ),
@@ -299,7 +374,7 @@ class OwnerProfile:
             predicate,
             valid_at=now,
             known_at=now,
-            connection_ids=(self._connection,),
+            connection_ids=self._connections,
         )
         found: list[_Line] = []
         for assertion in result.assertions:
@@ -450,7 +525,7 @@ class OwnerProfile:
             ProjectionRequest(
                 page_id=page_id,
                 subject_id=self._entity,
-                connection_ids=(self._connection,),
+                connection_ids=self._connections,
                 predicates=tuple(predicate_for(s) for s in PROFILE_SECTIONS),
                 valid_at=ensure_utc(self._clock.now()),
                 expected_revision=expected_revision,
@@ -458,6 +533,28 @@ class OwnerProfile:
         )
 
     # --- erasure ---------------------------------------------------------------------------
+
+    def preview_forget_chat(
+        self, ctx: TrustedContext, *, held: Held | None = None
+    ) -> ErasurePreview:
+        """What `/forget chat` would reach, as counts, without changing anything. A thin
+        delegate: the dry run lives in `pa.ops.forget_preview`, so the transports that build this
+        class do not change."""
+        from pa.ops.forget_preview import preview_forget_chat
+
+        require_owner_channel(ctx)
+        return preview_forget_chat(self._store, ctx, held=held if held is not None else self._held)
+
+    def forget_chat_checked(
+        self, ctx: TrustedContext, *, held: Held | None = None
+    ) -> ForgetOutcome:
+        """`/forget chat confirm`: preview again, run `forget_chat` unchanged, read back."""
+        from pa.ops.forget_preview import forget_chat_checked
+
+        require_owner_channel(ctx)
+        return forget_chat_checked(
+            self._store, ctx, self, held=held if held is not None else self._held
+        )
 
     def forget_chat(self, ctx: TrustedContext) -> int:
         """`/forget chat`: erase the conversation, the owner's chat messages, the facts and the
@@ -469,24 +566,8 @@ class OwnerProfile:
         require_owner_channel(ctx)
         erased = self._log.forget_all(ctx)
         with self._store.writer.transaction() as conn:
-            conn.execute(
-                "UPDATE memory_pages SET state = 'erased', page_json = NULL"
-                " WHERE owner_id = ? AND (page_id = ? OR page_id GLOB ?)",
-                (ctx.owner_id, PAGE_ID, f"{PAGE_ID}-[0-9]*"),
-            )
-            # John's answers were sent as notify_owner actions. A settled send dropped its text
-            # already; one still unsent (known_not_sent, which the gateway may retry) is
-            # cancelled here and loses its text, and any other copy is cleared too. An answer in
-            # flight keeps its state, as every erasure does.
-            conn.execute(
-                "UPDATE actions SET state = CASE WHEN state IN ('proposed', 'awaiting_approval',"
-                " 'ready', 'known_not_sent') THEN 'cancelled' ELSE state END,"
-                " payload_json = NULL, preview = NULL, redacted = 1"
-                " WHERE owner_id = ? AND redacted = 0 AND capability = 'notify_owner'"
-                " AND state <> 'dispatching'"
-                " AND json_extract(payload_json, '$.arguments.template') = 'owner_answer'",
-                (ctx.owner_id,),
-            )
+            sweep_profile_pages(conn, ctx, apply=True)
+            sweep_owner_answers(conn, ctx, apply=True)
         # The freed pages of the scrubbed rows must not keep the text either.
         self._store.writer.checkpoint()
         return erased

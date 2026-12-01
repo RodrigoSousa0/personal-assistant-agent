@@ -24,9 +24,23 @@ import httpx
 
 from pa.agents.hosted_usage import MonthSummary, month_summary
 from pa.channel.cli import Inbox, read_inbox
-from pa.channel.status import CLOSED_NOTE, TIDIED_NOTE, StatusSnapshot, pending_actions, read_status
+from pa.channel.status import (
+    CLOSED_NOTE,
+    TIDIED_NOTE,
+    UNCHECKABLE_ACTION_SQL,
+    StatusSnapshot,
+    pending_actions,
+    read_status,
+)
 from pa.channel.telegram import TOKEN_KEY, TelegramFiles, load_binding
 from pa.cli import voice
+from pa.cli.evidence import (
+    NOT_RUN,
+    EvidenceState,
+    evidence_to_json,
+    load_evidence,
+    short_digest,
+)
 from pa.cli.render import (
     Marker,
     fmt_ago,
@@ -49,12 +63,32 @@ from pa.core.models import (
     ObligationState,
     TimeWindow,
     TrustedContext,
+    step_progress,
 )
 from pa.core.results import PaError
 from pa.db.codec import from_text, to_text
+from pa.db.obligation_steps import StepRepository
 from pa.db.retention import dropped_text_notes
 from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
+from pa.obligations.trail import (
+    ActionEntry,
+    ChatReplyEntry,
+    ClosureEntry,
+    DecisionEntry,
+    DispatchEntry,
+    LinkEntry,
+    PreparationEntry,
+    ReceiptEntry,
+    RedactionEntry,
+    ReminderEntry,
+    RevisionEntry,
+    RunEntry,
+    SourceEntry,
+    StepEntry,
+    Trail,
+    TrailEntry,
+)
 from pa.ops.config import HOSTED_MODEL_HOST, ModelProvider, RetrievalProfile, Settings
 from pa.ops.doctor import (
     BASE_MODEL,
@@ -131,6 +165,10 @@ class TaskItem:
     due_prefix: str  # "" or "by "
     uncertain: bool
     title: str  # already safe text; empty when titles are hidden
+    # Steps done of the steps that count (a skipped one does not); both 0 when the task has none.
+    # `tasks_to_json` does not carry them, so the scripts' schema 1 stays what it was.
+    steps_done: int = 0
+    steps_total: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,9 +210,16 @@ def build_tasks_view(
     show_all: bool = False,
 ) -> TasksView:
     everything = [o for o in ObligationService(store).list_obligations(ctx) if is_open(o.state)]
+    progress = {
+        oid: step_progress(found)
+        for oid, found in StepRepository(store.db)
+        .steps_by_obligation(ctx, [o.obligation_id for o in everything])
+        .items()
+    }
 
     def item(o: Obligation) -> TaskItem:
         due, prefix = _due_of(o.due)
+        done, counted = progress.get(o.obligation_id, (0, 0))
         return TaskItem(
             obligation_id=o.obligation_id,
             state=o.state.value,
@@ -182,6 +227,8 @@ def build_tasks_view(
             due_prefix=prefix,
             uncertain=o.due.uncertain,
             title="" if minimal else safe_text(o.title),
+            steps_done=done,
+            steps_total=counted,
         )
 
     proposed = sorted(
@@ -222,6 +269,9 @@ class WhyView:
     revision: int
     # How many of the messages have no text any more (retention, AD-31); 0 for most.
     texts_dropped: int = 0
+    # Steps done of the steps that count; both 0 when the task has none. Not in `why_to_json`.
+    steps_done: int = 0
+    steps_total: int = 0
 
 
 def build_why_view(
@@ -235,6 +285,9 @@ def build_why_view(
         seen.setdefault(ref.source_event_id, ref.observed_at)
     due, prefix = _due_of(obligation.due)
     found = pending_actions(store, ctx, obligation.obligation_id, now)
+    done, counted = step_progress(
+        StepRepository(store.db).list_steps(ctx, obligation.obligation_id)
+    )
     return WhyView(
         obligation_id=obligation.obligation_id,
         state=obligation.state.value,
@@ -249,6 +302,8 @@ def build_why_view(
         titles_hidden=minimal,
         revision=obligation.revision,
         texts_dropped=len(dropped_text_notes(store, ctx, [EventId(e) for e in seen])),
+        steps_done=done,
+        steps_total=counted,
     )
 
 
@@ -300,6 +355,158 @@ def why_to_json(view: WhyView) -> dict[str, object]:
         "waiting_on": [{"action": action, "state": state} for action, state in view.waiting_on],
         "revision": view.revision,
         "texts_dropped": view.texts_dropped,
+    }
+
+
+def _moment_json(value: date | datetime | None) -> str | None:
+    """A trail time for scripts: aware UTC through `_utc_text`, a plain day as its date."""
+    if value is None:
+        return None
+    return _utc_text(value) if isinstance(value, datetime) else value.isoformat()
+
+
+def _entry_json(entry: TrailEntry) -> dict[str, object]:
+    """One trail entry as codes, numbers and instants. `quote` and `label` are already cleaned
+    and null under minimal replies; no nonce, token, approve line, full hash or body is here."""
+    base: dict[str, object] = {"kind": entry.kind.value, "at": _utc_text(entry.at)}
+    match entry:
+        case SourceEntry():
+            return base | {
+                "sent": _moment_json(entry.sent),
+                "source_zone": entry.source_zone,
+                "provider": entry.provider,
+                "interface": None if entry.interface is None else entry.interface.value,
+                "from_owner_account": entry.from_owner_account,
+                "forwarded": entry.forwarded,
+                "event_kind": entry.event_kind,
+                "text": entry.text.value,
+                "quote": entry.quote,
+                "added_in": entry.added_in,
+            }
+        case LinkEntry():
+            return base | {
+                "intent": entry.intent.value,
+                "outcome": entry.outcome.value,
+                "revision": entry.revision,
+                "author": None if entry.author is None else entry.author.value,
+            }
+        case RevisionEntry():
+            return base | {
+                "revision": entry.revision,
+                "from_state": None if entry.from_state is None else entry.from_state.value,
+                "to_state": entry.to_state.value,
+                "reason": entry.reason,
+                "actor": entry.actor.value,
+                "from_message": entry.from_message,
+                "evidence_added": entry.evidence_added,
+            }
+        case RedactionEntry():
+            return base | {"revision": entry.revision, "cause": entry.cause}
+        case RunEntry():
+            budget = entry.budget
+            return base | {
+                "role": entry.role,
+                "label": entry.label,
+                "model_id": entry.model_id,
+                "status": entry.status.value,
+                "failure": entry.failure,
+                "model_calls": entry.model_calls,
+                "seconds": entry.seconds,
+                "revision": entry.revision,
+                "attempt": entry.attempt,
+                "budget": None
+                if budget is None
+                else {
+                    "calls_used": budget.calls_used,
+                    "max_calls": budget.max_calls,
+                    "active_seconds_used": budget.active_seconds_used,
+                    "max_active_seconds": budget.max_active_seconds,
+                },
+            }
+        case PreparationEntry():
+            return base | {"revision": entry.revision, "state": entry.state}
+        case StepEntry():
+            return base | {
+                "ordinal": entry.ordinal,
+                "step_kind": entry.step_kind.value,
+                "origin": entry.origin.value,
+                "state": entry.state.value,
+                "label": entry.label,
+                "label_erased": entry.label_erased,
+                "added_in": entry.added_in,
+                "changed_at": _moment_json(entry.changed_at),
+            }
+        case ReminderEntry():
+            return base | {
+                "reminder": entry.reminder.value,
+                "run_at": _utc_text(entry.run_at),
+                "state": entry.state.value,
+                "revision": entry.revision,
+            }
+        case ActionEntry():
+            return base | {
+                "action_id": entry.action_id,
+                "capability": entry.capability.value,
+                "notice": entry.notice,
+                "origin": entry.origin,
+                "approval_mode": entry.approval_mode.value,
+                "state": entry.state.value,
+                "payload_hash": entry.payload_hash,
+                "revision": entry.revision,
+                "redacted": entry.redacted,
+                "cancel_reason": entry.cancel_reason,
+                "expires_at": _utc_text(entry.expires_at),
+            }
+        case DecisionEntry():
+            return base | {
+                "action_id": entry.action_id,
+                "how": entry.how.value,
+                "channel": None if entry.channel is None else entry.channel.value,
+                "for_this_payload": entry.for_this_payload,
+            }
+        case DispatchEntry():
+            return base | {
+                "action_id": entry.action_id,
+                "attempt": entry.attempt,
+                "outcome": entry.outcome,
+                "failure": entry.failure,
+                "finished_at": _moment_json(entry.finished_at),
+            }
+        case ReceiptEntry():
+            return base | {
+                "action_id": entry.action_id,
+                "capability": entry.capability.value,
+                "phase": entry.phase,
+                "origin": entry.origin,
+                "verifier": entry.verifier,
+            }
+        case ClosureEntry():
+            return base | {
+                "state": entry.state.value,
+                "how": entry.how.value,
+                "action_id": entry.action_id,
+                "capability": None if entry.capability is None else entry.capability.value,
+                "phase": entry.phase,
+            }
+        case ChatReplyEntry():
+            return base | {"interface": entry.interface.value}
+
+
+def trail_to_json(trail: Trail) -> dict[str, object]:
+    """The follow-through trail for scripts and the app's timeline (schema 1), served as
+    `GET /api/v1/tasks/{id}/trail` (decision D7)."""
+    return {
+        "schema": 1,
+        "id": trail.obligation_id,
+        "state": trail.state.value,
+        "kind": trail.kind,
+        "origin": trail.origin,
+        "revision": trail.revision,
+        "complete": trail.complete,
+        "omitted": trail.omitted,
+        "entries": [_entry_json(entry) for entry in trail.entries],
+        "gaps": [{"role": gap.role, "reason": gap.reason} for gap in trail.gaps],
+        "not_recorded": list(trail.not_recorded),
     }
 
 
@@ -429,6 +636,8 @@ class StatusInputs:
     approvals_waiting: int
     approvals_expired: int
     unconfirmed: int = 0
+    # Unknown actions nothing can look up (a Telegram notice, erased content): checked by hand.
+    unconfirmed_by_hand: int = 0
     unconfirmed_obligation: str | None = None
     queued_jobs: int = 0
     running_jobs: int = 0
@@ -453,6 +662,8 @@ class StatusInputs:
     hosted_key: bool | None = None
     hosted_problem: str | None = None
     usage: MonthSummary | None = None
+    # The published development numbers (H6-c): read from package data, never from a model.
+    evidence: EvidenceState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -469,10 +680,66 @@ class StatusView:
     env_path: str | None
     db_path: str
     verdict: Literal["all_good", "healthy", "attention"]
+    evidence_rows: tuple[VRow, ...] = ()
+    evidence: EvidenceState = NOT_RUN
 
     @property
     def attention(self) -> int:
         return len(self.problems)
+
+
+def _evidence_rows(state: EvidenceState) -> tuple[VRow, ...]:
+    """The Evidence block: information only, so a missing or damaged report never turns the
+    verdict into an attention. Every value is the report's own count, laid out by code."""
+    if state.report is None:
+        if state.state == "not_run":
+            return (
+                VRow(
+                    Marker.SKIPPED,
+                    "Evidence",
+                    "not run yet",
+                    kind="info",
+                    area="evidence",
+                    code="not_run",
+                ),
+            )
+        return (
+            VRow(
+                Marker.FAILED,
+                "Evidence",
+                "source_unavailable: the published report cannot be read",
+                kind="info",
+                area="evidence",
+                code="source_unavailable",
+            ),
+        )
+    report = state.report
+    head = VRow(
+        Marker.DONE,
+        "Run",
+        f"commit {report.commit[:12]}, {report.model} ({short_digest(report.model_digest)}), "
+        f"{report.run_date.isoformat()}, {plural(report.runs, 'run')}",
+        kind="info",
+        area="evidence",
+        code="run",
+    )
+    rows = [head]
+    for c in report.conditions:
+        why = f"; not compared: {', '.join(c.unready_reasons)}" if c.unready_reasons else ""
+        rows.append(
+            VRow(
+                Marker.SKIPPED if c.unready_reasons else Marker.DONE,
+                c.condition.value,
+                f"planned {c.planned}, executed {c.executed}, valid {c.valid}; "
+                f"precision {c.detection_precision.shown()}, recall {c.primary_recall.shown()}, "
+                f"policy-valid {c.policy_valid_success.shown()}, "
+                f"no-action {c.no_action_correctness.shown()}{why}",
+                kind="info",
+                area="evidence",
+                code=c.condition.value,
+            )
+        )
+    return tuple(rows)
 
 
 def _fix_commands(*lines: str) -> tuple[str, ...]:
@@ -1074,12 +1341,26 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
             VRow(
                 Marker.ATTENTION,
                 "Approvals",
-                f"{i.unconfirmed} sent but never confirmed (John AI will not retry)",
+                f"{i.unconfirmed} outcome unknown (John AI will not retry)",
                 (f"Check the result yourself, then run {where}",),
-                detail_compact=f"{i.unconfirmed} sent, never confirmed",
+                detail_compact=f"{i.unconfirmed} outcome unknown",
                 fix_compact=(f"Check it yourself: {where}",),
                 area="actions",
                 code="unconfirmed",
+            )
+        )
+    if i.unconfirmed_by_hand:
+        rows.append(
+            VRow(
+                Marker.ATTENTION,
+                "Approvals",
+                f"{i.unconfirmed_by_hand} outcome unknown and cannot be looked up; check by hand"
+                " (John AI will not retry)",
+                ("Check the result yourself",),
+                detail_compact=f"{i.unconfirmed_by_hand} unknown, check by hand",
+                fix_compact=("Check it yourself",),
+                area="actions",
+                code="unconfirmed_by_hand",
             )
         )
     if i.approvals_waiting:
@@ -1095,7 +1376,7 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
                 code="approval_waiting",
             )
         )
-    elif not i.unconfirmed:
+    elif not i.unconfirmed and not i.unconfirmed_by_hand:
         expired = f", {i.approvals_expired} {EXPIRY_NOTE}" if i.approvals_expired else ""
         rows.append(
             VRow(Marker.DONE, "Approvals", "none waiting" + expired, kind="info", area="actions")
@@ -1207,10 +1488,13 @@ def build_status_view(
             "proposed": i.proposed_tasks,
             "approvals": i.approvals_waiting,
             "unconfirmed": i.unconfirmed,
+            "unconfirmed_by_hand": i.unconfirmed_by_hand,
         },
         env_path=i.env_path,
         db_path=i.db_path,
         verdict=verdict,
+        evidence_rows=() if i.evidence is None else _evidence_rows(i.evidence),
+        evidence=NOT_RUN if i.evidence is None else i.evidence,
     )
 
 
@@ -1284,6 +1568,7 @@ def status_to_json(view: StatusView) -> dict[str, object]:
         "problems": [entry(r) for r in view.problems],
         "decisions": [entry(r) for r in view.decisions],
         "tasks": view.tasks,
+        "evidence": evidence_to_json(view.evidence),
     }
 
 
@@ -1428,8 +1713,8 @@ def gather_status_inputs(
         ):
             providers[row["connection_id"]] = row["provider"]
         unconfirmed = conn.execute(
-            "SELECT obligation_id FROM actions WHERE owner_id = ? AND state = ?"
-            " ORDER BY updated_at, action_id",
+            "SELECT obligation_id FROM actions WHERE owner_id = ? AND state = ?"  # noqa: S608 - fixed fragment
+            f" AND NOT {UNCHECKABLE_ACTION_SQL} ORDER BY updated_at, action_id",
             (ctx.owner_id, ActionState.UNKNOWN.value),
         ).fetchall()
     health = runtime.lines
@@ -1474,6 +1759,7 @@ def gather_status_inputs(
         approvals_waiting=snapshot.awaiting_approval,
         approvals_expired=snapshot.expired_approvals,
         unconfirmed=len(unconfirmed),
+        unconfirmed_by_hand=snapshot.unknown_by_hand,
         unconfirmed_obligation=next(
             (r["obligation_id"] for r in unconfirmed if r["obligation_id"]), None
         ),
@@ -1493,6 +1779,7 @@ def gather_status_inputs(
         claude_model=settings.claude_model if hosted else "",
         hosted_key=hosted_key if hosted else None,
         hosted_problem=hosted_model_problem(settings.claude_model) if hosted else None,
+        evidence=load_evidence(),
         usage=month_summary(
             settings.data_dir, VirtualClock(now), settings.claude_monthly_budget_usd_cents
         )
@@ -1563,7 +1850,15 @@ def build_banner_view(i: StatusInputs) -> BannerView:
         rows.append(
             BannerRow(
                 Marker.ATTENTION,
-                plural(i.unconfirmed, "action") + " sent, never confirmed",
+                plural(i.unconfirmed, "action") + " with outcome unknown",
+                fix="`/inbox`",
+            )
+        )
+    if i.unconfirmed_by_hand:
+        rows.append(
+            BannerRow(
+                Marker.ATTENTION,
+                plural(i.unconfirmed_by_hand, "action") + " unknown, check by hand",
                 fix="`/inbox`",
             )
         )

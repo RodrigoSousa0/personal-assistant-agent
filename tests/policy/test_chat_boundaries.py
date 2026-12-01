@@ -58,6 +58,7 @@ CHAT_MODULES = (
     "ops/ask_compose.py",
     "ops/move_planner.py",
     "channel/confirmations.py",
+    "cli/harness_client.py",  # H2a: the terminal's client of the app API
     "channel/tap_handler.py",
     "channel/button_tap.py",
     "channel/reply_context.py",
@@ -69,11 +70,20 @@ CHAT_MODULES = (
     "channel/inbound.py",
     "channel/owner_router.py",
     "channel/bare_commands.py",
+    "channel/api_lines.py",  # H1a: the structural secret-shape check and the router-read line kind
+    "appserver/chat.py",  # H1a: the chat routes; lines are read through api_lines
     "cli/ask.py",
     "cli/lazy_ask.py",
     "cli/local_channel.py",
     "memory/notes.py",
     "skills/listing.py",
+    "action_workflows/chat_hooks.py",  # AD-35: the pack lines the model reads
+    "action_workflows/commands_service.py",  # AD-35: `/workflows`, owner-facing words by code
+    "action_workflows/tracing.py",  # D7.6b: binding classes from structure, never wording
+    "action_workflows/trace_hooks.py",
+    "action_workflows/admission.py",
+    "action_workflows/distil.py",
+    "action_workflows/draft.py",  # the prompts of the namer and the labeller
 )
 # Modules that parse the slash-command grammar with patterns: the only wording-free "language" the
 # owner writes to code. They may import `re`, and every pattern they compile must start with `/`.
@@ -172,7 +182,13 @@ CODE_VOCABULARY = {
 }
 TOKEN_NAMES = {"token_id", "nonce", "payload_hash", "nonce_hash"}
 # These two modules put text in front of the model; the tools (chat_tools) alone hold the token.
-MODEL_FACING = ("agents/chat.py", "agents/chat_context.py", "agents/chat_state.py")
+MODEL_FACING = (
+    "agents/chat.py",
+    "agents/chat_context.py",
+    "agents/chat_state.py",
+    "action_workflows/chat_hooks.py",
+    "action_workflows/draft.py",
+)
 
 
 def tree_of(module: str) -> ast.Module:
@@ -447,3 +463,34 @@ def test_the_old_routing_names_are_found_in_every_shape() -> None:
         "detect_language",
         "plain_action",
     }
+
+
+def test_notes_are_touched_from_one_helper_that_checks_the_turns_limits() -> None:
+    """AD-38 N1: a read-only (`lan`) turn writes nothing, so no tool may touch notes on its own.
+    Every `<x>.notes.touch(...)` in the source is inside `touch_notes`, which checks
+    `limits.writes` (and that edits are on) before it writes."""
+    found: list[tuple[str, str]] = []
+    for path in sorted(PA.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions: dict[int, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                for child in ast.walk(node):
+                    functions[id(child)] = node.name
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "touch"
+                and isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr == "notes"
+            ):
+                found.append((path.relative_to(PA).as_posix(), functions.get(id(node), "")))
+    assert found == [("agents/chat_tools.py", "touch_notes")], found
+    helper = next(
+        n
+        for n in ast.walk(tree_of("agents/chat_tools.py"))
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "touch_notes"
+    )
+    checked = {a.attr for a in ast.walk(helper) if isinstance(a, ast.Attribute)}
+    assert {"edits_enabled", "limits", "writes"} <= checked

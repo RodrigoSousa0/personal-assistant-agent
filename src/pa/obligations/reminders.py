@@ -11,7 +11,7 @@ import re
 import sqlite3
 import unicodedata
 import zoneinfo
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 
@@ -34,6 +34,7 @@ from pa.db.codec import from_text, to_text
 from pa.db.jobs import JobRepository
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
+from pa.memory.evidence import require_owner_channel
 from pa.memory.temporal_resolve import (
     ANCHOR_EARLIEST,
     ANCHOR_LATEST,
@@ -41,6 +42,7 @@ from pa.memory.temporal_resolve import (
     Reason,
     ResolvedPrecision,
     ResolvedTime,
+    due_window,
     resolve_time,
 )
 
@@ -540,3 +542,345 @@ def carry_snoozes(
                 to_text(snooze.run_at),
             ),
         )
+
+
+# --- /remind, /wait and the follow-up (AD-37 section 2) ---------------------------------------
+# Three more finite jobs of the same kind, told apart by the plain prefix of their dedupe key (the
+# reminder worker reads the prefix, so a hashed key could not be used): the owner's `/remind`, and
+# the one follow-up of a task that waits for someone else. Each is derived from one owner message
+# or one revision, and nothing reschedules itself (H-3). A pending one outlives a revision the way
+# a snooze does: carried to the new revision while it is still ahead and before the due ends.
+
+REMIND_KEY_PREFIX = "remind:"
+FOLLOW_UP_KEY_PREFIX = "follow_up:"
+MAX_PENDING_REMINDS = 5
+FOLLOW_UP_DAYS = 3
+
+
+def is_waiting_job(dedupe_key: str) -> bool:
+    """Whether a reminder job is one a task that waits for someone else may still deliver: its
+    follow-up, or a reminder the owner asked for. Every other reminder is the normal derived or
+    snoozed one, and a waiting task delivers none of those."""
+    return dedupe_key.startswith((FOLLOW_UP_KEY_PREFIX, REMIND_KEY_PREFIX))
+
+
+def is_follow_up_job(dedupe_key: str) -> bool:
+    return dedupe_key.startswith(FOLLOW_UP_KEY_PREFIX)
+
+
+def due_has_passed(due: TimeWindow, now: datetime) -> bool:
+    """Whether a certain, dated due is already over: its instant is at or before `now`, or its
+    last day has ended. An uncertain or undated due is never over (it names no moment)."""
+    anchor = _due_anchor(due, zoneinfo.ZoneInfo(OWNER_TIMEZONE))
+    if anchor is None:
+        return False
+    day, point = anchor
+    end = point or datetime.combine(
+        day + timedelta(days=1), time.min, tzinfo=zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+    ).astimezone(UTC)
+    return end <= ensure_utc(now)
+
+
+def due_day(due: TimeWindow) -> date | None:
+    """The day a certain, dated due falls on; None when the due is uncertain or names no date."""
+    anchor = _due_anchor(due, zoneinfo.ZoneInfo(OWNER_TIMEZONE))
+    return None if anchor is None else anchor[0]
+
+
+def follow_up_time(now: datetime, due: TimeWindow, asked: datetime | None) -> datetime:
+    """When a waiting task asks the owner whether it is still waiting: the time they gave, else
+    three days after `now` at the digest hour, and never later than the due's own reminder when
+    the due is certain (a task is not left waiting silently past its date). Always after `now`
+    when `asked` is, because the due's reminder is."""
+    zone = zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+    moment = ensure_utc(now)
+    if asked is None:
+        day = moment.astimezone(zone).date() + timedelta(days=FOLLOW_UP_DAYS)
+        midnight = datetime.combine(day, time.min, tzinfo=zone).astimezone(UTC)
+        chosen = next_digest_time(midnight - timedelta(seconds=1), zone)
+    else:
+        chosen = ensure_utc(asked)
+    if _due_anchor(due, zone) is not None:
+        chosen = min(chosen, reminder_time(moment, due, zone))
+    return chosen
+
+
+def follow_up_key(obligation: Obligation) -> str:
+    return f"{FOLLOW_UP_KEY_PREFIX}{obligation.obligation_id}:r{obligation.revision}"
+
+
+def write_follow_up(
+    conn: sqlite3.Connection, obligation: Obligation, run_at: datetime, now: datetime
+) -> None:
+    """The one follow-up job of this revision of a waiting task."""
+    JobRepository.insert_job(
+        conn,
+        Job(
+            job_id=JobId(new_id("job")),
+            owner_id=obligation.owner_id,
+            kind=JobKind.OBLIGATION_REMINDER,
+            dedupe_key=follow_up_key(obligation),
+            run_at=run_at,
+            state=JobState.PENDING,
+            obligation_id=obligation.obligation_id,
+            obligation_revision=obligation.revision,
+            created_at=ensure_utc(now),
+        ),
+    )
+
+
+def _pending_with_prefix(
+    conn: sqlite3.Connection, obligation: Obligation, prefix: str
+) -> tuple[PendingSnooze, ...]:
+    """The task's pending jobs under `prefix` of an older revision than `obligation`'s."""
+    found = conn.execute(
+        "SELECT dedupe_key, run_at FROM jobs WHERE owner_id = ? AND obligation_id = ?"
+        " AND kind = ? AND state IN (?, ?) AND obligation_revision <> ?"
+        " AND substr(dedupe_key, 1, ?) = ?",
+        (
+            obligation.owner_id,
+            obligation.obligation_id,
+            JobKind.OBLIGATION_REMINDER.value,
+            JobState.PENDING.value,
+            JobState.LEASED.value,
+            obligation.revision,
+            len(prefix),
+            prefix,
+        ),
+    ).fetchall()
+    return tuple(PendingSnooze(row["dedupe_key"], from_text(row["run_at"])) for row in found)
+
+
+def pending_reminds(conn: sqlite3.Connection, obligation: Obligation) -> tuple[PendingSnooze, ...]:
+    """The task's pending `/remind` jobs of an older revision than `obligation`'s."""
+    return _pending_with_prefix(conn, obligation, f"{REMIND_KEY_PREFIX}{obligation.obligation_id}:")
+
+
+def pending_follow_ups(
+    conn: sqlite3.Connection, obligation: Obligation
+) -> tuple[PendingSnooze, ...]:
+    """The task's pending follow-up of an older revision than `obligation`'s."""
+    return _pending_with_prefix(
+        conn, obligation, f"{FOLLOW_UP_KEY_PREFIX}{obligation.obligation_id}:"
+    )
+
+
+def carry_reminds(
+    conn: sqlite3.Connection,
+    obligation: Obligation,
+    carried: tuple[PendingSnooze, ...],
+    now: datetime,
+) -> None:
+    """Re-create the `/remind` jobs that still make sense for the new revision. Unlike a snooze it
+    cancels nothing of the new revision: a `/remind` is one more reminder, never a replacement."""
+    for remind in carried:
+        if not snooze_survives(remind.run_at, obligation.due, now):
+            continue
+        base = remind.dedupe_key.split(_CARRIED)[0]
+        JobRepository.insert_job(
+            conn,
+            Job(
+                job_id=JobId(new_id("job")),
+                owner_id=obligation.owner_id,
+                kind=JobKind.OBLIGATION_REMINDER,
+                dedupe_key=f"{base}{_CARRIED}{obligation.revision}",
+                run_at=remind.run_at,
+                state=JobState.PENDING,
+                obligation_id=obligation.obligation_id,
+                obligation_revision=obligation.revision,
+                created_at=ensure_utc(now),
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RemindResult:
+    run_at: datetime
+    # False when this very message had already added the reminder (a replay): nothing changed.
+    applied: bool
+
+
+def add_reminder(
+    store: Store,
+    ctx: TrustedContext,
+    obligation_id: str,
+    *,
+    expected_revision: int,
+    run_at: datetime,
+    receipt_key: str,
+    now: datetime,
+) -> RemindResult:
+    """`/remind`: one more reminder job at exactly `run_at`, pinned to the task's current revision.
+
+    It cancels nothing and writes no event, so the task's revision, its approvals and its other
+    reminders stay as they are (the same reason `/snooze` writes none). It works for an active task
+    and for one that waits for someone else. At most five are pending at a time (`rate_limited`
+    for a sixth, nothing written); a job that has fired no longer counts. The key names the
+    transport message, so a replay finds the job and changes nothing."""
+    require_owner_channel(ctx)
+    key = f"{REMIND_KEY_PREFIX}{obligation_id}:{receipt_key}"
+    own_prefix = f"{REMIND_KEY_PREFIX}{obligation_id}:"
+    with store.writer.transaction() as conn:
+        current = ObligationRepository.get(conn, ctx.owner_id, obligation_id)
+        if current is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown obligation")
+        if current.state not in {ObligationState.ACTIVE, ObligationState.WAITING_EXTERNAL}:
+            raise PaError(ErrorCategory.INVALID_INPUT, "only an open task can be reminded of")
+        if current.revision != expected_revision:
+            raise PaError(ErrorCategory.STALE_REVISION, "the task changed since it was read")
+        replay = conn.execute(
+            "SELECT 1 FROM jobs WHERE owner_id = ? AND dedupe_key = ?", (ctx.owner_id, key)
+        ).fetchone()
+        if replay is not None:
+            return RemindResult(run_at, applied=False)
+        pending = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE owner_id = ? AND obligation_id = ? AND kind = ?"
+            " AND state IN (?, ?) AND substr(dedupe_key, 1, ?) = ?",
+            (
+                ctx.owner_id,
+                obligation_id,
+                JobKind.OBLIGATION_REMINDER.value,
+                JobState.PENDING.value,
+                JobState.LEASED.value,
+                len(own_prefix),
+                own_prefix,
+            ),
+        ).fetchone()[0]
+        if pending >= MAX_PENDING_REMINDS:
+            raise PaError(ErrorCategory.RATE_LIMITED, "a task has at most five reminders waiting")
+        if ensure_utc(run_at) <= ensure_utc(now):
+            raise PaError(ErrorCategory.INVALID_INPUT, "a reminder is for a time that has not come")
+        JobRepository.insert_job(
+            conn,
+            Job(
+                job_id=JobId(new_id("job")),
+                owner_id=ctx.owner_id,
+                kind=JobKind.OBLIGATION_REMINDER,
+                dedupe_key=key,
+                run_at=run_at,
+                state=JobState.PENDING,
+                obligation_id=current.obligation_id,
+                obligation_revision=current.revision,
+                created_at=ensure_utc(now),
+            ),
+        )
+    return RemindResult(run_at, applied=True)
+
+
+# --- /due: the owner's words as the task's due -------------------------------------------------
+
+
+def resolve_owner_words(text: str, sent_at: datetime) -> ResolvedTime:
+    """The deterministic resolver (D4.10) on the owner's own words, from the message's own time.
+
+    The writer is the owner, in Brussels: "10:00" is the 24-hour clock, and "for 1 hour" is a
+    length, not a second time (both opt-ins; triage leaves them off). The one reader of the owner's
+    chat task creation and of `/due`."""
+    return resolve_time(
+        text.strip(),
+        _anchor(sent_at),
+        owner_zone=OWNER_TIMEZONE,
+        assume_24h=True,
+        skip_duration=True,
+    )
+
+
+def _only_deadline_words_left(text: str, resolved: ResolvedTime, sent: datetime) -> bool:
+    """Whether the only words the reader did not use are the ones that make the phrase a deadline
+    ("by friday", "até sexta"). The resolver sets `deadline` and leaves its marker word in the
+    text; which words those are is the resolver's own vocabulary, so it is asked, not copied: a
+    leftover word is a marker when reading the text without it gives the same moment and no
+    deadline. A phrase with any other leftover word is not read."""
+    if not resolved.deadline or not resolved.parts:
+        return False
+    rest = list(unicodedata.normalize("NFC", text))
+    for part in resolved.parts:
+        for index in range(part.start, min(part.end, len(rest))):
+            rest[index] = " "
+    leftover = "".join(rest)
+    for word in _WORDS.finditer(leftover.casefold()):
+        if word.group() in _CONNECTORS:
+            continue
+        without = unicodedata.normalize("NFC", text)
+        without = f"{without[: word.start()]} {without[word.end() :]}"
+        other = resolve_owner_words(" ".join(without.split()), sent)
+        if not (
+            other.resolved
+            and not other.deadline
+            and other.start == resolved.start
+            and other.due_at == resolved.due_at
+        ):
+            return False
+    return True
+
+
+@dataclass(frozen=True, slots=True)
+class DueOutcome:
+    """Exactly one of the two is set: the due to store, or what stops it."""
+
+    window: TimeWindow | None = None
+    problem: SnoozeProblem | None = None
+
+
+def _no_due(problem: SnoozeProblem) -> DueOutcome:
+    return DueOutcome(problem=problem)
+
+
+def due_target(when: str, *, sent_at: datetime, now: datetime) -> DueOutcome:
+    """The due the owner's words `when` name, or the one thing in the way.
+
+    Read against the message's own time `sent_at` in Brussels, never `now`, as `snooze_target`
+    reads: "friday 10:00" sent on a Thursday night and handled on Monday is the Friday that has
+    gone, and is refused, not moved to the next one. Only a certain reading is used: the hour that
+    happens twice on 25 October 2026 is asked unless the owner adds `CEST` or `CET`, the hour that
+    does not exist, a phrase the resolver marks uncertain and words it did not use are refused. A
+    day alone stays a day (date-only), an instant an instant, and "by friday" sets the end of the
+    task's window, as triage does. A due already past is refused."""
+    sent = ensure_utc(sent_at)
+    current = ensure_utc(now)
+    if not ANCHOR_EARLIEST <= sent <= ANCHOR_LATEST:
+        return _no_due(SnoozeProblem.UNREADABLE)
+    text = " ".join(when.split())
+    if not text or len(text) > MAX_QUOTE_CHARS:
+        return _no_due(SnoozeProblem.UNREADABLE)
+    zone = zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+    zone_word: str | None = None
+    word = _ZONE_WORD.fullmatch(text)
+    if word is not None:
+        text, zone_word = word["rest"], word["zone"].upper()
+    resolved = resolve_owner_words(text, sent)
+    if not resolved.resolved and Reason.TIME_WITHOUT_DATE in resolved.reasons:
+        found = _clock_only(text, sent) if _BARE_CLOCK.fullmatch(text) else None
+        if found is None:
+            return _no_due(SnoozeProblem.UNREADABLE)
+        resolved, text = found
+    if not resolved.resolved or not (
+        _all_words_used(text, resolved) or _only_deadline_words_left(text, resolved, sent)
+    ):
+        return _no_due(SnoozeProblem.UNREADABLE)
+    reasons = set(resolved.reasons)
+    if Reason.PAST_DATE in reasons:
+        return _no_due(SnoozeProblem.PAST)
+    if zone_word is not None and Reason.REPEATED_HOUR not in reasons:
+        return _no_due(SnoozeProblem.UNREADABLE)  # a zone word on a time that is not repeated
+    if Reason.SKIPPED_HOUR in reasons:
+        return _no_due(SnoozeProblem.SKIPPED_HOUR)
+    if Reason.REPEATED_HOUR in reasons:
+        if zone_word is None:
+            return _no_due(SnoozeProblem.REPEATED_HOUR)
+        picked = _pick_occurrence(resolved, zone, zone_word)
+        if picked is None:
+            return _no_due(SnoozeProblem.UNREADABLE)
+        resolved = replace(resolved, start=picked, end=picked, due_at=picked, reasons=())
+        reasons.discard(Reason.REPEATED_HOUR)
+    if reasons or resolved.precision is ResolvedPrecision.WINDOW:
+        return _no_due(SnoozeProblem.AMBIGUOUS)
+    try:
+        if resolved.due_at is None or resolved.due_at <= current:
+            return _no_due(SnoozeProblem.PAST)  # an instant that has gone, or a day that ended
+        window = due_window(resolved, "", deadline=resolved.deadline).model_copy(
+            update={"label": None}
+        )
+    except (OverflowError, ValueError):
+        return _no_due(SnoozeProblem.UNREADABLE)
+    return DueOutcome(window=window)

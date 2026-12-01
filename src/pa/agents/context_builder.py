@@ -407,7 +407,10 @@ class ContextBuilder:
 
     def _facts(self, ctx: TrustedContext, request: ContextRequest) -> tuple[FactContext, ...]:
         service = FactService(self._store, self._clock)
-        slots = [self._fact_slot(service, ctx, request, query) for query in request.fact_queries]
+        slots = [
+            self._fact_slot(service, ctx, request, query, degrade=True)
+            for query in request.fact_queries
+        ]
         slots.extend(self._memory_slots(service, ctx, request, slots))
         # Initial slots do not exhaust an entity's other requested predicates. Only
         # deduplicate targets here; the slot set below handles subject/predicate repeats.
@@ -505,21 +508,37 @@ class ContextBuilder:
         query: FactQuery,
         *,
         from_relation: bool = False,
+        degrade: bool = False,
     ) -> FactContext:
+        """One slot's context. With `degrade`, a slot the fact service refuses as over its
+        mutation or byte limit becomes an empty, truncated, uncertain slot ("may exist") instead
+        of failing the whole build: a shared slot (the owner's candidate dates) grows with every
+        dated mail and must not take every preparation down. The other paths keep raising."""
         owner_scope = query.predicate in OWNER_SCOPE_PREDICATES and bool(self._owner_connections)
         if owner_scope:
             extra = tuple(c for c in self._owner_connections if c not in request.connection_ids)
             request = request.model_copy(
                 update={"connection_ids": (*request.connection_ids, *extra)[:8]}
             )
-        result = service.query(
-            ctx,
-            query.subject_id,
-            query.predicate,
-            valid_at=request.valid_at,
-            known_at=request.cutoff,
-            connection_ids=request.connection_ids,
-        )
+        try:
+            result = service.query(
+                ctx,
+                query.subject_id,
+                query.predicate,
+                valid_at=request.valid_at,
+                known_at=request.cutoff,
+                connection_ids=request.connection_ids,
+            )
+        except PaError as exc:
+            if not degrade or exc.category is not ErrorCategory.BUDGET_EXHAUSTED:
+                raise
+            return FactContext(
+                subject_id=query.subject_id,
+                predicate=query.predicate,
+                status=FactQueryStatus.UNCERTAIN,
+                from_relation=from_relation,
+                truncated=True,
+            )
         if owner_scope:
             # Beyond the trigger's own connection only the owner's word counts.
             result = result.model_copy(

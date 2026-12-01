@@ -208,6 +208,8 @@ class ChatSkillIndex:
 
     lines: tuple[str, ...]
     any_tainted: bool
+    # The lines of the skills not written in a tainted turn: what the chat prompt lists (D4.20).
+    clean_lines: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1096,31 +1098,53 @@ class SkillRegistry:
         return ChatSkillWrite(_chat_skill(row), created=held is None)
 
     def remove_chat_skill(self, ctx: TrustedContext, name: str, *, turn_id: str) -> ChatSkill:
-        """Remove a chat skill on the owner's say-so. The history keeps the text it had until
-        the skill's source is erased or the history is pruned."""
+        """Remove a chat skill on the owner's say-so. The history keeps who, when and the
+        operation, never the text (OD-3), and the removal is listed in the deletion manifest first,
+        so a restored backup loses the skill again."""
         require_owner_channel(ctx)
         stamp = ensure_utc(self.clock.now())
+        with self.store.db.reader() as conn:
+            seen = conn.execute(
+                "SELECT skill_id FROM chat_skills WHERE owner_id = ? AND name = ?",
+                (ctx.owner_id, name),
+            ).fetchone()
+        if seen is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
+        # Write-ahead: the line is appended before the transaction, so an append that fails for
+        # any reason raises and nothing changes; a transaction that fails after it leaves a
+        # listed skill that still exists, which a restore removes and a retry records once.
+        manifest = self.store.deletion_manifest
+        if manifest is not None:
+            manifest.record_chat_skill_removed(ctx.owner_id, seen["skill_id"], stamp)
         with self.store.writer.transaction() as conn:
+            # By ID, not by name: the line listed this skill, and a skill removed and written
+            # again under the same name is another skill that must survive.
             held = conn.execute(
-                "SELECT * FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
+                "SELECT * FROM chat_skills WHERE owner_id = ? AND skill_id = ?",
+                (ctx.owner_id, seen["skill_id"]),
             ).fetchone()
             if held is None:
-                raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
+                raise PaError(ErrorCategory.STALE_REVISION, "the skill changed; try again")
             conn.execute(
-                "DELETE FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
+                "DELETE FROM chat_skills WHERE owner_id = ? AND skill_id = ?",
+                (ctx.owner_id, held["skill_id"]),
+            )
+            # Scrub (OD-3): history keeps who, when and the operation, not the text, in the new
+            # row and in every older row of this skill.
+            conn.execute(
+                "UPDATE chat_skill_history SET before_description = NULL, before_body = NULL,"
+                " after_description = NULL, after_body = NULL WHERE owner_id = ? AND skill_id = ?",
+                (ctx.owner_id, held["skill_id"]),
             )
             conn.execute(
                 "INSERT INTO chat_skill_history (owner_id, skill_id, name, op, version,"
-                " before_hash, before_description, before_body, at, turn_id)"
-                " VALUES (?, ?, ?, 'remove', ?, ?, ?, ?, ?, ?)",
+                " before_hash, at, turn_id) VALUES (?, ?, ?, 'remove', ?, ?, ?, ?)",
                 (
                     ctx.owner_id,
                     held["skill_id"],
-                    name,
+                    held["name"],
                     held["version"],
                     held["content_hash"],
-                    held["description"],
-                    held["body"],
                     to_text(stamp),
                     turn_id,
                 ),
@@ -1136,6 +1160,11 @@ class SkillRegistry:
         return ChatSkillIndex(
             lines=tuple(f"{skill.name}: {skill.description}" for skill in skills),
             any_tainted=any(skill.written_in_tainted_turn for skill in skills),
+            clean_lines=tuple(
+                f"{skill.name}: {skill.description}"
+                for skill in skills
+                if not skill.written_in_tainted_turn
+            ),
         )
 
     def chat_skills(self, ctx: TrustedContext) -> tuple[ChatSkill, ...]:

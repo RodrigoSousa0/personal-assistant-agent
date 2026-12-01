@@ -20,8 +20,8 @@ them as a `y/N` prompt after the reply (`CliAsk.confirm_pending`).
 
 **One process runs the model at a time.** `Supervisor.model_lock` is in-process only, so this
 module takes two locks of its own. While `pa run` holds the instance lock no model is called
-here: the owner is told to ask on Telegram or to stop `john run`. Two `john` sessions share an OS
-file lock in the data directory, held only around the model call.
+here: the terminal asks `john run` through its app API instead (`pa.cli.harness_client`, H2a).
+Two `john` sessions share an OS file lock in the data directory, held only around the model call.
 
 **A terminal question is never left for `pa run`.** The supervisor's ask step ignores this chat
 (`CLI_CHAT_ID`), and any failure after a question was stored gives it the fixed "unreliable" reply,
@@ -40,10 +40,13 @@ from pathlib import Path
 from pa.agents.chat import ChatAgent, compose_text, fallback
 from pa.agents.hosted_wait import FALLBACK_KEY, HostedWait
 from pa.agents.role_tools import ChatBudget
-from pa.channel.confirmations import ConfirmationPort, ConfirmationRequest
+from pa.channel.confirmations import CliConfirmations, ConfirmationPort, ConfirmationRequest
+from pa.channel.edit_confirm import HeldEdit
 from pa.channel.inbound import ASK_WINDOW
+from pa.channel.result_lines import not_done
 from pa.channel.transport_language import cli_language
-from pa.cli.lazy_ask import MODEL_LOCK_NAME, RUNNING_LINE, SESSION_BUSY_LINE, LazyCliAsk
+from pa.cli.harness_client import not_listening
+from pa.cli.lazy_ask import MODEL_LOCK_NAME, SESSION_BUSY_LINE, LazyCliAsk
 from pa.cli.reply import Reply, split_reply
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, EpisodeId, new_id
@@ -57,7 +60,7 @@ from pa.ops.run_status import lock_is_held
 from pa.ops.runtime import AskDeps
 from pa.web.commands import SitesService
 
-__all__ = ["CLI_CHAT_ID", "RUNNING_LINE", "SESSION_BUSY_LINE", "CliAsk", "LazyCliAsk"]
+__all__ = ["CLI_CHAT_ID", "SESSION_BUSY_LINE", "CliAsk", "LazyCliAsk"]
 
 
 async def _inline[T](fn: Callable[[], T]) -> T:
@@ -104,6 +107,8 @@ class CliAsk:
         # Confirmations the last reply asked for. The session puts them to the owner as a y/N
         # prompt after it has shown the reply (`confirm_pending`); the model never sees them.
         self.pending: tuple[ConfirmationRequest, ...] = ()
+        # Task and note changes of a tainted turn (D4.20), asked the same way after the reply.
+        self.pending_edits: tuple[HeldEdit, ...] = ()
 
     def close(self) -> None:
         try:
@@ -130,7 +135,7 @@ class CliAsk:
         if len(text.strip()) > MAX_TURN_CHARS:
             return fallback("too_long", language)
         if lock_is_held(self._db):
-            return RUNNING_LINE  # `pa run` owns the model; it is not run beside it
+            raise not_listening()  # backstop: `pa run` owns the model, a question goes to its API
         if not self._admit(now):
             return fallback("rate", language)
         try:
@@ -148,10 +153,17 @@ class CliAsk:
         after it has printed the reply, so the owner reads what is asked before the prompt. Each
         request is put once: `pending` is cleared first."""
         requests, self.pending = self.pending, ()
+        edits, self.pending_edits = self.pending_edits, ()
         port = self._confirmations
-        if port is None:
-            return []
-        return [port.present(request).line for request in requests]
+        lines: list[str] = [] if port is None else [port.present(req).line for req in requests]
+        if isinstance(port, CliConfirmations):
+            lines.extend(port.present_edit(edit).line for edit in edits)
+        else:
+            # The reply already said a tap is needed. With no terminal prompt to ask on, each held
+            # change ends with the typed `Not done` line, as on Telegram without a book (D4.20).
+            missing = not_done(ErrorCategory.SOURCE_UNAVAILABLE.value, self._language)
+            lines.extend(missing for _ in edits)
+        return lines
 
     # --- the chat agent ---------------------------------------------------------------------
 
@@ -181,6 +193,7 @@ class CliAsk:
     ) -> str:
         deps = self._deps
         self.pending = ()
+        self.pending_edits = ()
         turn = deps.log.record_owner_message(
             self._ctx,
             connection_id=self._connection,
@@ -228,6 +241,7 @@ class CliAsk:
                 deps.log.erase_reply(self._ctx, turn)
         except Exception:  # a store fault after the effects: show what was done
             self.pending = result.confirmations
+            self.pending_edits = result.edits
             lines = "\n".join(result.state.effects) if result.state is not None else ""
             return compose_text(
                 fallback("unreliable", self._language), [lines] if lines else [], ""
@@ -237,6 +251,7 @@ class CliAsk:
         if not live:
             return fallback("empty", self._language)
         self.pending = result.confirmations
+        self.pending_edits = result.edits
         return reply
 
     def _admit(self, now: datetime) -> bool:

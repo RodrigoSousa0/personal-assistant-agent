@@ -1,0 +1,33 @@
+<!-- @dsCard group="Navigation" height=330 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steps — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <div class="hy-glass hy-pad hy-stack hy-grow" style="gap:var(--space-6)">
+    <div class="hy-stack">
+      <div class="hy-card__head"><p class="hy-title">yolo11s-batteries-v6</p><span class="hy-badge hy-badge--info">Running</span></div>
+      <ol class="hy-steps" aria-label="Pipeline progress">
+        <li class="hy-steps__step is-done"><div class="hy-steps__bar"><i></i></div><p class="hy-steps__name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/> <path d="m16 9-5.5 5.5L8 12"/></svg>Prepare data</p><p class="hy-meta">2,140 images, 4 min</p></li>
+        <li class="hy-steps__step" aria-current="step"><div class="hy-steps__bar"><i style="--hy-value:.62"></i></div><p class="hy-steps__name"><span class="hy-spin" style="display:grid;color:var(--info)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg></span>Train</p><p class="hy-meta">Epoch 62 of 100</p></li>
+        <li class="hy-steps__step is-todo"><div class="hy-steps__bar"><i></i></div><p class="hy-steps__name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/></svg>Evaluate</p><p class="hy-meta">About 6 min</p></li>
+        <li class="hy-steps__step is-todo"><div class="hy-steps__bar"><i></i></div><p class="hy-steps__name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/></svg>Export</p><p class="hy-meta">ONNX, about 1 min</p></li>
+      </ol>
+    </div>
+    <div class="hy-stack">
+      <div class="hy-card__head"><p class="hy-title">yolo11n-pruned-40</p><span class="hy-badge hy-badge--danger">Failed</span></div>
+      <ol class="hy-steps" aria-label="Pipeline progress">
+        <li class="hy-steps__step is-done"><div class="hy-steps__bar"><i></i></div><p class="hy-steps__name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/> <path d="m16 9-5.5 5.5L8 12"/></svg>Prepare data</p><p class="hy-meta">1,840 images, 3 min</p></li>
+        <li class="hy-steps__step is-failed"><div class="hy-steps__bar"><i></i></div><p class="hy-steps__name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/> <path d="m15 9-6 6"/> <path d="m9 9 6 6"/></svg>Train</p><p class="hy-meta">Out of memory at epoch 3</p></li>
+        <li class="hy-steps__step is-todo"><div class="hy-steps__bar"><i></i></div><p class="hy-steps__name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/></svg>Evaluate</p><p class="hy-meta">Skipped</p></li>
+        <li class="hy-steps__step is-todo"><div class="hy-steps__bar"><i></i></div><p class="hy-steps__name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/></svg>Export</p><p class="hy-meta">Skipped</p></li>
+      </ol>
+    </div>
+  </div>
+</body>
+</html>

@@ -69,10 +69,6 @@ def fixture_role_model() -> FunctionModel:
     def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         names = {tool.name for tool in info.function_tools}
         returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
-        if "ask_specialist" in names:
-            if any(p.tool_name == "ask_specialist" for p in returns):
-                return ModelResponse(parts=[TextPart("Preparation delegated.")])
-            return ModelResponse(parts=[ToolCallPart("ask_specialist", {}, "handoff")])
         if not returns:
             return ModelResponse(parts=[ToolCallPart(name, {}, name) for name in sorted(names)])
         content: Any = next(p.content for p in returns if p.tool_name == "current_context")
@@ -364,8 +360,7 @@ async def run_d5_demo(path: Path | None = None, model: Model | None = None) -> d
             "repair_state": second.result.repair.state.value if second.result.repair else None,
             "mcp_protocol": second.trace.protocol_version,
             "mcp_calls": second.trace.called_tools,
-            "separate_specialist": second.trace.specialist_calls > 0
-            and second.trace.orchestrator_calls > 0,
+            "separate_specialist": second.trace.specialist_calls > 0,
             "replay_no_new_inference": replay == second,
             "episode_calls": [first.trace.budget.calls_used, second.trace.budget.calls_used],
         }

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from pydantic_ai import Agent
@@ -139,6 +139,7 @@ def test_the_core_schemas_stay_at_the_ceiling_that_forced_progressive_disclosure
     """The point of the skill: the 11 core tools are 1,997 of the 2,000 tokens, so a twelfth could
     not be added to them. Measured, not assumed."""
     assert 1_900 <= schema_tokens(tool_definitions()) <= SCHEMA_BUDGET
+    assert schema_tokens(tool_definitions()) == SCHEMA_BUDGET  # H1a adds nothing (AD-38)
 
 
 @pytest.mark.parametrize("skill", shipped_skills(), ids=lambda s: s.name)
@@ -174,18 +175,101 @@ def test_the_template_keeps_memory_and_skills_for_a_request_that_needs_them() ->
     assert "- Jokes, sums, general questions: just answer; never call skill.\n" in body
     memory_rule = next(line for line in body.splitlines() if "Asked to remember something" in line)
     assert memory_rule == (
-        "- Asked to remember something: just say you will keep it; call no tool. memory only"
-        " corrects or forgets a note N# shown here."
+        "- Asked to remember something: call no tool; never say it is saved."
+        " Why: code adds the Saved line later. memory: any note by N# or ID, pinned too;"
+        " change or forget it when the owner asks or contradicts it; pin it if asked to keep it."
     )
     assert "noted without you" not in body
     described = {d.name: d.description for d in tool_definitions()}
-    assert described["memory"] == "Correct or forget note N# on request only."
+    assert described["memory"] == "Correct, forget, pin or unpin note N# or its ID on request."
 
 
 def test_the_memory_tool_cannot_save() -> None:
-    """D4.17h: saving is the background pass's job, so the schema offers only update and forget
-    and a model cannot even name a save."""
+    """D4.17h: saving is the background pass's job, so the schema offers update, forget, pin
+    and unpin, and a model cannot even name a save."""
     memory = next(d for d in tool_definitions() if d.name == "memory")
     props = memory.parameters_json_schema["properties"]
-    assert props["action"]["enum"] == ["update", "forget"]
+    assert props["action"]["enum"] == ["update", "forget", "pin", "unpin"]
     assert "key" not in props
+
+
+# --- MEM-1: the `chats` scope and the two recall sections (decisions D6 and D7) ---
+
+CORE_SCHEMA_CEILING_AFTER_MEM1 = 1_967  # measured: 1,961 before, `chats` costs 6 tokens
+
+
+def test_search_gains_the_chats_scope_and_no_history_scope() -> None:
+    search = next(d for d in tool_definitions() if d.name == "search")
+    scope = search.parameters_json_schema["properties"]["scope"]
+    assert scope["enum"] == ["messages", "memory", "sites", "tasks", "chats"]
+
+
+# MEM-1 spent 6 tokens and left the rest of the 2,000 to the slice that edits the task actions
+# (TV2-a, below), which is why this ceiling no longer caps the whole schema.
+
+
+# --- TV2-a: `task_update` grows by four actions in the 33 tokens MEM-1 left --------------------
+
+TASK_UPDATE_ACTIONS = [
+    "done", "snooze", "accept", "dismiss", "reschedule", "wait", "resume", "step_done",
+]  # fmt: skip
+
+
+def test_task_update_gains_four_actions_and_no_parameter_within_the_33_tokens_left() -> None:
+    """TV2-a: the core schemas were 1,967 of 2,000 after MEM-1. The four actions fit by reusing
+    `until` (the owner's words for a time, the step number for `step_done`); a separate `step`
+    parameter would cost 18 tokens more and not fit. `/remind` is not a chat action."""
+    update = next(d for d in tool_definitions() if d.name == "task_update")
+    props = update.parameters_json_schema["properties"]
+    assert props["action"]["enum"] == TASK_UPDATE_ACTIONS
+    assert set(props) == {"task", "action", "until"}
+    assert "remind" not in TASK_UPDATE_ACTIONS
+    total = schema_tokens(tool_definitions())
+    assert CORE_SCHEMA_CEILING_AFTER_MEM1 < total <= SCHEMA_BUDGET
+    assert total - CORE_SCHEMA_CEILING_AFTER_MEM1 <= 33
+
+
+def test_the_recall_sections_take_room_inside_the_pack_not_beside_it() -> None:
+    assert PACK_BUDGET == 2_250 and MIN_TOOL_RESULT_ROOM == 1_000
+    assert SHARES["earlier"] == 300 and SHARES["chats"] == 60
+    assert {"chat", "dates", "notes", "recent", "retrieval", "work"} <= set(SHARES)
+
+
+def workflow_definition() -> ToolDefinition:
+    """The tool as the model receives it (`prepare` is what slims it, in a turn that lists one)."""
+    from pa.action_workflows.chat_tool import prepare_tool, workflow_tool
+
+    deps = SimpleNamespace(state=SimpleNamespace(listed_workflows=("x",)))
+    definition = asyncio.run(
+        prepare_tool(cast("Any", SimpleNamespace(deps=deps)), workflow_tool().tool_def)
+    )
+    assert definition is not None
+    return definition
+
+
+def marginal_tokens(definition: ToolDefinition) -> int:
+    return schema_tokens([*tool_definitions(), definition]) - schema_tokens(tool_definitions())
+
+
+def test_the_workflow_tool_is_not_a_core_tool_and_costs_at_most_200_tokens() -> None:
+    """AD-35: `workflow` is offered through `prepare` only in a turn whose pack lists a workflow,
+    never among the core tools, so the core schemas stay at 2,000. It adds at most 200."""
+    from pa.action_workflows import hooks
+    from pa.agents.chat_tools import TOOL_FUNCTIONS
+
+    assert "workflow" not in TOOL_NAMES and set(TOOL_FUNCTIONS) == set(TOOL_NAMES)
+    assert [t.name for t in hooks.workflow_tools(edits=True)] == ["workflow"]
+    assert hooks.workflow_tools(edits=False) == []
+    assert schema_tokens(tool_definitions()) <= SCHEMA_BUDGET
+    # The brief asked for 120, which this meter cannot give: a tool with only `name` costs 127.
+    assert marginal_tokens(workflow_definition()) <= 200, marginal_tokens(workflow_definition())
+
+
+def test_with_the_workflow_tool_and_a_full_pack_the_request_still_leaves_room_for_results() -> None:
+    """The worst turn: the template, the core tools, the workflow tool and the whole pack."""
+    used = (
+        estimate_tokens(john_template().body)
+        + schema_tokens([*tool_definitions(), workflow_definition()])
+        + PACK_BUDGET
+    )
+    assert CHAT_BUDGET.input_limit - used >= MIN_TOOL_RESULT_ROOM, CHAT_BUDGET.input_limit - used

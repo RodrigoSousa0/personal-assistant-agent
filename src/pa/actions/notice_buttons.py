@@ -63,6 +63,10 @@ class ButtonKind(StrEnum):
     # one-use code of the offer, with a different prefix each.
     WF_ON = "wf_on"
     WF_NO = "wf_no"
+    # A task or note change asked for in a turn that read other people's text (D4.20): both
+    # buttons carry the one-use code of the held edit, with a different prefix each.
+    EDIT_YES = "edit_yes"
+    EDIT_NO = "edit_no"
 
 
 @dataclass(frozen=True, slots=True)

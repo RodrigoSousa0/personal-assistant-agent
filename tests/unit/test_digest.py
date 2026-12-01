@@ -5,13 +5,26 @@ string. Its content hash is its prompt version, pinned on the `DIGEST` role card
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 import pytest
 from pydantic import ValidationError
 
 from pa.agents.agent_template import load_template, parse
 from pa.agents.roles import DIGEST, ROLE_CARDS, RoleName
+from pa.core.ids import ConnectionId, OwnerId
+from pa.core.models import RuntimeMode, TrustedChannel, TrustedContext, issue_trusted_context
+from pa.core.results import ErrorCategory, PaError
+from pa.db.store import Store, open_store
 from pa.ingest.digest import DIGEST_TEMPLATE_FILE, DigestExtraction, digest_prompt_version
-from pa.memory.digest import DigestFields, DigestKind, Relation, encode_line
+from pa.memory.digest import (
+    DigestFields,
+    DigestKind,
+    Relation,
+    encode_line,
+    matching_digest_items,
+)
 
 
 def test_the_digest_card_names_the_templates_content_hash() -> None:
@@ -84,3 +97,57 @@ def test_the_template_asks_for_every_person_a_short_plan_and_the_owner_s_own_fac
     assert "never copy a message and never write a question" in body
     assert "is an `owner_fact` or a `preference` from the owner's line" in body
     assert "Copy quotes exactly and never translate" in body
+
+
+# --- MEM-1: the reader that finds the lines matching a message ------------------------------------
+
+
+def _store(tmp_path: Path) -> Store:
+    return open_store(tmp_path / "pa.db")
+
+
+def _owner() -> TrustedContext:
+    return issue_trusted_context(
+        OwnerId("owner_unit"), TrustedChannel.OWNER_CHAT, RuntimeMode.FIXTURE
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"terms": (), "limit": 5},
+        {"terms": ("", ""), "limit": 5},
+        {"terms": ("dinner",), "limit": 0},
+        {"terms": ("dinner",), "limit": 501},
+        {"terms": ("dinner",), "limit": 5, "scan_limit": 0},
+    ],
+    ids=["no_terms", "blank_terms", "limit_zero", "limit_high", "scan_zero"],
+)
+def test_the_reader_refuses_a_search_it_cannot_run_with_a_typed_error(
+    tmp_path: Path, arguments: dict[str, Any]
+) -> None:
+    with _store(tmp_path) as store, pytest.raises(PaError) as caught:
+        matching_digest_items(
+            store,
+            _owner(),
+            arguments.pop("terms"),
+            connection_ids=[ConnectionId("conn_x")],
+            **arguments,
+        )
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+def test_no_connection_means_nothing_scanned_and_a_complete_empty_answer(tmp_path: Path) -> None:
+    with _store(tmp_path) as store:
+        found = matching_digest_items(store, _owner(), ("dinner",), connection_ids=[], limit=5)
+    assert (found.entries, found.matched, found.scanned, found.complete) == ((), 0, 0, True)
+
+
+def test_the_module_text_says_forgetting_a_chat_also_removes_a_shared_line() -> None:
+    """The trigger of migration 030 deletes a line when any one of its sources goes, so the text
+    must not promise that "forget this chat" keeps what another chat also states."""
+    import pa.memory.digest as digest_module
+
+    text = digest_module.__doc__ or ""
+    assert "removes only what that chat alone supports" not in text
+    assert "also removes a line the other chat shares" in text

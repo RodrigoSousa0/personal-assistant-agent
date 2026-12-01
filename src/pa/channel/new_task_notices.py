@@ -46,6 +46,7 @@ from pa.core.models import (
     ActionPayload,
     ActionState,
     DispatchOutcome,
+    DispatchResult,
     LinkOutcome,
     ObligationState,
     TrustedContext,
@@ -180,7 +181,7 @@ def _overflow_attempts(store: Store, ctx: TrustedContext, now: datetime) -> int:
     return int(row[0])
 
 
-_Send = Callable[[ActionPayload, str], DispatchOutcome | None]
+_Send = Callable[[ActionPayload, str], DispatchResult | None]
 
 
 def deliver_new_task_notices(
@@ -211,17 +212,21 @@ def deliver_new_task_notices(
     outbox = Outbox(store)
     counts = {"delivered": 0, "unknown": 0, "known_not_sent": 0, "deferred": 0, "failed": 0}
 
-    def tally(outcome: DispatchOutcome) -> None:
-        if outcome is DispatchOutcome.CONFIRMED:
+    def tally(result: DispatchResult) -> None:
+        if result.outcome is DispatchOutcome.CONFIRMED:
             counts["delivered"] += 1
-        elif outcome is DispatchOutcome.UNKNOWN:
+        elif result.outcome is DispatchOutcome.UNKNOWN:
             counts["unknown"] += 1
+        elif result.attempt >= MAX_ATTEMPTS:
+            # Out of attempts: the scan no longer finds this notice, so it is never sent. That is
+            # a failure the owner's health line must name, not one more "provably not sent".
+            counts["failed"] += 1
         else:
             counts["known_not_sent"] += 1
 
     def send(
         payload: ActionPayload, intent_key: str, plain: tuple[ActionPayload, ...] = ()
-    ) -> DispatchOutcome | None:
+    ) -> DispatchResult | None:
         """Propose and dispatch one message; None when nothing was sent from here. `plain` is the
         same notice without buttons: a notice stored before buttons existed has the same intent
         and other content, so it is resumed as it was stored."""
@@ -235,9 +240,9 @@ def deliver_new_task_notices(
             )
             action_id = proposed.proposal.action_id
             if proposed.state is ActionState.READY:
-                return outbox.dispatch(ctx, action_id, adapter, now).outcome
+                return outbox.dispatch(ctx, action_id, adapter, now)
             if proposed.state is ActionState.KNOWN_NOT_SENT:
-                return outbox.retry_known_not_sent(ctx, action_id, adapter, now).outcome
+                return outbox.retry_known_not_sent(ctx, action_id, adapter, now)
             return None  # confirmed, in flight or unresolved: nothing to send from here
         except PaError as exc:
             if exc.category is ErrorCategory.AMBIGUOUS and plain:
@@ -284,9 +289,9 @@ def deliver_new_task_notices(
             obligation_id=obligation.obligation_id,
             obligation_revision=obligation.revision,
         )
-        outcome = send(buttoned, intent_key, (payload, bare))
-        if outcome is not None:
-            tally(outcome)
+        result = send(buttoned, intent_key, (payload, bare))
+        if result is not None:
+            tally(result)
     folded = _fold_overflow(store, ctx, adapter, now, cap, send)
     return NewTaskReport(
         delivered=counts["delivered"],
@@ -333,8 +338,8 @@ def _fold_overflow(
         format=line.format(),
     )
     first = waiting_ids[0]
-    outcome = send(payload, f"new_task_overflow:{first}:{waiting}")
-    if outcome is None:
+    sent = send(payload, f"new_task_overflow:{first}:{waiting}")
+    if sent is None:
         return 0
     # An unknown outcome is never sent again, so it covers the obligations like a confirmed one.
-    return 0 if outcome is DispatchOutcome.KNOWN_NOT_SENT else waiting
+    return 0 if sent.outcome is DispatchOutcome.KNOWN_NOT_SENT else waiting

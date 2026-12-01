@@ -560,3 +560,49 @@ def test_a_profile_line_about_another_subject_is_refused_when_the_owner_entity_i
     now = w.chat.clock.now()
     assert strict.search(w.ctx, "dentist", valid_at=now, connection_ids=w.scope) == ()
     assert right.search(w.ctx, "dentist", valid_at=now, connection_ids=w.scope)
+
+
+# --- DR1d: candidate rows cannot push a confirmed fact out of the index -------------------------
+
+
+def test_thousands_of_newer_candidates_do_not_push_out_a_confirmed_preference(
+    w: MemWorld,
+) -> None:
+    message = w.message("I prefer the window seat on every flight", key="pref")
+    preference = w.fact(w.entity("Owner seat"), "location", "window seat on every flight", message)
+    # 3,500 candidate rows, all newer than the preference, spread over slots (a slot holds at
+    # most 256 mutation rows).
+    support = w.message("Maybe the bill is due on the fifth", key="cand")
+    for slot in range(14):
+        subject = w.entity(f"Candidate subject {slot}")
+        for n in range(250):
+            w.fact(
+                subject,
+                "location",
+                f"dia {n}",
+                support,
+                authority=FactAuthority.CANDIDATE,
+                revision=n,
+            )
+
+    report = w.memory.sync(w.ctx)
+
+    assert (f"fact:{preference}") in {ref for ref, _ in w.memory_rows()}
+    assert report.indexed == 1
+    assert [r.ref for r in find(w, "window seat")] == [f"fact:{preference}"]
+
+
+def test_a_malformed_fact_payload_does_not_fail_the_sync(w: MemWorld) -> None:
+    fact, _ = dentist(w)
+    other = w.message("Garage is at Rua Synthetic 99", key="garage")
+    w.fact(w.entity("Garage"), "location", "Rua Synthetic 99", other)
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE fact_changes SET payload_json='{not json' WHERE predicate='location'"
+            " AND fact_id<>?",
+            (fact,),
+        )
+
+    report = w.memory.sync(w.ctx)
+
+    assert report.indexed == 0 and f"fact:{fact}" in {ref for ref, _ in w.memory_rows()}

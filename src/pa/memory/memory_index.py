@@ -180,10 +180,16 @@ class MemoryIndex:
                 " en.display_name FROM fact_changes fc JOIN entities en"
                 " ON en.owner_id=fc.owner_id AND en.entity_id=fc.subject_id"
                 " WHERE fc.owner_id=? AND fc.operation='assert' AND fc.erased=0"
-                " AND fc.payload_json IS NOT NULL AND NOT EXISTS ("
+                " AND fc.payload_json IS NOT NULL"
+                # Candidates are filtered before the LIMIT: triage publishes one per dated
+                # window, and thousands of newer ones must not push confirmed facts out of the
+                # index. json_valid guards the bare json_extract, which fails on bad JSON.
+                " AND COALESCE(CASE WHEN json_valid(fc.payload_json)"
+                " THEN json_extract(fc.payload_json, '$.authority') END, '') <> ?"
+                " AND NOT EXISTS ("
                 "SELECT 1 FROM fact_supersessions s WHERE s.owner_id=fc.owner_id"
                 " AND s.target_fact_id=fc.fact_id) ORDER BY fc.rowid DESC LIMIT ?",
-                (ctx.owner_id, MAX_FACT_ENTRIES),
+                (ctx.owner_id, FactAuthority.CANDIDATE.value, MAX_FACT_ENTRIES),
             ).fetchall()
         entries: list[MemoryEntry] = []
         for row in rows:

@@ -1,0 +1,41 @@
+<!-- @dsCard group="Mobile" height=500 width=440 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SwipeRow — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-stage hy-stage--center" style="background:var(--canvas);padding:12px">
+  <div class="hy-phone hy-backdrop" style="height:440px">
+    <header class="hy-appbar hy-appbar--large"><div class="hy-row"><span></span><button class="hy-btn hy-btn--ghost hy-btn--icon" aria-label="Filter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"/></svg></button></div><h1 class="hy-appbar__title">Side quests</h1></header>
+    <main class="hy-phone__body" id="sw-list">
+      <div class="hy-swipe" id="sw-a"><div class="hy-swipe__actions"><button class="is-later" data-act="later"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/> <path d="M12 6v6l4 2"/></svg>Later</button><button data-act="done"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Done</button></div>
+        <div class="hy-swipe__row"><span class="hy-cellrow__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 11v5"/> <path d="M14 11v5"/> <path d="M6 12.65c0-.457-.316-.844-.727-1.041A4 4 0 017.52 4.034a1.53 1.53 0 001.367-.547 4 4 0 016.225 0 1.53 1.53 0 001.367.547 4 4 0 012.248 7.575c-.411.197-.727.584-.727 1.04V19a2 2 0 01-2 2H8a2 2 0 01-2-2z"/> <path d="M6 16h12"/></svg></span><span class="hy-cellrow__text"><span class="hy-label" style="font-size:16px">Cook dinner</span><span class="hy-meta">Swipe left for actions</span></span><span class="hy-reward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z"/></svg>30 XP</span></div></div>
+      <div class="hy-swipe"><div class="hy-swipe__actions"><button class="is-later" data-act="later"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/> <path d="M12 6v6l4 2"/></svg>Later</button><button data-act="done"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Done</button></div>
+        <div class="hy-swipe__row"><span class="hy-cellrow__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16v-2.38C4 11.5 2.97 10.5 3 8c.03-2.72 1.49-6 4.5-6C9.37 2 10 3.8 10 5.5c0 3.11-2 5.66-2 8.68V16a2 2 0 1 1-4 0Z"/> <path d="M20 20v-2.38c0-2.12 1.03-3.12 1-5.62-.03-2.72-1.49-6-4.5-6C14.63 6 14 7.8 14 9.5c0 3.11 2 5.66 2 8.68V20a2 2 0 1 0 4 0Z"/> <path d="M16 17h4"/> <path d="M4 13h4"/></svg></span><span class="hy-cellrow__text"><span class="hy-label" style="font-size:16px">Walk 8,000 steps</span><span class="hy-meta">5,240 so far</span></span><span class="hy-reward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z"/></svg>20 XP</span></div></div>
+      <div class="hy-swipe"><div class="hy-swipe__actions"><button class="is-later" data-act="later"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/> <path d="M12 6v6l4 2"/></svg>Later</button><button data-act="done"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Done</button></div>
+        <div class="hy-swipe__row"><span class="hy-cellrow__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 16.3c2.2 0 4-1.83 4-4.05 0-1.16-.57-2.26-1.71-3.19S7.29 6.75 7 5.3c-.29 1.45-1.14 2.84-2.29 3.76S3 11.1 3 12.25c0 2.22 1.8 4.05 4 4.05z"/> <path d="M12.56 6.6A10.97 10.97 0 0 0 14 3.02c.5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a6.98 6.98 0 0 1-11.91 4.97"/></svg></span><span class="hy-cellrow__text"><span class="hy-label" style="font-size:16px">Drink 2 litres of water</span><span class="hy-meta">Ends at midnight</span></span><span class="hy-reward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z"/></svg>10 XP</span></div></div>
+    </main>
+    <div class="hy-glass hy-glass--3 hy-snack" id="sw-snack" role="status" hidden style="bottom:16px"><span id="sw-msg"></span><button class="hy-btn hy-btn--sm" id="sw-undo">Undo</button></div>
+  </div>
+  <script>
+    Hyaline.ready(function () {
+      var snack = document.getElementById('sw-snack'), msg = document.getElementById('sw-msg'), last = null, timer;
+      [].forEach.call(document.querySelectorAll('.hy-swipe'), function (el, i) {
+        var s = Hyaline.swipe(el); if (i === 0) s.open();
+        el.querySelector('.hy-swipe__actions').addEventListener('click', function (e) {
+          var b = e.target.closest('button'); if (!b) return; var name = el.querySelector('.hy-label').textContent;
+          last = { el: el, next: el.nextSibling, s: s }; el.remove(); msg.textContent = b.dataset.act === 'done' ? name + ' done' : name + ' moved to tomorrow'; snack.hidden = false;
+          clearTimeout(timer); timer = setTimeout(function () { snack.hidden = true; }, 6000);
+        });
+      });
+      document.getElementById('sw-undo').addEventListener('click', function () { if (!last) return; document.getElementById('sw-list').insertBefore(last.el, last.next); last.s.close(); last = null; snack.hidden = true; });
+    });
+  </script>
+</body>
+</html>

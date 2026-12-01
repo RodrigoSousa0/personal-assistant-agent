@@ -32,6 +32,7 @@ from pa.core.models import (
     Job,
     JobKind,
     JobState,
+    LinkAuthor,
     LinkIntent,
     LinkOutcome,
     LinkResult,
@@ -697,6 +698,28 @@ def test_upsert_targets_only_proposed_or_active() -> None:
     with pytest.raises(ValidationError):
         link_command(state=ObligationState.CLOSED)
     link_command(intent=LinkIntent.CANCEL, state=ObligationState.CANCELLED)
+
+
+def test_link_command_author_defaults_to_others_and_survives_the_travel_command() -> None:
+    """DR1a, DR1a-2: only triage sets `author`, from the transport's flags, so every other builder
+    gets the cautious default. The travel command, built from `model_dump()` the way triage builds
+    it, still validates and keeps each of the three values, and so does the publisher's way back
+    to the core record. Who wrote it never changes which obligation a command names."""
+    # The subclass lives in `pa.memory`; this file otherwise checks `pa.core` alone.
+    from pa.memory.travel_slots import DESTINATION_PREDICATE, SlotFact, TravelCommand
+
+    assert link_command().author is LinkAuthor.OTHERS
+    assert [a.value for a in LinkAuthor] == ["owner", "mixed", "others"]
+    slot = SlotFact(predicate=DESTINATION_PREDICATE, code="LIS", evidence=evidence())
+    for author in LinkAuthor:
+        command = link_command(author=author)
+        assert command.creation_key == link_command().creation_key
+        travel = TravelCommand(**command.model_dump(), slots=(slot,))
+        assert travel.author is author and travel.slots == (slot,)
+        assert ObligationLinkCommand.model_validate(travel.model_dump(exclude={"slots"})) == command
+    # The bool it replaced is gone: `Record` forbids unknown fields, so a leftover raises.
+    with pytest.raises(ValidationError):
+        link_command(owner_authored=True)
 
 
 def test_link_result_names_its_obligation_unless_nothing_matched() -> None:

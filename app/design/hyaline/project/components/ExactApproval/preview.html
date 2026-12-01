@@ -1,0 +1,39 @@
+<!-- @dsCard group="Assistant" height=520 subtitle="Approval bound to one exact change" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExactApproval — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top hy-stage--center">
+  <article class="hy-glass hy-glass--card hy-approve" id="xa" style="width:min(500px,100%)" aria-labelledby="xa-t">
+    <div class="hy-cell" style="align-items:flex-start"><span class="hy-list__icon hy-list__icon--warning" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/> <path d="m9 12 2 2 4-4"/></svg></span><div class="hy-grow"><p class="hy-title" id="xa-t">Move the gym session?</p><p class="hy-secondary">It clashes with the robotics lab on Thursday.</p></div><span class="hy-expiry" id="xa-exp" role="timer" aria-label="Time left to approve">14:52</span></div>
+    <div class="hy-change" role="table" aria-label="What changes">
+      <span class="hy-change__head" role="columnheader">Calendar event</span><span class="hy-change__head" role="columnheader">Now</span><span class="hy-change__head" role="columnheader">After</span>
+      <span class="hy-change__key">Title</span><span>Gym</span><span>Gym</span>
+      <span class="hy-change__key">Day</span><span>Thu 26 Nov</span><span>Thu 26 Nov</span>
+      <span class="hy-change__key">Start</span><span class="hy-change__old">09:00</span><span class="hy-change__new" id="xa-start">18:00</span>
+      <span class="hy-change__key">Reminder</span><span class="hy-change__old">None</span><span class="hy-change__new">Wed 20:00</span>
+    </div>
+    <dl class="hy-kv" style="font-size:13px"><dt>Touches</dt><dd>One event in your calendar. Nobody else is invited.</dd><dt>Can be undone</dt><dd>Yes, until the event starts.</dd></dl>
+    <div class="hy-banner hy-banner--warning" id="xa-void" role="alert" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/> <path d="M12 9v4"/> <path d="M12 17h.01"/></svg><div class="hy-banner__body"><p class="hy-label">This changed since you looked</p><p class="hy-secondary">18:00 is no longer free, so the proposal is now 19:00. The earlier approval does not cover it.</p></div></div>
+    <div class="hy-approve__actions" id="xa-actions"><button class="hy-btn hy-btn--primary" id="xa-yes">Approve this change</button><button class="hy-btn">Edit</button><button class="hy-btn" id="xa-no">Decline</button><button class="hy-btn hy-btn--ghost hy-btn--sm" id="xa-sim" style="margin-left:auto">Simulate a clash</button></div>
+    <p class="hy-label" id="xa-done" role="status" hidden></p>
+  </article>
+  <script>
+    (function () {
+      var card = document.getElementById('xa'), exp = document.getElementById('xa-exp'), done = document.getElementById('xa-done'), acts = document.getElementById('xa-actions'), left = 892, total = 900, timer;
+      function fmt(s) { return Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2); }
+      function tick() { left = Math.max(0, left - 1); exp.textContent = fmt(left); exp.style.setProperty('--hy-p', left / total); exp.classList.toggle('is-low', left < 120); if (!left) finish('Expired. Nothing was changed.', ''); }
+      function finish(text, cls) { clearInterval(timer); acts.hidden = true; exp.hidden = true; done.hidden = false; done.textContent = text; if (cls) card.classList.add(cls); }
+      exp.style.setProperty('--hy-p', left / total); timer = setInterval(tick, 1000);
+      document.getElementById('xa-yes').addEventListener('click', function () { finish('Approved once, for exactly this change. Moving the event now.', 'is-approved'); });
+      document.getElementById('xa-no').addEventListener('click', function () { finish('Declined. The gym session stays at 09:00.', 'is-denied'); });
+      document.getElementById('xa-sim').addEventListener('click', function () { var s = document.getElementById('xa-start'); s.textContent = '19:00'; s.classList.add('is-changed'); document.getElementById('xa-void').hidden = false; left = total; this.hidden = true; });
+    })();
+  </script>
+</body>
+</html>

@@ -16,14 +16,19 @@ from pathlib import Path
 
 import pytest
 
+from pa.agents.fact_keys import FactKey
+from pa.agents.owner_facts import OwnerFactItem, save_owner_facts
 from pa.app import build_parser, main
 from pa.connectors.fake_provider import FakeItem, FakePage, FakeProvider
 from pa.connectors.sync import SyncRunner
+from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, EventId
 from pa.core.models import Connection, ConnectionState, CursorExpired, RuntimeMode
 from pa.core.results import ErrorCategory, PaError
+from pa.db.connection import Database
 from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
+from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.ops import backup as backup_module
 from pa.ops.backup import (
     BACKUP_KEEP,
@@ -43,6 +48,7 @@ from pa.ops.deletion_manifest import (
     MARK_SECRET_NAME,
     DeletionManifest,
     open_deletion_manifest,
+    reapply_deletions,
 )
 from pa.ops.recovery import (
     RecoveryReason,
@@ -51,6 +57,8 @@ from pa.ops.recovery import (
     instance_file,
 )
 from pa.ops.secrets import SERVICE_NAME, SecretStore
+from pa.skills.registry import SkillRegistry
+from tests.integration import test_deletion_manifest as dm
 from tests.integration.d6_support import (
     CONTROL_CONN,
     OWNER,
@@ -884,3 +892,162 @@ def test_the_parser_wires_the_three_subcommands() -> None:
     assert restore.backup_command == "restore"
     with pytest.raises(SystemExit):
         parser.parse_args(["backup", "restore", "b.db"])  # --db is required
+
+
+# --- D4.19e: forgotten notes and removed chat skills survive a restore ---------------------
+
+
+def _clock() -> VirtualClock:
+    return VirtualClock(NOW)
+
+
+def _memory_snapshot(env: Env) -> tuple[Path, str, str, str]:
+    """A synthetic install holding one note and one chat skill, backed up. Returns the backup and
+    the note ID, skill ID and skill name."""
+    with env.open() as store:
+        dm.register(store, dm.CONN)
+        note_id, skill_id, name = dm._memory_world(store)  # pyright: ignore[reportPrivateUsage]
+        backup = create_backup(store, env.backups, now=NOW).path
+    assert scalar(backup, "SELECT COUNT(*) FROM owner_notes") == 1
+    assert scalar(backup, "SELECT COUNT(*) FROM chat_skills") == 1
+    return backup, note_id, skill_id, name
+
+
+def _skill_history_text_rows(store: Store) -> int:
+    return live_scalar(
+        store,
+        "SELECT COUNT(*) FROM chat_skill_history WHERE before_description IS NOT NULL"
+        " OR before_body IS NOT NULL OR after_description IS NOT NULL OR after_body IS NOT NULL",
+    )
+
+
+def _note_history_text_rows(store: Store, note_id: str) -> int:
+    return live_scalar(
+        store,
+        "SELECT COUNT(*) FROM owner_note_history WHERE note_id = ?"
+        " AND (before_text IS NOT NULL OR after_text IS NOT NULL)",
+        note_id,
+    )
+
+
+def test_note_forget_recorded_and_reapplied_after_restore(env: Env) -> None:
+    backup, note_id, _, _ = _memory_snapshot(env)
+    with env.open() as store:
+        OwnerNotes(store, _clock()).forget(dm.ctx(), note_id, turn_id="t_forget")
+        assert live_scalar(store, "SELECT COUNT(*) FROM owner_notes") == 0
+
+    env.restore(backup, now=NOW + timedelta(hours=1))
+
+    with env.open() as store:
+        assert OwnerNotes(store, _clock()).list(dm.ctx()) == ()
+        assert live_scalar(store, "SELECT COUNT(*) FROM owner_notes") == 0
+        # The note's history is there (who, when, what), and holds no text.
+        assert [h.op for h in OwnerNotes(store, _clock()).history(dm.ctx(), note_id)][
+            -1
+        ] == "forget"
+        assert (
+            live_scalar(
+                store,
+                "SELECT COUNT(*) FROM owner_note_history WHERE before_text IS NOT NULL"
+                " OR after_text IS NOT NULL",
+            )
+            == 0
+        )
+        assert store.deletion_manifest is not None
+        assert store.deletion_manifest.is_note_forgotten(dm.OWNER, note_id)
+
+
+def test_skill_removal_recorded_and_reapplied(env: Env) -> None:
+    backup, _, skill_id, name = _memory_snapshot(env)
+    with env.open() as store:
+        SkillRegistry(store, _clock()).remove_chat_skill(dm.ctx(), name, turn_id="t_rm")
+
+    env.restore(backup, now=NOW + timedelta(hours=1))
+
+    with env.open() as store:
+        assert SkillRegistry(store, _clock()).chat_skills(dm.ctx()) == ()
+        assert _skill_history_text_rows(store) == 0
+        assert store.deletion_manifest is not None
+        assert store.deletion_manifest.is_chat_skill_removed(dm.OWNER, skill_id)
+
+
+def test_restore_reapplies_note_and_skill_lines(env: Env) -> None:
+    """Targeted: only what the manifest lists goes; a second note the owner kept stays."""
+    with env.open() as store:
+        dm.register(store, dm.CONN)
+        note_id, _, name = dm._memory_world(store)  # pyright: ignore[reportPrivateUsage]
+        kept = (
+            OwnerNotes(store, _clock())
+            .save(
+                dm.ctx(),
+                kind=NoteKind.NOTE,
+                text="Keeps a spare charger",
+                source=NoteSource.OWNER_STATED,
+                turn_id="t_keep",
+            )
+            .note
+        )
+        backup = create_backup(store, env.backups, now=NOW).path
+        OwnerNotes(store, _clock()).forget(dm.ctx(), note_id, turn_id="t_forget")
+        SkillRegistry(store, _clock()).remove_chat_skill(dm.ctx(), name, turn_id="t_rm")
+
+    with env.open() as store:
+        manifest = store.deletion_manifest
+        assert manifest is not None
+        probe = Store(Database(_copy(backup, env.data / "probe.db")), manifest)
+        try:
+            result = reapply_deletions(
+                probe, manifest, RuntimeMode.FIXTURE, NOW + timedelta(hours=1)
+            )
+        finally:
+            probe.close()
+    assert (result.notes_forgotten, result.skills_removed) == (1, 1)
+
+    env.restore(backup, now=NOW + timedelta(hours=2))
+
+    with env.open() as store:
+        assert [n.note_id for n in OwnerNotes(store, _clock()).list(dm.ctx())] == [kept.note_id]
+        assert SkillRegistry(store, _clock()).chat_skills(dm.ctx()) == ()
+        assert _skill_history_text_rows(store) == 0
+        assert _note_history_text_rows(store, note_id) == 0
+        assert _note_history_text_rows(store, kept.note_id) > 0  # the kept note's history stays
+
+
+def _copy(source: Path, target: Path) -> Path:
+    shutil.copyfile(source, target)
+    return target
+
+
+def test_forgotten_fact_not_resaved_from_same_message_after_restore(env: Env) -> None:
+    # The backup holds the message and no note: it predates the owner-facts mark, so after the
+    # restore the pass reads the same message again.
+    with env.open() as store:
+        dm.register(store, dm.CONN)
+        message = dm.add(store, "msg-fact-1", "synthetic: I like window seats")
+        backup = create_backup(store, env.backups, now=NOW).path
+        notes = OwnerNotes(store, _clock())
+        item = OwnerFactItem(kind="note", key=FactKey.OTHER, text="Likes window seats")
+        assert (
+            save_owner_facts(
+                notes, dm.ctx(), [item], event_id=message.event_id, turn_id="facts_1"
+            ).saved
+            == 1
+        )
+        (note,) = notes.list(dm.ctx())
+        notes.forget(dm.ctx(), note.note_id, turn_id="t_forget")
+
+    env.restore(backup, now=NOW + timedelta(hours=1))
+
+    with env.open() as store:
+        notes = OwnerNotes(store, _clock())
+        again = save_owner_facts(
+            notes, dm.ctx(), [item], event_id=message.event_id, turn_id="facts_2"
+        )
+        assert (again.saved, again.skipped) == (0, 1)
+        assert notes.list(dm.ctx()) == ()
+        # A new message that states it again is a new statement (OD-10).
+        newer = dm.add(store, "msg-fact-2", "synthetic: still like window seats")
+        restated = save_owner_facts(
+            notes, dm.ctx(), [item], event_id=newer.event_id, turn_id="facts_3"
+        )
+        assert restated.saved == 1

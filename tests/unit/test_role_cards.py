@@ -6,7 +6,8 @@ import pytest
 
 from pa.agents import runtime
 from pa.agents.context_budget import TRIAGE_BUDGET
-from pa.agents.roles import ORCHESTRATOR, ROLE_CARDS, SPECIALIST, RoleCard, RoleName
+from pa.agents.planner import planner_template
+from pa.agents.roles import PLANNER, ROLE_CARDS, SPECIALIST, RoleCard, RoleName
 from pa.core.models import EpisodeBudget
 from pa.ingest import triage_prompt
 from pa.skills import learning
@@ -38,17 +39,33 @@ def test_tool_free_roles_get_no_tool_allowance() -> None:
             assert limits.tool_calls_limit is None
 
 
-def test_nested_roles_fit_one_episode_together() -> None:
+def test_the_specialist_and_the_planner_fit_one_episode_together() -> None:
+    """AD-37: code routes to the specialist (no orchestrator hop), and the planner's one call
+    shares the preparation's episode."""
     episode_calls = EpisodeBudget.model_fields["max_calls"].default
-    assert ORCHESTRATOR.request_limit + SPECIALIST.request_limit <= episode_calls
+    assert SPECIALIST.request_limit + PLANNER.request_limit <= episode_calls
+
+
+def test_the_orchestrator_role_is_gone_and_the_planner_is_a_tool_free_card() -> None:
+    assert "orchestrator" not in {role.value for role in RoleName}
+    assert not hasattr(runtime, "ORCHESTRATOR") and not hasattr(runtime, "_ORCHESTRATOR")
+    assert ROLE_CARDS[RoleName.PLANNER] is PLANNER
+    assert PLANNER.tool_calls_limit == 0 and PLANNER.request_limit == 1
+    assert PLANNER.thinking is False and PLANNER.max_output_tokens == 384
+
+
+def test_the_planner_card_names_the_templates_content_hash() -> None:
+    """Pinned: edit `planner.agent.md` and this fails until the card carries the new version."""
+    template = planner_template()
+    assert template.prompt_version == PLANNER.prompt_version
+    assert (template.name, template.role, template.tools) == ("planner", "planner", ())
 
 
 def test_prompt_versions_match_the_text_owners() -> None:
     assert ROLE_CARDS[RoleName.TRIAGE].prompt_version == triage_prompt.PROMPT_VERSION
     assert ROLE_CARDS[RoleName.SKILL_AUTHOR].prompt_version == learning.PROMPT_VERSION
     assert ROLE_CARDS[RoleName.LABELLER].prompt_version == distill.PROMPT_VERSION
-    # runtime.py owns the orchestrator and specialist text; it is versioned through the cards.
-    assert runtime.ORCHESTRATOR is ORCHESTRATOR
+    # runtime.py owns the specialist text; it is versioned through the card.
     assert runtime.SPECIALIST is SPECIALIST
 
 

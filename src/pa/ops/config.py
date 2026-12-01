@@ -10,7 +10,7 @@ import os
 import sys
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import (
     Field,
@@ -191,6 +191,18 @@ class Settings(BaseSettings):
     run_shutdown_grace_s: PositiveFloat = Field(
         default=10.0, description="How long in-flight work may finish after a stop request."
     )
+    app_enabled: bool = Field(
+        default=True,
+        description="Serve the John AI app on 127.0.0.1 while `john run` runs (AD-36). Off: no "
+        "port is opened.",
+    )
+    app_port: int = Field(
+        default=8765,
+        ge=1024,
+        le=65535,
+        description="Loopback port of the John AI app. Fixed, so the app's origin stays the same "
+        "between runs; the app listens on 127.0.0.1 only.",
+    )
     chat_body_days: NonNegativeInt = Field(
         default=7,
         le=3650,
@@ -230,6 +242,12 @@ class Settings(BaseSettings):
     )
     weekly_review: bool = Field(
         default=True, description="Send a short weekly review on Sunday evening (D6.9)."
+    )
+    voice: Literal["model", "off"] = Field(
+        default="model",
+        description="`model` (default): the notices and command replies code wrote are said in "
+        "the model's own words, checked by structure, and a chat question the model could not "
+        "take is asked again instead of getting a fixed line (D4.18). `off`: code text is sent.",
     )
 
     ask_rate_per_hour: PositiveInt = Field(

@@ -1,0 +1,43 @@
+<!-- @dsCard group="Assistant" height=430 subtitle="Why the assistant did what it did" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RunTrace — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <section class="hy-glass hy-glass--card hy-pad hy-stack hy-grow" style="gap:var(--space-4)" aria-labelledby="rt-t">
+    <div class="hy-card__head"><div><h3 class="hy-title" id="rt-t">Moved the gym session</h3><p class="hy-secondary">Episode 2f41, Tuesday 24 November</p></div><div class="hy-row"><span class="hy-badge hy-badge--positive" id="rt-badge">Verified</span><button class="hy-btn hy-btn--sm" id="rt-replay"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/> <path d="M3 3v5h5"/></svg>Replay</button></div></div>
+    <ol class="hy-trace" id="rt" role="tablist" aria-label="Stages"></ol>
+    <div class="hy-glass hy-glass--2 hy-pad--sm" style="border-radius:var(--radius-md)" role="tabpanel" id="rt-panel" aria-live="polite"></div>
+  </section>
+  <script>
+    Hyaline.ready(function () {
+      var check = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>', stages = [
+        ['Notice', '08:12:04', [['Source', 'Course platform, announcement'], ['Read', '"Robotics lab moves to Thursday 9:00 this week"'], ['Became', 'Obligation: schedule change']]],
+        ['Retrieve', '08:12:05', [['Facts used', 'Gym on Thursdays 09:00. Evenings free after 17:30.'], ['Evidence', '3 excerpts, 412 tokens of a 2,000 budget'], ['Skill', 'Reschedule around a moved class, v3']]],
+        ['Prepare', '08:12:09', [['Proposal', 'Move Gym to Thu 18:00, remind Wed 20:00'], ['Checked', 'Thursday 18:00 to 19:30 is free'], ['Model', 'Local, 3.1 s']]],
+        ['Policy', '08:12:09', [['Rule', 'Calendar writes need your approval'], ['Asked', 'In chat at 08:12'], ['Approved', 'By you at 08:14, for exactly this change']]],
+        ['Act', '08:14:22', [['Did', 'Updated 1 calendar event'], ['Receipt', 'r-7c09, written once'], ['Approval', 'Used and closed']]],
+        ['Verify', '08:20:00', [['Read back', 'Calendar shows Gym, Thu 18:00'], ['Reminder', 'Set for Wed 20:00'], ['Result', 'Matches the approved change']]]
+      ], root = document.getElementById('rt'), panel = document.getElementById('rt-panel'), sel = 5;
+      root.innerHTML = stages.map(function (s, i) { return '<li class="is-done"><button class="hy-trace__stage" role="tab" aria-selected="false" aria-controls="rt-panel" data-i="' + i + '"><span class="hy-trace__dot" aria-hidden="true">' + check + '</span><span>' + s[0] + '</span><span class="hy-trace__time">' + s[1] + '</span></button></li>'; }).join('');
+      var tabs = root.querySelectorAll('.hy-trace__stage');
+      function show(i) { sel = i; [].forEach.call(tabs, function (t, n) { t.setAttribute('aria-selected', n === i); t.tabIndex = n === i ? 0 : -1; }); panel.innerHTML = '<dl class="hy-kv" style="font-size:14px">' + stages[i][2].map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('') + '</dl>'; }
+      root.addEventListener('click', function (e) { var b = e.target.closest('.hy-trace__stage'); if (b) show(+b.dataset.i); });
+      root.addEventListener('keydown', function (e) { var d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (!d) return; e.preventDefault(); var n = (sel + d + stages.length) % stages.length; show(n); tabs[n].focus(); });
+      function replay() {
+        if (Hyaline.reduced()) { show(5); return; }
+        var lis = root.children, badge = document.getElementById('rt-badge'); [].forEach.call(lis, function (li) { li.className = ''; }); badge.className = 'hy-badge hy-badge--info'; badge.textContent = 'Running';
+        stages.forEach(function (s, i) { setTimeout(function () { if (i) lis[i - 1].className = 'is-done'; lis[i].className = 'is-now'; show(i); if (i === stages.length - 1) setTimeout(function () { lis[i].className = 'is-done'; badge.className = 'hy-badge hy-badge--positive'; badge.textContent = 'Verified'; }, 500); }, i * 500); });
+      }
+      document.getElementById('rt-replay').addEventListener('click', replay); show(5);
+    });
+  </script>
+</body>
+</html>

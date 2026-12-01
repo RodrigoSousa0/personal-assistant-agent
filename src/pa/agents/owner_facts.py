@@ -9,14 +9,17 @@ event, a reply or the context pack) with the `owner-facts.agent.md` template and
 facts it lists through `OwnerNotes` as `model_from_message` notes that cite the message. Erasing
 the message erases them.
 
-- **Typed.** The model returns `items`, each a `kind` (`profile` or `note`), a `key` from a closed
-  set and one short `text`. Code checks structure: the kinds and keys, the length, the count.
+- **Typed, item by item.** The model returns `items`, each a `kind` (`profile` or `note`), a `key`
+  from a closed set and one short `text`, as plain strings (`RawFactItem`). Code checks structure
+  per item (`validate_items`): the kinds and keys, the length, the count. A bad item is skipped and
+  counted on the mark; it never makes the other items of that message invalid (D4.19b).
 - **No wording checks.** Nothing here matches the owner's or the model's words. Two statements are
   the same when their normalised text is equal (case, spacing and end punctuation folded), which
   is a comparison of two stored strings, not a reading of the owner's intent.
 - **Dedup.** The same normalised text is skipped. A single-valued key (`name`, `age`, `language`,
   `study`, `home_city`, `nationality`) that is already saved is updated, so a new value replaces
-  the old one; `preference` and `other` are many-valued and always add a line.
+  the old one; `preference` and `other` are many-valued and always add a line. A pinned line is
+  updated the same way and stays pinned: the owner's own later message states the opposite.
 - **Once.** The reply row carries a mark (`owner_facts`) when its message was read, so an
   unchanged message is never asked twice, a message with no facts included. A model that is down
   is tried twice and then given up on, so the queue moves on.
@@ -29,14 +32,14 @@ from __future__ import annotations
 import contextlib
 import json
 import unicodedata
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Annotated, Literal
 
 from anyio import fail_after
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
@@ -70,13 +73,73 @@ GIVE_UP_AFTER = 2  # a message the model could not be reached for is tried this 
 
 
 class OwnerFactItem(Record):
+    """One fact, strictly checked. Code builds it from a `RawFactItem`; the model never returns
+    this type, so one bad item cannot make the whole output invalid (D4.19b)."""
+
     kind: Literal["profile", "note"]
     key: FactKey
     text: Annotated[str, Field(min_length=1, max_length=MAX_FACT_CHARS)]
 
 
-class OwnerFactsOutput(Record):
-    items: Annotated[list[OwnerFactItem], Field(max_length=MAX_FACTS_PER_MESSAGE)]
+class _Lenient(BaseModel):
+    """Wire models ignore extra keys; a bad value is repaired to "" by `_strings`, which the
+    strict item then rejects, so the damage stays with that one item."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+
+class RawFactItem(_Lenient):
+    # The wire shape: plain strings in Python, so an over-long text or an unknown value costs that
+    # item only (`validate_items`, D4.19b). The closed sets of `kind` and `key` are also listed as
+    # `enum` in the JSON schema the model sees: a local model decodes against that schema, and
+    # without the list the 4B model wrote "kind note" (the template's wording) for `kind`, so
+    # every "remember ..." was skipped (29 Nov 2026, found by the real-model chat runs). A
+    # comment, not a docstring: a docstring is sent to the model as the schema description.
+
+    kind: Annotated[
+        str, Field(description="profile or note", json_schema_extra={"enum": ["profile", "note"]})
+    ]
+    key: Annotated[
+        str,
+        Field(
+            description=", ".join(key.value for key in FactKey),
+            json_schema_extra={"enum": [key.value for key in FactKey]},
+        ),
+    ]
+    text: Annotated[str, Field(description=f"at most {MAX_FACT_CHARS} characters")]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _strings(cls, data: object) -> object:
+        """A missing, null or non-string value becomes "": one skipped item, not a lost message.
+        The JSON schema the model sees is unchanged (all three stay required strings)."""
+        fields = data if isinstance(data, dict) else {}
+        return {
+            name: fields[name] if isinstance(fields.get(name), str) else ""
+            for name in ("kind", "key", "text")
+        }
+
+
+class OwnerFactsOutput(_Lenient):
+    items: Annotated[
+        list[RawFactItem],
+        Field(description=f"at most {MAX_FACTS_PER_MESSAGE}"),
+    ]
+
+
+def validate_items(raw: Sequence[RawFactItem]) -> tuple[list[OwnerFactItem], int]:
+    """Strictly check each item, drop the bad ones and count them. At most
+    `MAX_FACTS_PER_MESSAGE` valid items are kept; items past that are not read, so not counted."""
+    kept: list[OwnerFactItem] = []
+    skipped = 0
+    for item in raw:
+        if len(kept) >= MAX_FACTS_PER_MESSAGE:
+            break
+        try:
+            kept.append(OwnerFactItem(kind=item.kind, key=item.key, text=item.text))  # type: ignore[arg-type]  # str checked by the strict model
+        except ValidationError:
+            skipped += 1
+    return kept, skipped
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +147,7 @@ class FactsRead:
     items: tuple[OwnerFactItem, ...]
     model_calls: int
     error: ErrorCategory | None = None
+    skipped: int = 0  # items the model wrote that failed the strict check
     # The hosted model refused before any inference (AD-34): nothing was asked, so this read
     # is not one of the tries after which a message is given up.
     waiting: bool = False
@@ -145,7 +209,8 @@ async def read_owner_facts(
         return FactsRead((), 0, ErrorCategory.SOURCE_UNAVAILABLE, waiting=True)
     except (ModelAPIError, OSError):  # a refused connection and a timeout are both OSError
         return FactsRead((), 1, ErrorCategory.SOURCE_UNAVAILABLE)
-    return FactsRead(tuple(result.output.items), 1)
+    kept, skipped = validate_items(result.output.items)
+    return FactsRead(tuple(kept), 1, skipped=skipped)
 
 
 def _quote(text: str) -> str:
@@ -159,6 +224,7 @@ class SaveReport:
     skipped: int = 0
     evicted: int = 0  # model lines pushed out to make room; a count, never their text
     unavailable: bool = False  # the message is gone (erased or retracted): nothing was kept
+    reason: str | None = None  # a fixed code when a line was refused for a typed cause
 
 
 def save_owner_facts(
@@ -168,15 +234,21 @@ def save_owner_facts(
     *,
     event_id: EventId,
     turn_id: str,
+    invalid: int = 0,
 ) -> SaveReport:
     """Keep the items as `model_from_message` notes that cite `event_id`. Blocking."""
     source = (f"event:{event_id}",)
-    saved = updated = skipped = evicted = 0
+    saved = updated = evicted = 0
+    skipped = invalid  # items `validate_items` already dropped
+    reason: str | None = None
     for item in items[:MAX_FACTS_PER_MESSAGE]:
         try:
             text = clean_text(item.text)
         except PaError:
             skipped += 1
+            continue
+        if notes.text_forgotten(ctx, str(event_id), text):
+            skipped += 1  # the owner forgot this statement from this message (OD-10)
             continue
         many = item.key in MANY_VALUED
         kind = NoteKind(item.kind) if many else NoteKind.PROFILE
@@ -188,9 +260,9 @@ def save_owner_facts(
         try:
             current = next((n for n in existing if key and n.kind is kind and n.key == key), None)
             if current is not None:
-                if current.source is NoteSource.OWNER_STATED:
-                    skipped += 1  # the owner's own words are never rewritten from a background read
-                    continue
+                # A pinned line is updated too: this read is of the owner's own later message,
+                # which states the opposite, and `update` keeps the pin (D4.19d). Making room
+                # never evicts a pinned line, so a full list refuses (budget_exhausted).
                 change = notes.update(
                     ctx,
                     current.note_id,
@@ -216,8 +288,10 @@ def save_owner_facts(
         except PaError as exc:
             if exc.category is ErrorCategory.SOURCE_UNAVAILABLE:
                 return SaveReport(saved, updated, skipped, evicted, unavailable=True)
+            if exc.category is ErrorCategory.BUDGET_EXHAUSTED:
+                reason = ErrorCategory.BUDGET_EXHAUSTED.value
             skipped += 1  # full of lines the owner stated, a clash, a bad key: this one is dropped
-    return SaveReport(saved, updated, skipped, evicted)
+    return SaveReport(saved, updated, skipped, evicted, reason=reason)
 
 
 @dataclass(slots=True)
@@ -289,7 +363,12 @@ async def run_owner_facts_pass(
         event_id = turn.event_id
         report = await blocking(
             lambda: save_owner_facts(
-                notes, ctx, read.items, event_id=event_id, turn_id=f"facts_{turn.turn_id}"
+                notes,
+                ctx,
+                read.items,
+                event_id=event_id,
+                turn_id=f"facts_{turn.turn_id}",
+                invalid=read.skipped,
             )
         )
     outcome = "done" if read.error is None else "failed"
@@ -301,9 +380,21 @@ async def run_owner_facts_pass(
             saved=report.saved,
             updated=report.updated,
             evicted=report.evicted,
+            skipped=report.skipped,
+            reason=_reason(read.error) if read.error is not None else report.reason,
         )
     )
     return FactsPass(True, report.saved, report.updated, report.skipped)
+
+
+def _reason(error: ErrorCategory) -> str:
+    """The fixed code a failed read leaves on the mark. A model that could not be reached gets
+    here only after the tries ran out, so it is `given_up`."""
+    if error is ErrorCategory.BUDGET_EXHAUSTED:
+        return "budget_exhausted"
+    if error is ErrorCategory.SOURCE_UNAVAILABLE:
+        return "given_up"
+    return error.value  # permission_denied, rate_limited, verifier_failed: its own code
 
 
 __all__ = [
@@ -313,9 +404,11 @@ __all__ = [
     "OwnerFactItem",
     "OwnerFactsOutput",
     "PassState",
+    "RawFactItem",
     "SaveReport",
     "normalise",
     "read_owner_facts",
     "run_owner_facts_pass",
     "save_owner_facts",
+    "validate_items",
 ]

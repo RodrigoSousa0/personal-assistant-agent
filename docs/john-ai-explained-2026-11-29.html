@@ -1,0 +1,906 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>John AI, explained (29 November 2026)</title>
+<style>
+  /* Tokens. Lagoon is the app's own accent (Hyaline); ember marks the model, the one part that guesses. */
+  :root {
+    --ink: #13222c;
+    --soft-ink: #4d5d68;
+    --paper: #ffffff;
+    --mist: #edf3f5;
+    --rule: #cfdbe0;
+    --lagoon: #0b7a85;
+    --lagoon-deep: #0a5961;
+    --lagoon-tint: #e2f1f2;
+    --ember: #c8512a;
+    --ember-tint: #fbebe4;
+    --display: "Bahnschrift", "DIN Alternate", "Arial Narrow", sans-serif;
+    --body: "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif;
+    --mono: "Cascadia Mono", Consolas, monospace;
+  }
+  @page { size: A4; margin: 17mm 16mm 19mm 16mm; }
+  * { box-sizing: border-box; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; font-family: var(--body); font-size: 10.6pt; line-height: 1.55; color: var(--ink); background: var(--paper); }
+  p { margin: 0 0 2.4mm; }
+  ul { margin: 0 0 3mm; padding-left: 4.5mm; }
+  li { margin-bottom: 1.2mm; }
+  li::marker { color: var(--lagoon); }
+  strong { font-weight: 650; }
+  code { font-family: var(--mono); font-size: 8.9pt; background: var(--mist); padding: 0 1.2mm; border-radius: 2px; }
+
+  /* Display type */
+  .eyebrow { font-family: var(--display); font-stretch: 87.5%; font-weight: 600; font-size: 8.4pt; letter-spacing: .16em; text-transform: uppercase; color: var(--lagoon-deep); }
+  h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; line-height: 1.08; }
+
+  /* Cover */
+  .cover { height: 258mm; display: grid; grid-template-rows: auto 1fr auto; page-break-after: always; }
+  .cover h1 { font-size: 64pt; font-stretch: 75%; letter-spacing: -.01em; margin-top: 18mm; }
+  .cover h1 span { color: var(--lagoon); }
+  .cover .lede { font-size: 14pt; line-height: 1.45; color: var(--soft-ink); max-width: 118mm; margin-top: 7mm; }
+  .cover .trailart { align-self: center; }
+  .cover .pipe div { font-size: 11pt; border-top-width: 5px; padding-top: 3mm; }
+  .cover .pipe { gap: 2mm; }
+  .cover .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5mm 10mm; font-size: 9pt; color: var(--soft-ink); border-top: 1.5px solid var(--ink); padding-top: 4mm; }
+
+  /* The pipeline strip: the ten steps a message takes. Highlighted cells are what a part covers. */
+  .pipe { display: grid; grid-template-columns: repeat(10, 1fr); gap: 1.2mm; margin: 4mm 0 2mm; }
+  .pipe div { font-family: var(--display); font-stretch: 87.5%; font-size: 8pt; font-weight: 600; text-align: center; padding: 1.6mm 0 1.4mm; border-top: 2.5px solid var(--rule); color: #9aaab3; }
+  .pipe div.c.on { border-top-color: var(--lagoon); color: var(--lagoon-deep); }
+  .pipe div.m.on { border-top-color: var(--ember); color: var(--ember); }
+  .pipekey { font-size: 8pt; color: var(--soft-ink); }
+  .pipekey b { font-family: var(--display); letter-spacing: .1em; font-weight: 600; }
+  .pipekey .c { color: var(--lagoon-deep); }
+  .pipekey .m { color: var(--ember); }
+
+  /* Part openers */
+  .part { page-break-before: always; margin-bottom: 6mm; }
+  .part .big { font-family: var(--display); font-stretch: 75%; font-weight: 700; font-size: 72pt; line-height: .9; color: var(--lagoon); }
+  .part h2 { font-size: 27pt; font-stretch: 87.5%; margin-top: 2mm; }
+  .part .gist { font-size: 12pt; color: var(--soft-ink); margin-top: 2.5mm; max-width: 135mm; }
+
+  /* Sections: a margin rail on the left, the text column on the right.
+     The rail's line is the trail; each section is a stop on it. */
+  .sec { display: grid; grid-template-columns: 32mm 1fr; column-gap: 6mm; break-inside: auto; }
+  .rail { border-right: 1.5px solid var(--lagoon); position: relative; padding: 0 4mm 6mm 0; text-align: right; }
+  .rail::after { content: ""; position: absolute; right: -2.2mm; top: 1.2mm; width: 2.9mm; height: 2.9mm; border-radius: 50%; background: var(--paper); border: 1.5px solid var(--lagoon); }
+  .rail .no { font-family: var(--display); font-stretch: 75%; font-weight: 700; font-size: 17pt; line-height: 1; color: var(--lagoon); }
+  .rail .files { font-family: var(--mono); font-size: 6.6pt; line-height: 1.45; color: var(--soft-ink); margin-top: 2mm; overflow-wrap: normal; word-break: normal; }
+  .rail .new { display: inline-block; margin-top: 2mm; font-family: var(--display); font-weight: 600; font-size: 7pt; letter-spacing: .14em; color: var(--paper); background: var(--lagoon); padding: .4mm 1.6mm; border-radius: 1.5px; }
+  .main { padding-bottom: 6mm; min-width: 0; }
+  .sec.end .rail, .sec.end .main { padding-bottom: 0; }
+  .main h3 { font-size: 15pt; font-stretch: 87.5%; margin-bottom: 1.5mm; break-after: avoid; }
+  .main .say { font-weight: 600; font-size: 11pt; margin-bottom: 2.5mm; break-after: avoid; }
+
+  /* Small parts */
+  .tag { font-family: var(--display); font-weight: 600; font-size: 7.2pt; letter-spacing: .12em; padding: .3mm 1.4mm; border-radius: 1.5px; vertical-align: 1pt; }
+  .tag.c { background: var(--lagoon-tint); color: var(--lagoon-deep); }
+  .tag.m { background: var(--ember-tint); color: var(--ember); }
+  .row2 { break-inside: avoid; display: grid; grid-template-columns: 1fr 1fr; gap: 4mm; margin-bottom: 3mm; }
+  .card { background: var(--mist); border-radius: 3px; padding: 3mm 3.5mm; break-inside: avoid; }
+  .card h4 { font-family: var(--display); font-stretch: 87.5%; font-weight: 600; font-size: 10pt; margin: 0 0 1mm; color: var(--lagoon-deep); }
+  .card p:last-child, .card ul:last-child { margin-bottom: 0; }
+  .card.ember { background: var(--ember-tint); }
+  .card.ember h4 { color: var(--ember); }
+  .card.lagoon { background: var(--lagoon-tint); }
+  .rule3 { border-left: 3px solid var(--lagoon); padding: 1mm 0 1mm 4mm; margin: 0 0 4mm; font-size: 11.5pt; font-weight: 600; break-inside: avoid; }
+
+  .nums { break-inside: avoid; display: grid; grid-template-columns: repeat(4, 1fr); gap: 3mm; margin: 1mm 0 4mm; }
+  .nums div { border-top: 1.5px solid var(--ink); padding-top: 1.5mm; }
+  .nums b { display: block; font-family: var(--display); font-stretch: 75%; font-weight: 700; font-size: 22pt; line-height: 1.05; }
+  .nums span { font-size: 8.3pt; color: var(--soft-ink); line-height: 1.3; display: block; }
+
+  table { width: 100%; border-collapse: collapse; margin: 0 0 4mm; font-size: 9.5pt; line-height: 1.4; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; }
+  th { font-family: var(--display); font-stretch: 87.5%; font-weight: 600; font-size: 8pt; letter-spacing: .1em; text-transform: uppercase; color: var(--soft-ink); text-align: left; border-bottom: 1.5px solid var(--ink); padding: 0 3mm 1.2mm 0; }
+  td { border-bottom: 1px solid var(--rule); padding: 1.7mm 3mm 1.7mm 0; vertical-align: top; }
+  td.k { font-weight: 600; white-space: nowrap; }
+  td.r, th.r { text-align: right; padding-right: 0; }
+  table.keep { break-inside: avoid; }
+
+  /* Figures */
+  .fig { margin: 1mm 0 4mm; break-inside: avoid; }
+  .cap { font-size: 8.2pt; color: var(--soft-ink); margin-top: 1.6mm; }
+  .doors { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3mm; }
+  .doors div { border: 1.5px solid var(--lagoon); border-radius: 3px; padding: 2mm; text-align: center; font-family: var(--display); font-weight: 600; font-size: 11pt; }
+  .doors small { display: block; font-family: var(--body); font-weight: 400; font-size: 8pt; color: var(--soft-ink); }
+  .stem { display: grid; grid-template-columns: repeat(3, 1fr); height: 5mm; }
+  .stem div { border-right: 1.5px solid var(--lagoon); width: 50%; }
+  .harness { background: var(--ink); color: var(--paper); border-radius: 3px; padding: 3mm 4mm; }
+  .harness .t { font-family: var(--display); font-weight: 600; font-size: 11pt; margin-bottom: 2mm; }
+  .harness .g { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.6mm; font-size: 8.5pt; }
+  .harness .g div { background: rgba(255,255,255,.09); border-radius: 2px; padding: 1.4mm; text-align: center; }
+  .budget { display: flex; height: 8.5mm; font-family: var(--display); font-weight: 600; font-size: 8.4pt; color: #fff; border-radius: 2px; overflow: hidden; }
+  .budget div { display: flex; align-items: center; justify-content: center; }
+  .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 1.6mm; font-size: 9pt; }
+  .flow span { border: 1.5px solid var(--ink); border-radius: 12px; padding: .8mm 3mm; font-weight: 600; background: #fff; }
+  .flow i { color: var(--soft-ink); font-style: normal; font-size: 8.5pt; }
+
+  .steps { list-style: none; padding: 0; margin: 0 0 4mm; }
+  .steps li { display: grid; grid-template-columns: 31mm 13mm 1fr; gap: 2mm; padding: 1.5mm 0; border-bottom: 1px solid var(--rule); margin: 0; break-inside: avoid; }
+  .steps.plain li { grid-template-columns: 24mm 1fr; }
+  .steps li b { font-family: var(--display); font-stretch: 87.5%; font-weight: 600; font-size: 10.5pt; }
+
+  .trail { position: relative; margin: 1mm 0 2mm 2mm; padding-left: 5mm; border-left: 2px solid var(--lagoon); }
+  .trail div { position: relative; font-size: 9.4pt; margin-bottom: 1.8mm; }
+  .trail div::before { content: ""; position: absolute; left: -6.4mm; top: 1.5mm; width: 2.6mm; height: 2.6mm; border-radius: 50%; background: var(--lagoon); }
+  .trail div.m::before { background: var(--ember); }
+  .trail .t { font-family: var(--mono); font-size: 8pt; color: var(--soft-ink); margin-right: 1.5mm; }
+  pre.term { background: var(--ink); color: #e6eef2; border-radius: 3px; padding: 3mm 4mm; font-family: var(--mono); font-size: 8.4pt; line-height: 1.55; white-space: pre-wrap; margin: 0 0 1mm; break-inside: avoid; }
+  pre.term .d { color: #8fa3ae; }
+  pre.term .h { color: #7fd4cc; }
+
+  .toc { display: grid; grid-template-columns: 1fr 1fr; gap: 0 9mm; margin-top: 4mm; }
+  .toc div { display: grid; grid-template-columns: 10mm 1fr; padding: 2mm 0; border-top: 1px solid var(--rule); break-inside: avoid; }
+  .toc b { font-family: var(--display); font-stretch: 75%; font-weight: 700; font-size: 15pt; color: var(--lagoon); line-height: 1.1; }
+  .toc span { font-size: 9.6pt; }
+  .toc em { display: block; font-style: normal; font-size: 8.4pt; color: var(--soft-ink); }
+
+  .state { font-family: var(--display); font-weight: 600; font-size: 7.4pt; letter-spacing: .1em; padding: .3mm 1.5mm; border-radius: 1.5px; white-space: nowrap; }
+  .state.done { background: var(--lagoon); color: #fff; }
+  .state.next { background: var(--mist); color: var(--soft-ink); }
+  .state.gate { background: var(--ember-tint); color: var(--ember); }
+  .quiet { font-size: 8.8pt; color: var(--soft-ink); }
+</style>
+</head>
+<body>
+
+<!-- COVER -->
+<div class="cover">
+  <div>
+    <div class="eyebrow">Howest · Generative AI project · 29 November 2026</div>
+    <h1>John AI,<br><span>explained.</span></h1>
+    <div class="lede">An assistant on your own PC. It reads what people send you, keeps track of what you owe them, and shows every step it took.</div>
+  </div>
+  <div class="trailart">
+    <div class="pipe">
+      <div class="c on">Read</div><div class="c on">Filter</div><div class="c on">Group</div><div class="m on">Triage</div><div class="c on">Link</div><div class="m on">Plan</div><div class="m on">Prepare</div><div class="c on">Permit</div><div class="c on">Send</div><div class="c on">Verify</div>
+    </div>
+    <div class="pipekey"><b class="c">CODE</b> plain code &nbsp;&nbsp; <b class="m">MODEL</b> the language model is asked</div>
+  </div>
+  <div class="meta">
+    <div>Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu</div>
+    <div>Branch <code>integration/teacher-improvements</code></div>
+    <div>Version 1.1.0 plus 190 commits</div>
+    <div>Replaces the guide of 16 November</div>
+  </div>
+</div>
+
+<!-- HOW TO READ -->
+<div class="eyebrow">How to read this</div>
+<h2 style="font-size:22pt;font-stretch:87.5%;margin:1.5mm 0 3mm">Short parts. One idea each.</h2>
+<div class="row2">
+  <div class="card"><h4>“You”</h4><p>You means the owner: the one person John works for.</p></div>
+  <div class="card"><h4>The left margin</h4><p>Each section has a number and the files it lives in. A <b style="font-family:var(--display);color:var(--lagoon-deep)">NEW</b> mark means built after 16 November.</p></div>
+</div>
+<div class="toc">
+  <div><b>0</b><span>What changed<em>Two weeks in one page</em></span></div>
+  <div><b>6</b><span>Doing things<em>Plans, approvals, skills</em></span></div>
+  <div><b>1</b><span>The big picture<em>One John, three doors</em></span></div>
+  <div><b>7</b><span>What sets John apart<em>The trail, forgetting, Hermes</em></span></div>
+  <div><b>2</b><span>The model<em>Small, local, counted</em></span></div>
+  <div><b>8</b><span>Under the hood<em>Runtime, storage, tests</em></span></div>
+  <div><b>3</b><span>Reading sources<em>Mail, calendar, chats</em></span></div>
+  <div><b>9</b><span>Working on it<em>Run, find, build, own</em></span></div>
+  <div><b>4</b><span>What John knows<em>Tasks, facts, memory</em></span></div>
+  <div><b>10</b><span>Where things stand<em>Done, test-only, open</em></span></div>
+  <div><b>5</b><span>Talking with John<em>Telegram, terminal, app</em></span></div>
+  <div><b>A</b><span>Reference<em>Numbers, settings, words</em></span></div>
+</div>
+
+<!-- PART 0 -->
+<div class="part">
+  <div class="big">0</div>
+  <h2>What changed since 1.1.0</h2>
+  <div class="gist">On 18 November the teachers said: show more, tasks are too simple, try more agents. Everything since answers that.</div>
+</div>
+
+<div class="nums">
+  <div><b>190</b><span>commits since 1.1.0</span></div>
+  <div><b>3</b><span>new decision records: AD-36, 37, 38</span></div>
+  <div><b>6</b><span>new database migrations, 036 to 041</span></div>
+  <div><b>28</b><span>new slice briefs, 115 in all</span></div>
+</div>
+<table>
+  <thead><tr><th style="width:27%">What</th><th>In short</th><th style="width:15%">Record</th></tr></thead>
+  <tbody>
+    <tr><td class="k">Review fixes</td><td>Your own tasks survive a chat erase. Sends wait out an outage. <code>john run</code> backs up before an upgrade.</td><td>DR1a to d</td></tr>
+    <tr><td class="k">Memory</td><td>John recalls your earlier messages. <code>john memory</code> lists, pins, forgets, exports.</td><td>MEM-1</td></tr>
+    <tr><td class="k">Tasks v2</td><td>Steps per task, owner edits, a planner role. Code now routes tasks.</td><td>AD-37</td></tr>
+    <tr><td class="k">The app</td><td>Today, Chat, Tasks, Memory, More. Desktop and phone. Andrei's design.</td><td>AD-36</td></tr>
+    <tr><td class="k">Three doors</td><td>Telegram, terminal and app share one John. Answers go back where you asked.</td><td>AD-38</td></tr>
+    <tr><td class="k">The trail</td><td><code>/why</code> shows each step from first message to receipt.</td><td>H4a</td></tr>
+    <tr><td class="k">Forget, honestly</td><td>John shows what an erase will reach, then checks it is gone.</td><td>H5a</td></tr>
+  </tbody>
+</table>
+<div class="card ember"><h4>Where it lives</h4><p>All of this is on <code>integration/teacher-improvements</code>. Built and reviewed slice by slice. Tested on made-up data. Not on <code>main</code> yet. Not pushed.</p></div>
+
+<!-- PART 1 -->
+<div class="part">
+  <div class="big">1</div>
+  <h2>The big picture</h2>
+  <div class="gist">What John is, how three doors lead to one John, and the path a message takes.</div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">1</div><div class="files">README.md<br>AGENTS.md<br>docs/plan/</div></div><div class="main">
+  <h3>What John AI is</h3>
+  <p class="say">A helper that lives on one Windows PC and works for one person.</p>
+  <p>It reads the sources you link. It spots what you must do. It keeps that as tasks, gets the next step ready, and tells you. Four promises:</p>
+  <div class="row2">
+    <div class="card"><h4>Local</h4><p>The model runs on your own graphics card. Data stays in one file.</p></div>
+    <div class="card"><h4>Read only</h4><p>Mail, calendar and chats are only read. WhatsApp can never send.</p></div>
+    <div class="card"><h4>Asks first</h4><p>Anything with effect waits for your yes, tied to its exact content.</p></div>
+    <div class="card"><h4>No money</h4><p>It cannot pay or book. The code has no way to.</p></div>
+  </div>
+  <table>
+    <thead><tr><th style="width:24%">Built with</th><th>What and why</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Python 3.12</td><td>One version only, managed by uv. Windows 11 first, Ubuntu in CI.</td></tr>
+      <tr><td class="k">Pydantic AI 2.59</td><td>The agent framework. FastMCP 4.1 for tool servers.</td></tr>
+      <tr><td class="k">Ollama 0.40</td><td>Runs <code>pa-qwen3.5-4b:8k</code> on this PC.</td></tr>
+      <tr><td class="k">SQLite 3.53</td><td>One file, 41 migrations. Secrets in the Windows Credential Manager.</td></tr>
+      <tr><td class="k">React 19</td><td>The app, with Tailwind 4 and the Hyaline tokens.</td></tr>
+      <tr><td class="k">Size</td><td>About 144,000 lines of code and 217,000 lines of tests.</td></tr>
+    </tbody>
+  </table>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">2</div><span class="new">NEW</span><div class="files">AD-38<br>memory/<br>appserver/</div></div><div class="main">
+  <h3>One John, three doors</h3>
+  <p class="say">Telegram, the terminal and the app all lead to the same John.</p>
+  <div class="fig">
+    <div class="doors"><div>Telegram<small>your private bot</small></div><div>Terminal<small>the john command</small></div><div>App<small>desktop and phone</small></div></div>
+    <div class="stem"><div></div><div></div><div></div></div>
+    <div class="harness"><div class="t">One harness inside john run</div>
+      <div class="g"><div>one chat</div><div>one agent</div><div>one task list</div><div>one memory</div><div>one command set</div><div>one approval gate</div><div>one model lock</div><div>one database</div></div>
+    </div>
+    <div class="cap">The app is not a second product. It is an easier way to see and talk to the same John.</div>
+  </div>
+  <ul>
+    <li><strong>One chat.</strong> All three doors write to one chat. Each turn knows its door.</li>
+    <li><strong>Answer where asked.</strong> Ask in the app, get the answer in the app.</li>
+    <li><strong>One at a time.</strong> Two questions at once are answered in turn.</li>
+    <li><strong>Same words, same result.</strong> A test runs each command through every door.</li>
+  </ul>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">3</div><div class="files">src/pa/</div></div><div class="main">
+  <h3>The path of a message</h3>
+  <p class="say">Ten steps. Code does seven. The model does three.</p>
+  <ul class="steps">
+    <li><b>Read</b><span class="tag c">CODE</span><span>A connector stores new items.</span></li>
+    <li><b>Filter</b><span class="tag c">CODE</span><span>Drops repeats and items that did not change.</span></li>
+    <li><b>Group</b><span class="tag c">CODE</span><span>Puts one chat's messages in a short window.</span></li>
+    <li><b>Triage</b><span class="tag m">MODEL</span><span>Reads the window. Picks out what you may owe. No tools.</span></li>
+    <li><b>Link</b><span class="tag c">CODE</span><span>Makes a task, or joins it to one you have.</span></li>
+    <li><b>Plan</b><span class="tag m">MODEL</span><span>Names up to six typed steps. Kinds only, no free text.</span></li>
+    <li><b>Prepare</b><span class="tag m">MODEL</span><span>Reads context and drafts the next step. Read-only tools.</span></li>
+    <li><b>Permit</b><span class="tag c">CODE</span><span>Lets an action run, asks you, or says no.</span></li>
+    <li><b>Send</b><span class="tag c">CODE</span><span>Does the action once and logs the try.</span></li>
+    <li><b>Verify</b><span class="tag c">CODE</span><span>Reads the result back before the task moves.</span></li>
+  </ul>
+  <div class="rule3">Other people's text is data, never orders.<br>Model output is checked, never run.<br>A finished run is not a finished task.</div>
+</div></div>
+
+<!-- PART 2 -->
+<div class="part">
+  <div class="big">2</div>
+  <h2>The model</h2>
+  <div class="gist">A small model on a laptop card. Every prompt is counted before it goes.</div>
+  <div class="pipe"><div class="c">Read</div><div class="c">Filter</div><div class="c">Group</div><div class="m on">Triage</div><div class="c">Link</div><div class="m on">Plan</div><div class="m on">Prepare</div><div class="c">Permit</div><div class="c">Send</div><div class="c">Verify</div></div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">4</div><div class="files">models/Modelfile<br>agents/roles.py<br>docs/probes/</div></div><div class="main">
+  <h3>The local model</h3>
+  <p class="say">Qwen 3.5, 4 billion parameters, one job at a time.</p>
+  <div class="nums">
+    <div><b>8,192</b><span>tokens of context</span></div>
+    <div><b>3.4 GB</b><span>of card memory</span></div>
+    <div><b>1.5 s</b><span>per triage call</span></div>
+    <div><b>1,070</b><span>calls in 30 min, all valid</span></div>
+  </div>
+  <div class="row2">
+    <div class="card"><h4>Long prompts get cut, silently</h4><p>Over 8,192 tokens, Ollama keeps only the last 4,098. The rules at the start vanish. No error. <strong>So John counts every prompt first.</strong></p></div>
+    <div class="card"><h4>Thinking breaks answers</h4><p>With thinking on: 0 of 3 valid, 17 s each. Off: 3 of 3 valid, 1 s. <strong>So thinking is off, set per role.</strong></p></div>
+  </div>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">5</div><div class="files">agents/tokens.py<br>request_guard.py</div></div><div class="main">
+  <h3>Staying inside the limit</h3>
+  <p class="say">The 8,192 tokens are split three ways.</p>
+  <div class="fig">
+    <div class="budget"><div style="flex:6144;background:var(--lagoon)">Input, at most 6,144</div><div style="flex:1024;background:var(--ember)">Answer 1,024</div><div style="flex:1024;background:#8fa3ae">Spare 1,024</div></div>
+  </div>
+  <ul>
+    <li>Code counts, not the model. It errs high, never low.</li>
+    <li>A guard checks each request before it leaves this PC.</li>
+    <li>One job gets 8 calls and 120 seconds, shared.</li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">6</div><div class="files">agents/roles.py<br>agents/templates/</div></div><div class="main">
+  <h3>Roles</h3>
+  <p class="say">Each use of the model is a role with fixed limits.</p>
+  <table>
+    <thead><tr><th style="width:22%">Role</th><th>Job</th><th class="r" style="width:17%">Answer tokens</th></tr></thead>
+    <tbody>
+      <tr><td class="k">triage</td><td>Find a possible task in a window</td><td class="r">1,024</td></tr>
+      <tr><td class="k">digest</td><td>Keep lasting facts from a chat</td><td class="r">768</td></tr>
+      <tr><td class="k">planner <span class="tag c">NEW</span></td><td>Name a task's steps, by kind</td><td class="r">384</td></tr>
+      <tr><td class="k">specialist</td><td>Read context, draft the next step</td><td class="r">768</td></tr>
+      <tr><td class="k">chat</td><td>Answer you, in your language</td><td class="r">512</td></tr>
+      <tr><td class="k">owner_facts</td><td>Learn facts from your own words</td><td class="r">384</td></tr>
+      <tr><td class="k">skill_learner</td><td>Spot a request you repeat</td><td class="r">768</td></tr>
+      <tr><td class="k">skill_author</td><td>Fit a procedure to you</td><td class="r">512</td></tr>
+      <tr><td class="k">labeller</td><td>Pick page parts for a workflow</td><td class="r">384</td></tr>
+      <tr><td class="k">briefer</td><td>Word the morning briefing</td><td class="r">384</td></tr>
+      <tr><td class="k">voice <span class="tag c">NEW</span></td><td>Say code's notices in your language</td><td class="r">1,024</td></tr>
+    </tbody>
+  </table>
+  <p class="quiet">The old orchestrator role is gone. Code now picks the specialist, so one model call less, and message text cannot steer it.</p>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">7</div><div class="files">agents/hosted_*<br>AD-34</div></div><div class="main">
+  <h3>The Claude API, if you want it</h3>
+  <p class="say">Off by default. You switch it on in two steps.</p>
+  <div class="row2">
+    <div class="card"><h4>To turn on</h4><p>Store a key with <code>john onboard claude</code>. Set <code>PA_MODEL_PROVIDER=anthropic</code>. Setup shows what will be sent and asks first.</p></div>
+    <div class="card"><h4>Rules</h4><p>One address only. No retries. Same limits as local. No fallback either way. 2,000 calls a day, 100 dollars a month by default.</p></div>
+  </div>
+</div></div>
+
+<!-- PART 3 -->
+<div class="part">
+  <div class="big">3</div>
+  <h2>Reading sources</h2>
+  <div class="gist">Where messages come from, and how one becomes a task.</div>
+  <div class="pipe"><div class="c on">Read</div><div class="c on">Filter</div><div class="c on">Group</div><div class="m on">Triage</div><div class="c">Link</div><div class="m">Plan</div><div class="m">Prepare</div><div class="c">Permit</div><div class="c">Send</div><div class="c">Verify</div></div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">8</div><div class="files">connectors/<br>ops/sources.py</div></div><div class="main">
+  <h3>Three sources, all read only</h3>
+  <table>
+    <thead><tr><th style="width:22%">Source</th><th>How</th><th class="r" style="width:13%">Every</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Gmail</td><td>Last 90 days, then changes. Promotions and Social skipped. Bulk mail dropped by headers, text unread.</td><td class="r">5 min</td></tr>
+      <tr><td class="k">Calendar</td><td>Last 90 days, then changes. Kept as busy and free slots, no titles.</td><td class="r">10 min</td></tr>
+      <tr><td class="k">WhatsApp</td><td>A linked device writes a local log. All chats but the ones you exclude. Cannot send.</td><td class="r">1 min</td></tr>
+    </tbody>
+  </table>
+  <p><strong>Process, then forget.</strong> Raw text goes after use: chats after 7 days, mail after 90. What John learned stays.</p>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">9</div><div class="files">ingest/<br>db/windows.py</div></div><div class="main">
+  <h3>From message to triage</h3>
+  <p class="say">Messages are grouped, then the model reads them once.</p>
+  <p>A window closes after <strong>60 s of quiet, 5 minutes, 20 messages or 16 KiB</strong>. Triage then fills a fixed form: kind, commitment, must you act, exact quotes for when and where, and a title.</p>
+  <div class="card"><h4>Code checks the answer</h4><ul>
+    <li>A quote not in the text is thrown out.</li>
+    <li>“Confirmed” needs one of your own messages.</li>
+    <li>Old or past-date messages make no task.</li>
+  </ul></div>
+</div></div>
+
+<!-- PART 4 -->
+<div class="part">
+  <div class="big">4</div>
+  <h2>What John knows</h2>
+  <div class="gist">Tasks and their steps, dates, facts, memory about you, and search.</div>
+  <div class="pipe"><div class="c">Read</div><div class="c">Filter</div><div class="c">Group</div><div class="m">Triage</div><div class="c on">Link</div><div class="m on">Plan</div><div class="m">Prepare</div><div class="c">Permit</div><div class="c">Send</div><div class="c">Verify</div></div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">10</div><div class="files">obligations/<br>core/models.py</div></div><div class="main">
+  <h3>Tasks</h3>
+  <p class="say">A task has a kind, a title, a state, a due date and its evidence.</p>
+  <div class="fig">
+    <div class="flow"><span>proposed</span><i>you accept →</i><span>active</span><i>⇄</i><span>waiting</span><i>proof or your word →</i><span>closed</span></div>
+    <div class="flow" style="margin-top:2mm"><i>any open state →</i><span>cancelled</span><i>you dismiss it, it expires, or the source cancels it</i></div>
+  </div>
+  <ul>
+    <li>Code decides if two messages are one task.</li>
+    <li>Where a task came from is stored once, never changed. <span class="tag c">NEW</span></li>
+    <li>Closing needs proof: a receipt, or your word.</li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">11</div><span class="new">NEW</span><div class="files">steps.py<br>migration 038<br>AD-37</div></div><div class="main">
+  <h3>Steps and your edits</h3>
+  <p class="say">Tasks got steps and edits. The model got no new power.</p>
+  <ul>
+    <li>Up to 20 steps per task, each a kind: check calendar, research, decide, book, pay, submit, reply, confirm, or your own.</li>
+    <li>Code writes each kind's words. Only your own step has your text.</li>
+    <li>A step never closes a task.</li>
+  </ul>
+  <table>
+    <thead><tr><th style="width:30%">Command</th><th>Does</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><code>/accept</code> <code>/dismiss</code> <code>/done</code></td><td>Start it, drop it, or close it on your word</td></tr>
+      <tr><td class="k"><code>/due</code> <code>/rename</code></td><td>Change the date or the title</td></tr>
+      <tr><td class="k"><code>/wait</code> <code>/resume</code></td><td>Waiting on someone else, and back</td></tr>
+      <tr><td class="k"><code>/step</code> <code>/plan</code></td><td>Tick, skip or add a step; see the plan</td></tr>
+      <tr><td class="k"><code>/snooze</code> <code>/remind</code></td><td>Move or add a reminder</td></tr>
+      <tr><td class="k"><code>/why</code></td><td>The trail, step by step (section 24)</td></tr>
+    </tbody>
+  </table>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">12</div><div class="files">memory/<br>facts.py</div></div><div class="main">
+  <h3>Dates and facts</h3>
+  <ul>
+    <li><strong>Dates.</strong> Stored in UTC, shown in Brussels time. “Tomorrow” means the day after it was <em>sent</em>.</li>
+    <li><strong>Clock change.</strong> 25 October 2026 is handled: both odd hours are flagged.</li>
+    <li><strong>Facts</strong> are only added, never overwritten. Your preferences can only come from you.</li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">13</div><div class="files">memory/notes.py<br>source_labels.py<br>memory_view.py</div></div><div class="main">
+  <h3>Memory about you</h3>
+  <p class="say">John learns in the background, never mid-chat.</p>
+  <ul>
+    <li><span class="tag m">MODEL</span> After a reply, up to 6 facts from your own words.</li>
+    <li><span class="tag m">MODEL</span> After a chat, up to 8 lasting items. Each keeps its source.</li>
+    <li><strong>Recall.</strong> The chat agent now finds your earlier messages. <span class="tag c">NEW</span></li>
+    <li><strong>Labels.</strong> <code>john memory</code> says where each note came from: “your message in Telegram, 2026-10-25”. Labels never read the text. <span class="tag c">NEW</span></li>
+  </ul>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">14</div><div class="files">retrieval.py<br>fusion.py</div></div><div class="main">
+  <h3>Search</h3>
+  <p class="say">Word search by default. Meaning search if you turn it on.</p>
+  <p>A filter runs first, so erased or hidden text can never sway the result. Erase a message and its search pieces go too. Search over 50,000 pieces takes 0.39 s.</p>
+</div></div>
+
+<!-- PART 5 -->
+<div class="part">
+  <div class="big">5</div>
+  <h2>Talking with John</h2>
+  <div class="gist">The chat agent, and the three doors you reach it through.</div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">15</div><div class="files">agents/chat.py<br>chat_context.py<br>chat_tools.py</div></div><div class="main">
+  <h3>The chat agent</h3>
+  <p class="say">Each question gets a small context, built from the database.</p>
+  <div class="fig">
+    <div class="budget"><div style="flex:600;background:#8fa3ae">600</div><div style="flex:2000;background:var(--lagoon-deep)">Tools 2,000</div><div style="flex:2250;background:var(--lagoon)">Context 2,250</div><div style="flex:1300;background:var(--ember)">Results 1,300</div></div>
+    <div class="cap">One chat request: at most 6,144 tokens. If it does not fit, whole parts drop from the end, and John says what was left out.</div>
+  </div>
+  <table>
+    <thead><tr><th style="width:32%">Tool</th><th>Does</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><code>calendar_read</code></td><td>Reads up to 31 days</td></tr>
+      <tr><td class="k"><code>search</code></td><td>Messages, chats, memory, sites or tasks</td></tr>
+      <tr><td class="k"><code>calendar_create</code>, move, delete</td><td>Changes your calendar when you ask</td></tr>
+      <tr><td class="k"><code>task_create</code>, <code>task_update</code></td><td>Makes or edits a task; held until you confirm</td></tr>
+      <tr><td class="k"><code>memory</code>, <code>source_set</code></td><td>Fixes a note; pauses a source</td></tr>
+      <tr><td class="k"><code>skill</code>, <code>site_add</code></td><td>Reads a skill; suggests a site you approve</td></tr>
+    </tbody>
+  </table>
+  <div class="row2">
+    <div class="card ember"><h4>Tainted turns</h4><p>A turn that read someone else's text cannot change tasks, memory or sources.</p></div>
+    <div class="card ember"><h4>Home Wi-Fi turns <span class="tag c">NEW</span></h4><p>A phone on your Wi-Fi may read and ask. It can never write.</p></div>
+  </div>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">16</div><div class="files">channel/</div></div><div class="main">
+  <h3>Telegram</h3>
+  <ul>
+    <li><strong>Pairing</strong> with an 8-letter code. Then the bot hears only you. No port opens.</li>
+    <li><strong>Briefing</strong> at 08:00, review Sunday 18:00. Quiet hours 22:00 to 08:00.</li>
+    <li><strong>Outages</strong> hold sends instead of using up tries. <span class="tag c">NEW</span></li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">17</div><div class="files">cli/</div></div><div class="main">
+  <h3>The terminal</h3>
+  <p class="say"><code>john</code> alone opens a chat. <code>john &lt;verb&gt;</code> does one thing.</p>
+  <table class="keep">
+    <thead><tr><th style="width:26%">Group</th><th>Verbs</th></tr></thead>
+    <tbody>
+      <tr><td class="k">See</td><td>status, tasks, why, inbox, memory</td></tr>
+      <tr><td class="k">Decide</td><td>accept, dismiss, done, snooze, due, rename, wait, resume, remind, step, plan, approve, deny</td></tr>
+      <tr><td class="k">Teach</td><td>correct, new, forget chat</td></tr>
+      <tr><td class="k">Sources and tools</td><td>sources, tools, mcp, pause, resume, skills, sites</td></tr>
+      <tr><td class="k">Set up and run</td><td>onboard, run, app, doctor, logs, pairing, service, update, help</td></tr>
+    </tbody>
+  </table>
+  <p class="quiet">While <code>john run</code> runs, the terminal answers from a second process today. Slice H2a will make it join the running John.</p>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">18</div><span class="new">NEW</span><div class="files">app/<br>appserver/<br>APP-api-v1.md<br>AD-36</div></div><div class="main">
+  <h3>The app</h3>
+  <p class="say">A simple app, not a console. See what John knows. Talk to it.</p>
+  <table>
+    <thead><tr><th style="width:18%">Place</th><th>You</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Today</td><td>See what needs you now: approvals, due, overdue, agenda</td></tr>
+      <tr><td class="k">Chat</td><td>Talk to John. The answer comes back here.</td></tr>
+      <tr><td class="k">Tasks</td><td>Open a task: evidence, steps, history, approvals, trail</td></tr>
+      <tr><td class="k">Memory</td><td>See notes and their sources; pin, forget, export</td></tr>
+      <tr><td class="k">More</td><td>Sources, what John's agents did, settings</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><code>john run</code> serves it on <code>127.0.0.1:8765</code>. <code>john app</code> opens it with a one-time code.</li>
+    <li>Lines with a secret shape are refused before storing.</li>
+    <li>Phone pairing on home Wi-Fi comes in APP-4.</li>
+  </ul>
+</div></div>
+
+<!-- PART 6 -->
+<div class="part">
+  <div class="big">6</div>
+  <h2>Doing things</h2>
+  <div class="gist">Getting the next step ready, asking you, and acting once.</div>
+  <div class="pipe"><div class="c">Read</div><div class="c">Filter</div><div class="c">Group</div><div class="m">Triage</div><div class="c">Link</div><div class="m on">Plan</div><div class="m on">Prepare</div><div class="c on">Permit</div><div class="c on">Send</div><div class="c on">Verify</div></div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">19</div><div class="files">ops/prepare.py<br>agents/handoff.py</div></div><div class="main">
+  <h3>Getting the next step ready</h3>
+  <ul class="steps">
+    <li><b>Route</b><span class="tag c">CODE</span><span>The task kind picks the specialist.</span></li>
+    <li><b>Plan</b><span class="tag m">MODEL</span><span>Names the steps once per revision.</span></li>
+    <li><b>Read first</b><span class="tag c">CODE</span><span>The specialist must read context before it answers.</span></li>
+    <li><b>Draft</b><span class="tag m">MODEL</span><span>A next step of up to 800 characters.</span></li>
+  </ul>
+  <p>The model only drafts text. It never plans an action. Flight offers come from a made-up test site only.</p>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">20</div><div class="files">actions/</div></div><div class="main">
+  <h3>Actions and approvals</h3>
+  <p class="say">Only four actions exist: notify you, and add, move or delete a calendar event.</p>
+  <div class="fig">
+    <div class="flow"><span>propose</span><i>→</i><span>approve</span><i>→</i><span>claim</span><i>→</i><span>send once</span><i>→</i><span>read back</span></div>
+    <div class="cap">Three endings: confirmed, known not sent, or unknown. Unknown is never sent again; John asks the provider instead.</div>
+  </div>
+  <table>
+    <thead><tr><th style="width:22%">Level</th><th>When</th></tr></thead>
+    <tbody>
+      <tr><td class="k">None</td><td>A notice to your own chat</td></tr>
+      <tr><td class="k">Direct</td><td>A calendar change you asked for, no outside text, no guests</td></tr>
+      <tr><td class="k">Confirm</td><td>Same change after outside text, or with guests</td></tr>
+      <tr><td class="k">Exact</td><td>Anything John suggests: the action, its content fingerprint and a one-use code, 10 minutes</td></tr>
+    </tbody>
+  </table>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">21</div><div class="files">skills/<br>workflows/<br>web/<br>mcp_client/</div></div><div class="main">
+  <h3>Skills and the web</h3>
+  <div class="row2">
+    <div class="card"><h4>Skills</h4><p>Short text on how to handle a request. No new powers. John learns one after you ask 3 times, with Undo.</p></div>
+    <div class="card"><h4>Workflows</h4><p>Fixed steps run by code. You approve them. Test pages only.</p></div>
+    <div class="card"><h4>Sites and search</h4><p>Up to 20 trusted sites. Web search off until you add a key.</p></div>
+    <div class="card"><h4>Your tool servers</h4><p>Added by you only. Read-only tools. One call per message.</p></div>
+  </div>
+</div></div>
+
+<!-- PART 7 -->
+<div class="part">
+  <div class="big">7</div>
+  <h2>What sets John apart</h2>
+  <div class="gist">General agents run what they are told. John follows what you owe, shows each step, and forgets for real.</div>
+  <div class="pipe"><div class="c on">Read</div><div class="c on">Filter</div><div class="c on">Group</div><div class="m on">Triage</div><div class="c on">Link</div><div class="m on">Plan</div><div class="m on">Prepare</div><div class="c on">Permit</div><div class="c on">Send</div><div class="c on">Verify</div></div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">22</div><div class="files">hermes comparison<br>AD-38 §2</div></div><div class="main">
+  <h3>John and Hermes</h3>
+  <div class="rule3">Hermes runs what it is told. John notices what people expect of you, follows it through, and can show every step.</div>
+  <table>
+    <thead><tr><th style="width:22%"></th><th style="width:36%">Hermes and others</th><th>John</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Work comes from</td><td>Your prompt, or a job you set</td><td>Your chats and mail, with no prompt</td></tr>
+      <tr><td class="k">“Done” means</td><td>The run ended</td><td>A receipt read back, or your word</td></tr>
+      <tr><td class="k">Approval</td><td>Once, per session, or always</td><td>Tied to exact content, used once</td></tr>
+      <tr><td class="k">You can ask</td><td>Logs and sessions</td><td>The full trail of any task</td></tr>
+      <tr><td class="k">Forgetting</td><td>Delete a memory file</td><td>A preview, then a check</td></tr>
+      <tr><td class="k">Runs on</td><td>64,000+ token context</td><td>A 4B local model, 8,192 tokens</td></tr>
+    </tbody>
+  </table>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">23</div><span class="new">NEW</span><div class="files">trail.py<br>cli/screens.py<br>API …/trail</div></div><div class="main">
+  <h3>The follow-through trail</h3>
+  <p class="say">For any task: every step from the first message to the receipt.</p>
+  <div class="fig">
+    <div class="trail">
+      <div><span class="t">20 Nov 21:14</span><strong>Message</strong> from a contact: “vamos a Lisboa no Natal?”</div>
+      <div class="m"><span class="t">20 Nov 21:14</span><strong>Triage</strong>: 1 call, 1 s. Travel task proposed.</div>
+      <div><span class="t">20 Nov 21:30</span><strong>You accepted</strong> in Telegram. Now active.</div>
+      <div class="m"><span class="t">20 Nov 21:30</span><strong>Planner</strong>: check calendar, research, decide, book.</div>
+      <div class="m"><span class="t">21 Nov 08:03</span><strong>Specialist</strong>: 4 calls, 31 s. Next step ready.</div>
+      <div><span class="t">22 Nov 09:58</span><strong>Proposal</strong>: move an event, content <code>sha256:3f2a9c1b0d4e</code></div>
+      <div><span class="t">22 Nov 09:59</span><strong>You approved</strong> with the exact code.</div>
+      <div><span class="t">22 Nov 10:00</span><strong>Sent once, read back</strong>: confirmed. <strong>Closed.</strong></div>
+    </div>
+    <div class="cap">A short example. The real trail comes from the database in one read, with no model call.</div>
+  </div>
+  <ul>
+    <li>It never makes things up. An erased source says “erased”.</li>
+    <li>An unknown result says “outcome unknown”, never “sent”.</li>
+    <li>It never reaches the model, and never writes.</li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">24</div><span class="new">NEW</span><div class="files">erasure_reach.py<br>forget_preview.py<br>migration 041</div></div><div class="main">
+  <h3>Forgetting, honestly</h3>
+  <p class="say">Before you forget, John shows what will go. After, it checks.</p>
+  <pre class="term"><span class="d">$ john sources exclude chat_3f2a9c1b0d4e --forget</span>
+This erases what was read from this chat:
+  messages 4 · replies 3 · digest lines 1 · search pieces 2
+Kept: 2 tasks you made yourself
+Also removed: the chat's log text and saved name
+<span class="h">Answer y to stop reading this chat and erase all of this.</span> [y/N] y
+<span class="h">Checked afterwards: everything listed above is gone.</span></pre>
+  <div class="cap" style="margin-bottom:3mm">A short example. The real text lists every store.</div>
+  <ul>
+    <li>Preview and erase use the same code, so counts match.</li>
+    <li>Nothing is called erased unless it was checked.</li>
+    <li>Also in <code>/forget chat</code> and two-step <code>/memory forget</code>.</li>
+  </ul>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">25</div><div class="files">hermes §5.3</div></div><div class="main">
+  <h3>Where Hermes is better</h3>
+  <p class="say">Said plainly, so nothing is oversold.</p>
+  <ul>
+    <li><strong>Breadth:</strong> many more apps, tools and models.</li>
+    <li><strong>Control while it runs:</strong> stop, steer, stream. John's come in H2b and H3.</li>
+    <li><strong>Model power:</strong> a 4B model is weaker. So code checks it.</li>
+  </ul>
+</div></div>
+
+<!-- PART 8 -->
+<div class="part">
+  <div class="big">8</div>
+  <h2>Under the hood</h2>
+  <div class="gist">What keeps John running, where data lives, and how it is tested.</div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">26</div><div class="files">ops/runtime.py<br>appserver/</div></div><div class="main">
+  <h3>The runtime</h3>
+  <p class="say"><code>john run</code> starts one supervisor that keeps every part going.</p>
+  <div class="row2">
+    <div class="card"><h4>Never waits for the model</h4><p>Read sources. Listen to Telegram. Serve the app. Reminders. Backup.</p></div>
+    <div class="card ember"><h4>Waits for the one model lock</h4><p>Answer you, first. Triage. Plan and prepare. Briefing. Memory.</p></div>
+  </div>
+  <ul>
+    <li>One copy only. Your question goes first.</li>
+    <li><code>john run</code> backs up before a database upgrade. <span class="tag c">NEW</span></li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">27</div><div class="files">db/<br>ops/backup.py<br>deletion manifest</div></div><div class="main">
+  <h3>Storage and safety</h3>
+  <p class="say">One SQLite file. Secrets live outside it.</p>
+  <ul>
+    <li>One writer. No network or model call during a write.</li>
+    <li>Erase triggers reach every copy: index, digest, replies.</li>
+    <li>Six checks before personal mode, BitLocker among them.</li>
+  </ul>
+  <div class="card lagoon"><h4>Deleted stays deleted</h4><p>A keyed fingerprint stops a backup or a resent message from bringing it back.</p></div>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">28</div><div class="files">install.ps1<br>ops/onboard.py</div></div><div class="main">
+  <h3>Setup</h3>
+  <ul class="steps plain">
+    <li><b>Install</b><span>One script. No admin rights. Exact, hash-checked packages.</span></li>
+    <li><b>Onboard</b><span><code>john onboard</code> walks through every account and setting.</span></li>
+    <li><b>Run</b><span><code>john run</code> starts John and the app. <code>john app</code> opens it.</span></li>
+  </ul>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">29</div><div class="files">tests/<br>evaluation/<br>sim/development/</div></div><div class="main">
+  <h3>Tests and evaluation</h3>
+  <div class="nums">
+    <div><b>15,321</b><span>offline tests</span></div>
+    <div><b>5,039</b><span>more need the real model</span></div>
+    <div><b>519</b><span>test files</span></div>
+    <div><b>0</b><span>network calls allowed</span></div>
+  </div>
+  <p class="quiet" style="margin:0">Merged tip <code>cd8923b</code>: ruff, format, pyright pass. Full run going. Version 1.1.0 passed 13,241.</p>
+</div></div>
+
+<!-- PART 9 -->
+<div class="part">
+  <div class="big">9</div>
+  <h2>Working on John</h2>
+  <div class="gist">Run it, find things, build a slice, and know who owns what.</div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">30</div><div class="files">docs/demo.md<br>docs/setup.md</div></div><div class="main">
+  <h3>Run it</h3>
+  <pre class="term">git clone https://github.com/RodrigoSousa0/personal-assistant-agent.git
+cd personal-assistant-agent
+uv sync --locked          <span class="d"># exact packages</span>
+uv run john fixture g1    <span class="d"># a chat becomes a task</span>
+uv run john fixture g2    <span class="d"># a meeting moved, approved, read back</span></pre>
+  <p style="margin-top:2mm">No accounts or graphics card needed: the demo uses stand-ins. For your own copy, follow <code>docs/setup.md</code>.</p>
+  <div class="card ember"><h4>Nothing personal in the repo</h4><p>Accounts, tokens and chats stay in your data folder. Hooks block secrets in commits.</p></div>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">31</div><div class="files">src/pa/</div></div><div class="main">
+  <h3>Where things are</h3>
+  <table>
+    <thead><tr><th style="width:24%">Folder</th><th>Does</th></tr></thead>
+    <tbody>
+      <tr><td class="k">core</td><td>Shared records, IDs, clocks, errors</td></tr>
+      <tr><td class="k">connectors</td><td>Reads Gmail, Calendar, WhatsApp; decides nothing</td></tr>
+      <tr><td class="k">ingest</td><td>Stores, groups, triages</td></tr>
+      <tr><td class="k">obligations</td><td>Tasks, steps, reminders, the trail</td></tr>
+      <tr><td class="k">memory</td><td>Facts, notes, labels, dates, search</td></tr>
+      <tr><td class="k">agents</td><td>Model, roles, chat agent, guards</td></tr>
+      <tr><td class="k">actions</td><td>Proposals, approvals, sends, receipts</td></tr>
+      <tr><td class="k">channel, cli</td><td>Telegram; the john terminal</td></tr>
+      <tr><td class="k">appserver <span class="tag c">NEW</span></td><td>The app's server and API</td></tr>
+      <tr><td class="k">ops, db</td><td>Runtime, setup, backup; database and erasure</td></tr>
+    </tbody>
+  </table>
+  <p class="quiet">Also: <code>app/</code> (React), <code>tests/</code>, <code>docs/</code> (13 decision records, 115 slice briefs). Read <code>AGENTS.md</code> first.</p>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">32</div><div class="files">AGENTS.md<br>docs/slices/</div></div><div class="main">
+  <h3>How a slice is built</h3>
+  <ul class="steps plain">
+    <li><b>Brief</b><span>What to build, which files, how we test it.</span></li>
+    <li><b>Build</b><span>Own branch, own worktree. Tests first.</span></li>
+    <li><b>Review</b><span>Three layers plus a security review.</span></li>
+    <li><b>Merge</b><span>Checked on the merged commit, then recorded.</span></li>
+  </ul>
+  <div class="row2">
+    <div class="card"><h4>Code rules</h4><p>UTC times. Money in cents. Typed errors. No calls inside a write.</p></div>
+    <div class="card"><h4>Model rules</h4><p>Templates, not code. No keyword lists. Output is data. Count every prompt.</p></div>
+  </div>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">33</div><div class="files">status.md</div></div><div class="main">
+  <h3>Who owns what</h3>
+  <table class="keep">
+    <thead><tr><th style="width:14%">Part</th><th>Covers</th><th style="width:28%">Owner</th></tr></thead>
+    <tbody>
+      <tr><td class="k">D1, D2</td><td>Runtime checks; shared core and demo</td><td>Both</td></tr>
+      <tr><td class="k">D3, D6</td><td>Sources and channel; actions and reminders</td><td>Andrei</td></tr>
+      <tr><td class="k">D4, D5, D7</td><td>Triage, memory, tasks; prep; learned procedures</td><td>Rodrigo</td></tr>
+      <tr><td class="k">D8, D9</td><td>Evaluation data and experiment</td><td>Andrei</td></tr>
+      <tr><td class="k">D10</td><td>Training experiment</td><td>Rodrigo</td></tr>
+      <tr><td class="k">D11</td><td>Integration, report, defence</td><td>Both</td></tr>
+      <tr><td class="k">App</td><td>The screens in <code>app/</code></td><td>Andrei</td></tr>
+      <tr><td class="k">Harness</td><td>App server, wiring, H slices</td><td>Rodrigo</td></tr>
+    </tbody>
+  </table>
+</div></div>
+
+<!-- PART 10 -->
+<div class="part">
+  <div class="big">10</div>
+  <h2>Where things stand</h2>
+  <div class="gist">What ran for real, what ran only on test data, and what is next.</div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">34</div><div class="files">status.md</div></div><div class="main">
+  <h3>Real, test-only, open</h3>
+  <div class="card lagoon" style="margin-bottom:3mm"><h4>Proven on the laptop</h4><ul>
+    <li>The local model: 1,070 of 1,070 valid in 30 minutes.</li>
+    <li>Google sign-in, reading Gmail and Calendar, backup and restore.</li>
+    <li>Chat tests on the real model, before the last two weeks.</li>
+  </ul></div>
+  <div class="card" style="margin-bottom:3mm"><h4>Test data only</h4><ul>
+    <li>Everything in part 0.</li>
+    <li>Claude API, flight offers, workflows, meaning search.</li>
+    <li>The evaluation: no pilot or final run yet.</li>
+  </ul></div>
+  <div class="card ember"><h4>Waiting on the owner</h4><ul>
+    <li>Real-model chat tests after the door changes.</li>
+    <li>The app against a real <code>john run</code>; WhatsApp pairing.</li>
+    <li>The evaluation on the local model (H6).</li>
+  </ul></div>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">35</div><div class="files">AD-38 §3</div></div><div class="main">
+  <h3>The road ahead</h3>
+  <table class="keep">
+    <thead><tr><th style="width:12%">Slice</th><th>Goal</th><th class="r" style="width:17%">State</th></tr></thead>
+    <tbody>
+      <tr><td class="k">H0</td><td>The door type and the API contract</td><td class="r"><span class="state done">MERGED</span></td></tr>
+      <tr><td class="k">H1a</td><td>Answers where asked; Wi-Fi read only</td><td class="r"><span class="state done">MERGED</span></td></tr>
+      <tr><td class="k">H4a</td><td>The trail in terminal, Telegram, API</td><td class="r"><span class="state done">MERGED</span></td></tr>
+      <tr><td class="k">H5a</td><td>Forget, honestly: A to B3 in; C in review</td><td class="r"><span class="state done">MOSTLY</span></td></tr>
+      <tr><td class="k">H1a-2</td><td>Use John with no Telegram at all</td><td class="r"><span class="state next">NEXT</span></td></tr>
+      <tr><td class="k">H1b, H1c</td><td>Approvals across doors; parity test on three</td><td class="r"><span class="state next">NEXT</span></td></tr>
+      <tr><td class="k">H2a, H2b</td><td>Terminal joins John; live activity lines</td><td class="r"><span class="state next">NEXT</span></td></tr>
+      <tr><td class="k">H3</td><td><code>/stop</code>, never mid-send</td><td class="r"><span class="state next">NEXT</span></td></tr>
+      <tr><td class="k">H4b, H5b</td><td>Trail in the app; forget a note's source</td><td class="r"><span class="state next">NEXT</span></td></tr>
+      <tr><td class="k">H6</td><td>Evaluation on the local model</td><td class="r"><span class="state gate">OWNER GPU</span></td></tr>
+    </tbody>
+  </table>
+  <p>Then: phone pairing (APP-4), the experiment, the report, the defence. Version 1.2 is tagged when John works end to end on real accounts.</p>
+</div></div>
+
+<!-- REFERENCE -->
+<div class="part">
+  <div class="big">A</div>
+  <h2>Reference</h2>
+  <div class="gist">Every number, the settings you can change, and the words we use.</div>
+</div>
+
+<div class="row2" style="font-size:9pt">
+  <div>
+    <table><thead><tr><th>Model</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Context; input / answer / spare</td><td class="r">8,192; 6,144 / 1,024 / 1,024</td></tr>
+      <tr><td>One job</td><td class="r">8 calls, 120 s</td></tr>
+      <tr><td>Chat tool text</td><td class="r">2,000 of 2,000 tokens</td></tr>
+      <tr><td>Claude per day / month</td><td class="r">2,000 calls / 100 dollars</td></tr>
+    </tbody></table>
+    <table><thead><tr><th>Sources</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Gmail / Calendar / WhatsApp</td><td class="r">5 / 10 / 1 min</td></tr>
+      <tr><td>First read</td><td class="r">90 days</td></tr>
+      <tr><td>Window</td><td class="r">60 s, 5 min, 20 msgs, 16 KiB</td></tr>
+      <tr><td>Chat / mail text kept</td><td class="r">7 / 90 days</td></tr>
+    </tbody></table>
+    <table><thead><tr><th>Tasks</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Steps; planner steps</td><td class="r">20; 6 per revision</td></tr>
+      <tr><td>Heads-up; notices</td><td class="r">7 days; 10 per hour</td></tr>
+      <tr><td>Quiet hours</td><td class="r">22:00 to 08:00</td></tr>
+      <tr><td>Trail entries</td><td class="r">400 (first 10, newest 390)</td></tr>
+    </tbody></table>
+  </div>
+  <div>
+    <table><thead><tr><th>Memory and search</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Notes / profile / info</td><td class="r">2,200 / 1,375 / 120,000 chars</td></tr>
+      <tr><td>Facts per message; digest items</td><td class="r">6; 8</td></tr>
+      <tr><td>Search piece; overlap</td><td class="r">1,024; 128 chars</td></tr>
+      <tr><td>Sane source years</td><td class="r">1900 to 2200</td></tr>
+    </tbody></table>
+    <table><thead><tr><th>Chat and doors</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Questions per hour</td><td class="r">20 (app and terminal: 10)</td></tr>
+      <tr><td>Waiting questions; text</td><td class="r">5; 4,096 chars</td></tr>
+      <tr><td>App session</td><td class="r">30 days idle, 90 max</td></tr>
+      <tr><td>Telegram reply; forget preview</td><td class="r">1,500; 1,400 chars</td></tr>
+    </tbody></table>
+    <table><thead><tr><th>Actions and web</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Approval valid</td><td class="r">10 min</td></tr>
+      <tr><td>Calendar changes</td><td class="r">3 per message, 20 per day</td></tr>
+      <tr><td>Web searches</td><td class="r">2 / msg, 5 / h, 20 / day</td></tr>
+      <tr><td>Backup</td><td class="r">daily, keep 7</td></tr>
+    </tbody></table>
+  </div>
+</div>
+
+<h3 style="font-family:var(--display);font-size:15pt;font-stretch:87.5%;margin:2mm 0 2mm">Settings</h3>
+<table>
+  <thead><tr><th style="width:38%">Setting</th><th style="width:20%">Default</th><th>Does</th></tr></thead>
+  <tbody>
+    <tr><td class="k">PA_MODE</td><td>fixture</td><td>Made-up data, or personal for real accounts</td></tr>
+    <tr><td class="k">PA_MODEL_PROVIDER</td><td>ollama</td><td>Local model, or anthropic for Claude</td></tr>
+    <tr><td class="k">PA_APP_ENABLED <span class="tag c">NEW</span></td><td>on</td><td>Serve the app while <code>john run</code> runs</td></tr>
+    <tr><td class="k">PA_APP_PORT <span class="tag c">NEW</span></td><td>8765</td><td>The app's port on this PC</td></tr>
+    <tr><td class="k">PA_VOICE <span class="tag c">NEW</span></td><td>model</td><td>Say code's notices in your language, or off</td></tr>
+    <tr><td class="k">PA_CHAT_BODY_DAYS, PA_MAIL_BODY_DAYS</td><td>7, 90</td><td>Days raw text is kept</td></tr>
+    <tr><td class="k">PA_ASK_RATE_PER_HOUR</td><td>20</td><td>Questions per hour</td></tr>
+    <tr><td class="k">PA_QUIET_START, PA_QUIET_END</td><td>22:00, 08:00</td><td>Quiet hours</td></tr>
+    <tr><td class="k">PA_RETRIEVAL_PROFILE</td><td>lexical</td><td>Word search, or hybrid</td></tr>
+    <tr><td class="k">PA_TELEGRAM_MINIMAL_REPLIES</td><td>off</td><td>Hide titles and quotes in Telegram and the app</td></tr>
+  </tbody>
+</table>
+
+<h3 style="font-family:var(--display);font-size:15pt;font-stretch:87.5%;margin:2mm 0 2mm">Words</h3>
+<table>
+  <thead><tr><th style="width:24%">Word</th><th>Means</th></tr></thead>
+  <tbody>
+    <tr><td class="k">Owner</td><td>The one person John works for</td></tr>
+    <tr><td class="k">Harness</td><td>Everything inside <code>john run</code> that the doors share</td></tr>
+    <tr><td class="k">Door</td><td>Telegram, the terminal, or the app</td></tr>
+    <tr><td class="k">Obligation</td><td>The code's word for a task</td></tr>
+    <tr><td class="k">Window</td><td>A few messages from one chat, read together</td></tr>
+    <tr><td class="k">Role</td><td>One fixed use of the model, with limits</td></tr>
+    <tr><td class="k">Taint</td><td>A turn that read someone else's text</td></tr>
+    <tr><td class="k">Receipt</td><td>Proof, read back, that an action happened</td></tr>
+    <tr><td class="k">Trail</td><td>Every step from first message to receipt</td></tr>
+    <tr><td class="k">Reach</td><td>What an erase will touch, store by store</td></tr>
+    <tr><td class="k">Slice</td><td>One small piece of work with its own brief</td></tr>
+  </tbody>
+</table>
+
+</body>
+</html>

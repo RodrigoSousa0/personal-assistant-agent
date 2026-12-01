@@ -25,9 +25,10 @@ IDs, the per-turn and per-day limits, the token budget).
   `model_unavailable`) with the lines of whatever was done; it is never run a second time. An
   exception before any model call propagates, and the caller may retry it.
 
-Confirmations. A tainted write, or a delete of an event with guests, comes back as
-`ConfirmationRequest`s for the transport to show as buttons (Telegram) or a y/N prompt (CLI). The
-model never sees the token.
+Confirmations. A tainted calendar write, or a delete of an event with guests, comes back as
+`ConfirmationRequest`s for the transport to show as buttons (Telegram) or a y/N prompt (CLI). A
+task or note change of a tainted turn comes back as a `HeldEdit` the transport holds under a
+one-use code and shows the same way (D4.20). The model never sees the token or the code.
 """
 
 from __future__ import annotations
@@ -48,25 +49,45 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart
 from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 
+from pa.action_workflows import hooks as action_hooks
 from pa.agents.agent_template import AgentTemplate, john_template
 from pa.agents.chat_context import fenced, local_text, strip_special
 from pa.agents.chat_flights import SKILL_OF, SKILL_READ_TOOLS, SKILL_TOOL_NAMES, skill_tools
 from pa.agents.chat_mcp import mcp_tools
-from pa.agents.chat_state import TurnState, same_words
-from pa.agents.chat_tools import READ_TOOLS, TOOL_NAMES, ChatEnv, ToolDeps, core_tools
+from pa.agents.chat_state import TurnLimits, TurnState, same_words
+from pa.agents.chat_tools import (
+    READ_TOOLS,
+    TOOL_NAMES,
+    ChatEnv,
+    ToolDeps,
+    core_tools,
+    touch_notes,
+)
 from pa.agents.chat_web import WEB_READ_TOOLS, WEB_SKILL_OF, WEB_TOOL_NAMES, web_tools
 from pa.agents.context_budget import CHAT_BUDGET
 from pa.agents.hosted_wait import FALLBACK_KEY, HostedWait
 from pa.agents.llm import is_guarded_model
-from pa.agents.role_tools import ChargedChatModel, ChatBudget
+from pa.agents.role_tools import ChargedChatModel, ChatBudget, TurnStopped
 from pa.agents.roles import CHAT
 from pa.channel.confirmations import ConfirmationRequest
+from pa.channel.edit_confirm import HeldEdit
 from pa.channel.fallback_text import FALLBACK, fallback
-from pa.channel.owner_text import Styled, compose_blocks, markdown_to_styled
-from pa.core.clock import OWNER_TIMEZONE, Clock
+from pa.channel.owner_text import (
+    Marker,
+    RecordLine,
+    Styled,
+    StyledBuilder,
+    compose_blocks,
+    label,
+    markdown_to_styled,
+    reason,
+)
+from pa.channel.result_lines import object_line, start_line
+from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import EventId
 from pa.core.models import EpisodeBudget, TrustedContext
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
 from pa.memory.conversation import CITED_TRUNCATED
 from pa.ops.logging import log_activity
 
@@ -87,6 +108,7 @@ class ChatOutcome(StrEnum):
     BUDGET_EXHAUSTED = "budget_exhausted"
     UNRELIABLE = "unreliable"
     MODEL_UNAVAILABLE = "model_unavailable"
+    STOPPED = "stopped"  # the owner sent /stop (AD-38 H3)
 
 
 # --- a tool call that arrives as text (Hermes Agent tool_call_parsers, MIT) ----------
@@ -167,6 +189,8 @@ class ChatResult:
     model_calls: int
     episode: EpisodeBudget
     confirmations: tuple[ConfirmationRequest, ...] = ()
+    # Task and note changes of a tainted turn, for the transport to hold and show (D4.20).
+    edits: tuple[HeldEdit, ...] = ()
     send_text: str | None = None
     private_text: str | None = None
     template: str | None = None
@@ -228,9 +252,11 @@ def diagnostics(
     return {
         "tool_trace": [[tool, category] for tool, category in state.tool_trace],
         "forgot": state.forgot,
+        "memory_written": state.memory_touched,
         "language": tag if tag.isalpha() and 2 <= len(tag) <= MAX_LANGUAGE_CHARS else None,
         "tainted": state.tainted,
-        "confirmation_offered": bool(state.confirmations),
+        "tainted_direct": state.tainted_direct,
+        "confirmation_offered": bool(state.confirmations or state.edits),
         "text_call_reasks": state.text_call_reasks,
         "text_call_fallbacks": state.text_call_fallbacks,
         "repeat_reask": state.repeat_reasks,
@@ -279,7 +305,122 @@ def compose_text(
     return compose_styled(model_text, effects, empty).plain(ascii_markers=ascii_markers)
 
 
+# --- what the background pass kept (D4.19c) ------------------------------------------------------
+
+MAX_SAVED_LINES = 3  # `Saved` lines under one reply; the rest are a count
+FACTS_REPORTED_SEQ = "facts_reported_seq"  # the plan keys of the reply that last reported
+FACTS_REPORTED_AT = "facts_reported_at"
+_FACTS_TURN = "facts\\_%"  # LIKE pattern (escape backslash): the turn IDs the pass writes under
+_NO_LIMIT = 1 << 62
+
+
+@dataclass(frozen=True, slots=True)
+class FactsReport:
+    """What the owner-facts pass did since the last reply that reported: the code lines, the
+    note references the shown lines rest on (so forgetting a note erases the stored reply that
+    quotes it), and the new position for the plan."""
+
+    lines: tuple[RecordLine, ...]
+    notes: tuple[str, ...]
+    seq: int
+    at: str
+
+
+def read_facts_report(
+    env: ChatEnv, ctx: TrustedContext, before_seq: int | None, language: str | None
+) -> FactsReport:
+    """Saved and updated notes of the pass (`facts_` turn IDs of this owner only, with text still
+    present and the note still live) and the marks of reads that kept less than they were given,
+    both newer than the position the owner's latest earlier reply stored. Without such a reply
+    nothing is reported: only the position is set, so an old store is not dumped on one reply.
+
+    The position is a history sequence for saves and a time for marks (a mark carries no history
+    row). It lives in the reply's plan, so a delivery repeated before the reply is stored reads
+    the same position and the one stored reply is the one report. Reads only."""
+    now = to_text(ensure_utc(env.clock.now()))
+    with env.store.db.reader() as conn:
+        previous = conn.execute(
+            "SELECT json_extract(plan_json, ?) AS seq, json_extract(plan_json, ?) AS at"
+            " FROM conversation_turns WHERE owner_id = ? AND role = 'assistant'"
+            " AND reply_to_seq < ? AND json_extract(plan_json, ?) IS NOT NULL"
+            " ORDER BY seq DESC LIMIT 1",
+            (
+                f"$.{FACTS_REPORTED_SEQ}",
+                f"$.{FACTS_REPORTED_AT}",
+                ctx.owner_id,
+                before_seq if before_seq is not None else _NO_LIMIT,
+                f"$.{FACTS_REPORTED_SEQ}",
+            ),
+        ).fetchone()
+        rows = conn.execute(
+            "SELECT h.seq, h.note_id, h.after_text FROM owner_note_history h"
+            " WHERE h.owner_id = ? AND h.turn_id LIKE ? ESCAPE '\\' AND h.seq > ?"
+            " ORDER BY h.seq",
+            (ctx.owner_id, _FACTS_TURN, previous["seq"] if previous else _NO_LIMIT),
+        ).fetchall()
+        marks = (
+            []
+            if previous is None or not previous["at"]
+            else conn.execute(
+                "SELECT json_extract(plan_json, '$.owner_facts.state') AS state,"
+                " json_extract(plan_json, '$.owner_facts.skipped') AS skipped,"
+                " json_extract(plan_json, '$.owner_facts.reason') AS reason"
+                " FROM conversation_turns WHERE owner_id = ? AND role = 'assistant'"
+                " AND json_extract(plan_json, '$.owner_facts.at') > ?"
+                " AND json_extract(plan_json, '$.owner_facts.at') <= ?",
+                (ctx.owner_id, previous["at"], now),
+            ).fetchall()
+        )
+        # The text is the live row's, not the pass's history row: the owner may have edited the
+        # note since, and the line cites the note.
+        live = {
+            r["note_id"]: r["text"]
+            for r in conn.execute(
+                "SELECT note_id, text FROM owner_notes WHERE owner_id = ?", (ctx.owner_id,)
+            )
+        }
+        top = conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM owner_note_history WHERE owner_id = ?"
+            " AND turn_id LIKE ? ESCAPE '\\'",
+            (ctx.owner_id, _FACTS_TURN),
+        ).fetchone()[0]
+    if previous is None:
+        return FactsReport((), (), int(top), now)
+    seq = max([int(previous["seq"])] + [int(r["seq"]) for r in rows])
+    # One line per note, in the order the notes were first written. A note whose history text is
+    # NULL (erased source, forgotten note) or that is no longer live says nothing; the words
+    # shown are the live note's.
+    latest: dict[str, str | None] = {}
+    for row in rows:
+        latest[row["note_id"]] = row["after_text"]
+    shown = [(nid, live[nid]) for nid, text in latest.items() if text is not None and nid in live]
+    lines = [object_line("saved", text, language) for _, text in shown[:MAX_SAVED_LINES]]
+    if len(shown) > MAX_SAVED_LINES:
+        more = label("more_saved", language).format(n=len(shown) - MAX_SAVED_LINES)
+        lines.append(StyledBuilder().add(more).record())
+    counts: dict[str, int] = {}
+    for mark in marks:
+        if mark["state"] == "failed" or (mark["state"] == "done" and (mark["skipped"] or 0) > 0):
+            key = f"facts_{mark['reason'] or 'invalid'}"
+            counts[key] = counts.get(key, 0) + max(1, int(mark["skipped"] or 0))
+    for key, count in counts.items():
+        lines.append(
+            start_line(
+                Marker.FAILED, f"{label('not_kept', language)}: {count} ({reason(key, language)})"
+            ).record()
+        )
+    return FactsReport(
+        tuple(lines), tuple(f"note:{nid}" for nid, _ in shown[:MAX_SAVED_LINES]), seq, now
+    )
+
+
 # --- the agent ----------------------------------------------------------------------------------
+
+
+# The tools a read-only (`lan`) turn may run: the local reads and the view-only `skill` tool. Web
+# and program tools send data out or write a call record, and every other tool writes, so a tool
+# added later is closed here until someone puts it in this set (deny by default, AD-38 R3).
+LAN_READ_TOOLS: frozenset[str] = frozenset({"calendar_read", "search", "skill"})
 
 
 def build_agent(
@@ -293,7 +434,13 @@ def build_agent(
     Effect and edit tools are not retried on invalid arguments (`retries=0`); read tools once."""
     # The core tools, and the tools of the shipped skills: those are hidden from the request
     # until the model has read their skill in the turn (`pa.agents.chat_flights.skill_gate`).
-    tools = [*core_tools(edits=edits), *skill_tools(edits=edits), *web_tools(), *extra_tools]
+    tools = [
+        *core_tools(edits=edits),
+        *skill_tools(edits=edits),
+        *web_tools(),
+        *action_hooks.workflow_tools(edits=edits),
+        *extra_tools,
+    ]
     by_name = {tool.name: tool for tool in tools}
     agent: Agent[ToolDeps, str] = Agent(
         model,
@@ -399,6 +546,37 @@ class ChatAgent:
     def template(self) -> AgentTemplate:
         return self._template
 
+    async def _touch_rendered_notes(self, ctx: TrustedContext, state: TurnState) -> None:
+        """Mark the notes the final pack shows as used, so eviction drops the least recently
+        used line and not the oldest written one (D4.19a). Its own short write, after the pack
+        and before the model call, never inside a transaction or a model call. Only where edits
+        are on: promotion and evaluation runs write nothing. A held edit still reads the notes it
+        rendered, so a turn that only proposes one touches them too. A failure is logged by class
+        name and the turn goes on; the cost is one stale timestamp."""
+        ids = [ref.removeprefix("note:") for ref in state.supplied if ref.startswith("note:")]
+        await touch_notes(self._env, ctx, state, ids)
+
+    async def _report_facts(
+        self, ctx: TrustedContext, state: TurnState, before_seq: int | None, language: str | None
+    ) -> dict[str, object]:
+        """Add what the background pass kept, or could not, as record lines of this reply (D4.19c)
+        and return the position to store in its plan. Where edits are off (promotion and
+        evaluation runs) nothing is read or reported. A store fault is logged by class name; the
+        turn goes on without the lines and without moving the position, so they come next time."""
+        env = self._env
+        if not env.edits_enabled:
+            return {}
+        try:
+            report = await env.blocking(lambda: read_facts_report(env, ctx, before_seq, language))
+        except Exception as exc:
+            logger.warning("facts report failed: %s", type(exc).__name__)
+            return {}
+        for ref in report.notes:
+            state.supply(ref)
+        for line in report.lines:
+            state.add_effect(line)
+        return {FACTS_REPORTED_SEQ: report.seq, FACTS_REPORTED_AT: report.at}
+
     async def run(
         self,
         ctx: TrustedContext,
@@ -415,6 +593,7 @@ class ChatAgent:
         minimal: bool = False,
         budget: ChatBudget | None = None,
         on_activity: Callable[[str, str | None], None] | None = None,
+        limits: TurnLimits | None = None,
     ) -> ChatResult:
         """Answer one owner message. Raises only for a failure before any model call (the pack
         could not be built); after a model call every failure is a result, so a turn that already
@@ -427,7 +606,12 @@ class ChatAgent:
             language=language,
             on_activity=on_activity,
         )
+        if limits is not None:
+            state.limits = limits
+            if not limits.writes:
+                state.allowed_tools = LAN_READ_TOOLS
         chat_budget = budget if budget is not None else ChatBudget(episode)
+        action_hooks.attach_chooser(state, self._model, chat_budget)
         pack = await env.blocking(
             lambda: env.context.build(
                 ctx,
@@ -441,6 +625,8 @@ class ChatAgent:
             )
         )
         state.see(pack.text)
+        state.pack_tainted = state.tainted
+        await self._touch_rendered_notes(ctx, state)
         prompt = (
             f"{pack.text}\n\n"
             f"Message from the owner (sent {local_text(sent_at)} {OWNER_TIMEZONE}):\n"
@@ -468,7 +654,7 @@ class ChatAgent:
         tick = self._clock.monotonic()
         try:
             remaining = max(1.0, chat_budget.episode.remaining_ms / 1000)
-            limits = UsageLimits(
+            usage = UsageLimits(
                 request_limit=max(
                     1,
                     min(
@@ -478,15 +664,17 @@ class ChatAgent:
                 ),
                 tool_calls_limit=CHAT.tool_calls_limit,
             )
-            state.request_cap = limits.request_limit
+            state.request_cap = usage.request_limit
             with capture_run_messages() as captured, fail_after(remaining):
                 result = await agent.run(
                     prompt,
                     deps=deps,
                     model_settings=CHAT.settings(timeout_s=min(60.0, remaining)),
-                    usage_limits=limits,
+                    usage_limits=usage,
                 )
             model_text = result.output
+        except TurnStopped:
+            outcome = ChatOutcome.STOPPED
         except UsageLimitExceeded:
             outcome = ChatOutcome.BUDGET_EXHAUSTED
         except PaError as exc:
@@ -518,6 +706,7 @@ class ChatAgent:
             reason = FailureReason("turn_failed", type(exc).__name__)
         spent = max(0, round((self._clock.monotonic() - tick) * 1000))
         calls = chat_budget.episode.calls_used
+        facts_position = await self._report_facts(ctx, state, before_seq, language)
         styled = self._styled(outcome, model_text, state, language, wait_key)
         text = styled.plain()
         final = chat_budget.episode
@@ -534,6 +723,8 @@ class ChatAgent:
             "record_lines": len(render_lines(state.effects).split("\n")) if state.effects else 0,
         }
         plan.update(diagnostics(state, captured, language))
+        action_hooks.after_turn(env, ctx, state, outcome, limits)
+        plan.update(facts_position)
         if not state.cited_complete():
             plan[CITED_TRUNCATED] = True
         if reason is not None:
@@ -555,6 +746,7 @@ class ChatAgent:
             model_calls=calls,
             episode=final,
             confirmations=tuple(state.confirmations),
+            edits=tuple(state.edits),
             send_text=send_text,
             private_text=private_text,
             template=state.private_template if private_text else None,
@@ -578,6 +770,7 @@ class ChatAgent:
                 ChatOutcome.BUDGET_EXHAUSTED: "budget",
                 ChatOutcome.MODEL_UNAVAILABLE: "unavailable",
                 ChatOutcome.UNRELIABLE: "unreliable",
+                ChatOutcome.STOPPED: "stopped",
             }[outcome]
         )
         return compose_styled(fallback(key, language), state.effects, fallback(key, language))

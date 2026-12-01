@@ -19,6 +19,7 @@ and the task come from the stored notice.
 | cancel  | `decline_confirmation` of the confirmation the notice carries                   |
 | page_*  | the `/tools` hub (D11.7a): shows that page, the keyboard stays                  |
 | source_yes / source_no | a source disconnect (D11.7b): the token holds the one-use code |
+| edit_yes / edit_no     | a task or note change from a tainted chat turn (D4.20): same  |
 
 A tap whose token matches no delivered, live notice of this owner and chat, a notice that has
 expired, a token already used, or a notice that is not the message that was tapped changes
@@ -58,9 +59,11 @@ from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.approvals import ApprovalService
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, buttons_of
 from pa.actions.proposals import ActionService, StoredAction
+from pa.channel.action_workflow_notices import undo_action_workflow
 from pa.channel.button_tap import ButtonTap, TapAnswer, TapOutcome
 from pa.channel.commands import NOT_FOUND_TEXT, OwnerCommandHandler
 from pa.channel.confirmations import ConfirmedDispatch, dispatch_confirmed
+from pa.channel.edit_confirm import EDIT_NO_PREFIX, EDIT_YES_PREFIX
 from pa.channel.inbound import ANSWER_TEMPLATE, REPLY_TEMPLATE, deliver_owner_answer
 from pa.channel.owner_router import (
     ObligationDecision,
@@ -208,6 +211,8 @@ class ButtonTapHandler:
             ButtonKind.SKILL_UNDO,
             ButtonKind.WF_ON,
             ButtonKind.WF_NO,
+            ButtonKind.EDIT_YES,
+            ButtonKind.EDIT_NO,
         }:
             self._end_source_request(notice)
         return outcome
@@ -292,6 +297,8 @@ class ButtonTapHandler:
                 return self._skill_undo(tap, button)
             case ButtonKind.WF_ON | ButtonKind.WF_NO:
                 return self._workflow_choice(tap, button)
+            case ButtonKind.EDIT_YES | ButtonKind.EDIT_NO:
+                return self._edit_choice(tap, button)
 
     # --- the buttons -------------------------------------------------------------------------
 
@@ -331,6 +338,20 @@ class ButtonTapHandler:
         task = notice.task_ref
         if task is None:
             return TapOutcome(TapAnswer.NO)
+        if kind is ButtonKind.DISMISS:
+            # Dismissing a task that is no longer merely proposed takes back something the owner
+            # may have seen change, so the tap carries the same revision pin `_done` checks. A
+            # still-proposed task keeps the old behaviour (security M2).
+            current = ObligationService(self._store).get_obligation(self._ctx, task)
+            pinned = notice.obligation_revision
+            if (
+                current is not None
+                and current.state is not ObligationState.PROPOSED
+                and pinned is not None
+                and current.revision != pinned
+            ):
+                self._tell(tap, task_changed_line(tap.language), kind="stale")
+                return TapOutcome(TapAnswer.NO)
         decision = ObligationDecision(
             owner_id=self._ctx.owner_id,
             kind=_DECISIONS[kind],
@@ -536,6 +557,9 @@ class ButtonTapHandler:
             code,
             turn_id=f"undo_{tap.callback_id}"[:128],
             language=tap.language,
+            remove_workflow=lambda undo: undo_action_workflow(
+                self._ctx, self._store, self._clock, undo, tap.language
+            ),
         )
         self._tell(tap, answer.line, kind=f"skill_{tap.callback_id}")
         return TapOutcome(TapAnswer.OK if answer.removed else TapAnswer.NO)
@@ -559,6 +583,26 @@ class ButtonTapHandler:
             answer = skills.workflows.not_now(binding, code, language=tap.language)
         self._tell(tap, answer.line, kind=f"workflow_{tap.callback_id}")
         return TapOutcome(TapAnswer.OK if answer.switched else TapAnswer.NO)
+
+    def _edit_choice(self, tap: ButtonTap, button: NoticeButton) -> TapOutcome:
+        """Yes makes the task or note change a tainted chat turn asked for (D4.20); No drops it.
+        The token is the one-use code of an edit held for this owner and this chat, bound to the
+        exact change, so an old, used, foreign or replayed button changes nothing, and a target
+        that changed since the owner was asked is not touched. The keyboard goes either way."""
+        skills = self._skills
+        if skills is None:
+            return TapOutcome(TapAnswer.NO)
+        binding = Binding(self._ctx.owner_id, TELEGRAM_CHANNEL, tap.chat_id)
+        if button.kind is ButtonKind.EDIT_YES:
+            code = button.token_id[len(EDIT_YES_PREFIX) :]
+            answer = skills.edits.confirm(
+                self._ctx, self._store, self._clock, binding, code, language=tap.language
+            )
+        else:
+            code = button.token_id[len(EDIT_NO_PREFIX) :]
+            answer = skills.edits.decline(binding, code, language=tap.language)
+        self._tell(tap, answer.line, kind=f"edit_{tap.callback_id}")
+        return TapOutcome(TapAnswer.OK if answer.applied else TapAnswer.NO)
 
     # --- a confirm tap that is delivered twice ------------------------------------------------
 

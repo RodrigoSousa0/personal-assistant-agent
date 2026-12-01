@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from pa.channel.owner_text import label
 from pa.core.ids import ActionId, ConnectionId, FactId
 from pa.core.models import (
+    LOCAL_OWNER_PROVIDER,
     ActionState,
     ConnectionState,
     FactReceipt,
@@ -110,10 +111,20 @@ class StatusSnapshot:
     leased_jobs: int
     open_obligations: int
     awaiting_approval: int
+    # `unknown` actions John can still check against the provider.
     unknown_actions: int
     # Approvals still in `awaiting_approval` whose window has passed: nothing can approve them
     # any more, so they are counted apart and never shown as waiting.
     expired_approvals: int = 0
+    # `unknown` actions nothing can look up (a Telegram notice, or an action whose content was
+    # erased): the owner checks them by hand, and the reconciler never asks about them.
+    unknown_by_hand: int = 0
+
+
+# The `unknown` actions that no provider lookup can resolve: the Bot API cannot list a bot's sent
+# messages, and an erased payload has nothing to compare a record with. One definition, used by
+# the count shown to the owner and by the reconciler's choice of what to ask.
+UNCHECKABLE_ACTION_SQL = "(capability = 'notify_owner' OR payload_json IS NULL OR redacted = 1)"
 
 
 def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnapshot:
@@ -147,7 +158,9 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
             " (SELECT t.next_due_at FROM source_sync_state t"
             "  WHERE t.owner_id = c.owner_id AND t.connection_id = c.connection_id"
             "  ORDER BY t.consecutive_failures DESC, t.query_fingerprint LIMIT 1) AS next_due"
-            " FROM connections c WHERE c.owner_id = ? ORDER BY c.connection_id",
+            # The local owner connection is the interface, not a source (H1a-2).
+            " FROM connections c WHERE c.owner_id = ? AND c.provider <> ?"
+            " ORDER BY c.connection_id",
             (
                 f"{COVERAGE_GAP_PREFIX}%",
                 f"{DELETE_REJECT_PREFIX}%",
@@ -156,6 +169,7 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
                 f"{COVERAGE_GAP_PREFIX}%",
                 f"{DELETE_REJECT_PREFIX}%",
                 ctx.owner_id,
+                LOCAL_OWNER_PROVIDER,
             ),
         ).fetchall()
         jobs = dict(
@@ -182,6 +196,11 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
                 ),
             ).fetchall()
         )
+        by_hand = conn.execute(
+            "SELECT COUNT(*) FROM actions WHERE owner_id = ? AND state = ?"  # noqa: S608 - fixed fragment
+            f" AND {UNCHECKABLE_ACTION_SQL}",
+            (ctx.owner_id, ActionState.UNKNOWN.value),
+        ).fetchone()[0]
         expired = conn.execute(
             "SELECT COUNT(*) FROM actions WHERE owner_id = ? AND state = ? AND expires_at <= ?",
             (ctx.owner_id, ActionState.AWAITING_APPROVAL.value, to_text(now)),
@@ -209,7 +228,8 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
         leased_jobs=jobs.get(JobState.LEASED.value, 0),
         open_obligations=obligations,
         awaiting_approval=actions.get(ActionState.AWAITING_APPROVAL.value, 0),
-        unknown_actions=actions.get(ActionState.UNKNOWN.value, 0),
+        unknown_actions=actions.get(ActionState.UNKNOWN.value, 0) - by_hand,
+        unknown_by_hand=by_hand,
         expired_approvals=expired,
     )
 

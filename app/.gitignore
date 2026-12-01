@@ -1,0 +1,6 @@
+node_modules/
+coverage/
+*.local
+# Screenshots for design critique and the self-contained demo bundle (APP-7) stay local.
+shots/
+dist-demo/

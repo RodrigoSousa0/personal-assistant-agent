@@ -180,7 +180,11 @@ async def flight_search(
 
     async def body() -> str:
         require_skill(deps)
-        refuse_if_tainted(deps, "note a flight search")
+        refuse_if_tainted(
+            deps,
+            "note a flight search",
+            "tell the owner it was not noted and that the search itself is not affected",
+        )
         edits_required(deps)
         request = _request(deps, destination, date, return_date)
         seq = deps.state.next_seq("flight_search")

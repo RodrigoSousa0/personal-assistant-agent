@@ -18,9 +18,10 @@ nothing here calls a model, parses wording or knows a tool. Code checks structur
   retracting the source deletes the note and scrubs its history (migration 029), so nothing the
   owner took back survives in a derived copy. That holds for a note the owner already forgot or
   one that was evicted: the derivation rows outlive the note while its history holds text.
-- `update` says who wrote the new text. A rewrite by the model (`model_from_message`) makes the
-  entry the model's again and so evictable, and needs its source like `save`; an entry the
-  owner stated cannot be turned into a model's by anything but that, nor the reverse by a model.
+- `update` says who wrote the new text and, for a model's rewrite, needs its source like `save`.
+  A rewrite of an entry the owner made permanent keeps it permanent: the new text comes from the
+  owner's own turn, and the history records both texts (D4.19d). A model never makes an entry
+  permanent or ordinary by itself: `pin` and `unpin` are the owner's act, asked in an owner turn.
 
 Entries are data, never instructions: the context builder fences them, and the template says so.
 """
@@ -34,14 +35,23 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from pa.core.clock import Clock, ensure_utc
-from pa.core.ids import OwnerId, new_id
-from pa.core.models import RetentionState, TrustedChannel, TrustedContext
+from pa.core.clock import Clock, VirtualClock, ensure_utc
+from pa.core.ids import EventId, OwnerId, new_id
+from pa.core.models import (
+    RetentionState,
+    RuntimeMode,
+    TrustedChannel,
+    TrustedContext,
+    issue_trusted_context,
+)
 from pa.core.results import ErrorCategory, PaError
 from pa.core.tokens import estimate_tokens
 from pa.db.codec import from_text, to_text
+from pa.db.retention import CHUNK, Swept
 from pa.db.store import Store
+from pa.memory.conversation import CHAT_PROVIDER_PREFIX
 from pa.memory.evidence import require_owner_channel
+from pa.ops.deletion_manifest import REAPPLY_TURN_ID, register_note_eraser
 
 MAX_ENTRY_CHARS = 300
 MAX_KEY_CHARS = 64
@@ -77,6 +87,7 @@ CAPS: dict[NoteKind, int] = {
 }
 # Sources whose entries make room for newer ones when a list is full. An owner-stated entry
 # never does.
+MODEL = NoteSource.MODEL_FROM_MESSAGE
 EVICTABLE = (NoteSource.MODEL_FROM_MESSAGE, NoteSource.CHAT_DIGEST)
 
 
@@ -136,6 +147,14 @@ class RenderedNotes:
         return self.shown_profile == self.total_profile and self.shown_notes == self.total_notes
 
 
+def normalise_text(text: str) -> str:
+    """A statement folded for the deletion manifest and the guard that reads it: compatibility
+    form, case, whitespace and end punctuation. Structure only, nothing is read for meaning; the
+    same folding on both sides is what makes a forgotten statement match when it comes again."""
+    folded = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    return folded.rstrip(" .!;,")
+
+
 def clean_text(text: str) -> str:
     """One statement: trimmed, a single line, printable, 1 to 300 characters. Structure only."""
     trimmed = text.strip()
@@ -179,6 +198,11 @@ class OwnerNotes:
     def __init__(self, store: Store, clock: Clock) -> None:
         self._store = store
         self._clock = clock
+
+    @property
+    def store(self) -> Store:
+        """The store these notes live in (the forget preview checks it is the one it reads)."""
+        return self._store
 
     # --- writes ----------------------------------------------------------------------------
 
@@ -278,11 +302,12 @@ class OwnerNotes:
         source: NoteSource,
         derived_from: Sequence[str] = (),
     ) -> NoteChange:
-        """Replace the text of an entry. `source` says who wrote the new text and is stored: a
-        `model_from_message` update demotes the entry to the model's (evictable again) and, like
-        `save`, must name the message it comes from, so a model can never edit an entry the owner
-        stated and leave it protected. `derived_from` adds sources; it never removes one, so an
-        entry stays tied to everything it was ever built from."""
+        """Replace the text of an entry. `source` says who wrote the new text. A
+        `model_from_message` update, like `save`, must name the message it comes from. An entry the
+        owner stated (pinned) stays `owner_stated` through a model's correction: the owner asked
+        for it or contradicted the old text in their own turn, and the pin is theirs to remove
+        (`unpin`). `derived_from` adds sources; it never removes one, so an entry stays tied to
+        everything it was ever built from."""
         if source is NoteSource.CHAT_DIGEST:
             require_digest_writer(ctx)
         else:
@@ -293,6 +318,8 @@ class OwnerNotes:
         now = ensure_utc(self._clock.now())
         with self._store.writer.transaction() as conn:
             row = _row(conn, ctx.owner_id, note_id)
+            if row["source"] == NoteSource.OWNER_STATED.value and source is MODEL:
+                source = NoteSource.OWNER_STATED  # the pin stays
             if row["text"] == entry and row["source"] == source.value:
                 return NoteChange(_note(row), unchanged=True)
             clash = conn.execute(
@@ -317,6 +344,163 @@ class OwnerNotes:
             _prune_history(conn, ctx.owner_id)
             changed = _row(conn, ctx.owner_id, note_id)
         return NoteChange(_note(changed), tuple(evicted))
+
+    def pin(
+        self,
+        ctx: TrustedContext,
+        note_id: str,
+        *,
+        turn_id: str,
+    ) -> NoteChange:
+        """Make an entry permanent (`owner_stated`): it is never evicted to make room. Only for
+        the owner's own act: the CLI, `/memory`, or an owner chat turn that asks John to keep it.
+        The text and every derivation stay as they were and none is added: erasing the message
+        that asked for the pin must not delete a note whose text never came from it. The history
+        gets an `update` row (who, when, the turn) whose before and after text are equal."""
+        return self._set_pin(ctx, note_id, NoteSource.OWNER_STATED, turn_id)
+
+    def unpin(
+        self,
+        ctx: TrustedContext,
+        note_id: str,
+        *,
+        turn_id: str,
+    ) -> NoteChange:
+        """Make a permanent entry ordinary again (`model_from_message`, evictable). A note with
+        no source message (saved from the terminal) is refused: a model note must name its source
+        so erasure can always remove it; forget it instead."""
+        return self._set_pin(ctx, note_id, NoteSource.MODEL_FROM_MESSAGE, turn_id)
+
+    def _set_pin(
+        self,
+        ctx: TrustedContext,
+        note_id: str,
+        target: NoteSource,
+        turn_id: str,
+    ) -> NoteChange:
+        require_owner_channel(ctx)
+        _check_turn(turn_id)
+        now = ensure_utc(self._clock.now())
+        with self._store.writer.transaction() as conn:
+            row = _row(conn, ctx.owner_id, note_id)
+            if row["kind"] == NoteKind.INFO.value or row["source"] == NoteSource.CHAT_DIGEST.value:
+                raise PaError(ErrorCategory.PERMISSION_DENIED, "a digest line cannot be pinned")
+            if row["source"] == target.value:
+                return NoteChange(_note(row), unchanged=True)
+            if (
+                target is NoteSource.MODEL_FROM_MESSAGE
+                and conn.execute(
+                    "SELECT 1 FROM owner_note_derivations WHERE owner_id = ? AND note_id = ?",
+                    (ctx.owner_id, note_id),
+                ).fetchone()
+                is None
+            ):
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    "this note has no source message, so it cannot be unpinned: forget it instead",
+                )
+            conn.execute(
+                "UPDATE owner_notes SET source = ?, updated_at = ?, turn_id = ?"
+                " WHERE owner_id = ? AND note_id = ?",
+                (target.value, to_text(now), turn_id, ctx.owner_id, note_id),
+            )
+            _history(
+                conn,
+                ctx.owner_id,
+                note_id,
+                "update",
+                NoteKind(row["kind"]),
+                row["text"],
+                row["text"],
+                now,
+                turn_id,
+            )
+            _prune_history(conn, ctx.owner_id)
+            changed = _row(conn, ctx.owner_id, note_id)
+        return NoteChange(_note(changed))
+
+    def owner_message_only(self, ctx: TrustedContext, note_id: str) -> bool:
+        """True when the note has sources and every one is a retained, un-retracted message the
+        owner wrote in chat (the reserved chat provider prefix and an owner turn, which only
+        `ConversationLog` stores). A third party's message, a digest or a reply never qualifies.
+        The travel feed uses it: such a note is the owner's own statement."""
+        require_owner_channel(ctx)
+        refs = self.sources_of(ctx, note_id)
+        if not refs:
+            return False
+        events = {ref.removeprefix(EVENT_REF_PREFIX) for ref in refs}
+        if any(not ref.startswith(EVENT_REF_PREFIX) for ref in refs):
+            return False
+        with self._store.db.reader() as conn:
+            found = owner_chat_sources(conn, ctx.owner_id, note_id)
+        return len(found) == len(events)
+
+    def owner_sources(
+        self, conn: sqlite3.Connection, owner_id: OwnerId, note_id: str
+    ) -> tuple[EventId, ...]:
+        """The owner's own chat messages the note rests on (`owner_chat_sources`), read on `conn`.
+        The forget preview calls it inside its snapshot; `pa.ops` may not import this module's
+        functions (`tests/policy/test_evaluation_closure.py`), as with `forget_history`."""
+        return owner_chat_sources(conn, owner_id, note_id)
+
+    def unoffered_sources(self, conn: sqlite3.Connection, owner_id: OwnerId, note_id: str) -> int:
+        """How many of the note's sources are still stored but are not the owner's own chat
+        messages (a contact's message, a digest source): what the combined forget cannot offer, so
+        its report may say the note's source message is not reached. An erased source is not
+        counted."""
+        refs = [
+            r["source_ref"]
+            for r in conn.execute(
+                "SELECT source_ref FROM owner_note_derivations WHERE owner_id = ? AND note_id = ?",
+                (owner_id, note_id),
+            )
+        ]
+        events = tuple(
+            dict.fromkeys(
+                r.removeprefix(EVENT_REF_PREFIX) for r in refs if r.startswith(EVENT_REF_PREFIX)
+            )
+        )
+        stored: set[str] = set()
+        for start in range(0, len(events), CHUNK):
+            batch = events[start : start + CHUNK]
+            stored.update(
+                r["event_id"]
+                for r in conn.execute(
+                    "SELECT event_id FROM source_events WHERE owner_id = ? AND retention = ?"  # noqa: S608 - placeholders only
+                    f" AND event_id IN ({','.join('?' for _ in batch)})",
+                    (owner_id, RetentionState.RETAINED.value, *batch),
+                )
+            )
+        offered = set(owner_chat_sources(conn, owner_id, note_id))
+        other_kinds = sum(1 for r in set(refs) if not r.startswith(EVENT_REF_PREFIX))
+        return other_kinds + len(stored - offered)
+
+    def forgotten_with_sources(self, ctx: TrustedContext) -> tuple[str, ...]:
+        """The owner's notes that were forgotten or erased (not evicted): the IDs `/memory forget
+        <id> messages` still resolves after the note is gone, so its again line and a repeated
+        confirm have a note to find. Their history rows are the record (`_prune_history` keeps the
+        last 20 per note and 1,000 per owner); the derivation rows are not required, because the
+        erasure trigger of any one source deletes every derivation row of every note that cites it,
+        so a note whose first message is erased has none left."""
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            return tuple(
+                r["note_id"]
+                for r in conn.execute(
+                    "SELECT DISTINCT h.note_id FROM owner_note_history h WHERE h.owner_id = ?"
+                    " AND h.op IN ('forget', 'erase') AND NOT EXISTS (SELECT 1 FROM owner_notes n"
+                    " WHERE n.owner_id = h.owner_id AND n.note_id = h.note_id)"
+                    " ORDER BY h.note_id",
+                    (ctx.owner_id,),
+                )
+            )
+
+    def records_forgets(self, ctx: TrustedContext) -> bool:
+        """True when a forget through this service is recorded in the deletion record: one is
+        attached to its store, or the mode is not personal. Read only: nothing is attached or
+        opened (the rule of `MemoryView._manifest_ready`)."""
+        require_owner_channel(ctx)
+        return self._store.deletion_manifest is not None or ctx.mode is not RuntimeMode.PERSONAL
 
     def add_sources(self, ctx: TrustedContext, note_id: str, derived_from: Sequence[str]) -> None:
         """Add sources to a digest line (never remove one): the line now also rests on them, so
@@ -353,13 +537,14 @@ class OwnerNotes:
                     "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
                     (ctx.owner_id, note_id),
                 )
+                _scrub_history(conn, ctx.owner_id, note_id)
                 _history(
                     conn,
                     ctx.owner_id,
                     note_id,
                     "evict",
                     NoteKind.INFO,
-                    row["text"],
+                    None,
                     None,
                     now,
                     turn_id,
@@ -381,21 +566,41 @@ class OwnerNotes:
     def forget(self, ctx: TrustedContext, note_id: str, *, turn_id: str) -> Note:
         """Remove an entry, on the owner's say-so ("forget that"). Its history keeps who and
         when and the kind of change, but not the text: every row of the note is scrubbed, as
-        erasure does, so "forgotten" is true. A reply that cited it is no longer replayed."""
+        erasure does, so "forgotten" is true. A reply that cited it is no longer replayed.
+
+        Write-ahead, unlike the event erasure path: the deletion manifest lines are appended
+        first, then the delete-and-scrub transaction runs. The lines (the ID, and a keyed digest
+        of each source event with the normalised text) need the text, which the transaction
+        scrubs, so they cannot be rebuilt after it; an append that fails for any reason (a busy
+        file, a manifest that does not verify) raises its typed error and nothing changes, and the
+        owner can retry. If the transaction fails after the append, the manifest lists a note that
+        still exists: the owner asked to forget it, so a restore removes it, and a retry records
+        nothing twice. The transaction compares the text and the sources with what was listed; a
+        note edited in between raises `stale_revision` and nothing changes."""
         require_owner_channel(ctx)
         _check_turn(turn_id)
         now = ensure_utc(self._clock.now())
+        with self._store.db.reader() as conn:
+            seen = _row(conn, ctx.owner_id, note_id)
+            event_ids = note_event_refs(conn, ctx.owner_id, note_id)
+        manifest = self._store.deletion_manifest
+        if manifest is not None:
+            manifest.record_note_forgotten(
+                ctx.owner_id, note_id, event_ids, normalise_text(seen["text"]), now
+            )
         with self._store.writer.transaction() as conn:
             row = _row(conn, ctx.owner_id, note_id)
+            now_refs = note_event_refs(conn, ctx.owner_id, note_id)
+            if row["text"] != seen["text"] or now_refs != event_ids:
+                # Edited (or given a source) while the manifest was being written: the lines
+                # listed the old text, so deleting now would leave the new text unlisted. The
+                # old lines are harmless; a retry lists the new ones.
+                raise PaError(ErrorCategory.STALE_REVISION, "the note changed; try again")
             conn.execute(
                 "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
                 (ctx.owner_id, note_id),
             )
-            conn.execute(
-                "UPDATE owner_note_history SET before_text = NULL, after_text = NULL"
-                " WHERE owner_id = ? AND note_id = ?",
-                (ctx.owner_id, note_id),
-            )
+            _scrub_history(conn, ctx.owner_id, note_id)
             _history(
                 conn,
                 ctx.owner_id,
@@ -410,9 +615,28 @@ class OwnerNotes:
             _prune_history(conn, ctx.owner_id)
         return _note(row)
 
+    def forget_history(self, conn: sqlite3.Connection, owner_id: OwnerId, note_id: str) -> Swept:
+        """The history rows a forget of `note_id` would blank (`_scrub_history`) and delete
+        (`_prune_history`, after the forget's own history row), read on `conn` and not applied: the
+        forget preview counts them with the helpers `forget` runs."""
+        scrub = _scrub_history(conn, owner_id, note_id, apply=False)
+        prune = _prune_history(conn, owner_id, apply=False, adding_note=note_id)
+        return Swept(scrub.count + prune.count, (*scrub.keys, *prune.keys))
+
+    def text_forgotten(self, ctx: TrustedContext, event_id: str, text: str) -> bool:
+        """Was a note with this text, written from this message, forgotten? The owner-facts pass
+        asks before it saves (OD-10): the same message read again after a restore cannot bring
+        the statement back, while a new message that states it again is a new statement."""
+        require_owner_channel(ctx)
+        manifest = self._store.deletion_manifest
+        return manifest is not None and manifest.is_note_text_forgotten(
+            ctx.owner_id, event_id, normalise_text(text)
+        )
+
     def touch(self, ctx: TrustedContext, note_ids: Sequence[str]) -> None:
-        """Mark entries as used (the context builder calls it for the ones it put in a prompt),
-        which is what keeps them from being the next to be evicted."""
+        """Mark entries as used, which keeps them from being the next to be evicted. The chat agent
+        calls it once per turn for the notes its final pack rendered (D4.19a); the context
+        builder only reads. Ids of another owner or of no entry change nothing."""
         require_owner_channel(ctx)
         stamp = to_text(ensure_utc(self._clock.now()))
         with self._store.writer.transaction() as conn:
@@ -631,28 +855,133 @@ def _history(
     )
 
 
-def _prune_history(conn: sqlite3.Connection, owner_id: OwnerId) -> None:
+def note_event_refs(conn: sqlite3.Connection, owner_id: OwnerId, note_id: str) -> tuple[str, ...]:
+    """The IDs of the source events a note was derived from, in reference order. `forget` reads
+    them twice (before the manifest lines and inside the transaction) and the forget preview reads
+    them once, so the selection is held here."""
+    return tuple(
+        r["source_ref"].removeprefix(EVENT_REF_PREFIX)
+        for r in conn.execute(
+            "SELECT source_ref FROM owner_note_derivations WHERE owner_id = ?"
+            " AND note_id = ? AND substr(source_ref, 1, ?) = ? ORDER BY source_ref",
+            (owner_id, note_id, len(EVENT_REF_PREFIX), EVENT_REF_PREFIX),
+        )
+    )
+
+
+def owner_chat_sources(
+    conn: sqlite3.Connection, owner_id: OwnerId, note_id: str
+) -> tuple[EventId, ...]:
+    """The distinct source events of a note that are the owner's own chat messages: the derivation
+    row is `event:<id>` of this owner, the event is retained and not retracted, its provider ID has
+    the reserved prefix only `ConversationLog` writes, and an owner turn names it. Structure only:
+    no body is read, so what a message says never decides whether it is offered. The travel feed's
+    `owner_message_only` and the forget preview's offer both use this one selection."""
+    events = tuple(dict.fromkeys(note_event_refs(conn, owner_id, note_id)))
+    found: set[str] = set()
+    for start in range(0, len(events), CHUNK):
+        batch = events[start : start + CHUNK]
+        found.update(
+            r["event_id"]
+            for r in conn.execute(
+                "SELECT DISTINCT e.event_id FROM source_events e JOIN conversation_turns t"  # noqa: S608 - placeholders only
+                " ON t.owner_id = e.owner_id AND t.event_id = e.event_id AND t.role = 'owner'"
+                " WHERE e.owner_id = ? AND e.retention = ? AND substr(e.provider_id, 1, ?) = ?"
+                " AND NOT EXISTS (SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
+                " AND r.event_id = e.event_id)"
+                f" AND e.event_id IN ({','.join('?' for _ in batch)})",
+                (
+                    owner_id,
+                    RetentionState.RETAINED.value,
+                    len(CHAT_PROVIDER_PREFIX),
+                    CHAT_PROVIDER_PREFIX,
+                    *batch,
+                ),
+            )
+        )
+    return tuple(EventId(e) for e in events if e in found)
+
+
+_SCRUB_WHERE = "owner_id = ? AND note_id = ?"
+
+
+def _scrub_history(
+    conn: sqlite3.Connection, owner_id: OwnerId, note_id: str, *, apply: bool = True
+) -> Swept:
+    """Blank the text in every history row of a note that leaves the list. Eviction and forgetting
+    both keep who, when and the operation, never the text (OD-3). Without `apply` the same rows
+    are read as `(seq,)` keys and nothing is written (the forget preview)."""
+    if apply:
+        return Swept(
+            conn.execute(
+                "UPDATE owner_note_history SET before_text = NULL, after_text = NULL WHERE "  # noqa: S608 - constant
+                + _SCRUB_WHERE,
+                (owner_id, note_id),
+            ).rowcount
+        )
+    keys = tuple(
+        (r["seq"],)
+        for r in conn.execute(
+            "SELECT seq FROM owner_note_history WHERE " + _SCRUB_WHERE,  # noqa: S608 - constant
+            (owner_id, note_id),
+        )
+    )
+    return Swept(len(keys), keys)
+
+
+def _prune_history(
+    conn: sqlite3.Connection,
+    owner_id: OwnerId,
+    *,
+    apply: bool = True,
+    adding_note: str | None = None,
+) -> Swept:
     """Keep the last `HISTORY_PER_NOTE` rows of each note and the newest `HISTORY_PER_OWNER` of
     the owner, delete the rest, and drop the derivation rows of a note that no longer exists and
-    has no history left (nothing is left for erasure to scrub)."""
-    conn.execute(
-        "DELETE FROM owner_note_history WHERE owner_id = ? AND seq IN ("
-        " SELECT seq FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY note_id ORDER BY seq DESC)"
-        " AS n FROM owner_note_history WHERE owner_id = ?) WHERE n > ?)",
-        (owner_id, owner_id, HISTORY_PER_NOTE),
-    )
-    conn.execute(
-        "DELETE FROM owner_note_history WHERE owner_id = ? AND seq IN ("
-        " SELECT seq FROM owner_note_history WHERE owner_id = ? ORDER BY seq DESC LIMIT -1"
-        " OFFSET ?)",
-        (owner_id, owner_id, HISTORY_PER_OWNER),
-    )
-    conn.execute(
-        "DELETE FROM owner_note_derivations WHERE owner_id = ?"
-        " AND note_id NOT IN (SELECT note_id FROM owner_notes WHERE owner_id = ?)"
-        " AND note_id NOT IN (SELECT note_id FROM owner_note_history WHERE owner_id = ?)",
-        (owner_id, owner_id, owner_id),
-    )
+    has no history left (nothing is left for erasure to scrub).
+
+    Without `apply` nothing is written: the history rows the two caps would delete are read as
+    `(seq,)` keys, as they would stand after a new row for `adding_note` is appended (a forget
+    appends its own row before it prunes). The derivation rows hold no text and are not read."""
+    if apply:
+        deleted = conn.execute(
+            "DELETE FROM owner_note_history WHERE owner_id = ? AND seq IN ("
+            " SELECT seq FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY note_id"
+            " ORDER BY seq DESC) AS n FROM owner_note_history WHERE owner_id = ?) WHERE n > ?)",
+            (owner_id, owner_id, HISTORY_PER_NOTE),
+        ).rowcount
+        deleted += conn.execute(
+            "DELETE FROM owner_note_history WHERE owner_id = ? AND seq IN ("
+            " SELECT seq FROM owner_note_history WHERE owner_id = ? ORDER BY seq DESC LIMIT -1"
+            " OFFSET ?)",
+            (owner_id, owner_id, HISTORY_PER_OWNER),
+        ).rowcount
+        conn.execute(
+            "DELETE FROM owner_note_derivations WHERE owner_id = ?"
+            " AND note_id NOT IN (SELECT note_id FROM owner_notes WHERE owner_id = ?)"
+            " AND note_id NOT IN (SELECT note_id FROM owner_note_history WHERE owner_id = ?)",
+            (owner_id, owner_id, owner_id),
+        )
+        return Swept(deleted)
+    rows = [
+        (int(r["seq"]), r["note_id"])
+        for r in conn.execute(
+            "SELECT seq, note_id FROM owner_note_history WHERE owner_id = ? ORDER BY seq DESC",
+            (owner_id,),
+        )
+    ]
+    if adding_note is not None:
+        top = max((seq for seq, _ in rows), default=0) + 1
+        rows.insert(0, (top, adding_note))
+    seen: dict[str, int] = {}
+    survivors: list[int] = []
+    gone: list[int] = []
+    for seq, note in rows:  # newest first: the first HISTORY_PER_NOTE of each note stay
+        seen[note] = seen.get(note, 0) + 1
+        (survivors if seen[note] <= HISTORY_PER_NOTE else gone).append(seq)
+    gone.extend(survivors[HISTORY_PER_OWNER:])  # then the newest HISTORY_PER_OWNER overall
+    real = sorted(seq for seq in gone if adding_note is None or seq != rows[0][0])
+    return Swept(len(real), tuple((seq,) for seq in real))
 
 
 def _make_room(
@@ -705,5 +1034,19 @@ def _make_room(
             "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
             (owner_id, row["note_id"]),
         )
-        _history(conn, owner_id, row["note_id"], "evict", kind, row["text"], None, now, turn_id)
+        _scrub_history(conn, owner_id, row["note_id"])
+        _history(conn, owner_id, row["note_id"], "evict", kind, None, None, now, turn_id)
     return [_note(row) for row in victims]
+
+
+def _erase_listed_note(
+    store: Store, owner_id: str, note_id: str, mode: RuntimeMode, now: datetime
+) -> bool:
+    """What `reapply_deletions` calls for a note the deletion manifest lists: the ordinary forget,
+    so a restored backup loses it with the same scrubbed history (D4.19e)."""
+    ctx = issue_trusted_context(OwnerId(owner_id), TrustedChannel.CLI, mode)
+    OwnerNotes(store, VirtualClock(now)).forget(ctx, note_id, turn_id=REAPPLY_TURN_ID)
+    return True
+
+
+register_note_eraser(_erase_listed_note)

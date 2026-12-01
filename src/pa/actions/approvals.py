@@ -36,6 +36,21 @@ the action no longer awaiting and changes nothing. The proposal's origin and mod
 (the evaluated pipeline still proposes `exact` actions from the `worker` path), the canonical
 payload hash and the receipts are unchanged, and a Cancel is remembered like `/deny` (H-11), not
 for ten minutes.
+
+**Decisions from the app and the terminal (AD-38 R5.2, R5.3).** For the app, the one-use button
+token of AD-30 12.2 is the app confirmation code: held in memory by `pa.appserver.codes`, bound to
+the session, the subject and the digest. It is spent before an exact approve runs, and the proof
+says so (`ProofVia.CODE`). A calendar Yes is a tap (R5.3, S2): the app's route builds a tap proof
+(`ProofVia.TAP`) after it checked the authenticated loopback session, the live item and the
+digest, so no caller approves on an ID and a hash alone, and a tap proof never approves an exact
+action. A deny and a calendar No take no proof. Only `pa.appserver.codes` builds a proof (a
+policy test pins it).
+`approve_exact_by_code`, `answer_confirmation_here` and `deny_exact_here` take the owner's `cli`
+context (the app and the terminal both act as `cli`), re-check every stored fact in one writer
+transaction and write the same `approval_decisions` row the line and the buttons write, with a
+provider message ID that names the interface. They never read or write the nonce hash, never write
+`approval_reissues` and touch no other token, so Telegram's button and the typed line keep working
+until the decision is recorded; the first decision wins.
 """
 
 from __future__ import annotations
@@ -44,6 +59,7 @@ import hmac
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
 
 from pa.actions.policy import APPROVAL_LIFETIME, CONFIRMATION_LIFETIME, DECLINE_COOLDOWN
 from pa.actions.proposals import (
@@ -63,6 +79,7 @@ from pa.core.models import (
     ApprovalDecisionKind,
     ApprovalMode,
     ApprovalReceipt,
+    OwnerInterface,
     TrustedChannel,
     TrustedContext,
 )
@@ -95,6 +112,53 @@ def _exact_mode_problem(action: StoredAction) -> PaError | None:
     if action.approval_mode is not ApprovalMode.EXACT:
         return PaError(ErrorCategory.PERMISSION_DENIED, "this action is approved another way")
     return None
+
+
+class ProofVia(StrEnum):
+    """How the owner's app or terminal session confirmed a subject and digest (AD-38 R5.3, S2).
+
+    The two must never look alike: a `code` kind and the exact approval of a background proposal
+    (R5.1 has no one-tap approve) accept `CODE` only."""
+
+    CODE = "code"  # a typed app confirmation code matched in constant time and was spent
+    TAP = "tap"  # an authenticated loopback session answered a tap kind; no code exists
+
+
+@dataclass(frozen=True, slots=True)
+class InterfaceCodeProof:
+    """That the owner's authenticated app or terminal session confirmed this subject and digest.
+
+    `via` says how. `ProofVia.CODE`: an app confirmation code matched in constant time for the
+    session, the subject and the digest it was issued for, and was spent (one use).
+    `ProofVia.TAP`: only that an authenticated loopback session answered a tap kind (a held edit,
+    a calendar write, a skill undo) naming this subject and digest; no code exists. A `code` kind
+    and `approve_exact_by_code` accept `CODE` only; `answer_confirmation_here` (a calendar write,
+    a tap kind) accepts either.
+
+    Built only by `pa.appserver.codes` (a policy test pins it). `subject` is an action ID, or a
+    confirmation ID; `digest` is the payload hash or the change digest it names."""
+
+    subject: str
+    digest: str
+    interface: OwnerInterface
+    via: ProofVia
+
+
+class InterfaceRefusal(StrEnum):
+    """Why an interface decision changed nothing (or only closed the action). A typed value, never
+    an empty success; the route maps each to its own response."""
+
+    UNKNOWN = "unknown"
+    WRONG_MODE = "wrong_mode"
+    ALREADY_DECIDED = "already_decided"
+    EXPIRED = "expired"
+    HASH_MISMATCH = "hash_mismatch"
+    STALE = "stale"
+    RECOVERY_HOLD = "recovery_hold"
+    RESERVED = "reserved"
+
+
+_INTERFACES = frozenset({OwnerInterface.APP, OwnerInterface.TERMINAL})
 
 
 @dataclass(frozen=True, slots=True)
@@ -461,6 +525,212 @@ class ApprovalService:
         )
         return self._ready_or_cancel(conn, action, now)
 
+    # --- decisions from the app and the terminal (AD-38 R5.2, R5.3) -----------------------
+
+    def approve_exact_by_code(
+        self, ctx: TrustedContext, proof: InterfaceCodeProof, now: datetime
+    ) -> ApprovalReceipt | InterfaceRefusal:
+        """The exact approval of a background proposal, given with a spent app code.
+
+        `proof` names the action and the payload hash the code was issued for, and must record a
+        spent code (`ProofVia.CODE`): R5.1 has no one-tap approve, so a tap proof is a programming
+        error and raises `permission_denied` before anything is read or written. Every stored fact
+        is checked again (order in `_decide_here_in`). The provider message ID is
+        `<interface>:button:<hex24>`. The action goes `ready`; nothing is dispatched."""
+        if proof.via is not ProofVia.CODE:
+            # A programming error, never a response: a tap never approves a background proposal.
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "an exact approval needs a spent app code"
+            )
+        return self._decide_here(
+            ctx,
+            action_id=proof.subject,
+            payload_hash=proof.digest,
+            interface=proof.interface,
+            mode=ApprovalMode.EXACT,
+            approve=True,
+            label="button",
+            now=now,
+        )
+
+    def answer_confirmation_here(
+        self,
+        ctx: TrustedContext,
+        *,
+        action_id: str,
+        payload_hash: str,
+        approve: bool,
+        interface: OwnerInterface,
+        proof: InterfaceCodeProof | None = None,
+        now: datetime,
+    ) -> ApprovalReceipt | InterfaceRefusal:
+        """The Yes or No of a `confirm_token` action (a calendar write that needs a tap), given
+        in the app or the terminal. A Yes needs a proof, a tap proof or a code proof (a calendar
+        write is a tap kind, R5.3): its subject must name this action and its digest and interface
+        must match, or the call is refused with `HASH_MISMATCH` and writes nothing (no caller can
+        approve on an ID and hash alone). A No needs none and is remembered for `DECLINE_COOLDOWN`
+        only, as a Telegram No is."""
+        return self._decide_here(
+            ctx,
+            action_id=action_id,
+            payload_hash=payload_hash,
+            interface=interface,
+            mode=ApprovalMode.CONFIRM_TOKEN,
+            approve=approve,
+            label="confirm",
+            proof=proof,
+            now=now,
+        )
+
+    def deny_exact_here(
+        self,
+        ctx: TrustedContext,
+        *,
+        action_id: str,
+        payload_hash: str,
+        interface: OwnerInterface,
+        now: datetime,
+    ) -> ApprovalReceipt | InterfaceRefusal:
+        """The owner's No to a background proposal, from the app or the terminal. Checks the
+        payload hash in constant time and remembers the refusal like `/deny` (H-11), with no end."""
+        return self._decide_here(
+            ctx,
+            action_id=action_id,
+            payload_hash=payload_hash,
+            interface=interface,
+            mode=ApprovalMode.EXACT,
+            approve=False,
+            label="deny",
+            now=now,
+        )
+
+    def _decide_here(
+        self,
+        ctx: TrustedContext,
+        *,
+        action_id: str,
+        payload_hash: str,
+        interface: OwnerInterface,
+        mode: ApprovalMode,
+        approve: bool,
+        label: str,
+        now: datetime,
+        proof: InterfaceCodeProof | None = None,
+    ) -> ApprovalReceipt | InterfaceRefusal:
+        if ctx.channel is not TrustedChannel.CLI or interface not in _INTERFACES:
+            # A programming error, never a response: only the app and the terminal call this.
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "only the app or the terminal can decide here"
+            )
+        with self._store.writer.transaction() as conn:
+            return self._decide_here_in(
+                conn,
+                ctx,
+                action_id=action_id,
+                payload_hash=payload_hash,
+                interface=interface,
+                mode=mode,
+                approve=approve,
+                label=label,
+                now=now,
+                proof=proof,
+            )
+
+    def _decide_here_in(
+        self,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        *,
+        action_id: str,
+        payload_hash: str,
+        interface: OwnerInterface,
+        mode: ApprovalMode,
+        approve: bool,
+        label: str,
+        now: datetime,
+        proof: InterfaceCodeProof | None = None,
+    ) -> ApprovalReceipt | InterfaceRefusal:
+        """The one transaction. Order: the owner's action; the recovery fence (stricter than a
+        Telegram tap's, which has none: fail closed); mode; still awaiting and undecided; window;
+        payload hash in constant time; for an approve, the spec and the obligation pin. Refusals
+        are returned, not raised, so a closing write (`expired`, `cancelled`) commits with them."""
+        action = load_action(conn, ctx.owner_id, action_id)
+        if action is None:
+            return InterfaceRefusal.UNKNOWN
+        held = hold_refusal(conn, action.owner_id, action.obligation_id) is not None
+        if not held and action.target_connection_id is not None:
+            held = (
+                connection_hold_refusal(conn, action.owner_id, action.target_connection_id)
+                is not None
+            )
+        if held:
+            return InterfaceRefusal.RECOVERY_HOLD
+        if mode_problem(action) is not None or action.approval_mode is not mode:
+            return InterfaceRefusal.WRONG_MODE
+        if (
+            action.state is not ActionState.AWAITING_APPROVAL
+            or action.redacted
+            or conn.execute(
+                "SELECT 1 FROM approval_decisions WHERE owner_id = ? AND action_id = ?",
+                (action.owner_id, action.action_id),
+            ).fetchone()
+        ):
+            return InterfaceRefusal.ALREADY_DECIDED
+        if now >= action.expires_at:
+            set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.EXPIRED, now)
+            return InterfaceRefusal.EXPIRED
+        if not hmac.compare_digest(payload_hash.encode(), action.payload_hash.encode()):
+            return InterfaceRefusal.HASH_MISMATCH
+        if (
+            approve
+            and mode is ApprovalMode.CONFIRM_TOKEN
+            and not _proof_matches(proof, action, interface)
+        ):
+            # A calendar Yes is never approved on an ID and hash alone; same typed refusal.
+            return InterfaceRefusal.HASH_MISMATCH
+        if approve:
+            if spec_problem(action) is not None:
+                set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.EXPIRED, now)
+                return InterfaceRefusal.EXPIRED
+            if (
+                obligation_pin_problem(
+                    conn, action.owner_id, action.obligation_id, action.obligation_revision
+                )
+                is not None
+            ):
+                set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.CANCELLED, now)
+                return InterfaceRefusal.STALE
+
+        digest = _insert_spent_audit_token(conn, action, approve, now)
+        message_id = f"{interface.value}:{label}:{digest.removeprefix('sha256:')[:24]}"
+        if not approve:
+            return self._deny(
+                conn,
+                action,
+                ApprovalDecision(
+                    owner_id=ctx.owner_id,
+                    channel=ctx.channel,
+                    provider_message_id=message_id,
+                    action_id=ActionId(action.action_id),
+                    decision=ApprovalDecisionKind.DENY,
+                    payload_hash=action.payload_hash,
+                    received_at=now,
+                ),
+                now,
+                until=None if mode is ApprovalMode.EXACT else now + DECLINE_COOLDOWN,
+            )
+        _insert_decision_row(
+            conn,
+            action,
+            ApprovalDecisionKind.APPROVE,
+            ctx.channel,
+            message_id,
+            action.payload_hash,
+            now,
+        )
+        result = self._ready_or_cancel(conn, action, now)
+        return InterfaceRefusal.RESERVED if isinstance(result, PaError) else result
+
     def _decide(
         self,
         conn: sqlite3.Connection,
@@ -611,6 +881,47 @@ def _insert_decision_row(
             to_text(received_at),
         ),
     )
+
+
+def _proof_matches(
+    proof: InterfaceCodeProof | None, action: StoredAction, interface: OwnerInterface
+) -> bool:
+    """Whether `proof` names this action, this payload and this interface. Either `via` passes:
+    only a calendar Yes (a tap kind) calls this. Every comparison runs (no early exit on the first
+    difference) and is constant-time."""
+    if proof is None:
+        return False
+    subject_ok = hmac.compare_digest(proof.subject.encode(), action.action_id.encode())
+    digest_ok = hmac.compare_digest(proof.digest.encode(), action.payload_hash.encode())
+    return subject_ok and digest_ok and proof.interface is interface
+
+
+def _insert_spent_audit_token(
+    conn: sqlite3.Connection, action: StoredAction, approve: bool, now: datetime
+) -> str:
+    """Write the row that records an app code's spend, born spent, and return its hash.
+
+    This row is an audit record of the app code's spend, not a secret the owner holds: nobody can
+    present it, because its clear value is drawn and discarded here. It is born spent
+    (`consumed_at` and `outcome` together, as migration 029 requires) on the `cli` channel, and it
+    lives as long as the action, so `expires_at > issued_at` holds."""
+    digest = nonce_digest(new_nonce())
+    conn.execute(
+        "INSERT INTO confirmation_tokens (token_hash, owner_id, action_id, payload_hash, channel,"
+        " issued_at, expires_at, consumed_at, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            digest,
+            action.owner_id,
+            action.action_id,
+            action.payload_hash,
+            TrustedChannel.CLI.value,
+            to_text(now),
+            to_text(action.expires_at),
+            to_text(now),
+            "approved" if approve else "declined",
+        ),
+    )
+    return digest
 
 
 def _spend(conn: sqlite3.Connection, digest: str, outcome: str, now: datetime) -> None:

@@ -267,15 +267,34 @@ def test_a_refused_save_does_not_evict_what_it_had_already_picked(
     assert [h.op for h in notes.history(cw.ctx)].count("evict") == 0
 
 
-def test_eviction_writes_history_and_the_entry_it_removed_keeps_its_text_there(
-    cw: ChatWorld, notes: OwnerNotes
-) -> None:
+def test_evict_scrubs_text(cw: ChatWorld, notes: OwnerNotes) -> None:
+    """OD-3: eviction keeps who, when and the operation in history, never the text."""
     first = save_model(notes, cw, statement(0)).note
     for i in range(1, 9):
         save_model(notes, cw, statement(i))
     evictions = [h for h in notes.history(cw.ctx) if h.op == "evict"]
     assert [h.note_id for h in evictions] == [first.note_id]
-    assert evictions[0].before_text == first.text and evictions[0].after_text is None
+    assert evictions[0].before_text is None and evictions[0].after_text is None
+    assert evictions[0].turn_id == "turn_1"
+    assert all(
+        h.before_text is None and h.after_text is None for h in notes.history(cw.ctx, first.note_id)
+    )
+
+
+def test_forgotten_and_evicted_history_has_no_text(cw: ChatWorld, notes: OwnerNotes) -> None:
+    gone = save_model(notes, cw, "Forgetword " + "f" * 250).note
+    evicted = save_model(notes, cw, "Evictword " + "e" * 250).note
+    notes.forget(cw.ctx, gone.note_id, turn_id="t_forget")
+    for i in range(1, 9):
+        save_model(notes, cw, statement(i))
+    ops = {(h.note_id, h.op) for h in notes.history(cw.ctx)}
+    assert (gone.note_id, "forget") in ops and (evicted.note_id, "evict") in ops
+    blob = history_blob(cw)
+    assert "forgetword" not in blob and "evictword" not in blob
+    for note_id in (gone.note_id, evicted.note_id):
+        assert all(
+            h.before_text is None and h.after_text is None for h in notes.history(cw.ctx, note_id)
+        )
 
 
 # --- update, forget --------------------------------------------------------------------------
@@ -730,7 +749,7 @@ def test_an_evicted_note_loses_its_history_text_when_its_source_is_erased(
         cw.clock.advance(timedelta(seconds=1))
         save_model(notes, cw, statement(i))
     assert victim.note_id not in {n.note_id for n in notes.list(cw.ctx)}
-    assert "secretword" in history_blob(cw)  # the evict row still holds it
+    assert "secretword" not in history_blob(cw)  # eviction already scrubbed it (D4.19e)
 
     erase(cw, ref)
 
@@ -816,9 +835,10 @@ def test_history_is_bounded_per_owner_and_orphan_derivations_go_with_it(
     assert notes.sources_of(cw.ctx, first.note_id) == ()  # nothing left to scrub: row gone too
 
 
-def test_a_model_update_demotes_an_owner_stated_note_and_needs_its_source(
+def test_a_model_update_keeps_an_owner_stated_note_pinned_and_needs_its_source(
     cw: ChatWorld, notes: OwnerNotes
 ) -> None:
+    """D4.19d: John may correct a pinned note when the owner says so; the pin stays."""
     stated = notes.save(
         cw.ctx, kind=NoteKind.NOTE, text="Owner wrote this", source=STATED, turn_id="t"
     ).note
@@ -831,13 +851,13 @@ def test_a_model_update_demotes_an_owner_stated_note_and_needs_its_source(
         cw.ctx, stated.note_id, text="Model wrote this", turn_id="t2", source=MODEL,
         derived_from=(source_of(cw, "change it"),),
     )  # fmt: skip
-    demoted = notes.list(cw.ctx)[0]
-    assert demoted.source is MODEL and demoted.text == "Model wrote this"
+    kept = notes.list(cw.ctx)[0]
+    assert kept.source is STATED and kept.text == "Model wrote this"
 
-    for i in range(1, 12):  # the demoted entry is now evictable like any model entry
+    for i in range(1, 12):  # still never evicted
         cw.clock.advance(timedelta(seconds=1))
         save_model(notes, cw, statement(i))
-    assert stated.note_id not in {n.note_id for n in notes.list(cw.ctx)}
+    assert stated.note_id in {n.note_id for n in notes.list(cw.ctx)}
 
 
 def test_an_owner_update_promotes_a_note_so_eviction_spares_it(

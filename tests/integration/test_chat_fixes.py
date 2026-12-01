@@ -163,7 +163,8 @@ def tainting_search() -> Call:
     return Call("search", {"q": "lunch Ana"})
 
 
-async def test_task_update_is_refused_in_a_tainted_turn(rig: ChatRig) -> None:
+async def test_task_update_waits_for_the_owners_tap_in_a_tainted_turn(rig: ChatRig) -> None:
+    """D4.20: held for one tap (`pa.channel.edit_confirm`), not refused; nothing changes yet."""
     rig.message("ana", "Ana: lunch on Friday?")
     own = rig.env.obligations.create_owner_authored(
         owner_ctx(),
@@ -187,8 +188,9 @@ async def test_task_update_is_refused_in_a_tainted_turn(rig: ChatRig) -> None:
         ]
     )
     result = await rig.turn(script, "what did Ana say about lunch?")
-    assert "error: permission_denied" in script.shown[2]
-    assert result.text.endswith("\u274c Not done: I am not allowed to do that")
+    assert "needs_confirmation" in script.shown[2]
+    assert result.text.splitlines()[-1].endswith("Needs confirmation: Task done: Call the dentist")
+    assert len(result.edits) == 1
     stored = rig.env.obligations.get_obligation(owner_ctx(), own.obligation.obligation_id)
     assert stored is not None and stored.state.value == "active"
 

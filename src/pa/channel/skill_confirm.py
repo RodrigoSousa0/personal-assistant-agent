@@ -16,17 +16,25 @@ forgets pending codes: the skill is still in `/skills`, where it can be turned o
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
+from pa.action_workflows.held import ActionWorkflowUndo
 from pa.channel.confirmations import clean_preview
+from pa.channel.edit_confirm import ChatEdits
 from pa.channel.result_lines import not_done, object_line
 from pa.channel.workflow_switch import WorkflowSwitchOns
 from pa.core.canonical import payload_hash
 from pa.core.clock import Clock
-from pa.core.models import TrustedContext
+from pa.core.models import OwnerInterface, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.skills.registry import SkillRegistry
-from pa.web.confirm import Binding, ConfirmationBook
+from pa.web.confirm import Binding, ConfirmationBook, Decided, HeldItem, Issued, Redeemed
+
+# What an Undo holds: a chat skill John AI learned, or an action workflow that switched itself
+# on (AD-35). The desk branches on the type.
+
 
 SKILL_UNDO_PREFIX = "ku"  # button token = prefix + code, as the source buttons do
 SKILL_TOKEN_LENGTH = 2
@@ -80,14 +88,20 @@ class SkillAnswer:
     removed: bool
 
 
+UndoPayload = LearnedSkill | ActionWorkflowUndo
+
+
 class SkillUndos:
-    def __init__(self, clock: Clock, *, book: ConfirmationBook[LearnedSkill] | None = None) -> None:
-        self._book: ConfirmationBook[LearnedSkill] = (
+    def __init__(self, clock: Clock, *, book: ConfirmationBook[UndoPayload] | None = None) -> None:
+        self._book: ConfirmationBook[UndoPayload] = (
             book if book is not None else ConfirmationBook(clock)
         )
         # The offers to switch on a tested workflow (AD-33 part 2) wait in a book of their own, so
         # the one tap handler and the one supervisor step that hold this object share them.
         self.workflows = WorkflowSwitchOns(clock)
+        # Task and note changes a tainted chat turn asked for (D4.20) wait in a third book, shared
+        # the same way: the supervisor shows the notice and the tap handler redeems the code.
+        self.edits = ChatEdits(clock)
 
     def offer(self, binding: Binding, learned: LearnedSkill) -> str:
         """Hold an undo for `learned` under a fresh code for this chat and return the code, for
@@ -95,6 +109,47 @@ class SkillUndos:
         return self._book.issue(
             binding, learned, digest=learned.digest(), subject=f"skill:{learned.name}"
         ).code
+
+    def offer_item(
+        self,
+        principal: str,
+        channel: str,
+        chat_ref: str,
+        payload: ActionWorkflowUndo,
+        *,
+        asked_in: OwnerInterface,
+    ) -> Issued:
+        """Hold an undo for the interface that asked, keeping the item's ID (an app or a
+        Telegram item; the desk lists both)."""
+        return self._book.issue(
+            Binding(principal, channel, chat_ref),
+            payload,
+            digest=payload.digest(),
+            subject=payload.subject,
+            asked_in=asked_in,
+        )
+
+    # --- the item layer: an undo decided from any interface (H1b) ---
+
+    def held(self, owner_id: str, now: datetime | None = None) -> tuple[HeldItem[UndoPayload], ...]:
+        return self._book.held(owner_id, now)
+
+    def take(
+        self, owner_id: str, item_id: str, digest: str, *, decider: str, answer: str = "yes"
+    ) -> Redeemed[UndoPayload]:
+        """Decide one offered undo by its item ID; it is removed from the book first. The caller
+        then removes the skill through `SkillRegistry.remove_chat_skill`, after the same checks
+        `undo` makes (the skill still has the text John AI wrote)."""
+        return self._book.take(owner_id, item_id, digest, decider=decider, answer=answer)
+
+    def decided(self, owner_id: str, item_id: str) -> Decided | None:
+        return self._book.decided(owner_id, item_id)
+
+    def discard(self, owner_id: str, item_id: str, digest: str) -> bool:
+        return self._book.discard(owner_id, item_id, digest)
+
+    def purge(self, owner_id: str, drop: Callable[[HeldItem[UndoPayload]], bool]) -> int:
+        return self._book.purge(owner_id, drop)
 
     def undo(
         self,
@@ -105,6 +160,7 @@ class SkillUndos:
         *,
         turn_id: str,
         language: str | None = None,
+        remove_workflow: Callable[[ActionWorkflowUndo], str] | None = None,
     ) -> SkillAnswer:
         """Redeem a code from this chat and remove the skill it was offered for. A wrong, expired,
         other-chat, replayed or altered code removes nothing and says why in fixed words."""
@@ -113,6 +169,10 @@ class SkillUndos:
             learned = held.payload
             if held.digest != learned.digest():
                 raise PaError(ErrorCategory.PERMISSION_DENIED, "the held undo changed")
+            if isinstance(learned, ActionWorkflowUndo):
+                if remove_workflow is None:
+                    raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "no workflow store")
+                return SkillAnswer(remove_workflow(learned), True)
             current = registry.get_chat_skill(ctx, learned.name)
             if current is None:
                 raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")

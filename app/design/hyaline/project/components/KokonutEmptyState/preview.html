@@ -1,0 +1,32 @@
+<!-- @dsCard group="KokonutUI" height=480 subtitle="The real component, captured at rest" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KokonutEmptyState — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5"></script>
+<style type="text/tailwindcss">
+@custom-variant dark (&:where(:root:not([data-theme="day"]) *));
+@theme {
+  --font-sans: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --radius-lg: 0.5rem;
+  --radius-md: calc(0.5rem - 2px);
+  --radius-sm: calc(0.5rem - 4px);
+  --color-background: var(--canvas);
+  --color-foreground: var(--ink);
+}
+</style>
+<style>/* Hyaline's unlayered form reset would outrank Tailwind's layered utilities inside the capture: hand those properties back. */
+.kk { display: contents; } .kk :where(button, input, select, textarea) { font: revert-layer; color: revert-layer; }</style>
+</head>
+<body class="hy-backdrop hy-stage hy-stage--center">
+<!-- KokonutUI "empty-state", MIT licence, (c) 2025 kokonutUI. Markup inside .kk captured unchanged from github.com/kokonut-labs/kokonutui at 7e4bd77. -->
+<div class="kk">
+<div class="flex min-h-[380px] w-full max-w-md flex-col overflow-hidden rounded-[24px] border border-zinc-200 bg-white text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"><div class="flex h-14 items-center justify-between border-zinc-200 border-b px-4 dark:border-zinc-800"><span class="flex items-center gap-1.5 font-medium text-[14px]">Projects<span class="text-zinc-400 tabular-nums dark:text-zinc-500"><span class="relative inline-flex overflow-hidden"><span style="opacity: 1; transform: none;">0</span></span></span></span></div><div class="relative flex flex-1 flex-col"><div class="flex flex-1 flex-col items-center justify-center px-8 py-8 text-center"><div class="relative h-[92px] w-[150px]"><div class="absolute inset-x-4 top-2 h-[76px] rounded-2xl border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900" style="transform: translateX(-22px) translateY(6px) rotate(-7.5deg);"></div><div class="absolute inset-x-4 top-2 h-[76px] rounded-2xl border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900" style="transform: translateX(22px) translateY(6px) rotate(7.5deg);"></div><div class="absolute inset-x-4 top-0 flex h-[80px] flex-col justify-between border border-zinc-300 border-dashed bg-white p-3 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.25)] dark:border-zinc-700 dark:bg-zinc-950" style="border-radius: 16px; opacity: 1; transform: none;"><span class="flex size-7 items-center justify-center rounded-lg text-white" style="background: linear-gradient(135deg, rgb(139, 92, 246), rgb(236, 72, 153));"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus size-4" aria-hidden="true"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg></span><span class="flex flex-col gap-1.5"><span class="h-1.5 w-14 rounded-full bg-zinc-200 dark:bg-zinc-800"></span><span class="h-1.5 w-9 rounded-full bg-zinc-100 dark:bg-zinc-900"></span></span></div></div><div><p class="mt-6 font-semibold text-[17px] tracking-tight" style="opacity: 1; filter: blur(0px); transform: none;">No projects yet</p><p class="mx-auto mt-1 max-w-[260px] text-[13.5px] text-zinc-500 leading-snug dark:text-zinc-400" style="opacity: 1; filter: blur(0px); transform: none;">A project keeps your pages, assets and deploys in one place.</p><div class="mt-5 flex items-center justify-center gap-2" style="opacity: 1; filter: blur(0px); transform: none;"><button class="flex h-9 items-center gap-1.5 rounded-full bg-zinc-900 px-4 font-medium text-[13px] text-white outline-hidden transition-colors duration-150 hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-zinc-400/50 active:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:active:bg-zinc-300 dark:hover:bg-zinc-200" type="button"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus size-4" aria-hidden="true"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>New project</button><button class="flex h-9 items-center gap-1.5 rounded-full bg-zinc-100 px-4 font-medium text-[13px] outline-hidden transition-colors duration-150 hover:bg-zinc-200 focus-visible:ring-2 focus-visible:ring-zinc-400/50 active:bg-zinc-300 dark:bg-zinc-900 dark:active:bg-zinc-700 dark:hover:bg-zinc-800" type="button"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-git-2 size-4" aria-hidden="true"><path d="M18 19a5 5 0 0 1-5-5v8"></path><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"></path><circle cx="13" cy="12" r="2"></circle><circle cx="20" cy="19" r="2"></circle></svg>Import</button></div></div></div></div></div>
+</div>
+</body>
+</html>

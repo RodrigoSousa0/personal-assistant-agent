@@ -405,7 +405,8 @@ def test_delete_removes_the_skill_and_keeps_its_history(world: World) -> None:
     assert world.registry.chat_skill_index(ctx).lines == ()
     history = world.registry.chat_skill_history(ctx, "reply-style")
     assert [r.op for r in history] == ["create", "update", "remove"]
-    assert history[-1].before_body == "Keep replies to one line."  # what it said is still there
+    # The history keeps who, when and the operation, not what the skill said (D4.19e, OD-3).
+    assert [(r.before_body, r.after_body) for r in history] == [(None, None)] * 3
     assert (
         "reply-style"
         not in listing(world)

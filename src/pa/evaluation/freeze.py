@@ -19,7 +19,7 @@ Only hashes leave the custodian root: a freeze file holds no case text, no gold 
 hidden case beyond the family and case identifiers the manifests already expose.
 
 A second record, the system-under-test freeze (`SutFreeze`, AD-30 section 8), freezes the other
-half of a run: the five evaluation roles' prompt texts, the schemas of the tools they may call, the
+half of a run: the four evaluation roles' prompt texts, the schemas of the tools they may call, the
 retrieval configuration, the model name and digest and the action-policy revision. It lives in
 `pa.evaluation.sut_freeze`, which the `run` command imports without this module (this one pulls in
 the gold store, which a run must never have), and is re-exported here.
@@ -239,6 +239,11 @@ def _current(material: SplitMaterial) -> dict[str, FamilyFreeze]:
         gold = gold_by_id.get(manifest.case_id)
         if gold is None:
             raise PaError(ErrorCategory.INVALID_INPUT, f"case {manifest.case_id} has no gold")
+        if manifest.family_id in families:
+            # Two cases under one family ID would leave one of them out of every hash.
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, f"family {manifest.family_id} appears more than once"
+            )
         manifest_hash = payload_hash(manifest.model_dump(mode="python"))
         sources_hash = _hash_or_fail(
             f"source of {manifest.case_id}", material.sources[manifest.case_id]

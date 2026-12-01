@@ -67,6 +67,7 @@ from pa.agents.handoff import (
     request_key_prefix,
 )
 from pa.agents.hosted_wait import HostedWait
+from pa.agents.planner import run_planner
 from pa.agents.runtime import NextStepService
 from pa.channel.confirmations import TelegramConfirmations, confirmation_request
 from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
@@ -492,6 +493,8 @@ class _Prepared:
     obligation: Obligation
     publication: SpecialistPublication
     replay: bool
+    # The preparation's request key; its episode is the planner's too.
+    key: str
 
 
 async def prepare_next(
@@ -531,6 +534,20 @@ async def prepare_next(
             blocking,
             owner_connections=(ConnectionId(adapter.connection_id),),
         )
+        if not isinstance(outcome, PrepareReport):
+            # The planner shares the preparation's episode and the model lock, and runs once for
+            # this revision, fresh or replayed (AD-37). It records its own run and never raises,
+            # so the proposals and the notice that follow are unaffected by how it ended.
+            prepared = outcome[0]
+            await run_planner(
+                store,
+                clock,
+                deps.model,
+                ctx,
+                prepared.obligation,
+                prepared.publication,
+                prepared.key,
+            )
     if isinstance(outcome, PrepareReport):
         return replace(outcome, failed=outcome.failed + gave_up)
     prepared, skipped = outcome
@@ -756,7 +773,7 @@ async def _model_phase(
                     _stored_failure(exc),
                 )  # fmt: skip
                 return PrepareReport(failed=1, skipped=skipped)
-            return _Prepared(obligation, publication, replay=True), skipped
+            return _Prepared(obligation, publication, True, key), skipped
 
         attempt = _attempts_used(store, ctx, obligation) + 1
         key = request_key(obligation, attempt)
@@ -858,7 +875,7 @@ async def _model_phase(
                 unreachable=1 if unreached else 0,
             )
         _record_run(store, ctx, deps.model, obligation, key, calls_before, started_at, clock, None)
-        return _Prepared(obligation, publication, replay=False), skipped
+        return _Prepared(obligation, publication, False, key), skipped
     return PrepareReport(skipped=skipped)
 
 

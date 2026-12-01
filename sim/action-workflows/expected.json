@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "families": {
+    "find_message": {
+      "tools": [
+        "search"
+      ],
+      "result": {
+        "found": 1,
+        "kind": "message"
+      },
+      "workflow": "find-a-message"
+    },
+    "find_free_time": {
+      "tools": [
+        "calendar_read"
+      ],
+      "result": {
+        "slots": 2,
+        "kind": "free_time"
+      },
+      "workflow": "find-free-time"
+    },
+    "move_event": {
+      "tools": [
+        "calendar_read",
+        "calendar_move"
+      ],
+      "result": {
+        "moved": 1,
+        "kind": "event"
+      },
+      "workflow": "move-an-event"
+    },
+    "study_block_after_event": {
+      "tools": [
+        "calendar_read",
+        "calendar_create"
+      ],
+      "result": {
+        "created": 1,
+        "kind": "event"
+      },
+      "workflow": "study-block-after-event"
+    },
+    "create_task": {
+      "tools": [
+        "task_create"
+      ],
+      "result": {
+        "created": 1,
+        "kind": "task"
+      },
+      "workflow": "create-a-task"
+    },
+    "flight_offers": {
+      "tools": [
+        "calendar_read",
+        "use_flight_offers"
+      ],
+      "result": {
+        "offers": 3,
+        "kind": "flight_offers"
+      },
+      "workflow": "flight-offers"
+    }
+  }
+}

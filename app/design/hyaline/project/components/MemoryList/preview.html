@@ -1,0 +1,43 @@
+<!-- @dsCard group="Assistant" height=800 width=440 subtitle="Phone: everything it remembers, to search, correct or forget" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MemoryList — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-stage hy-stage--center" style="background:var(--canvas);padding:12px">
+  <div class="hy-phone hy-backdrop" style="height:760px">
+    <header class="hy-appbar hy-appbar--large"><div class="hy-row"><span class="hy-meta" style="padding-left:var(--space-2)">42 facts, 3 skills</span><button class="hy-btn hy-btn--ghost hy-btn--icon" aria-label="Add a fact"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/> <path d="M12 5v14"/></svg></button></div><h1 class="hy-appbar__title">Memory</h1></header>
+    <div style="padding:0 var(--space-4) var(--space-3)" class="hy-stack">
+      <div class="hy-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34"/> <circle cx="11" cy="11" r="8"/></svg><input class="hy-input" type="search" aria-label="Search memory" placeholder="Search what it knows" style="height:44px;width:100%"></div>
+      <div class="hy-row" role="group" aria-label="Kind" id="ml-chips" style="flex-wrap:nowrap;overflow-x:auto;gap:var(--space-2)"><button class="hy-chip" aria-pressed="true" style="height:36px">All</button><button class="hy-chip" aria-pressed="false" style="height:36px">Routines</button><button class="hy-chip" aria-pressed="false" style="height:36px">People</button><button class="hy-chip" aria-pressed="false" style="height:36px">Preferences</button></div>
+    </div>
+    <main class="hy-phone__body" id="ml" style="gap:var(--space-2)"></main>
+    <div class="hy-glass hy-glass--3 hy-snack" id="ml-snack" role="status" hidden style="bottom:16px"><span id="ml-msg"></span><button class="hy-btn hy-btn--sm" id="ml-undo">Undo</button></div>
+  </div>
+  <script>
+    Hyaline.ready(function () {
+      var facts = [['calendar', 'Gym: Tuesdays and Thursdays, 18:00', 'Routine. From you, 24 Nov'], ['graduation-cap', 'Robotics lab: Thursdays, 10:00', 'Routine. From you, today'], ['receipt', 'Bills: remind a week ahead and the day before', 'Preference. From three snoozes'], ['user', 'Mara is your project partner', 'Person. From you, 29 Sep'], ['moon', 'No notifications after 22:30', 'Preference. From you, 2 Oct'], ['plane', 'Home for Christmas: flying on the 19th or 20th', 'Plan. From a message, 15 Nov']];
+      var icons = { calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v3"/> <path d="M16 2v3"/> <rect x="3" y="3" width="18" height="18" rx="2"/> <path d="M3 9h18"/></svg>', 'graduation-cap': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/> <path d="M22 10v6"/> <path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/></svg>', receipt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17V7"/> <path d="M16 8h-6a2 2 0 0 0 0 4h4a2 2 0 0 1 0 4H8"/> <path d="M4 3a1 1 0 0 1 1-1 1.3 1.3 0 0 1 .7.2l.933.6a1.3 1.3 0 0 0 1.4 0l.934-.6a1.3 1.3 0 0 1 1.4 0l.933.6a1.3 1.3 0 0 0 1.4 0l.933-.6a1.3 1.3 0 0 1 1.4 0l.934.6a1.3 1.3 0 0 0 1.4 0l.933-.6A1.3 1.3 0 0 1 19 2a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1 1.3 1.3 0 0 1-.7-.2l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.934.6a1.3 1.3 0 0 1-1.4 0l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-1.4 0l-.934-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-.7.2 1 1 0 0 1-1-1z"/></svg>', user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/> <circle cx="12" cy="7" r="4"/></svg>', moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>', plane: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/> <path d="m21.854 2.147-10.94 10.939"/></svg>' }, pencil = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/> <path d="m15 5 4 4"/></svg>', trash = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 11v6"/> <path d="M14 11v6"/> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/> <path d="M3 6h18"/> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
+      var list = document.getElementById('ml'), snack = document.getElementById('ml-snack'), msg = document.getElementById('ml-msg'), last = null, timer;
+      list.innerHTML = facts.map(function (f) { return '<div class="hy-swipe"><div class="hy-swipe__actions"><button class="is-quiet" data-act="correct">' + pencil + 'Correct</button><button class="is-danger" data-act="forget">' + trash + 'Forget</button></div><div class="hy-swipe__row"><span class="hy-cellrow__icon">' + icons[f[0]] + '</span><span class="hy-cellrow__text"><span class="hy-label" style="font-size:15px">' + f[1] + '</span><span class="hy-meta">' + f[2] + '</span></span></div></div>'; }).join('');
+      [].forEach.call(list.children, function (el, i) {
+        var s = Hyaline.swipe(el); if (i === 1) s.open();
+        el.querySelector('.hy-swipe__actions').addEventListener('click', function (e) {
+          var b = e.target.closest('button'); if (!b) return; var name = el.querySelector('.hy-label').textContent;
+          if (b.dataset.act === 'correct') { s.close(); msg.textContent = 'Opens the fact for editing.'; snack.hidden = false; document.getElementById('ml-undo').hidden = true; }
+          else { last = { el: el, next: el.nextSibling, s: s }; el.remove(); msg.textContent = 'Forgotten: ' + name; snack.hidden = false; document.getElementById('ml-undo').hidden = false; }
+          clearTimeout(timer); timer = setTimeout(function () { snack.hidden = true; }, 6000);
+        });
+      });
+      document.getElementById('ml-undo').addEventListener('click', function () { if (!last) return; list.insertBefore(last.el, last.next); last.s.close(); last = null; snack.hidden = true; });
+      [].forEach.call(document.querySelectorAll('#ml-chips .hy-chip'), function (c, i, all) { c.addEventListener('click', function () { [].forEach.call(all, function (o) { o.setAttribute('aria-pressed', o === c); }); }); });
+    });
+  </script>
+</body>
+</html>

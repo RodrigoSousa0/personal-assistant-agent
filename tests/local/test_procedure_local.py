@@ -1,10 +1,11 @@
 """D7b on the real local model: two owners' learned procedures, two different repaired slots.
 
-The orchestrator runs this (single GPU queue); it is not part of the offline suite. Synthetic data
-only. The windows are the D7 scenario's two personas moved inside the fixture's working time
-(09:00-17:00 UTC on 25 Oct 2026, 10:00-18:00 Brussels after the clocks go back): one prefers the
-late morning, the other the late afternoon. Whatever the model writes, the slot is computed by code
-from the pinned procedure, so the two slots must differ and must equal the code-computed ones.
+The integration owner runs this (single GPU queue); it is not part of the offline suite.
+Synthetic data only. The windows are the D7 scenario's two personas moved inside the fixture's
+working time (09:00-17:00 UTC on 25 Oct 2026, 10:00-18:00 Brussels after the clocks go back): one
+prefers the late morning, the other the late afternoon. Whatever the model writes, the slot is
+computed by code from the pinned procedure, so the two slots must differ and must equal the
+code-computed ones.
 """
 
 from __future__ import annotations

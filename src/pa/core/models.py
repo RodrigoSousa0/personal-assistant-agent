@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import unicodedata
 import zoneinfo
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -45,6 +45,7 @@ from pa.core.ids import (
     ObligationId,
     OwnerId,
     RunId,
+    StepId,
 )
 from pa.core.results import ErrorCategory, Failure, PaError
 
@@ -140,10 +141,33 @@ class TrustedChannel(StrEnum):
     WORKER = "worker"
 
 
+class OwnerInterface(StrEnum):
+    """Which of the owner's three interfaces onto the one harness a turn came from (AD-38 R1).
+
+    Derived by code from the turn's stored resource (`pa.memory.conversation.interface_of`), never
+    read from a request field or from message text. It routes a reply back to where its question
+    was asked; it is not a trust level: the app and the terminal both act as `TrustedChannel.CLI`
+    (AD-36 section 3) and Telegram as `TrustedChannel.OWNER_CHAT`."""
+
+    TELEGRAM = "telegram"
+    TERMINAL = "terminal"
+    APP = "app"
+
+
 # Provider IDs of events that store an owner command's own text (for example a /correct
 # argument) on the control connection. They stay valid evidence for the fact they support,
 # but free-text retrieval never returns them as if they were source messages.
 OWNER_COMMAND_PROVIDER_PREFIX = "owner_command:"
+# The provider IDs of the events that store a task the owner asked for in their own words (D4.12,
+# `create_owner_authored`). `is_owner_authored` below reads it; migration 040 backfilled
+# `obligations.origin` with the same rule, written there as `GLOB 'owner_command:task:*'`.
+OWNER_TASK_PREFIX = f"{OWNER_COMMAND_PROVIDER_PREFIX}task:"
+# The one connection every app and terminal turn is stored on (H1a-2). Code creates it, one per
+# owner, and nothing derived from a model, a message or a request field can name it. It is the
+# interface identity, not a source: no listing, sync, recovery or erasure path treats it as one.
+LOCAL_OWNER_PROVIDER = "local_owner"
+LOCAL_OWNER_CONNECTION_ID = ConnectionId("conn_local_owner")
+LOCAL_OWNER_PRINCIPAL = "owner"
 
 
 class EventKind(StrEnum):
@@ -1262,6 +1286,8 @@ class Job(Record):
 
 
 # Allowed obligation transitions. Closed and cancelled can reopen when new evidence arrives.
+# AD-37 adds no transition: the owner's `/wait` and `/resume` use active <-> waiting_external
+# (and waiting_user -> waiting_external), which this table has always allowed.
 OBLIGATION_TRANSITIONS: Mapping[ObligationState, frozenset[ObligationState]] = MappingProxyType(
     {
         ObligationState.PROPOSED: frozenset(
@@ -1362,6 +1388,150 @@ class Obligation(Record):
                 "updated_at": command.requested_at,
             }
         )
+
+
+def is_owner_authored(obligation: Obligation) -> bool:
+    """Whether the owner created this obligation by asking for it (D4.12): its only evidence is
+    the owner's own task event, which only `create_owner_authored` can write (the owner-command
+    provider prefix is reserved, `record_owner_command_event`). An empty evidence list is not.
+
+    `ObligationRepository` stores this once per row as `obligations.origin` (`owner` or
+    `source`, migration 040), and every chat erasure reads that column through the
+    `chat_erasable_obligations` view. Not to be confused with `pa.memory.flags.is_owner_authored`,
+    which takes one provider ID and also accepts the owner's chat messages."""
+    return bool(obligation.evidence) and all(
+        ref.provider_id.startswith(OWNER_TASK_PREFIX) for ref in obligation.evidence
+    )
+
+
+# --- Task steps and the planner role (AD-37, migration 038) -----------------------------------
+
+
+class StepKind(StrEnum):
+    """What one step of an obligation is. A closed list: code renders the words of every kind
+    except `custom`, whose label is the owner's own text."""
+
+    CHECK_CALENDAR = "check_calendar"
+    RESEARCH = "research"
+    DECIDE = "decide"
+    BOOK = "book"
+    PAY = "pay"
+    SUBMIT = "submit"
+    REPLY = "reply"
+    CONFIRM = "confirm"
+    CUSTOM = "custom"
+
+
+class StepState(StrEnum):
+    TODO = "todo"
+    DONE = "done"
+    SKIPPED = "skipped"
+
+
+class StepOrigin(StrEnum):
+    """Who added a step: the code template of the obligation's kind, the planner role (typed
+    kinds only, never text) or the owner (a custom step in their own words)."""
+
+    TEMPLATE = "template"
+    PLANNER = "planner"
+    OWNER = "owner"
+
+
+MAX_STEPS_PER_OBLIGATION = 20
+MAX_PLANNED_STEPS = 6  # per planner answer, so per obligation revision
+MAX_STEP_LABEL_CHARS = 120
+# What a custom step's label becomes when its obligation's source is erased (migration 038): the
+# words migration 010 leaves in the obligation's title.
+ERASED_STEP_LABEL = "Source erased"
+# Days before the obligation's due (0 is the due day). Stored relative, so moving the due with
+# `/due` moves every step with it and nothing is recomputed.
+StepOffsetDays = Annotated[StrictInt, Field(ge=-60, le=0)]
+
+# Every kind but `custom`: the planner names kinds only, and a custom step needs the owner's words.
+PlannableStepKind = Literal[
+    StepKind.CHECK_CALENDAR,
+    StepKind.RESEARCH,
+    StepKind.DECIDE,
+    StepKind.BOOK,
+    StepKind.PAY,
+    StepKind.SUBMIT,
+    StepKind.REPLY,
+    StepKind.CONFIRM,
+]
+
+
+def _check_step_label(value: str | None) -> str | None:
+    """One line of the owner's text, already single-spaced: no line break, tab or control
+    character can reach a list the owner reads."""
+    if value is None:
+        return None
+    if not value or value != " ".join(value.split()) or len(value) > MAX_STEP_LABEL_CHARS:
+        raise ValueError(f"a step label is one line of 1 to {MAX_STEP_LABEL_CHARS} characters")
+    if any(unicodedata.category(char) == "Cc" for char in value):
+        raise ValueError("a step label holds no control characters")
+    return value
+
+
+class ObligationStep(Record):
+    """One step on the way to an obligation's closure (AD-37).
+
+    A step never creates a job, a schedule, an effect or an approval, and its state never closes
+    the obligation: only the closure predicate's receipt does. `revision` is the step's own
+    compare-and-set counter, so marking a step done does not move the obligation's revision (and
+    so cancels no pending approval and starts no preparation). `obligation_revision` is the
+    obligation's revision when the step was added. Only an owner step holds text."""
+
+    step_id: StepId
+    owner_id: OwnerId
+    obligation_id: ObligationId
+    ordinal: Annotated[StrictInt, Field(ge=1, le=MAX_STEPS_PER_OBLIGATION)]
+    kind: StepKind
+    label: Annotated[str | None, AfterValidator(_check_step_label)] = None
+    due_offset_days: StepOffsetDays | None = None
+    state: StepState
+    origin: StepOrigin
+    obligation_revision: Annotated[StrictInt, Field(ge=1)]
+    revision: Annotated[StrictInt, Field(ge=1)]
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _text_only_from_the_owner(self) -> Self:
+        if (self.kind is StepKind.CUSTOM) != (self.label is not None):
+            raise ValueError("a custom step has the owner's label and every other kind has none")
+        if self.kind is StepKind.CUSTOM and self.origin is not StepOrigin.OWNER:
+            raise ValueError("only the owner writes a custom step")
+        if self.updated_at < self.created_at:
+            raise ValueError("a step was updated before it was created")
+        return self
+
+
+def step_progress(steps: Sequence[ObligationStep]) -> tuple[int, int]:
+    """`(done, counted)` where counted is total minus skipped, so progress reads done/counted.
+    `(0, 0)` when there is no step or every step was skipped: show no progress then."""
+    counted = [step for step in steps if step.state is not StepState.SKIPPED]
+    return sum(1 for step in counted if step.state is StepState.DONE), len(counted)
+
+
+# The planner's output types. Their docstrings are part of the JSON schema the model reads, so they
+# speak to the model; the notes for code are these comments. `PlannedStep` carries no text (code
+# renders every label), and code also builds it for the kind templates, so template and planner
+# steps are added by the same repository call. `TaskPlan` is untrusted data: code drops the kinds
+# the obligation already has and any repeat, and adds the rest as `planner` steps (AD-37).
+
+
+class PlannedStep(ModelOutput):
+    """One step: its kind, and how many days before the task's due date it should be done (0 is
+    the due day, null when it has no date)."""
+
+    kind: PlannableStepKind
+    due_offset_days: StepOffsetDays | None
+
+
+class TaskPlan(ModelOutput):
+    """The steps the task still needs, in order, at most six. Kinds only."""
+
+    steps: Annotated[tuple[PlannedStep, ...], Field(max_length=MAX_PLANNED_STEPS)]
 
 
 class EpisodeBudget(Record):
@@ -1747,12 +1917,31 @@ class LinkIntent(StrEnum):
     CANCEL = "cancel"
 
 
+class LinkAuthor(StrEnum):
+    """Whose wording a link command rests on (DR1a-2), from the transport's flags of the quoted
+    messages and of every new message of the window, never from model output or message text.
+
+    `owner`: at least one quote, and every considered message is a chat line the owner typed.
+    `mixed`: at least one quote, and the considered messages include both such a line and one that
+    is not (another person's message, a forwarded one, an email). `others`: no quote, or none of
+    them is the owner's typed line. Only `owner` grants anything; `mixed` names a case that a later
+    rule may need to tell apart from `others`, and grants nothing."""
+
+    OWNER = "owner"
+    MIXED = "mixed"
+    OTHERS = "others"
+
+
 class ObligationLinkCommand(Record):
     """Code-built request to `create_or_link_obligation`, derived from a validated extraction.
 
     `creation_key` is computed here from trusted fields only (owner, source, chat, kind and the
     normalised time quote); a model never supplies it. `state` is the target for UPSERT
     (proposed or active); CANCEL ignores it.
+
+    `author` says whose wording the command rests on (`LinkAuthor`); only triage sets it. A cancel
+    without a same-key obligation may reach a single open candidate only when it is
+    `LinkAuthor.OWNER` (DR1a). The default is the cautious reading.
     """
 
     owner_id: OwnerId
@@ -1768,6 +1957,7 @@ class ObligationLinkCommand(Record):
     when_key: str | None = None
     evidence: Annotated[tuple[EvidenceRef, ...], Field(min_length=1)]
     requested_at: UtcDatetime
+    author: LinkAuthor = LinkAuthor.OTHERS
 
     @model_validator(mode="after")
     def _upsert_target(self) -> Self:

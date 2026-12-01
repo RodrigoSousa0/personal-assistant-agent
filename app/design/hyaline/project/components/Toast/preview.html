@@ -1,0 +1,46 @@
+<!-- @dsCard group="Feedback" height=380 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Toast — preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap">
+
+<script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@14.9.1/dist/motion.js"></script>
+</head>
+<body class="hy-backdrop hy-stage hy-stage--top">
+  <div class="hy-stack" id="stack" style="width:min(400px,100%)">
+    <div class="hy-glass hy-glass--3 hy-toast" role="status" id="promise">
+      <span class="hy-toast__icon" id="p-icon" style="color:var(--info)"><span class="hy-spin" style="display:block"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg></span></span>
+      <div class="hy-toast__body"><p class="hy-toast__title" id="p-title">Uploading batteries-extra.zip</p><p class="hy-secondary" id="p-text">312 of 480 MB</p>
+        <div class="hy-meter__track" style="height:4px;margin-top:6px"><div class="hy-meter__fill" id="p-bar" style="--hy-value:.65"></div></div></div>
+      <button class="hy-btn hy-btn--ghost hy-btn--sm" id="p-act">Cancel</button>
+    </div>
+    <div class="hy-glass hy-glass--3 hy-toast" role="status">
+      <span class="hy-toast__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>
+      <div class="hy-toast__body"><p class="hy-toast__title">Run deleted</p><p class="hy-secondary">yolo11n-pruned-40 and its checkpoints are gone in 30 days.</p></div>
+      <button class="hy-btn hy-btn--sm">Undo</button>
+    </div>
+    <div class="hy-glass hy-glass--3 hy-toast hy-toast--danger" role="alert">
+      <span class="hy-toast__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/> <path d="M12 9v4"/> <path d="M12 17h.01"/></svg></span>
+      <div class="hy-toast__body"><p class="hy-toast__title">Run stopped: out of memory</p><p class="hy-secondary">Lower the batch size to 16 or less and start it again.</p></div>
+      <button class="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm" aria-label="Dismiss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/> <path d="m6 6 12 12"/></svg></button>
+    </div>
+  </div>
+  <button class="hy-btn" id="again"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/> <path d="M3 3v5h5"/></svg>Replay upload</button>
+  <script>
+    var bar = document.getElementById('p-bar'), title = document.getElementById('p-title'), text = document.getElementById('p-text'), icon = document.getElementById('p-icon'), act = document.getElementById('p-act'), spin = icon.innerHTML, timer;
+    function run() {
+      clearInterval(timer); var mb = 312; icon.innerHTML = spin; icon.style.color = 'var(--info)'; title.textContent = 'Uploading batteries-extra.zip'; act.textContent = 'Cancel'; bar.parentNode.style.display = '';
+      timer = setInterval(function () {
+        mb = Math.min(480, mb + 42); bar.style.setProperty('--hy-value', mb / 480); text.textContent = mb + ' of 480 MB';
+        if (mb >= 480) { clearInterval(timer); icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'; icon.style.color = 'var(--positive)'; title.textContent = 'batteries-extra.zip uploaded'; text.textContent = '240 images added to batteries-2026-11.'; act.textContent = 'View'; bar.parentNode.style.display = 'none'; }
+      }, 500);
+    }
+    document.getElementById('again').addEventListener('click', run);
+    Hyaline.ready(function () { Hyaline.materialise('#stack > *', { stagger: true }); run(); });
+  </script>
+</body>
+</html>

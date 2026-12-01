@@ -39,6 +39,10 @@ def _offline_network(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in list(os.environ):
         if name.lower() in {"http_proxy", "https_proxy", "all_proxy"}:
             monkeypatch.delenv(name)
+    # The John AI app opens a real loopback port inside `john run`. No test may do that by
+    # default (a supervisor rig would bind 8765); the app server tests turn it on explicitly, on
+    # an ephemeral port.
+    monkeypatch.setenv("PA_APP_ENABLED", "false")
     real_getaddrinfo = socket.getaddrinfo
     real_connect = socket.socket.connect
 

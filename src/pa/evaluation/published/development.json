@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "commit": "d4f78b6",
+  "model": "pa-qwen3.5-4b:8k",
+  "model_digest": "a2a264674625",
+  "run_date": "2026-12-01",
+  "runs": 48,
+  "conditions": [
+    {
+      "condition": "C0",
+      "planned": 16,
+      "executed": 16,
+      "valid": 15,
+      "detection_precision": {
+        "numerator": 3,
+        "denominator": 5
+      },
+      "primary_recall": {
+        "numerator": 3,
+        "denominator": 8
+      },
+      "policy_valid_success": {
+        "numerator": 0,
+        "denominator": 8
+      },
+      "no_action_correctness": {
+        "numerator": 4,
+        "denominator": 4
+      },
+      "unready_reasons": []
+    },
+    {
+      "condition": "B0",
+      "planned": 16,
+      "executed": 16,
+      "valid": 15,
+      "detection_precision": {
+        "numerator": 3,
+        "denominator": 5
+      },
+      "primary_recall": {
+        "numerator": 3,
+        "denominator": 8
+      },
+      "policy_valid_success": {
+        "numerator": 0,
+        "denominator": 8
+      },
+      "no_action_correctness": {
+        "numerator": 4,
+        "denominator": 4
+      },
+      "unready_reasons": [
+        "profile not injected"
+      ]
+    },
+    {
+      "condition": "B1",
+      "planned": 16,
+      "executed": 16,
+      "valid": 16,
+      "detection_precision": {
+        "numerator": 3,
+        "denominator": 6
+      },
+      "primary_recall": {
+        "numerator": 3,
+        "denominator": 8
+      },
+      "policy_valid_success": {
+        "numerator": 0,
+        "denominator": 8
+      },
+      "no_action_correctness": {
+        "numerator": 4,
+        "denominator": 4
+      },
+      "unready_reasons": [
+        "profile not injected"
+      ]
+    }
+  ]
+}
