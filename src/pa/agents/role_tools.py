@@ -6,6 +6,8 @@ import math
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from anyio import fail_after
@@ -151,6 +153,52 @@ class ChargedRoleModel(WrapperModel):
 CHAT_CALL_TIMEOUT_S = 60.0
 
 
+class Stage(StrEnum):
+    """Where a chat turn is, for the interface that asked (AD-38 H2b). `waiting` is never stored:
+    the route says it for a queued turn that is not the supervisor's active one."""
+
+    MODEL = "model"
+    TOOL = "tool"
+    WRITING = "writing"
+
+
+class Family(StrEnum):
+    CALENDAR = "calendar"
+    TASKS = "tasks"
+    NOTES = "notes"
+    MEMORY = "memory"
+    SEARCH = "search"
+    WEB = "web"
+    FLIGHTS = "flights"
+    SITES = "sites"
+    SKILLS = "skills"
+    OTHER = "other"
+
+
+# Exact tool names only; an unknown name is `other`. The name is looked up and never kept, and the
+# call's arguments are never read, so nothing a source wrote can reach a stage.
+FAMILY: dict[str, Family] = {
+    "calendar_read": Family.CALENDAR,
+    "calendar_create": Family.CALENDAR,
+    "calendar_move": Family.CALENDAR,
+    "calendar_delete": Family.CALENDAR,
+    "task_create": Family.TASKS,
+    "task_update": Family.TASKS,
+    "memory": Family.MEMORY,
+    "search": Family.SEARCH,
+    "web_search": Family.WEB,
+    "web_read": Family.WEB,
+    "flight_search": Family.FLIGHTS,
+    "site_add": Family.SITES,
+    "source_set": Family.SITES,
+    "skill": Family.SKILLS,
+}
+
+
+class TurnStopped(Exception):
+    """The owner sent `/stop`: raised at the top of the next model call, never inside a tool."""
+
+
 class ChatBudget:
     """The episode of one chat turn, kept in memory and charged by `ChargedChatModel`.
 
@@ -164,6 +212,10 @@ class ChatBudget:
         self.episode = episode
         self.estimates: list[int] = []
         self.sent = 0  # requests that reached the wrapped model
+        self.stage: Stage | None = None
+        self.family: Family | None = None
+        self.since: datetime | None = None
+        self.stop_requested = False
 
 
 class ChargedChatModel(WrapperModel):
@@ -203,6 +255,10 @@ class ChargedChatModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
+        budget = self.budget
+        if budget.stop_requested:  # the boundary: before the call is counted, so a stop costs none
+            raise TurnStopped
+        budget.stage, budget.family, budget.since = Stage.MODEL, None, self._clock.now()
         parts = model_request_parameters.instruction_parts or []
         instructions = "\n\n".join(part.content for part in parts) or None
         tools = [*model_request_parameters.function_tools, *model_request_parameters.output_tools]
@@ -234,4 +290,10 @@ class ChargedChatModel(WrapperModel):
             raise PaError(
                 ErrorCategory.BUDGET_EXHAUSTED, "a tool call was cut off, so it is not run"
             )
+        call = next((p for p in response.parts if isinstance(p, ToolCallPart)), None)
+        budget.since = self._clock.now()
+        if call is None:
+            budget.stage, budget.family = Stage.WRITING, None
+        else:
+            budget.stage, budget.family = Stage.TOOL, FAMILY.get(call.tool_name, Family.OTHER)
         return response

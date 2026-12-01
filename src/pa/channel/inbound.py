@@ -597,6 +597,11 @@ class OwnerChannelLoop:
             f"{message.provider_message_id}:{message.revision}"
         )
 
+    def set_stop(self, stop: Callable[[], bool]) -> None:
+        """The supervisor's `/stop`, bound once its channel is open (AD-38 H3)."""
+        if self._conversation_commands is not None:
+            self._conversation_commands.stop = stop
+
     def _conversation_request(self, request: ConversationRequest, now: datetime) -> LoopResult:
         commands = self._conversation_commands
         if commands is None:
@@ -614,7 +619,10 @@ class OwnerChannelLoop:
             now,
             refused=reply.refused,
             template=(
-                REPLY_TEMPLATE if request.action is ConversationAction.NEW else FORGET_TEMPLATE
+                FORGET_TEMPLATE
+                if request.action
+                in (ConversationAction.FORGET_ASK, ConversationAction.FORGET_CONFIRM)
+                else REPLY_TEMPLATE
             ),
         )
 

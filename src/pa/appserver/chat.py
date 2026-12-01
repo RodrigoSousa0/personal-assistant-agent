@@ -242,6 +242,8 @@ class ChatDeps:
     expired_after: timedelta
     ask_wired: bool = True
     commands: CommandPort | None = None
+    # The activity line of the turn being answered, by turn ID; None for any other (H2b).
+    activity: Callable[[str], dict[str, object] | None] = lambda _turn_id: None
     # One flight per transport ID being run, so a duplicate post waits for the first (H1c).
     flights: dict[str, tuple[anyio.Event, str]] = field(default_factory=dict)
     records: ChatRecords = field(default_factory=ChatRecords)
@@ -335,6 +337,8 @@ def _state(d: ChatDeps, view: TurnView, now: datetime) -> tuple[str, str | None]
             return "refused", _REFUSALS[outcome]
         if outcome == "expired":
             return "expired", None
+        if outcome == "stopped":
+            return "stopped", None  # the owner sent /stop (AD-38 H3)
         if outcome == "erased":
             return "erased", None
         return "answered", None
@@ -434,6 +438,19 @@ def _citations(d: ChatDeps, reply: Turn, hidden: bool) -> list[dict[str, object]
     return out
 
 
+def _activity(d: ChatDeps, turn_id: str) -> dict[str, object]:
+    """The contract's activity line: the supervisor's fields for the turn it is answering, else
+    `waiting` with every other field unknown. Closed values only, never text from a source."""
+    found = d.activity(turn_id)
+    if found is None:
+        return {
+            "stage": "waiting",
+            **dict.fromkeys(("tool", "calls_used", "calls_cap", "seconds", "since")),
+        }
+    since = found.get("since")
+    return found | {"since": _utc(since) if isinstance(since, datetime) else None}
+
+
 def turn_json(d: ChatDeps, view: TurnView, now: datetime, *, full: bool) -> dict[str, object]:
     """One owner turn and its reply as the contract's JSON. `full` adds `activity` and
     `poll_after_ms` (the single-turn read). Question and reply go through `mask_secrets`; under
@@ -460,7 +477,7 @@ def turn_json(d: ChatDeps, view: TurnView, now: datetime, *, full: bool) -> dict
         "reply": reply_body,
     }
     if full:
-        body["activity"] = None
+        body["activity"] = _activity(d, owner.turn_id) if state == "queued" else None
         body["poll_after_ms"] = _poll_after(state, owner.created_at, now)
     return body
 

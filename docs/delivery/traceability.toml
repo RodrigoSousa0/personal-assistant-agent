@@ -1285,13 +1285,17 @@ gap = "AD-38 H2a built on slice/h2a-terminal-client, review and merge pending: w
 
 [tasks."H2b"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
-status = "not_started"
-gap = "AD-38 H2b not started: no code-written activity line from run and episode records reaches the interface that asked; the turn read's activity field stays null."
+status = "fixture_done"
+code = ["src/pa/agents/role_tools.py", "src/pa/ops/runtime.py", "src/pa/appserver/chat.py", "src/pa/cli/harness_client.py", "src/pa/cli/render.py", "src/pa/cli/session.py", "app/src/api/types.ts"]
+tests = ["tests/unit/test_turn_stage.py", "tests/integration/test_turn_stop.py", "tests/integration/test_terminal_harness.py", "tests/integration/test_cli_keyboard_session.py", "tests/unit/test_cli_render.py"]
+gap = "AD-38 H2b built on slice/h2b-h3-activity-and-stop, review and merge pending: the turn read carries stage, tool family, calls, seconds and since from the running turn's in-memory ChatBudget (waiting for a queued turn that is not the one being answered; null otherwise); the terminal replaces its one spinner line; Telegram keeps its typing action. Nothing is stored. Not checked: a real model run, the app screen (Andrei's)."
 
 [tasks."H3"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"
-status = "not_started"
-gap = "AD-38 H3 not started: there is no /stop that ends the owner's turn at the next model-call boundary (never during a dispatch claim) and records a fixed chat plan outcome without changing RunStatus."
+status = "fixture_done"
+code = ["src/pa/agents/role_tools.py", "src/pa/agents/chat.py", "src/pa/ops/runtime.py", "src/pa/channel/owner_router.py", "src/pa/channel/held_commands.py", "src/pa/channel/commands.py", "src/pa/channel/conversation_text.py", "src/pa/channel/fallback_text.py", "src/pa/cli/harness_client.py", "src/pa/cli/session.py"]
+tests = ["tests/unit/test_turn_stage.py", "tests/integration/test_turn_stop.py", "tests/integration/test_command_parity.py", "tests/integration/test_chat_routes.py", "tests/integration/test_terminal_harness.py", "tests/integration/test_cli_keyboard_session.py"]
+gap = "AD-38 H3 built on slice/h2b-h3-activity-and-stop, review and merge pending: /stop is one router command on all three interfaces; it sets an in-memory flag on the turn being answered that is read at the top of the next model call (a tool or write in flight finishes first); outcome stopped, state stopped in the app, a fixed line, RunStatus untouched; lan gets 403. A restart between the flag and the reply forgets it (Q2). The GPU check (tests/local/test_stop_local.py) is not run. The app screen shows a stopped turn as erased until Chat.tsx and state/chat.tsx learn the state (Andrei)."
 
 [tasks."H4a"]
 decision = "docs/decisions/AD-38-one-harness-three-interfaces.md"

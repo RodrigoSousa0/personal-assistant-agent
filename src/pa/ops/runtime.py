@@ -75,7 +75,7 @@ from pa.agents.chat_state import TurnLimits
 from pa.agents.hosted_wait import WaitReason
 from pa.agents.llm import model_wait
 from pa.agents.owner_facts import PassState, run_owner_facts_pass
-from pa.agents.role_tools import ChatBudget
+from pa.agents.role_tools import ChatBudget, Stage
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.agents.skill_learner import LearnerState, run_skill_learner_pass
 from pa.agents.voice import VoiceWriter
@@ -356,6 +356,13 @@ class VoicePort(Protocol):
     """An owner channel adapter whose notices can be said by the voice (D4.18)."""
 
     def set_voice(self, voice: Callable[[str, str], tuple[str | None, bool]] | None) -> None: ...
+
+
+@runtime_checkable
+class StopPort(Protocol):
+    """An owner channel whose `/stop` reaches the supervisor's running turn (AD-38 H3)."""
+
+    def set_stop(self, stop: Callable[[], bool]) -> None: ...
 
 
 class OwnerChannelPort(Protocol):
@@ -1003,6 +1010,8 @@ class Supervisor:
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_unreliable: dict[int, int] = {}
+        # The turn `_answer` is running, for the activity line and `/stop` (AD-38 H2b, H3).
+        self._active: tuple[str, ChatBudget] | None = None
         self._voice: VoiceWriter | None = None
         self._voice_failed = False
         self._ask_wake = anyio.Event()
@@ -1191,6 +1200,7 @@ class Supervisor:
             self._owned_channels.append(channel)
             self._bind_language(channel)
             self._bind_voice(channel)
+            self._bind_stop(channel)
             self.channel_state = ChannelState.OPEN
             self._channel_failure = None
             self._channel_failing_logged = False
@@ -1329,6 +1339,7 @@ class Supervisor:
         self._channel = opened
         self._bind_language(opened)
         self._bind_voice(opened)
+        self._bind_stop(opened)
         if old is not None and opened.adapter is old.adapter:
             # The very same adapter came back (the keyring was read again): it still carries the
             # stop that the rejected token set, and nothing else would end it.
@@ -1560,7 +1571,34 @@ class Supervisor:
             expired_after=EXPIRED_REPLY_WINDOW,
             ask_wired=ask is not None,
             commands=commands,
+            activity=self._activity,
         )
+
+    def _stop_active(self) -> bool:
+        """`/stop`: ask the running turn to end at its next model call. True when one was running
+        (a second `/stop` while it ends says so again); the flag dies with the turn's budget."""
+        active = self._active
+        if active is None or active[1].stage is Stage.WRITING:
+            return False  # no model call is left to stop: the reply is being stored
+        active[1].stop_requested = True
+        return True
+
+    def _activity(self, turn_id: str) -> dict[str, object] | None:
+        """The activity line of the turn being answered, from its in-memory budget; None for any
+        other turn (the route says `waiting`). Closed values only: enums, integers, a time."""
+        active = self._active
+        if active is None or active[0] != turn_id:
+            return None
+        budget = active[1]
+        episode = budget.episode
+        return {
+            "stage": "waiting" if budget.stage is None else budget.stage.value,
+            "tool": None if budget.family is None else budget.family.value,
+            "calls_used": episode.calls_used,
+            "calls_cap": episode.max_calls,
+            "seconds": round(episode.active_ms_used / 1000, 1),
+            "since": budget.since,
+        }
 
     def command_runner(self) -> CommandRunner | None:
         """The process's one command runner, over the desk's own sites, tools and held commands
@@ -1582,7 +1620,11 @@ class Supervisor:
                 self._clock,
                 self._settings.mode,
                 desk=desk,
-                conversation=(None if ask is None else ConversationCommands(ask.log, ask.profile)),
+                conversation=(
+                    None
+                    if ask is None
+                    else ConversationCommands(ask.log, ask.profile, self._stop_active)
+                ),
                 connection=connection,
                 owner_entity=lambda: None if ask is None else ask.profile.owner_entity,
                 workflows=None if ask is None else ask.awf_commands,
@@ -2722,6 +2764,7 @@ class Supervisor:
         # The episode belongs to the answer, not to the compose step, so a failure can say how
         # many model calls it already spent (a question is retried only after zero).
         budget = ChatBudget(EpisodeBudget(episode_id=EpisodeId(new_id("episode"))))
+        self._active = (turn.turn_id, budget)
         # The typing bubble runs while the question waits for the lock and while the model
         # works; the loop sent the first one when it accepted the question.
         async with anyio.create_task_group() as tg:
@@ -2732,6 +2775,7 @@ class Supervisor:
             except Exception as exc:  # a bug or a store fault; handled below, outside the group
                 failure = exc
             finally:
+                self._active = None
                 tg.cancel_scope.cancel()
         if composed is None:
             attempts = self._ask_attempts.get(turn.seq, 0) + 1
@@ -2952,6 +2996,10 @@ class Supervisor:
         """A fixed line said by the voice when it is on and the model answers, else the line."""
         spoken, _ = await self._speak(text, kind)
         return spoken or text
+
+    def _bind_stop(self, channel: OwnerChannelPort) -> None:
+        if isinstance(channel, StopPort):
+            channel.set_stop(self._stop_active)
 
     def _bind_voice(self, channel: OwnerChannelPort) -> None:
         adapter = channel.adapter

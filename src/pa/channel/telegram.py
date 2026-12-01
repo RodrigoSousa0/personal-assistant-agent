@@ -2266,6 +2266,9 @@ class TelegramChannel:
         None when it is unknown, forgotten or the process restarted."""
         return self.languages.lookup(provider_message_id)
 
+    def set_stop(self, stop: Callable[[], bool]) -> None:
+        self._loop.set_stop(stop)
+
     def send_typing(self) -> bool:
         """One "typing..." action to the paired chat, best effort (blocking; see
         `TypingIndicator`). The supervisor repeats it while a question is being answered."""

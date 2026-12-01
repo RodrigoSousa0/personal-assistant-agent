@@ -411,3 +411,29 @@ def test_inside_the_session_a_read_only_hint_is_a_slash_command() -> None:
     ui.in_session = True
     assert ui.program("`john run`") == "`john run`"
     assert ui.program("`john tasks`") == "`/tasks`"
+
+
+def test_the_spinner_label_can_be_replaced_on_the_same_line() -> None:
+    """H2b: the stage replaces the spinner's words; no new line, and the seconds stay."""
+    ui, scheduler, log = live_ui()
+    now = [0.0]
+    ui.clock = lambda: now[0]
+    with ui.spinner("Thinking") as set_label:
+        set_label("model 1/8")  # before the spinner shows: it starts with the new words
+        scheduler.armed[0][1]()  # type: ignore[operator]
+        set_label("tool calendar 2/8")
+        now[0] = 12.0
+        scheduler.armed[-1][1]()  # type: ignore[operator]
+    assert log == [
+        "start model 1/8",
+        "update tool calendar 2/8",
+        "update tool calendar 2/8 · 12 s",
+        "stop",
+    ]
+
+
+def test_a_non_live_terminal_ignores_a_label_change() -> None:
+    ui, buffer = make_ui()
+    with ui.spinner("Thinking") as set_label:
+        set_label("model 1/8")
+    assert buffer.getvalue() == ""

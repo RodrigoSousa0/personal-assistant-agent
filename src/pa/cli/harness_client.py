@@ -39,7 +39,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.memory.conversation import MAX_TURN_CHARS
 from pa.ops.file_lock import LockBusy, LockDenied, exclusive_file_lock
 
-__all__ = ["CLIENT_SENTENCES", "HarnessClient", "not_listening"]
+__all__ = ["CLIENT_SENTENCES", "STAGE", "HarnessClient", "not_listening"]
 
 _DECLINED = not_done("declined")  # the reason `CliConfirmations` uses for a No
 MAX_BODY_BYTES = 16 * 1024  # the server's cap (`pa.appserver.auth.MAX_BODY_BYTES`)
@@ -48,6 +48,9 @@ POLL_MIN_MS, POLL_MAX_MS = 250, 10_000
 MAX_LATE = 5
 SIGNIN_LOCK_S = 5.0
 SIGN_OUT_TIMEOUT_S = 1.0
+# The tool name `on_activity` is given for a stage change (H2b); the category is the label.
+STAGE = "stage"
+MAX_STAGE_WORD = 12  # the server's stage and tool words are short lowercase names
 
 # The client's own sentences: `key -> (category, sentence)`. Fixed; the session shows a sentence
 # only if it is in this table or in `auth.error_messages()` (`voice`), else the category's copy.
@@ -100,6 +103,18 @@ _LINES: dict[str, tuple[ErrorCategory, str]] = {
     ),
 }
 CLIENT_SENTENCES: frozenset[str] = frozenset(text for _c, text in _LINES.values())
+
+
+def _word(value: object) -> bool:
+    """One short lowercase ASCII word: the shape of a stage or tool family, checked by structure,
+    so nothing else (text, markup) is ever put on the spinner line."""
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= MAX_STAGE_WORD
+        and value.isascii()
+        and value.isalpha()
+        and value.islower()
+    )
 
 
 def _fail(key: str) -> PaError:
@@ -363,14 +378,13 @@ class HarnessClient:
         self, text: str, *, on_activity: Callable[[str, str | None], None] | None = None
     ) -> Reply:
         """Send one question and wait for its final state. Every failure is a `PaError`."""
-        del on_activity  # H2b: the activity line stays unread
         self._stop.clear()
         body = self._body(text)
         self._begin()  # no request at all unless the app is really there
         turn_id = self._post(body)
         self._last_turn = turn_id
         try:
-            reply = self._wait(turn_id)
+            reply = self._wait(turn_id, on_activity)
             self._answered_turn = turn_id
             return reply
         except BaseException:
@@ -415,13 +429,34 @@ class HarnessClient:
             return self._document(response)
         raise _fail("api_lost")
 
-    def _wait(self, turn_id: str) -> Reply:
+    @staticmethod
+    def _stage_label(activity: object) -> str | None:
+        """`model 2/8`, `tool calendar 3/8`, `writing`: built from the closed fields only, never
+        from text. None when the server sent nothing usable."""
+        if not isinstance(activity, dict) or not _word(activity.get("stage")):
+            return None
+        words = [str(activity["stage"])]
+        if _word(activity.get("tool")):
+            words.append(str(activity["tool"]))
+        used, cap = activity.get("calls_used"), activity.get("calls_cap")
+        if all(isinstance(n, int) and not isinstance(n, bool) for n in (used, cap)):
+            words.append(f"{used}/{cap}")
+        return " ".join(words)
+
+    def _wait(
+        self, turn_id: str, on_activity: Callable[[str, str | None], None] | None = None
+    ) -> Reply:
         started = self._monotonic()
+        shown: str | None = None
         while True:
             turn = self._poll(turn_id)
             state = turn.get("state")
             if state != "queued":
                 return self._final(turn)
+            label = self._stage_label(turn.get("activity"))
+            if on_activity is not None and label is not None and label != shown:
+                shown = label  # one call per change: the session replaces its one spinner line
+                on_activity(STAGE, label)
             if self._monotonic() - started >= WAIT_CAP_S:
                 raise _fail("no_answer_in_time")
             after = turn.get("poll_after_ms")
@@ -434,7 +469,7 @@ class HarnessClient:
         state = turn.get("state")
         reply = turn.get("reply")
         text = reply.get("text") if isinstance(reply, dict) else None
-        if state in ("answered", "expired") and isinstance(text, str):
+        if state in ("answered", "expired", "stopped") and isinstance(text, str):
             return Reply(text, model=text, records=())
         if state == "erased":
             raise _fail("answer_erased")
@@ -445,6 +480,18 @@ class HarnessClient:
                 category = ErrorCategory.SOURCE_UNAVAILABLE
             raise PaError(category, category.value)
         raise _fail("api_not_john")
+
+    def stop(self) -> str:
+        """`/stop` through the chat route, as any command line goes (H3); the reply text, or one
+        typed sentence. The turn ends at its next model call, never inside a tool."""
+        try:
+            self._begin()
+            body = {"client_id": self._new_id(), "text": "/stop", "language": None}
+            return self._reply_line(self._authed("POST", "/api/v1/chat/messages", body))
+        except httpx.HTTPError:
+            return _LINES["api_lost"][1]
+        except PaError as exc:
+            return exc.failure.message
 
     def late_answers(self) -> list[Reply]:
         """The answers of questions the owner stopped waiting for, each read once."""

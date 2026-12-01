@@ -67,7 +67,7 @@ from pa.agents.chat_web import WEB_READ_TOOLS, WEB_SKILL_OF, WEB_TOOL_NAMES, web
 from pa.agents.context_budget import CHAT_BUDGET
 from pa.agents.hosted_wait import FALLBACK_KEY, HostedWait
 from pa.agents.llm import is_guarded_model
-from pa.agents.role_tools import ChargedChatModel, ChatBudget
+from pa.agents.role_tools import ChargedChatModel, ChatBudget, TurnStopped
 from pa.agents.roles import CHAT
 from pa.channel.confirmations import ConfirmationRequest
 from pa.channel.edit_confirm import HeldEdit
@@ -108,6 +108,7 @@ class ChatOutcome(StrEnum):
     BUDGET_EXHAUSTED = "budget_exhausted"
     UNRELIABLE = "unreliable"
     MODEL_UNAVAILABLE = "model_unavailable"
+    STOPPED = "stopped"  # the owner sent /stop (AD-38 H3)
 
 
 # --- a tool call that arrives as text (Hermes Agent tool_call_parsers, MIT) ----------
@@ -672,6 +673,8 @@ class ChatAgent:
                     usage_limits=usage,
                 )
             model_text = result.output
+        except TurnStopped:
+            outcome = ChatOutcome.STOPPED
         except UsageLimitExceeded:
             outcome = ChatOutcome.BUDGET_EXHAUSTED
         except PaError as exc:
@@ -767,6 +770,7 @@ class ChatAgent:
                 ChatOutcome.BUDGET_EXHAUSTED: "budget",
                 ChatOutcome.MODEL_UNAVAILABLE: "unavailable",
                 ChatOutcome.UNRELIABLE: "unreliable",
+                ChatOutcome.STOPPED: "stopped",
             }[outcome]
         )
         return compose_styled(fallback(key, language), state.effects, fallback(key, language))

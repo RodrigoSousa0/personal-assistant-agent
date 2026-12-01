@@ -1175,3 +1175,47 @@ def test_sec_a_reply_that_cannot_be_decoded_after_the_proof_is_a_typed_lost_conn
         caught.value.failure.message in CLIENT_SENTENCES and "lost" in caught.value.failure.message
     )
     client.close()
+
+
+def test_h2b_on_stage_is_told_each_change_once_from_closed_fields_only(term: Terminal) -> None:
+    from pa.cli.harness_client import STAGE
+
+    def line(stage: object, tool: object = None, used: object = None, cap: object = None) -> Any:
+        activity = {"stage": stage, "tool": tool, "calls_used": used, "calls_cap": cap}
+        return {"state": "queued", "activity": activity, "poll_after_ms": 1000}
+
+    polls = iter(
+        [
+            line("waiting"),
+            line("waiting"),  # unchanged: not told again
+            line("model", None, 1, 8),
+            line("tool", "calendar", 2, 8),
+            line("tool", "<b>not-a-family</b>", "x", True),  # outside the closed sets: dropped
+            line("injected stage text"),  # not a stage: nothing is told
+            {"state": "stopped", "reply": {"text": "Stopped, as you asked."}},
+        ]
+    )
+    client = term.client()
+    client._post = lambda body: "turn_1"  # type: ignore[method-assign]
+    client._poll = lambda turn_id: next(polls)  # type: ignore[method-assign]
+    told: list[tuple[str, str | None]] = []
+    reply = client.answer(QUESTION, on_activity=lambda tool, label: told.append((tool, label)))
+    assert told == [
+        (STAGE, "waiting"),
+        (STAGE, "model 1/8"),
+        (STAGE, "tool calendar 2/8"),
+        (STAGE, "tool"),
+    ]
+    assert reply == "Stopped, as you asked."  # a stopped turn is a final state with its fixed line
+    client.close()
+
+
+def test_h3_stop_posts_the_line_through_the_chat_route_and_returns_one_sentence(
+    term: Terminal,
+) -> None:
+    client = term.client()
+    said = client.stop()
+    assert isinstance(said, str) and said.strip()
+    last = posts(term)[-1]
+    assert last[1] == "/api/v1/chat/messages" and json.loads(last[2])["text"] == "/stop"
+    client.close()

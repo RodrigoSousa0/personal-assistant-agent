@@ -22,6 +22,7 @@ Decide
 Teach and control
   /correct <text>        Tell John AI something it got wrong
   /new                   Start a new conversation
+  /stop                  End the answer John AI is working on
   /forget chat           Erase our conversation
 Tools and sources
   /tools                 Everything John AI uses, on one screen

@@ -22,6 +22,8 @@
 <ESC>[1;38;2;249;199;79mTeach and control<ESC>[0m
   <ESC>[1m/correct<ESC>[0m <ESC>[38;2;163;158;147m<text><ESC>[0m        Tell John AI something it got wrong
   <ESC>[1m/new<ESC>[0m                   Start a new conversation
+  <ESC>[1m/stop<ESC>[0m                  End the answer John AI is working
+                         on
   <ESC>[1m/forget<ESC>[0m <ESC>[38;2;163;158;147mchat<ESC>[0m           Erase our conversation
 <ESC>[1;38;2;249;199;79mTools and sources<ESC>[0m
   <ESC>[1m/tools<ESC>[0m                 Everything John AI uses

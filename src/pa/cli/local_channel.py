@@ -412,6 +412,11 @@ class LocalOwnerChannel:
         ask = self._ask
         return ask.confirm_pending() if isinstance(ask, ConfirmingAskPort) else []
 
+    def stop_running(self) -> str | None:
+        """`/stop` through the running app (H3); None: no `john run`, use the local path."""
+        found = getattr(self._ask, "stop", None)
+        return None if found is None else found()
+
     def stop_waiting(self) -> None:
         """Esc or Ctrl-C ended the wait: tell an ask path that waits on the app API."""
         stop = getattr(self._ask, "stop_waiting", None)

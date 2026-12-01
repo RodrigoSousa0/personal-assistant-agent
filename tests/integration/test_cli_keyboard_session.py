@@ -858,3 +858,40 @@ def test_a_menu_choice_echoes_the_handle_and_sends_the_full_id(
 
     assert sent == [f"/done {long_id}"]
     assert "/done #0f3a9c" in out and long_id not in out and "obl_0f3a9c" not in out
+
+
+def test_h2b_a_stage_change_prints_no_line_and_a_non_live_terminal_gets_no_callback(
+    db: World, tmp_path: Path
+) -> None:
+    """The stage replaces the spinner's label (`test_the_spinner_label_can_be_replaced`); it never
+    adds a line, and a terminal that cannot animate is never given the callback."""
+    from pa.cli.harness_client import STAGE
+
+    calls: list[tuple[str, str | None]] = [(STAGE, "model 1/8"), (STAGE, "tool calendar 2/8")]
+    ask = ReportingAsk(calls)
+    svc = services_with_ask(db, tmp_path, ask)
+    _, out, _ = run_session(
+        db, tmp_path, prompt=FakePrompt(["hello?", "/quit"]), svc=svc, live=True
+    )
+    assert ask.activity_given and "┊" not in out and "model 1/8" not in out
+    quiet = ReportingAsk(calls)
+    svc = services_with_ask(db, tmp_path, quiet)
+    run_session(db, tmp_path, prompt=FakePrompt(["hello?", "/quit"]), svc=svc)
+    assert not quiet.activity_given
+
+
+def test_h3_stop_without_john_run_says_nothing_is_running(db: World, tmp_path: Path) -> None:
+    _, out, _ = run_session(db, tmp_path, prompt=FakePrompt(["/stop", "/quit"]))
+    assert "Nothing is running." in out and "Traceback" not in out
+
+
+def test_h3_stop_with_john_run_up_goes_to_the_supervisor_and_prints_its_line(
+    db: World, tmp_path: Path
+) -> None:
+    class Running(ReportingAsk):
+        def stop(self) -> str:
+            return "Stopping: John AI ends this answer before its next step."
+
+    svc = services_with_ask(db, tmp_path, Running([]))
+    _, out, _ = run_session(db, tmp_path, prompt=FakePrompt(["/stop", "/quit"]), svc=svc)
+    assert "Stopping: John AI ends this answer before its next step." in out

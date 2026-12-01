@@ -25,7 +25,7 @@ export type Language = "en" | "pt" | null
 export const timing = { retryMs: 400 }
 
 const RETRIES = 3
-const FINAL: ReadonlySet<string> = new Set(["answered", "refused", "expired", "erased"])
+const FINAL: ReadonlySet<string> = new Set(["answered", "refused", "expired", "stopped", "erased"])
 
 export function isFinal(state: string): boolean {
   return FINAL.has(state)

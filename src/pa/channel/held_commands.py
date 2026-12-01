@@ -114,6 +114,7 @@ CONVERSATION: Mapping[ConversationAction, Behaviour] = MappingProxyType(
         ConversationAction.NEW: Behaviour.RUN,
         ConversationAction.FORGET_ASK: Behaviour.RUN,
         ConversationAction.FORGET_CONFIRM: Behaviour.HOLD,
+        ConversationAction.STOP: Behaviour.RUN,
     }
 )
 SKILLS: Mapping[SkillsAction, Behaviour] = MappingProxyType(

@@ -16,6 +16,7 @@ FALLBACK: dict[str, dict[str, str]] = {
     "en": {
         "unreliable": "I could not finish that. Please try again.",
         "budget": "That took too long, so I stopped. Please try again.",
+        "stopped": "Stopped, as you asked.",
         "unavailable": "I cannot reach the language model right now. Please try again.",
         "empty": "(no answer)",
         "minimal": "Your reply is ready. Run `john` to read it.",
@@ -52,6 +53,7 @@ FALLBACK: dict[str, dict[str, str]] = {
     "pt": {
         "unreliable": "Não consegui terminar isso. Tenta outra vez.",
         "budget": "Demorou demasiado, por isso parei. Tenta outra vez.",
+        "stopped": "Parei, como pediste.",
         "unavailable": "Não consigo falar com o modelo agora. Tenta outra vez.",
         "empty": "(sem resposta)",
         "minimal": "A tua resposta está pronta. Corre `john` para a ler.",

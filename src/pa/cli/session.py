@@ -31,6 +31,7 @@ from pa.channel.owner_text import ascii_line, task_handle
 from pa.channel.quiet_hours import QuietHours
 from pa.cli import activity, screens, voice, words
 from pa.cli.appearance import run_skin, run_theme
+from pa.cli.harness_client import STAGE
 from pa.cli.local_channel import LocalOwnerChannel, LocalResult, ReplyKind
 from pa.cli.prefs import PrefsLoad
 from pa.cli.render import Marker, Ui, mask_id, short_id, shorten, strip_controls, t
@@ -248,6 +249,7 @@ class Session:
         self._prompt = prompt
         self._menus = menus
         self._stop = stop
+        self._set_stage: Callable[[str], None] = lambda _label: None  # the live spinner's label
         self._prefill = ""  # a command line a menu started for the owner to finish
         self._menu_pick = False  # the next command line came from a menu: echo it (P14)
         # Hints name slash commands (`/tasks`) inside the session and shell verbs (`john tasks`)
@@ -439,6 +441,8 @@ class Session:
                 self._send("new", "/new", "")
             case "forget":
                 self._forget(argument)
+            case "stop":
+                self._stop_turn()
         return False
 
     # --- free text ----------------------------------------------------------------------------
@@ -454,7 +458,7 @@ class Session:
         try:
             with ui.spinner(
                 f"Thinking{ui.glyphs.ellipsis}", hint=words.slow_first_answer(self._s.language)
-            ):
+            ) as self._set_stage:
                 result: LocalResult = self._answer(text)
         except (_Stopped, KeyboardInterrupt) as stopped:
             self._s.channel.stop_waiting()  # H2a: the question stays on the server
@@ -524,7 +528,21 @@ class Session:
             return box[0]
         raise _Stopped
 
+    def _stop_turn(self) -> None:
+        """`/stop`: to the supervisor while `john run` is up, else the local channel's own
+        answer (nothing runs in this process between prompts)."""
+        text = self._s.channel.stop_running()
+        if text is None:
+            self._send("stop", "/stop", "")
+            return
+        for piece in text.splitlines():
+            if clean := strip_controls(piece).strip():
+                self._ui.line(clean)
+
     def _on_activity(self, tool: str, category: str | None) -> None:
+        if tool == STAGE:  # the harness's stage: replace the one spinner line, print nothing
+            self._set_stage(category or "")
+            return
         line = activity.activity_line(tool, category, self._s.language)
         self._ui.activity(line.family, line.phrase)
 

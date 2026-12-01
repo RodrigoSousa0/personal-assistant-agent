@@ -22,6 +22,7 @@ import argparse
 import contextlib
 import io
 import re
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
@@ -113,6 +114,7 @@ SAMPLES: dict[str, str] = {
     "tools": "/tools",
     "sources": "/sources",
     "mcp": "/mcp",
+    "stop": "/stop",
 }
 # The Tools area draws designed screens in the terminal and a text with buttons in Telegram; both
 # come from the same entries (`pa.ops.tools_catalog`). `test_the_tools_commands_*` below compares
@@ -1224,6 +1226,7 @@ CLASSIFIED: dict[str, tuple[str, str]] = {
     "conversation:new": ("/new", SAME),
     "conversation:forget_ask": ("/forget chat", SAME),
     "conversation:forget_confirm": ("/forget chat confirm", HELD),
+    "conversation:stop": ("/stop", SAME),
     "skills:list": ("/skills", SAME),
     "skills:detail": ("/skills tea-notes", SAME),
     "skills:disable": ("/skills disable tea-notes", SAME),
@@ -1409,3 +1412,41 @@ def test_c8_telegram_forwarded_and_quoted_lines_stay_permission_denied(
     for flags in ({"forwarded": True}, {"quoted_message_id": "pm_q"}):
         telegram.loop.process(msg("/done obl_seed_3", connection_id=TG_CONN, **flags))
         assert telegram.adapter.log[-1].text == _refusal_text(ErrorCategory.PERMISSION_DENIED)
+
+
+def test_h3_stop_says_the_same_words_in_telegram_the_runner_and_the_terminal(
+    worlds: tuple[Rig, Rig, Rig],
+) -> None:
+    """Acceptance 5: with a turn running (the supervisor's callback says so) Telegram's loop and the
+    runner both answer the stopping line; with none, all three say nothing is running."""
+    from pa.channel.conversation_text import NOTHING_RUNNING_TEXT, STOPPING_TEXT
+    from pa.core.models import OwnerInterface
+
+    telegram, service, cli = worlds
+    runner = runner_over(service)
+
+    def run_stop() -> str:
+        return runner.run(
+            "/stop",
+            interface=OwnerInterface.APP,
+            origin="loopback",
+            message_id=f"app:{uuid.uuid4()}",
+            language=None,
+            minimal=False,
+        ).reply
+
+    assert telegram_says(telegram, "/stop")[0] == NOTHING_RUNNING_TEXT
+    assert run_stop() == NOTHING_RUNNING_TEXT
+    assert cli.local.run("/stop").text == NOTHING_RUNNING_TEXT  # no supervisor: Ctrl+C is the stop
+
+    asked: list[str] = []
+
+    def running_turn() -> bool:
+        asked.append("stop")
+        return True
+
+    telegram.loop.set_stop(running_turn)
+    runner._conversation.stop = running_turn  # the supervisor binds the same callable to both
+    assert telegram_says(telegram, "/stop")[0] == STOPPING_TEXT
+    assert run_stop() == STOPPING_TEXT
+    assert asked == ["stop", "stop"]

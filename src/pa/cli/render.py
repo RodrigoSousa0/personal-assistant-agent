@@ -1162,7 +1162,7 @@ class Ui:
     # --- feedback -----------------------------------------------------------------------------
 
     @contextmanager
-    def spinner(self, label: str, hint: str | None = None) -> Iterator[None]:
+    def spinner(self, label: str, hint: str | None = None) -> Iterator[Callable[[str], None]]:
         """A spinner that appears only if the operation takes longer than 300 ms and is gone
         when it ends; the caller prints the result line. Without a live terminal nothing
         animates (a pipe, `TERM=dumb` and the legacy console get the result line only). After
@@ -1170,7 +1170,7 @@ class Ui:
         seconds `hint` (code-written) is printed once per session above it, since a first answer
         can take about 20 s while the model loads."""
         if not self.profile.live:
-            yield
+            yield lambda _label: None
             return
         factory = self.status_factory or self._rich_status
         lock = threading.Lock()
@@ -1178,6 +1178,14 @@ class Ui:
         pending: list[_Cancellable] = []
         closed = False
         started = self.clock()
+        current = [label]
+
+        def set_label(text: str) -> None:
+            """Replace the line's words (the activity stage); its seconds stay."""
+            with lock:
+                current[0] = text
+                if shown and not closed:
+                    shown[0].update(text)
 
         def tick() -> None:
             with lock:
@@ -1185,7 +1193,7 @@ class Ui:
                     return
                 seconds = int(self.clock() - started)
                 if seconds >= SPINNER_ELAPSED_AFTER_S:
-                    shown[0].update(f"{label} {self.glyphs.sep} {seconds} s")
+                    shown[0].update(f"{current[0]} {self.glyphs.sep} {seconds} s")
                 if hint and seconds >= SPINNER_HINT_AFTER_S and not self._hinted:
                     self._hinted = True
                     self._emit(t(" " * INDENT, (hint, Role.MUTED)))
@@ -1195,12 +1203,12 @@ class Ui:
             with lock:
                 if closed:
                     return
-                shown.append(factory(label))
+                shown.append(factory(current[0]))
                 pending.append(self.scheduler(1.0, tick))
 
         pending.append(self.scheduler(SPINNER_DELAY_S, show))
         try:
-            yield
+            yield set_label
         finally:
             with lock:
                 closed = True

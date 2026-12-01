@@ -202,7 +202,40 @@ export interface Status {
   problems: StatusRow[]
   decisions: StatusRow[]
   tasks: Record<string, number>
+  evidence?: StatusEvidence // always sent since H6-c; optional so older fixtures still type-check
 }
+
+/** A fraction with denominator 0 is undefined: show "n/a", never 0 percent. */
+export interface Fraction {
+  numerator: number
+  denominator: number
+}
+
+export interface ConditionEvidence {
+  condition: string
+  planned: number
+  executed: number
+  valid: number
+  detection_precision: Fraction
+  primary_recall: Fraction
+  policy_valid_success: Fraction
+  no_action_correctness: Fraction
+  unready_reasons: string[]
+}
+
+/** The published development evaluation (H6-c), read by the same strict reader as `john status`. */
+export type StatusEvidence =
+  | { state: "not_run" }
+  | { state: "source_unavailable"; category: "source_unavailable" }
+  | {
+      state: "ok"
+      commit: string
+      model: string
+      model_digest: string
+      run_date: string
+      runs: number
+      conditions: ConditionEvidence[]
+    }
 
 export interface InboxItem {
   id: string
@@ -229,7 +262,8 @@ export interface PreviewPart {
 
 export type Interface = "telegram" | "terminal" | "app"
 
-export type TurnState = "queued" | "answered" | "refused" | "expired" | "erased"
+// `stopped`: the owner sent /stop; the reply is the fixed line, the category null (AD-38 H3).
+export type TurnState = "queued" | "answered" | "refused" | "expired" | "stopped" | "erased"
 
 export interface Citation {
   kind: "task" | "note" | "message" | "fact" | "reference" | "tool"
