@@ -1199,6 +1199,26 @@ def test_sign_out_forgets_the_sessions_approval_codes_and_answered_records(rig: 
     assert rig.answered.get(key_of(client), done.id, "yes") is None
 
 
+def test_sign_out_forgets_each_shared_store_once(
+    rig: ARig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The approval routes share the confirmation routes' code and answered stores."""
+    client = rig.client()
+    seen: list[str] = []
+    for name, store in (("codes", rig.codes), ("answered", rig.answered)):
+        real = store.forget_session
+
+        def counted(key: str, real: Any = real, name: str = name) -> None:
+            seen.append(name)
+            real(key)
+
+        monkeypatch.setattr(store, "forget_session", counted)
+
+    assert client.delete("/api/v1/session").status_code == 204
+
+    assert sorted(seen) == ["answered", "codes"]
+
+
 # =================================================================================================
 # Fix round: the card's trust label, close_if_late, and the production wiring
 # =================================================================================================

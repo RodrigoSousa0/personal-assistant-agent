@@ -21,7 +21,6 @@ from starlette.types import Scope
 
 from pa.appserver import views
 from pa.appserver.auth import (
-    MAX_BODY_BYTES,
     LoginCodes,
     SessionOrigin,
     Sessions,
@@ -157,13 +156,13 @@ def api_routes(
 
     async def task(request: Request) -> Response:
         task_id: str = request.path_params["task_id"]
-        if not task_id or len(task_id) > MAX_ID_CHARS or not set(task_id) <= _ID_CHARS:
+        if not id_ok(task_id):
             return error_response(404, "not_found")  # not a task ID: no read, the same answer
         return await answer(lambda: views.task_detail(deps, task_id))
 
     async def trail(request: Request) -> Response:
         task_id: str = request.path_params["task_id"]
-        if not task_id or len(task_id) > MAX_ID_CHARS or not set(task_id) <= _ID_CHARS:
+        if not id_ok(task_id):
             return error_response(404, "not_found")  # not a task ID: no read, the same answer
         return await answer(lambda: views.task_trail(deps, task_id))
 
@@ -171,15 +170,9 @@ def api_routes(
         kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if kind != "application/json":
             return error_response(415, "type")
-        received = 0
-        chunks: list[bytes] = []
-        async for chunk in request.stream():
-            received += len(chunk)
-            if received > MAX_BODY_BYTES:
-                return error_response(413, "large")
-            chunks.append(chunk)
+        # The body guard in `server.py` already capped the body and replays it here.
         try:
-            document = json.loads(b"".join(chunks).decode("utf-8"))
+            document = json.loads((await request.body()).decode("utf-8"))
         except (ValueError, RecursionError):  # a deeply nested body is a bad body like any other
             return error_response(401, "signin")
         code = document.get("code") if isinstance(document, dict) else None
@@ -206,15 +199,13 @@ def api_routes(
         sessions.close(token)
         if chat is not None:
             chat.rates.forget(token)
-        if confirm is not None and token:
-            # Sign-out: the session's codes, budgets and answered records go with it.
+        if token:
+            # Sign-out: the session's codes, budgets and answered records go with it. The
+            # approval routes share the confirmation routes' stores: forget each store once.
             key = session_key(token)
-            confirm.codes.forget_session(key)
-            confirm.answered.forget_session(key)
-        if approve is not None and token:
-            key = session_key(token)
-            approve.codes.forget_session(key)
-            approve.answered.forget_session(key)
+            stores = {id(x): x for d in (confirm, approve) if d for x in (d.codes, d.answered)}
+            for store in stores.values():
+                store.forget_session(key)
         return Response(status_code=204)
 
     routes = [
