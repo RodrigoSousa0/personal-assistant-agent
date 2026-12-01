@@ -890,8 +890,8 @@ def test_h3_stop_with_john_run_up_goes_to_the_supervisor_and_prints_its_line(
 ) -> None:
     class Running(ReportingAsk):
         def stop(self) -> str:
-            return "Stopping: John AI ends this answer before its next step."
+            return "Stopping: John AI makes no further step in this answer."
 
     svc = services_with_ask(db, tmp_path, Running([]))
     _, out, _ = run_session(db, tmp_path, prompt=FakePrompt(["/stop", "/quit"]), svc=svc)
-    assert "Stopping: John AI ends this answer before its next step." in out
+    assert "Stopping: John AI makes no further step in this answer." in out
