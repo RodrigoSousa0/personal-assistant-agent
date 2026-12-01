@@ -427,6 +427,7 @@ async def guarded(
     body: Callable[[], Awaitable[str]],
     *,
     effect: bool = False,
+    target: str = "",
 ) -> str:
     """Run one tool body. A typed refusal becomes the tool's result (`error: <category> - ...`),
     an effect that was refused adds its `Not done: <category>` line, and the third identical error
@@ -436,7 +437,7 @@ async def guarded(
     if state.allowed_tools is not None and tool not in state.allowed_tools:
         # Deny by default in a read-only turn, before the body and whatever the taint.
         state.trace(tool, "unavailable_here")
-        state.refuse(tool, not_done("unavailable_here", state.language))
+        state.refuse(tool, target, not_done("unavailable_here", state.language))
         return UNAVAILABLE_HERE
     if tool in state.blocked:
         state.trace(tool, "blocked")
@@ -463,12 +464,12 @@ async def guarded(
             state.add_effect(unknown_line_for(state.language))
         elif effect:
             reason_key = "not_connected" if isinstance(exc, CalendarNotConnected) else category
-            state.refuse(tool, not_done(reason_key, state.language))
+            state.refuse(tool, target, not_done(reason_key, state.language))
         failed = f"error: {category} - {exc.failure.message}"
         action_hooks.record_call(ctx.deps, tool, args, failed, category)
         return failed
     if effect:
-        state.recovered(tool)
+        state.recovered(tool, target)
     state.trace(tool, None)
     action_hooks.record_call(ctx.deps, tool, args, result, None)
     return result
@@ -867,7 +868,7 @@ async def calendar_create(
         line = _preview_line("added", clean, first, last, deps.state.language)
         return await settle_calendar_action(deps, proposed, adapter, success_line=line)
 
-    return await guarded(ctx, "calendar_create", args, body, effect=True)
+    return await guarded(ctx, "calendar_create", args, body, effect=True, target=title)
 
 
 def _move_payload(
@@ -941,7 +942,7 @@ async def calendar_move(ctx: RunContext[ToolDeps], event: str, start: str, end: 
         line = _preview_line("moved", row.title, first, last, deps.state.language)
         return await settle_calendar_action(deps, proposed, adapter, success_line=line)
 
-    return await guarded(ctx, "calendar_move", args, body, effect=True)
+    return await guarded(ctx, "calendar_move", args, body, effect=True, target=event)
 
 
 async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
@@ -986,7 +987,7 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
         line = delete_line(proposed.proposal.payload, deps.state.language)
         return await settle_calendar_action(deps, proposed, adapter, success_line=line)
 
-    return await guarded(ctx, "calendar_delete", args, body, effect=True)
+    return await guarded(ctx, "calendar_delete", args, body, effect=True, target=event)
 
 
 # --- tasks ------------------------------------------------------------------------------------
@@ -1121,7 +1122,7 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
         deps.state.add_effect(task_added_line(clean, obligation.due, deps.state.language))
         return f"ok: task {alias} {'created' if created.created else 'already existed'}"
 
-    return await guarded(ctx, "task_create", args, body, effect=True)
+    return await guarded(ctx, "task_create", args, body, effect=True, target=title)
 
 
 async def _task_target(deps: ToolDeps, alias: str) -> Obligation:
@@ -1513,7 +1514,7 @@ async def task_update(
         raise PaError(ErrorCategory.INVALID_INPUT, TASK_ACTION_HINT)
 
     return await guarded(
-        ctx, "task_update", {"t": task, "a": action, "u": until}, body, effect=True
+        ctx, "task_update", {"t": task, "a": action, "u": until}, body, effect=True, target=task
     )
 
 
@@ -1921,7 +1922,9 @@ async def memory(
             return await _forget_note(deps, note)
         return await _pin_note(deps, action, note)
 
-    return await guarded(ctx, "memory", {"a": action, "t": text, "n": note}, body, effect=True)
+    return await guarded(
+        ctx, "memory", {"a": action, "t": text, "n": note}, body, effect=True, target=note or text
+    )
 
 
 def _view_shipped_skill(deps: ToolDeps, shipped: ShippedSkill) -> str:

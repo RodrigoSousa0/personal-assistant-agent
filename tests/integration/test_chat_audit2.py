@@ -9,7 +9,7 @@ import pytest
 
 from pa.agents.chat_context import fenced
 from pa.agents.tokens import estimate_tokens
-from pa.channel.result_lines import unknown_line
+from pa.channel.result_lines import not_done, unknown_line
 from pa.core.models import TimeWindow
 from tests.integration.chat_support import (
     Call,
@@ -154,3 +154,33 @@ async def test_a_redelivered_message_replays_the_same_create(rig: ChatRig) -> No
     for _ in range(2):
         await rig.turn(Script([create, "Added it."]), "add the dentist", message_id="same_msg")
     assert rig.world.calendar.creates == 1
+
+
+# --- Audit2-5: a refusal is not erased by a success on another target ------------------------
+
+
+async def test_a_refused_create_survives_a_later_create_of_another_title(rig: ChatRig) -> None:
+    script = Script(
+        [
+            Call("calendar_create", {"title": "Dentist", "start": "2026-10-20T15:00"}),  # past
+            Call("calendar_create", {"title": "Gym", "start": "2026-10-31T10:00"}),
+            "Both are in your calendar.",
+        ]
+    )
+    result = await rig.turn(script, "add the dentist on the 20th and the gym on the 31st")
+    assert rig.world.calendar.creates == 1
+    assert not_done("invalid_input") in result.text
+    assert "Gym" in result.text
+
+
+async def test_a_refused_create_is_replaced_by_a_retry_of_the_same_title(rig: ChatRig) -> None:
+    script = Script(
+        [
+            Call("calendar_create", {"title": "Dentist", "start": "2026-10-20T15:00"}),  # past
+            Call("calendar_create", {"title": "Dentist", "start": "2026-10-31T15:00"}),
+            "Added it.",
+        ]
+    )
+    result = await rig.turn(script, "add the dentist")
+    assert not_done("invalid_input") not in result.text
+    assert "Dentist" in result.text

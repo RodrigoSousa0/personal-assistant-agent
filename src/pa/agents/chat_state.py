@@ -96,7 +96,7 @@ class TurnState:
     noted: bool = False  # an owner note was shown this turn; never cleared, `unsupply` or not
     effects: list[str] = field(default_factory=list)
     footers: int = 0  # how many of the last `effects` are footers (`add_footer`)
-    refused: dict[str, str] = field(default_factory=dict)  # tool -> its "Not done" line
+    refused: dict[tuple[str, str], str] = field(default_factory=dict)  # (tool, target) -> line
     # Lines shown to the owner but never stored or replayed to the model (a one-use code).
     private: list[str] = field(default_factory=list)
     private_template: str | None = None
@@ -290,15 +290,16 @@ class TurnState:
             self.effects.append(line)
             self.footers += 1
 
-    def refuse(self, tool: str, line: str) -> None:
-        """A write of `tool` was refused: its "Not done" line, until a later call succeeds."""
-        self.refused[tool] = line
+    def refuse(self, tool: str, target: str, line: str) -> None:
+        """A write of `tool` on `target` was refused: its "Not done" line, until a later call on
+        the same target succeeds (a success on another target does not undo it)."""
+        self.refused[(tool, target)] = line
         self.add_effect(line)
 
-    def recovered(self, tool: str) -> None:
-        """A later call of `tool` went through, so the record shows only that outcome and not
-        the refusal before it (the line must not contradict itself)."""
-        line = self.refused.pop(tool, None)
+    def recovered(self, tool: str, target: str) -> None:
+        """A later call of `tool` on `target` went through, so the record shows only that outcome
+        and not the refusal before it (the line must not contradict itself)."""
+        line = self.refused.pop((tool, target), None)
         if line is not None and line not in self.refused.values() and line in self.effects:
             self.effects.remove(line)
 
