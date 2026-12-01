@@ -104,19 +104,23 @@ async def test_bad_window_arguments_go_back_to_the_model_as_a_fixed_repair_then_
         assert "SECRET" not in str(third.value)
 
 
-async def test_the_two_shapes_the_local_model_writes_are_read_not_refused() -> None:
-    """Measured on the local model: `...Z+01:00` (a Z before an offset) and a wall time with no
-    offset. The first keeps its offset; the second is the owner's own zone, Europe/Brussels."""
+async def test_a_z_before_an_offset_is_read_and_a_bound_without_one_is_repaired() -> None:
+    """Measured on the local model: `...Z+01:00` (a Z before an offset) keeps its offset. A wall
+    time with no offset is still refused (the calendar contract) and goes back as a repair."""
     seen: list[tuple[object, object]] = []
     server = _busy_server(calendar=lambda start, end: seen.append((start, end)) or {"slots": []})
     async with PinnedContextToolset(server, ("calendar_busy",)) as toolset:  # type: ignore[arg-type]
         await toolset.direct_call_tool(
-            "calendar_busy", {"start": "2026-12-24T09:00Z+01:00", "end": "2026-12-24T18:00"}
+            "calendar_busy", {"start": "2026-12-24T09:00Z+01:00", "end": "2026-12-24T18:00+01:00"}
         )
+        with pytest.raises(ModelRetry):
+            await toolset.direct_call_tool(
+                "calendar_busy", {"start": "2026-12-24T09:00", "end": "2026-12-24T18:00"}
+            )
     ((start, end),) = seen
     assert start.isoformat() == "2026-12-24T09:00:00+01:00"  # type: ignore[attr-defined]
     assert end.isoformat() == "2026-12-24T18:00:00+01:00"  # type: ignore[attr-defined]
-    assert toolset.repairs == 0
+    assert toolset.repairs == 1
 
 
 async def test_a_repaired_call_can_succeed_and_the_call_cap_still_binds() -> None:
