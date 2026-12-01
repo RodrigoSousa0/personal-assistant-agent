@@ -75,7 +75,7 @@ from pa.agents.chat_state import TurnLimits
 from pa.agents.hosted_wait import WaitReason
 from pa.agents.llm import model_wait
 from pa.agents.owner_facts import PassState, run_owner_facts_pass
-from pa.agents.role_tools import ChatBudget, Stage
+from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.agents.skill_learner import LearnerState, run_skill_learner_pass
 from pa.agents.voice import VoiceWriter
@@ -1010,7 +1010,9 @@ class Supervisor:
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_unreliable: dict[int, int] = {}
-        # The turn `_answer` is running, for the activity line and `/stop` (AD-38 H2b, H3).
+        # The turn `_answer` is running, for the activity line and `/stop` (AD-38 H2b, H3). One
+        # slot, since `_answer` runs one at a time from the ask step. It is set before the model
+        # lock, so a `/stop` while a background pass holds the lock ends the turn at its first call.
         self._active: tuple[str, ChatBudget] | None = None
         self._voice: VoiceWriter | None = None
         self._voice_failed = False
@@ -1578,8 +1580,9 @@ class Supervisor:
         """`/stop`: ask the running turn to end at its next model call. True when one was running
         (a second `/stop` while it ends says so again); the flag dies with the turn's budget."""
         active = self._active
-        if active is None or active[1].stage is Stage.WRITING:
-            return False  # no model call is left to stop: the reply is being stored
+        if active is None:
+            return False
+        # Set even while writing: an output check can still retry with another model call.
         active[1].stop_requested = True
         return True
 

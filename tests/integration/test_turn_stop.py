@@ -317,9 +317,9 @@ async def test_h3_a_restart_between_the_flag_and_the_reply_asks_the_question_onc
     assert len(second_spy.prompts) == 2  # the tool call and the answer: the question ran once
 
 
-def test_h3_a_stop_while_the_reply_is_being_stored_says_nothing_is_running() -> None:
-    """No model call is left to stop once the last one wrote the answer: the line must not promise
-    a stop that cannot happen."""
+def test_h3_a_stop_while_the_answer_is_written_still_stops_a_retry() -> None:
+    """An output check can retry after a text answer, which is another model call: a stop during
+    the writing stage is kept (review finding 1), and with no turn running it says so."""
     from types import SimpleNamespace
 
     from pa.agents.role_tools import Stage
@@ -328,6 +328,5 @@ def test_h3_a_stop_while_the_reply_is_being_stored_says_nothing_is_running() -> 
     budget = ChatBudget(EpisodeBudget(episode_id=EpisodeId("ep_w")))
     budget.stage = Stage.WRITING
     me: Any = SimpleNamespace(_active=("turn_1", budget))
-    assert Supervisor._stop_active(me) is False and not budget.stop_requested
-    budget.stage = Stage.TOOL
     assert Supervisor._stop_active(me) is True and budget.stop_requested
+    assert Supervisor._stop_active(SimpleNamespace(_active=None)) is False  # pyright: ignore[reportArgumentType]
