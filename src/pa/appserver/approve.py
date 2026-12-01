@@ -26,12 +26,10 @@ Owner identity is `ApprovalDeps.ctx`, never a request field.
 from __future__ import annotations
 
 import hmac
-import json
 import sqlite3
-import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import TypeGuard
 
 from starlette.requests import Request
@@ -39,20 +37,26 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from pa.actions.approvals import ApprovalService
+from pa.appserver import codes
 from pa.appserver.api import (
     BlockingRunner,
     error_response,
-    header_values,
     id_ok,
+    json_document,
     json_response,
+    load_object,
+    utc_text,
 )
-from pa.appserver.auth import SessionInfo, SessionOrigin, Sessions, bearer_token
+from pa.appserver.auth import SessionInfo, Sessions
 from pa.appserver.chat import SessionRates
 from pa.appserver.codes import (
+    CODE_REFUSALS,
     AnsweredRecords,
     AppCodes,
-    CodeReason,
     CodeRefused,
+    Flight,
+    Flights,
+    Settled,
     Spent,
     session_key,
 )
@@ -77,57 +81,6 @@ _REFUSALS: dict[str, tuple[int, str]] = {
     "unknown": (404, "not_found"),
     "wrong_mode": (404, "not_found"),
 }
-# What each refusal of a code mint or spend answers.
-_CODE_REFUSALS: dict[CodeReason, tuple[int, str]] = {
-    CodeReason.NONE: (400, "code_wrong"),
-    CodeReason.WRONG: (400, "code_wrong"),
-    CodeReason.EXPIRED: (410, "code_expired"),
-    CodeReason.HASH_MISMATCH: (409, "hash_mismatch"),
-    CodeReason.RATE: (429, "code_rate"),
-    CodeReason.TOO_MANY: (429, "too_many_codes"),
-    CodeReason.RESERVED: (409, "already_decided"),
-}
-
-
-@dataclass(frozen=True, slots=True)
-class Settled:
-    """What one request ended with, kept for an identical request that waited for it: the
-    action's state (never text) or an error kind."""
-
-    state: str | None = None
-    status: int = 200
-    kind: str | None = None
-
-
-class _Flight:
-    def __init__(self) -> None:
-        self.done = threading.Event()
-        self.settled: Settled | None = None
-
-
-class Flights:
-    """The requests running now, by (session, action, answer): a second identical one waits for
-    the first instead of deciding again (S4)."""
-
-    def __init__(self) -> None:
-        self._active: dict[tuple[str, str, str], _Flight] = {}
-        self._lock = threading.Lock()
-
-    def claim(self, key: tuple[str, str, str]) -> tuple[_Flight, bool]:
-        """`(flight, owner)`: owner is True for the request that must run it."""
-        with self._lock:
-            existing = self._active.get(key)
-            if existing is not None:
-                return existing, False
-            flight = _Flight()
-            self._active[key] = flight
-            return flight, True
-
-    def release(self, key: tuple[str, str, str], flight: _Flight) -> None:
-        with self._lock:
-            if self._active.get(key) is flight:
-                del self._active[key]
-        flight.done.set()
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,14 +100,6 @@ class ApprovalDeps:
     wait_s: float = WAIT_SECONDS
 
 
-def _document(body: dict[str, object]) -> bytes:
-    return json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
-
-
-def _utc(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def _hash_ok(value: object) -> TypeGuard[str]:
     return (
         isinstance(value, str)
@@ -164,17 +109,9 @@ def _hash_ok(value: object) -> TypeGuard[str]:
     )
 
 
-def _load(raw: bytes) -> dict[str, object] | None:
-    try:
-        document = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError):
-        return None
-    return document if isinstance(document, dict) else None
-
-
 def _parse_hash_body(raw: bytes) -> str | None:
     """`payload_hash` from exactly `{"payload_hash": ...}`, else None (a `nonce` is a bad body)."""
-    document = _load(raw)
+    document = load_object(raw)
     if document is None or set(document) != {"payload_hash"}:
         return None
     given = document["payload_hash"]
@@ -183,7 +120,7 @@ def _parse_hash_body(raw: bytes) -> str | None:
 
 def _parse_approve_body(raw: bytes) -> tuple[str, str] | None:
     """`(payload_hash, code)` from exactly those two fields, else None."""
-    document = _load(raw)
+    document = load_object(raw)
     if document is None or set(document) != {"payload_hash", "code"}:
         return None
     given, typed = document["payload_hash"], document["code"]
@@ -205,29 +142,10 @@ def approval_routes(
     d = deps
 
     def session_of(request: Request) -> tuple[str, SessionInfo] | Response:
-        token = bearer_token(header_values(request.scope, b"authorization"))
-        info = sessions.info(token)  # re-read: the session may have closed since the guard
-        if token is None or info is None:
-            return error_response(401, "signin")
-        return token, info
+        return codes.session_of(sessions, request)
 
     def write_session(request: Request) -> tuple[str, SessionInfo] | Response:
-        """The checks every `POST` shares, in the contract's order. Nothing is read first: the
-        `lan` refusal comes before the rate window, the body and every store."""
-        found = session_of(request)
-        if isinstance(found, Response):
-            return found
-        token, info = found
-        if info.origin is SessionOrigin.LAN:
-            return error_response(403, "lan_approve")
-        if d.rates.exceeded(token, d.clock.now()):
-            return error_response(429, "session_rate")
-        content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
-        if content_type != "application/json":
-            return error_response(415, "type")
-        return token, info
-
-    # --- the card ----------------------------------------------------------------------------
+        return codes.write_session(sessions, d.rates, d.clock, request, "lan_approve")
 
     async def get_card(request: Request) -> Response:
         found = session_of(request)
@@ -244,7 +162,7 @@ def approval_routes(
             return error_response(404, "not_found")
         return json_response(
             200,
-            _document(
+            json_document(
                 {
                     "schema": 1,
                     "action_id": card.action_id,
@@ -252,7 +170,7 @@ def approval_routes(
                     "task_id": card.task_id,
                     "preview": [part.to_dict() for part in card.preview],
                     "payload_hash": card.payload_hash,
-                    "expires_at": _utc(card.expires_at),
+                    "expires_at": utc_text(card.expires_at),
                 }
             ),
         )
@@ -307,16 +225,16 @@ def approval_routes(
                 )
             )
         except CodeRefused as refused:
-            status, kind = _CODE_REFUSALS[refused.reason]
+            status, kind = CODE_REFUSALS[refused.reason]
             return error_response(status, kind)
         return json_response(
             200,
-            _document(
+            json_document(
                 {
                     "schema": 1,
                     "subject": action_id,
                     "code": minted.code,
-                    "expires_at": _utc(minted.expires_at),
+                    "expires_at": utc_text(minted.expires_at),
                 }
             ),
         )
@@ -377,7 +295,7 @@ def approval_routes(
             flight.settled = settled
             d.flights.release(flight_key, flight)
 
-    async def _wait(flight: _Flight, action_id: str) -> Response:
+    async def _wait(flight: Flight, action_id: str) -> Response:
         arrived = await blocking(lambda: flight.done.wait(d.wait_s))
         settled = flight.settled
         if not arrived or settled is None:
@@ -420,7 +338,7 @@ def approval_routes(
                 lambda: d.codes.spend(key, action_id, payload_hash, typed, info.interface)
             )
         except CodeRefused as refused:
-            status, kind = _CODE_REFUSALS[refused.reason]
+            status, kind = CODE_REFUSALS[refused.reason]
             return failed(status, kind)
         settled_code = False
         try:  # row 12: the exact approval, one writer transaction in the service
@@ -498,7 +416,7 @@ def approval_routes(
 def _ok(action_id: str, state: str, *, repeated: bool, reply: str | None) -> Response:
     return json_response(
         200,
-        _document(
+        json_document(
             {
                 "schema": 1,
                 "action_id": action_id,

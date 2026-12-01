@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from starlette.requests import Request
@@ -80,8 +81,21 @@ def header_values(scope: Scope, name: bytes) -> list[bytes]:
     return [v for k, v in scope["headers"] if k == name]
 
 
-def _document(body: dict[str, object]) -> bytes:
+def json_document(body: dict[str, object]) -> bytes:
     return json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def utc_text(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_object(raw: bytes) -> dict[str, object] | None:
+    """A JSON object from a request body, else None (bad bytes, bad JSON, or not an object)."""
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    return document if isinstance(document, dict) else None
 
 
 def api_routes(
@@ -133,7 +147,7 @@ def api_routes(
             return error_response(500, "failed")
         if body is None:
             return error_response(404, "not_found")
-        return json_response(200, _document(body))
+        return json_response(200, json_document(body))
 
     def reader(name: str) -> Callable[[Request], Awaitable[Response]]:
         async def handler(_: Request) -> Response:
@@ -185,7 +199,7 @@ def api_routes(
         token = sessions.open(interface=interface, origin=origin)
         # The token is in the body only: no cookie, so nothing is sent by the browser on its own.
         body = {"schema": 1, "token": token, "interface": interface.value, "origin": origin.value}
-        return json_response(200, _document(body))
+        return json_response(200, json_document(body))
 
     async def sign_out(request: Request) -> Response:
         token = bearer_token(header_values(request.scope, b"authorization"))
