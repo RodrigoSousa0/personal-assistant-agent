@@ -419,7 +419,9 @@ def snooze_reminder(
         conn.execute(
             "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL"
             " WHERE owner_id = ? AND obligation_id = ? AND kind = ? AND state IN (?, ?)"
-            " AND (run_at < ? OR substr(dedupe_key, 1, ?) = ?)",
+            " AND (run_at < ? OR substr(dedupe_key, 1, ?) = ?)"
+            # The owner's own /remind is never replaced by a snooze.
+            " AND substr(dedupe_key, 1, ?) <> ?",
             (
                 JobState.CANCELLED.value,
                 ctx.owner_id,
@@ -430,6 +432,8 @@ def snooze_reminder(
                 to_text(run_at),
                 len(own_prefix),
                 own_prefix,
+                len(REMIND_KEY_PREFIX),
+                REMIND_KEY_PREFIX,
             ),
         )
         JobRepository.insert_job(
