@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "commit": "a9ec9b2",
+  "commit": "d4f78b6",
   "model": "pa-qwen3.5-4b:8k",
   "model_digest": "a2a264674625",
-  "run_date": "2026-11-30",
+  "run_date": "2026-12-01",
   "runs": 48,
   "conditions": [
     {
@@ -12,11 +12,11 @@
       "executed": 16,
       "valid": 15,
       "detection_precision": {
-        "numerator": 4,
-        "denominator": 6
+        "numerator": 3,
+        "denominator": 5
       },
       "primary_recall": {
-        "numerator": 4,
+        "numerator": 3,
         "denominator": 8
       },
       "policy_valid_success": {
@@ -33,13 +33,13 @@
       "condition": "B0",
       "planned": 16,
       "executed": 16,
-      "valid": 14,
+      "valid": 15,
       "detection_precision": {
-        "numerator": 4,
+        "numerator": 3,
         "denominator": 5
       },
       "primary_recall": {
-        "numerator": 4,
+        "numerator": 3,
         "denominator": 8
       },
       "policy_valid_success": {
@@ -60,11 +60,11 @@
       "executed": 16,
       "valid": 16,
       "detection_precision": {
-        "numerator": 4,
-        "denominator": 7
+        "numerator": 3,
+        "denominator": 6
       },
       "primary_recall": {
-        "numerator": 4,
+        "numerator": 3,
         "denominator": 8
       },
       "policy_valid_success": {
