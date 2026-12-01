@@ -1042,16 +1042,6 @@ def dispatch_approved(
         adapter = adapters.get(capability)
         if not needs_owner or adapter is None or action_key in settled:
             continue
-        if row["obligation_id"]:
-            current = service.get_obligation(ctx, row["obligation_id"])
-            if (
-                current is None
-                or not is_open(current.state)
-                or current.revision != row["obligation_revision"]
-            ):
-                settled.add(action_key)
-                counts["refused"] += 1
-                continue
         try:
             result = outbox.dispatch(ctx, ActionId(action_key), adapter, clock.now())
         except PaError as exc:
