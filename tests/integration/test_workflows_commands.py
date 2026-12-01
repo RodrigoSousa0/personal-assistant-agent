@@ -146,10 +146,25 @@ def test_stale_not_listed(world: UpkeepWorld) -> None:
     assert world.state(other) is S.STALE
     assert not say(world, "on", "flow-t").refused
     assert world.state(other) is S.ACTIVE
-    # An archived one waits for a check: it is `checked`, not active, and nothing runs it.
+    # An archived `reads` one is restored through `checked` and then switched on, as any other.
     assert not say(world, "on", "flow-s").refused
-    assert world.state(stale) is S.CHECKED
-    assert world.state(stale) is not S.ACTIVE
+    assert world.state(stale) is S.ACTIVE
+
+
+def test_an_archived_changes_workflow_is_restored_and_offered_its_code_item(
+    world: UpkeepWorld,
+) -> None:
+    wf = named(changes_workflow(), "move-the-event")
+    world.active(wf)
+    world.lifecycle.deactivate(world.ctx, wf.workflow_id, 1, HistoryActor.OWNER)
+    stored = row(world, wf.workflow_id)
+    world.workflows.set_state(world.ctx, wf.workflow_id, 1, S.ARCHIVED, stored.payload_hash)
+
+    reply = say(world, "on", "move-the-event")
+
+    assert not reply.refused and "Confirm in the list" in reply.text
+    assert world.offers.asked == [("aw_two", 1, OwnerInterface.TERMINAL, "chat_1")]
+    assert world.state(wf) is S.CHECKED  # only the spent code can switch it on
 
 
 def test_on_changes_needs_code(world: UpkeepWorld) -> None:
