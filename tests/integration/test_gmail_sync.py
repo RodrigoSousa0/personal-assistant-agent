@@ -991,3 +991,32 @@ def test_status_reads_the_next_try_of_a_rate_limited_connection(
     (connection,) = read_status(store, CTX, T1).connections
     assert connection.last_failure is ErrorCategory.RATE_LIMITED and connection.sync_failures == 1
     assert connection.next_due_at is not None and connection.next_due_at > T1
+
+
+@pytest.mark.anyio
+async def test_an_incremental_replay_over_the_batch_cap_hands_over_to_a_rebuild(
+    store: Store, runner: SyncRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit2-12: a bulk archive replays more history than one batch may hold. The cursor used to
+    stay COMPLETE, so every run replayed the same history and failed on the cap again."""
+    api = FakeGmailApi()
+    for i in range(6):
+        api.add_message(f"m{i}")
+    adapter = GmailAdapter(
+        api, owner_id=OWNER, connection_id=CONN, mailbox=MAILBOX, clock=VirtualClock(T0)
+    )
+    assert await runner.run_once(CTX, adapter, CONN, T1) is not None
+    fingerprint = adapter.query_fingerprint()
+    monkeypatch.setattr("pa.db.sync.SYNC_BATCH_MAX_ITEMS", 4)
+    for i in range(5):
+        api.remove_label(f"m{i}", "INBOX")
+
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, adapter, CONN, T2)
+    assert err.value.category is ErrorCategory.BUDGET_EXHAUSTED
+    cursor = store.sync.get_cursor(CTX, CONN, fingerprint)
+    assert cursor is not None and cursor.coverage is CursorCoverage.REBUILD_REQUIRED
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T3)  # the capped rebuild, not the replay
+    assert receipt is not None
+    assert receipt.cursor.coverage is CursorCoverage.COMPLETE and receipt.cursor.version == 2
