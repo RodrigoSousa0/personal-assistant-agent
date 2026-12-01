@@ -267,7 +267,9 @@ async def test_the_calendar_tool_alone_is_not_a_valid_tool_set(tmp_path: Path) -
     assert denied.value.category is ErrorCategory.PERMISSION_DENIED
 
 
-MALFORMED = {"start": "2025-12-27T00:00Z+01:00", "end": "2025-12-28T00:00:00+01:00"}
+# Not a date at all. (`...Z+01:00` and a bound with no offset are read since the local model
+# wrote them; see test_context_mcp.)
+MALFORMED = {"start": "the 27th of December", "end": "2025-12-28T00:00:00+01:00"}
 
 
 def repairing_model(
@@ -323,7 +325,7 @@ async def test_malformed_window_bounds_are_repaired_and_the_preparation_complete
             store, VirtualClock(FIXTURE_NOW), repairing_model([MALFORMED, WINDOW], repairs)
         ).prepare(ctx, h)
     assert len(repairs) == 1 and "RFC 3339" in repairs[0]
-    assert "2025-12-27" not in repairs[0]  # the model's own text is never echoed back
+    assert "27th of December" not in repairs[0]  # the model's own text is never echoed back
     assert output.result.status in {"needs_context", "proposed"}
 
 

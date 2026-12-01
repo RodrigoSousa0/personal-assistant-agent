@@ -246,6 +246,7 @@ def shape(notice: str) -> str:
 
 
 def request(notice: str, kind: str, language: str | None, *, form: str | None = None) -> str:
+    notice = strip_special(notice)  # once: the kept pieces and the notice line read clean text
     lines = [f"Kind: {kind}", f"Shape: {form or shape(notice)}"]
     if language:
         lines.append(f"Language: {language}")
@@ -253,7 +254,7 @@ def request(notice: str, kind: str, language: str | None, *, form: str | None = 
     if pieces:
         # Named up front: a small model keeps a short list better than a rule.
         lines.append("Keep exactly: " + "  ".join(pieces))
-    lines.extend(["Notice:", strip_special(notice)])
+    lines.extend(["Notice:", notice])
     return "\n".join(lines)
 
 

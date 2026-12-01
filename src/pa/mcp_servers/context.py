@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastmcp import FastMCP
 from fastmcp.client.transports.memory import FastMCPTransport
@@ -15,6 +16,7 @@ from pydantic_ai import ModelRetry
 from pydantic_ai.mcp import MCPToolset
 
 from pa.core.canonical import canonical_json
+from pa.core.clock import OWNER_TIMEZONE, to_owner_local
 from pa.core.control_text import strip_special
 from pa.core.models import ContextSelection, ScheduleRepairResult
 from pa.core.results import ErrorCategory, PaError
@@ -77,7 +79,12 @@ def specialist_payload(
     status = selection.history_index_status
     flagged = source_flags or {}
     sources = [
-        {"id": e.evidence.source_event_id, "text": strip_special(e.text)}
+        {
+            "id": e.evidence.source_event_id,
+            # The day the source was written: a relative date ("Christmas") needs a year.
+            "at": to_owner_local(e.evidence.observed_at).isoformat(timespec="minutes"),
+            "text": strip_special(e.text),
+        }
         | ({"origin": OBSERVED_LABEL} if is_observed(e.evidence.provider_id) else {})
         | (
             {"flags": list(flagged[e.evidence.source_event_id])}
@@ -124,12 +131,18 @@ def specialist_payload(
 
 
 def _aware(value: str) -> datetime:
+    """A window bound the model wrote. Two shapes the local model writes are read by structure, not
+    refused (measured: `2025-12-27T00:00Z+01:00` three times in a row): a `Z` before an explicit
+    offset is dropped, since the offset says the same thing; a wall time with no offset is the
+    owner's own (Europe/Brussels). The calendar read is read-only, so a lenient bound reads a
+    window and never writes anything."""
+    text = value.strip().replace("Z+", "+").replace("Z-", "-")
     try:
-        parsed = datetime.fromisoformat(value)
+        parsed = datetime.fromisoformat(text)
     except (TypeError, ValueError):
         raise PaError(ErrorCategory.INVALID_INPUT, "window bounds must be RFC 3339") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise PaError(ErrorCategory.INVALID_INPUT, "window bounds need an explicit offset")
+        parsed = parsed.replace(tzinfo=ZoneInfo(OWNER_TIMEZONE))
     return parsed
 
 
