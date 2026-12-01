@@ -13,7 +13,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    RetryPromptPart,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from pa.agents.runtime import NextStepService
@@ -241,13 +248,12 @@ async def test_the_owner_cannot_be_chosen_through_the_tool_arguments(tmp_path: P
 async def test_a_window_over_31_days_is_refused_through_the_runtime(tmp_path: Path) -> None:
     h, store = await world(tmp_path / "calendar-specialist-window.db")
     ctx = issue_trusted_context(h.owner_id, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
-    seen: list[Any] = []
     long = {"start": "2026-12-01T00:00:00+00:00", "end": "2027-02-01T00:00:00+00:00"}
-    with store, pytest.raises(Exception, match="31 days"):
+    with store, pytest.raises(PaError, match="31 days") as refused:
         await NextStepService(
-            store, VirtualClock(FIXTURE_NOW), specialist_model(long, seen)
+            store, VirtualClock(FIXTURE_NOW), repairing_model([long], [])
         ).prepare(ctx, h)
-    assert seen == []
+    assert refused.value.category is ErrorCategory.INVALID_INPUT
 
 
 async def test_the_calendar_tool_alone_is_not_a_valid_tool_set(tmp_path: Path) -> None:
@@ -259,3 +265,68 @@ async def test_the_calendar_tool_alone_is_not_a_valid_tool_set(tmp_path: Path) -
             store, VirtualClock(FIXTURE_NOW), specialist_model(WINDOW, [])
         ).prepare(ctx, bad)
     assert denied.value.category is ErrorCategory.PERMISSION_DENIED
+
+
+MALFORMED = {"start": "2025-12-27T00:00Z+01:00", "end": "2025-12-28T00:00:00+01:00"}
+
+
+def repairing_model(bounds: list[dict[str, str]], repairs: list[str]) -> FunctionModel:
+    """Calls calendar_busy with the next bounds each time the framework sends a repair."""
+
+    def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        retries = [p for m in messages for p in m.parts if isinstance(p, RetryPromptPart)]
+        repairs[:] = [str(p.content) for p in retries]
+        returns = {
+            p.tool_name: p.content
+            for m in messages
+            for p in m.parts
+            if isinstance(p, ToolReturnPart)
+        }
+        if not returns:
+            first = ToolCallPart("current_context", {}, "context")
+            return ModelResponse(parts=[first, ToolCallPart("calendar_busy", bounds[0], "c0")])
+        if "calendar_busy" not in returns:
+            nxt = bounds[min(len(retries), len(bounds) - 1)]
+            return ModelResponse(parts=[ToolCallPart("calendar_busy", nxt, f"c{len(retries)}")])
+        context: Any = returns["current_context"]
+        if isinstance(context, dict):
+            context = context.get("result", context)
+        context = json.loads(context) if isinstance(context, str) else context
+        draft = SpecialistDraft(
+            next_step="Prepare around the owner's busy time; execution remains open.",
+            source_event_ids=tuple(EventId(s["id"]) for s in context["sources"]),
+        )
+        return ModelResponse(parts=[TextPart(draft.model_dump_json())])
+
+    return FunctionModel(
+        answer, profile={"supports_json_schema_output": True, "supports_thinking": True}
+    )
+
+
+async def test_malformed_window_bounds_are_repaired_and_the_preparation_completes(
+    tmp_path: Path,
+) -> None:
+    h, store = await world(tmp_path / "calendar-specialist-repair.db")
+    ctx = issue_trusted_context(h.owner_id, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    repairs: list[str] = []
+    with store:
+        output = await NextStepService(
+            store, VirtualClock(FIXTURE_NOW), repairing_model([MALFORMED, WINDOW], repairs)
+        ).prepare(ctx, h)
+    assert len(repairs) == 1 and "RFC 3339" in repairs[0]
+    assert "2025-12-27" not in repairs[0]  # the model's own text is never echoed back
+    assert output.result.status in {"needs_context", "proposed"}
+
+
+async def test_three_malformed_calls_end_typed_invalid_input_within_the_caps(
+    tmp_path: Path,
+) -> None:
+    h, store = await world(tmp_path / "calendar-specialist-repair-cap.db")
+    ctx = issue_trusted_context(h.owner_id, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    repairs: list[str] = []
+    with store, pytest.raises(PaError) as ended:
+        await NextStepService(
+            store, VirtualClock(FIXTURE_NOW), repairing_model([MALFORMED], repairs)
+        ).prepare(ctx, h)
+    assert ended.value.category is ErrorCategory.INVALID_INPUT
+    assert len(repairs) == 2  # two repairs, then the third bad call ends the run

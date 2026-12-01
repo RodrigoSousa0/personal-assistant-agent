@@ -11,6 +11,7 @@ from fastmcp import FastMCP
 from fastmcp.client.transports.memory import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
+from pydantic_ai import ModelRetry
 from pydantic_ai.mcp import MCPToolset
 
 from pa.core.canonical import canonical_json
@@ -34,6 +35,8 @@ _TOOL_ARGS = {"calendar_busy": ("start", "end")}
 CalendarLookup = Callable[[datetime, datetime], BusyReport]
 # What the specialist reads in one call: the bytes of its canonical JSON.
 PAYLOAD_LIMIT = 3072
+# Repairs a read tool's own bad arguments may get back before the run ends typed (AGENTS.md).
+MAX_REPAIRS = 2
 
 
 def specialist_payload(
@@ -246,7 +249,8 @@ class PinnedContextToolset(MCPToolset):
         super().__init__(
             server,
             id=SERVER_NAME,
-            max_retries=0,
+            # The framework must allow the ModelRetry of a repair; `repairs` below is the real cap.
+            max_retries=MAX_REPAIRS,
             tool_error_behavior="error",
             prefer_tasks=False,
             cache_tools=False,
@@ -259,6 +263,7 @@ class PinnedContextToolset(MCPToolset):
         self._allowed = tuple(sorted(allowed))
         self.discovered_tools: tuple[str, ...] = ()
         self.called_tools: list[str] = []
+        self.repairs = 0
 
     @property
     def protocol_version(self) -> str:
@@ -301,6 +306,19 @@ class PinnedContextToolset(MCPToolset):
             # The tool's own typed failure when it left one (the fence, a missing input, a bad
             # window); any other fault inside a read tool is bad input, never an untyped escape.
             raised = server.raised if isinstance(server, ContextServer) else None
+            if (
+                raised is not None
+                and raised.category is ErrorCategory.INVALID_INPUT
+                and name in _TOOL_ARGS
+                and self.repairs < MAX_REPAIRS
+            ):
+                # The model's own bad arguments: say what was wrong (fixed code-written text, no
+                # source text) and let it call again. Other failures stay terminal.
+                self.repairs += 1
+                raise ModelRetry(
+                    f"{raised.failure.message}. Call {name} again with start and end as "
+                    "RFC 3339 date-times with an offset (YYYY-MM-DDTHH:MM:SS+HH:MM)."
+                ) from None
             if raised is not None:
                 raise PaError(raised.category, raised.failure.message) from None
             raise PaError(
