@@ -27,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
 
+from pa.action_workflows.commands_service import WorkflowCommands
 from pa.channel.commands import ConversationCommands
 from pa.channel.held_changes import CommandApplied, ConfirmationDesk
 from pa.channel.held_commands import (
@@ -114,7 +115,9 @@ class CommandRunner:
         connection: Callable[[], ConnectionId | None],
         owner_entity: Callable[[], EntityId | None],
         seen: SeenMessageStore | None = None,
+        workflows: WorkflowCommands | None = None,
     ) -> None:
+        self._workflows = workflows
         self._store = store
         self._owner = owner
         self._clock = clock
@@ -159,6 +162,7 @@ class CommandRunner:
                     held=self._desk.count,
                     chat_id=self._chat_of(interface),
                     seen=self._seen,
+                    workflows=self._workflows,
                 )
                 self._channels[key] = found
             return found

@@ -113,6 +113,7 @@ from typing import Any, Protocol, TypeGuard, runtime_checkable
 import httpx
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from pa.action_workflows.commands_service import WorkflowCommands
 from pa.actions.adapters import AdapterAck, EffectAdapter, KnownNotSent, effect_content_hash
 from pa.actions.approvals import ApprovalService
 from pa.actions.notice_buttons import (
@@ -2422,6 +2423,7 @@ def build_telegram_channel(
     skill_undos: SkillUndos | None = None,
     tools: ToolsService | None = None,
     held: Held | None = None,
+    workflows: WorkflowCommands | None = None,
 ) -> TelegramChannel:
     """Wire the router, handler, adapter, loop and poller for an existing store. The paired
     Telegram connection must be active.
@@ -2523,6 +2525,7 @@ def build_telegram_channel(
         language_of=languages.lookup,
         tools=tools,
         held=held,
+        workflows=workflows,
     )
     files = TelegramFiles(env.data_dir, binding.bot_id)
     poller = TelegramPoller(
@@ -2677,6 +2680,7 @@ def open_telegram_channel(
     skill_undos: SkillUndos | None = None,
     tools: ToolsService | None = None,
     held: Held | None = None,
+    workflows: WorkflowCommands | None = None,
 ) -> TelegramChannel | None:
     """The owner channel for `pa run`: None when the keyring holds no pairing (the CLI stays the
     channel), otherwise the poller and adapter for the paired bot. Nothing is sent or polled
@@ -2707,6 +2711,7 @@ def open_telegram_channel(
             skill_undos=skill_undos,
             tools=tools,
             held=held,
+            workflows=workflows,
         )
     except BaseException:
         client.close()

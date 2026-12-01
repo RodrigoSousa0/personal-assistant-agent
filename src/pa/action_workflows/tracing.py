@@ -260,7 +260,25 @@ def turn_calls(state: TurnState) -> tuple[TracedCall, ...]:
         failed = tool != WORKFLOW
         kind, outcome = (ResultKind.ERROR, _FAILED) if failed else (ResultKind.TEXT, "ok")
         merged.append(_marker(len(merged), tool, kind, outcome))
-    return tuple(merged[:MAX_TRACE_CALLS])
+    return _with_chosen_ids(tuple(merged[:MAX_TRACE_CALLS]))
+
+
+def _with_chosen_ids(calls: tuple[TracedCall, ...]) -> tuple[TracedCall, ...]:
+    """An earlier call offered an ID and a later call used it: that is the pick, so the earlier
+    call records `chosen_id` (the check's dry run must choose the same one). Only a value kept
+    for a call before third-party text can name an ID."""
+    chosen: dict[int, str] = {}
+    for call in calls:
+        for arg in call.args:
+            if arg.binding_class is BindingClass.RESULT_ID and arg.value is not None:
+                for earlier in reversed(calls[: call.index]):
+                    if arg.value in earlier.offered_ids:
+                        chosen[earlier.index] = arg.value
+                        break
+    return tuple(
+        c.model_copy(update={"chosen_id": chosen[c.index]}) if c.index in chosen else c
+        for c in calls
+    )
 
 
 def _marker(index: int, tool: str, kind: ResultKind, outcome: str) -> TracedCall:
