@@ -174,12 +174,20 @@ class Database:
         except BaseException:
             write_conn.close()
             raise
-        self.writer = Writer(write_conn)
+        self._opened_at = schema_version(write_conn)
+        self.writer = Writer(write_conn, self._refuse_moved_schema)
+
+    def _refuse_moved_schema(self, conn: sqlite3.Connection) -> None:
+        # Another process migrated after this connection opened: this code's picture of the
+        # schema is stale, so no write may go through (the connect-time check ran only once).
+        if schema_version(conn) != self._opened_at:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, UPDATE_RESTART_TEXT, owner_visible=True)
 
     def upgrade(self) -> None:
         """Apply every pending migration in one transaction (a no-op when current)."""
         migrate(self._write_conn)
         self.pending = None
+        self._opened_at = schema_version(self._write_conn)
 
     @contextmanager
     def reader(self) -> Iterator[sqlite3.Connection]:
