@@ -165,14 +165,16 @@ def test_the_hooks_module_only_delegates() -> None:
             assert len(node.body) <= 2 and len(calls) == 1, node.name
 
 
-def test_importers_of_the_offers_module_are_the_desk_and_the_skill_book() -> None:
+def test_importers_of_the_offers_module_are_the_desk_the_skill_book_and_the_wiring() -> None:
     importers = {
         path.relative_to(PA).as_posix()
         for path in PA.rglob("*.py")
         if PACKAGE not in path.parents
         and any(n.startswith("pa.action_workflows.offers") for n in imported(tree_of(path)))
     }
-    assert importers <= {"channel/held_changes.py", "channel/skill_confirm.py"}, importers
+    # `ops/awf_wiring.py` builds the one `HeldOffers` over the shared book (D7.6w).
+    allowed = {"channel/held_changes.py", "channel/skill_confirm.py", "ops/awf_wiring.py"}
+    assert importers <= allowed, importers
 
 
 def test_f9_the_runner_reaches_only_step_tools_never_the_whole_tool_table() -> None:

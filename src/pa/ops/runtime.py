@@ -448,6 +448,8 @@ class AskDeps:
     chat_edits: ChatEdits | None = None
     # Learned action workflows (AD-35): drafted, checked and kept in idle time. None: off.
     action_workflows: ActionWorkflowServices | None = None
+    # Where the learned notice finds the open Telegram channel (set at each look below).
+    awf_channel: ChannelRef | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -840,6 +842,7 @@ if TYPE_CHECKING:
     from pa.appserver.approve import ApprovalDeps
     from pa.appserver.chat import ChatDeps, InterfaceConnection
     from pa.appserver.confirm import ConfirmDeps
+    from pa.ops.awf_wiring import ChannelRef
 
 
 def _need[T](value: T | None) -> T:
@@ -2568,6 +2571,8 @@ class Supervisor:
             return held
         self._model_open("action_workflows")
         channel = self._channel
+        if deps.awf_channel is not None:
+            deps.awf_channel.port = channel
         await self._owner_first()
         if await self._parts.blocking(lambda: self._fresh_questions(deps, 1, channel)):
             return ASK_YIELD_S
