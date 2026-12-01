@@ -28,6 +28,7 @@ from pa.channel.telegram import (
     PairingIntake,
     TelegramApiError,
     TelegramBinding,
+    TelegramChannel,
     TelegramClient,
     TelegramEnvironment,
     TelegramFiles,
@@ -41,7 +42,7 @@ from pa.channel.telegram import (
 )
 from pa.core.clock import VirtualClock
 from pa.core.models import RuntimeMode
-from pa.core.results import PaError
+from pa.core.results import ErrorCategory, PaError
 from pa.ops.secrets import SecretStore
 from tests.integration.telegram_support import (
     BOT_ID,
@@ -344,3 +345,68 @@ def test_damaged_pending_and_reply_files_read_as_empty(rig: Rig) -> None:
     assert rig.files.read_replied() == {}
     rig.stranger_says(1)
     assert collect(rig) == 1  # a damaged file never blocks a new request
+
+
+# --- replacing the owner while `pa run` is up (audit 2, finding 2) -------------------------------
+
+
+class _Adapter:
+    """What `TelegramChannel` asks of the adapter; records that the old chat was retired."""
+
+    def __init__(self) -> None:
+        self.retired = False
+
+    def note_poll_ok(self) -> None: ...
+
+    def note_poll_refusal(self, exc: object) -> None: ...
+
+    def retire(self) -> None:
+        self.retired = True
+
+
+def test_a_running_channel_stops_when_the_owner_is_replaced(rig: Rig) -> None:
+    old = TelegramBinding(USER_ID, USER_ID, BOT_ID)
+    rig.secrets.set(BINDING_KEY, old.to_json())
+    seen: list[str] = []
+
+    class Loop:
+        def process(self, message: Any) -> None:
+            seen.append(message.sender_handle)
+
+    poller = TelegramPoller(
+        client=rig.client,
+        binding=old,
+        connection_id=telegram_connection_id(BOT_ID),
+        loop=Loop(),  # type: ignore[arg-type]  # a stand-in with the one method the poller calls
+        files=rig.files,
+        clock=rig.clock,
+        intake=rig.intake,
+    )
+    adapter = _Adapter()
+    channel = TelegramChannel(
+        client=rig.client,
+        binding=old,
+        poller=poller,
+        adapter=adapter,  # type: ignore[arg-type]  # same reason
+        loop=None,  # type: ignore[arg-type]  # unused by poll_once
+        current_binding=lambda: load_binding(rig.secrets),
+    )
+    rig.stranger_says(1, who=USER_ID, text="/status")
+    assert channel.poll_once(0) == 1 and seen == [str(USER_ID)]  # the paired owner is obeyed
+
+    rig.files.open_replace_window(rig.clock.now())
+    rig.stranger_says(2, who=OTHER_USER_ID)
+    channel.poll_once(0)
+    backend = TelegramPairingBackend(rig.env)
+    (request,) = backend.pending(rig.clock.now())
+    backend.approve(request, replace=True, now=rig.clock.now())
+
+    rig.stranger_says(3, who=USER_ID, text="/status")  # the replaced account
+    rig.stranger_says(4, who=OTHER_USER_ID, text="/status")  # the new owner, not yet bound here
+    polls = sum(1 for name, _ in rig.fake.calls if name == "getUpdates")
+    with pytest.raises(PaError) as caught:
+        channel.poll_once(0)
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert adapter.retired  # nothing more is sent to the old chat
+    assert seen == [str(USER_ID)]  # the old account was not obeyed after the change
+    assert sum(1 for name, _ in rig.fake.calls if name == "getUpdates") == polls  # no poll
