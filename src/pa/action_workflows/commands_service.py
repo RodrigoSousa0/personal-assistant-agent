@@ -32,7 +32,6 @@ from pa.action_workflows.review import asks_often, current_version
 from pa.action_workflows.signals import by_workflow
 from pa.action_workflows.store import (
     REMOVED_SHAPE_DAYS,
-    ActionWorkflowStore,
     SqliteActionWorkflowStore,
 )
 from pa.core.action_workflows import (
@@ -137,7 +136,7 @@ class WorkflowCommands:
 
     def __init__(
         self,
-        store: ActionWorkflowStore,
+        store: SqliteActionWorkflowStore,
         lifecycle: ActionWorkflowLifecycle,
         offers: WorkflowOffers,
     ) -> None:

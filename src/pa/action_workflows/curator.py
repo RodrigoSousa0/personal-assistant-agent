@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 from weakref import WeakKeyDictionary
 
-from pa.action_workflows.store import ActionWorkflowStore
+from pa.action_workflows.store import SqliteActionWorkflowStore
 from pa.core.action_workflows import (
     ActionWorkflowState,
     HistoryActor,
@@ -38,7 +38,7 @@ _LOG = logging.getLogger(__name__)
 _S = ActionWorkflowState
 # Rows the curator can still move; archived, removed, rejected and superseded ones are left alone.
 _SWEPT_STATES = (_S.DRAFT, _S.CHECKED, _S.ACTIVE, _S.STALE, _S.OFF)
-_LAST_SWEEP: WeakKeyDictionary[ActionWorkflowStore, datetime] = WeakKeyDictionary()
+_LAST_SWEEP: WeakKeyDictionary[SqliteActionWorkflowStore, datetime] = WeakKeyDictionary()
 
 
 @dataclass(frozen=True, slots=True)

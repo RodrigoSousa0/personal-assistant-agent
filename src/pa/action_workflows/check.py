@@ -72,7 +72,7 @@ _LATER = frozenset({ErrorCategory.SOURCE_UNAVAILABLE, ErrorCategory.RATE_LIMITED
 class CheckReads(Protocol):
     """What the check needs besides the stores: a read-only invoker over a fresh turn dated at the
     source message. The idle step has no chat environment of its own, so the wiring passes the
-    index object that also holds one (`invoker.CheckingIndex`).
+    index object that also holds one (`ops.awf_wiring.LateCheckingIndex`).
     shortcut: this rides on the index until `IdleDeps` carries it, which is a core change."""
 
     def reader(self, ctx: TrustedContext, sent_at: UtcDatetime) -> ToolInvoker: ...

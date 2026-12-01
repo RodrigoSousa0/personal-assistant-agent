@@ -16,7 +16,6 @@ import logging
 import sqlite3
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Protocol
 
 from pa.action_workflows.store import refuse_erased_sources
 from pa.core.action_workflows import ActionTrace, SkipReason, TraceStatus
@@ -29,51 +28,6 @@ from pa.db.store import Store
 
 MAX_PENDING_LIMIT = 100
 _LOG = logging.getLogger(__name__)
-
-
-class ActionTraceStore(Protocol):
-    def record(
-        self, ctx: TrustedContext, trace: ActionTrace, extra_sources: Sequence[str] = ()
-    ) -> bool:
-        """Store `trace`. False when this `turn_id` is already stored (a duplicate delivery of
-        the same message is one trace). A source message erased meanwhile is `stale_revision`.
-        `extra_sources` are `event:` refs the turn's values may have been copied from (earlier
-        messages the pack showed): the trace, and any workflow made from it, goes with each one.
-        A ref that is not an event of this owner is dropped (it cannot be erased with anything);
-        an erased or retracted one refuses the trace."""
-        ...
-
-    def get(self, ctx: TrustedContext, trace_id: str) -> ActionTrace | None: ...
-
-    def pending(self, ctx: TrustedContext, limit: int = 10) -> tuple[ActionTrace, ...]:
-        """Traces still waiting for the draft pass, oldest first."""
-        ...
-
-    def mark(
-        self,
-        ctx: TrustedContext,
-        trace_id: str,
-        status: TraceStatus,
-        skip_reason: SkipReason | None = None,
-        shape_hash: str | None = None,
-    ) -> bool:
-        """Settle a pending trace once: False when it is gone or already settled."""
-        ...
-
-    def blank(self, ctx: TrustedContext, trace_id: str) -> bool:
-        """Drop the argument values of a drafted trace (the check has decided its draft). False
-        when it is gone or not drafted."""
-        ...
-
-    def skipped(
-        self, ctx: TrustedContext, reason: SkipReason, limit: int = MAX_PENDING_LIMIT
-    ) -> tuple[ActionTrace, ...]:
-        """The newest traces settled as skipped for `reason`, at most `limit` (D7.6e)."""
-        ...
-
-    def prune_settled(self, ctx: TrustedContext, before: datetime) -> int:
-        """Delete settled traces older than `before` with their derivation rows (D7.6e)."""
-        ...
 
 
 def _require_trusted(ctx: TrustedContext) -> None:

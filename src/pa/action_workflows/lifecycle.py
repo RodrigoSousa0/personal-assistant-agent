@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from pa.action_workflows.store import ActionWorkflowStore
+from pa.action_workflows.store import SqliteActionWorkflowStore
 from pa.core.action_workflows import (
     ActionWorkflowState,
     ActivationVia,
@@ -77,7 +77,7 @@ class ActionWorkflowLifecycle(Protocol):
 
 
 class StoreLifecycle:
-    def __init__(self, store: ActionWorkflowStore, index: WorkflowIndex) -> None:
+    def __init__(self, store: SqliteActionWorkflowStore, index: WorkflowIndex) -> None:
         self._store = store
         self._index = index
 

@@ -32,7 +32,7 @@ from pa.core.results import PaError
 from pa.memory.conversation import interface_of
 
 if TYPE_CHECKING:
-    from pa.action_workflows.traces import ActionTraceStore
+    from pa.action_workflows.traces import SqliteActionTraceStore
     from pa.agents.chat import ChatOutcome
     from pa.agents.chat_state import TurnLimits, TurnState
     from pa.agents.chat_tools import ChatEnv, ToolDeps
@@ -127,7 +127,9 @@ async def drain() -> None:
         await asyncio.gather(*pending, return_exceptions=True)
 
 
-def redistil(ctx: TrustedContext, trace_id: str, traces: ActionTraceStore) -> ActionWorkflow | None:
+def redistil(
+    ctx: TrustedContext, trace_id: str, traces: SqliteActionTraceStore
+) -> ActionWorkflow | None:
     """The model-free distiller on a stored trace: the workflow code would draft from it now, or
     None. D7.6e's review uses it to make a fix version. `traces` is the one place a trace is read:
     the hooks hold no global state. The workflow has version 1 and a code-made name; the caller

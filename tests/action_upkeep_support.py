@@ -11,7 +11,7 @@ from pa.action_workflows.idle import IdleDeps
 from pa.action_workflows.lifecycle import NullWorkflowIndex, StoreLifecycle
 from pa.action_workflows.offers import OfferResult, OfferStatus
 from pa.action_workflows.runner import RunStatus
-from pa.action_workflows.store import ActionWorkflowStore, WorkflowSignal
+from pa.action_workflows.store import SqliteActionWorkflowStore, WorkflowSignal
 from pa.action_workflows.traces import SqliteActionTraceStore
 from pa.core.action_workflows import (
     ActionWorkflow,
@@ -64,7 +64,7 @@ async def run_now(work: Any) -> Any:
 
 
 def make_deps(
-    workflows: ActionWorkflowStore,
+    workflows: SqliteActionWorkflowStore,
     traces: SqliteActionTraceStore,
     ctx: TrustedContext,
     clock: Clock,

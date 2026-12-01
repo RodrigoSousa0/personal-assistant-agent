@@ -26,8 +26,8 @@ if TYPE_CHECKING:
 
     from pa.action_workflows.lifecycle import ActionWorkflowLifecycle, WorkflowIndex
     from pa.action_workflows.offers import WorkflowOffers
-    from pa.action_workflows.store import ActionWorkflowStore
-    from pa.action_workflows.traces import ActionTraceStore
+    from pa.action_workflows.store import SqliteActionWorkflowStore
+    from pa.action_workflows.traces import SqliteActionTraceStore
     from pa.channel.skill_confirm import SkillUndos
     from pa.ops.runtime import OwnerChannelPort
 
@@ -53,8 +53,8 @@ class IdlePass:
 
 @dataclass(frozen=True, slots=True)
 class IdleDeps:
-    store: ActionWorkflowStore
-    traces: ActionTraceStore
+    store: SqliteActionWorkflowStore
+    traces: SqliteActionTraceStore
     lifecycle: ActionWorkflowLifecycle
     offers: WorkflowOffers
     index: WorkflowIndex
