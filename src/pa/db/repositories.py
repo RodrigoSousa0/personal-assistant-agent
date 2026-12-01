@@ -447,7 +447,9 @@ class EventRepository:
         delete it: a delete from anyone else, whether it arrives after the message or before it,
         is stored and recorded as refused (`refused_deletes`) or loses to the message, and
         retracts nothing. A delete with no author (Gmail, from the owner's own mailbox) binds
-        unconditionally.
+        unconditionally. An edit follows the same rule: it becomes the head only when it
+        is by the author of its original message (an edit that arrives before the original is
+        not checked: nothing to compare with yet).
         """
         from pa.ingest.retraction import (
             delete_binds,
@@ -461,16 +463,22 @@ class EventRepository:
             (event.owner_id, event.connection_id, event.provider_id),
         ).fetchone()
         head = None if row is None else head_from_row(row)
-        if event.event_kind is EventKind.DELETE and event.author_handle is not None:
+        if event.event_kind in (EventKind.DELETE, EventKind.EDIT) and (
+            event.author_handle is not None
+        ):
+            # An edit is judged against the original only: edits, refused ones included, are
+            # stored history and never prove who wrote the message.
+            is_edit = event.event_kind is EventKind.EDIT
             existing = conn.execute(
-                "SELECT author_handle, from_me, provider_principal FROM source_events"
+                "SELECT event_id, author_handle, from_me, provider_principal FROM source_events"
                 " WHERE owner_id = ? AND connection_id = ? AND provider_id = ?"
-                " AND event_kind <> ? AND event_id <> ?",
+                " AND event_kind <> ? AND event_kind <> ? AND event_id <> ?",
                 (
                     event.owner_id,
                     event.connection_id,
                     event.provider_id,
                     EventKind.DELETE.value,
+                    EventKind.EDIT.value if is_edit else EventKind.DELETE.value,
                     event.event_id,
                 ),
             ).fetchall()
@@ -481,11 +489,17 @@ class EventRepository:
                 )
                 for r in existing
             ):
-                conn.execute(
-                    "INSERT OR IGNORE INTO refused_deletes (owner_id, event_id, reason,"
-                    " recorded_at) VALUES (?, ?, 'delete_not_by_author', ?)",
-                    (event.owner_id, event.event_id, to_text(event.observed_at)),
-                )
+                if is_edit:
+                    # History only: retracted on arrival, like a late arrival, so a stranger's
+                    # text never reaches triage, search or the model. The original is the
+                    # retracting event; nothing can depend on the edit yet.
+                    retract_late_arrival_in(conn, event, EventId(existing[0]["event_id"]))
+                else:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO refused_deletes (owner_id, event_id, reason,"
+                        " recorded_at) VALUES (?, ?, 'delete_not_by_author', ?)",
+                        (event.owner_id, event.event_id, to_text(event.observed_at)),
+                    )
                 return
         replaces_unbound_delete = False
         binding_delete: EventId | None = None
