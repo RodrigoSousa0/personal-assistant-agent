@@ -423,7 +423,7 @@ class NextStepService:
         is untrusted: it must be this owner's validated, capability-free, learned version, and its
         text may carry no link or address (a `next_step` could otherwise repeat one to the owner).
         Only the learned conditions (B2, B3) may carry a learned procedure at all: the same rule
-        as `prompt_compiler` and the provenance table, enforced here so a service handed a
+        as the provenance table, enforced here so a service handed a
         source cannot put one into C0, B0 or B1.
         """
         if self.procedures is None or condition not in _LEARNED_CONDITIONS:

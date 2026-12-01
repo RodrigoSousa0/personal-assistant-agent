@@ -439,7 +439,7 @@ def hosted_calibration_file(data_dir: Path) -> Path:
 calibration = Calibration()
 _DEFAULT = calibration  # the functions below take a `calibration` argument that shadows the name
 # The starting weights, never observed: for callers whose output must not depend on what this
-# machine has learned (the prompt compiler's packing).
+# machine has learned (reproducible packing and tests).
 BASELINE = Calibration()
 
 

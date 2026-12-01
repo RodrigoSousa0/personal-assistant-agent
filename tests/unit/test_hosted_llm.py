@@ -417,42 +417,6 @@ async def test_observers_fire_once_per_request_and_match_the_captured_body(tmp_p
         assert accounting.requested_output_tokens == wanted
 
 
-@pytest.mark.anyio
-async def test_the_prompt_compiler_estimate_is_comparable_with_the_hosted_wire(
-    tmp_path: Path,
-) -> None:
-    """Item 25: the compiler's pre-call number does not depend on the provider and runs with a
-    hosted model built; the hosted wire estimate of the same prompt stays within a fifth of it."""
-    from pydantic_ai.output import OutputObjectDefinition
-    from tests.unit.test_prompt_compiler import _built, _compile  # pyright: ignore[reportPrivateUsage]
-
-    from pa.agents.tokens import estimate_chat_request
-    from pa.core.models import ContextCondition
-
-    api = Api(ok("{}"))
-    model = make(tmp_path, api)
-    compiled = _compile(_built(ContextCondition.B1))
-    schema = json.loads(compiled.output_schema_json)
-    compiler_number = estimate_chat_request(
-        compiled.system_prompt, compiled.user_prompt, schema=schema
-    )
-    assert compiler_number > 0
-    seen: list[int] = []
-    parameters = ModelRequestParameters(
-        output_mode="native",
-        output_object=OutputObjectDefinition(json_schema=schema),
-        allow_text_output=False,
-    )
-    request = ModelRequest(
-        parts=[UserPromptPart(content=compiled.user_prompt)], instructions=compiled.system_prompt
-    )
-    with observe_requests(lambda accounting, body: seen.append(accounting.estimated_input_tokens)):
-        await model.request(
-            [request], role_settings(thinking=False, max_tokens=64, timeout_s=30.0), parameters
-        )
-    assert seen and seen[0] <= compiler_number and seen[0] * 5 >= compiler_number * 4
-
-
 # --- settings on the wire (item 12) ------------------------------------------------------------
 
 

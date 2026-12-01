@@ -2379,6 +2379,7 @@ class Supervisor:
                 blocking=self._parts.blocking,
                 model_lock=self.model_lock,
                 research=self._research,
+                before_model=self._owner_first,
             )
         if report.unreachable:
             # The model refused the connection: that attempt asked nothing and is tried again

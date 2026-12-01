@@ -51,7 +51,7 @@ from urllib.parse import urlsplit
 
 import anyio
 from pydantic import ValidationError
-from pydantic_ai.exceptions import AgentRunError, ModelAPIError
+from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.models import Model
 
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
@@ -66,8 +66,7 @@ from pa.agents.handoff import (
     request_key,
     request_key_prefix,
 )
-from pa.agents.hosted_wait import HostedWait
-from pa.agents.planner import run_planner
+from pa.agents.planner import failure_of, run_planner
 from pa.agents.runtime import NextStepService
 from pa.channel.confirmations import TelegramConfirmations, confirmation_request
 from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
@@ -291,28 +290,7 @@ def _claim_status(store: Store, ctx: TrustedContext, key: str) -> tuple[str, boo
 
 
 def _failure_of(exc: BaseException) -> tuple[RunStatus, Failure]:
-    """A typed failure without exception text: it can carry source or provider content."""
-    if isinstance(exc, PaError):
-        status = (
-            RunStatus.BUDGET_EXHAUSTED
-            if exc.category is ErrorCategory.BUDGET_EXHAUSTED
-            else RunStatus.FAILED
-        )
-        return status, exc.failure
-    if isinstance(exc, TimeoutError):
-        return RunStatus.BUDGET_EXHAUSTED, Failure(
-            category=ErrorCategory.BUDGET_EXHAUSTED, message="the preparation ran out of time"
-        )
-    if isinstance(exc, ModelAPIError):
-        # The reason code of a hosted wait is one of a fixed set, so it is safe to store; the
-        # message of any other model error is not, and stays out.
-        reason = f": {exc.reason.value}" if isinstance(exc, HostedWait) else ""
-        return RunStatus.UNAVAILABLE, Failure(
-            category=ErrorCategory.SOURCE_UNAVAILABLE, message=f"the model is unavailable{reason}"
-        )
-    return RunStatus.FAILED, Failure(
-        category=ErrorCategory.VERIFIER_FAILED, message="the preparation run failed"
-    )
+    return failure_of(exc, "the preparation", "the preparation run failed")
 
 
 def _record_run(
@@ -508,6 +486,7 @@ async def prepare_next(
     blocking: Blocking,
     model_lock: anyio.Lock,
     research: FlightResearch | None = None,
+    before_model: Callable[[], Awaitable[None]] | None = None,
 ) -> PrepareReport:
     """Prepare the next candidate obligation revision, at most one model-bound run per call.
 
@@ -523,6 +502,8 @@ async def prepare_next(
     gave_up = 0
     if research is not None:
         gave_up = await _research_phase(ctx, store, deps, research, clock, state, blocking)
+    if before_model is not None:
+        await before_model()  # a question asked during a long read goes before the specialist
     async with model_lock:
         outcome = await _model_phase(
             ctx,

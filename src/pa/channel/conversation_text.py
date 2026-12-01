@@ -16,7 +16,7 @@ NO_CHAT_FORGET_TEXT = "Nothing to erase yet. John AI has no conversation with yo
 
 
 # `/stop` (AD-38 H3): the same two words in every interface.
-STOPPING_TEXT = "Stopping: John AI ends this answer before its next step."
+STOPPING_TEXT = "Stopping: John AI makes no further step in this answer."
 NOTHING_RUNNING_TEXT = "Nothing is running."
 
 

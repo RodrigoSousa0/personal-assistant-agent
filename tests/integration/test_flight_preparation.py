@@ -519,6 +519,57 @@ async def test_a_crash_between_the_read_and_the_model_run_does_not_read_again(
     assert len(flight.notices()) == 1
 
 
+async def test_a_waiting_owner_question_goes_after_the_read_and_before_the_specialist(
+    tmp_path: Path,
+) -> None:
+    """Audit-16: `before_model` runs once, after the browser read and before any model call,
+    so a question asked during a long read is answered before the specialist and the planner."""
+    from pa.db.store import Store
+    from pa.ops.prepare import PrepareState, prepare_next
+    from pa.workflows.memory import ObservationCache, WorkflowMemory
+    from pa.workflows.research import ResearchServices
+
+    flight = await flight_world(tmp_path)
+    flight.add_task()
+    clock = flight.rig.vt.clock
+
+    async def inline[T](fn: Callable[[], T]) -> T:
+        return fn()
+
+    seen: list[tuple[int, int]] = []
+
+    async def owner_first() -> None:
+        seen.append((flight.replay.runs, len(flight.model.calls)))
+
+    with open_store(flight.rig.db) as store:
+        assert isinstance(store, Store)
+        workflows = WorkflowStore(store, clock)
+        services = ResearchServices(
+            store,
+            clock,
+            workflows,
+            WorkflowMemory(store, workflows, clock),
+            ObservationCache(store, clock),
+            blocking=inline,
+        )
+        research = research_setup(flight.replay).build(services)
+        research.sync_workflow_index(worker_ctx())
+        report = await prepare_next(
+            worker_ctx(),
+            store,
+            PrepareDeps(flight.model.build(), research=research_setup(flight.replay)),
+            flight.channel.adapter,
+            clock,
+            PrepareState(),
+            blocking=inline,
+            model_lock=anyio.Lock(),
+            research=research,
+            before_model=owner_first,
+        )
+    assert report.prepared == 1
+    assert seen == [(1, 0)]  # the read had happened, no model call yet
+
+
 # --- what is not read, what is not prepared ----------------------------------------------------
 
 
