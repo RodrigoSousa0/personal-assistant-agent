@@ -220,7 +220,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         if (source !== undefined && source !== "chat") {
           const tr = tRef.current
           const text =
-            turn.state === "answered" || turn.state === "expired"
+            turn.state === "answered" || turn.state === "expired" || turn.state === "stopped"
               ? (turn.reply?.text ?? "")
               : turn.state === "refused"
                 ? refusedLine(tr, turn.category)

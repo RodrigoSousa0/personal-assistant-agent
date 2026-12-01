@@ -90,7 +90,7 @@ function Reply({ turn }: { turn: Turn }) {
     )
   }
   const text =
-    turn.state === "answered" || turn.state === "expired"
+    turn.state === "answered" || turn.state === "expired" || turn.state === "stopped"
       ? (turn.reply?.text ?? "")
       : turn.state === "refused"
         ? refusedLine(t, turn.category)
