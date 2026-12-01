@@ -47,7 +47,8 @@ LINES = (
 
 
 def items(lines: tuple[str, ...]) -> list[OfferedItem]:
-    return [OfferedItem(line.split()[0], line, {}) for line in lines]
+    # Like production (`invoker._item`): the line is the label without its ID.
+    return [OfferedItem(line.split()[0], line.split(maxsplit=1)[1], {}) for line in lines]
 
 
 def real_model():

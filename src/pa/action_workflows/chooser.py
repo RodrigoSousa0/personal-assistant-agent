@@ -56,12 +56,16 @@ class ModelChooser:
     async def choose(self, items: Sequence[OfferedItem], context: ChoiceContext) -> Choice:
         if not is_guarded_model(self._model):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the chooser needs the guarded model")
-        offered = {item.id for item in items}
+        lines = {item.id: strip_special(item.line) for item in items}
+        offered = set(lines)
         marker = new_fence_marker()
         prompt = self._prompt(marker, items, context)
         for attempt in range(2):  # the call and its one repair
             answer = await self._ask(prompt, repair=attempt == 1)
             if answer in offered:
+                # Two items with the same line cannot be told apart, so neither can a pick of one.
+                if list(lines.values()).count(lines[answer]) > 1:
+                    return Choice.ambiguous()
                 return Choice.picked(answer)
             if answer == NONE_ANSWER:
                 return Choice.none()

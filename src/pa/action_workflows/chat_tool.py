@@ -35,7 +35,7 @@ SKILL_FIRST = (
     f"read the {FLIGHT_SKILL} skill first (skill view {FLIGHT_SKILL}),"
     " then call this workflow again"
 )
-DESCRIPTION = "Run saved workflow."
+DESCRIPTION = "Run a listed workflow instead of its steps."
 _SIGNALS = {
     RunStatus.AMBIGUOUS: SignalKind.PICK_AMBIGUOUS,
     RunStatus.FAILED: SignalKind.STEP_FAILED,
@@ -45,6 +45,9 @@ _SIGNALS = {
 
 async def workflow(ctx: RunContext[ToolDeps], name: str, inputs: dict[str, str | int]) -> str:
     deps = ctx.deps
+    # The local model copies the whole pack entry, `what-is-on(day:date)` (measured, 3 of 3). A
+    # name is a slug and never holds "(", so the cut changes no real name; the listed check stays.
+    name = name.split("(", 1)[0].strip()
     args: dict[str, object] = {"n": name, "i": sorted(inputs.items())}
 
     async def body() -> str:

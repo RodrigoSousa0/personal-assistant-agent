@@ -279,6 +279,25 @@ async def test_workflow_tool_gate_a_name_the_pack_did_not_list_is_refused(lab: L
     assert runs(lab) == [] and lab.rig.world.calendar.moves == 0
 
 
+async def test_a_name_copied_with_its_pack_signature_runs_and_an_unlisted_one_stays_refused(
+    lab: Lab,
+) -> None:
+    """The local model copies the pack entry `what-is-on(day:date)` as the name (measured): it runs
+    as `what-is-on`. Cutting at "(" never turns an unlisted name into a listed one."""
+    lab.activate(reads_workflow())
+    copied = Call("workflow", {"name": "what-is-on(day:date)", "inputs": {"day": DAY}})
+    script = RunScript([copied, "Standup at ten."])
+
+    result = await lab.turn(script, "what is on today")
+
+    assert "ok: workflow done" in script.shown[1]
+    assert result.state is not None and result.state.workflow_run is True
+    unlisted = Call("workflow", {"name": "move-the-event(when:datetime)", "inputs": {"when": WHEN}})
+    refused = RunScript([unlisted, "I could not."])
+    await lab.turn(refused, "what is on today")
+    assert "not a workflow listed" in refused.shown[1]
+
+
 def live_invoker(lab: Lab):
     """The invoker of a live turn: a state with no skill loaded, as a turn that read none."""
     from pydantic_ai import RunContext

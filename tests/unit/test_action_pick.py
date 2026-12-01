@@ -5,6 +5,7 @@ typed failure with no other provider behind it. A `FunctionModel` stands in for 
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 from pydantic_ai.exceptions import ModelAPIError
@@ -68,6 +69,15 @@ async def test_pick_chooses_one_offered_id() -> None:
 
     assert choice == Choice.picked("E2")
     assert chooser.calls == 1
+
+
+async def test_pick_of_one_of_two_items_with_the_same_line_is_ambiguous() -> None:
+    # Measured on the local model: it picked E1 of two identical lines, 3 of 3 runs.
+    twins = (ITEMS[0], replace(ITEMS[0], id="E9"), ITEMS[1])
+    chooser = chooser_over(Answers("E1").model)
+
+    assert await chooser.choose(twins, CONTEXT) == Choice.ambiguous()
+    assert await chooser_over(Answers("E2").model).choose(twins, CONTEXT) == Choice.picked("E2")
 
 
 async def test_pick_repairs_an_invented_id_once_then_succeeds() -> None:
