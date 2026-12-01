@@ -161,17 +161,26 @@ class SqliteActionTraceStore:
         _require_trusted(ctx)
         with self._store.db.reader() as conn:
             rows: Sequence[sqlite3.Row] = conn.execute(
-                "SELECT trace_json FROM action_traces WHERE owner_id = ? AND status = 'pending'"
-                " ORDER BY at, trace_id LIMIT ?",
+                "SELECT trace_id, trace_json FROM action_traces WHERE owner_id = ?"
+                " AND status = 'pending' ORDER BY at, trace_id LIMIT ?",
                 (ctx.owner_id, max(1, min(limit, MAX_PENDING_LIMIT))),
             ).fetchall()
         found: list[ActionTrace] = []
         for row in rows:
             try:
                 found.append(ActionTrace.model_validate_json(row["trace_json"]))
-            except ValueError as exc:  # one corrupt row must not head the queue forever
-                _LOG.warning("an action trace row was skipped (%s)", type(exc).__name__)
+            except ValueError as exc:  # settled, or it would hold one of the pass's slots forever
+                _LOG.warning("an action trace row was settled as skipped (%s)", type(exc).__name__)
+                self._skip_unreadable(ctx, row["trace_id"])
         return tuple(found)
+
+    def _skip_unreadable(self, ctx: TrustedContext, trace_id: str) -> None:
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "UPDATE action_traces SET status = 'skipped', skip_reason = ? WHERE owner_id = ?"
+                " AND trace_id = ? AND status = 'pending'",
+                (SkipReason.UNCLASSIFIED_ARG.value, ctx.owner_id, trace_id),
+            )
 
     def mark(
         self,
@@ -248,7 +257,13 @@ class SqliteActionTraceStore:
                 " AND skip_reason = ? ORDER BY at DESC, trace_id LIMIT ?",
                 (ctx.owner_id, reason.value, max(1, min(limit, MAX_PENDING_LIMIT))),
             ).fetchall()
-        return tuple(ActionTrace.model_validate_json(r["trace_json"]) for r in rows)
+        readable: list[ActionTrace] = []
+        for r in rows:
+            try:
+                readable.append(ActionTrace.model_validate_json(r["trace_json"]))
+            except ValueError:  # an unreadable row settled by `pending` has nothing to review
+                continue
+        return tuple(readable)
 
     def prune_settled(self, ctx: TrustedContext, before: datetime) -> int:
         """Delete traces that are no longer pending and are older than `before`, with their

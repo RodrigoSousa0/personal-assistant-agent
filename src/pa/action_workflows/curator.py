@@ -1,7 +1,8 @@
 """The daily curator of action workflows (AD-35 section 3.7; D7.6e). Code only, never a model.
 
 It stales what is unused, archives what stays unused, caps the live ones, retires offers nobody
-answered and drafts nobody checked, and prunes settled traces. It never deletes a workflow row and
+answered and drafts nobody checked, and prunes settled traces, old model-call rows and the
+runs of gone workflows. It never deletes a workflow row and
 never touches a pinned workflow. The legal moves are `LEGAL_TRANSITIONS`: a live workflow cannot be
 archived in one move, so it goes `stale` first, and a `checked` one can only be removed (its row and
 history stay), not archived.
@@ -49,6 +50,8 @@ class CuratorPolicy:
     unchecked_days: int = 7
     sweep_hours: int = 24
     trace_keep_days: int = 30
+    model_call_keep_days: int = 2
+    run_keep_days: int = 30
 
 
 def last_used(stored: StoredActionWorkflow) -> datetime:
@@ -66,6 +69,12 @@ def curate(deps: IdleDeps, policy: CuratorPolicy = CuratorPolicy()) -> int:  # n
         return 0
     moved = _sweep(deps, policy)
     moved += deps.traces.prune_settled(ctx, now - timedelta(days=policy.trace_keep_days))
+    # Model calls are only read for the last day, and runs of a gone workflow not at all.
+    moved += store.prune_rows(
+        ctx,
+        now - timedelta(days=policy.model_call_keep_days),
+        now - timedelta(days=policy.run_keep_days),
+    )
     _LAST_SWEEP[store] = now
     return moved
 

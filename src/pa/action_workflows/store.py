@@ -921,6 +921,26 @@ class SqliteActionWorkflowStore:
                 (ctx.owner_id, role.value, to_text(self._clock.now()), outcome),
             )
 
+    def prune_rows(
+        self, ctx: TrustedContext, model_calls_before: datetime, runs_before: datetime
+    ) -> int:
+        """Delete budget rows nothing reads any more: model calls before `model_calls_before`, and
+        runs before `runs_before` of versions the owner removed or that were archived. The rows
+        of a live workflow stay (its signals read the newest 200)."""
+        _require_trusted(ctx)
+        with self._store.writer.transaction() as conn:
+            calls = conn.execute(
+                "DELETE FROM action_workflow_model_calls WHERE owner_id = ? AND at < ?",
+                (ctx.owner_id, to_text(model_calls_before)),
+            ).rowcount
+            runs = conn.execute(
+                "DELETE FROM action_workflow_runs WHERE owner_id = ? AND at < ? AND"
+                " (workflow_id, version) IN (SELECT workflow_id, version FROM action_workflows"
+                " WHERE owner_id = ? AND state IN ('removed', 'archived'))",
+                (ctx.owner_id, to_text(runs_before), ctx.owner_id),
+            ).rowcount
+        return calls + runs
+
 
 def _review(row: sqlite3.Row) -> ReviewRecord:
     return ReviewRecord(
