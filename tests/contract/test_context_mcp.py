@@ -115,6 +115,18 @@ async def test_a_repaired_call_can_succeed_and_the_call_cap_still_binds() -> Non
         with pytest.raises(PaError) as cap:
             await toolset.direct_call_tool("calendar_busy", GOOD)
     assert cap.value.category is ErrorCategory.BUDGET_EXHAUSTED
+    # The failed first attempt counted toward the cap of 4 but is not a read that returned.
+    assert toolset.called_tools == ["calendar_busy"] * 3 and toolset.attempts == 4
+
+
+async def test_a_failed_call_is_not_recorded_as_called() -> None:
+    server = _busy_server(calendar=lambda start, end: {"slots": []})
+    async with PinnedContextToolset(server, ("calendar_busy",)) as toolset:  # type: ignore[arg-type]
+        with pytest.raises(ModelRetry):
+            await toolset.direct_call_tool("calendar_busy", BAD)
+        assert toolset.called_tools == []
+        await toolset.direct_call_tool("calendar_busy", GOOD)
+        assert toolset.called_tools == ["calendar_busy"]
 
 
 async def test_scope_denial_and_a_missing_calendar_stay_terminal() -> None:
