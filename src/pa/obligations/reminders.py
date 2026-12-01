@@ -35,6 +35,7 @@ from pa.db.jobs import JobRepository
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
+from pa.memory.temporal import last_day
 from pa.memory.temporal_resolve import (
     ANCHOR_EARLIEST,
     ANCHOR_LATEST,
@@ -486,7 +487,9 @@ def snooze_survives(run_at: datetime, due: TimeWindow, now: datetime) -> bool:
     if anchor is None:
         return True
     day, point = anchor
-    end = point or datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone).astimezone(UTC)
+    end = point or datetime.combine(
+        (last_day(due) or day) + timedelta(days=1), time.min, tzinfo=zone
+    ).astimezone(UTC)
     return moment < end
 
 
@@ -586,7 +589,9 @@ def due_has_passed(due: TimeWindow, now: datetime) -> bool:
         return False
     day, point = anchor
     end = point or datetime.combine(
-        day + timedelta(days=1), time.min, tzinfo=zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+        (last_day(due) or day) + timedelta(days=1),
+        time.min,
+        tzinfo=zoneinfo.ZoneInfo(OWNER_TIMEZONE),
     ).astimezone(UTC)
     return end <= ensure_utc(now)
 
