@@ -606,3 +606,34 @@ def test_a_malformed_fact_payload_does_not_fail_the_sync(w: MemWorld) -> None:
     report = w.memory.sync(w.ctx)
 
     assert report.indexed == 0 and f"fact:{fact}" in {ref for ref, _ in w.memory_rows()}
+
+
+def _reader_opens_during_sync(w: MemWorld, monkeypatch: pytest.MonkeyPatch) -> int:
+    opened = 0
+    real = w.store.db.reader
+
+    def counting():  # type: ignore[no-untyped-def]  # wraps a context manager factory
+        nonlocal opened
+        opened += 1
+        return real()
+
+    monkeypatch.setattr(w.store.db, "reader", counting)
+    w.memory.sync(w.ctx)
+    return opened
+
+
+def test_the_sync_opens_a_constant_number_of_readers_however_many_records_it_indexes(
+    w: MemWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def add(first: int, last: int) -> None:
+        for i in range(first, last):
+            m = w.message(f"Note {i} about garage {i}", key=f"g{i}")
+            w.fact(w.entity(f"Garage {i}"), "location", f"Rua Synthetic {i}", m)
+            w.obligation(f"Book thing {i}", m, key=f"o{i}")
+
+    add(0, 1)
+    few = _reader_opens_during_sync(w, monkeypatch)
+    add(1, 7)
+    many = _reader_opens_during_sync(w, monkeypatch)
+
+    assert many == few  # the count no longer grows with the entries
