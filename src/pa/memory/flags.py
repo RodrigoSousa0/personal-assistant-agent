@@ -83,7 +83,8 @@ def event_flags(
                 "SELECT e.event_id AS event_id, e.provider_id AS provider_id, b.body AS body "  # noqa: S608 - placeholders only
                 "FROM source_events e "
                 "JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash "
-                f"WHERE e.owner_id=? AND e.event_id IN ({','.join('?' for _ in batch)})",
+                f"WHERE e.owner_id=? AND e.event_id IN ({','.join('?' for _ in batch)}) "
+                "AND e.body_ref IS NOT 'dropped'",
                 (ctx.owner_id, *batch),
             ).fetchall()
             for row in rows:

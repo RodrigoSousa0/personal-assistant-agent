@@ -161,6 +161,7 @@ class WindowRepository:
                 " COALESCE(b.body, '') AS body_text"
                 " FROM source_events e LEFT JOIN source_bodies b"
                 " ON b.owner_id = e.owner_id AND b.content_hash = e.content_hash"
+                " AND e.body_ref IS NOT 'dropped'"
                 " WHERE e.owner_id = ? AND e.event_id = ?",
                 (ctx.owner_id, event_id),
             ).fetchone()
@@ -231,7 +232,7 @@ class WindowRepository:
                 "SELECT COALESCE(b.body, '') FROM window_events m JOIN source_events e"
                 " ON e.owner_id = m.owner_id AND e.event_id = m.event_id"
                 " LEFT JOIN source_bodies b ON b.owner_id = e.owner_id"
-                " AND b.content_hash = e.content_hash"
+                " AND b.content_hash = e.content_hash AND e.body_ref IS NOT 'dropped'"
                 " WHERE m.owner_id = ? AND m.window_id = ? ORDER BY m.position",
                 (window.owner_id, window.window_id),
             )
