@@ -100,6 +100,9 @@ from pa.web.confirm import HeldItem
 APPROVED_LINE = "Approved; it goes out on the next pass."
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _SKILL_UNDO_TURN = "confirm:undo"
+_SWITCHABLE = frozenset(
+    {ActionWorkflowState.CHECKED, ActionWorkflowState.OFF, ActionWorkflowState.STALE}
+)
 _REMOVE_LABELS = {
     "en": "Remove from trusted sites, and erase what was read from it: ",
     "pt": "Remover dos sites de confiança e apagar o que foi lido dele: ",
@@ -860,8 +863,10 @@ class ConfirmationDesk:
         stored = workflows.get(ctx, offer.workflow_id, offer.version)
         if stored is None or stored.payload_hash != offer.content_hash:
             raise PaError(ErrorCategory.STALE_REVISION, "the workflow is not as shown")
-        if stored.state is not ActionWorkflowState.CHECKED:
-            raise PaError(ErrorCategory.STALE_REVISION, "the workflow is not checked")
+        if (
+            stored.state not in _SWITCHABLE
+        ):  # the store's table: off and stale come on with the code
+            raise PaError(ErrorCategory.STALE_REVISION, "the workflow cannot be switched on")
         done = StoreLifecycle(workflows, AwfIndex(self._store, workflows, self._clock)).activate(
             ctx, stored, ActivationVia.OWNER_CODE, expected_hash=offer.content_hash
         )
