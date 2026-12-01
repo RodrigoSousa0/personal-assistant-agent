@@ -1138,6 +1138,78 @@ async def test_14_an_action_with_an_erased_payload_stays_unknown_is_never_dispat
     assert len(calendar._writes) == writes  # pyright: ignore[reportPrivateUsage]
 
 
+def _make_closable_by_calendar_receipt(db: Path) -> None:
+    """The fixture obligation is a trip, whose closure is a booking; a meeting closes on the
+    calendar read-back, which is what a move receipt proves."""
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("UPDATE obligations SET closure = 'calendar_readback'")
+        conn.commit()
+
+
+def _obligation_row(db: Path) -> sqlite3.Row:
+    with closing(sqlite3.connect(db)) as conn:
+        conn.row_factory = sqlite3.Row
+        return conn.execute("SELECT state, revision, receipt_id FROM obligations").fetchone()
+
+
+@pytest.mark.anyio
+async def test_audit4_a_write_confirmed_by_reconcile_closes_its_task_on_the_receipt(
+    tmp_path: Path,
+) -> None:
+    rig, (action_id, _calendar) = _reconcile_world(tmp_path, 0)
+    _make_closable_by_calendar_receipt(rig.db)
+    assert _obligation_row(rig.db)["state"] == "active"
+    async with running(rig.supervisor(OWNER)) as sup:
+        sup._reconcile_unknown()  # pyright: ignore[reportPrivateUsage]
+        assert action_state(sup.store, action_id) == "confirmed"
+    with closing(sqlite3.connect(rig.db)) as conn:
+        (receipt_id,) = conn.execute(
+            "SELECT receipt_id FROM action_receipts WHERE phase = 'domain_completed'"
+        ).fetchone()
+    closed = _obligation_row(rig.db)
+    assert (closed["state"], closed["receipt_id"]) == ("closed", receipt_id)
+
+
+@pytest.mark.anyio
+async def test_audit4_a_reconcile_that_finds_nothing_does_not_close(tmp_path: Path) -> None:
+    rig, (action_id, _calendar) = _reconcile_world(tmp_path, 0, lost_create=False)
+    _make_closable_by_calendar_receipt(rig.db)
+    async with running(rig.supervisor(OWNER)) as sup:
+        sup._reconcile_unknown()  # pyright: ignore[reportPrivateUsage]
+        assert action_state(sup.store, action_id) == "unknown"
+    assert _obligation_row(rig.db)["state"] == "active"
+
+
+@pytest.mark.anyio
+async def test_audit4_a_known_not_sent_action_is_not_closed_by_the_helper(tmp_path: Path) -> None:
+    """The helper itself refuses anything but a confirmed action, so a reconcile cannot close."""
+    from pa.ops.prepare import close_obligation_on_tap
+
+    rig, (action_id, _calendar) = _reconcile_world(tmp_path, 0, lost_create=False)
+    _make_closable_by_calendar_receipt(rig.db)
+    with closing(sqlite3.connect(rig.db)) as conn:
+        conn.execute("UPDATE actions SET state = 'known_not_sent' WHERE state = 'unknown'")
+        conn.commit()
+    async with running(rig.supervisor(OWNER)) as sup:
+        assert not close_obligation_on_tap(sup.ctx, sup.store, action_id, rig.vt.clock.now())
+    assert _obligation_row(rig.db)["state"] == "active"
+
+
+@pytest.mark.anyio
+async def test_audit4_a_revised_obligation_is_not_closed_by_a_late_reconcile(
+    tmp_path: Path,
+) -> None:
+    rig, (action_id, _calendar) = _reconcile_world(tmp_path, 0)
+    _make_closable_by_calendar_receipt(rig.db)
+    with closing(sqlite3.connect(rig.db)) as conn:  # the plan changed: a new revision
+        conn.execute("UPDATE obligations SET revision = revision + 1")
+        conn.commit()
+    async with running(rig.supervisor(OWNER)) as sup:
+        sup._reconcile_unknown()  # pyright: ignore[reportPrivateUsage]
+        assert action_state(sup.store, action_id) == "confirmed"  # the write did happen
+    assert _obligation_row(rig.db)["state"] == "active"
+
+
 def test_13_the_status_reply_names_the_two_counts(rig: Rig) -> None:
     _unknown_notices(rig.w, 2)
     rig.say(1, "/status")

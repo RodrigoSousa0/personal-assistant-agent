@@ -190,6 +190,7 @@ from pa.ops.paths import DB_FILE_NAME, RUN_ACTIVE_MESSAGE, InstanceBusy, databas
 from pa.ops.prepare import (
     PrepareDeps,
     PrepareState,
+    close_obligation_on_tap,
     dispatch_approved,
     prepare_next,
 )
@@ -3674,6 +3675,10 @@ class Supervisor:
                 confirmed = False
             if confirmed:
                 self._reconcile_at.pop(action_id, None)
+                # The write is now verified, so its task closes as after a confirmed dispatch.
+                # The helper re-checks state, pinned revision and receipt; no task, no-op.
+                with contextlib.suppress(PaError):
+                    close_obligation_on_tap(ctx, store, ActionId(action_id), now)
             else:
                 delay = RECONCILE_FIRST_DELAY_S if due is None else min(RECONCILE_CAP_S, due[1] * 2)
                 self._reconcile_at[action_id] = (now + timedelta(seconds=delay), delay)
