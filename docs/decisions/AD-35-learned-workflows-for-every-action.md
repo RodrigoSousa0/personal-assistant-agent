@@ -5,7 +5,10 @@
   precedence over earlier sections where they differ. **Design adopted by Rodrigo on 30 November
   2026 as recommended:** Q1 as revised in section 11.1, Q2 (a draft from the first occurrence) and
   Q3 changed by Rodrigo the same day: **everything is built before the 6 December delivery**
-  (section 11.8). Not implemented yet.
+  (section 11.8). **Built 30 November to 1 December 2026** as D7.6a, D7.6b, D7.6c (with D7.6d
+  folded in), D7.6e and the wiring D7.6w, each reviewed with a security pass, offline-tested and
+  checked on the local model; released in v2.0.0 (`docs/release-v2.md`). The fix-draft path of
+  D7.6e and the correction from an undone confirmed write are not live yet (traceability gaps).
 - **Owner request (Rodrigo, 18 Nov 2026):** "Learned workflows should not be just for websites
   but for every type of action the user requests. John should create a workflow for every new
   action the user requests, like find this, do that etc." and "Compare with hermes, do more

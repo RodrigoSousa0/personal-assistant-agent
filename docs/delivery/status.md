@@ -280,6 +280,45 @@ changes.
 - **In progress, not reviewed:** tasks v2 and the agent changes (AD-37 draft on branch
   `contract/tasks-v2`, stopped part-way on 24 Nov).
 
+## v2.0.0 — 1 December 2026 (branch `integration/teacher-improvements`, merged into `main` locally)
+
+Owner instructions (Rodrigo): 30 Nov "Everything needs to be built before the 6th of december",
+"finish ad-35 today"; 1 Dec "I want a version 2 of the app in the main checkout with all the
+teacher improvements and workflows ready before friday", "keep H2b" and "no need to overcomplicate
+it". Release notes: [../release-v2.md](../release-v2.md).
+
+- **What it adds since v1.1.0:** the AD-38 wave (H0 to H6, APP-5 to APP-7, DR1a to DR1d), AD-35 in
+  full (D7.6a, D7.6b, D7.6c with D7.6d, D7.6e, the wiring D7.6w), H2b+H3, and PREP-1. Every slice
+  was briefed, built by a Sonnet implementer in its own worktree, reviewed in three layers (and a
+  security pass where AD-38 or the brief asked), merged with `--no-ff` and gated in six shards.
+- **Found on the real model during the release and fixed:** the Christmas preparation never ran
+  since `deef6bc` (DR1d), found by a GPU bisect from v1.1.0; the specialist's malformed calendar
+  window ended the preparation, and a read tool's bad arguments are now a repair (PREP-1, 3 of 3
+  on the real model). The learned `workflow` tool was refused because the local model copied the
+  pack signature into its name (0 of 3, then 10 of 10). Three wiring defects stopped every real
+  learned workflow at its check (D7.6w). The chooser picked one of two identical lines.
+- **Gate on `d4f78b6`** (the last commit that changes code): `ruff` clean, `format` clean,
+  `pyright` 0 errors, pytest 16,609 passed, 163 skipped, 2 failed: the two timing-sensitive
+  browser tests that fail under parallel load in every gate of this wave and pass alone. Hosted CI
+  was not run (nothing is pushed).
+- **Local model on `d4f78b6`** (`pa-qwen3.5-4b:8k`, `a2a264674625`), run alone: 45 of 46 after
+  two Ollama hiccups passed on two re-runs each; `test_doctor_passes_with_model_loaded` fails only
+  because the owner's real database awaits its migration-042 upgrade. Earlier runs the same night
+  met the CUDA "illegal memory access" fault twice; a model reload cleared it each time.
+- **Development evaluation**, published for `d4f78b6` on 1 Dec (48 runs): C0 detection precision
+  3/5, primary recall 3/8, no-action correctness 4/4, policy-valid success 0/8. A second run of
+  the same commit gave C0 3/8 and B0, B1 4/8 recall, five families changing outcome: one family
+  is 12.5 points of recall. The first run is the one published, as decided before scoring.
+- **Main checkout:** its uncommitted copies of 18-25 Nov documents (12 older versions, 4 identical,
+  the v1.1 PDF kept) were backed up to the session scratchpad and reset on Rodrigo's instruction
+  ("Back up, then reset") before the merge.
+- **Owner-run steps, none done:** the first `john run` on the real database (the 042 upgrade);
+  the live checks with real accounts; Andrei's review of the app screens; whether `/stop` joins
+  the Telegram menu.
+- **Follow-ups named:** anchor the specialist's date (a measured prompt change); the AD-35
+  fix-draft path and the correction signal; a real-model runner for the workflow families; the two
+  flaky browser tests and the c14 confirmation race under load.
+
 ## v1.1.0 — 16 November 2026 (branch `slice/d1.7-hosted-inference`, merged into `main` locally)
 
 Owner instructions (Rodrigo): 15 Nov "Add the option for the user to use a claude api instead of

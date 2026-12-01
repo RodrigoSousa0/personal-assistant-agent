@@ -1420,7 +1420,7 @@ gap = "Andrei's John Studio design and mechanics adapted into the React app (AD-
 
 [tasks."D7.6a"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"
-status = "partial"
+status = "fixture_done"
 code = [
     "src/pa/core/action_workflows.py",
     "src/pa/db/migrations/042_action_workflows.sql",
@@ -1444,7 +1444,7 @@ gap = "Built: records, migration 042 with erasure triggers and reach, store and 
 
 [tasks."D7.6b"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"
-status = "partial"
+status = "fixture_done"
 code = [
     "src/pa/action_workflows/tracing.py",
     "src/pa/action_workflows/trace_hooks.py",
@@ -1466,7 +1466,7 @@ gap = "Built and tested offline (the local namer and labeller test is written, n
 
 [tasks."D7.6c"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"
-status = "partial"
+status = "fixture_done"
 code = [
     "src/pa/action_workflows/runner.py",
     "src/pa/action_workflows/invoker.py",
@@ -1499,7 +1499,7 @@ gap = "Built and tested offline on fixtures: the code-owned runner for call, pic
 
 [tasks."D7.6w"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"
-status = "partial"
+status = "fixture_done"
 code = [
     "src/pa/ops/awf_wiring.py",
     "src/pa/action_workflows/traces.py",
@@ -1519,13 +1519,15 @@ tests = [
 gap = "Wired in pa.app and pa.ops.runtime (personal mode only): the real StepRunner, a late-bound check index (CheckingIndex holds the chat environment, bound after the chat parts exist), HeldOffers over the one SkillUndos the desk and the Telegram tap handler share, and a notifier adapter (Telegram and a terminal turn on the open Telegram channel, the app through its held item). Tested offline end to end from a real owner turn: the check pass really runs, a reads workflow switches on with a held Undo, runs in the next turn and is undone through the desk; a changes workflow stays checked, is refused for a tap and comes on for a spent app code. Three defects between D7.6b and D7.6c, found by the end-to-end tests (their fixtures hand-build traces) and fixed here: a drafted trace now keeps its argument values until the check decides its draft (then ActionTraceStore.blank), the check reads the tracer's own Z@Zone time text, and the tracer sets chosen_id on the read a pick came from. Both end-to-end tests now run the real draft pass and check with no trace patching. /workflows is wired: the Telegram loop (open_telegram_channel, build_telegram_channel, OwnerChannelLoop) and the supervisor's local channels (CommandRunner, LocalOwnerChannel) take the WorkflowCommands over the wired lifecycle, index and desk-backed offers; the standalone terminal (john without pa run) keeps the null ones. Open: a terminal turn has no notice sink of its own, so its notice goes to Telegram when a channel is open and otherwise only /workflows shows it; the Telegram tap itself is not exercised end to end here (the desk path is); a real GPU run of the wired app is the integration owner's"
 
 [tasks."D7.6d"]
+code = ["src/pa/action_workflows/runner.py", "src/pa/action_workflows/invoker.py", "src/pa/action_workflows/check.py"]
+tests = ["tests/integration/test_action_check.py", "tests/integration/test_action_run_changes.py", "tests/integration/test_action_activation.py"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"
-status = "not_started"
-gap = "Before the 6 Dec delivery (Rodrigo, 30 Nov; AD-35 section 11.8; section 11 updates the design for H1b holds and the S2 code, the full chat schema budget, the H5a erasure reach and the three interfaces). AD-35 phase 2 (changes): change steps through exactly the direct tool paths (calendar_create, calendar_move, calendar_delete, task_create, task_update): direct only inside an authenticated owner chat turn, confirmation after third-party text or for a delete with guests, per-step limits, ActionProposal and receipt, unknown stops the run with no retry; the one-tap switch-on bound to (name, version, content_hash); never run from the idle loop, a schedule or the worker"
+status = "fixture_done"
+gap = "Merged into D7.6c (its run, check and change steps were built there, 30 Nov 2026). Before the 6 Dec delivery (Rodrigo, 30 Nov; AD-35 section 11.8; section 11 updates the design for H1b holds and the S2 code, the full chat schema budget, the H5a erasure reach and the three interfaces). AD-35 phase 2 (changes): change steps through exactly the direct tool paths (calendar_create, calendar_move, calendar_delete, task_create, task_update): direct only inside an authenticated owner chat turn, confirmation after third-party text or for a delete with guests, per-step limits, ActionProposal and receipt, unknown stops the run with no retry; the one-tap switch-on bound to (name, version, content_hash); never run from the idle loop, a schedule or the worker"
 
 [tasks."D7.6e"]
 decision = "docs/decisions/AD-35-learned-workflows-for-every-action.md"
-status = "partial"
+status = "fixture_done"
 code = [
     "src/pa/action_workflows/signals.py",
     "src/pa/action_workflows/review.py",
