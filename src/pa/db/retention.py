@@ -256,6 +256,16 @@ class DroppedText:
     sender: str | None
 
 
+def _release_text(conn: sqlite3.Connection, ctx: TrustedContext, event_id: str) -> None:
+    """The event no longer owns its text. A later message with the same words stores the body
+    again, and without this mark the old event would read it, search it and have it re-chunked
+    (audit finding 5)."""
+    conn.execute(
+        "UPDATE source_events SET body_ref = 'dropped' WHERE owner_id = ? AND event_id = ?",
+        (ctx.owner_id, event_id),
+    )
+
+
 def drop_processed_bodies(
     store: Store,
     ctx: TrustedContext,
@@ -306,6 +316,7 @@ def drop_processed_bodies(
                 " JOIN source_bodies b ON b.owner_id = e.owner_id"
                 " AND b.content_hash = e.content_hash"
                 " WHERE e.owner_id = ? AND k.provider = ? AND e.retention = ?"
+                " AND e.body_ref IS NOT 'dropped'"  # a dropped text is not due again
                 f" AND {skip_staged} AND e.observed_at <= ?"
                 f" AND {triaged} AND {chunked}"
                 " ORDER BY e.seq",
@@ -336,6 +347,7 @@ def drop_processed_bodies(
                     " JOIN source_bodies b ON b.owner_id = e.owner_id"
                     " AND b.content_hash = e.content_hash"
                     " WHERE e.owner_id = ? AND k.provider = ? AND e.retention = ?"
+                    " AND e.body_ref IS NOT 'dropped'"
                     f" AND {skip_staged} AND e.resource_id IN ({marks})"
                     " ORDER BY e.seq",
                     (
@@ -355,6 +367,7 @@ def drop_processed_bodies(
                 " AND corpus = 'personal'",
                 (ctx.owner_id, event_id),
             )
+            _release_text(conn, ctx, event_id)
         events = bodies = 0
         for digest, ready in due.items():
             if events >= limit:
@@ -363,7 +376,7 @@ def drop_processed_bodies(
                 row["event_id"]
                 for row in conn.execute(
                     "SELECT event_id FROM source_events WHERE owner_id = ? AND content_hash = ?"
-                    " AND retention = ?",
+                    " AND retention = ? AND body_ref IS NOT 'dropped'",
                     (ctx.owner_id, digest, RetentionState.RETAINED.value),
                 )
             }
@@ -374,6 +387,8 @@ def drop_processed_bodies(
                 (ctx.owner_id, digest),
             ).rowcount
             events += len(ready)
+            for event_id in ready:
+                _release_text(conn, ctx, event_id)
             for event_id in ready & chunk_drop:
                 # The raw words of a chat message are not memory: their chunks go (the FTS rows by
                 # trigger, the vectors by cascade). A copy staged by a sync batch that is over
@@ -411,7 +426,8 @@ def dropped_text_notes(
                 "SELECT e.* FROM source_events e LEFT JOIN source_bodies b"  # noqa: S608 - placeholders only
                 " ON b.owner_id = e.owner_id AND b.content_hash = e.content_hash"
                 f" WHERE e.owner_id = ? AND e.event_id IN ({marks}) AND e.retention = ?"
-                " AND e.event_kind <> 'delete' AND b.content_hash IS NULL",
+                " AND e.event_kind <> 'delete'"
+                " AND (b.content_hash IS NULL OR e.body_ref IS 'dropped')",
                 (ctx.owner_id, *batch, RetentionState.RETAINED.value),
             ):
                 event = event_from_row(row)
@@ -450,7 +466,7 @@ def provider_object_group(
 # Placeholders: owner, content hash, retained value (the erasure binds them in that order).
 UNSHARED_BODY = (
     "NOT EXISTS (SELECT 1 FROM source_events WHERE owner_id = ?"
-    " AND content_hash = ? AND retention = ?)"
+    " AND content_hash = ? AND retention = ? AND body_ref IS NOT 'dropped')"
 )
 
 
@@ -467,7 +483,7 @@ def retained_sharers(
         marks = ", ".join("?" for _ in batch)
         for row in conn.execute(
             "SELECT content_hash, event_id FROM source_events WHERE owner_id = ?"  # noqa: S608 - placeholders only
-            f" AND retention = ? AND content_hash IN ({marks})",
+            f" AND retention = ? AND body_ref IS NOT 'dropped' AND content_hash IN ({marks})",
             (ctx.owner_id, RetentionState.RETAINED.value, *batch),
         ):
             found.setdefault(row["content_hash"], set()).add(row["event_id"])

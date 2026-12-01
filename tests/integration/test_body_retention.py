@@ -687,3 +687,59 @@ def test_a_text_shared_by_more_messages_than_the_limit_is_still_dropped(w: MemWo
 
     assert report.bodies == 1 and report.events == 600  # all sharers go together
     assert _bodies_left(w, oks) == 0
+
+
+def _count(w: MemWorld, sql: str, *args: object) -> int:
+    with w.store.db.reader() as conn:
+        return conn.execute(sql, args).fetchone()[0]
+
+
+def test_a_dropped_text_stays_gone_when_a_new_message_brings_the_same_words(w: MemWorld) -> None:
+    """The body is stored once per text: a new message with the same words stores it again,
+    and the old, dropped message must not read, search or re-chunk it (audit finding 5)."""
+    old = w.message("Voo para Lisboa dia 23 qwx7marker", at=T0, key="old")
+    now = T0 + WEEK + timedelta(hours=1)
+    triage(w, now)
+    chunk(w)
+    rules = {"chat_fixture": BodyRule(7, drop_chunks=True)}
+    assert drop_processed_bodies(w.store, w.ctx, now, rules).bodies == 1
+    assert search(w, "qwx7marker") == []
+
+    new = w.message("Voo para Lisboa dia 23 qwx7marker", at=now, key="new")
+    chunk_all(w)
+
+    assert has_body(w, new) and not has_body(w, old)  # the old message does not own the text
+    assert dropped_text_notes(w.store, w.ctx, [old, new]).keys() == {old}
+    assert _count(w, "SELECT COUNT(*) FROM retrieval_chunks WHERE event_id = ?", str(old)) == 0
+    assert _count(w, "SELECT COUNT(*) FROM retrieval_chunks WHERE event_id = ?", str(new)) > 0
+    assert _count(w, "SELECT COUNT(*) FROM retrieval_documents") == 1  # only the new message
+    # Dropping the new one removes the shared body although the old one still "shares" the hash.
+    triage(w, now + 2 * WEEK)
+    chunk_all(w)
+    assert drop_processed_bodies(w.store, w.ctx, now + 2 * WEEK, rules).bodies == 1
+    assert _count(w, "SELECT COUNT(*) FROM source_bodies") == 0
+
+
+def test_an_excluded_chats_chunks_are_not_rebuilt_on_the_next_pass(w: MemWorld) -> None:
+    excluded_one = w.message("ok", at=T0, key="a")
+    other = w.message("ok", at=T0, key="b")  # same words, another chat, not due yet
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE source_events SET resource_id = 'other_chat' WHERE event_id = ?", (str(other),)
+        )
+    now = T0 + timedelta(hours=2)
+    triage(w, now)
+    chunk_all(w)
+    assert _count(w, "SELECT COUNT(*) FROM retrieval_chunks") == 2
+
+    report = drop_processed_bodies(
+        w.store, w.ctx, now, chat_rule(), excluded={"chat_fixture": frozenset({CHAT})}
+    )
+    chunk_all(w)  # the catch-up the supervisor runs
+
+    assert report.bodies == 0 and has_body(w, other)  # the other chat's text is not due
+    assert (
+        _count(w, "SELECT COUNT(*) FROM retrieval_chunks WHERE event_id = ?", str(excluded_one))
+        == 0
+    )
+    assert _count(w, "SELECT COUNT(*) FROM retrieval_chunks WHERE event_id = ?", str(other)) == 1
