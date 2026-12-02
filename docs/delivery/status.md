@@ -360,6 +360,23 @@ it". Release notes: [../release-v2.md](../release-v2.md).
 - **Gate on `b2d7b6f`:** `ruff` clean, `format` clean, `pyright` 0 errors, pytest in six shards 16,699 passed, 165
   skipped, 0 failed (none of the load-flaky tests failed this time). App: `tsc` clean, Vitest 309 of 309, build current (16 files).
   Hosted CI's new app job is untested until a push.
+- **Fourth audit: whole repo at `d9a5a57`, then findings 1-16 fixed** (Rodrigo: the ponytail
+  audit, "compare it with hermes, instinct ai and other similair architectures", then "Fix 1-16").
+  Six read-only area audits; every finding was checked against the code before it was reported,
+  and one (the trusted sites a connection forget removes) was dropped because the forget preview
+  shows it. Brief: [../slices/audit4-ponytail-findings.md](../slices/audit4-ponytail-findings.md).
+  Four Sonnet branches with disjoint files, each diff read before merge:
+  - I `e2a789b`: Gmail, WhatsApp and Calendar rebuilds, the triage queue, the blank plain part.
+    The Calendar rebuild keeps the first events in listing order, not the newest; a gap row
+    records the cut.
+  - M `fd8b28f`: migration 045, the owner chat forget in one batch.
+  - O `d394733`: briefing and status, uninstall, the expired-approval notice. The orchestrator
+    added the app's "+N more" in `cb86834`.
+  - K `9e8a742`. Item 5 keeps an `unknown` delete linked across turns, so it is never resent;
+    only a provably unsent delete gets a fresh key per turn.
+- **Gate on `9e8a742`:** `ruff`, `format`, `pyright` clean; pytest 16,721 passed, 166 skipped, 5
+  failed, all tests corrected in `59055b1` and passing (the recovery breaker invariant, three
+  wiring tests). App Vitest 310 of 310.
 - **Main checkout:** its uncommitted copies of 18-25 Nov documents (12 older versions, 4 identical,
   the v1.1 PDF kept) were backed up to the session scratchpad and reset on Rodrigo's instruction
   ("Back up, then reset") before the merge.
