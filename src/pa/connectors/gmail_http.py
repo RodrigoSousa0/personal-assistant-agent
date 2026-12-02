@@ -215,7 +215,9 @@ def extract_text(payload: JsonObject) -> str:
         if text is None:
             continue
         if mime.lower().startswith("text/plain"):
-            plain.append(text)
+            # A blank plain part (a lone newline some senders add) must not hide the HTML body.
+            if text.strip():
+                plain.append(text)
         elif mime.lower().startswith("text/html"):
             converter = _TextFromHtml()
             converter.feed(text)

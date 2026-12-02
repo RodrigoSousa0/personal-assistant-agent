@@ -315,6 +315,19 @@ async def test_get_message_honours_a_declared_charset() -> None:
     assert (await api.get_message("m1")).body == "café"
 
 
+async def test_a_blank_plain_part_does_not_hide_the_html_body() -> None:
+    payload = {
+        "mimeType": "multipart/alternative",
+        "headers": [],
+        "parts": [
+            {"mimeType": "text/plain", "body": {"data": b64(" \r\n\n ")}},
+            {"mimeType": "text/html", "body": {"data": b64("<p>Real HTML body</p>")}},
+        ],
+    }
+    api, _, _ = gmail_api(lambda r: httpx.Response(200, json=message_json(payload=payload)))
+    assert "Real HTML body" in (await api.get_message("m1")).body
+
+
 async def test_get_message_falls_back_to_stripped_html() -> None:
     html = (
         "<html><head><style>p{color:red}</style><script>var x='SCRIPT-TEXT'</script></head>"
