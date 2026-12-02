@@ -564,6 +564,17 @@ class DeletionManifest:
         items = self.event_items(owner_id, connection_id, provider_id, revision)
         return self._append(items, now) > 0
 
+    def record_events_erased(
+        self,
+        owner_id: str,
+        revisions: Sequence[tuple[str, str, str]],
+        now: datetime,
+    ) -> int:
+        """`record_event_erased` for many `(connection_id, provider_id, revision)` at once: one
+        locked append for the whole erasure of a chat. Returns the lines written."""
+        items = [item for revision in revisions for item in self.event_items(owner_id, *revision)]
+        return self._append(items, now)
+
     def event_items(
         self, owner_id: str, connection_id: str, provider_id: str, revision: str
     ) -> list[tuple[EntryKind, str]]:

@@ -567,6 +567,40 @@ async def test_erasing_a_chat_removes_bodies_chunks_facts_digest_and_obligation_
     assert erase_chat(w.store, w.ctx, SRC, CHAT) == 0  # repeating is harmless
 
 
+def test_audit3_18_a_many_message_chat_is_one_transaction_one_checkpoint_one_append(
+    w: MemWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forgetting a long chat scrubs it in one transaction, checkpoints once, and appends its
+    manifest lines in one locked write; the scrub is still repeatable."""
+    from pa.ops.deletion_manifest import DeletionManifest
+
+    manifest = DeletionManifest(tmp_path / "w.manifest", bytes.fromhex("33" * 32))
+    w.store.deletion_manifest = manifest
+    for i in range(25):
+        w.message(f"message number {i} {MARKER}", at=T0 + timedelta(seconds=i))
+    calls = {"transactions": 0, "checkpoints": 0, "appends": 0}
+    for owner, name, key in (
+        (w.store.writer, "transaction", "transactions"),
+        (w.store.writer, "checkpoint", "checkpoints"),
+        (manifest, "_append", "appends"),
+    ):
+        real = getattr(owner, name)
+
+        def counted(*a: Any, _real: Any = real, _key: str = key, **k: Any) -> Any:
+            calls[_key] += 1
+            return _real(*a, **k)
+
+        monkeypatch.setattr(owner, name, counted)
+
+    assert erase_chat(w.store, w.ctx, SRC, CHAT) == 25
+
+    assert calls == {"transactions": 1, "checkpoints": 1, "appends": 1}
+    assert derived(w)["bodies"] == 0
+    assert all(manifest.has_event(w.ctx.owner_id, SRC, f"msg_m{i}", "1") for i in range(1, 26))
+    assert erase_chat(w.store, w.ctx, SRC, CHAT) == 0  # repeating: nothing left, nothing written
+    assert calls == {"transactions": 1, "checkpoints": 1, "appends": 1}
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("erased_chat", [CHAT, "chat_other"])
 async def test_two_windows_with_the_same_plan_give_one_item_and_erasing_either_source_removes_it(
