@@ -149,11 +149,33 @@ jobs:
           got=$(for k in 1 2 3; do uv run --no-sync python scripts/ci.py shard tests/integration $k 3; done | tr ' ' '\n' | sort)
           [ "$all" = "$got" ] || { echo "shards do not cover the files exactly once"; exit 1; }
 
+  app:
+    name: app (typecheck, tests, build check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # package.json declares no engines and there is no .nvmrc: the current LTS.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run check-build
+
   # One stable check name to require in branch protection, whatever the matrix contains.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [plan, checks, hygiene]
+    needs: [plan, checks, hygiene, app]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
