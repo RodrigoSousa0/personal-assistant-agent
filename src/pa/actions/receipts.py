@@ -51,8 +51,6 @@ def _calendar_readback(
         want_start = _argument_time(payload, "start")
         want_end = _argument_time(payload, "end")
         found = adapter.readback(str(event_id))
-    except PaError:
-        raise
     except Exception as exc:  # any read-back failure means the move is unverified
         raise PaError(ErrorCategory.VERIFIER_FAILED, "the event could not be read back") from exc
     if found is None or found.start != want_start or found.end != want_end:
