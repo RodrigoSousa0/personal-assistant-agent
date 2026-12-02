@@ -57,7 +57,7 @@ def test_a_proper_batch_publishes_the_provenance_it_recorded(
     code, printed = _publish(capsys, publishable_runs, target)
     assert code == 0, printed  # no --commit, --model or --model-digest: all from the batch
     published = json.loads(target.read_text(encoding="utf-8"))
-    assert (published["commit"], published["model"]) == (COMMIT, MODEL)
+    assert (published["commit"], published["model"]) == (COMMIT[:7], MODEL)
     # Short forms in the committed file; the run record keeps the full digest.
     assert published["model_digest"] == short_digest(DIGEST)
 

@@ -218,7 +218,7 @@ def test_c1_publish_writes_exactly_the_documented_fields_and_the_scored_numbers(
     published = _good(publishable_runs, tmp_path / "published" / "development.json", capsys)
 
     assert set(published) == REPORT_KEYS
-    assert published["schema_version"] == 1 and published["commit"] == COMMIT
+    assert published["schema_version"] == 1 and published["commit"] == COMMIT[:7]
     assert published["model"] == MODEL and published["model_digest"] == short_digest(DIGEST)
     assert published["runs"] == 32 and published["run_date"] == RUN_DATE
     by_name = {c["condition"]: c for c in published["conditions"]}
