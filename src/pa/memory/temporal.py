@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from pa.core.clock import ensure_utc
@@ -17,6 +17,19 @@ def last_day(window: TimeWindow) -> date | None:
     if window.start_day is not None and window.end_day is not None:
         return max(window.start_day, window.end_day - timedelta(days=1))
     return window.start_day or window.end_day
+
+
+def due_sort_key(window: TimeWindow, created_at: datetime) -> tuple[int, str]:
+    """Soonest first, undated last: an instant, else the last day of a day window. Ordering by
+    the ISO text avoids arithmetic on a date that may be absurd. `created_at` is the tie-break
+    only for an instant-less, day-less window, so an undated task keeps its creation order."""
+    instant = window.end or window.start
+    if instant is not None:
+        return (0, instant.astimezone(UTC).isoformat())
+    day = last_day(window)
+    if day is not None:
+        return (0, f"{day}T")
+    return (1, created_at.astimezone(UTC).isoformat())
 
 
 def uncertain_window(window: TimeWindow) -> bool:
