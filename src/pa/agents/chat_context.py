@@ -116,6 +116,7 @@ from pa.skills.registry import SkillRegistry
 # a skill read. It was 2,400 with a 400-token template; real packs measured about 1,000.
 PACK_BUDGET = 2_250
 MIN_TOOL_RESULT_ROOM = 1_000
+CORE_SCHEMA_TOKENS = 2_000  # the ceiling the core tool schemas are held to (test_chat_budgets)
 DATE_TABLE_DAYS = 14
 AGENDA_DAYS = 7
 MAX_AGENDA_LINES = 14
@@ -485,6 +486,7 @@ class ChatContextReader:
         exclude_events: Sequence[str] = (),
         message_event: EventId | None = None,
         language: str | None = None,
+        budget: int | None = None,
     ) -> Pack:
         """Read the store and render the pack. Sets `state.tainted` when it renders third-party
         text, adopts the aliases of the last live replies, and records the refs it rendered."""
@@ -524,7 +526,8 @@ class ChatContextReader:
         # The one fence around everything (the marker is random per turn) costs a few tokens.
         frame = self._count(fenced(marker, "context", []) + "\n")
         # Whole sections go from the bottom of the priority list until the pack fits.
-        while keep and sum(s.tokens for s in keep) + frame > self._budget:
+        limit = self._budget if budget is None else min(self._budget, budget)
+        while keep and sum(s.tokens for s in keep) + frame > limit:
             last = keep.pop()
             dropped.append(last.name)
         kept_names = {s.name for s in keep}

@@ -149,6 +149,9 @@ class TurnState:
     # Tokens of the schemas of the programs' tools revealed this turn (D11.7f); the answer of a
     # program is clipped to what they leave of the shared room.
     mcp_schema_tokens: int = 0
+    # Input tokens the request has left after the template, the core schemas, the pack and the
+    # owner's message (set by the chat agent); a program's answer is clipped to what is left.
+    result_room: int = 2_000
     # alias -> real ref, for refs the owner's last live replies supplied (provenance of "delete it")
     earlier: set[str] = field(default_factory=set)
     # Personal data reached the model this turn (the pack rendered the owner's file, notes,
