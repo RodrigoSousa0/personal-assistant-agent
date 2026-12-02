@@ -253,6 +253,27 @@ def check_schema(db_path: Path | None) -> Check | None:
     return Check("database upgrade", Status.OK, "the database is up to date")
 
 
+def check_backups(settings: Settings) -> Check:
+    """Can John AI take the backup an upgrade needs (the folder is outside the repository and
+    writable) and is the newest sidecar readable? `UPDATE_BACKUP_TEXT` sends the owner here."""
+    from pa.ops.backup import BackupRecord, ensure_outside_repository, list_backups, sidecar_path
+
+    try:
+        folder = ensure_outside_repository(settings.data_dir / "backups")
+        folder.mkdir(parents=True, exist_ok=True)
+        probe = folder / ".doctor-write-test"
+        probe.write_bytes(b"x")
+        probe.unlink()
+        found = list_backups(folder)
+        if found:
+            BackupRecord.from_json(sidecar_path(found[-1]).read_text(encoding="utf-8"))
+    except PaError as exc:
+        return Check("backups", Status.FAIL, exc.failure.message)
+    except (OSError, ValueError) as exc:
+        return Check("backups", Status.FAIL, f"the backups folder cannot be used ({exc})")
+    return Check("backups", Status.OK, f"{len(found)} backup(s); the folder is writable")
+
+
 LOCAL_OWNER_FIX = (
     "John AI cannot change that row itself. Stop `john run`, restore the database from the latest "
     "backup, and the row is made again at the next question."
@@ -885,6 +906,7 @@ def run_checks(
             checks.append(schema)
         checks.extend(check_fts(db_path, fix=fix))
         checks.append(check_local_owner(db_path))
+        checks.append(check_backups(settings))
         mcp = check_mcp_servers(db_path)
         if mcp is not None:
             checks.append(mcp)

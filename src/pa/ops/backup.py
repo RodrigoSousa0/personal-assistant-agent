@@ -405,7 +405,7 @@ def _newest_backup_covers(store: Store, dest: Path) -> bool:
         live = [store.db.path, store.db.path.with_name(store.db.path.name + "-wal")]
         written = max(p.stat().st_mtime_ns for p in live if p.exists())
         copied = newest.stat().st_mtime_ns
-    except (OSError, ValueError, sqlite3.Error, KeyError):
+    except (OSError, ValueError, sqlite3.Error, KeyError, PaError):
         return False
     return (
         record.schema_version == version
@@ -591,14 +591,17 @@ def _clear_sibling(path: Path) -> None:
         candidate.unlink(missing_ok=True)
 
 
-def _reconcile_live_database(db_path: Path, manifest: DeletionManifest, now: datetime) -> None:
+def _reconcile_live_database(
+    db_path: Path, manifest: DeletionManifest, now: datetime, safety_dir: Path
+) -> None:
     """Record into the manifest whatever the live database has erased and the manifest lacks.
 
     A process that ran without the manifest (or crashed before appending) leaves erasures that
     only the live database knows; replacing it would delete the only record. This opens the
     file directly rather than through `open_store`, which would run the identity check and could
     change the live database recovery state. A live database that cannot be read stops the
-    restore: skipping would silently risk exactly that loss."""
+    restore: skipping would silently risk exactly that loss. The database about to be replaced is
+    then backed up into `safety_dir`, so a wrong restore can be undone."""
     try:
         if not db_path.is_file() or db_path.stat().st_size == 0:
             return
@@ -622,6 +625,8 @@ def _reconcile_live_database(db_path: Path, manifest: DeletionManifest, now: dat
         ) from None
     try:
         reconcile_manifest(live, manifest, now)
+        # keep=count+1: the default prune could delete the very backup being restored from.
+        create_backup(live, safety_dir, now=now, keep=len(list_backups(safety_dir)) + 1)
     finally:
         live.close()
 
@@ -636,6 +641,7 @@ def restore_backup(
     now: datetime,
     accept_lost_protection: bool = False,
     accept_unauthenticated: bool = False,
+    safety_dir: Path | None = None,
 ) -> RestoreResult:
     """Replace the database at `db_path` with the backup, as a recovery (see module docstring).
 
@@ -663,7 +669,9 @@ def restore_backup(
             # Copy first and check the copy: the file that was verified is the file used.
             shutil.copyfile(backup_db, building)
             verified = _check_file(building, record, manifest, authentication)
-            _reconcile_live_database(db_path, manifest, now)
+            _reconcile_live_database(
+                db_path, manifest, now, safety_dir or db_path.parent / "backups"
+            )
             if manifest.highest_sequence < record.deletion_manifest_sequence:
                 raise _fail(
                     "the deletion manifest is older than the backup, so erasures were lost; "
@@ -798,6 +806,7 @@ def _dispatch(
         now=now,
         accept_lost_protection=args.accept_lost_protection,
         accept_unauthenticated=bool(getattr(args, "accept_unauthenticated", False)),
+        safety_dir=settings.data_dir / "backups",
     )
     emit(
         "restored; instance rotated and recovery entered "

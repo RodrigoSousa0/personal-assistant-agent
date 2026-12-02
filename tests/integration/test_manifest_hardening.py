@@ -19,6 +19,7 @@ import shutil
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -694,14 +695,14 @@ def test_verify_without_the_manifest_key_cannot_authenticate_and_says_so(
     assert any("not authenticated" in warning for warning in verified.warnings)
 
 
-def restore(install: Install, backup: Path, **kwargs: bool) -> RestoreResult:
+def restore(install: Install, backup: Path, **kwargs: Any) -> RestoreResult:
     return restore_backup(
         backup,
         install.db,
         deletion_manifest_path=install.manifest_path,
         secret_store=install.secrets,
         mode=RuntimeMode.FIXTURE,
-        now=NOW,
+        now=NOW + timedelta(seconds=1),  # not the backup's own instant
         **kwargs,
     )
 

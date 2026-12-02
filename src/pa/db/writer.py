@@ -23,8 +23,13 @@ CHECKPOINT_PENDING_FLAG = "wal_checkpoint_pending"
 
 
 class Writer:
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        guard: Callable[[sqlite3.Connection], None] | None = None,
+    ) -> None:
         self._conn = conn
+        self._guard = guard  # raises inside each transaction when the schema moved under us
         self._lock = threading.Lock()
         self._holder: int | None = None  # thread inside a transaction, to detect nesting
         self._closed = False
@@ -39,6 +44,8 @@ class Writer:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
                 try:
+                    if self._guard is not None:
+                        self._guard(self._conn)
                     yield self._conn
                 except BaseException:
                     self._rollback()
