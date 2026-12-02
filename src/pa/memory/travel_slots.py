@@ -112,6 +112,8 @@ def read_slots(store: Store, ctx: TrustedContext, obligation: Obligation) -> Tra
                 " ON s.owner_id = c.owner_id AND s.fact_id = c.fact_id"
                 " WHERE c.owner_id = ? AND c.predicate = ? AND c.erased = 0"
                 " AND c.operation = ? AND c.payload_json IS NOT NULL"
+                " AND NOT EXISTS (SELECT 1 FROM fact_supersessions x"
+                " WHERE x.owner_id = c.owner_id AND x.target_fact_id = c.fact_id)"
                 f" AND s.source_event_id IN ({','.join('?' for _ in events)})"
                 " ORDER BY c.revision DESC LIMIT ?",
                 (ctx.owner_id, predicate, FactOperation.ASSERT.value, *events, _MAX_CANDIDATES),

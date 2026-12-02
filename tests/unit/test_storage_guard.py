@@ -28,6 +28,7 @@ from pa.ops.storage import (
     parse_icacls,
     posix_access_problems,
     require_personal_admission,
+    well_known_account_names,
 )
 
 SECRET_MARKER = "never-in-a-report-5521"  # pragma: allowlist secret
@@ -492,3 +493,35 @@ def test_ensure_private_directory_creates_the_directory_on_windows(tmp_path: Pat
     target = ensure_private_directory(tmp_path / "a" / "data")
     assert target.is_dir()
     assert os.fspath(target) == os.fspath(tmp_path / "a" / "data")
+
+
+def test_localised_system_and_administrators_names_are_accepted_when_given() -> None:
+    listing = (
+        f"{DIRECTORY} AUTORIDADE NT\\SISTEMA:(OI)(CI)(F)\n"
+        "                      BUILTIN\\Administradores:(OI)(CI)(F)\n"
+        f"                      {ME}:(OI)(CI)(F)\n"
+        "\n"
+        "Successfully processed 1 files; Failed processing 0 files\n"
+    )
+    names = ("autoridade nt\\sistema", "builtin\\administradores")
+    assert parse_icacls(listing, DIRECTORY, current_user=ME, always_allowed=names) == ()
+    # Without the injected names the English-only default still flags them.
+    assert len(parse_icacls(listing, DIRECTORY, current_user=ME)) == 2
+
+
+def test_the_probe_passes_the_looked_up_names_to_the_parser() -> None:
+    listing = GOOD_ICACLS.replace("NT AUTHORITY\\SYSTEM", "AUTORIDADE NT\\SISTEMA")
+    probe = IcaclsAccessProbe(
+        runner=lambda _cmd, _env: (0, listing),
+        platform="win32",
+        current_user=ME,
+        well_known=lambda: ("autoridade nt\\sistema",),
+    )
+    assert probe.problems_for(Path(DIRECTORY)) == ()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="SID lookup is Windows only")
+def test_the_real_sid_lookup_names_system_and_administrators() -> None:
+    names = well_known_account_names()
+    assert len(names) > 2  # English fallback plus the two looked-up names
+    assert all(n == n.casefold() and "\\" in n for n in names)

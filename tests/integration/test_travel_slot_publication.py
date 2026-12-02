@@ -40,7 +40,12 @@ from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
 from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
 from pa.ingest.triage_job import process_triage_jobs
-from pa.memory.travel_slots import TravelSlots, read_slots
+from pa.memory.travel_slots import (
+    DESTINATION_PREDICATE,
+    ORIGIN_PREDICATE,
+    TravelSlots,
+    read_slots,
+)
 from pa.obligations.service import ObligationService
 
 OWNER = OwnerId("owner_slots")
@@ -369,3 +374,34 @@ async def test_the_owners_own_later_word_may_move_the_trip(store: Store) -> None
     )
     (trip,) = found
     assert read_slots(store, ctx(), trip).destination == "MAD"
+
+
+@pytest.mark.anyio
+async def test_a_superseded_destination_is_not_read_as_a_slot(store: Store) -> None:
+    """A corrected or retracted fact stays in the log; flight preparation must not use it."""
+    add(store, 1, "Vens passar o Natal a Lisboa?", handle="contact_handle")
+    add(store, 2, "Sim, saio de Brussels, vejo voos amanhã.", handle=HANDLE)
+    close_windows(store)
+    (obligation,) = await triage(
+        store, reply(destination_quote="Lisboa", origin_airport_quote="Brussels")
+    )
+    assert read_slots(store, ctx(), obligation).destination == "LIS"
+    with store.db.reader() as conn:
+        destinations = [
+            r["fact_id"]
+            for r in conn.execute(
+                "SELECT fact_id FROM fact_changes WHERE predicate = ?", (DESTINATION_PREDICATE,)
+            )
+        ]
+        (origin,) = [
+            r["fact_id"]
+            for r in conn.execute(
+                "SELECT fact_id FROM fact_changes WHERE predicate = ?", (ORIGIN_PREDICATE,)
+            )
+        ]
+    with store.writer.transaction() as conn:  # the origin fact stands in for the correction
+        conn.executemany(
+            "INSERT INTO fact_supersessions (owner_id, fact_id, target_fact_id) VALUES (?, ?, ?)",
+            [(OWNER, origin, target) for target in destinations],
+        )
+    assert read_slots(store, ctx(), obligation) == TravelSlots(destination=None, origin="BRU")

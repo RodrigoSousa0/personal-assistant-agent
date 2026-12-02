@@ -1586,3 +1586,20 @@ def test_setup_quotes_a_database_path_that_contains_a_space(tmp_path: Path) -> N
 
     assert code == 0, out
     assert f'--db "{rig.db}"' in out  # copy and paste works in PowerShell
+
+
+def test_the_minimal_replies_setting_is_read_from_the_data_directory_env_from_any_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    elsewhere = tmp_path / "elsewhere"
+    data.mkdir()
+    elsewhere.mkdir()
+    (data / ".env").write_text("PA_TELEGRAM_MINIMAL_REPLIES=true\n", encoding="utf-8")
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.delenv("PA_TELEGRAM_MINIMAL_REPLIES", raising=False)
+    monkeypatch.setenv("PA_DATA_DIR", str(data))
+
+    assert TelegramSettings().telegram_minimal_replies is True
+    (elsewhere / ".env").write_text("PA_TELEGRAM_MINIMAL_REPLIES=false\n", encoding="utf-8")
+    assert TelegramSettings().telegram_minimal_replies is False  # the current folder wins

@@ -33,7 +33,7 @@ import sqlite3
 import zoneinfo
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from enum import StrEnum
 from typing import Any
 
@@ -328,24 +328,36 @@ def _problem_lines(store: Store, ctx: TrustedContext, now: datetime) -> tuple[Pr
     return tuple(lines[:MAX_PROBLEMS])
 
 
+def local_midnight(day: date, tz: tzinfo) -> datetime:
+    """The UTC instant a local day starts: windows end at the next local midnight, not 24 hours
+    on, because a daylight-saving day has 23 or 25."""
+    return datetime.combine(day, time.min, tzinfo=tz).astimezone(UTC)
+
+
 def build_digest(
     store: Store, ctx: TrustedContext, now: datetime, kind: BriefingKind
 ) -> BriefingDigest:
     """Read the owner's day (or week) into typed lines. Blocking; reads only."""
     tz = zone()
     today = now.astimezone(tz).date()
-    day_start = datetime.combine(today, time.min, tzinfo=tz).astimezone(UTC)
     if kind is BriefingKind.DAILY:
         events = _event_lines(
-            store, ctx, day_start, day_start + timedelta(days=1), tz, with_date=False
+            store,
+            ctx,
+            local_midnight(today, tz),
+            local_midnight(today + timedelta(days=1), tz),
+            tz,
+            with_date=False,
         )
         horizon = today
     else:
-        week_start = datetime.combine(today + timedelta(days=1), time.min, tzinfo=tz).astimezone(
-            UTC
-        )
         events = _event_lines(
-            store, ctx, week_start, week_start + timedelta(days=7), tz, with_date=True
+            store,
+            ctx,
+            local_midnight(today + timedelta(days=1), tz),
+            local_midnight(today + timedelta(days=8), tz),
+            tz,
+            with_date=True,
         )
         horizon = today + timedelta(days=7)
     due: list[TaskLine] = []
