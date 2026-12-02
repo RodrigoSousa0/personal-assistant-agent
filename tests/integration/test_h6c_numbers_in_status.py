@@ -22,6 +22,7 @@ from pa.cli.evidence import (
     evidence_to_json,
     load_evidence,
     published_resource,
+    short_digest,
 )
 from pa.cli.main import run_status
 from pa.cli.views import build_status_view, status_to_json
@@ -218,7 +219,7 @@ def test_c1_publish_writes_exactly_the_documented_fields_and_the_scored_numbers(
 
     assert set(published) == REPORT_KEYS
     assert published["schema_version"] == 1 and published["commit"] == COMMIT
-    assert published["model"] == MODEL and published["model_digest"] == DIGEST
+    assert published["model"] == MODEL and published["model_digest"] == short_digest(DIGEST)
     assert published["runs"] == 32 and published["run_date"] == RUN_DATE
     by_name = {c["condition"]: c for c in published["conditions"]}
     assert set(by_name) == {"C0", "B1"}

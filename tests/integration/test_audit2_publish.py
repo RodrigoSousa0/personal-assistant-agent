@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from pa.cli.evidence import short_digest
 from pa.evaluation.__main__ import main as evaluation_main
 from pa.evaluation.runner import RunBatch
 from pa.evaluation.score import check_freeze, development_root, load_batch
@@ -57,7 +58,8 @@ def test_a_proper_batch_publishes_the_provenance_it_recorded(
     assert code == 0, printed  # no --commit, --model or --model-digest: all from the batch
     published = json.loads(target.read_text(encoding="utf-8"))
     assert (published["commit"], published["model"]) == (COMMIT, MODEL)
-    assert published["model_digest"] == DIGEST
+    # Short forms in the committed file; the run record keeps the full digest.
+    assert published["model_digest"] == short_digest(DIGEST)
 
 
 @pytest.mark.parametrize(

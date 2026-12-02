@@ -326,6 +326,21 @@ it". Release notes: [../release-v2.md](../release-v2.md).
   triage (two obligations once, an unanswered Ollama call once).
 - **Development evaluation**, published for `54be70b` (48 runs): C0 detection precision 4/7,
   primary recall 4/8, no-action correctness 3/4, policy-valid success 0/8.
+- **Second audit of `main` (`9cf0f85`) and fixes** (Rodrigo: "run another more thorough audit",
+  then "Fix all 20"). Eight read-only area audits found 6 must-fix and 14 smaller findings, most
+  reproduced offline. Eight Sonnet fix branches, each diff read by the orchestrator, merged as
+  `3577510`, `4b95d2a`, `e672ea0` (migration 044), `3df98b7`, `fa42398`, `f09f23f`, `dc6546e` and
+  `4fc6fff`; `8bb492e` corrects two tests the gate caught. The fix round paused once when the disk
+  filled (14 GB free); 66 merged, clean agent worktrees were removed on Rodrigo's instruction (64 GB
+  free), and the builders then ran three at a time.
+- **Gate on `4fc6fff`:** `ruff` clean, `format` clean, `pyright` 0 errors, pytest 16,669 passed, 165
+  skipped, 3 failed: two test corrections in `8bb492e` (passing) and the timing-sensitive discovery
+  test, which passes alone.
+- **Local model on `8bb492e`**, run alone: 44 of 46 (a `model_unavailable` chat case passed on two
+  re-runs; the doctor case awaits the owner's migration-044 upgrade). Christmas: 3 of 3, each after
+  a real calendar read.
+- **Development evaluation**, published for `8bb492e` with provenance read from the run record (48
+  runs, 2 Dec): C0 detection precision 4/7, primary recall 4/8, no-action correctness 4/4.
 - **Main checkout:** its uncommitted copies of 18-25 Nov documents (12 older versions, 4 identical,
   the v1.1 PDF kept) were backed up to the session scratchpad and reset on Rodrigo's instruction
   ("Back up, then reset") before the merge.

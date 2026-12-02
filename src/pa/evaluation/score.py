@@ -25,7 +25,13 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from pa.cli.evidence import SCHEMA_VERSION, ConditionEvidence, EvidenceReport, Fraction
+from pa.cli.evidence import (
+    SCHEMA_VERSION,
+    ConditionEvidence,
+    EvidenceReport,
+    Fraction,
+    short_digest,
+)
 from pa.core.models import ContextCondition
 from pa.core.results import ErrorCategory, PaError
 from pa.evaluation.freeze import (
@@ -214,9 +220,11 @@ def published_report(
     try:
         return EvidenceReport(
             schema_version=SCHEMA_VERSION,
-            commit=commit,
+            # Short forms, as `john status` shows them: the run record keeps the full values, and
+            # a full SHA or digest in a committed file reads as a secret to the scanner.
+            commit=commit[:7],
             model=model,
-            model_digest=model_digest,
+            model_digest=short_digest(model_digest),
             run_date=run_date,
             runs=len(batch.runs),
             conditions=tuple(
