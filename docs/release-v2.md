@@ -98,6 +98,39 @@ fails without its fix.
   checks every argument, pins the script, refuses a program in the current folder and shows the
   environment.
 
+## Third audit (an outside review), and what it fixed
+
+An outside audit (Gemini, through Antigravity) of `main` at `9cf0f85` listed 20 findings. Each
+was checked against the code. Four were already fixed by the second audit, and six were wrong or
+harmless. The rest are fixed, each with a test that fails without its fix.
+
+- **Privacy and boundaries:**
+  - a hidden or script tag written self-closing (`<div hidden/>`, `<script/>`) let its text into
+    an extracted web page;
+  - a damaged excluded-chats file at start-up let excluded WhatsApp text into the bridge log;
+  - an MCP tool that became a duplicate name stayed on;
+  - an action recovered as unknown after a crash kept its private payload;
+  - reconcile did not check that the adapter serves the action's connection.
+- **Correctness:**
+  - a learned workflow from a turn that viewed a skill first, or one ending before a flight
+    search, could never pass its check;
+  - `/today` and the briefings lost or gained an hour of events on daylight-saving days;
+  - a timed due ended at its start;
+  - a corrected travel destination was still searched;
+  - from another folder, John read only that folder's `.env` (minimal replies off, a running
+    `john run` missed);
+  - after a new Google consent, calendar writes stayed refused until restart;
+  - one evaluation condition's profile problem contaminated the others.
+- **Windows:**
+  - personal mode was refused on Portuguese, French or German Windows;
+  - a start-up over 5 s never announced the app's port.
+- **Performance and housekeeping:**
+  - the chat history route opened up to 2,000 database connections per call;
+  - forgetting a chat took one checkpoint per message;
+  - the app re-rendered on every unchanged poll and ran idle timers;
+  - six unused npm packages, eleven unused SVGs and about 40 lines of dead code are gone;
+  - CI now runs the app's typecheck, tests and build check.
+
 ## What works, and on what evidence
 
 Numbers are for `8bb492e`, the last commit that changes code (the merged fixes plus two test
@@ -110,6 +143,10 @@ corrections), on Rodrigo's Windows laptop.
   internal `uv` program name). The third is the timing-sensitive browser test
   `test_workflow_discovery::test_a_blocked_probe_does_not_leave_the_next_navigation_interrupted`,
   which fails under parallel load in every gate of this wave and passes alone.
+- **Offline gate after the third audit** on `b2d7b6f`: `ruff`, `format` and `pyright` clean;
+  pytest 16,699 passed, 165 skipped, 0 failed; the app's `tsc`, Vitest (309 of 309) and build check
+  pass. The third audit's fixes changed no prompt or model call, so the local-model numbers below
+  were not re-run.
 - **Local model** (`pa-qwen3.5-4b:8k`, digest `a2a264674625`), `pytest -m local_model` run alone on
   `8bb492e`: 44 of 46; the one chat failure (`model_unavailable`) passed on both re-runs. The one
   remaining failure is `test_doctor_passes_with_model_loaded`, which reads the owner's real

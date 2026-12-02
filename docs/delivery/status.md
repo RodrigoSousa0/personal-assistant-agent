@@ -341,6 +341,25 @@ it". Release notes: [../release-v2.md](../release-v2.md).
   a real calendar read.
 - **Development evaluation**, published for `8bb492e` with provenance read from the run record (48
   runs, 2 Dec): C0 detection precision 4/7, primary recall 4/8, no-action correctness 4/4.
+- **Third audit: an outside (Gemini) audit of `main` (`9cf0f85`), verified, then fixed**
+  (Rodrigo: "verify them", then "Fix all real ones"). Each of its 20 findings was checked against
+  `6cc28ef`:
+  - already fixed by the second audit: 3, 4b, 8 and 13a for date-only dues;
+  - wrong or harmless: 5 (note and skill forgets are written ahead to the manifest), 6 (no
+    overflow: the ctypes buffer is 16 bytes), 14b, 14c, the `due_briefing` part of 12, and the
+    ANTHROPIC part of 20;
+  - real: the rest, finding 1 reproduced.
+
+  Brief: [../slices/audit3-gemini-findings.md](../slices/audit3-gemini-findings.md). Seven Sonnet
+  branches with disjoint files, each diff read before merge:
+  - C `32e56fb`. Review caught `TelegramSettings` reading the owner's real data-folder `.env` in
+    tests; the conftest now points every non-local-model test at an empty temporary data folder.
+  - F `7e83a0b`, E `59821b8`, G `8e501df` (plus `bdcfd01`), B `9bab5ac`, D `0430ebd`, A `b2d7b6f`.
+
+  No migration, no new dependency; six unused app packages and eleven unused SVGs are gone.
+- **Gate on `b2d7b6f`:** `ruff` clean, `format` clean, `pyright` 0 errors, pytest in six shards 16,699 passed, 165
+  skipped, 0 failed (none of the load-flaky tests failed this time). App: `tsc` clean, Vitest 309 of 309, build current (16 files).
+  Hosted CI's new app job is untested until a push.
 - **Main checkout:** its uncommitted copies of 18-25 Nov documents (12 older versions, 4 identical,
   the v1.1 PDF kept) were backed up to the session scratchpad and reset on Rodrigo's instruction
   ("Back up, then reset") before the merge.
