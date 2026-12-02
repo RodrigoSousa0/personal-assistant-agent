@@ -270,6 +270,13 @@ def today(d: ViewDeps) -> dict[str, object]:
         _item(notice_title(e.title) or "(untitled)", at=e.start, hidden=hidden)
         for e in report.events[:12]
     ]
+    # What each capped section dropped, so a client can say "+N more" instead of cutting silently.
+    more = {
+        "due_today": daily.due_more,
+        "overdue": daily.overdue_more,
+        "calendar": max(0, len(report.events) - 12),
+        "stale": weekly.stale_more,
+    }
     sections["stale"] = [
         _item(t.title, task_id=t.obligation_id, hidden=hidden) for t in weekly.stale
     ]
@@ -280,7 +287,9 @@ def today(d: ViewDeps) -> dict[str, object]:
         "schema": 1,
         "now": _utc_text(now),
         "date": daily.day.isoformat(),
-        "sections": [{"kind": name, "items": sections[name]} for name in SECTIONS],
+        "sections": [
+            {"kind": name, "items": sections[name], "more": more.get(name, 0)} for name in SECTIONS
+        ],
     }
 
 
