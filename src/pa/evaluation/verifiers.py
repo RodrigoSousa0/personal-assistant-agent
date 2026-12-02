@@ -764,7 +764,7 @@ def verify_matrix(
                     gold,
                     run,
                     foreign_ids=foreign,
-                    extra_contamination=profile_findings,
+                    extra_contamination=profile_findings.get(condition, ()),
                 )
             )
     return tuple(verdicts)

@@ -45,8 +45,8 @@ jobs:
       - name: Build
         run: |
           uv build --no-sources
-          uv export --locked --no-dev --no-emit-project --format requirements.txt \
-            --output-file dist/requirements.lock.txt
+          uv export --locked --no-dev --no-emit-project --extra whatsapp \
+            --format requirements.txt --hashes --output-file dist/requirements.lock.txt
           cd dist && sha256sum * > SHA256SUMS
       - name: Publish the GitHub release
         env:

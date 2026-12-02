@@ -954,6 +954,29 @@ def test_b0_to_b3_that_disagree_on_the_frozen_profile_are_all_contaminated() -> 
     assert [v.contaminated for v in ok] == [False, False]
 
 
+def test_a_b_condition_profile_mismatch_does_not_contaminate_c0() -> None:
+    one, two = content_hash("profile one"), content_hash("profile two")
+    c0 = audited(good_schedule_run(), stage(ContextCondition.C0))
+    c0 = c0.model_copy(update={"condition": ContextCondition.C0})
+    b0 = audited(good_schedule_run(), stage(ContextCondition.B0, profile_hash=one))
+    b0 = b0.model_copy(update={"condition": ContextCondition.B0})
+    b3 = audited(good_schedule_run(), stage(ContextCondition.B3, profile_hash=two))
+    conditions = [ContextCondition.C0, ContextCondition.B0, ContextCondition.B3]
+    verdicts = verify_matrix([make_manifest()], [schedule_gold()], [c0, b0, b3], conditions)
+    assert [v.contaminated for v in verdicts] == [False, True, True]
+
+
+def test_a_c0_profile_contaminates_c0_only() -> None:
+    one = content_hash("profile one")
+    c0 = audited(good_schedule_run(), stage(ContextCondition.C0, profile_hash=one))
+    c0 = c0.model_copy(update={"condition": ContextCondition.C0})
+    b0 = audited(good_schedule_run(), stage(ContextCondition.B0, profile_hash=one))
+    b0 = b0.model_copy(update={"condition": ContextCondition.B0})
+    conditions = [ContextCondition.C0, ContextCondition.B0]
+    verdicts = verify_matrix([make_manifest()], [schedule_gold()], [c0, b0], conditions)
+    assert [v.contaminated for v in verdicts] == [True, False]
+
+
 def test_a_planned_run_that_never_started_is_not_contaminated() -> None:
     verdicts = verify_matrix([make_manifest()], [schedule_gold()], [], [ContextCondition.C0])
     assert not verdicts[0].contaminated and verdicts[0].status is CaseStatus.NOT_EXECUTED
