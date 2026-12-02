@@ -1303,10 +1303,6 @@ def sweep_owner_turns(conn: sqlite3.Connection, ctx: TrustedContext, *, apply: b
     return Swept(len(keys), keys)
 
 
-def stale_cutoff(now: datetime, minutes: int = 10) -> datetime:
-    return now - timedelta(minutes=minutes)
-
-
 def ensure_local_owner_connection(store: Store, ctx: TrustedContext, clock: Clock) -> Connection:
     """The owner's one local owner connection (H1a-2), created when it is not there yet.
 
