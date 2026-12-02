@@ -195,7 +195,7 @@ corrections), on Rodrigo's Windows laptop.
 
 ## Owner-run steps not yet done
 
-- Start `john run` once: it upgrades the real database to migration 044 after a backup.
+- Start `john run` once: it upgrades the real database to migration 045 after a backup.
 - The live checks with real accounts: Telegram pairing, the app on the phone over home Wi-Fi, a
   real calendar write through a learned `changes` workflow.
 - Andrei's review of the app screens, including how the activity stage and a stopped turn look.
