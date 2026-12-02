@@ -357,3 +357,44 @@ async def test_the_weekly_review_covers_the_next_seven_days_and_stale_tasks(w: W
     report = await deliver(w, model)
     assert report.outcome is BriefingOutcome.SENT and notices(w) == [model.reply]
     assert (await deliver(w, Scripted("Your week."))).outcome is BriefingOutcome.DONE
+
+
+@pytest.mark.parametrize(
+    ("now", "daily_end", "weekly_start", "weekly_end"),
+    [
+        # 25 Oct 2026 has 25 hours: the day ends at 26 Oct 00:00 CET, not 24 h after 00:00 CEST.
+        (
+            datetime(2026, 10, 25, 9, 0, tzinfo=UTC),
+            datetime(2026, 10, 25, 23, 0, tzinfo=UTC),
+            datetime(2026, 10, 25, 23, 0, tzinfo=UTC),
+            datetime(2026, 11, 1, 23, 0, tzinfo=UTC),
+        ),
+        # 29 Mar 2026 has 23 hours: the day ends at 30 Mar 00:00 CEST.
+        (
+            datetime(2026, 3, 29, 9, 0, tzinfo=UTC),
+            datetime(2026, 3, 29, 22, 0, tzinfo=UTC),
+            datetime(2026, 3, 29, 22, 0, tzinfo=UTC),
+            datetime(2026, 4, 5, 22, 0, tzinfo=UTC),
+        ),
+    ],
+)
+def test_the_digest_windows_end_at_the_local_midnight_they_mean(
+    w: World,
+    monkeypatch: pytest.MonkeyPatch,
+    now: datetime,
+    daily_end: datetime,
+    weekly_start: datetime,
+    weekly_end: datetime,
+) -> None:
+    seen: list[tuple[datetime, datetime]] = []
+
+    def record(_store: Any, _ctx: Any, start: datetime, end: datetime, *_a: Any, **_k: Any):
+        seen.append((start, end))
+        return ()
+
+    monkeypatch.setattr(briefing, "_event_lines", record)
+    build_digest(w.store, w.ctx, now, BriefingKind.DAILY)
+    build_digest(w.store, w.ctx, now, BriefingKind.WEEKLY)
+
+    assert seen[0][1] == daily_end
+    assert seen[1] == (weekly_start, weekly_end)

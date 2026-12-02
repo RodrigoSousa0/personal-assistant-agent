@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from pa import __version__
 from pa.agents.fact_keys import FactKey
 from pa.appserver.build_info import SOURCE_SHA256
-from pa.channel.briefing import BriefingKind, build_digest
+from pa.channel.briefing import BriefingKind, build_digest, local_midnight
 from pa.channel.commands import clean_line
 from pa.channel.owner_text import task_handle
 from pa.channel.previews import notice_title
@@ -244,8 +244,11 @@ def today(d: ViewDeps) -> dict[str, object]:
     hidden = d.minimal()
     daily = build_digest(d.store, d.ctx, now, BriefingKind.DAILY)
     weekly = build_digest(d.store, d.ctx, now, BriefingKind.WEEKLY)
-    day_start = datetime.combine(daily.day, time.min, tzinfo=_ZONE).astimezone(UTC)
-    report = AgendaReader(d.store.db).events(d.ctx, day_start, day_start + timedelta(days=1))
+    report = AgendaReader(d.store.db).events(
+        d.ctx,
+        local_midnight(daily.day, _ZONE),
+        local_midnight(daily.day + timedelta(days=1), _ZONE),
+    )
     sections: dict[str, list[dict[str, object]]] = {name: [] for name in SECTIONS}
     for p in daily.pending:
         is_proposal = p.kind == "proposal"
