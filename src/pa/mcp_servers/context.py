@@ -81,7 +81,9 @@ def specialist_payload(
         {
             "id": e.evidence.source_event_id,
             # The day the source was written: a relative date ("Christmas") needs a year.
-            "at": to_owner_local(e.evidence.observed_at).isoformat(timespec="minutes"),
+            "at": to_owner_local(e.anchor.at or e.evidence.observed_at).isoformat(
+                timespec="minutes"
+            ),
             "text": strip_special(e.text),
         }
         | ({"origin": OBSERVED_LABEL} if is_observed(e.evidence.provider_id) else {})

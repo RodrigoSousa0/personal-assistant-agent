@@ -8,7 +8,13 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from pa.core.models import TimeWindow
-from pa.obligations.reminders import heads_up_time, next_digest_time, reminder_time
+from pa.obligations.reminders import (
+    due_has_passed,
+    heads_up_time,
+    next_digest_time,
+    reminder_time,
+    snooze_survives,
+)
 
 BRUSSELS = zoneinfo.ZoneInfo("Europe/Brussels")
 
@@ -142,3 +148,61 @@ def test_a_naive_request_time_is_rejected_for_a_heads_up_too() -> None:
             day_due(date(2026, 11, 1)),
             BRUSSELS,
         )
+
+
+# --- a whole-day due today, after the digest hour (Audit2-15a) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        # Mon 30 Nov 10:00 CET: this evening, 23:00 CET.
+        (utc(2026, 11, 30, 9, 0), utc(2026, 11, 30, 22, 0)),
+        # Sun 25 Oct 10:00 CET, a 25-hour day: 23:00 CET is still that day.
+        (utc(2026, 10, 25, 9, 0), utc(2026, 10, 25, 22, 0)),
+        # Sun 29 Mar 10:00 CEST, a 23-hour day.
+        (utc(2026, 3, 29, 8, 0), utc(2026, 3, 29, 21, 0)),
+        # 22:58 local: five minutes on, since the evening slot is nearly gone.
+        (utc(2026, 11, 30, 21, 58), utc(2026, 11, 30, 22, 3)),
+    ],
+)
+def test_a_whole_day_due_today_is_reminded_today_not_the_day_after(
+    sent: datetime, expected: datetime
+) -> None:
+    today = sent.astimezone(BRUSSELS).date()
+    assert reminder_time(sent, day_due(today), BRUSSELS) == expected
+
+
+def span(first: date, end: date) -> TimeWindow:
+    return TimeWindow(start_day=first, end_day=end, zone="Europe/Brussels", uncertain=False)
+
+
+def test_a_week_due_runs_to_its_last_day_for_snoozes_and_lateness() -> None:
+    """Audit2-15c: "next week" sent Fri 20 Nov is [23 Nov, 30 Nov), not its first day."""
+    week = span(date(2026, 11, 23), date(2026, 11, 30))
+    sent = utc(2026, 11, 20, 10, 0)
+    assert snooze_survives(utc(2026, 11, 25, 8, 0), week, sent) is True
+    assert snooze_survives(utc(2026, 11, 30, 8, 0), week, sent) is False  # after the week
+    assert due_has_passed(week, utc(2026, 11, 24, 0, 30)) is False
+    assert due_has_passed(week, utc(2026, 11, 29, 23, 0)) is True  # 30 Nov 00:00 CET
+
+
+@pytest.mark.parametrize(
+    ("window", "ends"),
+    [
+        # 25 Oct 2026 is a 25-hour day: [24, 27) ends 27 Oct 00:00 CET.
+        (span(date(2026, 10, 24), date(2026, 10, 27)), utc(2026, 10, 26, 23, 0)),
+        # 29 Mar 2026 is a 23-hour day: [28, 30) ends 30 Mar 00:00 CEST.
+        (span(date(2026, 3, 28), date(2026, 3, 30)), utc(2026, 3, 29, 22, 0)),
+    ],
+)
+def test_a_multi_day_due_ends_at_local_midnight_across_the_clock_change(
+    window: TimeWindow, ends: datetime
+) -> None:
+    assert due_has_passed(window, ends - timedelta(minutes=1)) is False
+    assert due_has_passed(window, ends) is True
+
+
+def test_a_whole_day_due_before_today_still_falls_back_to_the_next_digest() -> None:
+    sent = utc(2026, 11, 30, 9, 0)
+    assert reminder_time(sent, day_due(date(2026, 11, 29)), BRUSSELS) == utc(2026, 12, 1, 7, 0)
