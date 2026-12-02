@@ -1495,5 +1495,8 @@ def test_a_retired_adapter_holds_every_send_for_good(w: World) -> None:
     adapter.note_poll_ok()
     assert adapter.hold_reason() == HOLD_STOPPED
     action_id = propose_notice(w, adapter)
-    w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now())
+    # A held channel is refused before the claim, as `known_not_sent`: nothing is sent.
+    with pytest.raises(PaError) as held:
+        w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now())
+    assert held.value.category is ErrorCategory.KNOWN_NOT_SENT
     assert fake.count("sendMessage") == 0
