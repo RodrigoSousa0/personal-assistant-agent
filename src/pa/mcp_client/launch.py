@@ -43,8 +43,14 @@ SECRET_LOOKING = re.compile(r"TOKEN|SECRET|PASSWORD|KEY", re.IGNORECASE)
 
 SHELLS = frozenset({"cmd", "powershell", "pwsh", "bash", "sh", "zsh", "fish", "dash", "wsl"})
 SCRIPT_SUFFIXES = frozenset({".bat", ".cmd", ".ps1"})
+# The file whose hash is pinned is the first argument with one of these suffixes, not the first
+# file of any kind (`--env-file cfg.env` is a file, and not the code).
+CODE_SUFFIXES = frozenset({".py", ".js", ".mjs", ".ts"})
 # Compared case-insensitively: PowerShell spells its flags in any case.
 INLINE_CODE_FLAGS = frozenset({"-c", "-e", "--eval", "-command", "-encodedcommand", "/c", "/k"})
+# Also matched by prefix, because the code may be attached to the flag: `-cprint(1)`, `-enc x`,
+# `--eval=...`. A single-dash flag starting with c or e is refused (so is Java's `-cp`); the
+# slash forms stay exact, since `/config` is an ordinary absolute path on Unix.
 # Launchers that fetch code each time they start. `pipx` only does it for `run`.
 DOWNLOADING_LAUNCHERS = frozenset({"npx", "uvx", "bunx"})
 _PINNED_VERSION = re.compile(r".+(?:@|==)\d+(?:\.\d+)+(?:[-+.][0-9A-Za-z.+-]*)?")
@@ -71,13 +77,25 @@ FORBIDDEN_ENV_NAMES = frozenset(
         "PYTHONHOME",
         "PYTHONSTARTUP",
         "NODE_OPTIONS",
+        # Loader and startup hooks of the interpreters: code that runs before the server's own.
+        "NODE_PATH",
+        "PYTHONUSERBASE",
+        "PYTHONINSPECT",
+        "JAVA_TOOL_OPTIONS",
+        "RUBYOPT",
+        "PERL5OPT",
+        "PERL5LIB",
+        "CLASSPATH",
+        "BASH_ENV",
+        "COMSPEC",
     }
 )
 
 
 class LaunchRefusal(Exception):
     """The launch was refused. `code` is one of: `shell`, `inline_code`, `script_target`,
-    `not_found`, `empty`. `word` is the program or flag involved (the owner typed it)."""
+    `not_found`, `cwd_program`, `empty`. `word` is the program or flag involved (typed by the
+    owner)."""
 
     def __init__(self, code: str, word: str = "") -> None:
         super().__init__(code)
@@ -155,12 +173,26 @@ def _suffix(value: str) -> str:
     return PureWindowsPath(value.replace("/", "\\")).suffix.lower()
 
 
-def _unpinned(stem: str, args: Sequence[str]) -> str | None:
+def _inline_flag(arg: str) -> bool:
+    low = arg.lower()
+    return (
+        low in INLINE_CODE_FLAGS
+        or low.startswith("--eval")
+        or (low.startswith(("-c", "-e")) and not low.startswith("--"))
+    )
+
+
+def _unpinned(stem: str, args: Sequence[str], script: str | None) -> str | None:
+    """The program when code runs that its own hash does not cover: a launcher that downloads
+    without an exact version, `uv run` / `--with` (dependencies resolved at start), or any
+    program with arguments but no code file to pin (`python -m pkg`)."""
     if stem == "pipx":
         if "run" not in args:
             return None
     elif stem not in DOWNLOADING_LAUNCHERS:
-        return None
+        if stem == "uv":
+            return stem if "run" in args or "--with" in args else None
+        return stem if script is None and args else None
     return (
         None if any(_PINNED_VERSION.fullmatch(a) for a in args if not a.startswith("-")) else stem
     )
@@ -173,9 +205,9 @@ def plan_launch(
 ) -> LaunchPlan:
     """Judge the typed argv and pin it, or raise `LaunchRefusal`. Nothing is started.
 
-    The first existing-file argument is the script (`python server.py`, `node server.js`): its
-    SHA-256 is pinned and its path stored absolute, because the child runs in its own folder and a
-    relative path would name another file there than the one that was hashed."""
+    The first existing argument with a code suffix is the script (`python server.py`): its SHA-256
+    is pinned. Every existing-file argument is stored absolute, because the child runs in its own
+    folder and a relative path would name another file there than the one that was hashed."""
     if not argv or not argv[0]:
         raise LaunchRefusal("empty")
     typed, *args = argv
@@ -183,11 +215,21 @@ def plan_launch(
     if stem in SHELLS:
         raise LaunchRefusal("shell", stem)
     for arg in args:
-        if arg.lower() in INLINE_CODE_FLAGS:
+        if _inline_flag(arg):
             raise LaunchRefusal("inline_code", arg)
+        if not arg.startswith("-") and _stem(arg) in SHELLS:
+            raise LaunchRefusal("shell", _stem(arg))  # `conhost.exe powershell.exe ...`
     if _suffix(typed) in SCRIPT_SUFFIXES:
         raise LaunchRefusal("script_target", typed)
     found = which(typed)
+    if (
+        found is not None
+        and "/" not in typed
+        and "\\" not in typed
+        and Path(found).absolute().parent == Path.cwd().absolute()
+    ):
+        # Windows looks in the current folder first: a planted `python.exe` there would win.
+        raise LaunchRefusal("cwd_program", typed)
     if found is not None and _suffix(found) in SCRIPT_SUFFIXES:
         # `which("npx")` answers `npx.CMD` on Windows: a shell script by its resolved name.
         raise LaunchRefusal("script_target", found)
@@ -198,11 +240,13 @@ def plan_launch(
     script: str | None = None
     stored: list[str] = []
     for arg in args:
-        if script is None and not arg.startswith("-") and Path(arg).is_file():
+        if not arg.startswith("-") and Path(arg).is_file():
             if _suffix(arg) in SCRIPT_SUFFIXES:
                 raise LaunchRefusal("script_target", arg)
-            script = str(Path(arg).absolute())
-            stored.append(script)
+            absolute = str(Path(arg).absolute())
+            if script is None and _suffix(arg) in CODE_SUFFIXES:
+                script = absolute
+            stored.append(absolute)
         else:
             stored.append(arg)
     return LaunchPlan(
@@ -211,7 +255,7 @@ def plan_launch(
         program_sha256=file_sha256(program),
         script_path=script,
         script_sha256=None if script is None else file_sha256(script),
-        unpinned_launcher=_unpinned(stem, args),
+        unpinned_launcher=_unpinned(stem, args, script),
     )
 
 

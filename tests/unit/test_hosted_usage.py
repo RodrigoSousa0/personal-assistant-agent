@@ -479,3 +479,55 @@ def test_the_summary_says_damaged_when_the_file_cannot_be_read(
     summary = month_summary(tmp_path, clock_at(2026, 11, 15, 12), 10_000)
     assert summary.damaged is True
     assert (summary.calls, summary.estimated_cents) == (0, 0)
+
+
+def _summary_loop(folder: str, stop: Any, out: Any) -> None:
+    clock = clock_at(2026, 11, 15, 12)
+    damaged = 0
+    while not stop.is_set():
+        damaged += month_summary(Path(folder), clock, 10_000).damaged
+    out.put(damaged)
+
+
+def test_a_status_reader_in_another_process_never_makes_a_reserve_or_settle_fail(
+    tmp_path: Path,
+) -> None:
+    """Audit2-19a: on Windows a replace onto a file another handle has open fails, which refused
+    reserves and left worst cases standing. One process reserves and settles in a loop while
+    another reads `month_summary` in a loop: nothing refused, nothing damaged, exact spend."""
+    import multiprocessing as mp
+
+    context = mp.get_context("spawn")
+    stop, out = context.Event(), context.Queue()
+    reader = context.Process(target=_summary_loop, args=(str(tmp_path), stop, out))
+    reader.start()
+    try:
+        clock = clock_at(2026, 11, 15, 12)
+        store = store_for(tmp_path, clock, budget_cents=10_000)
+        rounds = 150
+        for _ in range(rounds):
+            held = store.reserve(input_tokens=1000, max_output_tokens=500)  # never refused
+            store.settle(held, input_tokens=900, output_tokens=100)
+    finally:
+        stop.set()
+        damaged = out.get(timeout=30)
+        reader.join(30)
+    assert damaged == 0
+    assert read(tmp_path)["spend_nano"] == rounds * store.cost_nano(900, 100)
+
+
+def test_a_replace_the_system_refuses_for_an_instant_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hosted_usage, "REPLACE_PAUSE_MS", 0)
+    real, refusals = Path.replace, [2]
+
+    def flaky(self: Path, target: Any) -> Any:
+        if refusals[0]:
+            refusals[0] -= 1
+            raise PermissionError("held by a scanner")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky)
+    store_for(tmp_path, clock_at(2026, 11, 15, 12)).reserve(input_tokens=1, max_output_tokens=1)
+    assert read(tmp_path)["calls"] == 1 and refusals == [0]
