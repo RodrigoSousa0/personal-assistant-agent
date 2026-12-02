@@ -62,6 +62,11 @@ function Find-Python312 {
     return $null
 }
 
+# Python writes its path to a pipe in the ANSI code page and PowerShell 5.1 reads it as OEM, so
+# an accented profile name is garbled (and some letters crash Python). Say UTF-8 on both sides.
+$env:PYTHONIOENCODING = 'utf-8'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
 $Python = Find-Python312
 if (-not $Python) {
     $Winget = Get-Command winget -ErrorAction SilentlyContinue
