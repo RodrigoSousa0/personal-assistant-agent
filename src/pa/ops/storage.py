@@ -178,8 +178,63 @@ _ACE = re.compile(r"^(?P<who>.+?):(?P<perms>\(.*\))$")
 _ALWAYS_ALLOWED = ("nt authority\\system", "builtin\\administrators")
 
 
-def parse_icacls(output: str, directory: str, *, current_user: str) -> tuple[str, ...]:
+def well_known_account_names() -> tuple[str, ...]:
+    """SYSTEM and Administrators as this Windows spells them (a Portuguese one prints
+    `AUTORIDADE NT` for the domain), case-folded `domain\\name`; the English names when the lookup
+    fails or off Windows."""
+    names: list[str] = list(_ALWAYS_ALLOWED)
+    if sys.platform != "win32":
+        return tuple(names)
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.ConvertStringSidToSidW.restype = wintypes.BOOL
+    advapi32.LookupAccountSidW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_void_p,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.LookupAccountSidW.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    for sid_text in ("S-1-5-18", "S-1-5-32-544"):
+        sid = ctypes.c_void_p()
+        if not advapi32.ConvertStringSidToSidW(sid_text, ctypes.byref(sid)):
+            continue
+        try:
+            name_len, domain_len, use = wintypes.DWORD(256), wintypes.DWORD(256), wintypes.DWORD()
+            name, domain = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+            if advapi32.LookupAccountSidW(
+                None,
+                sid,
+                name,
+                ctypes.byref(name_len),
+                domain,
+                ctypes.byref(domain_len),
+                ctypes.byref(use),
+            ):
+                names.append(f"{domain.value}\\{name.value}".casefold())
+        finally:
+            kernel32.LocalFree(sid)
+    return tuple(names)
+
+
+def parse_icacls(
+    output: str,
+    directory: str,
+    *,
+    current_user: str,
+    always_allowed: Sequence[str] = _ALWAYS_ALLOWED,
+) -> tuple[str, ...]:
     """Accounts other than the current user, SYSTEM and Administrators that `icacls` lists.
+    `always_allowed` holds those two accounts' names as this system spells them.
 
     Deny entries are not grants and are skipped. Output that does not start with the directory
     that was asked about, or lists no entries at all, raises: it is "not verified", not "clean".
@@ -187,7 +242,7 @@ def parse_icacls(output: str, directory: str, *, current_user: str) -> tuple[str
     lines = output.splitlines()
     if not lines or not lines[0].lower().startswith(directory.lower()):
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "icacls output not recognised")
-    allowed = {*_ALWAYS_ALLOWED, current_user.lower()}
+    allowed = {*(n.casefold() for n in always_allowed), current_user.casefold()}
     entries: list[str] = [lines[0][len(directory) :].strip()]
     for line in lines[1:]:
         if not line.strip():
@@ -202,7 +257,7 @@ def parse_icacls(output: str, directory: str, *, current_user: str) -> tuple[str
         parsed += 1
         if "(DENY)" in match["perms"].upper():
             continue
-        if match["who"].lower() not in allowed:
+        if match["who"].casefold() not in allowed:
             problems.append(f"{match['who']} has access")
     if parsed == 0:
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "icacls listed no entries")
@@ -221,7 +276,9 @@ class IcaclsAccessProbe:
         runner: Runner = _run_command,
         platform: str | None = None,
         current_user: str | None,
+        well_known: Callable[[], Sequence[str]] = well_known_account_names,
     ) -> None:
+        self._well_known = well_known
         self._runner = runner
         self._platform = sys.platform if platform is None else platform
         self._current_user = current_user
@@ -240,7 +297,12 @@ class IcaclsAccessProbe:
             ) from None
         if code != 0:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "icacls could not read the directory")
-        return parse_icacls(output, target, current_user=self._current_user)
+        return parse_icacls(
+            output,
+            target,
+            current_user=self._current_user,
+            always_allowed=(*_ALWAYS_ALLOWED, *self._well_known()),
+        )
 
 
 def posix_access_problems(mode: int, owner_uid: int, current_uid: int) -> tuple[str, ...]:
