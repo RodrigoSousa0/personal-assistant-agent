@@ -679,6 +679,29 @@ def test_d10_a_window_that_passes_before_the_pass_ends_expired_and_is_never_sent
     assert state(rig, prop) == "expired"
 
 
+def test_audit4_16_an_expired_approval_tells_the_owner_once_and_is_never_sent(
+    rig: ARig,
+) -> None:
+    from pa.channel.expired_notice import deliver_expired_notices, render_expired_notice
+
+    w = rig.world
+    prop = exact(rig)
+    client = rig.client()
+    rig.clock.advance(timedelta(minutes=9))
+    with_code(client, prop)
+    assert go(client, prop).status_code == 200
+    rig.clock.advance(timedelta(minutes=2))
+    report = outbox_pass(rig.store, rig, w.calendar)
+    assert report.expired == (prop.id,) and w.calendar.moves == 0
+
+    before = len(w.channel.log)
+    for _ in range(2):  # a repeat pass proposes the same intent and sends nothing more
+        left = deliver_expired_notices(w.ctx, w.store, w.channel, rig.clock, report.expired)
+        assert left == ()
+    assert [r.text for r in w.channel.log[before:]] == [render_expired_notice().text]
+    assert w.calendar.moves == 0 and state(rig, prop) == "expired"
+
+
 # =================================================================================================
 # D11. Interfaces at once
 # =================================================================================================
