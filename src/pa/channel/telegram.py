@@ -175,6 +175,7 @@ from pa.memory.owner_profile import OwnerProfile
 from pa.ops.forget_preview import Held
 from pa.ops.install import owner_command
 from pa.ops.live_probes import ensure_outside_repository
+from pa.ops.paths import env_search_paths
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.source_admin import SourceActions
 from pa.ops.sources import SourceRegistry
@@ -2583,6 +2584,12 @@ class TelegramSettings(BaseSettings):
     )
 
     telegram_minimal_replies: bool = False
+
+    def __init__(self, **values: Any) -> None:
+        # The data directory's `.env` as well as the current folder's, as the CLI reads them, so
+        # the setting does not turn off when `john` runs from another folder.
+        values.setdefault("_env_file", env_search_paths())
+        super().__init__(**values)
 
 
 @dataclass(slots=True)
