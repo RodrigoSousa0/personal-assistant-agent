@@ -64,13 +64,10 @@ plugin, TypeScript, Vitest, jsdom, Testing Library and type packages) are not di
 |---|---|---|
 | [react](https://www.npmjs.com/package/react), [react-dom](https://www.npmjs.com/package/react-dom) 19.3 | MIT | User interface |
 | [motion](https://www.npmjs.com/package/motion) 14.12 | MIT | Component enter and exit, layout and gesture motion (Hyaline's Motion presets) |
-| [animejs](https://www.npmjs.com/package/animejs) 4.5 | MIT | Timelines, stagger, SVG drawing and counting (Hyaline) |
 | [lucide-react](https://www.npmjs.com/package/lucide-react) 1.71 | ISC | Icons |
-| [qrcode](https://www.npmjs.com/package/qrcode) 1.5 | MIT | The phone-pairing QR code, drawn in the browser |
-| [clsx](https://www.npmjs.com/package/clsx), [tailwind-merge](https://www.npmjs.com/package/tailwind-merge), [class-variance-authority](https://www.npmjs.com/package/class-variance-authority) | MIT, MIT, Apache-2.0 | Class names for shadcn-style components |
 | [tailwindcss](https://www.npmjs.com/package/tailwindcss) 4.3 (generated CSS only) | MIT | Utility CSS in the built stylesheet |
 | Geist and Geist Mono via [@fontsource/geist-sans](https://www.npmjs.com/package/@fontsource/geist-sans) and [@fontsource/geist-mono](https://www.npmjs.com/package/@fontsource/geist-mono) 5.3, Latin subsets | SIL Open Font License 1.1 | The app's typefaces, served locally |
-| Hyaline design system v4 (`app/design/hyaline/`, `app/public/hyaline/`) | Rodrigo Eloi De Sousa's own design system; its Lucide icons are ISC | Tokens, `bundle.css`, `bundle.js`, logos, backdrops and component references |
+| Hyaline design system v4 (`app/design/hyaline/`, `app/public/hyaline/`) | Rodrigo Eloi De Sousa's own design system; its Lucide icons are ISC | Tokens, `bundle.css`, `bundle.js`, the app icon and component references |
 | [KokonutUI](https://kokonutui.com) components, when a slice adds one from the shadcn registry | MIT, (c) 2025 kokonutUI; the notice travels with each copied component | Specific interactive components |
 
 ## Python packages (development only, not distributed)
