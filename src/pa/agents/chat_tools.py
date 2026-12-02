@@ -132,6 +132,7 @@ from pa.memory.feedback import FeedbackService
 from pa.memory.note_refs import SHORT_ID_CHARS, resolve_note_ref, short_id
 from pa.memory.notes import NoteSource, OwnerNotes
 from pa.memory.notes import clean_text as clean_note_text
+from pa.memory.temporal import due_sort_key
 from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime
 from pa.obligations.reminders import (
     SnoozeProblem,
@@ -281,6 +282,11 @@ def parse_when(text: str, *, label: str = "time", sent_at: datetime | None = Non
         ) from exc
     if not EARLIEST_YEAR <= parsed.year <= LATEST_YEAR:
         raise PaError(ErrorCategory.INVALID_INPUT, f"the {label} is out of range")
+    if _is_date_only(text):  # a bare date would become a midnight event or reminder
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            f"the {label} has a date but no time of day: ask the owner for a time",
+        )
     if parsed.tzinfo is not None:
         return in_band(parsed)
     first = parsed.replace(tzinfo=_ZONE, fold=0)
@@ -298,6 +304,14 @@ def parse_when(text: str, *, label: str = "time", sent_at: datetime | None = Non
             "write it with its offset, +02:00 or +01:00",
         )
     return in_band(first)
+
+
+def _is_date_only(text: str) -> bool:
+    try:
+        date.fromisoformat(text.strip())
+    except ValueError:
+        return False
+    return True
 
 
 def _resolve_owner_words(text: str, sent_at: datetime) -> ResolvedTime:
@@ -360,20 +374,33 @@ def lines_that_fit(lines: list[str], max_tokens: int = MAX_RESULT_TOKENS) -> int
     return len(lines)
 
 
+RESULT_USED = "result_tokens"  # `TurnState.counters` key: what the results so far took
+FENCE_RESERVE = 64  # the data fence and its notes around a result, measured at about 45 tokens
+
+
+def result_cap(state: TurnState) -> int:
+    """The smaller of `MAX_RESULT_TOKENS` and the room still free for results this turn
+    (`result_room` less the programs' schemas and what earlier results used), so several results
+    of one turn cannot together outgrow the request, as `chat_mcp.answered` clips to the room."""
+    free = state.result_room - state.mcp_schema_tokens - state.counters.get(RESULT_USED, 0)
+    return max(0, min(MAX_RESULT_TOKENS, free - FENCE_RESERVE))
+
+
 def clip_shown(
     state: TurnState,
     rows: list[tuple[str, tuple[str, ...]]],
-    max_tokens: int = MAX_RESULT_TOKENS,
+    max_tokens: int | None = None,
 ) -> str:
     """`clip_lines` over rows of (line, the references that line shows). Only the references of
     the lines that stay are supplied to the turn. A reference on a line that was cut is not one
     the model was given: it cannot be acted on (`TurnState.resolve`), and it is not stored as a
     source of the reply."""
     lines = [line for line, _ in rows]
-    for _, refs in rows[: lines_that_fit(lines, max_tokens)]:
+    cap = result_cap(state) if max_tokens is None else max_tokens
+    for _, refs in rows[: lines_that_fit(lines, cap)]:
         for ref in refs:
             state.supply(ref)
-    return clip_lines(lines, max_tokens)
+    return clip_lines(lines, cap)
 
 
 # --- the guard every tool runs through --------------------------------------------------------
@@ -581,7 +608,10 @@ def preview_of(line: str) -> str:
 
 def data_block(deps: ToolDeps, name: str, text: str) -> str:
     """A tool result that carries text other people wrote, inside the turn's random data fence."""
-    return fenced(deps.state.fence, name, text.split("\n"))
+    state = deps.state
+    block = fenced(state.fence, name, text.split("\n"))
+    state.counters[RESULT_USED] = state.counters.get(RESULT_USED, 0) + estimate_tokens(block)
+    return block
 
 
 def edits_required(deps: ToolDeps) -> None:
@@ -788,6 +818,18 @@ async def settle_calendar_action(
             raise PaError(
                 ErrorCategory.UNKNOWN_AFTER_DISPATCH, "sent, but the read-back check failed"
             ) from exc
+        # The supervisor's `dispatch_approved` may have claimed this `ready` write first: report
+        # what the stored state says, as `confirmations.dispatch_confirmed` does, not a failure.
+        stored = await env.blocking(lambda: env.actions.get(deps.ctx, action_id))
+        if stored is not None and stored.state is ActionState.CONFIRMED:
+            state.add_effect(success_line)
+            return "ok: done"
+        if stored is not None and stored.state in (ActionState.UNKNOWN, ActionState.DISPATCHING):
+            state.add_effect(unknown)
+            raise PaError(
+                ErrorCategory.UNKNOWN_AFTER_DISPATCH,
+                "the outcome is unknown and is not retried; tell the owner to check the calendar",
+            ) from exc
         raise
     if result.outcome is DispatchOutcome.CONFIRMED:
         state.add_effect(success_line)
@@ -901,8 +943,19 @@ async def calendar_move(ctx: RunContext[ToolDeps], event: str, start: str, end: 
         adapter, connection = calendar_ready(deps)
         ref = deps.state.resolve(event, "event")
         row = await deps.env.blocking(lambda: read_event_to_change(deps, ref))
-        first = parse_when(start, label="start", sent_at=deps.state.sent_at)
-        last = parse_when(end, label="end") if end else first + (row.end - row.start)
+        with owner_time_claim(deps, "start") as claimed:
+            return await move_with(adapter, connection, row, claimed)
+
+    async def move_with(
+        adapter: CalendarPort, connection: ConnectionId, row: EventRow, claimed: datetime | None
+    ) -> str:
+        first = claimed or parse_when(start, label="start", sent_at=deps.state.sent_at)
+        if not end:
+            last = first + (row.end - row.start)
+        elif claimed is not None:
+            last = end_for_owner_start(deps, start, end, claimed) or first + (row.end - row.start)
+        else:
+            last = parse_when(end, label="end")
         check_window(first, last)
         now = deps.env.clock.now()
         if first < ensure_utc(now) - timedelta(minutes=5):
@@ -972,7 +1025,8 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
             return deps.env.actions.propose(
                 deps.ctx,
                 prepared.payload,
-                intent_key=f"chat_delete:{row.provider_id}:{prepared.payload.arguments['etag']}",
+                intent_key=f"chat_delete:{deps.env.control_connection_id}:{deps.state.message_id}:"
+                f"{row.provider_id}:{prepared.payload.arguments['etag']}",
                 now=now,
                 target_connection_id=connection,
                 origin=ProposalOrigin.OWNER_CHAT,
@@ -1039,7 +1093,7 @@ def _open_tasks(deps: ToolDeps) -> tuple[list[tuple[str, tuple[str, ...]]], bool
     extracted from a message, a proposal from John's preparation)."""
     repo = ObligationRepository(deps.env.store.db)
     found = [o for o in repo.list_obligations(deps.ctx) if o.state in OPEN_STATES]
-    found.sort(key=lambda o: (o.due.end or o.due.start or o.created_at, o.obligation_id))
+    found.sort(key=lambda o: (due_sort_key(o.due, o.created_at), o.obligation_id))
     rows: list[tuple[str, tuple[str, ...]]] = [(f"open tasks: {len(found)}", ())]
     third_party = False
     for obligation in found[:MAX_LIST_TASKS]:
@@ -1157,11 +1211,19 @@ async def _complete(deps: ToolDeps, obligation: Obligation) -> str:
     return "ok: marked done"
 
 
+def _snooze_at(deps: ToolDeps, until: str) -> datetime:
+    """When a reminder moves to: the owner's own one certain time, else the model's value. A
+    value in the past is refused and gives the owner's time back, as `owner_time_claim` does."""
+    with owner_time_claim(deps, "until") as owner_at:
+        run_at = owner_at or parse_when(until, label="until")
+        if run_at <= ensure_utc(deps.env.clock.now()):
+            raise PaError(ErrorCategory.INVALID_INPUT, "until must be in the future")
+    return run_at
+
+
 async def _snooze(deps: ToolDeps, obligation: Obligation, until: str) -> str:
-    run_at = parse_when(until, label="until")
+    run_at = _snooze_at(deps, until)
     now = deps.env.clock.now()
-    if run_at <= ensure_utc(now):
-        raise PaError(ErrorCategory.INVALID_INPUT, "until must be in the future")
     if obligation.state is not ObligationState.ACTIVE:
         raise PaError(ErrorCategory.INVALID_INPUT, "only an active task has a reminder to move")
     moved = await deps.env.blocking(
@@ -1424,9 +1486,7 @@ def _held_task(deps: ToolDeps, obligation: Obligation, action: str, until: str) 
             )
         kind, line = EditKind.TASK_DONE, object_line("task_done", title, language)
     elif action == "snooze":
-        run_at = parse_when(until, label="until")
-        if run_at <= ensure_utc(deps.env.clock.now()):
-            raise PaError(ErrorCategory.INVALID_INPUT, "until must be in the future")
+        run_at = _snooze_at(deps, until)
         if obligation.state is not ObligationState.ACTIVE:
             raise PaError(ErrorCategory.INVALID_INPUT, "only an active task has a reminder to move")
         when = to_text(run_at)
@@ -1614,7 +1674,7 @@ async def _search_chats(deps: ToolDeps, text: str) -> str:
     rows, note_ids = await env.blocking(read)
     if note_ids:
         state.taint("search (chats) returned text read from other people's chats")
-    shown = lines_that_fit([line for line, _ in rows])
+    shown = lines_that_fit([line for line, _ in rows], result_cap(state))
     result = data_block(deps, "search chats", clip_shown(state, rows))
     touched = note_ids[: max(0, shown - 1)]  # the first row is the head
     await touch_notes(env, deps.ctx, state, touched)
