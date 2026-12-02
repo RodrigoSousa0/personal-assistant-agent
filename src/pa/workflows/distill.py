@@ -20,7 +20,6 @@ Nothing here activates anything: the result is a candidate that the owner approv
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Mapping, Sequence
 from typing import Annotated
@@ -113,9 +112,6 @@ class LabelAnswer(Record):
     """Free strings on purpose: every check is code's, after parsing, so a refusal can say why."""
 
     assignments: Annotated[tuple[LabelAssignment, ...], Field(max_length=16)]
-
-
-_SCHEMA = json.dumps(LabelAnswer.model_json_schema(), ensure_ascii=False, sort_keys=True)
 
 
 def render_prompt(kind: LabelKind, slots: Sequence[str], offers: Sequence[ElementOffer]) -> str:

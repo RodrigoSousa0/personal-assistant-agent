@@ -110,11 +110,6 @@ class KeptReason(StrEnum):
     DISPATCHING = "dispatching"  # a notice already handed to the channel keeps its state
 
 
-class LeftReason(StrEnum):
-    STORED_SINCE_PREVIEW = "stored_since_preview"
-    STILL_STORED = "still_stored"
-
-
 class UncountedClass(StrEnum):
     """Effects a trigger has that are named, not counted as rows the owner would recognise."""
 

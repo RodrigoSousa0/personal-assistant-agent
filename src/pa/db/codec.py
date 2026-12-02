@@ -34,7 +34,6 @@ from pa.core.models import (
     SourceCursor,
     SourceEvent,
     SourceHead,
-    StagedEvent,
     SyncBatch,
     SyncMode,
     TemporalAnchor,
@@ -169,8 +168,3 @@ def batch_from_row(row: sqlite3.Row) -> SyncBatch:
         created_at=from_text(row["created_at"]),
         updated_at=from_text(row["updated_at"]),
     )
-
-
-def staged_event_from_row(row: sqlite3.Row) -> StagedEvent:
-    """Rebuilds the staged revision; `StagedEvent` re-checks that the body matches its hash."""
-    return StagedEvent(event=SourceEvent.model_validate_json(row["event_json"]), body=row["body"])
