@@ -813,6 +813,7 @@ LABELS: dict[str, dict[str, str]] = {
         "flights": "flights",
         "flight": "flight",
         "sign_in_again": "sign in again",
+        "approval_expired_ask_again": "That approval expired before it could go out; ask again.",
         "refused_access": "Google refused the sign-in or access.",
         "open_tasks": "Open tasks",
         "proposed": "Proposed",
@@ -1165,6 +1166,9 @@ LABELS: dict[str, dict[str, str]] = {
         "flights": "voos",
         "flight": "voo",
         "sign_in_again": "volta a iniciar sessão",
+        "approval_expired_ask_again": (
+            "Essa aprovação expirou antes de poder ser enviada; pede de novo."
+        ),
         "refused_access": "A Google recusou o início de sessão ou o acesso.",
         "open_tasks": "Tarefas abertas",
         "proposed": "Propostas",

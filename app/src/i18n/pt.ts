@@ -277,6 +277,7 @@ export const pt: Strings = {
   markTask: "Prazo",
   markApproval: "Aprovação expira",
   needsNothing: "Nada precisa de ti neste momento.",
+  moreNotShown: "Mais {n} não mostrados aqui.",
   moreApprovals: "Mais {n} à espera. Vê john inbox no terminal.",
   blindSpotNeeds: "O John não vê {n} das tuas fontes neste momento. O que vier de lá não aparece.",
   cannotSee: "O John não vê",

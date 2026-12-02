@@ -756,20 +756,21 @@ def more_messages(rig: Rig, count: int) -> None:
 
 
 def fail_on_second_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The erasure of the second chat message raises: the first is gone, the rest stay."""
+    """The erasure of the second chat message raises: the batch is one transaction, so it rolls
+    back and every message stays."""
     from pa.core.results import PaError
     from pa.memory import conversation
 
-    original = conversation.erase_event_body
+    original = conversation._erase_one  # pyright: ignore[reportPrivateUsage]
     seen: dict[int, int] = {}  # per database: each world fails on its own second erasure
 
-    def flaky(store: Any, ctx: Any, event_id: Any) -> Any:
-        seen[id(store)] = seen.get(id(store), 0) + 1
-        if seen[id(store)] == 2:
+    def flaky(conn: Any, ctx: Any, event_id: Any) -> Any:
+        seen[id(conn)] = seen.get(id(conn), 0) + 1
+        if seen[id(conn)] == 2:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "injected")
-        return original(store, ctx, event_id)
+        return original(conn, ctx, event_id)
 
-    monkeypatch.setattr(conversation, "erase_event_body", flaky)
+    monkeypatch.setattr(conversation, "_erase_one", flaky)
 
 
 def test_forget_chat_preview_and_report_are_the_same_in_telegram_and_the_terminal(
@@ -826,11 +827,11 @@ def test_a_forget_that_fails_half_way_reaches_the_owner_with_its_counts(
     local = service.local.run("/forget chat confirm")
     fixed = _refusal_text(ErrorCategory.SOURCE_UNAVAILABLE)
     assert refused and text != fixed
-    assert text.startswith("Not finished (source_unavailable): 1 of 3 messages erased; 2 still")
+    assert text.startswith("Not finished (source_unavailable): 0 of 3 messages erased; 3 still")
     assert "Send /forget chat confirm again to finish." in text
     assert local.refused and local.category == ErrorCategory.SOURCE_UNAVAILABLE.value
     assert local.text == text and local.kind is ReplyKind.CONVERSATION
-    assert telegram.log.count(owner_ctx()) == 2  # the first message is gone, two stay
+    assert telegram.log.count(owner_ctx()) == 3  # the batch rolled back: all three stay
 
 
 def test_the_terminal_flow_shows_the_preview_asks_and_reports(
@@ -862,7 +863,7 @@ def test_the_terminal_shows_a_half_way_failure_with_its_counts(
     fail_on_second_erasure(monkeypatch)
     _, out = john(cli, tmp_path, monkeypatch, lines=("/forget chat", "y", "/quit"))
     flat = same_words(out)
-    assert "Not finished (source_unavailable): 1 of 3 messages erased; 2 still stored" in flat
+    assert "Not finished (source_unavailable): 0 of 3 messages erased; 3 still stored" in flat
     assert voice.error_copy("source_unavailable")[0] not in out  # not the fixed sentence
     assert "\nx " in out
 

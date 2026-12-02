@@ -26,6 +26,7 @@ from pa.core.models import (
     BatchState,
     Connection,
     ConnectionState,
+    CursorCoverage,
     OwnerCommand,
     OwnerCommandKind,
     ProviderPage,
@@ -33,6 +34,7 @@ from pa.core.models import (
     RejectedItem,
     RuntimeMode,
     SyncBatch,
+    SyncMode,
     TrustedChannel,
     TrustedContext,
     issue_trusted_context,
@@ -1026,3 +1028,19 @@ def test_status_counts_poison_apart_from_gaps_and_deletes(store: Store) -> None:
     assert "1 quarantined, oldest gap" in line  # only the real poison item
     assert "1 delete not applied" in line
     assert "older mail not ingested (rebuild cap reached)" in line
+
+
+def test_a_rebuild_with_changed_extracted_text_does_not_trip_the_breaker(store: Store) -> None:
+    """Audit4-1: an extractor change makes a Gmail rebuild present new text under the stored
+    revision "1" for most of the window. Those conflicts are quarantined once and the cursor
+    advances, so the source does not stay rebuild_required for good."""
+    seed_many(store, 60)  # over QUARANTINE_BREAKER_MAX and over a quarter of the batch
+    store.sync.mark_rebuild_required(ctx_for(), CONN, FP, T1, base_version=1)
+    batch = mixed_batch(store, poison=60, total=70)
+    assert batch.mode is SyncMode.REBUILD
+
+    receipt = store.sync.publish_batch(ctx_for(), batch.batch_id, T1)
+
+    assert (receipt.events_new, receipt.quarantined_count) == (10, 60)
+    cursor = store.sync.get_cursor(ctx_for(), CONN, FP)
+    assert cursor is not None and cursor.coverage is CursorCoverage.COMPLETE

@@ -441,3 +441,28 @@ async def test_an_incremental_replay_over_the_batch_cap_hands_over_to_a_rebuild(
     receipt = await runner.run_once(CTX, adapter, CONN, T3)
     assert receipt is not None and receipt.cursor.coverage is CursorCoverage.COMPLETE
     assert api.calls[-1].sync_token is None  # a rebuild, not the same incremental replay
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_over_the_batch_cap_publishes_what_fits_and_a_later_run_reads_new_events(
+    store: Store, runner: SyncRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit4-2: only an incremental batch handed over to a capped rebuild, so a calendar with
+    more events than the cap was abandoned and re-listed on every run."""
+    monkeypatch.setattr("pa.db.sync.SYNC_BATCH_MAX_ITEMS", 5)
+    api = FakeCalendarApi(page_size=2)
+    api.put_all(event(f"e{i}") for i in range(9))
+    adapter = CalendarAdapter(
+        api, CAL, principal="principal_cal", now=lambda: T0, batch_max_items=5
+    )
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T1)
+
+    assert receipt is not None and receipt.events_new == 5
+    assert receipt.quarantined_count == 1  # the one content-free coverage-gap row
+    assert receipt.cursor.coverage is CursorCoverage.COMPLETE
+    assert batch_states(store) == ["published"]
+    api.put(event("fresh"))
+    follow_up = await runner.run_once(CTX, adapter, CONN, T2)
+    assert follow_up is not None and follow_up.events_new == 1
+    assert api.calls[-1].sync_token is not None

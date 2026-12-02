@@ -46,6 +46,8 @@ export interface TodayItem {
 export interface TodaySection {
   kind: TodayKind
   items: TodayItem[]
+  /** Items the server cut from this section (absent from older servers). */
+  more?: number
 }
 
 export interface Today {

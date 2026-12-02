@@ -1146,16 +1146,20 @@ class Sim:
                 )
         if outcome.receipt is not None:
             batch = c.execute(
-                "SELECT staged_items FROM sync_batches WHERE batch_id = ?",
+                "SELECT staged_items, mode FROM sync_batches WHERE batch_id = ?",
                 (outcome.receipt.batch_id,),
             ).fetchone()
             # D3.20b: the breaker counts what the store refused, not what the adapter rejected
             # while staging, so the rows of rejected log entries are left out of the count.
+            # Audit 4: a rebuild's new content under a stored revision keeps the stored text, so
+            # it loses nothing and is outside the breaker too.
             rejected_idents = {e.ident for e in self.provider.log if e.kind == "rejected"}
             q = sum(
                 1
                 for ident, row in self._quarantine(c).items()
-                if row["batch_id"] == outcome.receipt.batch_id and ident not in rejected_idents
+                if row["batch_id"] == outcome.receipt.batch_id
+                and ident not in rejected_idents
+                and not (batch["mode"] == "rebuild" and row["reason"] == "conflicting_content")
             )
             if q > BREAKER_MAX or (q >= BREAKER_MIN and 4 * q > batch["staged_items"]):
                 raise self.fail("I8", f"published {q} refused of {batch['staged_items']} staged")

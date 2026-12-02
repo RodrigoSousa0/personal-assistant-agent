@@ -374,6 +374,7 @@ REACH_OF_TRIGGER: dict[str, ErasureStore | UncountedClass] = {
     "erase_action_workflows_on_event_erasure": ErasureStore.ACTION_WORKFLOWS,
     "erase_memory_pages": ErasureStore.PAGES_ERASED,
     "erase_cited_replies_on_event_erasure": ErasureStore.REPLIES_BLANKED,
+    "erase_cited_replies_on_text_drop": ErasureStore.REPLIES_BLANKED,
     "erase_unsent_briefing_notices": ErasureStore.BRIEFINGS_CANCELLED,
     "erase_unsent_owner_replies_on_event_erasure": ErasureStore.COMMAND_REPLIES_CANCELLED,
     "erase_obligation_and_run_text": ErasureStore.TASKS_REDACTED,

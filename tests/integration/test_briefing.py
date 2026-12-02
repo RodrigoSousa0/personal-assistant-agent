@@ -390,7 +390,7 @@ def test_the_digest_windows_end_at_the_local_midnight_they_mean(
 
     def record(_store: Any, _ctx: Any, start: datetime, end: datetime, *_a: Any, **_k: Any):
         seen.append((start, end))
-        return ()
+        return (), 0
 
     monkeypatch.setattr(briefing, "_event_lines", record)
     build_digest(w.store, w.ctx, now, BriefingKind.DAILY)

@@ -228,3 +228,23 @@ describe("Needs you", () => {
     expect(await screen.findByTestId("approval-card")).toBeInTheDocument()
   })
 })
+
+describe("sections the server cut", () => {
+  test("say how many more exist, and say nothing when none were cut", async () => {
+    const overdueItem = { text: "Renew the passport", task_id: "obl_card01", action_id: null, at: null }
+    const cut: Today = {
+      ...today,
+      sections: today.sections.map((s) => (s.kind === "overdue" ? { ...s, items: [overdueItem], more: 3 } : { ...s, items: [] })),
+    }
+    mockApi({ "/inbox": ok(none), "/today": ok(cut) })
+    const first = renderApp("#/today")
+    const panel = (await screen.findByRole("heading", { name: /^Overdue/ })).closest("section") as HTMLElement
+    expect(within(panel).getByText("3 more not shown here.")).toBeInTheDocument()
+    first.unmount()
+
+    mockApi({ "/inbox": ok(none), "/today": ok(sectionsOf({ overdue: [overdueItem] })) })
+    renderApp("#/today")
+    const plain = (await screen.findByRole("heading", { name: /^Overdue/ })).closest("section") as HTMLElement
+    expect(within(plain).queryByText(/more not shown/)).toBeNull()
+  })
+})

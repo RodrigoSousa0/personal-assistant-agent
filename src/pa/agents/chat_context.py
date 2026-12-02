@@ -106,7 +106,7 @@ from pa.memory.conversation import (
 from pa.memory.digest import DigestKind, matching_digest_items
 from pa.memory.notes import NoteKind, OwnerNotes
 from pa.memory.stopwords import fold
-from pa.memory.temporal import last_day
+from pa.memory.temporal import due_sort_key, last_day
 from pa.obligations.service import is_owner_authored
 from pa.ops.setup_steps import SETUP_STEPS, STEP_OF_SOURCE
 from pa.skills.registry import SkillRegistry
@@ -856,7 +856,7 @@ class ChatContextReader:
             return draft
         own = [o for o in found if is_owner_authored(o)]
         from_messages = len(found) - len(own)
-        own.sort(key=lambda o: (o.due.end or o.due.start or o.created_at, o.obligation_id))
+        own.sort(key=lambda o: (due_sort_key(o.due, o.created_at), o.obligation_id))
         used = self._count("Your open tasks: 99; 99 more not shown, use search (tasks)\n")
         used += self._count("99 more tasks came from messages; use search with scope tasks\n")
         shown: list[Obligation] = []

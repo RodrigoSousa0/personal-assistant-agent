@@ -986,6 +986,8 @@ class DispatchReport:
     unresolved: int = 0  # known_not_sent or unknown: never retried from here
     refused: int = 0
     closed: int = 0
+    # Actions whose approval ran out before this pass reached them: the owner is told once.
+    expired: tuple[str, ...] = ()
 
 
 def dispatch_approved(
@@ -1011,6 +1013,7 @@ def dispatch_approved(
             (ctx.owner_id, ActionState.READY.value),
         ).fetchall()
     counts = {"confirmed": 0, "unresolved": 0, "refused": 0, "closed": 0}
+    expired: list[str] = []
     outbox = Outbox(store)
     service = ObligationService(store)
     for row in rows:
@@ -1030,6 +1033,8 @@ def dispatch_approved(
                 continue  # held by recovery: nothing was written, look again later
             settled.add(action_key)
             counts["refused"] += 1
+            if exc.category is ErrorCategory.APPROVAL_EXPIRED:
+                expired.append(action_key)
             continue
         settled.add(action_key)
         if result.outcome is not DispatchOutcome.CONFIRMED:
@@ -1040,7 +1045,7 @@ def dispatch_approved(
             ctx, store, service, str(row["obligation_id"]), ActionId(action_key), clock.now()
         ):
             counts["closed"] += 1
-    return DispatchReport(**counts)
+    return DispatchReport(**counts, expired=tuple(expired))
 
 
 def close_obligation_on_tap(

@@ -131,6 +131,34 @@ harmless. The rest are fixed, each with a test that fails without its fix.
   - six unused npm packages, eleven unused SVGs and about 40 lines of dead code are gone;
   - CI now runs the app's typecheck, tests and build check.
 
+## Fourth audit, and what it fixed
+
+A whole-repo audit of `main` at `d9a5a57` (six areas, each finding checked against the code,
+most reproduced offline) reported 20 findings. The 16 that matter are fixed, each with a test
+that fails without its fix. The four left are small (the length of one error message, two due-day
+helpers, a fullwidth `@` in the search scrubber, about 650 lines of dead code).
+
+- **Sources that stopped silently:**
+  - a Gmail rebuild after a text-extraction change tripped the breaker on every run;
+  - a WhatsApp or Calendar rebuild over the batch cap looped forever, and kept WhatsApp text in
+    the bridge log;
+  - a triage backlog held back calendar updates;
+  - a blank text part hid an email's HTML body.
+- **Owner-visible mistakes:**
+  - a calendar delete that failed once could never be asked again;
+  - a date with no time became a midnight event or reminder;
+  - a write the outbox sent first was reported as a failure;
+  - a move or snooze trusted the model's date over the owner's words;
+  - open tasks sorted by creation instead of due;
+  - two large results in one turn ran out of room;
+  - a forgotten source showed in every briefing;
+  - the briefing and Today cut lists at 12 without saying so;
+  - an approval that expired before it went out was never mentioned.
+- **Privacy and housekeeping:**
+  - a reply quoting a message whose text was dropped kept that text (migration 045);
+  - forgetting the owner's chat took one checkpoint per message;
+  - the uninstall helper gave up after a partial delete.
+
 ## What works, and on what evidence
 
 Numbers are for `8bb492e`, the last commit that changes code (the merged fixes plus two test
@@ -143,6 +171,12 @@ corrections), on Rodrigo's Windows laptop.
   internal `uv` program name). The third is the timing-sensitive browser test
   `test_workflow_discovery::test_a_blocked_probe_does_not_leave_the_next_navigation_interrupted`,
   which fails under parallel load in every gate of this wave and passes alone.
+- **Offline gate after the fourth audit** on `9e8a742`: `ruff`, `format` and `pyright` clean;
+  pytest 16,721 passed, 166 skipped, 5 failed. The 5 were tests, corrected in `59055b1`:
+  - the recovery sim's breaker invariant still counted a rebuild's content conflicts;
+  - three wiring tests asked a move in ISO text the owner-time resolver rightly calls ambiguous.
+
+  App: Vitest 310 of 310, build current. No prompt changed; `-m local_model` was not re-run.
 - **Offline gate after the third audit** on `b2d7b6f`: `ruff`, `format` and `pyright` clean;
   pytest 16,699 passed, 165 skipped, 0 failed; the app's `tsc`, Vitest (309 of 309) and build check
   pass. The third audit's fixes changed no prompt or model call, so the local-model numbers below
@@ -161,7 +195,7 @@ corrections), on Rodrigo's Windows laptop.
 
 ## Owner-run steps not yet done
 
-- Start `john run` once: it upgrades the real database to migration 044 after a backup.
+- Start `john run` once: it upgrades the real database to migration 045 after a backup.
 - The live checks with real accounts: Telegram pairing, the app on the phone over home Wi-Fi, a
   real calendar write through a learned `changes` workflow.
 - Andrei's review of the app screens, including how the activity stage and a stopped turn look.

@@ -38,7 +38,7 @@ function Panel(props: { id: string; title: string; icon: LucideIcon; count: numb
 }
 
 /** A panel with at most four rows; the rest are one tap away. Open or closed lives in memory only. */
-function Section(props: { id: string; title: string; icon: LucideIcon; count: number; children: ReactNode[]; all?: boolean }) {
+function Section(props: { id: string; title: string; icon: LucideIcon; count: number; children: ReactNode[]; all?: boolean; more?: number }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const limit = props.all || open ? props.children.length : SHOWN
@@ -46,6 +46,7 @@ function Section(props: { id: string; title: string; icon: LucideIcon; count: nu
   return (
     <Panel id={props.id} title={props.title} icon={props.icon} count={props.count}>
       <ul className="hy-list">{props.children.slice(0, limit)}</ul>
+      {props.more ? <p className="hy-meta border-t border-line px-4 py-3">{t("moreNotShown", { n: props.more })}</p> : null}
       {!props.all && props.children.length > SHOWN ? (
         <div className="border-t border-line px-2 py-1">
           <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 md:min-h-8" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -239,6 +240,7 @@ export function TodayScreen() {
     <DataView resource={today} skeletonRows={3}>
       {(data) => {
         const section = (kind: string) => data.sections.find((s) => s.kind === kind)?.items ?? []
+        const cut = (kind: string) => data.sections.find((s) => s.kind === kind)?.more ?? 0
         const overdue = section("overdue")
         const dueToday = section("due_today")
         const calendar = section("calendar").filter((i) => i.at !== null)
@@ -321,7 +323,7 @@ export function TodayScreen() {
         )
         const overduePanel =
           overdue.length > 0 ? (
-            <Section id="overdue-title" title={t("overdue")} icon={TriangleAlert} count={overdue.length}>
+            <Section id="overdue-title" title={t("overdue")} icon={TriangleAlert} count={overdue.length} more={cut("overdue")}>
               {overdue.map((item, i) => (
                 <TaskRow key={`o-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} stripe="overdue" />
               ))}
@@ -329,7 +331,7 @@ export function TodayScreen() {
           ) : null
         const duePanel =
           dueToday.length > 0 ? (
-            <Section id="due-title" title={t("dueToday")} icon={Clock} count={dueToday.length}>
+            <Section id="due-title" title={t("dueToday")} icon={Clock} count={dueToday.length} more={cut("due_today")}>
               {dueToday.map((item, i) => (
                 <TaskRow key={`d-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} stripe="due" />
               ))}
@@ -341,7 +343,7 @@ export function TodayScreen() {
           ) : null
         const calendarPanel =
           calendar.length > 0 ? (
-            <Section id="calendar-title" title={t("calendar")} icon={CalendarDays} count={calendar.length}>
+            <Section id="calendar-title" title={t("calendar")} icon={CalendarDays} count={calendar.length} more={cut("calendar")}>
               {calendar.map((item, i) => (
                 <Row key={`c-${i}`} lead={<span className="hy-num w-11 shrink-0 font-mono text-xs text-ink-muted">{formatTime(item.at ?? "", zone, language)}</span>}>
                   <span className="john-row__title">
@@ -353,7 +355,7 @@ export function TodayScreen() {
           ) : null
         const stalePanel =
           stale.length > 0 ? (
-            <Section id="stale-title" title={t("stale")} icon={Eye} count={stale.length}>
+            <Section id="stale-title" title={t("stale")} icon={Eye} count={stale.length} more={cut("stale")}>
               {stale.map((item, i) => (
                 <Row key={`s-${i}`} href={item.task_id ? hrefFor("tasks", item.task_id) : null}>
                   <Text value={item.text} />

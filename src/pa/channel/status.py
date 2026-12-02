@@ -159,7 +159,7 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
             "  WHERE t.owner_id = c.owner_id AND t.connection_id = c.connection_id"
             "  ORDER BY t.consecutive_failures DESC, t.query_fingerprint LIMIT 1) AS next_due"
             # The local owner connection is the interface, not a source (H1a-2).
-            " FROM connections c WHERE c.owner_id = ? AND c.provider <> ?"
+            " FROM connections c WHERE c.owner_id = ? AND c.provider <> ? AND c.state <> ?"
             " ORDER BY c.connection_id",
             (
                 f"{COVERAGE_GAP_PREFIX}%",
@@ -170,6 +170,7 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
                 f"{DELETE_REJECT_PREFIX}%",
                 ctx.owner_id,
                 LOCAL_OWNER_PROVIDER,
+                ConnectionState.FORGOTTEN.value,  # forgotten ones are hidden, as in the repository
             ),
         ).fetchall()
         jobs = dict(

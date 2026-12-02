@@ -90,6 +90,7 @@ from pa.channel.confirmations import (
 )
 from pa.channel.consent_notice import deliver_consent_notice
 from pa.channel.edit_confirm import ChatEdits, HeldEdit, present_edit
+from pa.channel.expired_notice import deliver_expired_notices
 from pa.channel.held_changes import ConfirmationDesk
 from pa.channel.inbound import (
     ANSWER_TEMPLATE,
@@ -1031,6 +1032,8 @@ class Supervisor:
         # it, and a retry reads that row before it sends anything.
         self._undelivered: dict[str, tuple[str, int, datetime, datetime]] = {}
         self._settled_effects: set[str] = set()
+        # Expired approvals whose notice is held or deferred: retried on the next pass.
+        self._expired_to_tell: tuple[str, ...] = ()
         # One local model, one GPU job at a time: triage, preparation and the owner's questions
         # take turns. Public so any model step takes the same `Supervisor.model_lock`.
         self.model_lock = anyio.Lock()
@@ -3477,9 +3480,19 @@ class Supervisor:
             # Then what the owner approved: dispatched once through the Outbox, verified, and
             # the obligation closes only on its receipt.
             if self._parts.effect_adapters:
-                await self._parts.blocking(
+                sent = await self._parts.blocking(
                     lambda: dispatch_approved(
                         ctx, store, self._parts.effect_adapters, self._clock, self._settled_effects
+                    )
+                )
+                # An approval that ran out before the pass reached it: say so once, never send.
+                self._expired_to_tell = await self._parts.blocking(
+                    lambda: deliver_expired_notices(
+                        ctx,
+                        store,
+                        self._notice_adapter(channel),
+                        self._clock,
+                        (*self._expired_to_tell, *sent.expired),
                     )
                 )
         # A confirmation notice holds a preview of a pending change and its clear token: once
