@@ -239,9 +239,43 @@ def test_leased_jobs_count_against_capacity(store: Store) -> None:
 def test_a_lowered_capacity_below_the_active_count_creates_nothing(store: Store) -> None:
     record_many(store, 0, 6)
     assert len(store.jobs.materialize_jobs(ctx(), T0, capacity=3)) == 3
-    # 3 active > capacity 1: the room is negative, which SQLite's LIMIT would read as "no limit".
+    # 3 active > capacity 1: the room is negative, so no triage row may create a job.
     assert store.jobs.materialize_jobs(ctx(), T0, capacity=1) == ()
     assert states(store) == {JobState.PENDING: 3}
+
+
+def test_a_full_queue_still_routes_calendar_and_retraction_events_but_holds_triage_ones(
+    store: Store,
+) -> None:
+    """Audit4-3: a triage backlog returned before routing anything, so a stored calendar change
+    was not projected for hours. Only a row that needs a triage job waits, and the watermark
+    stops before it."""
+    record_many(store, 0, 3)
+    assert len(store.jobs.materialize_jobs(ctx(), T0, capacity=3)) == 3
+
+    def raw(n: int, kind: EventKind, revision: str) -> None:
+        event, body = make_event(n, revision=revision)
+        if kind is EventKind.DELETE:
+            body = ""  # a delete carries no text
+        changed = event.model_copy(update={"event_kind": kind, "content_hash": content_hash(body)})
+        store.events.record_source_event(ctx(), changed, body)
+
+    raw(50, EventKind.CALENDAR_CHANGE, "c1")
+    raw(51, EventKind.DELETE, "d1")
+    raw(52, EventKind.MESSAGE, "1")  # needs a job: waits
+    raw(53, EventKind.DELETE, "d2")  # behind the waiting row: not reached this pass
+    assert store.jobs.materialize_jobs(ctx(), T0, capacity=3) == ()
+
+    with store.db.reader() as conn:
+        routed = {r["event_id"]: r["route"] for r in conn.execute("SELECT * FROM event_routes")}
+    assert routed["evt_50_c1"] == "calendar" and routed["evt_51_d1"] == "retraction"
+    assert "evt_52_1" not in routed and "evt_53_d2" not in routed
+
+    job = store.jobs.lease_next(ctx(), "worker_1", T0, MINUTE)
+    assert job is not None
+    store.jobs.complete(ctx(), job.job_id, "worker_1", JobState.SUCCEEDED, T0)
+    (waiting,) = store.jobs.materialize_jobs(ctx(), T0, capacity=3)
+    assert waiting.source_event_id == "evt_52_1"
 
 
 def test_capacity_must_be_positive(store: Store) -> None:
