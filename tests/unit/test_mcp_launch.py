@@ -21,6 +21,7 @@ from pa.mcp_client.launch import (
     pins_match,
     plan_launch,
 )
+from pa.mcp_client.runner import LaunchSpec
 
 
 def _program(folder: Path, name: str = "weather-mcp", body: bytes = b"binary-v1") -> str:
@@ -45,6 +46,12 @@ def _program(folder: Path, name: str = "weather-mcp", body: bytes = b"binary-v1"
         (["C:\\Tools\\notes.ps1"], "script_target", "C:\\Tools\\notes.ps1"),
         (["setup.BAT"], "script_target", "setup.BAT"),
         ([], "empty", ""),
+        (["conhost.exe", "powershell.exe", "-enc", "x"], "shell", "powershell"),
+        (["tool", r"C:\Windows\System32\cmd.exe"], "shell", "cmd"),
+        (["python", "-cprint(1)"], "inline_code", "-cprint(1)"),
+        (["python", "-Wignore", "-cimport os"], "inline_code", "-cimport os"),
+        (["tool", "-enc", "x"], "inline_code", "-enc"),
+        (["node", "--eval=1"], "inline_code", "--eval=1"),
     ],
 )
 def test_shells_inline_code_and_script_targets_are_refused_before_anything_is_looked_up(
@@ -113,7 +120,11 @@ def test_a_relative_script_is_stored_absolute_because_the_child_runs_elsewhere(
         ("pipx", ["run", "weather-mcp"], "pipx"),
         ("pipx", ["run", "weather-mcp==1.2.3"], None),
         ("pipx", ["list"], None),
-        ("weather-mcp", ["--units", "metric"], None),
+        ("weather-mcp", ["--units", "metric"], "weather-mcp"),  # no code file to pin
+        ("weather-mcp", [], None),
+        ("uv", ["--directory", "x", "run", "server.py"], "uv"),
+        ("uv", ["--with", "pkg", "tool"], "uv"),
+        ("uv", ["tool", "list"], None),
     ],
 )
 def test_launchers_that_download_code_are_flagged_unless_the_version_is_exact(
@@ -198,3 +209,69 @@ def test_a_command_script_found_by_the_search_path_is_refused_by_its_resolved_na
 )
 def test_search_path_and_loader_variables_are_forbidden(name: str) -> None:
     assert forbidden_env_name(name)
+
+
+def test_a_code_file_is_pinned_not_the_first_file_and_every_file_is_stored_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`node --env-file cfg.env server.js`: the config is a file, the server is the code."""
+    program = _program(tmp_path, "node")
+    (tmp_path / "cfg.env").write_text("A=1", encoding="utf-8")
+    (tmp_path / "server.js").write_text("1", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    plan = plan_launch([program, "--env-file", "cfg.env", "server.js"])
+
+    assert plan.script_path == str(tmp_path / "server.js")
+    assert plan.args == ("--env-file", str(tmp_path / "cfg.env"), str(tmp_path / "server.js"))
+    assert plan.unpinned_launcher is None
+
+
+def test_uv_with_a_directory_pins_no_script_and_is_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`uv --directory repo run server.py`: `server.py` is not in the current folder, so nothing
+    can be pinned, and uv resolves dependencies at start anyway."""
+    program = _program(tmp_path, "uv")
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "server.py").write_text("1", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    plan = plan_launch([program, "--directory", "repo", "run", "server.py"])
+
+    assert plan.script_path is None and plan.unpinned_launcher == "uv"
+
+
+def test_a_program_found_only_in_the_current_folder_is_refused_unless_a_path_was_typed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    planted = _program(tmp_path, "python")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(LaunchRefusal) as caught:
+        plan_launch(["python.exe", "server.py"], which=lambda _: planted)
+    assert (caught.value.code, caught.value.word) == ("cwd_program", "python.exe")
+    # The owner typed a path: that is a deliberate choice of this file.
+    assert plan_launch(["./python.exe"], which=lambda _: planted).program == planted
+    # Found on the search path elsewhere: fine.
+    elsewhere = tmp_path / "bin"
+    elsewhere.mkdir()
+    other = _program(elsewhere, "python")
+    assert plan_launch(["python.exe"], which=lambda _: other).program == other
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "NODE_PATH", "PYTHONUSERBASE", "PYTHONINSPECT", "PYTHONSTARTUP", "NODE_OPTIONS",
+        "JAVA_TOOL_OPTIONS", "RUBYOPT", "PERL5OPT", "PERL5LIB", "CLASSPATH", "BASH_ENV", "COMSPEC",
+    ],
+)  # fmt: skip
+def test_interpreter_loader_variables_are_forbidden(name: str) -> None:
+    assert forbidden_env_name(name) and forbidden_env_name(name.lower())
+
+
+def test_a_launch_spec_never_shows_its_environment_in_a_repr() -> None:
+    value = "canary-value"  # pragma: allowlist secret
+    spec = LaunchSpec("w", "p", (), {"WEATHER_API_KEY": value}, Path())
+    assert value not in repr(spec)

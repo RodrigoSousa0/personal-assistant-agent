@@ -261,6 +261,7 @@ def test_add_shows_the_program_back_and_every_tool_is_off_afterwards(
     assert "John AI will start this program on this computer when you use its tools." in text
     assert "Start this program?" in text and sys.executable in text and "fake_server.py" in text
     assert "other no John AI settings, tokens or proxies" in text
+    assert "env UNITS=metric" in text  # Audit2-20b: the environment is on the card
     assert "It runs with your Windows account's rights." in text
     assert "Added weather. Every tool is off until you turn it on." in text
     assert "john mcp enable weather" in text
