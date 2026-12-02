@@ -363,7 +363,11 @@ class McpService:
             descriptor changed is `changed` (off) and is not called."""
             self.registry.apply_discovery(ctx, server, listing, self._clock.now())
             now_pinned = self.registry.tool(ctx, server, tool)
-            if now_pinned is None or now_pinned.state not in {"on", "off"}:
+            # A recorded call needs the tool `on` now, not only when it was prepared; only the
+            # owner's `try` may use an `off` one.
+            if now_pinned is None or now_pinned.state not in (
+                {"on"} if record_call else {"on", "off"}
+            ):
                 raise McpError(ErrorCategory.PERMISSION_DENIED, "tool_changed", server, tool)
 
         return PreparedCall(ctx, server, tool, checked, spec, verify, now, record_call)
