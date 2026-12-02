@@ -288,6 +288,7 @@ export const en = {
   markTask: "Due",
   markApproval: "Approval expires",
   needsNothing: "Nothing needs you right now.",
+  moreNotShown: "{n} more not shown here.",
   moreApprovals: "{n} more waiting. See john inbox in the terminal.",
   blindSpotNeeds: "John cannot see {n} of your sources right now. Things from there will not show up.",
   cannotSee: "John cannot see",
