@@ -62,6 +62,7 @@ import copy
 import ipaddress
 import json
 import re
+import subprocess
 import sys
 import time
 import weakref
@@ -79,6 +80,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic_ai import ModelSettings
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelResponse
@@ -160,6 +162,9 @@ from pa.evaluation.manifest import (
     FrozenManifest,
     RunnerView,
     load_manifest_file,
+    manifest_hash,
+    read_json_file,
+    sources_hash,
 )
 from pa.evaluation.provenance import ComponentKind, ProvenanceComponent, StageProvenance
 from pa.evaluation.sut_freeze import check_run, live_sut_freeze
@@ -1525,6 +1530,13 @@ class RunBatch(EvalModel):
     # How the specialist's history evidence was selected, the same for every condition (plan 24.4:
     # one frozen retrieval configuration across B0 to B3). The runner is lexical today.
     retrieval_profile: RetrievalProfile = RetrievalProfile.LEXICAL
+    # What produced the record, written by `run` (None in a record made before these fields or
+    # when it could not be read, never a guess). Scoring needs none of it; publishing needs all.
+    commit: str | None = None
+    model: str | None = None
+    model_digest: str | None = None
+    # case_id -> (manifest hash, sources hash) of the material this run consumed.
+    input_hashes: dict[str, tuple[str, str]] | None = None
 
     @property
     def ready_conditions(self) -> tuple[ContextCondition, ...]:
@@ -1723,6 +1735,61 @@ def print_batch(batch: RunBatch, target_name: str) -> None:
         _say(f"{refused} run note(s): refused or skipped steps are recorded in {target_name}")
 
 
+def consumed_hashes(
+    manifests: Sequence[CaseManifest], sources: Path, freeze_path: Path
+) -> dict[str, tuple[str, str]]:
+    """The manifest and source hashes of the cases a run consumes. A development split with a
+    `freeze.json` beside its manifests is held against it first: hashes only, no gold, so the
+    run process may do it. `score` repeats the comparison against the repository's own freeze."""
+    found = {
+        m.case_id: (
+            manifest_hash(m),
+            sources_hash(m.case_id, read_json_file(sources / f"{m.case_id}.json")),
+        )
+        for m in manifests
+    }
+    if freeze_path.is_file() and {m.split.value for m in manifests} == {"development"}:
+        families = read_json_file(freeze_path).get("families", [])
+        frozen = {f["case_id"]: (f["manifest_hash"], f["sources_hash"]) for f in families}
+        changed = sorted(c for c, hashes in found.items() if frozen.get(c) != hashes)
+        if changed:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                f"the cases {changed} differ from {freeze_path.name}: freeze again or restore them",
+            )
+    return found
+
+
+def git_commit() -> str | None:
+    """`git rev-parse HEAD` in the repository this code is in; None when git cannot say."""
+    try:
+        done = subprocess.run(  # fixed arguments, no shell
+            ["git", "rev-parse", "HEAD"],  # noqa: S607  # git on PATH, as the developer tools do
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() or None
+
+
+def read_model_digest(ollama_url: str, model: str) -> str | None:
+    """The digest loopback Ollama lists for `model`; None when it cannot say."""
+    try:
+        with httpx.Client(timeout=10, trust_env=False) as client:
+            listed = client.get(f"{ollama_url.rstrip('/')}/api/tags").json()
+        return next(
+            str(item["digest"])
+            for item in listed["models"]
+            if model in (item["name"], item["model"])
+        )
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, StopIteration):
+        return None
+
+
 def _run_command(args: argparse.Namespace) -> int:
     """`run`: replay development cases through the real pipeline on the local model and write
     the run records. Scoring is a separate step that loads the expectations; this process never
@@ -1731,6 +1798,7 @@ def _run_command(args: argparse.Namespace) -> int:
         if path is not None:
             refuse_gold_path(path)
     manifests = load_manifest_file(args.manifests)
+    hashes = consumed_hashes(manifests, args.sources, args.manifests.with_name("freeze.json"))
     conditions = selected_conditions(args)
     procedures = load_learned_procedures(args.learned_procedure)
     chats = {m.case_id: load_fixture(args.sources / f"{m.case_id}.json") for m in manifests}
@@ -1761,6 +1829,13 @@ def _run_command(args: argparse.Namespace) -> int:
             # redirects a run nor stops one that is local anyway.
             model_provider=settings.model_provider,
         )
+        digest = read_model_digest(args.ollama_url, args.model)
+        if digest is None:
+            _say("warning: no model digest from Ollama; this run cannot be published")
+        elif args.model_digest not in (None, digest):
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "--model-digest differs from Ollama's digest"
+            )
         batch = run_batch(
             manifests,
             conditions,
@@ -1768,6 +1843,13 @@ def _run_command(args: argparse.Namespace) -> int:
             workdir=args.workdir,
             chats=chats,
             order_seed=args.order_seed,
+        ).model_copy(
+            update={
+                "commit": git_commit(),
+                "model": args.model,
+                "model_digest": digest,
+                "input_hashes": hashes,
+            }
         )
     target = args.out or args.workdir / "runs.json"
     target.parent.mkdir(parents=True, exist_ok=True)
