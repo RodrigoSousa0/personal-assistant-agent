@@ -171,6 +171,11 @@ class BriefingDigest:
     stale: tuple[TaskLine, ...] = ()
     pending: tuple[PendingLine, ...] = ()
     problems: tuple[ProblemLine, ...] = ()
+    # How many items each capped section dropped, so the owner sees "+N more" and not a silent cut.
+    events_more: int = 0
+    due_more: int = 0
+    overdue_more: int = 0
+    stale_more: int = 0
 
     @property
     def is_empty(self) -> bool:
@@ -262,11 +267,11 @@ def _event_lines(
     tz: zoneinfo.ZoneInfo,
     *,
     with_date: bool,
-) -> tuple[EventLine, ...]:
+) -> tuple[tuple[EventLine, ...], int]:
     try:
         report = AgendaReader(store.db).events(ctx, start, end)
     except PaError:
-        return ()
+        return (), 0
     lines: list[EventLine] = []
     for event in report.events:
         local = event.start.astimezone(tz)
@@ -276,7 +281,7 @@ def _event_lines(
         else:
             when = f"{prefix}{local:%H:%M}-{event.end.astimezone(tz):%H:%M}"
         lines.append(EventLine(when, notice_title(event.title) or "(untitled)"))
-    return tuple(lines[:MAX_EVENTS])
+    return tuple(lines[:MAX_EVENTS]), max(0, len(lines) - MAX_EVENTS)
 
 
 def _pending_lines(store: Store, ctx: TrustedContext, now: datetime) -> tuple[PendingLine, ...]:
@@ -341,7 +346,7 @@ def build_digest(
     tz = zone()
     today = now.astimezone(tz).date()
     if kind is BriefingKind.DAILY:
-        events = _event_lines(
+        events, events_more = _event_lines(
             store,
             ctx,
             local_midnight(today, tz),
@@ -351,7 +356,7 @@ def build_digest(
         )
         horizon = today
     else:
-        events = _event_lines(
+        events, events_more = _event_lines(
             store,
             ctx,
             local_midnight(today + timedelta(days=1), tz),
@@ -383,6 +388,10 @@ def build_digest(
         stale=tuple(sorted(stale, key=key)[:MAX_TASKS]),
         pending=_pending_lines(store, ctx, now),
         problems=_problem_lines(store, ctx, now),
+        events_more=events_more,
+        due_more=max(0, len(due) - MAX_TASKS),
+        overdue_more=max(0, len(overdue) - MAX_TASKS),
+        stale_more=max(0, len(stale) - MAX_TASKS),
     )
 
 
@@ -480,6 +489,10 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
 
     handles = _handles(digest)
 
+    def more(cut: int) -> None:
+        if cut:
+            builder.add(f"\n+{cut} {label('more', language)}")
+
     def task(line: TaskLine) -> None:
         builder.add(f"\n{kind_glyph(line.kind)} {line.title}")
         if line.due is not None:
@@ -491,15 +504,17 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
         for event in digest.events:
             when = event.when.replace("-", "\u2013").replace("all day", label("all_day", language))
             builder.add(f"\n{when} {event.title}")
-    for name, lines in (
-        (due_heading, digest.due),
-        (label("briefing_overdue", language), digest.overdue),
-        (label("briefing_stale", language), digest.stale),
+        more(digest.events_more)
+    for name, lines, cut in (
+        (due_heading, digest.due, digest.due_more),
+        (label("briefing_overdue", language), digest.overdue, digest.overdue_more),
+        (label("briefing_stale", language), digest.stale, digest.stale_more),
     ):
         if lines:
             section(name)
             for line in lines:
                 task(line)
+            more(cut)
     if digest.pending:
         section(label("briefing_waiting", language))
         for item in digest.pending:
