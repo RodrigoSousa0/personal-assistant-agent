@@ -364,46 +364,47 @@ def _owner_label(text: str) -> str:
     return clean_line(mask_secrets(whole), MAX_LABEL)
 
 
-def _label(d: ChatDeps, kind: str, ident: str) -> tuple[str | None, str | None]:
+def _label(
+    d: ChatDeps, conn: sqlite3.Connection, kind: str, ident: str
+) -> tuple[str | None, str | None]:
     """`(label, task_id)` of one reference, from reader queries. Message labels are the source's
     name and date, never its handle (R14); a task's title and a note's text are the owner's own
-    words. None when nothing exists."""
+    words. None when nothing exists. `conn` is the page's one reader."""
     owner = d.ctx.owner_id
-    with d.store.db.reader() as conn:
-        if kind == "event":
-            row = conn.execute(
-                "SELECT c.provider AS provider, e.observed_at AS at FROM source_events e"
-                " JOIN connections c ON c.owner_id = e.owner_id"
-                " AND c.connection_id = e.connection_id"
-                " WHERE e.owner_id = ? AND e.event_id = ?",
-                (owner, ident),
-            ).fetchone()
-            if row is None:
-                return None, None
-            return (
-                f"{voice.source_name(row['provider'])}, {_date_label(from_text(row['at']))}",
-                None,
-            )
-        if kind == "obligation":
-            row = conn.execute(
-                "SELECT title FROM obligations WHERE owner_id = ? AND obligation_id = ?",
-                (owner, ident),
-            ).fetchone()
-            return (None if row is None else _owner_label(row["title"])), ident
-        if kind == "note":
-            row = conn.execute(
-                "SELECT text FROM owner_notes WHERE owner_id = ? AND note_id = ?", (owner, ident)
-            ).fetchone()
-            return None if row is None else _owner_label(row["text"]), None
-        if kind == "fact":
-            row = conn.execute(
-                "SELECT predicate FROM fact_changes WHERE owner_id = ? AND fact_id = ?",
-                (owner, ident),
-            ).fetchone()
-            return (
-                None if row is None else _owner_label(row["predicate"].replace("_", " ")),
-                None,
-            )
+    if kind == "event":
+        row = conn.execute(
+            "SELECT c.provider AS provider, e.observed_at AS at FROM source_events e"
+            " JOIN connections c ON c.owner_id = e.owner_id"
+            " AND c.connection_id = e.connection_id"
+            " WHERE e.owner_id = ? AND e.event_id = ?",
+            (owner, ident),
+        ).fetchone()
+        if row is None:
+            return None, None
+        return (
+            f"{voice.source_name(row['provider'])}, {_date_label(from_text(row['at']))}",
+            None,
+        )
+    if kind == "obligation":
+        row = conn.execute(
+            "SELECT title FROM obligations WHERE owner_id = ? AND obligation_id = ?",
+            (owner, ident),
+        ).fetchone()
+        return (None if row is None else _owner_label(row["title"])), ident
+    if kind == "note":
+        row = conn.execute(
+            "SELECT text FROM owner_notes WHERE owner_id = ? AND note_id = ?", (owner, ident)
+        ).fetchone()
+        return None if row is None else _owner_label(row["text"]), None
+    if kind == "fact":
+        row = conn.execute(
+            "SELECT predicate FROM fact_changes WHERE owner_id = ? AND fact_id = ?",
+            (owner, ident),
+        ).fetchone()
+        return (
+            None if row is None else _owner_label(row["predicate"].replace("_", " ")),
+            None,
+        )
     if kind == "reference":
         host = ident.split("/", 1)[0]
         return (clean_line(host, MAX_LABEL) if host else None), None
@@ -413,17 +414,21 @@ def _label(d: ChatDeps, kind: str, ident: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _citations(d: ChatDeps, reply: Turn, hidden: bool) -> list[dict[str, object]]:
+def _citations(
+    d: ChatDeps, conn: sqlite3.Connection, reply: Turn, hidden: bool
+) -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
     for ref in reply.cited:
         if len(out) >= MAX_CITATIONS:
             break
         raw_kind, _, ident = ref.partition(":")
         kind = _KIND_OF_REF.get(raw_kind)
-        if kind is None or not d.log.live_cited(d.ctx, (ref,)):
+        if kind is None or not d.log.live_cited(d.ctx, (ref,), conn):
             continue
         label, task_id = (
-            (None, ident if kind == "task" else None) if hidden else _label(d, raw_kind, ident)
+            (None, ident if kind == "task" else None)
+            if hidden
+            else _label(d, conn, raw_kind, ident)
         )
         if label is not None:
             label = mask_secrets(label)  # a note or a title may hold a code or a hash
@@ -435,6 +440,15 @@ def _citations(d: ChatDeps, reply: Turn, hidden: bool) -> list[dict[str, object]
             }
         )
     return out
+
+
+def _cited(
+    d: ChatDeps, conn: sqlite3.Connection | None, reply: Turn, hidden: bool
+) -> list[dict[str, object]]:
+    if conn is not None:
+        return _citations(d, conn, reply, hidden)
+    with d.store.db.reader() as own:
+        return _citations(d, own, reply, hidden)
 
 
 def _activity(d: ChatDeps, turn_id: str) -> dict[str, object]:
@@ -450,10 +464,18 @@ def _activity(d: ChatDeps, turn_id: str) -> dict[str, object]:
     return found | {"since": utc_text(since) if isinstance(since, datetime) else None}
 
 
-def turn_json(d: ChatDeps, view: TurnView, now: datetime, *, full: bool) -> dict[str, object]:
+def turn_json(
+    d: ChatDeps,
+    view: TurnView,
+    now: datetime,
+    *,
+    full: bool,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, object]:
     """One owner turn and its reply as the contract's JSON. `full` adds `activity` and
     `poll_after_ms` (the single-turn read). Question and reply go through `mask_secrets`; under
-    minimal replies only the citation labels hide."""
+    minimal replies only the citation labels hide. `conn` is a reader the caller shares
+    across a page; without one the citations open a single reader of their own."""
     owner, reply = view.owner, view.reply
     state, category = _state(d, view, now)
     hidden = d.minimal()
@@ -464,7 +486,7 @@ def turn_json(d: ChatDeps, view: TurnView, now: datetime, *, full: bool) -> dict
         reply_body = {
             "at": utc_text(reply.created_at),
             "text": mask_secrets(reply.text),
-            "citations": [] if refused else _citations(d, reply, hidden),
+            "citations": [] if refused else _cited(d, conn, reply, hidden),
         }
     body: dict[str, object] = {
         "turn_id": owner.turn_id,
@@ -843,11 +865,9 @@ def chat_routes(
         def read() -> dict[str, object]:
             views, more = d.log.history(d.ctx, before, limit)
             now = d.clock.now()
-            return {
-                "schema": 1,
-                "turns": [turn_json(d, v, now, full=False) for v in views],
-                "more": more,
-            }
+            with d.store.db.reader() as conn:  # one connection for the whole page
+                turns = [turn_json(d, v, now, full=False, conn=conn) for v in views]
+            return {"schema": 1, "turns": turns, "more": more}
 
         try:
             body = await blocking(read)
