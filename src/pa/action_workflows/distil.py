@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from pa.action_workflows.admission import clean_prefix
 from pa.action_workflows.tracing import FLIGHT_SEARCH, OFFERS, SKILL, is_alias_arg, spec_of
 from pa.core.action_workflows import (
     MAX_PICK_INPUTS,
@@ -72,6 +73,12 @@ def used_calls(trace: ActionTrace, prefix_end: int) -> tuple[TracedCall, ...]:
         if call.tool == FLIGHT_SEARCH:
             break  # the workflow stops before this effect
     return tuple(calls)
+
+
+def recorded_calls(trace: ActionTrace) -> tuple[TracedCall, ...]:
+    """The calls the drafted steps are numbered on: the same prefix and filter as the draft, so
+    the check and the dry run never index the raw trace."""
+    return used_calls(trace, clean_prefix(trace.calls))
 
 
 def shape_of_used(trace: ActionTrace, prefix_end: int) -> str:
