@@ -611,13 +611,23 @@ class SyncRepository:
                 conn.execute("RELEASE SAVEPOINT sync_event")
                 if exc.category is not ErrorCategory.INVALID_INPUT:
                     raise
-                refused += 1
+                reason = self._refusal_reason(conn, ctx, event, body)
+                # A rebuild re-reads the window under the revisions it already stored, so new text
+                # there is an extractor change (Gmail revisions are immutable), not a provider
+                # fault: quarantined once, like a duplicate, and outside the breaker. An
+                # incremental batch that conflicts on a stored revision still counts.
+                rebuilt_text = (
+                    reason is QuarantineReason.CONFLICTING_CONTENT
+                    and batch.mode is SyncMode.REBUILD
+                )
+                if not rebuilt_text:
+                    refused += 1
                 self._quarantine_in(
                     conn,
                     batch,
                     provider_id=event.provider_id,
                     revision=event.revision,
-                    reason=self._refusal_reason(conn, ctx, event, body),
+                    reason=reason,
                     content_hash=event.content_hash,
                     stamp=stamp,
                 )
