@@ -261,7 +261,8 @@ def _release_text(conn: sqlite3.Connection, ctx: TrustedContext, event_id: str) 
     again, and without this mark the old event would read it, search it and have it re-chunked
     (audit finding 5)."""
     conn.execute(
-        "UPDATE source_events SET body_ref = 'dropped' WHERE owner_id = ? AND event_id = ?",
+        "UPDATE source_events SET body_ref = 'dropped' WHERE owner_id = ? AND event_id = ?"
+        " AND body_ref IS NOT 'dropped'",
         (ctx.owner_id, event_id),
     )
 
@@ -347,7 +348,6 @@ def drop_processed_bodies(
                     " JOIN source_bodies b ON b.owner_id = e.owner_id"
                     " AND b.content_hash = e.content_hash"
                     " WHERE e.owner_id = ? AND k.provider = ? AND e.retention = ?"
-                    " AND e.body_ref IS NOT 'dropped'"
                     f" AND {skip_staged} AND e.resource_id IN ({marks})"
                     " ORDER BY e.seq",
                     (
