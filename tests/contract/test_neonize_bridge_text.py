@@ -331,6 +331,25 @@ async def test_an_unreadable_exclusions_file_withholds_all_text_for_that_read(
     bridge.close()
 
 
+@pytest.mark.anyio
+async def test_a_damaged_exclusions_file_at_start_up_keeps_no_text_in_the_log(
+    tmp_path: Path,
+) -> None:
+    """Audit3-2: the last good set is empty at start-up, so reading only `.chats` let every
+    chat's text into the transit log while the file could not be trusted."""
+    bridge, client, exclusions = text_bridge(tmp_path)
+    exclusions.path.parent.mkdir(parents=True, exist_ok=True)
+    exclusions.path.write_bytes(b"{not json")
+    await bridge.start()
+
+    await client.fire(EvMessage, text_message(GROUP2_CHAT, "X1", WORDS_EXCLUDED))
+    await client.fire(EvMessage, text_message(FRIEND_CHAT, "F1", WORDS_FRIEND))
+
+    assert WORDS_EXCLUDED.encode() not in file_bytes(tmp_path)
+    assert WORDS_FRIEND.encode() not in file_bytes(tmp_path)
+    bridge.close()
+
+
 def test_the_exclusions_are_cached_until_the_file_changes(tmp_path: Path) -> None:
     exclusions = ChatExclusions(tmp_path)
     exclusions.write(frozenset({"chat_a"}))

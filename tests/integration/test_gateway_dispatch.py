@@ -24,6 +24,7 @@ from pa.actions.adapters import (
 )
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION
+from pa.channel.notifications import notify_owner_payload
 from pa.core.ids import ActionId, EventId
 from pa.core.models import (
     ActionPayload,
@@ -45,6 +46,7 @@ from tests.integration.d6_support import (
     NEW_END,
     NEW_START,
     OTHER,
+    OWNER,
     DiesBeforeProvider,
     ProcessDied,
     World,
@@ -666,3 +668,55 @@ def test_a_revised_obligations_ready_action_is_cancelled_and_a_replan_is_not_amb
     assert w.calendar.moves == 0
     replanned = propose_move(w, etag="etag-2", revision=2)
     assert replanned.state is ActionState.AWAITING_APPROVAL
+
+
+# --- Audit3-4: reconcile checks the connection; crash recovery redacts ----------------------------
+
+
+class _DiesOnTheControlChannel(DiesBeforeProvider):
+    connection_id = CONTROL_CONN
+    chat_id = CONTROL_CHAT
+
+
+class _WrongConnection:
+    """An adapter for another connection: it must never be asked."""
+
+    connection_id = CALENDAR_CONN
+
+    def lookup(self, correlation: str) -> tuple[object, ...]:
+        raise AssertionError("reconcile asked an adapter that does not serve the connection")
+
+
+def test_reconcile_refuses_an_adapter_for_another_connection_before_any_lookup(w: World) -> None:
+    action_id = ready_notice(w)
+    w.channel.crash_after_accept_next()
+    w.outbox.dispatch(w.ctx, action_id, w.channel, w.clock.now())
+    assert action_state(w.store, action_id) == "unknown"
+
+    with pytest.raises(PaError) as caught:
+        w.outbox.reconcile(w.ctx, action_id, _WrongConnection(), w.clock.now())  # type: ignore[arg-type] # a deliberately wrong test double
+
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert action_state(w.store, action_id) == "unknown"  # nothing changed, nothing guessed
+
+
+def test_a_crash_recovered_to_unknown_keeps_no_digest_text(w: World) -> None:
+    payload = notify_owner_payload(
+        OWNER,
+        target=CONTROL_CHAT,
+        text="Digest: pay the synthetic bill",
+        template="reminder_digest",
+    )
+    proposed = w.actions.propose(w.ctx, payload, intent_key="digest:1", now=w.clock.now())
+    assert proposed.state is ActionState.READY, proposed.state
+    action_id = proposed.proposal.action_id
+    with pytest.raises(ProcessDied):
+        w.outbox.dispatch(w.ctx, action_id, _DiesOnTheControlChannel(), w.clock.now())
+    (before,) = rows(w.store, "SELECT payload_json, preview FROM actions")
+    assert before["payload_json"] is not None  # still held while dispatching
+
+    assert w.outbox.recover_in_flight(w.ctx, w.clock.now()) == 1
+
+    (row,) = rows(w.store, "SELECT state, payload_json, preview, redacted FROM actions")
+    assert row["state"] == "unknown"
+    assert row["payload_json"] is None and row["preview"] is None and row["redacted"] == 1

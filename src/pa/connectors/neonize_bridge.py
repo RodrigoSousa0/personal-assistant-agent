@@ -1325,9 +1325,6 @@ class NeonizeBridge:
         self._log.prune_consumed(seq, self._clock.now() - LOG_KEEP)
         return blanked
 
-    def excluded_chat_refs(self) -> frozenset[str]:
-        return frozenset() if self._exclusions is None else self._exclusions.chats
-
     # --- lifecycle ---------------------------------------------------------------------------
 
     async def start(
@@ -1601,8 +1598,10 @@ class NeonizeBridge:
             or parsed.kind is LogKind.REVOKE
         ):
             return None
-        if self._exclusions is not None and chat_ref in self._exclusions.chats:
-            return None
+        if self._exclusions is not None:
+            known = self._exclusions.read()
+            if not known.readable or chat_ref in known.chats:
+                return None  # an untrusted file means no text for any chat (fail closed)
         return parsed.text
 
     def _append(self, row: LogRow) -> None:

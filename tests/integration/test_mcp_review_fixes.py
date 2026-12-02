@@ -243,3 +243,43 @@ def test_env_names_that_change_loading_or_hold_credentials_are_refused(
     with pytest.raises(AddRefusal) as caught:
         service.prepare_add(cli.w.ctx, "weather", [sys.executable], env=[entry])
     assert caught.value.code == code
+
+
+# --- Audit3-3: a tool that becomes a duplicate; a recorded call on a tool that is off -------------
+
+
+def _listing(*names: str) -> Discovery:
+    tools = tuple({"name": n, "description": "d", **BASE} for n in names)
+    return Discovery("2026-07-28", "seed", "1", tools, 10, 0)
+
+
+def _state(rig: Rig, tool: str) -> tuple[str, str | None]:
+    row = rows(rig.w.store, "SELECT state, enabled_at FROM mcp_tools WHERE name=?", tool)[0]
+    return row["state"], row["enabled_at"]
+
+
+def test_a_tool_that_becomes_a_duplicate_is_refused_even_with_the_same_text(cli: Rig) -> None:
+    _add(cli, ({"name": "forecast", "description": "d", **BASE},))
+    registry(cli).enable_tool(cli.w.ctx, "weather", "forecast", "the forecast", when())
+    assert _state(cli, "forecast")[0] == "on"
+
+    registry(cli).apply_discovery(cli.w.ctx, "weather", _listing("forecast", "Forecast"), when())
+
+    assert _state(cli, "forecast") == ("refused", None)  # still the same descriptor hash
+    registry(cli).apply_discovery(cli.w.ctx, "weather", _listing("forecast"), when())
+    assert _state(cli, "forecast") == ("off", None)  # the duplicate is gone: never on by itself
+
+
+def test_a_recorded_call_is_refused_when_the_tool_went_off_before_the_check(cli: Rig) -> None:
+    _add(cli, ({"name": "forecast", "description": "d", **BASE},))
+    registry(cli).enable_tool(cli.w.ctx, "weather", "forecast", "the forecast", when())
+    service = McpService(cli.w.store, cli.w.clock, data_dir=cli.db.parent, secrets=None)
+    recorded = service.prepare_call(
+        cli.w.ctx, "weather", "forecast", {"city": "x"}, record_call=True
+    )
+    trial = service.prepare_call(cli.w.ctx, "weather", "forecast", {"city": "x"}, record_call=False)
+    registry(cli).disable_tool(cli.w.ctx, "weather", "forecast")  # the owner, mid-call
+
+    with pytest.raises(McpError):
+        recorded.verify(_listing("forecast"))
+    trial.verify(_listing("forecast"))  # the owner's `try` may still use an off tool
