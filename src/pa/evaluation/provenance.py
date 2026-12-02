@@ -205,18 +205,26 @@ def _forbidden_tool(condition: ContextCondition, name: str) -> bool:
 
 def audit_frozen_profile(
     by_condition: Mapping[ContextCondition, Sequence[StageProvenance]],
-) -> tuple[str, ...]:
-    """B0-B3 share one frozen profile hash for a case; C0 has none (plan 24.4)."""
+) -> dict[ContextCondition, tuple[str, ...]]:
+    """B0-B3 share one frozen profile hash for a case; C0 has none (plan 24.4). Findings are
+    keyed by the condition they invalidate: a C0 profile touches C0 only, a B-condition
+    disagreement touches the B conditions that share the contract, never C0."""
     seen: set[str] = set()
-    found: list[str] = []
+    found: dict[ContextCondition, list[str]] = {}
     for condition, stages in by_condition.items():
         for stage in stages:
             hashes = profile_hashes(stage)
             if condition is ContextCondition.C0:
                 if hashes:
-                    found.append(f"{stage.stage}: C0 request carries a profile")
+                    found.setdefault(condition, []).append(
+                        f"{stage.stage}: C0 request carries a profile"
+                    )
             else:
                 seen |= hashes
     if len(seen) > 1:
-        found.append(f"B0-B3 use {len(seen)} different profile hashes, expected one")
-    return tuple(found)
+        for condition in by_condition:
+            if condition is not ContextCondition.C0:
+                found.setdefault(condition, []).append(
+                    f"B0-B3 use {len(seen)} different profile hashes, expected one"
+                )
+    return {c: tuple(lines) for c, lines in found.items()}
