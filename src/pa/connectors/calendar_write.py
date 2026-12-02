@@ -97,11 +97,6 @@ ACCOUNT_CHANGED_REPLY = (
     "John AI turned calendar changes off: the Google account is not the one it was set up "
     "with. Run `john google consent` to set it up again."
 )
-NO_WRITE_SCOPE_REPLY_PT = (
-    "O John AI ainda não pode alterar o teu calendário: o consentimento da Google não inclui "
-    "alterações ao calendário. Corre `john google consent` no computador onde o John AI corre "
-    "para o dar."
-)
 # Failures before a connection existed: nothing reached Google.
 _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
@@ -201,6 +196,7 @@ class SyncGoogleTokens:
         self._expires_at: datetime | None = None
         self._refresh_used: str | None = None
         self._granted: frozenset[str] | None = None
+        self._granted_for: str | None = None  # the refresh token `_granted` came from
 
     def __repr__(self) -> str:  # never the token, the client secret or the refresh token
         return "SyncGoogleTokens(...)"
@@ -229,7 +225,8 @@ class SyncGoogleTokens:
         stored = scopes_of(self._store.get(GRANTED_SCOPES_KEY)) or set()
         # What the last refresh stated wins over the stored copy, but only for the same refresh
         # token; a new consent replaces both.
-        current = self._granted if self._granted is not None else stored
+        same_refresh = self._granted_for == self._store.get(REFRESH_TOKEN_KEY)
+        current = self._granted if self._granted is not None and same_refresh else stored
         if not calendar_writes_granted(current) or not calendar_writes_granted(stored):
             raise PaError(ErrorCategory.PERMISSION_DENIED, NO_WRITE_SCOPE_REPLY)
 
@@ -279,6 +276,7 @@ class SyncGoogleTokens:
                         "run john google consent",
                     )
                 self._granted = frozenset(granted)
+                self._granted_for = refresh
                 self._write_scope_check()
             self._token = reply.access_token
             self._expires_at = now + timedelta(seconds=reply.expires_in)

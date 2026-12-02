@@ -975,3 +975,22 @@ def test_health_reports_a_withdrawn_write_scope() -> None:
     assert writer.health() is None
     store.set(GRANTED_SCOPES_KEY, " ".join(READ_ONLY))
     assert writer.health() == NO_WRITE_SCOPE_REPLY
+
+
+def test_a_new_refresh_token_drops_the_read_only_scope_a_refresh_latched() -> None:
+    """After `john google consent` grants writes again, the old read-only reply must not keep
+    refusing them until restart (Audit3-5)."""
+    state = {"scope": " ".join(READ_ONLY)}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"access_token": TOKEN, "expires_in": 3599, "scope": state["scope"]}
+        )
+
+    store = store_with(GOOGLE_SCOPES)
+    tokens, _ = sync_tokens(store, handler)
+    with pytest.raises(PaError):
+        tokens.access_token()  # the refresh stated read-only scopes: latched
+    store.set(REFRESH_TOKEN_KEY, "refresh-after-reconsent")
+    state["scope"] = " ".join(GOOGLE_SCOPES)
+    assert tokens.access_token() == TOKEN
