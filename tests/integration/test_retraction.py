@@ -1359,3 +1359,125 @@ def test_another_authors_message_is_not_bound_by_two_deletes_that_are_not_theirs
     assert not w.store.events.is_retracted(w.ctx, theirs[0].event_id)
     head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_d")
     assert head is not None and head.event_id == theirs[0].event_id
+
+
+# --- edits are bound to the author (audit 2, finding 16) -----------------------------------------
+
+
+def test_an_edit_by_someone_else_is_stored_but_never_the_head(w: World) -> None:
+    message = source_event("msg_a", "1", body="synthetic plan by alice friday", author=ALICE)
+    record(w, message)
+    forged = source_event(
+        "msg_a", "edit:x", EventKind.EDIT, body="synthetic plan cancelled", minute=3, author=MALLORY
+    )
+    record(w, forged)
+    head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_a")
+    assert head is not None and head.event_id == message[0].event_id
+    assert w.store.events.get_event(w.ctx, forged[0].event_id) is not None  # kept as history
+
+
+def test_an_edit_by_the_author_becomes_the_head(w: World) -> None:
+    record(w, source_event("msg_a", "1", body="synthetic plan by alice friday", author=ALICE))
+    edit = source_event(
+        "msg_a", "edit:y", EventKind.EDIT, body="synthetic plan moved", minute=3, author=ALICE
+    )
+    record(w, edit)
+    head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_a")
+    assert head is not None and head.event_id == edit[0].event_id
+
+
+def test_a_strangers_second_edit_is_not_vouched_for_by_their_first(w: World) -> None:
+    original = source_event("msg_a", "1", body="synthetic plan by alice friday", author=ALICE)
+    record(w, original)
+    for n, minute in ((1, 3), (2, 4)):
+        record(
+            w,
+            source_event(
+                "msg_a",
+                f"edit:m{n}",
+                EventKind.EDIT,
+                body=f"forged {n}",
+                minute=minute,
+                author=MALLORY,
+            ),
+        )
+        head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_a")
+        assert head is not None and head.event_id == original[0].event_id
+
+
+def test_the_authors_repeated_edits_each_advance_the_head_in_order(w: World) -> None:
+    record(w, source_event("msg_a", "1", body="synthetic plan by alice friday", author=ALICE))
+    for n, minute in ((1, 3), (2, 4)):
+        edit = source_event(
+            "msg_a", f"edit:a{n}", EventKind.EDIT, body=f"edit {n}", minute=minute, author=ALICE
+        )
+        record(w, edit)
+        head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_a")
+        assert head is not None and head.event_id == edit[0].event_id
+
+
+def test_a_strangers_refused_edit_does_not_vouch_for_their_delete(w: World) -> None:
+    original = source_event("msg_a", "1", body="synthetic plan by alice friday", author=ALICE)
+    record(w, original)
+    record(
+        w,
+        source_event("msg_a", "edit:m", EventKind.EDIT, body="forged", minute=3, author=MALLORY),
+    )
+    revoke = source_event("msg_a", "revoked", EventKind.DELETE, minute=4, author=MALLORY)
+    record(w, revoke)
+    head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_a")
+    assert head is not None and head.event_id == original[0].event_id
+    assert not w.store.events.is_retracted(w.ctx, original[0].event_id)
+    assert count(w.store, "refused_deletes", "event_id = ?", revoke[0].event_id) == 1
+
+
+def test_a_refused_edit_text_is_not_searchable_or_readable(w: World) -> None:
+    original = source_event("msg_a", "1", body="zebracorn plan by alice", author=ALICE)
+    forged = source_event(
+        "msg_a", "edit:x", EventKind.EDIT, body="zebracorn forged", minute=3, author=MALLORY
+    )
+    record(w, original)
+    record(w, forged)
+    assert w.store.events.is_retracted(w.ctx, forged[0].event_id)  # the retraction hides it
+    index = ChunkIndex(w.store)
+    index.index_personal(w.ctx, [original[0].event_id, forged[0].event_id])
+    chunk_query = ChunkQuery.model_validate(
+        {"corpora": (Corpus.PERSONAL,), "query": "zebracorn", "cutoff": LATER, "now": LATER}
+    )
+    assert [h.event_id for h in index.search(w.ctx, chunk_query).hits] == [original[0].event_id]
+    query = RetrievalQuery.model_validate(
+        {"connection_ids": (SOURCE_CONN,), "cutoff": LATER, "query": "zebracorn"}
+    )
+    found = EvidenceRetriever(w.store).search(w.ctx, query)
+    assert [e.evidence.source_event_id for e in found.excerpts] == [original[0].event_id]
+    read = EvidenceRetriever(w.store).read(
+        w.ctx, (forged[0].event_id,), connection_ids=(SOURCE_CONN,), cutoff=LATER
+    )
+    assert read.excerpts == ()
+
+
+def test_a_refused_edit_is_not_shown_to_the_model_from_a_triage_window(tmp_path: Path) -> None:
+    with open_store(tmp_path / "windows.db") as store:
+        store.connections.register_connection(
+            ctx(),
+            Connection(
+                connection_id=SOURCE_CONN,
+                owner_id=OWNER,
+                provider="chat_fixture",
+                provider_principal="principal_1",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            T0,
+        )
+        windows = WindowRepository(store.db)
+        original = source_event("msg_a", "1", minute=1, author=ALICE)
+        forged = source_event(
+            "msg_a", "edit:x", EventKind.EDIT, body="forged", minute=2, author=MALLORY
+        )
+        for item in (original, forged):
+            store.events.record_source_event(ctx(), *item)
+            windows.admit_event(ctx(), item[0].event_id)
+        (window,) = windows.close_due_windows(ctx(), LATER + timedelta(hours=1))
+        context = build_triage_context(ctx(), store, window, {"somebody_else"})
+        assert forged[0].event_id not in [m.event.event_id for m in context.new]

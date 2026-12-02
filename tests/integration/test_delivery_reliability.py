@@ -1484,3 +1484,16 @@ def test_s3_a_hold_with_no_probe_for_thirty_minutes_forces_one(w: World) -> None
     assert adapter.probe_if_due() is True and fake.count("getMe") == 1
     assert adapter.hold_reason() is None  # it forced a probe, never a send
     assert fake.count("sendMessage") == 0
+
+
+def test_a_retired_adapter_holds_every_send_for_good(w: World) -> None:
+    """The paired chat was replaced: a probe that succeeds must not reopen the old chat."""
+    fake = FakeTelegram()
+    adapter = telegram_adapter(w, fake)
+    adapter.retire()
+    assert adapter.hold_reason() == HOLD_STOPPED
+    adapter.note_poll_ok()
+    assert adapter.hold_reason() == HOLD_STOPPED
+    action_id = propose_notice(w, adapter)
+    w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now())
+    assert fake.count("sendMessage") == 0
