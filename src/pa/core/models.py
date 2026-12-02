@@ -948,14 +948,6 @@ class ContextDraft(ModelOutput):
         return self
 
 
-class ContextBufferState(StrEnum):
-    PREPARED = "prepared"
-    ADMITTED = "admitted"
-    READY = "ready"
-    CONSUMED = "consumed"
-    INVALIDATED = "invalidated"
-
-
 # --- D4 correction, deterministic projection and local preparation contracts ----------------
 
 PageId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
@@ -1046,11 +1038,6 @@ class MemoryPage(Record):
     @property
     def page_id(self) -> str:
         return self.request.page_id
-
-
-class PreparationState(StrEnum):
-    READY = "ready"
-    INVALIDATED = "invalidated"
 
 
 class PreparationRequest(Record):
