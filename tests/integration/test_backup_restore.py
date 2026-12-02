@@ -98,7 +98,7 @@ class Env:
         self,
         backup_db: Path,
         *,
-        now: datetime = NOW,
+        now: datetime = NOW + timedelta(seconds=1),  # not the seeded backup's own instant
         accept_lost_protection: bool = False,
         accept_unauthenticated: bool = False,
     ) -> RestoreResult:
@@ -1051,3 +1051,30 @@ def test_forgotten_fact_not_resaved_from_same_message_after_restore(env: Env) ->
             notes, dm.ctx(), [item], event_id=newer.event_id, turn_id="facts_3"
         )
         assert restated.saved == 1
+
+
+def test_a_restore_leaves_a_backup_of_the_database_it_replaced(env: Env) -> None:
+    build_world(env.data).store.close()
+    backup = seeded_backup(env)
+    with env.open() as store, store.db.reader() as conn:
+        replaced_id = conn.execute("SELECT instance_id FROM instance_identity").fetchone()[0]
+
+    env.restore(backup, now=NOW + timedelta(hours=1))
+
+    kept = list_backups(env.backups)
+    assert len(kept) == 2  # the one restored from, and the replaced database
+    safety = verify_backup(kept[-1], deletion_manifest=env.manifest())
+    assert safety.record.instance_id == replaced_id
+
+
+def test_the_safety_backup_never_prunes_the_backup_being_restored(env: Env) -> None:
+    build_world(env.data).store.close()
+    with env.open() as store:
+        for i in range(BACKUP_KEEP):
+            create_backup(store, env.backups, now=NOW + timedelta(minutes=i))
+    oldest = list_backups(env.backups)[0]
+
+    env.restore(oldest, now=NOW + timedelta(hours=2))
+
+    assert oldest.exists()
+    assert len(list_backups(env.backups)) == BACKUP_KEEP + 1

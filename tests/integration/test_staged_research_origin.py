@@ -196,7 +196,7 @@ class _Install:
             deletion_manifest_path=self.manifest_path,
             secret_store=self.secrets,
             mode=RuntimeMode.FIXTURE,
-            now=NOW,
+            now=NOW + timedelta(seconds=1),  # not the backup's own instant
         )
 
 
