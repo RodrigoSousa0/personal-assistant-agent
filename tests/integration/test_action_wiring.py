@@ -325,7 +325,9 @@ async def test_a_plain_index_would_leave_the_check_unavailable(tmp_path: Path) -
 async def learn_move(w: Wired, chat_id: str) -> Any:
     move = Call("calendar_move", {"event": "E1", "start": START})
     script = Script([Call("calendar_read", {"day": DAY}), move, say("Moved.")])
-    turn = await ask(w.rig, script, f"move the standup on {DAY} to {START}", chat_id=chat_id)
+    # The owner's own words name one certain time (audit 4: a move reads it as a create does);
+    # it is the same instant as the script's START.
+    turn = await ask(w.rig, script, f"move the standup on {DAY} to 15:00", chat_id=chat_id)
     assert w.rig.world.calendar.moves == 1
     await w.settle()
     return turn
