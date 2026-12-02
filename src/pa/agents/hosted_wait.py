@@ -43,6 +43,7 @@ class WaitReason(StrEnum):
     USAGE_FILE = "usage_file"
     MODEL_NOT_FOUND = "model_not_found"
     UNREACHABLE = "unreachable"
+    REFUSING = "refusing"
 
 
 # The sentence the owner reads for each reason: a key of `pa.channel.fallback_text.FALLBACK`.
@@ -56,6 +57,8 @@ FALLBACK_KEY: dict[WaitReason, str] = {
     WaitReason.USAGE_FILE: "hosted_usage",
     WaitReason.MODEL_NOT_FOUND: "hosted_model",
     WaitReason.UNREACHABLE: "hosted_unreachable",
+    # The usual cause is an account limit or credit: the same advice (look in the Console).
+    WaitReason.REFUSING: "hosted_credit",
 }
 
 # The category each reason had before it became a wait (D1.7a): kept so a caller that still
@@ -70,6 +73,7 @@ CATEGORY: dict[WaitReason, ErrorCategory] = {
     WaitReason.USAGE_FILE: ErrorCategory.BUDGET_EXHAUSTED,
     WaitReason.MODEL_NOT_FOUND: ErrorCategory.INVALID_INPUT,
     WaitReason.UNREACHABLE: ErrorCategory.SOURCE_UNAVAILABLE,
+    WaitReason.REFUSING: ErrorCategory.BUDGET_EXHAUSTED,
 }
 
 
