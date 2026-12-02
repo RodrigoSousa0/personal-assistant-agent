@@ -1307,7 +1307,7 @@ def test_the_real_build_is_served_with_the_right_types_and_no_cookie(rig: Rig) -
         assert response.status_code == 200, relative
         assert response.headers["content-type"] == kinds[path.suffix], relative
         served += 1
-    assert served > 20
+    assert served > 10  # the build is 16 files since the unused Hyaline SVGs were dropped
 
 
 # --- read-only: no writer, no model, no stalled loop ---------------------------------------------

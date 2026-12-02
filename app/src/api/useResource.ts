@@ -38,6 +38,7 @@ export function useResource<T>(path: string | null): Resource<T> {
   const alive = useRef(0)
   const inflight = useRef<number | null>(null)
   const sequence = useRef(0)
+  const shown = useRef<string | null>(null)
 
   const load = useCallback(async () => {
     if (path === null || inflight.current !== null) return
@@ -46,9 +47,16 @@ export function useResource<T>(path: string | null): Resource<T> {
     inflight.current = mine
     try {
       const data = await api<T>(path)
-      if (ticket === alive.current) setHeld({ path, data, error: null })
+      // Same route and JSON as the state on screen: skip the update so an unchanged poll renders
+      // nothing (an updater returning the old state still costs React a render).
+      const key = `${path}\n${JSON.stringify(data)}`
+      if (ticket === alive.current && key !== shown.current) {
+        shown.current = key
+        setHeld({ path, data, error: null })
+      }
     } catch (caught) {
       if (ticket !== alive.current) return
+      shown.current = null
       const error = caught instanceof ApiError ? caught : new ApiError(0, "source_unavailable", "")
       setHeld((now) => ({ path, data: now.path === path ? now.data : null, error }))
     } finally {

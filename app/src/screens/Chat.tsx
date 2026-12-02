@@ -55,11 +55,14 @@ function byTime(a: Turn, b: Turn): number {
 
 /** One turn, from whichever list knows it best: a final state beats a queued one, and what
  * polling learned (the activity line) beats the history page. */
-function merge(lists: Turn[][]): Turn[] {
+export function merge(lists: Turn[][]): Turn[] {
   const byId = new Map<string, Turn>()
   for (const turn of lists.flat()) {
     const have = byId.get(turn.turn_id)
-    if (have === undefined || (isFinal(turn.state) && !isFinal(have.state)) || (isFinal(turn.state) === isFinal(have.state) && turn.activity)) {
+    // Erased beats every other state: "Show earlier" pages are never re-read, so a turn loaded
+    // before /forget chat would otherwise stay readable.
+    if (have?.state === "erased") continue
+    if (have === undefined || turn.state === "erased" || (isFinal(turn.state) && !isFinal(have.state)) || (isFinal(turn.state) === isFinal(have.state) && turn.activity)) {
       byId.set(turn.turn_id, turn)
     }
   }
