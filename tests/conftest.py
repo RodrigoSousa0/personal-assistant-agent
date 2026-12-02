@@ -66,13 +66,19 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_env(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
-    """Keep a developer's PA_* variables out of unit tests (the local suite uses them)."""
+def _isolated_env(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path_factory: Any
+) -> None:
+    """Keep a developer's PA_* variables out of unit tests (the local suite uses them).
+
+    The data directory also points at an empty per-test folder: settings read
+    `<data_dir>/.env`, and without this a test would read the owner's real one."""
     if request.node.get_closest_marker("local_model"):
         return
     for name in list(os.environ):
         if name.startswith("PA_"):
             monkeypatch.delenv(name)
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path_factory.mktemp("pa-data")))
 
 
 @pytest.fixture(autouse=True)
