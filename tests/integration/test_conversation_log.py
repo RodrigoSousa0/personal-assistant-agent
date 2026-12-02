@@ -8,8 +8,10 @@ an absence assertion is evidence and not a coincidence.
 from __future__ import annotations
 
 import logging
+import sqlite3
 import time
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 
@@ -17,7 +19,10 @@ import pytest
 
 from pa.core.ids import EventId
 from pa.core.results import ErrorCategory, PaError
-from pa.db.store import open_store
+from pa.db.connection import connect, migrate
+from pa.db.retention import _release_text as release_text  # pyright: ignore[reportPrivateUsage]
+from pa.db.store import Store, open_store
+from pa.db.writer import Writer
 from pa.memory.conversation import (
     MAX_RECENT,
     MAX_RELATED,
@@ -33,6 +38,7 @@ from tests.integration.conversation_support import (
     ChatWorld,
     build_chat_world,
 )
+from tests.integration.schema_support import downgrade_newest
 
 
 @pytest.fixture
@@ -577,3 +583,92 @@ def test_related_searches_by_the_same_terms_recall_terms_gives(w: ChatWorld) -> 
     w.say("remind me about the quokka appointment")
     for text in ("when is the quokka appointment", "what when who"):
         assert bool(recall_terms(text)) == bool(w.log.related(w.ctx, text, 3))
+
+
+# --- audit 4: a dropped text, and forgetting in one batch --------------------------------------
+
+
+def _cited_reply(w: ChatWorld, source: EventId) -> int:
+    question = w.say("where is the dentist now?")
+    reply = w.log.record_reply(
+        w.ctx,
+        question,
+        "The dentist moved to the narwhal clinic.",
+        cited=(f"event:{source}",),
+        plan={"outcome": "answered"},
+    )
+    assert reply is not None
+    assert w.log.live_cited(w.ctx, (f"event:{source}",)) is True
+    return reply.seq
+
+
+def _reply_text(store: Store, seq: int) -> str:
+    with store.db.reader() as conn:
+        row = conn.execute("SELECT text FROM conversation_turns WHERE seq = ?", (seq,)).fetchone()
+    return row[0]
+
+
+def test_a_reply_citing_a_message_whose_text_was_dropped_is_blanked_and_not_replayed(
+    w: ChatWorld,
+) -> None:
+    source = _foreign_event(w, "d", "the dentist moved to the narwhal clinic")
+    seq = _cited_reply(w, source)
+    with w.store.writer.transaction() as conn:
+        release_text(conn, w.ctx, str(source))  # what the 7-day drop does to the event row
+    assert _reply_text(w.store, seq) == "[erased]"
+    assert w.log.live_cited(w.ctx, (f"event:{source}",)) is False
+    session = w.log.current_session(w.ctx)
+    assert session is not None
+    shown = w.log.recent(w.ctx, session, 5)[0].reply
+    assert shown is not None and "narwhal" not in shown.text
+
+
+def test_live_cited_treats_a_dropped_event_as_not_live(w: ChatWorld) -> None:
+    source = _foreign_event(w, "l", "words")
+    with w.store.writer.transaction() as conn:
+        conn.execute("DROP TRIGGER erase_cited_replies_on_text_drop")  # isolate the read side
+        conn.execute("UPDATE source_events SET body_ref = 'dropped' WHERE event_id = ?", (source,))
+    assert w.log.live_cited(w.ctx, (f"event:{source}",)) is False
+
+
+def test_replies_of_texts_dropped_before_045_are_blanked_by_the_migration(tmp_path: Path) -> None:
+    world = build_chat_world(tmp_path)
+    source = _foreign_event(world, "b", "the dentist moved to the narwhal clinic")
+    seq = _cited_reply(world, source)
+    world.store.close()
+    db = tmp_path / "pa.db"
+    with closing(sqlite3.connect(db, isolation_level=None)) as raw:
+        downgrade_newest(raw)  # back to 044: no 045 trigger, the data stays
+        raw.execute("UPDATE source_events SET body_ref = 'dropped' WHERE event_id = ?", (source,))
+    with closing(connect(db)) as upgraded:
+        migrate(upgraded)  # applies 045 to the stale rows
+        row = upgraded.execute(
+            "SELECT text FROM conversation_turns WHERE seq = ?", (seq,)
+        ).fetchone()
+    assert row[0] == "[erased]"
+
+
+def test_forget_all_takes_one_checkpoint_and_one_manifest_append(
+    w: ChatWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(4):
+        w.say(f"axolotl memo {n}")
+    checkpoints: list[int] = []
+    real = Writer.checkpoint
+
+    def counting(self: Writer) -> bool:
+        checkpoints.append(1)
+        return real(self)
+
+    monkeypatch.setattr(Writer, "checkpoint", counting)
+    appends: list[int] = []
+
+    class Recorder:
+        def record_events_erased(self, owner_id: str, lines: object, now: object) -> int:
+            appends.append(1)
+            return 0
+
+    monkeypatch.setattr(w.store, "deletion_manifest", Recorder())
+    assert w.log.forget_all(w.ctx) == 4
+    assert (len(checkpoints), len(appends)) == (1, 1)
+    assert w.log.count(w.ctx) == 0

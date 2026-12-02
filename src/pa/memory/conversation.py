@@ -51,7 +51,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text, to_text
 from pa.db.jobs import JobRepository
-from pa.db.retention import Swept, erase_event_body
+from pa.db.retention import Swept, _after_commit, _erase_one  # pyright: ignore[reportPrivateUsage]
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
 
@@ -1190,7 +1190,8 @@ class ConversationLog:
             if kind == "event":
                 ok = conn.execute(
                     "SELECT 1 FROM source_events e WHERE e.owner_id = ? AND e.event_id = ?"
-                    " AND e.retention = ? AND NOT EXISTS (SELECT 1 FROM source_retractions r"
+                    " AND e.retention = ? AND e.body_ref IS NOT 'dropped'"
+                    " AND NOT EXISTS (SELECT 1 FROM source_retractions r"
                     " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id)",
                     (ctx.owner_id, ident, RetentionState.RETAINED.value),
                 ).fetchone()
@@ -1256,12 +1257,25 @@ class ConversationLog:
         require_owner_channel(ctx)
         with self._store.db.reader() as conn:
             ids = owner_chat_event_ids(conn, ctx)
-        for event_id in ids:
-            erase_event_body(self._store, ctx, event_id)
+        # One transaction, one checkpoint and one manifest append, as `erase_chat` does: a long
+        # chat is not a checkpoint per message.
+        lines: list[tuple[str, str, str]] = []
+        erased = 0
         with self._store.writer.transaction() as conn:
+            for event_id in ids:
+                state = conn.execute(
+                    "SELECT retention FROM source_events WHERE owner_id = ? AND event_id = ?",
+                    (ctx.owner_id, event_id),
+                ).fetchone()
+                if state is None or state["retention"] == RetentionState.ERASED.value:
+                    continue  # an earlier erase in this batch took this revision with it
+                lines.extend(_erase_one(conn, ctx, event_id)[1])
+                erased += 1
             # Belt and braces: the trigger already removed these; nothing of the conversation
             # may remain if a turn somehow outlived its event.
             sweep_owner_turns(conn, ctx, apply=True)
+        if erased:
+            _after_commit(self._store, ctx, lines)
         return len(ids)
 
 

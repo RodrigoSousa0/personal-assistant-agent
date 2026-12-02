@@ -890,6 +890,9 @@ def test_at_the_head_040s_four_are_newer_than_every_notice_trigger(tmp_path: Pat
         for rowid, name, table, sql in triggers
         if table in NOTICE_EVENT_TABLES
         and name not in LAST_FOUR
+        # 045's text-drop trigger fires on `body_ref`, never together with the four (they fire on
+        # `retention`), so the firing order between them cannot matter.
+        and not re.search(r"UPDATE\s+OF\s+body_ref", sql, re.IGNORECASE)
         and _WRITES_ACTIONS.search(re.sub(r"--[^\n]*", "", sql))
     }
     # Not vacuous: the 13 notice triggers of 025 to 039 are among those found.

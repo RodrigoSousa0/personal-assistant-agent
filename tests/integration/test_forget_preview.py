@@ -98,34 +98,34 @@ def count(world: World, sql: str, *params: object) -> int:
 def test_half_way_failure_is_reported_with_counts_and_a_second_run_finishes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
-    """Item 6: the erasure raises on the third of the owner's chat messages. The outcome says
-    `source_unavailable`, 2 erased and the rest still stored, its read-back equals the database,
-    and a second run finishes and reads back zero."""
+    """Item 6: the erasure raises on the third of the owner's chat messages. The batch is one
+    transaction, so it rolls back: the outcome says `source_unavailable`, 0 erased and all still
+    stored, its read-back equals the database, and a second run finishes and reads back zero."""
     world = build_world(tmp_path / "w.db")
     total = retained_chat_events(world)
     assert total == 4
     real = fp.owner_chat_event_ids  # not patched; the erasure function is in conversation
     from pa.memory import conversation
 
-    original = conversation.erase_event_body
+    original = conversation._erase_one  # pyright: ignore[reportPrivateUsage]
     calls = {"n": 0}
 
-    def flaky(store: Any, ctx: Any, event_id: Any) -> bool:
+    def flaky(conn: Any, ctx: Any, event_id: Any) -> Any:
         calls["n"] += 1
         if calls["n"] == 3:
             raise failure
-        return original(store, ctx, event_id)
+        return original(conn, ctx, event_id)
 
-    monkeypatch.setattr(conversation, "erase_event_body", flaky)
+    monkeypatch.setattr(conversation, "_erase_one", flaky)
     outcome = fp.forget_chat_checked(world.store, world.ctx, profile_of(world))
     assert real is fp.owner_chat_event_ids
     assert outcome.failure is ErrorCategory.SOURCE_UNAVAILABLE
-    assert outcome.erased_messages == 2
-    assert outcome.left[ErasureStore.MESSAGES] == 2 == retained_chat_events(world)
+    assert outcome.erased_messages == 0
+    assert outcome.left[ErasureStore.MESSAGES] == 4 == retained_chat_events(world)
     text = fp.render_outcome(outcome)
-    assert "Not finished (source_unavailable): 2 of 4 messages erased; 2 still stored" in text
+    assert "Not finished (source_unavailable): 0 of 4 messages erased; 4 still stored" in text
     assert "/forget chat confirm again" in text
-    monkeypatch.setattr(conversation, "erase_event_body", original)
+    monkeypatch.setattr(conversation, "_erase_one", original)
     again = fp.forget_chat_checked(world.store, world.ctx, profile_of(world))
     assert again.failure is None and again.complete
     assert not again.left
@@ -138,31 +138,27 @@ def test_half_way_failure_is_reported_with_counts_and_a_second_run_finishes(
 def test_message_stored_during_the_erasure_is_reported_as_left(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Item 7: a new owner chat message commits after the second erasure. The read-back reports
+    """Item 7: a new owner chat message commits right after the erasure batch. The read-back reports
     it as stored since the preview and the after-report says to send the confirm again; the second
     run erases it."""
     world = build_world(tmp_path / "w.db")
     from pa.memory import conversation
 
-    original = conversation.erase_event_body
-    calls = {"n": 0}
+    original = conversation._after_commit  # pyright: ignore[reportPrivateUsage]
 
-    def with_arrival(store: Any, ctx: Any, event_id: Any) -> bool:
-        done = original(store, ctx, event_id)
-        calls["n"] += 1
-        if calls["n"] == 2:
-            with store.writer.transaction() as c:
-                event(c, OWNER, "evt_late", CTRL, "owner_command:chat:evt_late", CTRL_CHAT)
-        return done
+    def with_arrival(store: Any, ctx: Any, lines: Any) -> None:
+        original(store, ctx, lines)  # the batch has committed; now a message arrives
+        with store.writer.transaction() as c:
+            event(c, OWNER, "evt_late", CTRL, "owner_command:chat:evt_late", CTRL_CHAT)
 
-    monkeypatch.setattr(conversation, "erase_event_body", with_arrival)
+    monkeypatch.setattr(conversation, "_after_commit", with_arrival)
     outcome = fp.forget_chat_checked(world.store, world.ctx, profile_of(world))
     assert outcome.read_back is not None and outcome.read_back.stored_since_preview == 1
     assert not outcome.left  # everything the preview listed is gone
     assert not outcome.complete
     assert "arrived meanwhile" in fp.render_outcome(outcome)
     assert "/forget chat confirm again" in fp.render_outcome(outcome)
-    monkeypatch.setattr(conversation, "erase_event_body", original)
+    monkeypatch.setattr(conversation, "_after_commit", original)
     again = fp.forget_chat_checked(world.store, world.ctx, profile_of(world))
     assert again.preview.count(ErasureStore.MESSAGES) == 1
     assert again.complete and retained_chat_events(world) == 0

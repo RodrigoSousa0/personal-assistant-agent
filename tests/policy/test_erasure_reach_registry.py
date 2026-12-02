@@ -100,7 +100,12 @@ def test_the_retention_triggers_are_the_nineteen_the_brief_counted(tmp_path: Pat
         for n, (t, e, c) in triggers.items()
         if t == "source_events" and e == "UPDATE" and "retention" not in c
     }
-    assert other == {"retrieval_event_update", "context_source_events_update"}
+    # 045 adds the text-drop trigger, which fires on body_ref (a dropped text), not on retention.
+    assert other == {
+        "retrieval_event_update",
+        "context_source_events_update",
+        "erase_cited_replies_on_text_drop",
+    }
 
 
 def test_the_epoch_triggers_are_the_rebuilt_caches_of_d10() -> None:
