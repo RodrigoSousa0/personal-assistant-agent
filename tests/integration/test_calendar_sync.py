@@ -416,3 +416,28 @@ async def test_one_poison_event_is_quarantined_and_the_good_ones_publish(
     assert cursor is not None and cursor.coverage is CursorCoverage.COMPLETE
     state = store.sync.get_sync_state(CTX, CONN, adapter.query_fingerprint())
     assert state is not None and (state.consecutive_failures, state.quarantined_count) == (0, 1)
+
+
+@pytest.mark.anyio
+async def test_an_incremental_replay_over_the_batch_cap_hands_over_to_a_rebuild(
+    store: Store, runner: SyncRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit2-12: too many changed events for one batch must not replay the same history forever."""
+    api = FakeCalendarApi(page_size=10)
+    api.put_all(event(f"e{i}") for i in range(6))
+    adapter = adapter_for(api)
+    assert await runner.run_once(CTX, adapter, CONN, T1) is not None
+    monkeypatch.setattr("pa.db.sync.SYNC_BATCH_MAX_ITEMS", 4)
+    for i in range(6):
+        api.edit(f"e{i}", summary=f"Moved {i}")
+
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, adapter, CONN, T2)
+    assert err.value.category is ErrorCategory.BUDGET_EXHAUSTED
+    cursor = store.sync.get_cursor(CTX, CONN, adapter.query_fingerprint())
+    assert cursor is not None and cursor.coverage is CursorCoverage.REBUILD_REQUIRED
+
+    monkeypatch.undo()  # a rebuild is a full listing, which this tiny cap would refuse as well
+    receipt = await runner.run_once(CTX, adapter, CONN, T3)
+    assert receipt is not None and receipt.cursor.coverage is CursorCoverage.COMPLETE
+    assert api.calls[-1].sync_token is None  # a rebuild, not the same incremental replay

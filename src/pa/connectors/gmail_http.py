@@ -184,7 +184,12 @@ def _decode_part(part: JsonObject) -> str | None:
             charset = codecs.lookup(match.group(1)).name
         except LookupError:
             charset = "utf-8"
-    return raw.decode(charset, errors="replace")
+    try:
+        return raw.decode(charset, errors="replace")
+    except (LookupError, UnicodeError):
+        # codecs.lookup also accepts non-text codecs (zlib, hex, rot13, idna); one such label
+        # must not fail the whole page, so the part is read as UTF-8 instead.
+        return raw.decode("utf-8", errors="replace")
 
 
 def extract_text(payload: JsonObject) -> str:
