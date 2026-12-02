@@ -1022,18 +1022,29 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
                 deps, CapabilityId.CALENDAR_DELETE_EVENT, guests=prepared.has_other_attendees
             ):
                 return None
-            return deps.env.actions.propose(
-                deps.ctx,
-                prepared.payload,
-                intent_key=f"chat_delete:{deps.env.control_connection_id}:{deps.state.message_id}:"
-                f"{row.provider_id}:{prepared.payload.arguments['etag']}",
-                now=now,
-                target_connection_id=connection,
-                origin=ProposalOrigin.OWNER_CHAT,
-                tainted=deps.state.tainted,
-                turn_id=deps.state.turn_id,
-                prepared_delete=prepared,
-            )
+            # The base key is shared by every turn, so an `unknown` delete is never sent again
+            # from a later turn. A row that ended `known_not_sent` is dead and nothing was sent:
+            # the next delete is a new action keyed by its turn, as create and move are.
+            base = f"chat_delete:{row.provider_id}:{prepared.payload.arguments['etag']}"
+
+            def propose(key: str) -> ProposedAction:
+                return deps.env.actions.propose(
+                    deps.ctx,
+                    prepared.payload,
+                    intent_key=key,
+                    now=now,
+                    target_connection_id=connection,
+                    origin=ProposalOrigin.OWNER_CHAT,
+                    tainted=deps.state.tainted,
+                    turn_id=deps.state.turn_id,
+                    prepared_delete=prepared,
+                )
+
+            found = propose(base)
+            if found.state is not ActionState.KNOWN_NOT_SENT:
+                return found
+            turn_key = f"chat_delete:{deps.env.control_connection_id}:{deps.state.message_id}:"
+            return propose(turn_key + base.removeprefix("chat_delete:"))
 
         proposed = await deps.env.blocking(prepare)
         if proposed is None:
