@@ -1052,6 +1052,33 @@ def test_e16_at_most_twenty_citations_are_returned(chat: Chat) -> None:
     assert len(cites) == 20
 
 
+def test_audit3_17_a_history_page_reads_citations_on_one_reader(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page of turns with many citations opens a bounded number of reader connections, not one
+    per citation (and per label)."""
+    from pa.db.connection import Database
+
+    owner = owner_ctx()
+    refs = tuple(put_source(chat, f"p{i}", resource=f"chat_{i}", author=None) for i in range(4))
+    for _ in range(5):
+        turn = stored_app_turn(chat)
+        chat.log.record_reply(owner, turn, "ok", cited=refs, plan={"outcome": "answered"})
+    opened: list[int] = []
+    real = Database.reader
+
+    def counting(self: Database) -> Any:
+        opened.append(1)
+        return real(self)
+
+    monkeypatch.setattr(Database, "reader", counting)
+
+    body = chat.client().get("/api/v1/chat/turns").json()
+
+    assert [len(t["reply"]["citations"]) for t in body["turns"]] == [4] * 5
+    assert len(opened) <= 3  # the page's own reads, independent of the 20 citations
+
+
 # --- E18: the boundaries -----------------------------------------------------------------------
 
 
