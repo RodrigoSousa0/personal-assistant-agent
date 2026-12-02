@@ -59,9 +59,11 @@ class JobRepository:
         watermark passes every event, and `event_routes` keeps the route and the reason (for a
         calendar change: projected, superseded by a newer head, unprojectable, ...).
 
-        Stops when the owner has `capacity` pending-or-leased jobs, so a burst of intake waits
-        as events, not as an unbounded queue. An event whose connection moved on since intake
-        (paused, revoked, newer generation) gets a cancelled job: the work is recorded as never
+        Stops at the first event that needs a runnable triage job once the owner has `capacity`
+        pending-or-leased jobs, so a burst of intake waits as events, not as an unbounded queue.
+        Routes that create no such job (calendar projection, retraction, skips) never wait on it.
+        An event whose connection moved on since intake (paused, revoked, newer generation) gets a
+        cancelled job: the work is recorded as never
         runnable, and the watermark can still pass it. Returns the jobs created.
         """
         if capacity < 1:
@@ -78,8 +80,6 @@ class JobRepository:
                 (ctx.owner_id, JobState.PENDING.value, JobState.LEASED.value),
             ).fetchone()[0]
             room = capacity - active
-            if room <= 0:
-                return ()
             events = conn.execute(
                 "SELECT e.seq, e.event_id, e.event_kind, e.connection_id,"
                 " e.connection_generation, e.provider_id, e.revision, c.state AS conn_state,"
@@ -101,13 +101,20 @@ class JobRepository:
                 " ON c.owner_id = e.owner_id AND c.connection_id = e.connection_id"
                 " WHERE e.owner_id = ? AND e.seq > ?"
                 " ORDER BY e.seq LIMIT ?",
-                (ctx.owner_id, self._watermark(conn, ctx), room),
+                (ctx.owner_id, self._watermark(conn, ctx), capacity),
             ).fetchall()
             if not events:
                 return ()
             created: list[Job] = []
+            last_seq: int | None = None
             for ev in events:
                 route, reason = self._route(ev)
+                runnable = (
+                    ev["conn_state"] == ConnectionState.ACTIVE.value
+                    and ev["conn_generation"] == ev["connection_generation"]
+                )
+                if route == "triage" and runnable and room <= 0:
+                    break  # the watermark stays before this row, so it is never skipped
                 if route == "calendar":
                     # Imported here: pa.memory imports the stores, which import this module.
                     from pa.memory.calendar_projection import project_event_in
@@ -118,12 +125,9 @@ class JobRepository:
                     " routed_at) VALUES (?, ?, ?, ?, ?)",
                     (ctx.owner_id, ev["event_id"], route, reason, stamp),
                 )
+                last_seq = ev["seq"]
                 if route != "triage":
                     continue
-                runnable = (
-                    ev["conn_state"] == ConnectionState.ACTIVE.value
-                    and ev["conn_generation"] == ev["connection_generation"]
-                )
                 job = Job(
                     job_id=JobId(new_id("job")),
                     owner_id=ctx.owner_id,
@@ -144,11 +148,14 @@ class JobRepository:
                 )
                 if self.insert_job(conn, job):
                     created.append(job)
+                    room -= int(runnable)
+            if last_seq is None:
+                return ()
             conn.execute(
                 "INSERT INTO job_watermarks (owner_id, last_event_seq, updated_at)"
                 " VALUES (?, ?, ?) ON CONFLICT (owner_id) DO UPDATE SET"
                 " last_event_seq = excluded.last_event_seq, updated_at = excluded.updated_at",
-                (ctx.owner_id, events[-1]["seq"], stamp),
+                (ctx.owner_id, last_seq, stamp),
             )
         return tuple(created)
 

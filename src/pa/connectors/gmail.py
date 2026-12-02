@@ -73,15 +73,16 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.db.sync import COVERAGE_GAP_PREFIX, staged_size
+from pa.db.sync import (
+    COVERAGE_GAP_ID,
+    COVERAGE_GAP_REVISION,
+    staged_size,
+    with_coverage_gap,
+)
 
 GMAIL_PROVIDER = "gmail"
-# The one quarantine row that records "mail older than what was ingested exists": a rebuild that
-# met the batch cap stopped listing here (newest mail comes first) and published what fit. It names
-# no message, so it is content-free; its reason is `over_size`, a staging limit. It is never
-# released, because no real event shares its ID, so the gap stays visible in the sync state.
-GMAIL_COVERAGE_GAP_ID = f"{COVERAGE_GAP_PREFIX}rebuild-cap"
-GMAIL_COVERAGE_GAP_REVISION = "rebuild-cap"
+GMAIL_COVERAGE_GAP_ID = COVERAGE_GAP_ID
+GMAIL_COVERAGE_GAP_REVISION = COVERAGE_GAP_REVISION
 GMAIL_BODY_MAX_BYTES = 64 * 1024
 GMAIL_TRUNCATION_MARKER = "\n[truncated: message exceeded 64 KiB]"
 # Gmail messages are immutable, so an added message has one revision. A deletion is its own
@@ -308,21 +309,6 @@ def sender_address(from_header: str) -> str | None:
 def _invalid(what: str) -> PaError:
     # Never echoes the offending value: it is provider or mail content.
     return PaError(ErrorCategory.INVALID_INPUT, f"gmail {what} is invalid")
-
-
-def with_coverage_gap(rejected: tuple[RejectedItem, ...]) -> tuple[RejectedItem, ...]:
-    """The rejected items of a page that ended at the batch cap, plus the coverage-gap row.
-
-    A page holds at most `SYNC_PAGE_MAX_ITEMS` rejected items, and the gap row must always fit:
-    were the page already full of them, the model would refuse the page and the rebuild would be
-    abandoned, which is the loop the cap exists to end. The overflow is dropped from the end. What
-    it names is mail the cap leaves out anyway, and the gap row records exactly that."""
-    gap = RejectedItem(
-        provider_id=GMAIL_COVERAGE_GAP_ID,
-        revision=GMAIL_COVERAGE_GAP_REVISION,
-        reason=QuarantineReason.OVER_SIZE,
-    )
-    return (*rejected[: SYNC_PAGE_MAX_ITEMS - 1], gap)
 
 
 def _rejected(message_id: str, revision: str) -> RejectedItem:

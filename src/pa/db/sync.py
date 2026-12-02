@@ -30,6 +30,7 @@ from pa.core.models import (
     OWNER_COMMAND_PROVIDER_PREFIX,
     SYNC_BATCH_MAX_BYTES,
     SYNC_BATCH_MAX_ITEMS,
+    SYNC_PAGE_MAX_ITEMS,
     BatchState,
     ConnectionState,
     CursorCoverage,
@@ -37,6 +38,7 @@ from pa.core.models import (
     PublishReceipt,
     QuarantineReason,
     QuarantineRecord,
+    RejectedItem,
     SourceCursor,
     SourceEvent,
     SourceSyncState,
@@ -65,6 +67,10 @@ _OPEN = (BatchState.STAGING.value, BatchState.COMPLETE.value)
 # A provider ID that starts with this is not a provider object: it marks an area the adapter did
 # not ingest (a rebuild stopped at the batch cap), so its row is a coverage gap, not a poison item.
 COVERAGE_GAP_PREFIX = "coverage:"
+# The one row every capped rebuild records ("older items exist that were not ingested"). It names
+# no object, so it is content-free; no real event shares its ID, so it is never released.
+COVERAGE_GAP_ID = f"{COVERAGE_GAP_PREFIX}rebuild-cap"
+COVERAGE_GAP_REVISION = "rebuild-cap"
 # A revision that starts with this belongs to a delete (a cancelled event, a revoked message) the
 # adapter could not use. The delete is not applied, so the thing it would have removed may still
 # be in use: that deserves its own line in the status, apart from unreadable content.
@@ -94,6 +100,21 @@ QUARANTINE_BREAKER_SHARE_DENOMINATOR = 4
 
 def _size_of(body: str, event_json: str) -> int:
     return len(body.encode("utf-8")) + len(event_json.encode("utf-8"))
+
+
+def with_coverage_gap(rejected: tuple[RejectedItem, ...]) -> tuple[RejectedItem, ...]:
+    """The rejected items of a page that ended at the batch cap, plus the coverage-gap row.
+
+    A page holds at most `SYNC_PAGE_MAX_ITEMS` rejected items, and the gap row must always fit:
+    were the page already full of them, the model would refuse the page and the rebuild would be
+    abandoned, which is the loop the cap exists to end. The overflow is dropped from the end. What
+    it names is data the cap leaves out anyway, and the gap row records exactly that."""
+    gap = RejectedItem(
+        provider_id=COVERAGE_GAP_ID,
+        revision=COVERAGE_GAP_REVISION,
+        reason=QuarantineReason.OVER_SIZE,
+    )
+    return (*rejected[: SYNC_PAGE_MAX_ITEMS - 1], gap)
 
 
 def staged_size(body: str, event: SourceEvent) -> int:
@@ -611,13 +632,23 @@ class SyncRepository:
                 conn.execute("RELEASE SAVEPOINT sync_event")
                 if exc.category is not ErrorCategory.INVALID_INPUT:
                     raise
-                refused += 1
+                reason = self._refusal_reason(conn, ctx, event, body)
+                # A rebuild re-reads the window under the revisions it already stored, so new text
+                # there is an extractor change (Gmail revisions are immutable), not a provider
+                # fault: quarantined once, like a duplicate, and outside the breaker. An
+                # incremental batch that conflicts on a stored revision still counts.
+                rebuilt_text = (
+                    reason is QuarantineReason.CONFLICTING_CONTENT
+                    and batch.mode is SyncMode.REBUILD
+                )
+                if not rebuilt_text:
+                    refused += 1
                 self._quarantine_in(
                     conn,
                     batch,
                     provider_id=event.provider_id,
                     revision=event.revision,
-                    reason=self._refusal_reason(conn, ctx, event, body),
+                    reason=reason,
                     content_hash=event.content_hash,
                     stamp=stamp,
                 )

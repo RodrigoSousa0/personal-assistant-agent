@@ -66,6 +66,7 @@ from pa.core.clock import Clock, SystemClock, check_zone, ensure_utc
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
     OWNER_COMMAND_PROVIDER_PREFIX,
+    SYNC_BATCH_MAX_ITEMS,
     SYNC_PAGE_MAX_ITEMS,
     AnchorProvenance,
     CursorExpired,
@@ -81,7 +82,7 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.db.sync import DELETE_REJECT_PREFIX
+from pa.db.sync import DELETE_REJECT_PREFIX, with_coverage_gap
 
 WHATSAPP_PROVIDER = "whatsapp"
 WHATSAPP_BODY_MAX_BYTES = 64 * 1024
@@ -639,7 +640,11 @@ class WhatsAppAdapter:
         selected_chats: Collection[str] | None = None,
         sent_messages: SentMessageLookup,
         clock: Clock | None = None,
+        batch_max_items: int = SYNC_BATCH_MAX_ITEMS,
     ) -> None:
+        if batch_max_items < 1:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the batch cap must be at least 1")
+        self.batch_max_items = batch_max_items
         if selected_chats is not None and not selected_chats:
             raise PaError(ErrorCategory.INVALID_INPUT, "a WhatsApp adapter needs selected chats")
         self._selected = (
@@ -667,7 +672,7 @@ class WhatsAppAdapter:
             # A resumed page token is the sequence the previous page reached; it replaces the
             # cursor token as the place to read after.
             after = _parse_seq(page if page is not None else token, "sequence token")
-            return await self._read_page(batch, after)
+            return await self._read_page(batch, after, rebuild_start=token is None and page is None)
         except BridgeHistoryGone:
             return CursorExpired(provider_status=410)
         except BridgeLoggedOut:
@@ -686,10 +691,22 @@ class WhatsAppAdapter:
                 ErrorCategory.SOURCE_UNAVAILABLE, f"whatsapp adapter failed ({type(exc).__name__})"
             ) from None
 
-    async def _read_page(self, batch: SyncBatch, after: int | None) -> ProviderPage | CursorExpired:
+    async def _read_page(
+        self, batch: SyncBatch, after: int | None, *, rebuild_start: bool
+    ) -> ProviderPage | CursorExpired:
         result = await self._bridge.read(after, SYNC_PAGE_MAX_ITEMS)
         head = _check_seq(result.last_seq, "last sequence")
         floor = _check_seq(result.history_floor, "history floor", minimum=1)
+        capped = False
+        if rebuild_start and head - (floor - 1) > self.batch_max_items:
+            # A rebuild that reads from the floor and stages more than the batch cap is abandoned
+            # and repeats every run. Sequences are dense, so starting `cap` before the head keeps
+            # the newest events within the cap (a message in an unselected chat only makes the
+            # batch smaller); the older log is not ingested and one coverage-gap row says so.
+            after = head - self.batch_max_items
+            result = await self._bridge.read(after, SYNC_PAGE_MAX_ITEMS)
+            head = _check_seq(result.last_seq, "last sequence")
+            capped = True
         # A bridge that does not raise still tells the truth in its floor. A head below the
         # token means the log restarted: events were lost, so rebuild instead of trusting it.
         if after is not None and (after + 1 < floor or head < after):
@@ -719,11 +736,11 @@ class WhatsAppAdapter:
                 rejected.append(item)
             elif item is not None:
                 staged.append(item)
+        # The gap row rides the first page, so it is recorded even if a later page fails to stage.
+        flagged = with_coverage_gap(tuple(rejected)) if capped else tuple(rejected)
         if more:
-            return ProviderPage(
-                items=tuple(staged), next_page=str(reached), rejected=tuple(rejected)
-            )
-        return ProviderPage(items=tuple(staged), final_token=str(reached), rejected=tuple(rejected))
+            return ProviderPage(items=tuple(staged), next_page=str(reached), rejected=flagged)
+        return ProviderPage(items=tuple(staged), final_token=str(reached), rejected=flagged)
 
     # --- selection and normalization -------------------------------------------------------
 

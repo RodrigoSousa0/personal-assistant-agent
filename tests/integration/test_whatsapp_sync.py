@@ -730,3 +730,37 @@ async def test_erasing_a_message_removes_the_rows_set_aside_for_it(
 
     left = store.sync.list_quarantine(CTX, CONN)
     assert [r.provider_id for r in left] == [f"{CHAT_A}/m2"]  # only the erased message's row went
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_over_the_batch_cap_keeps_the_newest_and_a_later_run_reads_new_messages(
+    store: Store, runner: SyncRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit4-2: a rebuild staged the whole log, was abandoned over the cap and repeated on every
+    run, so the cursor never completed and the bridge log was never scrubbed."""
+    monkeypatch.setattr("pa.db.sync.SYNC_BATCH_MAX_ITEMS", 150)
+    bridge = FakeChatBridge()
+    for i in range(400):
+        bridge.add_message(CHAT_A, f"m{i:03}")
+    adapter = WhatsAppAdapter(
+        bridge,
+        owner_id=OWNER,
+        connection_id=CONN,
+        principal=PRINCIPAL,
+        selected_chats=SELECTED,
+        sent_messages=StoredSentMessages(store, OWNER),
+        batch_max_items=150,
+    )
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T1)
+
+    assert receipt is not None and receipt.events_new == 150
+    assert receipt.quarantined_count == 1  # the content-free coverage-gap row
+    assert (receipt.cursor.coverage, receipt.cursor.token) == (CursorCoverage.COMPLETE, "400")
+    assert batch_states(store) == ["published"]
+    assert "m399" in {e.provider_id.split("/")[-1] for e in events(store)}
+    assert "m000" not in {e.provider_id.split("/")[-1] for e in events(store)}
+    for i in range(3):
+        bridge.add_message(CHAT_A, f"n{i}")
+    follow_up = await runner.run_once(CTX, adapter, CONN, T2)
+    assert follow_up is not None and follow_up.events_new == 3
