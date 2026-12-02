@@ -206,3 +206,14 @@ def test_a_multi_day_due_ends_at_local_midnight_across_the_clock_change(
 def test_a_whole_day_due_before_today_still_falls_back_to_the_next_digest() -> None:
     sent = utc(2026, 11, 30, 9, 0)
     assert reminder_time(sent, day_due(date(2026, 11, 29)), BRUSSELS) == utc(2026, 12, 1, 7, 0)
+
+
+def test_a_timed_due_with_an_end_is_over_only_at_its_end() -> None:
+    window = TimeWindow(
+        start=utc(2026, 11, 24, 9, 0), end=utc(2026, 11, 24, 17, 0), uncertain=False
+    )
+    assert due_has_passed(window, utc(2026, 11, 24, 12, 0)) is False  # inside the window
+    assert due_has_passed(window, utc(2026, 11, 24, 17, 0)) is True
+    # A snooze inside the window still makes sense; one after the end does not.
+    assert snooze_survives(utc(2026, 11, 24, 15, 0), window, utc(2026, 11, 24, 10, 0)) is True
+    assert snooze_survives(utc(2026, 11, 24, 18, 0), window, utc(2026, 11, 24, 10, 0)) is False

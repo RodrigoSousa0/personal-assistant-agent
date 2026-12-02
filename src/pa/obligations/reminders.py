@@ -80,6 +80,17 @@ def _due_anchor(due: TimeWindow, zone: zoneinfo.ZoneInfo) -> tuple[date, datetim
     return (named, None) if named is not None else None
 
 
+def _due_end(due: TimeWindow, point: datetime | None) -> datetime | None:
+    """Where a timed due ends: its end instant when that is after the start, else `point`."""
+    if (
+        due.start is not None
+        and due.end is not None
+        and ensure_utc(due.end) > ensure_utc(due.start)
+    ):
+        return ensure_utc(due.end)
+    return point
+
+
 def reminder_time(
     requested_at: datetime, due: TimeWindow, zone: zoneinfo.ZoneInfo, hour: int = 8
 ) -> datetime:
@@ -487,7 +498,7 @@ def snooze_survives(run_at: datetime, due: TimeWindow, now: datetime) -> bool:
     if anchor is None:
         return True
     day, point = anchor
-    end = point or datetime.combine(
+    end = _due_end(due, point) or datetime.combine(
         (last_day(due) or day) + timedelta(days=1), time.min, tzinfo=zone
     ).astimezone(UTC)
     return moment < end
@@ -588,7 +599,7 @@ def due_has_passed(due: TimeWindow, now: datetime) -> bool:
     if anchor is None:
         return False
     day, point = anchor
-    end = point or datetime.combine(
+    end = _due_end(due, point) or datetime.combine(
         (last_day(due) or day) + timedelta(days=1),
         time.min,
         tzinfo=zoneinfo.ZoneInfo(OWNER_TIMEZONE),
