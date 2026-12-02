@@ -526,3 +526,22 @@ def test_a_record_survives_a_round_trip_with_its_remote(posix: Rig) -> None:
     assert record == InstallRecord(
         str(posix.repo), OLD, "2026-10-30T08:00:00Z", VERSION, "main", REMOTE
     )
+
+
+def test_audit4_15_the_helper_keeps_deleting_after_a_partial_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    venv, record = make_install_folder(tmp_path)
+    real, calls = install.shutil.rmtree, []
+
+    def partial(path: Path, ignore_errors: bool = False) -> None:
+        calls.append(path)
+        if len(calls) == 1:  # a locked file: the config goes, the folder stays
+            (path / "pyvenv.cfg").unlink()
+            return
+        real(path, ignore_errors=ignore_errors)
+
+    monkeypatch.setattr(install.shutil, "rmtree", partial)
+    monkeypatch.setattr(install.time, "sleep", lambda _s: None)
+    install._wait_and_remove(2**22 + 7, [venv, record])  # pyright: ignore[reportPrivateUsage] - the helper's body
+    assert not venv.exists() and len(calls) == 2

@@ -1148,8 +1148,10 @@ def _wait_and_remove(pid: int, paths: Sequence[Path], *, own_folder: Path | None
     wanted = [path for path in paths if removable(path)]
     for path in wanted:
         for _ in range(20):
-            if not removable(path) and path.exists():
-                break  # swapped for something else while waiting: not ours any more
+            # A link now is a swap for something else; a half-deleted venv (no pyvenv.cfg left)
+            # is still ours, so keep deleting.
+            if _is_link(path) or _is_link(path.parent):
+                break
             if path.is_dir():
                 shutil.rmtree(path, ignore_errors=True)
             elif path.exists():
