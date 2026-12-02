@@ -405,8 +405,9 @@ class McpRegistry:
                 if row is None:
                     _insert_tool(conn, ctx.owner_id, name, descriptor, result)
                     continue
-                if row["state"] == "gone" and row["descriptor_hash"] == fresh:
-                    # Back again, unchanged: off (or refused again), never on by itself.
+                if row["state"] in {"gone", "refused"} and row["descriptor_hash"] == fresh:
+                    # Back again, unchanged (or no longer a duplicate): off, or refused again,
+                    # never on by itself.
                     conn.execute(
                         "UPDATE mcp_tools SET state=?, refusal=?, refusal_token=?, enabled_at=NULL"
                         " WHERE owner_id=? AND server=? AND name=?",
@@ -418,6 +419,15 @@ class McpRegistry:
                             name,
                             key,
                         ),
+                    )
+                    continue
+                if not result.allowed and row["state"] in {"on", "off"}:
+                    # Unchanged text, but the gate now refuses it (a second tool took its name):
+                    # it must not stay callable. A hash match is not a pass.
+                    conn.execute(
+                        "UPDATE mcp_tools SET state='refused', refusal=?, refusal_token=?,"
+                        " enabled_at=NULL WHERE owner_id=? AND server=? AND name=?",
+                        (result.refusal, result.token, ctx.owner_id, name, key),
                     )
                     continue
                 if row["descriptor_hash"] == fresh or row["pending_hash"] == fresh:

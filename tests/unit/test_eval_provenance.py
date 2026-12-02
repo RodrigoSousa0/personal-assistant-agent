@@ -270,13 +270,16 @@ def test_b0_to_b3_share_one_profile_hash_and_c0_has_none() -> None:
         B0: [provenance(B0, profile_hash=one)],
         B3: [provenance(B3, profile_hash=one)],
     }
-    assert audit_frozen_profile(agreed) == ()
+    assert audit_frozen_profile(agreed) == {}
 
     split = {B0: [provenance(B0, profile_hash=one)], B3: [provenance(B3, profile_hash=two)]}
-    assert any("2 different profile hashes" in line for line in audit_frozen_profile(split))
+    found = audit_frozen_profile(split)
+    assert set(found) == {B0, B3}
+    assert all("2 different profile hashes" in lines[0] for lines in found.values())
 
     leaked = {C0: [provenance(C0, profile_hash=one)], B0: [provenance(B0, profile_hash=one)]}
-    assert any("C0 request carries a profile" in line for line in audit_frozen_profile(leaked))
+    found = audit_frozen_profile(leaked)
+    assert set(found) == {C0} and "C0 request carries a profile" in found[C0][0]
 
 
 def test_c0_must_not_be_offered_a_retrieval_tool_and_b0_b2_no_temporal_one() -> None:

@@ -108,7 +108,7 @@ from pa.ops.onboarding import (
     owner_handles,
     run_onboarding_command,
 )
-from pa.ops.paths import RUN_ACTIVE_MESSAGE, database_path
+from pa.ops.paths import RUN_ACTIVE_MESSAGE, database_path, env_search_paths
 from pa.ops.probes import (
     context_compare_probe,
     context_probe,
@@ -1371,7 +1371,9 @@ def _run_is_active(args: argparse.Namespace) -> bool:
     """Does a `pa run` hold the instance lock of the database this consent is for (`--db`, else
     the default one)?"""
     db = getattr(args, "db", None)
-    return lock_is_held(db if db is not None else database_path(Settings()))
+    # `_env_file` is a runtime-only pydantic-settings argument, absent from the typed signature.
+    settings = Settings(_env_file=env_search_paths())  # pyright: ignore[reportCallIssue]
+    return lock_is_held(db if db is not None else database_path(settings))
 
 
 def cli_ask_deps(

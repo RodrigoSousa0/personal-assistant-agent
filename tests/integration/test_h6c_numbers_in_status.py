@@ -22,12 +22,18 @@ from pa.cli.evidence import (
     evidence_to_json,
     load_evidence,
     published_resource,
+    short_digest,
 )
 from pa.cli.main import run_status
 from pa.cli.views import build_status_view, status_to_json
+from pa.core.models import ContextCondition
 from pa.evaluation.__main__ import main as evaluation_main
+from pa.evaluation.freeze import SplitMaterial
 from pa.evaluation.gold import GoldStore
-from pa.evaluation.manifest import CaseGold
+from pa.evaluation.harness import not_executed_run
+from pa.evaluation.manifest import CaseGold, manifest_hash, sources_hash
+from pa.evaluation.runner import RunBatch, summarise_run
+from pa.evaluation.score import check_freeze, development_root, load_batch
 from tests.cli_support import healthy_inputs, make_ui
 from tests.integration.test_appserver_api import Rig, api_client, get_json, rig
 from tests.integration.test_h6a_harness_truth import (
@@ -75,6 +81,53 @@ FRACTIONS = (
 )
 
 __all__ = ["api_client", "chats", "manifests", "rig", "scored_runs"]  # fixtures used by name
+
+
+def provenance_for(material: SplitMaterial) -> dict[str, Any]:
+    """What `run` records about the frozen development material."""
+    return {
+        "commit": COMMIT,
+        "model": MODEL,
+        "model_digest": DIGEST,
+        "input_hashes": {
+            m.case_id: (manifest_hash(m), sources_hash(m.case_id, material.sources[m.case_id]))
+            for m in material.manifests
+        },
+    }
+
+
+def full_batch(scored_runs: Path, material: SplitMaterial, **update: Any) -> RunBatch:
+    """The two really-run cases plus a not-executed run for every other case and condition (a
+    halted suite), so the batch covers the whole development split, with `run`'s provenance."""
+    base = load_batch(scored_runs)
+    have = {(r.case_id, r.condition) for r in base.runs}
+    extra = tuple(
+        not_executed_run(m, c, "halted")
+        for m in material.manifests
+        for c in (ContextCondition.C0, ContextCondition.B1)
+        if (m.case_id, c) not in have
+    )
+    return base.model_copy(
+        update={
+            "runs": base.runs + extra,
+            "summaries": base.summaries + tuple(summarise_run(r) for r in extra),
+            **provenance_for(material),
+            **update,
+        }
+    )
+
+
+def write_batch(batch: RunBatch, path: Path) -> Path:
+    path.write_text(batch.model_dump_json(indent=2), encoding="utf-8")
+    return path
+
+
+@pytest.fixture(scope="module")
+def publishable_runs(scored_runs: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    material = check_freeze(development_root())
+    return write_batch(
+        full_batch(scored_runs, material), tmp_path_factory.mktemp("full") / "runs.json"
+    )
 
 
 def _publish(
@@ -154,17 +207,20 @@ def _write(path: Path, document: object) -> Path:
 
 
 def test_c1_publish_writes_exactly_the_documented_fields_and_the_scored_numbers(
-    scored_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    publishable_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     capsys.readouterr()
-    assert evaluation_main(["score", str(scored_runs), "--out", str(tmp_path / "table.json")]) == 0
+    assert (
+        evaluation_main(["score", str(publishable_runs), "--out", str(tmp_path / "table.json")])
+        == 0
+    )
     table = json.loads((tmp_path / "table.json").read_text(encoding="utf-8"))
-    published = _good(scored_runs, tmp_path / "published" / "development.json", capsys)
+    published = _good(publishable_runs, tmp_path / "published" / "development.json", capsys)
 
     assert set(published) == REPORT_KEYS
-    assert published["schema_version"] == 1 and published["commit"] == COMMIT
-    assert published["model"] == MODEL and published["model_digest"] == DIGEST
-    assert published["runs"] == 4 and published["run_date"] == RUN_DATE
+    assert published["schema_version"] == 1 and published["commit"] == COMMIT[:7]
+    assert published["model"] == MODEL and published["model_digest"] == short_digest(DIGEST)
+    assert published["runs"] == 32 and published["run_date"] == RUN_DATE
     by_name = {c["condition"]: c for c in published["conditions"]}
     assert set(by_name) == {"C0", "B1"}
     for row in table["conditions"]:
@@ -186,56 +242,35 @@ def test_c1_publish_writes_exactly_the_documented_fields_and_the_scored_numbers(
     EvidenceReport.model_validate(published)  # the reader accepts what the writer wrote
 
 
-def test_c1_publish_refuses_without_a_model_digest_and_writes_nothing(
-    scored_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    target = tmp_path / "development.json"
-    code, printed = _publish(capsys, scored_runs, target, "--commit", COMMIT)
-    assert code == 1 and "--model-digest" in printed and "invalid_input" in printed
-    assert not target.exists() and "## Execution counts" not in printed
-
-
 def test_c1_publish_refuses_without_a_run_date_and_writes_nothing(
-    scored_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    publishable_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # A run's started_at is the replayed case clock, so the record cannot supply the day it ran.
     target = tmp_path / "development.json"
-    code, printed = _publish(
-        capsys, scored_runs, target, "--commit", COMMIT, "--model-digest", DIGEST
-    )
+    code, printed = _publish(capsys, publishable_runs, target)
     assert code == 1 and "--run-date" in printed and "invalid_input" in printed
     assert not target.exists()
 
 
-def test_c1_publish_refuses_without_a_commit_and_a_malformed_label_and_writes_nothing(
-    scored_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    target = tmp_path / "development.json"
-    code, printed = _publish(
-        capsys, scored_runs, target, "--model-digest", DIGEST, "--run-date", RUN_DATE
-    )
-    assert code == 1 and "--commit" in printed and not target.exists()
-    for words in (
-        ("--commit", "not a commit", "--model-digest", DIGEST, "--run-date", RUN_DATE),
-        ("--commit", COMMIT, "--model-digest", "two words", "--run-date", RUN_DATE),
-        ("--commit", COMMIT, "--model-digest", DIGEST, "--model", "", "--run-date", RUN_DATE),
-    ):
-        code, printed = _publish(capsys, scored_runs, target, *words)
-        assert code == 1 and "invalid_input" in printed and not target.exists(), words
-
-
 def test_c1_publish_without_the_flag_writes_no_report(
-    scored_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    publishable_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     capsys.readouterr()
     code = evaluation_main(
-        ["score", str(scored_runs), "--commit", COMMIT, "--publish-path", str(tmp_path / "x.json")]
+        [
+            "score",
+            str(publishable_runs),
+            "--commit",
+            COMMIT,
+            "--publish-path",
+            str(tmp_path / "x.json"),
+        ]
     )
     assert code == 0 and not (tmp_path / "x.json").exists()
 
 
 def test_c1_publish_runs_after_the_freeze_check_and_leaves_no_file_when_it_fails(
-    scored_runs: Path,
+    publishable_runs: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -251,7 +286,7 @@ def test_c1_publish_runs_after_the_freeze_check_and_leaves_no_file_when_it_fails
 
     code, printed = _publish(
         capsys,
-        scored_runs,
+        publishable_runs,
         target,
         "--commit",
         COMMIT,
@@ -265,12 +300,12 @@ def test_c1_publish_runs_after_the_freeze_check_and_leaves_no_file_when_it_fails
 
 
 def test_c1_the_published_file_holds_no_case_id_text_or_gold_field(
-    scored_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    publishable_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     target = tmp_path / "development.json"
-    _good(scored_runs, target, capsys)
+    _good(publishable_runs, target, capsys)
     text = target.read_text(encoding="utf-8")
-    run_record = json.loads(scored_runs.read_text(encoding="utf-8"))
+    run_record = json.loads(publishable_runs.read_text(encoding="utf-8"))
     case_ids = {run["case_id"] for run in run_record["runs"]}
     gold_text: set[str] = set()
     for gold in GoldStore.development(DEVELOPMENT).all():

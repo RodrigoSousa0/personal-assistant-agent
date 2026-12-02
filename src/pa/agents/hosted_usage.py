@@ -7,8 +7,9 @@ usable usage leaves it, because a call that may have been billed must count. The
 before every check, so a second process sees the first one's spend.
 
 Everything is whole numbers: prices are nano-dollars per token and the budget is US cents. The
-estimate can drift from the invoice; the Console spend limit is the one that holds. A lock on the
-file is out of scope: two processes that write in the same instant can lose one update.
+estimate can drift from the invoice; the Console spend limit is the one that holds. Every update
+and the summary read take a lock on a file beside it, so two processes never lose an update, and
+on Windows a reader never holds the file open while a writer replaces it.
 
 No request content, key or reply text is read or stored here, only counts.
 """
@@ -19,6 +20,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -36,6 +38,9 @@ USAGE_FILE = "hosted-usage.json"
 MAX_USAGE_BYTES = 4096
 LOCK_SUFFIX = ".lock"
 LOCK_WAIT_S = 2  # seconds; one update takes milliseconds, and after this the call is refused
+SUMMARY_LOCK_WAIT_S = 1  # a status read waits less: busy is not damage, it just reads on
+REPLACE_TRIES = 5  # Windows refuses a replace while an indexer or scanner has the file open
+REPLACE_PAUSE_MS = 50
 NANO_PER_CENT = 10_000_000  # one US cent in nano-dollars
 _VERSION = 1
 _MAX_COUNT = 10**18  # far past any real month; keeps a hand-edited file from becoming a bignum
@@ -243,7 +248,14 @@ class UsageStore:
                 handle.write(document)
                 handle.flush()
                 os.fsync(handle.fileno())
-            Path(name).replace(self._path)
+            for attempt in range(REPLACE_TRIES):
+                try:
+                    Path(name).replace(self._path)
+                    break
+                except PermissionError:
+                    if attempt == REPLACE_TRIES - 1:
+                        raise
+                    time.sleep(REPLACE_PAUSE_MS / 1000)
             name = None
         except OSError:
             raise PaError(
@@ -342,8 +354,18 @@ def month_summary(data_dir: Path, clock: Clock, budget_cents: int) -> MonthSumma
     repaired or written."""
     month = _month_of(clock)
     damaged = False
+    path = data_dir / USAGE_FILE
     try:
-        state = _parse(data_dir / USAGE_FILE)
+        if not path.exists():
+            state = _parse(path)
+        else:
+            try:  # a read while a writer replaces the file makes the replace fail on Windows
+                with exclusive_file_lock(
+                    path.with_name(path.name + LOCK_SUFFIX), timeout_s=SUMMARY_LOCK_WAIT_S
+                ):
+                    state = _parse(path)
+            except LockBusy:  # a writer is busy or the folder is read-only: not damage
+                state = _parse(path)
     except (_Damaged, PaError):
         # Unreadable counts as damaged too: calls are refused in both cases, and a summary
         # that showed a clean month of zero spend would hide why.

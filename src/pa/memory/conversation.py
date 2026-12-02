@@ -1165,69 +1165,82 @@ class ConversationLog:
             if seq in owners
         )
 
-    def live_cited(self, ctx: TrustedContext, refs: tuple[str, ...]) -> bool:
+    def live_cited(
+        self,
+        ctx: TrustedContext,
+        refs: tuple[str, ...],
+        conn: sqlite3.Connection | None = None,
+    ) -> bool:
         """True while everything a reply was built from still exists. A reply that cited an
         erased or retracted source, or a note that was forgotten or erased, is not replayed to the
         model. Fails closed: a reference of a kind this code does not know cannot be shown to
         exist, so the reply is not replayed. The writers refuse such a kind (`check_cited`), so
-        only a row written by other code can reach that branch."""
-        with self._store.db.reader() as conn:
-            for ref in refs:
-                kind, _, ident = ref.partition(":")
-                if kind == "event":
-                    ok = conn.execute(
-                        "SELECT 1 FROM source_events e WHERE e.owner_id = ? AND e.event_id = ?"
-                        " AND e.retention = ? AND NOT EXISTS (SELECT 1 FROM source_retractions r"
-                        " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id)",
-                        (ctx.owner_id, ident, RetentionState.RETAINED.value),
-                    ).fetchone()
-                elif kind == "obligation":
-                    ok = conn.execute(
-                        "SELECT 1 FROM obligations o WHERE o.owner_id = ? AND o.obligation_id = ?"
-                        " AND NOT EXISTS (SELECT 1 FROM obligation_redactions d"
-                        " WHERE d.owner_id = o.owner_id AND d.obligation_id = o.obligation_id)",
-                        (ctx.owner_id, ident),
-                    ).fetchone()
-                elif kind == "fact":
-                    # An asserted fact that still has its payload and has not been replaced: a
-                    # superseded version is history, not what a reply may rest on (an owner
-                    # profile line is cited by its head fact, so a newer statement of the same
-                    # section must not keep an older version's reply alive).
-                    ok = conn.execute(
-                        "SELECT 1 FROM fact_changes f WHERE f.owner_id = ? AND f.fact_id = ?"
-                        " AND f.operation = 'assert' AND f.erased = 0"
-                        " AND f.payload_json IS NOT NULL AND NOT EXISTS ("
-                        "SELECT 1 FROM fact_supersessions s WHERE s.owner_id = f.owner_id"
-                        " AND s.target_fact_id = f.fact_id)",
-                        (ctx.owner_id, ident),
-                    ).fetchone()
-                elif kind == "note":
-                    ok = conn.execute(
-                        "SELECT 1 FROM owner_notes WHERE owner_id = ? AND note_id = ?",
-                        (ctx.owner_id, ident),
-                    ).fetchone()
-                elif kind == "reference":
-                    # A page of a trusted web site (D5.7): the reply is replayable while the page
-                    # is still indexed and has not expired. Removing the site, a forget or the
-                    # time to live ends it; a changed page keeps its source ref, so a reply that
-                    # quoted the older text is shown only as an earlier reply, never as evidence.
-                    ok = conn.execute(
-                        "SELECT 1 FROM retrieval_chunks WHERE owner_id = ? AND corpus = 'reference'"
-                        " AND source_ref = ? AND (expires_at IS NULL OR expires_at > ?) LIMIT 1",
-                        (ctx.owner_id, ident, to_text(self._clock.now())),
-                    ).fetchone()
-                elif kind == "mcp_call":
-                    # An answer of an owner-added program (D11.7f): `mcp_call:<server>:<call>`.
-                    # Forgetting the server removes its call rows (and, by trigger, the replies).
-                    server, _, call_id = ident.partition(":")
-                    ok = conn.execute(
-                        "SELECT 1 FROM mcp_calls WHERE owner_id = ? AND server = ? AND call_id = ?",
-                        (ctx.owner_id, server, call_id),
-                    ).fetchone()
-                else:
-                    ok = None
-                if ok is None:
-                    return False
+        only a row written by other code can reach that branch. A caller that checks many replies
+        passes its own reader `conn` (one connection per page, not one per reference)."""
+        if conn is not None:
+            return self._all_live(conn, ctx, refs)
+        with self._store.db.reader() as own:
+            return self._all_live(own, ctx, refs)
+
+    def _all_live(
+        self, conn: sqlite3.Connection, ctx: TrustedContext, refs: tuple[str, ...]
+    ) -> bool:
+        for ref in refs:
+            kind, _, ident = ref.partition(":")
+            if kind == "event":
+                ok = conn.execute(
+                    "SELECT 1 FROM source_events e WHERE e.owner_id = ? AND e.event_id = ?"
+                    " AND e.retention = ? AND NOT EXISTS (SELECT 1 FROM source_retractions r"
+                    " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id)",
+                    (ctx.owner_id, ident, RetentionState.RETAINED.value),
+                ).fetchone()
+            elif kind == "obligation":
+                ok = conn.execute(
+                    "SELECT 1 FROM obligations o WHERE o.owner_id = ? AND o.obligation_id = ?"
+                    " AND NOT EXISTS (SELECT 1 FROM obligation_redactions d"
+                    " WHERE d.owner_id = o.owner_id AND d.obligation_id = o.obligation_id)",
+                    (ctx.owner_id, ident),
+                ).fetchone()
+            elif kind == "fact":
+                # An asserted fact that still has its payload and has not been replaced: a
+                # superseded version is history, not what a reply may rest on (an owner
+                # profile line is cited by its head fact, so a newer statement of the same
+                # section must not keep an older version's reply alive).
+                ok = conn.execute(
+                    "SELECT 1 FROM fact_changes f WHERE f.owner_id = ? AND f.fact_id = ?"
+                    " AND f.operation = 'assert' AND f.erased = 0"
+                    " AND f.payload_json IS NOT NULL AND NOT EXISTS ("
+                    "SELECT 1 FROM fact_supersessions s WHERE s.owner_id = f.owner_id"
+                    " AND s.target_fact_id = f.fact_id)",
+                    (ctx.owner_id, ident),
+                ).fetchone()
+            elif kind == "note":
+                ok = conn.execute(
+                    "SELECT 1 FROM owner_notes WHERE owner_id = ? AND note_id = ?",
+                    (ctx.owner_id, ident),
+                ).fetchone()
+            elif kind == "reference":
+                # A page of a trusted web site (D5.7): the reply is replayable while the page
+                # is still indexed and has not expired. Removing the site, a forget or the
+                # time to live ends it; a changed page keeps its source ref, so a reply that
+                # quoted the older text is shown only as an earlier reply, never as evidence.
+                ok = conn.execute(
+                    "SELECT 1 FROM retrieval_chunks WHERE owner_id = ? AND corpus = 'reference'"
+                    " AND source_ref = ? AND (expires_at IS NULL OR expires_at > ?) LIMIT 1",
+                    (ctx.owner_id, ident, to_text(self._clock.now())),
+                ).fetchone()
+            elif kind == "mcp_call":
+                # An answer of an owner-added program (D11.7f): `mcp_call:<server>:<call>`.
+                # Forgetting the server removes its call rows (and, by trigger, the replies).
+                server, _, call_id = ident.partition(":")
+                ok = conn.execute(
+                    "SELECT 1 FROM mcp_calls WHERE owner_id = ? AND server = ? AND call_id = ?",
+                    (ctx.owner_id, server, call_id),
+                ).fetchone()
+            else:
+                ok = None
+            if ok is None:
+                return False
         return True
 
     # --- erasure ---------------------------------------------------------------------------
@@ -1288,10 +1301,6 @@ def sweep_owner_turns(conn: sqlite3.Connection, ctx: TrustedContext, *, apply: b
         )
     )
     return Swept(len(keys), keys)
-
-
-def stale_cutoff(now: datetime, minutes: int = 10) -> datetime:
-    return now - timedelta(minutes=minutes)
 
 
 def ensure_local_owner_connection(store: Store, ctx: TrustedContext, clock: Clock) -> Connection:

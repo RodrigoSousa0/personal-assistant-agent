@@ -44,6 +44,7 @@ from pa.memory.conversation import ConversationLog
 from pa.obligations.reminders import (
     MAX_PENDING_REMINDS,
     add_reminder,
+    snooze_reminder,
 )
 from pa.obligations.steps import StepService
 from tests.integration.d6_support import (
@@ -1112,3 +1113,29 @@ def test_a_due_that_is_already_over_is_refused_and_writes_nothing(w: World) -> N
         w.obligations.reschedule(
             OWNER_CTX, task.obligation_id, due=day_over, expected_revision=1, now=T0
         )
+
+
+def test_a_snooze_never_cancels_the_owners_own_remind_job(w: World) -> None:
+    """Audit2-15b: an earlier `/remind` is the owner's own instruction, not a reminder the later
+    snooze replaces."""
+    task = _stub(w)
+    add_reminder(
+        w.store,
+        OWNER_CTX,
+        task.obligation_id,
+        expected_revision=task.revision,
+        run_at=T0 + timedelta(hours=2),
+        receipt_key="m1",
+        now=T0,
+    )
+    snooze_reminder(
+        w.store,
+        OWNER_CTX,
+        task.obligation_id,
+        expected_revision=task.revision,
+        run_at=T0 + timedelta(hours=5),
+        receipt_key="m2",
+        now=T0,
+    )
+    keys = [r["dedupe_key"].split(":")[0] for r in reminder_jobs(w, task)]
+    assert "remind" in keys and "snooze" in keys

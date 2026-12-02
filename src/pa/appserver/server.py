@@ -389,9 +389,9 @@ async def serve_app(
         server.should_exit = True
 
     async def announce_when_listening() -> None:
-        for _ in range(100):
-            if server.started or server.should_exit:
-                break
+        # No cap: a slow start-up (a cold disk, a long migration) must still announce.
+        # `run_server` cancels the group when it ends, so this cannot outlive the server.
+        while not (server.started or server.should_exit):  # noqa: ASYNC110 - uvicorn has flags, no event
             await anyio.sleep(0.05)
         if server.started:
             report(None)

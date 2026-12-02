@@ -31,3 +31,27 @@ def test_the_downgrade_is_the_previous_schema_and_the_upgrade_restores_the_newes
         assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
     finally:
         upgraded.close()
+
+
+def test_an_old_session_cannot_write_after_another_process_migrated(tmp_path: Path) -> None:
+    import pytest
+
+    from pa.core.results import PaError
+    from pa.db.connection import UPDATE_RESTART_TEXT, Database
+
+    db = tmp_path / "pa.db"
+    open_store(db).close()
+    with closing(sqlite3.connect(db, isolation_level=None)) as conn:
+        downgrade_newest(conn)
+        conn.execute("CREATE TABLE audit2_probe (x)")  # a table the old session may not touch
+
+    old = Database(db, migrate=False)  # the terminal session: opened before the update
+    assert old.pending is not None
+    Database(db).close()  # `john run` upgrades the file meanwhile
+
+    with pytest.raises(PaError) as refused, old.writer.transaction() as w:
+        w.execute("INSERT INTO audit2_probe VALUES (1)")
+    assert refused.value.failure.message == UPDATE_RESTART_TEXT
+    with closing(sqlite3.connect(db)) as check:
+        assert check.execute("SELECT COUNT(*) FROM audit2_probe").fetchone()[0] == 0
+    old.close()

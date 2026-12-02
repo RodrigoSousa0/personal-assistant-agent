@@ -283,6 +283,14 @@ counts. `SPECIALIST.prompt_version` is `specialist-v2`. The wording of `_SPECIAL
   report, never model text; a malformed or missing report is a typed `source_unavailable`, never
   a crash or invented numbers.
 
+> **Changed by Audit2-6 (supersedes the publish command below).** `run` now records the commit,
+> model, Ollama model digest and the per-case manifest and source hashes in `runs.json`.
+> `john eval score runs.json --publish --run-date YYYY-MM-DD` takes commit, model and digest from
+> that record; `--commit`, `--model` and `--model-digest` are optional checks and a value that
+> differs is `invalid_input`. It refuses a record without provenance, with hashes that differ from
+> the frozen development material, or that does not cover every development case under each
+> reported condition.
+
 ### H6-c implementer report
 
 Branch `slice/h6c-numbers-in-status`, base `546982f`. Python side only (no `app/`). Tests:

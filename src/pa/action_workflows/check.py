@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 import anyio
 
 from pa.action_workflows.chooser import ModelChooser
+from pa.action_workflows.distil import recorded_calls
 from pa.action_workflows.invoker import typed_inputs
 from pa.action_workflows.offers import OfferStatus
 from pa.action_workflows.report import PassReport
@@ -102,7 +103,7 @@ def recorded_inputs(workflow: ActionWorkflow, trace: ActionTrace) -> dict[str, s
     for step in workflow.steps:
         if step.kind in (ActionStepKind.PICK, ActionStepKind.STOP_BEFORE_EFFECT):
             continue
-        call = call_of(workflow.steps, step.index, trace.calls)
+        call = call_of(workflow.steps, step.index, recorded_calls(trace))
         if call is None:
             continue
         recorded = {a.name: a.value for a in call.args}
@@ -157,8 +158,9 @@ async def _check_one(
         inputs = typed_inputs(stored.workflow, recorded_inputs(stored.workflow, trace), trace.at)
     except PaError:
         return await _reject(deps, stored, "inputs_not_recorded", 0)
+    used = recorded_calls(trace)
     for step in stored.workflow.steps:
-        call = call_of(stored.workflow.steps, step.index, trace.calls)
+        call = call_of(stored.workflow.steps, step.index, used)
         if step.kind is ActionStepKind.CHANGE and (call is None or unrecorded_args(step, call)):
             return await _reject(deps, stored, "inputs_not_recorded", 0)  # fail closed
     episode = EpisodeBudget(episode_id=EpisodeId(new_id("episode")), max_calls=MAX_CHOOSER_CALLS)
@@ -180,10 +182,24 @@ async def _check_one(
         await deps.blocking(lambda: deps.store.record_model_call(ctx, ModelRole.CHOOSER, outcome))
     if result.category in _LATER:
         return 0, result.model_calls, True  # the model or a source is down: try again later
-    if result.status is not RunStatus.COMPLETED:
+    if not _finished(stored.workflow, result):
         return await _reject(deps, stored, _reason(result), result.model_calls)
     await _pass(deps, stored, trace)
     return 1, result.model_calls, False
+
+
+def _finished(workflow: ActionWorkflow, result: RunResult) -> bool:
+    """A run that completed, or one that stopped at the workflow's own last step (a flight
+    workflow ends in a stop before the effect). Every earlier step matched, or the run would have
+    ended on it."""
+    if result.status is RunStatus.COMPLETED:
+        return True
+    last = workflow.steps[-1]
+    return (
+        result.status is RunStatus.STOPPED_BEFORE_EFFECT
+        and last.kind is ActionStepKind.STOP_BEFORE_EFFECT
+        and result.steps[-1].index == last.index
+    )
 
 
 def _reason(result: RunResult) -> str:

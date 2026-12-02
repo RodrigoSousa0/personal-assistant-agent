@@ -88,46 +88,58 @@ def erase_event_body(store: Store, ctx: TrustedContext, event_id: EventId) -> bo
     (already erased, or the text is still needed by another retained event). Repeating it is
     harmless. An event that does not exist for this owner is `invalid_input`.
     """
+    with store.writer.transaction() as conn:
+        removed, lines = _erase_one(conn, ctx, event_id)
+    _after_commit(store, ctx, lines)
+    return removed > 0
+
+
+def _erase_one(
+    conn: sqlite3.Connection, ctx: TrustedContext, event_id: EventId
+) -> tuple[int, list[tuple[str, str, str]]]:
+    """The scrub of one event inside the caller's transaction: `(bodies removed, manifest
+    lines)`. An event that does not exist for this owner is `invalid_input`."""
     removed = 0
     lines: list[tuple[str, str, str]] = []
-    with store.writer.transaction() as conn:
-        row = conn.execute(
-            "SELECT connection_id, provider_id, resource_id FROM source_events"
-            " WHERE owner_id = ? AND event_id = ?",
-            (ctx.owner_id, event_id),
+    row = conn.execute(
+        "SELECT connection_id, provider_id, resource_id FROM source_events"
+        " WHERE owner_id = ? AND event_id = ?",
+        (ctx.owner_id, event_id),
+    ).fetchone()
+    if row is None:
+        raise PaError(ErrorCategory.INVALID_INPUT, "unknown event for this owner")
+    # The obligations this erasure reaches (the same set the erasure trigger redacts: those
+    # citing the event, and those of the same chat), read before the event is marked.
+    derived = _staged_research_of(conn, ctx, event_id, row)
+    count, found = _erase_group(conn, ctx, event_id, row["connection_id"], row["provider_id"])
+    removed += count
+    lines.extend(found)
+    for staged_id in derived:
+        staged = conn.execute(
+            "SELECT connection_id, provider_id FROM source_events"
+            " WHERE owner_id = ? AND event_id = ? AND retention = ?",
+            (ctx.owner_id, staged_id, RetentionState.RETAINED.value),
         ).fetchone()
-        if row is None:
-            raise PaError(ErrorCategory.INVALID_INPUT, "unknown event for this owner")
-        # The obligations this erasure reaches (the same set the erasure trigger redacts: those
-        # citing the event, and those of the same chat), read before the event is marked.
-        derived = _staged_research_of(conn, ctx, event_id, row)
-        count, found = _erase_group(conn, ctx, event_id, row["connection_id"], row["provider_id"])
+        if staged is None:
+            continue
+        count, found = _erase_group(
+            conn, ctx, staged_id, staged["connection_id"], staged["provider_id"]
+        )
         removed += count
         lines.extend(found)
-        for staged_id in derived:
-            staged = conn.execute(
-                "SELECT connection_id, provider_id FROM source_events"
-                " WHERE owner_id = ? AND event_id = ? AND retention = ?",
-                (ctx.owner_id, staged_id, RetentionState.RETAINED.value),
-            ).fetchone()
-            if staged is None:
-                continue
-            count, found = _erase_group(
-                conn, ctx, staged_id, staged["connection_id"], staged["provider_id"]
-            )
-            removed += count
-            lines.extend(found)
+    return removed, lines
+
+
+def _after_commit(store: Store, ctx: TrustedContext, lines: list[tuple[str, str, str]]) -> None:
+    """One checkpoint, then the manifest lines: after the commit and the scrub, so a failure here
+    never leaves text readable. The lines are only the external record: a crash before they are
+    written is repaired by reconcile on open."""
     # A busy result is recorded by the writer (maintenance flag) and retried at close.
     store.writer.checkpoint()
-    # After the commit and the scrub, so a failure here never leaves text readable. The lines are
-    # only the external record: a crash before they are written is repaired by reconcile on open.
     if store.deletion_manifest is not None:
-        stamp = datetime.now(UTC)
-        for connection_id, provider_id, revision in sorted(set(lines)):
-            store.deletion_manifest.record_event_erased(
-                ctx.owner_id, ConnectionId(connection_id), provider_id, revision, stamp
-            )
-    return removed > 0
+        store.deletion_manifest.record_events_erased(
+            ctx.owner_id, sorted(set(lines)), datetime.now(UTC)
+        )
 
 
 def erase_chat(
@@ -135,19 +147,31 @@ def erase_chat(
 ) -> int:
     """Erase every retained message of one chat: the owner's "forget this chat".
 
-    Each event goes through `erase_event_body`, so the text (if retention has not already
+    Each event is scrubbed as `erase_event_body` does, so the text (if retention has not already
     dropped it), the chunks, facts, aliases, notes and the obligation text derived from the chat
-    all go, whether or not the bodies were dropped first. Returns how many events were still
-    retained; repeating it returns 0. Only the named connection's chat is touched."""
+    all go, whether or not the bodies were dropped first. The whole chat is one transaction, one
+    checkpoint and one manifest append (a long chat is not a transaction per message); the
+    database is scrubbed first and the manifest written after, as for one event. Returns how many
+    events were still retained; repeating it returns 0. Only the named connection's chat is
+    touched."""
     with store.db.reader() as conn:
         ids = chat_event_ids(conn, ctx, connection_id, resource_id)
+    if not ids:
+        return 0
     erased = 0
-    for event_id in ids:
-        event = store.events.get_event(ctx, event_id)
-        if event is None or event.retention is RetentionState.ERASED:
-            continue  # an earlier call erased this revision with its siblings
-        erase_event_body(store, ctx, event_id)
-        erased += 1
+    lines: list[tuple[str, str, str]] = []
+    with store.writer.transaction() as conn:
+        for event_id in ids:
+            state = conn.execute(
+                "SELECT retention FROM source_events WHERE owner_id = ? AND event_id = ?",
+                (ctx.owner_id, event_id),
+            ).fetchone()
+            if state is None or state["retention"] == RetentionState.ERASED.value:
+                continue  # an earlier erase in this batch took this revision with its siblings
+            lines.extend(_erase_one(conn, ctx, event_id)[1])
+            erased += 1
+    if erased:
+        _after_commit(store, ctx, lines)
     return erased
 
 
@@ -261,7 +285,8 @@ def _release_text(conn: sqlite3.Connection, ctx: TrustedContext, event_id: str) 
     again, and without this mark the old event would read it, search it and have it re-chunked
     (audit finding 5)."""
     conn.execute(
-        "UPDATE source_events SET body_ref = 'dropped' WHERE owner_id = ? AND event_id = ?",
+        "UPDATE source_events SET body_ref = 'dropped' WHERE owner_id = ? AND event_id = ?"
+        " AND body_ref IS NOT 'dropped'",
         (ctx.owner_id, event_id),
     )
 
@@ -347,7 +372,6 @@ def drop_processed_bodies(
                     " JOIN source_bodies b ON b.owner_id = e.owner_id"
                     " AND b.content_hash = e.content_hash"
                     " WHERE e.owner_id = ? AND k.provider = ? AND e.retention = ?"
-                    " AND e.body_ref IS NOT 'dropped'"
                     f" AND {skip_staged} AND e.resource_id IN ({marks})"
                     " ORDER BY e.seq",
                     (

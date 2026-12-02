@@ -23,6 +23,10 @@ _WRITE = re.compile(r"(INSERT( OR \w+)? INTO|DELETE FROM) source_bodies")
 # every sharer of it, whatever its state.
 ALLOWED_MODULES = {"db/erasure_reach.py"}
 
+# Statements that must also see dropped events: the retention pass looks for excluded-chat texts
+# again after a soft cap left one behind (audit 2, finding 14).
+ALLOWED_STATEMENTS = {"db/retention.py": "e.resource_id IN"}
+
 
 def _statements(path: Path) -> list[tuple[int, str]]:
     """Each call or assignment whose source mentions `source_bodies`, innermost only."""
@@ -57,9 +61,50 @@ def test_every_read_of_source_bodies_skips_dropped_events() -> None:
             seen += 1
             if _WRITE.search(segment) or _FILTERED.search(segment):
                 continue
+            if (marker := ALLOWED_STATEMENTS.get(relative)) and marker in segment:
+                continue
             unfiltered.append(f"{relative}:{line}")
     assert seen > 20, "the scan found almost no query: the rule is not being checked"
     assert unfiltered == [], (
         "these statements read source_bodies without `e.body_ref IS NOT 'dropped'`: "
         + ", ".join(unfiltered)
+    )
+
+
+def _newest_sql_objects() -> dict[str, str]:
+    """The last definition of each trigger and view across the migrations, in order."""
+    found: dict[str, str] = {}
+    for path in sorted((PA / "db" / "migrations").glob("*.sql")):
+        text = re.sub(r"--[^\n]*", "", path.read_text(encoding="utf-8"))  # comments
+        for match in re.finditer(
+            r"^CREATE (?:TRIGGER|VIEW) (\w+)\b.*?(?=^CREATE |^DROP |^INSERT |^UPDATE |\Z)",
+            text,
+            re.DOTALL | re.MULTILINE,
+        ):
+            found[match.group(1)] = match.group(0)
+    return found
+
+
+# Triggers that only maintain the search copy of a body row itself: no event is involved, so the
+# dropped mark does not apply. (retrieval_body_insert reads the filtered `retrieval_eligible`.)
+SQL_ALLOWED = {
+    "retrieval_body_insert",
+    "retrieval_body_delete",
+    "retrieval_body_update",
+    "context_source_bodies_insert",
+    "context_source_bodies_delete",
+    "context_source_bodies_update",
+}
+
+
+def test_every_trigger_and_view_reading_source_bodies_skips_dropped_events() -> None:
+    reading = {
+        name: sql
+        for name, sql in _newest_sql_objects().items()
+        if "source_bodies" in sql and name not in SQL_ALLOWED
+    }
+    assert "forget_connection_sources" in reading, "the scan no longer sees the forget trigger"
+    unfiltered = [name for name, sql in reading.items() if "body_ref IS NOT 'dropped'" not in sql]
+    assert unfiltered == [], (
+        f"newest SQL of these objects reads source_bodies without the dropped filter: {unfiltered}"
     )

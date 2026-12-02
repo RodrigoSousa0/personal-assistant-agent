@@ -96,7 +96,7 @@ class TurnState:
     noted: bool = False  # an owner note was shown this turn; never cleared, `unsupply` or not
     effects: list[str] = field(default_factory=list)
     footers: int = 0  # how many of the last `effects` are footers (`add_footer`)
-    refused: dict[str, str] = field(default_factory=dict)  # tool -> its "Not done" line
+    refused: dict[tuple[str, str], str] = field(default_factory=dict)  # (tool, target) -> line
     # Lines shown to the owner but never stored or replayed to the model (a one-use code).
     private: list[str] = field(default_factory=list)
     private_template: str | None = None
@@ -149,6 +149,9 @@ class TurnState:
     # Tokens of the schemas of the programs' tools revealed this turn (D11.7f); the answer of a
     # program is clipped to what they leave of the shared room.
     mcp_schema_tokens: int = 0
+    # Input tokens the request has left after the template, the core schemas, the pack and the
+    # owner's message (set by the chat agent); a program's answer is clipped to what is left.
+    result_room: int = 2_000
     # alias -> real ref, for refs the owner's last live replies supplied (provenance of "delete it")
     earlier: set[str] = field(default_factory=set)
     # Personal data reached the model this turn (the pack rendered the owner's file, notes,
@@ -207,8 +210,13 @@ class TurnState:
                 taken.append(alias)
         return taken
 
-    def drop_adopted(self, aliases: list[str]) -> None:
+    def drop_adopted(self, aliases: list[str], kept_refs: set[str]) -> None:
+        """Give back the adopted aliases the model cannot see. One a kept section still shows
+        stays, so numbering never reuses it for another target."""
         for alias in aliases:
+            entry = self.aliases.get(alias)
+            if entry is not None and entry.ref in kept_refs:
+                continue
             self.aliases.pop(alias, None)
             self.earlier.discard(alias)
 
@@ -285,15 +293,16 @@ class TurnState:
             self.effects.append(line)
             self.footers += 1
 
-    def refuse(self, tool: str, line: str) -> None:
-        """A write of `tool` was refused: its "Not done" line, until a later call succeeds."""
-        self.refused[tool] = line
+    def refuse(self, tool: str, target: str, line: str) -> None:
+        """A write of `tool` on `target` was refused: its "Not done" line, until a later call on
+        the same target succeeds (a success on another target does not undo it)."""
+        self.refused[(tool, target)] = line
         self.add_effect(line)
 
-    def recovered(self, tool: str) -> None:
-        """A later call of `tool` went through, so the record shows only that outcome and not
-        the refusal before it (the line must not contradict itself)."""
-        line = self.refused.pop(tool, None)
+    def recovered(self, tool: str, target: str) -> None:
+        """A later call of `tool` on `target` went through, so the record shows only that outcome
+        and not the refusal before it (the line must not contradict itself)."""
+        line = self.refused.pop((tool, target), None)
         if line is not None and line not in self.refused.values() and line in self.effects:
             self.effects.remove(line)
 

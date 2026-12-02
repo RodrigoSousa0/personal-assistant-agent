@@ -160,6 +160,15 @@ class SyncRunner:
             except PaError as exc:
                 if exc.category in _ABANDONING:
                     self._sync.abandon_batch(ctx, batch.batch_id, now)
+                if (
+                    exc.category is ErrorCategory.BUDGET_EXHAUSTED
+                    and batch.mode is SyncMode.INCREMENTAL
+                ):
+                    # A replay over the cap would otherwise recur on every run: the cursor stays
+                    # COMPLETE, so the same history is replayed. The capped rebuild takes over.
+                    self._sync.mark_rebuild_required(
+                        ctx, connection_id, fingerprint, now, base_version=batch.base_version
+                    )
                 raise  # stale_revision: the batch may be another run's, so it is not ours to end
 
         return self._sync.publish_batch(ctx, batch.batch_id, now)

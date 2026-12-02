@@ -92,7 +92,6 @@ INSTRUCTIONS = (
     "identifiers or quotations from the input; preferences are applied by the system, so "
     "describe the habit in words only."
 )
-_SCHEMA = json.dumps(SkillCandidateDraft.model_json_schema(), ensure_ascii=False, sort_keys=True)
 
 
 class ReviewStatus(StrEnum):

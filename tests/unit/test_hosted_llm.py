@@ -1298,3 +1298,31 @@ async def test_an_outage_is_the_model_librarys_error_class_the_roles_already_han
     assert isinstance(caught.value, ModelAPIError) and not isinstance(caught.value, PaError)
     assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
     assert caught.value.__context__ is None and KEY not in chain_text(caught.value)
+
+
+@pytest.mark.anyio
+async def test_a_repeated_400_invalid_request_holds_hosted_work_and_a_success_clears_it(
+    tmp_path: Path,
+) -> None:
+    """Audit2-19b: a spending limit can arrive as a 400. The first fails as a bad request, the
+    second inside the window is a wait (no third request goes out), and a success in between
+    forgets the first. The message text is never read."""
+    clock = VirtualClock(T0)
+    bad = err(400, "invalid_request_error", "anything at all")
+    api = Api(bad, bad, ok(), bad)
+    model = make(tmp_path, api, clock=clock)
+    with pytest.raises(PaError) as first:
+        await ask(model)
+    assert first.value.category is ErrorCategory.INVALID_INPUT
+    with pytest.raises(HostedWait) as second:
+        await ask(model)
+    assert second.value.reason is WaitReason.REFUSING and second.value.until is not None
+    assert len(api.requests) == 2
+    held = model.current_wait()
+    assert held is not None and held.reason is WaitReason.REFUSING
+    clock.advance(hosted_llm.REFUSING_WAIT + timedelta(seconds=1))
+    assert model.current_wait() is None
+    await ask(model)  # a success
+    with pytest.raises(PaError) as again:  # the earlier 400 was forgotten: a first strike again
+        await ask(model)
+    assert again.value.category is ErrorCategory.INVALID_INPUT

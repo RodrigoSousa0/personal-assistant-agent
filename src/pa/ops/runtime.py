@@ -787,8 +787,9 @@ def open_runtime_store(
     stack.callback(store.close)
     if database.pending is not None:
         # The one place an existing database is upgraded (DR1c): the lock is held, so no other
-        # John AI process has it open, and the restorable copy comes first. A failed backup
-        # raises before the migration, so nothing has changed.
+        # `john run` upgrades at once (a terminal `john` may still hold an old store open; its
+        # writer refuses the next write once the schema moved), and the restorable copy comes
+        # first. A failed backup raises before the migration, so nothing has changed.
         found, supported = database.pending
         taken = backup_before_upgrade(
             store, settings.data_dir / "backups", now=now, keep=settings.run_backup_keep

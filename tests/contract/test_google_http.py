@@ -1301,3 +1301,44 @@ async def test_a_429_without_a_reason_body_says_so() -> None:
     assert caught.value.failure.message == (
         "gmail api rate limited on messages.get (HTTP 429, reason no reason code, no Retry-After)"
     )
+
+
+@pytest.mark.parametrize("charset", ["zlib", "hex", "base64", "rot13", "idna"])
+async def test_a_non_text_charset_label_is_read_as_utf8_and_never_fails_the_page(
+    charset: str,
+) -> None:
+    """Audit2-3: codecs.lookup accepts non-text codecs, whose decode raised and pinned the sync."""
+    payload = {
+        "mimeType": "text/plain",
+        "filename": "",
+        "headers": [
+            {"name": "Content-Type", "value": f"text/plain; charset={charset}"},
+            {"name": "From", "value": SENDER_MARKER},
+        ],
+        "body": {"data": b64("hello poison")},
+    }
+
+    def route(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/profile"):
+            return profile_response()
+        if path.endswith("/messages"):
+            return httpx.Response(
+                200,
+                json={
+                    "messages": [
+                        {"id": "good1", "threadId": "t1"},
+                        {"id": "bad1", "threadId": "t2"},
+                    ]
+                },
+            )
+        mid = path.rsplit("/", 1)[-1]
+        return httpx.Response(
+            200, json=message_json(mid, payload=payload if mid == "bad1" else None)
+        )
+
+    api, _, _ = gmail_api(route)
+    assert (await api.get_message("bad1")).body == "hello poison"
+    result = await gmail_adapter(api).fetch_page(gmail_batch(), None, None)
+    assert isinstance(result, ProviderPage)
+    assert [item.event.provider_id for item in result.items] == ["good1", "bad1"]

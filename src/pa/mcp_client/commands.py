@@ -242,6 +242,14 @@ class McpShell:
 
     def _unpinned_ok(self, name: str, argv: Sequence[str], launcher: str) -> bool:
         ui = self.ui
+        if launcher not in {"npx", "uvx", "bunx", "pipx"}:
+            # `python -m pkg`, `uv run`: the program's own hash is pinned, the code it runs is not.
+            ui.note(
+                Marker.ATTENTION,
+                f"{launcher} runs code that John AI does not pin, so it can change without "
+                "John AI noticing.",
+            )
+            return self._ask("Add it anyway?")
         ui.note(
             Marker.ATTENTION,
             f"{launcher} downloads the program each time it starts, so it can change without "
@@ -266,6 +274,12 @@ class McpShell:
         rows.append(("folder", _middle(str(prepared.folder), room - 11)))
         if prepared.secret_env:
             rows.append(("secrets", ", ".join(prepared.secret_env) + ", typed next, hidden"))
+        if prepared.env:
+            # A value is shown only for `--env`, which refuses secret-looking names; the hidden
+            # ones are named in the secrets row below.
+            rows.append(
+                ("env", ", ".join(f"{k}={_middle(v, 30)}" for k, v in prepared.env.items()))
+            )
         rows.append(("other", "no John AI settings, tokens or proxies"))
         inside: list[str] = []
         if len(plan.program) <= room:
@@ -303,6 +317,12 @@ class McpShell:
                     f"John AI does not start a script for a shell ({word}).",
                     "A .bat, .cmd or .ps1 file runs in a shell, so it is never an MCP server here.",
                     ui.fix_text("Give the server program itself."),
+                )
+            case "cwd_program":
+                ui.error(
+                    f"{word} is in the current folder, so it is not the program you may mean.",
+                    "Windows looks in the current folder before the program folders.",
+                    ui.fix_text("Give the full path to the program."),
                 )
             case "not_found":
                 ui.error(

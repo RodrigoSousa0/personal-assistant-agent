@@ -10,6 +10,7 @@ loopback, calls a model, or reads personal data.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import hashlib
 import json
@@ -1306,7 +1307,7 @@ def test_the_real_build_is_served_with_the_right_types_and_no_cookie(rig: Rig) -
         assert response.status_code == 200, relative
         assert response.headers["content-type"] == kinds[path.suffix], relative
         served += 1
-    assert served > 20
+    assert served > 10  # the build is 16 files since the unused Hyaline SVGs were dropped
 
 
 # --- read-only: no writer, no model, no stalled loop ---------------------------------------------
@@ -2574,3 +2575,109 @@ def test_unknown_other_and_malformed_ids_get_one_identical_404_on_the_trail(
     assert reference.status_code == 404 and got.status_code == 404
     assert got.content == reference.content
     assert "Other owners secret task" not in got.text
+
+
+@pytest.mark.parametrize(
+    ("at", "start", "end"),
+    [
+        (  # 25 hours long: an event at 23:30 CET on the 25th must still be in the window
+            datetime(2026, 10, 25, 9, 0, tzinfo=UTC),
+            datetime(2026, 10, 24, 22, 0, tzinfo=UTC),
+            datetime(2026, 10, 25, 23, 0, tzinfo=UTC),
+        ),
+        (  # 23 hours long: the next day's first hour must stay out
+            datetime(2026, 3, 29, 9, 0, tzinfo=UTC),
+            datetime(2026, 3, 28, 23, 0, tzinfo=UTC),
+            datetime(2026, 3, 29, 22, 0, tzinfo=UTC),
+        ),
+    ],
+)
+def test_today_reads_the_calendar_from_local_midnight_to_local_midnight(
+    rig: Rig,
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    at: datetime,
+    start: datetime,
+    end: datetime,
+) -> None:
+    from pa.memory.agenda import AgendaReader
+
+    seen: list[tuple[datetime, datetime]] = []
+    original = AgendaReader.events
+
+    def spy(self: AgendaReader, ctx: Any, lo: datetime, hi: datetime, *a: Any, **k: Any) -> Any:
+        seen.append((lo, hi))
+        return original(self, ctx, lo, hi, *a, **k)
+
+    monkeypatch.setattr(AgendaReader, "events", spy)
+    rig.w.clock._now = at
+    get_json(api_client, "/api/v1/today")
+
+    assert seen[0] == (start, end)
+
+
+@pytest.mark.anyio
+async def test_a_slow_start_is_still_announced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The announcer used to give up after 100 polls (5 s); a slower start-up never announced."""
+    import uvicorn
+    from starlette.applications import Starlette
+
+    from pa.appserver import server as server_module
+
+    real_sleep = anyio.sleep
+    polls = 0
+
+    async def quick_sleep(_s: float) -> None:  # a poll takes no real time
+        nonlocal polls
+        polls += 1
+        await real_sleep(0)
+
+    class Slow(uvicorn.Server):
+        async def serve(self, sockets: Any = None) -> None:
+            while polls < 150 and not self.should_exit:  # more polls than the old cap
+                await real_sleep(0)
+            self.started = True
+            while not self.should_exit:
+                await real_sleep(0)
+
+    monkeypatch.setattr(server_module.anyio, "sleep", quick_sleep)
+    monkeypatch.setattr(server_module, "_SupervisedServer", Slow)
+    stop = anyio.Event()
+    reports: list[str | None] = []
+
+    async def finish() -> None:
+        for _ in range(500):
+            if reports:
+                break
+            await real_sleep(0.01)
+        stop.set()
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(finish)
+        await server_module.serve_app(
+            Starlette(), port=free_port(), shutdown_grace_s=1, stop=stop, report=reports.append
+        )
+
+    assert reports[0] is None
+
+
+def test_a_google_consent_reads_the_data_directory_env_to_find_the_run_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`_run_is_active` read only the current folder's `.env`, so a mode chosen in
+    `<data_dir>/.env` (so another database) was missed and consent ran beside a live `john run`."""
+    import pa.app as app_module
+
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / ".env").write_text("PA_MODE=personal\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("PA_DATA_DIR", str(data))
+    monkeypatch.delenv("PA_MODE", raising=False)
+    asked: list[Path] = []
+    monkeypatch.setattr(app_module, "lock_is_held", lambda db: asked.append(db) or True)
+
+    assert app_module._run_is_active(argparse.Namespace(db=None)) is True
+    assert asked[0].parent == data  # personal mode's database, not the fixture one

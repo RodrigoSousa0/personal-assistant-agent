@@ -325,6 +325,17 @@ def test_a_payload_that_fits_and_is_complete_has_no_retrieval_fields_under_lexic
     assert specialist_payload("deadline", cut_upstream, report_retrieval=True)["truncated"] is True
 
 
+def test_a_source_shows_the_day_it_was_written_not_the_day_it_was_ingested() -> None:
+    """Audit2-13: "Christmas" needs the year the message was written in, and `observed_at` is
+    only when John saw it. The anchor carries the source-relative time."""
+    written = datetime(2025, 12, 20, 9, 30, tzinfo=UTC)
+    old = excerpt(1, "Christmas plans")
+    old = old.model_copy(update={"anchor": old.anchor.model_copy(update={"at": written})})
+    chosen = selection(trigger=1, history=0).model_copy(update={"trigger": (old,)})
+    payload = specialist_payload("deadline", chosen, report_retrieval=False)
+    assert payload["sources"][0]["at"].startswith("2025-12-20T10:30")
+
+
 async def test_a_clipped_history_excerpt_does_not_change_the_lexical_request(
     tmp_path: Path,
 ) -> None:

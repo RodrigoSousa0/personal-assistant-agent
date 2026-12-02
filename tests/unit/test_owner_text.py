@@ -58,7 +58,10 @@ def leaks(text: str) -> list[str]:
 
 # Strings under src/pa that legitimately name uv or pa because they are for a developer, with the
 # reason. Keep this empty if you can; each entry is "relative/path.py:text-fragment".
-DEVELOPER_STRINGS: frozenset[tuple[str, str]] = frozenset()
+DEVELOPER_STRINGS: frozenset[tuple[str, str]] = frozenset(
+    # The launch gate compares the typed program's name with `uv`; never shown to the owner.
+    {("mcp_client/launch.py", "uv")}
+)
 
 
 def string_literals(path: Path) -> list[tuple[int, str]]:

@@ -211,6 +211,15 @@ def test_install_ps1_looks_for_python_3_12_in_the_order_the_owner_was_promised()
     assert "Prefix = @('-3.12')" in text
 
 
+def test_install_ps1_sets_utf8_before_it_captures_the_python_path() -> None:
+    # An accented Windows user name is garbled, or crashes Python, when the piped path is read
+    # in another code page than it was written in.
+    text = powershell_text()
+    first_call = text.index("$Python = Find-Python312")
+    assert text.index("$env:PYTHONIOENCODING = 'utf-8'") < first_call
+    assert text.index("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8") < first_call
+
+
 def test_install_ps1_offers_winget_once_for_the_user_only_with_the_exact_command() -> None:
     text = powershell_text()
     command = "install -e --id Python.Python.3.12 --scope user --source winget"

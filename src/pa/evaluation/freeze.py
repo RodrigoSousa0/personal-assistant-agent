@@ -60,6 +60,8 @@ from pa.evaluation.manifest import (
     load_manifest_file,
     read_json_file,
 )
+from pa.evaluation.manifest import manifest_hash as shared_manifest_hash
+from pa.evaluation.manifest import sources_hash as shared_sources_hash
 from pa.evaluation.splits import namespace_problems, validate_split
 from pa.evaluation.sut_freeze import (
     EVALUATION_ROLES,
@@ -223,15 +225,6 @@ class SplitFreeze(EvalModel):
     content_hash: Sha256
 
 
-def _hash_or_fail(what: str, value: object) -> str:
-    try:
-        return payload_hash(value)
-    except TypeError as exc:  # a float or other value with no canonical form
-        raise PaError(
-            ErrorCategory.INVALID_INPUT, f"{what} has a value that cannot be hashed"
-        ) from exc
-
-
 def _current(material: SplitMaterial) -> dict[str, FamilyFreeze]:
     gold_by_id = {g.case_id: g for g in material.golds}
     families: dict[str, FamilyFreeze] = {}
@@ -244,10 +237,8 @@ def _current(material: SplitMaterial) -> dict[str, FamilyFreeze]:
             raise PaError(
                 ErrorCategory.INVALID_INPUT, f"family {manifest.family_id} appears more than once"
             )
-        manifest_hash = payload_hash(manifest.model_dump(mode="python"))
-        sources_hash = _hash_or_fail(
-            f"source of {manifest.case_id}", material.sources[manifest.case_id]
-        )
+        manifest_hash = shared_manifest_hash(manifest)
+        sources_hash = shared_sources_hash(manifest.case_id, material.sources[manifest.case_id])
         gold_hash = payload_hash(gold.model_dump(mode="python"))
         families[manifest.family_id] = FamilyFreeze(
             family_id=manifest.family_id,

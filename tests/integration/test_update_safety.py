@@ -617,3 +617,12 @@ def test_both_sentences_are_fixed_english_text_naming_no_path_or_account() -> No
     for text in (RESTART_EN, BACKUP_EN):
         assert not any(mark in text for mark in ("\\", ":/", "C:", "@", ".db", "AppData"))
     assert {RESTART_EN, BACKUP_EN} <= commands.OWNER_SENTENCES
+
+
+def test_an_unreadable_newest_sidecar_does_not_block_the_upgrade_backup(env: Env) -> None:
+    with env.open() as store:
+        first = create_backup(store, env.backups, now=NOW)
+        sidecar_path(first.path).write_text('{"format_version": 3}', encoding="utf-8")
+        taken = backup_before_upgrade(store, env.backups, now=NOW + timedelta(hours=1))
+    assert taken is not None
+    assert len(list_backups(env.backups)) == 2

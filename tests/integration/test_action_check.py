@@ -38,6 +38,7 @@ from pa.core.action_workflows import (
     ResultKind,
     SlotType,
     StepTool,
+    StopKind,
     TracedArg,
     TracedCall,
     UseTarget,
@@ -572,3 +573,86 @@ async def test_check_a_flight_workflow_passes_and_comes_on(world: World) -> None
     assert rig.state_of("aw_flights") is ActionWorkflowState.ACTIVE
     assert [t for inv in rig.invokers() for t in inv.tools] == [StepTool.SEARCH]  # no `offers`
     assert rig.offers.undo == [("flight-options", OwnerInterface.TELEGRAM, "chat_1")]
+
+
+def skill_call() -> TracedCall:
+    return TracedCall(index=0, tool="skill", result_kind=ResultKind.TEXT)
+
+
+def renumbered(call: TracedCall, index: int) -> TracedCall:
+    return call.model_copy(update={"index": index})
+
+
+async def test_check_maps_steps_past_a_skill_view_before_the_first_call(world: World) -> None:
+    """Distil drops `skill` calls and renumbers, so step 0 is the first real call; the check once
+    indexed the raw trace and read the skill view as step 0."""
+    rig = rig_for(world, "E2")
+    wid = drafted_changes(
+        world, [skill_call(), renumbered(read_call(), 1), renumbered(move_call(), 2)]
+    )
+
+    await check_pass(rig.deps())
+
+    assert rig.state_of(wid) is ActionWorkflowState.CHECKED
+    assert rig.reasons(wid)[-1] == "check_passed"
+
+
+def stopping_workflow(extra: tuple[ActionStep, ...] = ()) -> ActionWorkflow:
+    base = reads_workflow(workflow_id="aw_stops", trace_id="atr_stops")
+    steps = (
+        ActionStep(
+            index=0,
+            kind=ActionStepKind.CALL,
+            tool=StepTool.CALENDAR_READ,
+            args={"day": ConstValue(value="2026-11-30")},
+        ),
+        ActionStep(index=1, kind=ActionStepKind.STOP_BEFORE_EFFECT, stop=StopKind.BOOK),
+        *extra,
+    )
+    # model_copy skips validation: the grammar forbids a stop before the last step, which is the
+    # shape the check must still refuse if a stored draft ever has it.
+    return base.model_copy(update={"inputs": (), "steps": steps})
+
+
+def flight_search_trace() -> list[TracedCall]:
+    return [
+        skill_call(),
+        renumbered(read_call(chosen=None), 1),
+        TracedCall(index=2, tool="flight_search", result_kind=ResultKind.TEXT),
+    ]
+
+
+async def test_check_accepts_a_workflow_that_ends_in_a_stop_before_the_effect(
+    world: World,
+) -> None:
+    world.traces.record(world.ctx, trace(flight_search_trace(), trace_id="atr_stops"))
+    world.draft(stopping_workflow())
+    rig = rig_for(world)
+
+    await check_pass(rig.deps())
+
+    assert rig.state_of("aw_stops") is ActionWorkflowState.ACTIVE
+
+
+def test_check_rejects_a_stop_that_comes_before_the_last_step() -> None:
+    """The grammar stores no such draft, so the rule is tested on the pure decision."""
+    from pa.action_workflows.check import _finished
+    from pa.action_workflows.runner import RunResult, RunStatus, StepOutcome, StepResult
+
+    kind = ActionStepKind.STOP_BEFORE_EFFECT
+    stopped = RunResult(
+        RunStatus.STOPPED_BEFORE_EFFECT, steps=(StepResult(1, kind, StepOutcome.STOPPED),)
+    )
+    early = stopping_workflow(
+        (
+            ActionStep(
+                index=2,
+                kind=ActionStepKind.CALL,
+                tool=StepTool.CALENDAR_READ,
+                args={"day": ConstValue(value="2026-12-01")},
+            ),
+        )
+    )
+
+    assert not _finished(early, stopped)
+    assert _finished(stopping_workflow(), stopped)

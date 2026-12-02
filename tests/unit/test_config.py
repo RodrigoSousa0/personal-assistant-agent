@@ -183,3 +183,21 @@ def test_a_hosted_budget_that_is_not_whole_cents_is_rejected(
     monkeypatch.setenv("PA_CLAUDE_MONTHLY_BUDGET_USD_CENTS", value)
     with pytest.raises(ValidationError):
         make_settings()
+
+
+def test_a_test_never_reads_the_real_default_data_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guard points the data directory at a temp folder, so the owner's real `.env` cannot
+    reach a settings read: a file planted at the real default location is not seen."""
+    import tempfile
+    from pathlib import Path
+
+    from pa.channel.telegram import TelegramEnvironment, minimal_replies_setting
+    from pa.ops.paths import data_dir_in_effect
+
+    assert Path(tempfile.gettempdir()) in data_dir_in_effect().parents
+    real = default_data_dir()
+    monkeypatch.setattr("pa.ops.paths.default_data_dir", lambda: real)  # same place, no env
+    assert data_dir_in_effect() != real
+    assert minimal_replies_setting(TelegramEnvironment(data_dir=data_dir_in_effect())) is False

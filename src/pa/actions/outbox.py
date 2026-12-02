@@ -352,7 +352,7 @@ class Outbox:
                 or claim.payload.capability is CapabilityId.CALENDAR_DELETE_EVENT
             ):
                 # A delete is never retried, so a refused one keeps no text either.
-                _forget_approval_nonce(conn, claim)
+                _forget_approval_nonce(conn, claim.action, claim.payload)
         return DispatchResult(
             action_id=claim.action.action_id,
             attempt=claim.attempt,
@@ -369,7 +369,7 @@ class Outbox:
                 conn, claim, DispatchOutcome.CONFIRMED.value, ack.provider_reference, None, now
             )
             set_state(conn, claim.action, ActionState.DISPATCHING, ActionState.CONFIRMED, now)
-            _forget_approval_nonce(conn, claim)
+            _forget_approval_nonce(conn, claim.action, claim.payload)
             return _record_evidence(conn, claim.action, claim.spec, ack, receipt)
 
     # --- recovery ---------------------------------------------------------------------------
@@ -390,6 +390,7 @@ class Outbox:
                 (ctx.owner_id,),
             ).fetchall()
             for row in open_attempts:
+                stranded = load_action(conn, ctx.owner_id, row["action_id"])
                 conn.execute(
                     "UPDATE dispatch_attempts SET outcome = ?, failure_category = ?,"
                     " finished_at = ? WHERE owner_id = ? AND action_id = ? AND attempt = ?"
@@ -403,7 +404,7 @@ class Outbox:
                         row["attempt"],
                     ),
                 )
-                conn.execute(
+                moved = conn.execute(
                     "UPDATE actions SET state = ?, updated_at = ? WHERE owner_id = ?"
                     " AND action_id = ? AND state = ?",
                     (
@@ -414,6 +415,10 @@ class Outbox:
                         ActionState.DISPATCHING.value,
                     ),
                 )
+                if moved.rowcount == 1 and stranded is not None and stranded.payload is not None:
+                    # Same as a dispatch that ended unknown: an unknown action is never
+                    # reconciled from a redacted payload, and must not keep its text for good.
+                    _forget_approval_nonce(conn, stranded, stranded.payload)
         return len(open_attempts)
 
     def reconcile(
@@ -437,6 +442,9 @@ class Outbox:
             raise PaError(
                 ErrorCategory.SOURCE_UNAVAILABLE, "the action content was erased; it stays unknown"
             )
+        bound = _adapter_connection_problem(action, adapter)
+        if bound is not None:
+            raise bound  # as dispatch: another connection's adapter is never asked
         try:
             records = adapter.lookup(str(action.action_id))
         except Exception as exc:
@@ -470,6 +478,7 @@ class Outbox:
                 (ack.provider_reference, ctx.owner_id, action_id, current.attempts),
             )
             set_state(conn, current, ActionState.UNKNOWN, ActionState.CONFIRMED, now)
+            _forget_approval_nonce(conn, current, payload)
             evidence_error = _record_evidence(conn, current, spec, ack, receipt)
         problem = verifier_error or evidence_error
         if problem is not None:
@@ -586,7 +595,9 @@ _REDACT_WHEN_SETTLED = frozenset(
 )
 
 
-def _forget_approval_nonce(conn: sqlite3.Connection, claim: _Claim) -> None:
+def _forget_approval_nonce(
+    conn: sqlite3.Connection, action: StoredAction, payload: ActionPayload
+) -> None:
     """Drop the payload and preview of a message whose content must not outlive its send: the
     approval request (it holds a one-use nonce), John's answer (it holds the owner's private
     data) and a calendar delete (its title and time are the owner's private data, and nothing
@@ -595,14 +606,14 @@ def _forget_approval_nonce(conn: sqlite3.Connection, claim: _Claim) -> None:
     its text, because the gateway may retry it. `payload_hash` stays, so a replayed proposal still
     finds the row and sends nothing."""
     if (
-        claim.payload.arguments.get("template") not in _REDACT_WHEN_SETTLED
-        and claim.payload.capability is not CapabilityId.CALENDAR_DELETE_EVENT
+        payload.arguments.get("template") not in _REDACT_WHEN_SETTLED
+        and payload.capability is not CapabilityId.CALENDAR_DELETE_EVENT
     ):
         return
     conn.execute(
         "UPDATE actions SET payload_json = NULL, preview = NULL, redacted = 1"
         " WHERE owner_id = ? AND action_id = ? AND redacted = 0",
-        (claim.action.owner_id, claim.action.action_id),
+        (action.owner_id, action.action_id),
     )
 
 

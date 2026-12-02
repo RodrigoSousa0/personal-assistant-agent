@@ -363,3 +363,30 @@ def test_a_data_directory_that_failed_admission_is_not_opened_for_the_index_chec
     )
     assert checks["storage"].status is Status.FAIL
     assert checks["search indexes"].status is Status.SKIP
+
+
+def test_backups_row_is_ok_for_a_usable_folder(settings: Settings, tmp_path: Path) -> None:
+    checks = by_name(run_checks(settings, repo_root=tmp_path / "repo", transport=fake_ollama()))
+    assert checks["backups"].status is Status.OK
+    assert list((settings.data_dir / "backups").iterdir()) == []  # the write probe is removed
+
+
+def test_backups_row_fails_when_the_folder_is_not_a_folder(
+    settings: Settings, tmp_path: Path
+) -> None:
+    settings.data_dir.mkdir(parents=True)
+    (settings.data_dir / "backups").write_text("a file where the folder should be")
+    checks = by_name(run_checks(settings, repo_root=tmp_path / "repo", transport=fake_ollama()))
+    assert checks["backups"].status is Status.FAIL
+
+
+def test_backups_row_fails_for_an_unreadable_newest_sidecar(
+    settings: Settings, tmp_path: Path
+) -> None:
+    folder = settings.data_dir / "backups"
+    folder.mkdir(parents=True)
+    (folder / "20261201T030000000000Z.db").write_bytes(b"x")
+    (folder / "20261201T030000000000Z.manifest.json").write_text("{}")
+    checks = by_name(run_checks(settings, repo_root=tmp_path / "repo", transport=fake_ollama()))
+    assert checks["backups"].status is Status.FAIL
+    assert "unreadable" in checks["backups"].detail or "manifest" in checks["backups"].detail

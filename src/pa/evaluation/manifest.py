@@ -434,6 +434,21 @@ def describe_validation_error(exc: ValidationError) -> str:
     return "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['type']}" for e in exc.errors())
 
 
+def manifest_hash(manifest: CaseManifest) -> str:
+    """The hash a freeze records for a manifest; shared so a run records the same one."""
+    return payload_hash(manifest.model_dump(mode="python"))
+
+
+def sources_hash(case_id: str, source: Any) -> str:
+    """The hash a freeze records for a case's source fixture (raw parsed JSON)."""
+    try:
+        return payload_hash(source)
+    except TypeError as exc:  # a float or other value with no canonical form
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, f"source of {case_id} has a value that cannot be hashed"
+        ) from exc
+
+
 def read_json_file(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))

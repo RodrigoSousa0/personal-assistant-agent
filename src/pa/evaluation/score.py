@@ -25,7 +25,13 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from pa.cli.evidence import SCHEMA_VERSION, ConditionEvidence, EvidenceReport, Fraction
+from pa.cli.evidence import (
+    SCHEMA_VERSION,
+    ConditionEvidence,
+    EvidenceReport,
+    Fraction,
+    short_digest,
+)
 from pa.core.models import ContextCondition
 from pa.core.results import ErrorCategory, PaError
 from pa.evaluation.freeze import (
@@ -37,7 +43,7 @@ from pa.evaluation.freeze import (
     verify_freeze,
 )
 from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, find_repository_root
-from pa.evaluation.manifest import CaseManifest, Split
+from pa.evaluation.manifest import CaseManifest, Split, manifest_hash, sources_hash
 from pa.evaluation.metrics import PRIMARY_ENDPOINT, ConditionMetrics
 from pa.evaluation.report import ReportTable, build_report, render_markdown
 from pa.evaluation.runner import RunBatch
@@ -186,7 +192,6 @@ def score_batch(
     return report, conditions
 
 
-DEFAULT_MODEL = "pa-qwen3.5-4b:8k"
 PUBLISHED_FILE = Path(__file__).resolve().parent / "published" / "development.json"
 
 
@@ -215,9 +220,11 @@ def published_report(
     try:
         return EvidenceReport(
             schema_version=SCHEMA_VERSION,
-            commit=commit,
+            # Short forms, as `john status` shows them: the run record keeps the full values, and
+            # a full SHA or digest in a committed file reads as a secret to the scanner.
+            commit=commit[:7],
             model=model,
-            model_digest=model_digest,
+            model_digest=short_digest(model_digest),
             run_date=run_date,
             runs=len(batch.runs),
             conditions=tuple(
@@ -242,14 +249,60 @@ def published_report(
 
 
 def _check_publish_arguments(args: argparse.Namespace) -> None:
-    """Before anything is read: a publish names its commit and the model's digest, because a
-    number that cannot say what produced it is not a number to show the owner."""
-    if not args.model_digest:
-        raise _invalid("--publish needs --model-digest (the Ollama digest of the model that ran)")
-    if not args.commit:
-        raise _invalid("--publish needs --commit (the commit the run was made on)")
+    """Before anything is read: a publish names the day the run was made, which the record
+    cannot tell (its `started_at` is the replayed case clock)."""
     if args.run_date is None:
         raise _invalid("--publish needs --run-date (the day the run was made, YYYY-MM-DD)")
+
+
+def check_publishable(
+    batch: RunBatch,
+    material: SplitMaterial,
+    conditions: Sequence[ContextCondition],
+    args: argparse.Namespace,
+) -> tuple[str, str, str]:
+    """(commit, model, model digest) of a batch that may be published, from the batch itself.
+
+    A number is published only when the record says what produced it (commit, model, digest and
+    the hashes of the material it consumed), those hashes are the frozen material's, a flag that
+    names a different commit, model or digest is refused rather than preferred, and every
+    development case is covered under every reported condition (a run or a not-admitted entry)."""
+    commit, model, digest = batch.commit, batch.model, batch.model_digest
+    lacking = [
+        name
+        for name, value in (
+            ("commit", commit),
+            ("model", model),
+            ("model_digest", digest),
+            ("input_hashes", batch.input_hashes),
+        )
+        if value is None
+    ]
+    if lacking or commit is None or model is None or digest is None or batch.input_hashes is None:
+        raise _invalid(f"the run record cannot be published: it lacks {', '.join(lacking)}")
+    for flag, given, recorded in (
+        ("commit", args.commit, commit),
+        ("model", args.model, model),
+        ("model-digest", args.model_digest, digest),
+    ):
+        if given is not None and given != recorded:
+            raise _invalid(f"--{flag} differs from the run record's")
+    frozen = {
+        m.case_id: (manifest_hash(m), sources_hash(m.case_id, material.sources[m.case_id]))
+        for m in material.manifests
+    }
+    if {k: tuple(v) for k, v in batch.input_hashes.items()} != frozen:
+        raise _invalid("the run record's input hashes differ from the frozen development material")
+    covered = {(r.case_id, r.condition) for r in batch.runs} | {
+        (item.split("/")[0], ContextCondition(item.split("/")[1])) for item in batch.not_admitted
+    }
+    absent = [(c, k) for c in frozen for k in conditions if (c, k) not in covered]
+    if absent:
+        raise _invalid(
+            "publishing needs every development case under each reported condition; "
+            f"{len(absent)} of {len(frozen) * len(conditions)} are missing"
+        )
+    return commit, model, digest
 
 
 def _write_atomically(path: Path, text: str) -> None:
@@ -276,18 +329,17 @@ def run_score(args: argparse.Namespace) -> int:
         refuse_gold_path(args.out)  # a report never overwrites the gold or its folder
     batch = load_batch(args.runs)
     report, conditions = score_batch(batch, material)
-    published = (
-        None
-        if target is None
-        else published_report(
+    published = None
+    if target is not None:
+        commit, model, model_digest = check_publishable(batch, material, conditions, args)
+        published = published_report(
             report,
             batch,
-            commit=args.commit,
-            model=args.model,
-            model_digest=args.model_digest,
+            commit=commit,
+            model=model,
+            model_digest=model_digest,
             run_date=args.run_date,
         )
-    )
     text = (
         f"conditions: {[c.value for c in conditions]} runs: {len(batch.runs)}\n"
         f"halted: {batch.halted} not admitted: {batch.not_admitted}\n" + render_markdown(report)
@@ -321,15 +373,17 @@ def add_score_command(commands: argparse._SubParsersAction[argparse.ArgumentPars
         "--publish",
         action="store_true",
         help="also write the committed report that `john status` shows "
-        "(src/pa/evaluation/published/development.json); needs --commit, --model-digest and "
-        "--run-date",
-    )
-    score.add_argument("--commit", default=None, help="with --publish: the commit the run was on")
-    score.add_argument(
-        "--model", default=DEFAULT_MODEL, help="with --publish: the Ollama model that ran"
+        "(src/pa/evaluation/published/development.json); needs --run-date. The commit, model and "
+        "digest come from the run record",
     )
     score.add_argument(
-        "--model-digest", default=None, help="with --publish: that model's Ollama digest"
+        "--commit", default=None, help="with --publish: must equal the run record's commit"
+    )
+    score.add_argument(
+        "--model", default=None, help="with --publish: must equal the run record's model"
+    )
+    score.add_argument(
+        "--model-digest", default=None, help="with --publish: must equal the record's digest"
     )
     score.add_argument(
         "--run-date",

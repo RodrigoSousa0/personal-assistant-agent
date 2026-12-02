@@ -151,6 +151,26 @@ def test_unclosed_hidden_markup_hides_the_rest_rather_than_leaking_it() -> None:
     assert "SECRET" not in text
 
 
+def test_a_self_closing_non_void_tag_still_hides_or_skips_its_content() -> None:
+    """Browsers ignore the slash, so these four shapes hide X exactly as the open forms do
+    (Audit3-1); void `<br/>` and `<img/>` still carry no text and hide nothing after them."""
+    for shape in (
+        '<div style="display:none"/>SECRET</div>',
+        "<div hidden/>SECRET</div>",
+        "<script/>SECRET</script>",
+        '<span aria-hidden="true"/>SECRET</span>',
+    ):
+        page = extract_html(
+            f"<html><body><main><p>{LONG}</p></main>{shape}</body></html>", max_chars=10_000
+        )
+        assert "SECRET" not in page.text, shape
+    assert extract_html(
+        f"<html><body><p>{LONG}</p><div hidden/>SECRET</div></body></html>", max_chars=10_000
+    ).hidden_chars == len("SECRET")
+    kept = read(f"<p>before<br/>middle<img src='x.png'/>after {LONG}</p>")
+    assert "before" in kept and "middle" in kept and "after" in kept
+
+
 def test_malformed_markup_never_raises() -> None:
     for broken in ("<", "<<<>>>", "<a href=", "</p></div></x>", "<p>" * 5000, "&#x110000;&bogus;"):
         extract_html(broken, max_chars=1000)

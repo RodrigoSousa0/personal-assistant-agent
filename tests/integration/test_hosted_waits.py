@@ -94,10 +94,13 @@ class Case:
 
 
 async def learn(model: Any) -> Any:
-    try:
-        await ask(model)
-    except HostedWait:
-        return
+    for _ in range(2):  # a repeated 400 needs two calls: the first one fails as a bad request
+        try:
+            await ask(model)
+        except HostedWait:
+            return
+        except PaError:
+            continue
 
 
 def build_monthly(tmp: Path, api: Api, vt: VirtualTime, keys: list[str | None]) -> Model:
@@ -162,6 +165,7 @@ CASES: dict[WaitReason, Case] = {
     WaitReason.NO_CREDIT: Case(WaitReason.NO_CREDIT, build_pause, end_pause, True),
     WaitReason.USAGE_FILE: Case(WaitReason.USAGE_FILE, build_damaged, delete_file),
     WaitReason.MODEL_NOT_FOUND: Case(WaitReason.MODEL_NOT_FOUND, build_pause, end_pause, True),
+    WaitReason.REFUSING: Case(WaitReason.REFUSING, build_pause, end_pause, True),
 }
 # `unreachable` is not in the table: it ends by itself after a minute and the next call
 # knocks again, so "asked the provider nothing" does not hold for it. It has its own test.
@@ -173,6 +177,7 @@ REPLIES: dict[WaitReason, Any] = {
     WaitReason.KEY_REJECTED: [err(401, "authentication_error"), ok(ANSWER)],
     WaitReason.NO_CREDIT: [err(402, "billing_error"), ok(ANSWER)],
     WaitReason.MODEL_NOT_FOUND: [err(404, "not_found_error"), ok(ANSWER)],
+    WaitReason.REFUSING: [err(400, "invalid_request_error")] * 2 + [ok(ANSWER)],
 }
 
 

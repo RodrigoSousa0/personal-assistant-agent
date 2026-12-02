@@ -69,6 +69,11 @@ NO_CREDIT_WAIT = timedelta(minutes=15)
 # A model ID the provider does not know stays unknown until the setting changes, which needs a
 # restart; the look after this long only notices a model the provider added meanwhile.
 MODEL_MISSING_WAIT = timedelta(minutes=15)
+# A spending-limit or no-credit reply can arrive as a 400 `invalid_request_error`, which a bad
+# request shares. Never read the message: two such replies within `REFUSING_WINDOW` hold hosted
+# work for `REFUSING_WAIT` instead of failing a window each time.
+REFUSING_WINDOW = timedelta(minutes=5)
+REFUSING_WAIT = timedelta(minutes=15)
 # A connection that could not be opened: short, because a network comes back by itself, and
 # long enough that a backlog does not knock on a closed door once per window.
 UNREACHABLE_WAIT = timedelta(minutes=1)
@@ -302,6 +307,8 @@ class _Gate:
         # cost that item a try: both hold the work, as the account refusals above do.
         self.model_missing_until: datetime | None = None
         self.unreachable_until: datetime | None = None
+        self.bad_request_at: datetime | None = None
+        self.refusing_until: datetime | None = None
         self._window: deque[datetime] = deque()
 
     def standing_wait(self, now: datetime) -> HostedWait | None:
@@ -314,6 +321,8 @@ class _Gate:
             )
         if self.credit_until is not None and now < self.credit_until:
             return HostedWait(WaitReason.NO_CREDIT, until=self.credit_until, model_name=self.model)
+        if self.refusing_until is not None and now < self.refusing_until:
+            return HostedWait(WaitReason.REFUSING, until=self.refusing_until, model_name=self.model)
         if self.unreachable_until is not None and now < self.unreachable_until:
             return HostedWait(
                 WaitReason.UNREACHABLE, until=self.unreachable_until, model_name=self.model
@@ -538,6 +547,16 @@ class HostedAnthropicModel(AnthropicModel):
                     until=gate.model_missing_until,
                     model_name=self.model_name,
                 )
+            if status == 400 and _error_type(call.raw) == "invalid_request_error":
+                gate = self._gate
+                now = gate.clock.now()
+                if gate.bad_request_at is not None and now - gate.bad_request_at < REFUSING_WINDOW:
+                    gate.bad_request_at = None
+                    gate.refusing_until = now + REFUSING_WAIT
+                    return HostedWait(
+                        WaitReason.REFUSING, until=gate.refusing_until, model_name=self.model_name
+                    )
+                gate.bad_request_at = now
             wait = self._wait_learned(category)
             return wait if wait is not None else _unavailable_or(self.model_name, category)
         if status is not None:  # a 2xx the framework could not use
@@ -624,6 +643,7 @@ class HostedAnthropicModel(AnthropicModel):
             return
         if call.status is None:
             return  # no status (a timeout, a lost connection): it may have been billed
+        self._gate.bad_request_at = None  # a success: the earlier 400 was the request's own fault
         usage = _reported_usage(call.raw)
         if usage is None:
             return  # unusable usage: the worst case stands

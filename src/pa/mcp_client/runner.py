@@ -77,7 +77,8 @@ class LaunchSpec:
     name: str
     program: str
     args: tuple[str, ...]
-    env: Mapping[str, str]  # added to the SDK's default inherited list
+    # Added to the SDK's default inherited list. Kept out of the repr: it can hold secrets.
+    env: Mapping[str, str] = field(repr=False)
     folder: Path  # the server's own folder; it is the child's working directory
 
 

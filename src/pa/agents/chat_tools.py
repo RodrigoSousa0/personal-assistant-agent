@@ -103,6 +103,7 @@ from pa.channel.result_lines import (
     window_line,
 )
 from pa.channel.result_lines import unknown_line as unknown_line_for
+from pa.core.canonical import stable_key
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
@@ -426,6 +427,7 @@ async def guarded(
     body: Callable[[], Awaitable[str]],
     *,
     effect: bool = False,
+    target: str = "",
 ) -> str:
     """Run one tool body. A typed refusal becomes the tool's result (`error: <category> - ...`),
     an effect that was refused adds its `Not done: <category>` line, and the third identical error
@@ -435,7 +437,7 @@ async def guarded(
     if state.allowed_tools is not None and tool not in state.allowed_tools:
         # Deny by default in a read-only turn, before the body and whatever the taint.
         state.trace(tool, "unavailable_here")
-        state.refuse(tool, not_done("unavailable_here", state.language))
+        state.refuse(tool, target, not_done("unavailable_here", state.language))
         return UNAVAILABLE_HERE
     if tool in state.blocked:
         state.trace(tool, "blocked")
@@ -456,14 +458,18 @@ async def guarded(
             # The calendar refused it. Trying again is the owner's call, not the model's: measured
             # 2 Nov, the 4B model re-sent the refused write at once in the same turn.
             state.blocked.update(CALENDAR_WRITES)
-        if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
+        if effect and exc.category is ErrorCategory.UNKNOWN_AFTER_DISPATCH:
+            # `propose` raises it too when an earlier turn's attempt is still unknown; the
+            # settle path already added the line, which `add_effect` does not repeat.
+            state.add_effect(unknown_line_for(state.language))
+        elif effect:
             reason_key = "not_connected" if isinstance(exc, CalendarNotConnected) else category
-            state.refuse(tool, not_done(reason_key, state.language))
+            state.refuse(tool, target, not_done(reason_key, state.language))
         failed = f"error: {category} - {exc.failure.message}"
         action_hooks.record_call(ctx.deps, tool, args, failed, category)
         return failed
     if effect:
-        state.recovered(tool)
+        state.recovered(tool, target)
     state.trace(tool, None)
     action_hooks.record_call(ctx.deps, tool, args, result, None)
     return result
@@ -834,8 +840,10 @@ async def calendar_create(
             raise PaError(ErrorCategory.INVALID_INPUT, "that time is already in the past")
         if needs_unavailable_confirmation(deps, CapabilityId.CALENDAR_CREATE_EVENT, guests=False):
             return unavailable_here(deps)
-        seq = deps.state.next_seq("calendar_create")
-        intent = f"chat_create:{deps.env.control_connection_id}:{deps.state.message_id}:{seq}"
+        # The payload, not the call count, names the intent: an identical repeat in this turn is
+        # the same effect (replayed as done), and a redelivered message makes the same keys.
+        same = stable_key("calendar_create", title, first, last)[-16:]
+        intent = f"chat_create:{deps.env.control_connection_id}:{deps.state.message_id}:{same}"
         payload = calendar_create_payload(
             deps.ctx.owner_id,
             calendar_id=deps.env.calendar_id,
@@ -860,7 +868,7 @@ async def calendar_create(
         line = _preview_line("added", clean, first, last, deps.state.language)
         return await settle_calendar_action(deps, proposed, adapter, success_line=line)
 
-    return await guarded(ctx, "calendar_create", args, body, effect=True)
+    return await guarded(ctx, "calendar_create", args, body, effect=True, target=title)
 
 
 def _move_payload(
@@ -934,7 +942,7 @@ async def calendar_move(ctx: RunContext[ToolDeps], event: str, start: str, end: 
         line = _preview_line("moved", row.title, first, last, deps.state.language)
         return await settle_calendar_action(deps, proposed, adapter, success_line=line)
 
-    return await guarded(ctx, "calendar_move", args, body, effect=True)
+    return await guarded(ctx, "calendar_move", args, body, effect=True, target=event)
 
 
 async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
@@ -979,7 +987,7 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
         line = delete_line(proposed.proposal.payload, deps.state.language)
         return await settle_calendar_action(deps, proposed, adapter, success_line=line)
 
-    return await guarded(ctx, "calendar_delete", args, body, effect=True)
+    return await guarded(ctx, "calendar_delete", args, body, effect=True, target=event)
 
 
 # --- tasks ------------------------------------------------------------------------------------
@@ -1077,7 +1085,7 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
         clean = " ".join(title.split())
         if not clean or len(clean) > 200:
             raise PaError(ErrorCategory.INVALID_INPUT, "a task title is 1 to 200 characters")
-        seq = deps.state.next_seq("task_create")
+        same = stable_key("task_create", clean, window.model_dump_json())[-16:]
         if deps.state.tainted:
             return hold_for_owner(
                 deps,
@@ -1087,7 +1095,7 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
                     when=window.model_dump_json(),
                     preview=preview_of(task_added_line(clean, window, deps.state.language)),
                     turn_id=deps.state.turn_id,
-                    message_id=f"{deps.state.message_id}:task{seq}",
+                    message_id=f"{deps.state.message_id}:task{same}",
                     derived_from=_derived(deps),
                     connection_id=str(deps.env.control_connection_id),
                     chat_id=deps.env.control_chat_id,
@@ -1100,7 +1108,7 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
                 deps.ctx,
                 connection_id=deps.env.control_connection_id,
                 chat_id=deps.env.control_chat_id,
-                message_id=f"{deps.state.message_id}:task{seq}",
+                message_id=f"{deps.state.message_id}:task{same}",
                 title=clean,
                 due=window,
                 at=deps.state.sent_at,
@@ -1114,7 +1122,7 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
         deps.state.add_effect(task_added_line(clean, obligation.due, deps.state.language))
         return f"ok: task {alias} {'created' if created.created else 'already existed'}"
 
-    return await guarded(ctx, "task_create", args, body, effect=True)
+    return await guarded(ctx, "task_create", args, body, effect=True, target=title)
 
 
 async def _task_target(deps: ToolDeps, alias: str) -> Obligation:
@@ -1506,7 +1514,7 @@ async def task_update(
         raise PaError(ErrorCategory.INVALID_INPUT, TASK_ACTION_HINT)
 
     return await guarded(
-        ctx, "task_update", {"t": task, "a": action, "u": until}, body, effect=True
+        ctx, "task_update", {"t": task, "a": action, "u": until}, body, effect=True, target=task
     )
 
 
@@ -1914,7 +1922,9 @@ async def memory(
             return await _forget_note(deps, note)
         return await _pin_note(deps, action, note)
 
-    return await guarded(ctx, "memory", {"a": action, "t": text, "n": note}, body, effect=True)
+    return await guarded(
+        ctx, "memory", {"a": action, "t": text, "n": note}, body, effect=True, target=note or text
+    )
 
 
 def _view_shipped_skill(deps: ToolDeps, shipped: ShippedSkill) -> str:

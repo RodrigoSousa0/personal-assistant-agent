@@ -35,6 +35,7 @@ from pa.db.jobs import JobRepository
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
+from pa.memory.temporal import last_day
 from pa.memory.temporal_resolve import (
     ANCHOR_EARLIEST,
     ANCHOR_LATEST,
@@ -79,6 +80,17 @@ def _due_anchor(due: TimeWindow, zone: zoneinfo.ZoneInfo) -> tuple[date, datetim
     return (named, None) if named is not None else None
 
 
+def _due_end(due: TimeWindow, point: datetime | None) -> datetime | None:
+    """Where a timed due ends: its end instant when that is after the start, else `point`."""
+    if (
+        due.start is not None
+        and due.end is not None
+        and ensure_utc(due.end) > ensure_utc(due.start)
+    ):
+        return ensure_utc(due.end)
+    return point
+
+
 def reminder_time(
     requested_at: datetime, due: TimeWindow, zone: zoneinfo.ZoneInfo, hour: int = 8
 ) -> datetime:
@@ -100,7 +112,13 @@ def reminder_time(
     midnight = datetime.combine(day, time.min, tzinfo=zone).astimezone(UTC)
     candidate = next_digest_time(midnight - timedelta(seconds=1), zone, hour)
     if point is None:
-        return candidate if candidate > now else base
+        if candidate > now:
+            return candidate
+        if day != now.astimezone(zone).date():
+            return base
+        # Due today and the digest hour has passed: remind this evening, not the day after.
+        end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone).astimezone(UTC)
+        return max(now + timedelta(minutes=5), min(base, end - timedelta(hours=1)))
     if point <= now:
         return base
     latest = min(
@@ -419,7 +437,9 @@ def snooze_reminder(
         conn.execute(
             "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL"
             " WHERE owner_id = ? AND obligation_id = ? AND kind = ? AND state IN (?, ?)"
-            " AND (run_at < ? OR substr(dedupe_key, 1, ?) = ?)",
+            " AND (run_at < ? OR substr(dedupe_key, 1, ?) = ?)"
+            # The owner's own /remind is never replaced by a snooze.
+            " AND substr(dedupe_key, 1, ?) <> ?",
             (
                 JobState.CANCELLED.value,
                 ctx.owner_id,
@@ -430,6 +450,8 @@ def snooze_reminder(
                 to_text(run_at),
                 len(own_prefix),
                 own_prefix,
+                len(REMIND_KEY_PREFIX),
+                REMIND_KEY_PREFIX,
             ),
         )
         JobRepository.insert_job(
@@ -476,7 +498,9 @@ def snooze_survives(run_at: datetime, due: TimeWindow, now: datetime) -> bool:
     if anchor is None:
         return True
     day, point = anchor
-    end = point or datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone).astimezone(UTC)
+    end = _due_end(due, point) or datetime.combine(
+        (last_day(due) or day) + timedelta(days=1), time.min, tzinfo=zone
+    ).astimezone(UTC)
     return moment < end
 
 
@@ -575,8 +599,10 @@ def due_has_passed(due: TimeWindow, now: datetime) -> bool:
     if anchor is None:
         return False
     day, point = anchor
-    end = point or datetime.combine(
-        day + timedelta(days=1), time.min, tzinfo=zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+    end = _due_end(due, point) or datetime.combine(
+        (last_day(due) or day) + timedelta(days=1),
+        time.min,
+        tzinfo=zoneinfo.ZoneInfo(OWNER_TIMEZONE),
     ).astimezone(UTC)
     return end <= ensure_utc(now)
 

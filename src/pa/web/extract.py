@@ -181,11 +181,14 @@ class _Reader(HTMLParser):
                 self.prefix = "- "
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        # `<div/>` is not self-closing in HTML; only void elements are, and they carry no text.
+        # Browsers ignore the slash on a non-void element, so `<div hidden/>X</div>` still hides
+        # X and `<script/>X</script>` still runs to its end tag. Void elements carry no text.
         values = {name.lower(): value for name, value in attrs}
         tag = tag.lower()
         if tag in _VOID:
             self._void(tag, values)
+        else:
+            self.handle_starttag(tag, attrs)
 
     def _void(self, tag: str, values: dict[str, str | None]) -> None:
         if tag == "meta" and not self.hard.active:

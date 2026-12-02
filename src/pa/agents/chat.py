@@ -51,7 +51,13 @@ from pydantic_ai.usage import UsageLimits
 
 from pa.action_workflows import hooks as action_hooks
 from pa.agents.agent_template import AgentTemplate, john_template
-from pa.agents.chat_context import fenced, local_text, strip_special
+from pa.agents.chat_context import (
+    CORE_SCHEMA_TOKENS,
+    MIN_TOOL_RESULT_ROOM,
+    fenced,
+    local_text,
+    strip_special,
+)
 from pa.agents.chat_flights import SKILL_OF, SKILL_READ_TOOLS, SKILL_TOOL_NAMES, skill_tools
 from pa.agents.chat_mcp import mcp_tools
 from pa.agents.chat_state import TurnLimits, TurnState, same_words
@@ -69,6 +75,7 @@ from pa.agents.hosted_wait import FALLBACK_KEY, HostedWait
 from pa.agents.llm import is_guarded_model
 from pa.agents.role_tools import ChargedChatModel, ChatBudget, TurnStopped
 from pa.agents.roles import CHAT
+from pa.agents.tokens import estimate_tokens
 from pa.channel.confirmations import ConfirmationRequest
 from pa.channel.edit_confirm import HeldEdit
 from pa.channel.fallback_text import FALLBACK, fallback
@@ -612,6 +619,14 @@ class ChatAgent:
                 state.allowed_tools = LAN_READ_TOOLS
         chat_budget = budget if budget is not None else ChatBudget(episode)
         action_hooks.attach_chooser(state, self._model, chat_budget)
+        tail = (
+            f"Message from the owner (sent {local_text(sent_at)} {OWNER_TIMEZONE}):\n"
+            f"{strip_special(message)[:MAX_MESSAGE_CHARS]}"
+        )
+        # The pack gives way to a long message, never the other way round: what the template, the
+        # core schemas and the message take is not the pack's to spend.
+        fixed = estimate_tokens(self._template.body) + CORE_SCHEMA_TOKENS + estimate_tokens(tail)
+        pack_room = max(0, self._input_limit - fixed - MIN_TOOL_RESULT_ROOM)
         pack = await env.blocking(
             lambda: env.context.build(
                 ctx,
@@ -622,16 +637,14 @@ class ChatAgent:
                 exclude_events=() if message_event is None else (message_event,),
                 message_event=message_event,
                 language=language,
+                budget=pack_room,
             )
         )
+        state.result_room = self._input_limit - fixed - pack.tokens
         state.see(pack.text)
         state.pack_tainted = state.tainted
         await self._touch_rendered_notes(ctx, state)
-        prompt = (
-            f"{pack.text}\n\n"
-            f"Message from the owner (sent {local_text(sent_at)} {OWNER_TIMEZONE}):\n"
-            f"{strip_special(message)[:MAX_MESSAGE_CHARS]}"
-        )
+        prompt = f"{pack.text}\n\n{tail}"
         # The tools of the programs the owner added: hidden from the request until `skill view`.
         mcp = env.mcp
         extra = (

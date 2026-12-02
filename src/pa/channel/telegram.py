@@ -175,6 +175,7 @@ from pa.memory.owner_profile import OwnerProfile
 from pa.ops.forget_preview import Held
 from pa.ops.install import owner_command
 from pa.ops.live_probes import ensure_outside_repository
+from pa.ops.paths import env_search_paths
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.source_admin import SourceActions
 from pa.ops.sources import SourceRegistry
@@ -1735,6 +1736,7 @@ class TelegramOwnerChannel:
         # a probe (`getMe`) or a poll gets through; the window only paces the probe.
         self._offline = _Window(OFFLINE_FIRST_S, OFFLINE_CAP_S)
         self._stopped = _Window(OFFLINE_FIRST_S, OFFLINE_CAP_S)
+        self._retired = False  # the paired chat was replaced: this adapter never sends again
         self._probing = False  # single flight: one probe at a time, never inside `hold_reason`
         self._voice: Voice | None = None
         # The claimed action's attempt number, read from its row (never counted in memory, so a
@@ -1766,7 +1768,7 @@ class TelegramOwnerChannel:
         with self._lock:
             if self._blocked:
                 return HOLD_BLOCKED
-            if self._stopped.held:
+            if self._retired or self._stopped.held:
                 return HOLD_STOPPED
             if self._cooldown_until > now:
                 return HOLD_COOLING
@@ -1823,6 +1825,12 @@ class TelegramOwnerChannel:
     def note_poll_refusal(self, exc: TelegramApiError) -> None:
         """What a failed poll says about the channel, in the same typed terms as a failed send."""
         self._note_refusal(exc)
+
+    def retire(self) -> None:
+        """Stop for good: the owner was replaced, and this adapter's client still points at the
+        old chat. A probe or a good poll must not reopen it; the supervisor builds a new one."""
+        with self._lock:
+            self._retired = True
 
     def clear_stopped(self) -> None:
         """The supervisor reopened onto this very adapter (a fixed token read back); a new
@@ -2245,9 +2253,12 @@ class TelegramChannel:
         loop: OwnerChannelLoop,
         typing: TypingIndicator | None = None,
         languages: TransportLanguages | None = None,
+        current_binding: Callable[[], TelegramBinding | None] | None = None,
     ) -> None:
         self._client = client
         self._binding = binding
+        # The keyring's pairing now; `approve --replace` changes it while `pa run` is up.
+        self._current_binding = current_binding
         self.poller = poller
         # The sender's language per message, for the text code writes when the model cannot
         # (D4.17a): `languages.lookup(provider_message_id)`, English when unknown.
@@ -2308,7 +2319,15 @@ class TelegramChannel:
     def poll_once(self, timeout_s: int) -> int:
         """One long poll and its batch (blocking, so run it in a worker thread). What the poll
         found is told to the adapter, so sends stop spending attempts while Telegram cannot be
-        reached and start again as soon as a poll gets through."""
+        reached and start again as soon as a poll gets through.
+
+        A pairing that is no longer the keyring's stops the channel before any update is read:
+        the supervisor's reopen path then builds it again for the new owner."""
+        if self._current_binding is not None and self._current_binding() != self._binding:
+            self._adapter.retire()
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "the paired Telegram owner changed; reopening"
+            )
         try:
             handled = self.poller.poll_once(timeout_s)
         except TelegramApiError as exc:
@@ -2549,6 +2568,7 @@ def build_telegram_channel(
         loop=loop,
         typing=typing,
         languages=languages,
+        current_binding=lambda: load_binding(env.secret_store()),
     )
 
 
@@ -2564,6 +2584,12 @@ class TelegramSettings(BaseSettings):
     )
 
     telegram_minimal_replies: bool = False
+
+    def __init__(self, **values: Any) -> None:
+        # The data directory's `.env` as well as the current folder's, as the CLI reads them, so
+        # the setting does not turn off when `john` runs from another folder.
+        values.setdefault("_env_file", env_search_paths())
+        super().__init__(**values)
 
 
 @dataclass(slots=True)
