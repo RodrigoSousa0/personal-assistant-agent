@@ -23,6 +23,7 @@ from typing import Protocol, runtime_checkable
 
 from pydantic import Field, StrictInt
 
+from pa.action_workflows.distil import recorded_calls
 from pa.core.action_workflows import (
     TOOL_ARGS,
     USE_ARGS,
@@ -361,7 +362,7 @@ class StepRunner:
         results: dict[int, ToolOutcome] = {}
         picks: dict[int, OfferedItem] = {}
         lines: list[str] = []
-        recorded = list(request.recorded.calls) if request.recorded else []
+        recorded = list(recorded_calls(request.recorded)) if request.recorded else []
         dry = request.mode is RunMode.DRY_RUN
 
         def end(
