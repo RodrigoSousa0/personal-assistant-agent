@@ -839,8 +839,10 @@ john app
 `john app` opens an app window (Microsoft Edge in its standard folder; otherwise it prints the link
 for you to open) signed in with a one-time link that works once, for two minutes. If `john run` is
 not running it says so and does nothing else; with `--no-open` it prints the link instead. The
-app only reads for now: tasks, memory, sources and what John AI's agents did. Nothing else on your
-network can reach it, and a browser tab on another site cannot either.
+app shows your tasks, memory, sources and what John AI's agents did, and you can chat, run
+commands, answer confirmations and approve changes in it (an approval needs its one-use code, as in
+the terminal). Nothing else on your network can reach it, and a browser tab on another site cannot
+either.
 
 | Setting | Default | What it does |
 |---|---|---|

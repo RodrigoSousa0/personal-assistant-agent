@@ -2,8 +2,9 @@
 
 John AI is a local, proactive personal assistant for the Howest Generative AI project
 (Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu). It reads the sources you select (Gmail,
-Calendar, chosen WhatsApp chats), notices obligations, prepares the next step and tells you on your
-own Telegram bot or in the `john` terminal. It acts only through approved, checkable actions. By
+Calendar, chosen WhatsApp chats), notices obligations, prepares the next step and shows it in the
+John AI app, on your own Telegram bot or in the `john` terminal. It acts only through approved,
+checkable actions. By
 default the model runs on your GPU through Ollama and personal data stays on your machine. If you
 opt in to the Claude API ([docs/setup.md](docs/setup.md), section 4.1), the prompts, which hold
 text from your sources, are sent to api.anthropic.com instead.
@@ -13,6 +14,50 @@ v1.1.0 (learned workflows for every action, one harness for the terminal, Telegr
 `/stop`) is in [docs/release-v2.md](docs/release-v2.md); older notes are in
 [docs/release-v1.1.md](docs/release-v1.1.md) and [docs/release-v1.md](docs/release-v1.md); the
 dated evidence is in [docs/delivery/status.md](docs/delivery/status.md).
+
+## The app
+
+While `john run` runs, `john app` opens the John AI app on this computer (`127.0.0.1` only, in an
+Edge app window, signed in with a link that works once). It is one of three interfaces on the same
+harness: chat, commands, confirmations and approvals work here as in Telegram and the terminal,
+with the same checks.
+
+![Today: what needs you, an approval with its countdown, changes waiting for a yes, the day and the calendar](docs/images/app-today.png)
+
+| | |
+|---|---|
+| ![A task and its follow-through: why it exists, what John prepared, what it did](docs/images/app-task-trail.png) | ![Chat, with every agent step and its budget in the Activity panel](docs/images/app-chat-agents.png) |
+| **Tasks.** Every task shows its follow-through (Noticed → Remembered → Prepared → Acted → Verified), the message it came from, the next step, what John prepared and the reminders. | **Chat and activity.** Ask or tell John anything; the Activity panel shows each agent step (triage, planner, specialist, chat) with its calls, time and tokens. |
+| ![Memory: what John knows, where each item came from, and forget](docs/images/app-memory.png) | |
+| **Memory.** Notes, facts and sources as a map, a list or a timeline, each with where it came from; forget shows what it will erase before it runs. | |
+
+The screenshots use the app's built-in sample data. To see it without accounts: `npm ci` and
+`npm run dev` in `app/`, then open `http://localhost:5173/?fixtures=all`; `npm run build:demo`
+builds the same as one self-contained HTML file.
+
+## What makes John different
+
+Agent frameworks such as Hermes Agent and OpenClaw are general assistants: a scheduler wakes the
+agent up, memory is a few Markdown files, and the agent writes its own skills and runs shell
+commands, often without asking. John is built around one job, **follow-through on what people ask
+of you**, and around the guarantees that job needs:
+
+- **Obligations, not cron jobs.** John reads the messages you select and turns what they ask of you
+  into tasks with evidence: the exact line they came from, the facts behind them, and a trail that
+  closes only when the outcome is checked (Noticed → Remembered → Prepared → Acted → Verified).
+- **It asks for the exact change.** Every effect is a typed proposal with a payload hash; approval is
+  one-use and bound to that exact change, owner and channel. A third party writing "approved" is
+  just text. Outcomes are `confirmed`, `known_not_sent` or `unknown`, and `unknown` is never
+  retried by itself.
+- **Forgetting that holds.** Erasing a source erases what was derived from it, and a deletion
+  manifest keeps it erased even after a backup is restored.
+- **A small local model, measured.** It runs a 4B model with an 8k context on a laptop GPU (Hermes
+  needs at least 64k), counts every prompt before the call, and has a frozen evaluation with
+  published numbers ([docs/release-v2.md](docs/release-v2.md)).
+- **Learning that cannot escalate.** Workflows are learned from turns you confirmed, by code, never
+  written by the model, and a workflow that changes things switches on only with your code.
+
+A longer comparison is in [docs/delivery/hermes-openclaw-comparison.md](docs/delivery/hermes-openclaw-comparison.md).
 
 <!-- developer:start -->
 ## For a reviewer: the project in ten minutes
