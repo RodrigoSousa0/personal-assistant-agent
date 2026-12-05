@@ -378,3 +378,24 @@ export interface ConfirmAnswer {
   repeated: boolean
   reply: string | null
 }
+
+// --- paired phones (AD-39), loopback only ---------------------------------------------------
+
+export interface PairedDevice {
+  id: string
+  label: string
+  paired_at: string
+  last_seen_at: string | null
+}
+
+export interface Devices {
+  schema: 1
+  devices: PairedDevice[]
+}
+
+/** `POST /devices/pairing`: the QR address (secret in its fragment) and when the code expires. */
+export interface Pairing {
+  schema: 1
+  url: string
+  expires_at: string
+}

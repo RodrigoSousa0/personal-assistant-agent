@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client"
 import { App } from "./App"
 import { startSession } from "./api/session"
 import { installDemoRouting, restorePlace } from "./lib/route"
+import { PairRoute, readPairFragment } from "./screens/Pair"
 import "./styles/app.css"
 
 // The demo bundle runs inside an artifact frame: it marks itself and routes hash links in memory
@@ -13,15 +14,16 @@ if (import.meta.env.MODE === "demo") {
   installDemoRouting()
 }
 
-// The login fragment is read and removed here, before React renders, so it is exchanged once.
-const bootstrap = startSession()
-restorePlace()
+// The phone's pairing link (AD-39) and the login fragment are read and removed here, before React
+// renders, so each is used once.
+const pairing = window.location.pathname === "/pair"
+const pair = pairing ? readPairFragment() : null
+const bootstrap = pairing ? undefined : startSession()
+if (!pairing) restorePlace()
 
 const root = document.getElementById("root")
 if (root) {
   createRoot(root).render(
-    <StrictMode>
-      <App bootstrap={bootstrap} />
-    </StrictMode>,
+    <StrictMode>{pairing ? <PairRoute pair={pair} /> : <App bootstrap={bootstrap} />}</StrictMode>,
   )
 }

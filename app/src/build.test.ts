@@ -104,11 +104,15 @@ describe("the built app", () => {
         found.add(`${match[3]} ${path}`)
       }
     }
-    // docs/slices/APP-api-v1.md: the session routes and the AD-38 additions. Nothing else.
+    // docs/slices/APP-api-v1.md: the session routes and the AD-38 additions; AD-39's pairing and
+    // device routes. Nothing else.
     expect([...found].sort()).toEqual(
       [
         "POST /session",
         "DELETE /session",
+        "POST /pair",
+        "POST /devices/pairing",
+        "DELETE /devices/{id}",
         "POST /chat/messages",
         "POST /approvals/{id}",
         "POST /approvals/{id}/code",
@@ -119,10 +123,10 @@ describe("the built app", () => {
     )
   })
 
-  test("localStorage is used only in api/client.ts and lib/theme.ts, and no other store is used", () => {
+  test("localStorage is used only in api/client.ts, api/device.ts and lib/theme.ts, and no other store is used", () => {
     const sources = appSources()
     const users = sources.filter((f) => readFileSync(f, "utf8").includes("localStorage"))
-    expect(users.map(shortName).sort()).toEqual(["api/client.ts", "lib/theme.ts"])
+    expect(users.map(shortName).sort()).toEqual(["api/client.ts", "api/device.ts", "lib/theme.ts"])
     for (const file of sources) {
       const text = readFileSync(file, "utf8")
       for (const banned of ["sessionStorage", "indexedDB", "serviceWorker", "caches.open", "new Notification", "requestPermission", "document.cookie"]) {
@@ -135,7 +139,9 @@ describe("the built app", () => {
     for (const file of appSources()) {
       // Comments explain why the app never does this; only code is checked.
       const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1")
-      expect(code, file).not.toMatch(/nonce|reissue|\/approve /i)
+      // The one exception is AD-39's request-signing header name, a per-request random value the
+      // phone makes for replay protection; it is not an approval nonce.
+      expect(code.replaceAll('"X-John-Nonce"', ""), file).not.toMatch(/nonce|reissue|\/approve /i)
     }
   })
 })

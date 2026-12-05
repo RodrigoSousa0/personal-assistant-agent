@@ -7,6 +7,7 @@ import type {
   ConfirmAnswer,
   Confirmations,
   Feature,
+  Pairing,
   Turn,
   TurnsPage,
 } from "./types"
@@ -283,6 +284,16 @@ export function normaliseCode(typed: string): string {
 export function displayCode(code: string): string {
   const plain = normaliseCode(code)
   return plain.length === 6 ? `${plain.slice(0, 3)}-${plain.slice(3)}` : plain
+}
+
+// --- paired phones (AD-39, loopback only) -------------------------------------------------------
+
+/** `POST /devices/pairing`: a new one-use code; the server starts its home-network listener. */
+export const startPairing = (): Promise<Pairing> => api<Pairing>("/devices/pairing", { method: "POST" })
+
+/** `DELETE /devices/{id}`: the phone's token and key are deleted at once. */
+export const revokeDevice = async (id: string): Promise<void> => {
+  await api<null>(`/devices/${path(id)}`, { method: "DELETE" })
 }
 
 // --- which routes the server has ---------------------------------------------------------------

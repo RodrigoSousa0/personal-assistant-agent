@@ -1,6 +1,7 @@
 import { MotionConfig } from "motion/react"
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 import { clearToken, endSession, readToken, setUnauthorizedHandler } from "@/api/client"
+import { readDevice } from "@/api/device"
 import { startSession, type SessionStart } from "@/api/session"
 import type { Confirmations, Inbox, Me, Sources, Tasks, Today } from "@/api/types"
 import { refreshAll, useResource } from "@/api/useResource"
@@ -102,7 +103,8 @@ function Workspace({ me, appearance, signOut }: WorkspaceProps) {
       ...appearance,
       signOut,
       openPalette,
-      lan: me.data?.origin === "lan",
+      // A paired phone signs its writes (AD-39), so only an unpaired `lan` session is read-only.
+      lan: me.data?.origin === "lan" && readDevice() === null,
     }),
     [me, today, tasks, inbox, sources, needs, confirmations, appearance, signOut, openPalette],
   )

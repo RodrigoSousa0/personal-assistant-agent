@@ -10,6 +10,7 @@ import {
   Plug,
   Sun,
   Settings as SettingsIcon,
+  Smartphone,
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react"
@@ -26,11 +27,13 @@ import { formatInstant } from "@/lib/format"
 import { lookup } from "@/lib/lookup"
 import { hrefFor, type MoreSub } from "@/lib/route"
 import { useToasts } from "@/state/toasts"
+import { DevicesScreen } from "./Devices"
 
 const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
   { sub: "status", title: "moreStatus", hint: "moreStatusHint", icon: ActivityIcon },
   { sub: "sources", title: "moreSources", hint: "moreSourcesHint", icon: Plug },
   { sub: "agents", title: "moreAgents", hint: "moreAgentsHint", icon: Cpu },
+  { sub: "devices", title: "moreDevices", hint: "moreDevicesHint", icon: Smartphone },
   { sub: "settings", title: "moreSettings", hint: "moreSettingsHint", icon: SettingsIcon },
   { sub: "browser", title: "moreBrowser", hint: "moreBrowserHint", icon: Globe },
   { sub: "about", title: "moreAbout", hint: "moreAboutHint", icon: Info },
@@ -46,12 +49,18 @@ function Back() {
   )
 }
 
+/** Devices are managed from the computer only (AD-39 item 5): the server answers them on loopback. */
+function useLoopback(): boolean {
+  return useApp().me.data?.origin === "loopback"
+}
+
 function MoreIndex() {
   const { t } = useI18n()
+  const loopback = useLoopback()
   return (
     <>
       <nav className="hy-glass hy-glass--card hy-cells max-w-2xl" aria-label={t("moreTitle")}>
-        {entries.map(({ sub, title, hint, icon: Icon }) => (
+        {entries.filter((e) => loopback || e.sub !== "devices").map(({ sub, title, hint, icon: Icon }) => (
           <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm">
             <span className="hy-cellrow__icon">
               <Icon aria-hidden="true" />
@@ -462,6 +471,8 @@ function AboutScreen() {
 }
 
 export function MoreScreen({ sub }: { sub: MoreSub | null }) {
+  const loopback = useLoopback()
+  if (sub === "devices" && loopback) return <DevicesScreen back={<Back />} />
   if (sub === "status") return <StatusScreen />
   if (sub === "browser") return <BrowserScreen />
   if (sub === "sources") return <SourcesScreen />

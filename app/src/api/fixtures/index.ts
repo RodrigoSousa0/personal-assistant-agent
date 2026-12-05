@@ -3,8 +3,10 @@
 // it loadable by plain Node for the screenshot script. Every name, quote and number is invented.
 import type {
   Agents,
+  Devices,
   Me,
   Memory,
+  Pairing,
   Sources,
   Task,
   TaskDetail,
@@ -13,6 +15,22 @@ import type {
   Tasks,
   Today,
 } from "../types"
+
+export const devices: Devices = {
+  schema: 1,
+  devices: [
+    { id: "dev_phone01", label: "Pixel in the kitchen", paired_at: "2026-11-20T18:02:00Z", last_seen_at: "2026-11-24T07:40:00Z" },
+    { id: "dev_tablet01", label: "Old tablet", paired_at: "2026-11-02T09:15:00Z", last_seen_at: null },
+  ],
+}
+
+// The QR address of AD-39: a private address and a fragment the browser never sends. The secret is
+// the shared test vector's (32 bytes of 0x01), never a real one.
+export const pairing: Pairing = {
+  schema: 1,
+  url: "http://192.168.1.20:8765/pair#c=ABC123&s=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+  expires_at: "2026-11-24T08:05:00Z",
+}
 
 export const me: Me = {
   schema: 1,
@@ -376,6 +394,7 @@ function live<T>(value: T): T {
       .replaceAll("2026-11-24T08:24:00Z", soon(22))
       .replaceAll("2026-11-24T08:30:00Z", soon(28))
       .replaceAll("2026-11-24T08:02:00Z", soon(2))
+      .replaceAll("2026-11-24T08:05:00Z", soon(5))
       .replaceAll("2026-11-24", day),
   ) as T
 }
@@ -399,7 +418,10 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
     if (clean.endsWith("/code")) return ok(codeAnswer)
     if (clean.startsWith("/approvals/")) return ok({ schema: 1, action_id: "act_demo01", state: "ready", repeated: false, reply: "Approved." })
     if (clean.startsWith("/confirmations/")) return ok({ schema: 1, id: "cnf", outcome: "done", repeated: false, reply: "Done." })
+    if (clean === "/devices/pairing") return ok(pairing)
+    if (clean === "/pair") return ok({ schema: 1, device_id: "dev_new01", token: "tok_fixture" })
   }
+  if (method === "DELETE" && clean.startsWith("/devices/")) return { status: 204, body: null }
   return null
 }
 
@@ -433,6 +455,7 @@ export function fixtureRoute(method: string, path: string, payload?: unknown): R
     "/sources": sources,
     "/status": status,
     "/inbox": inbox,
+    "/devices": devices,
   }
   const body = table[clean]
   return body === undefined ? notFound : { status: 200, body }
