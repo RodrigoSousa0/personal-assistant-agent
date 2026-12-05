@@ -31,6 +31,7 @@ pytestmark = pytest.mark.anyio
 
 # The `memory` tool as `core_tools` built it before H5b (name, description and JSON schema, hashed):
 # the slice must not change what the model reads (8 Nov lesson: no local-model run is needed then).
+# pragma: allowlist nextline secret (a pinned test descriptor hash, not a secret)
 BASELINE_MEMORY_TOOL_SHA256 = "e220d4b436e9404fa15d469efb75c9f0f0d2d3d02b18e82adb72406e4546ddf8"
 STILL_STORED = "⏳ Still stored: the message it came from · /memory forget #"
 

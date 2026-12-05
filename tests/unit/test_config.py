@@ -196,7 +196,8 @@ def test_a_test_never_reads_the_real_default_data_directory(
     from pa.channel.telegram import TelegramEnvironment, minimal_replies_setting
     from pa.ops.paths import data_dir_in_effect
 
-    assert Path(tempfile.gettempdir()) in data_dir_in_effect().parents
+    # Resolved: a Windows runner's temp folder can be an 8.3 short name (RUNNER~1).
+    assert Path(tempfile.gettempdir()).resolve() in data_dir_in_effect().resolve().parents
     real = default_data_dir()
     monkeypatch.setattr("pa.ops.paths.default_data_dir", lambda: real)  # same place, no env
     assert data_dir_in_effect() != real

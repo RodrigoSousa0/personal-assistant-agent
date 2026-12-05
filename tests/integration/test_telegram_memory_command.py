@@ -280,7 +280,7 @@ def test_an_invented_entry_is_refused(rig: Rig, monkeypatch: pytest.MonkeyPatch)
 
 # --- held and cut pieces keep no note text; a list is never silently short ---------------------
 
-SECRET_TEXT = "Allergic to synthetic walnuts"
+SECRET_TEXT = "Allergic to synthetic walnuts"  # pragma: allowlist secret (synthetic note text)
 
 
 def stored_text_rows(r: Rig, needle: str) -> int:

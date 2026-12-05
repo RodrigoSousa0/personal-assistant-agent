@@ -176,7 +176,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       // A line with the shape of a secret never leaves the app: refused here, nothing is sent,
       // stored or echoed, and the field is cleared (the line is taken, so the caller clears it).
       if (secretShaped(body)) {
-        const line = tRef.current("refSecret")
+        const line = tRef.current("refCodeLike")
         setNotice({ kind: "error", text: line, retryable: false })
         if (source !== "chat") toasts.push({ text: line, tone: "danger" })
         return true

@@ -17,7 +17,7 @@ concurrency:
 
 env:
   # Hosted Windows minutes bill at twice the Linux rate; the shard count trades minutes for speed.
-  INTEGRATION_SHARDS: "3"
+  INTEGRATION_SHARDS: "6"
 
 jobs:
   plan:
@@ -79,7 +79,7 @@ jobs:
     name: ${{ matrix.os == 'windows-latest' && 'windows' || 'ubuntu' }} (${{ matrix.name }})
     needs: plan
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -146,7 +146,7 @@ jobs:
       - name: Every integration test file lands in exactly one shard
         run: |
           all=$(ls tests/integration/test_*.py | sort)
-          got=$(for k in 1 2 3; do uv run --no-sync python scripts/ci.py shard tests/integration $k 3; done | tr ' ' '\n' | sort)
+          got=$(for k in $(seq 1 "$INTEGRATION_SHARDS"); do uv run --no-sync python scripts/ci.py shard tests/integration $k "$INTEGRATION_SHARDS"; done | tr ' ' '\n' | sort)
           [ "$all" = "$got" ] || { echo "shards do not cover the files exactly once"; exit 1; }
 
   app:

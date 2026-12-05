@@ -7,7 +7,7 @@ import type { ApiError } from "./client"
 export type RefusalContext = "approval" | "code" | "other"
 
 const byReason: Record<string, Key> = {
-  secret_shaped: "refSecret", // pragma: allowlist secret (the contract's reason name, not a secret)
+  secret_shaped: "refCodeLike", // pragma: allowlist secret (the contract's reason name, not a secret)
   hourly_cap: "refHourly",
   interface_cap: "refInterface",
   queue_full: "refQueue",

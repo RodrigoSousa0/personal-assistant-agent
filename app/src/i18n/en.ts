@@ -243,7 +243,7 @@ export const en = {
   waitChecks: "Run john doctor in the terminal for the full checks.",
   refLan: "Do this on the computer.",
   refLanApproval: "Approve on the computer.",
-  refSecret: "That looks like a secret code, so John did not take it. Nothing was saved.",
+  refCodeLike: "That looks like a secret code, so John did not take it. Nothing was saved.",
   refHourly: "You have reached this hour's limit of questions. Try again later.",
   refInterface: "The app and the terminal have asked as much as they can this hour. Telegram still works.",
   refQueue: "Five questions are already waiting. Wait for an answer first.",

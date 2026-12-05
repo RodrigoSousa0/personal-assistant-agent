@@ -233,7 +233,7 @@ export const pt: Strings = {
   waitChecks: "Executa john doctor no terminal para ver todas as verificações.",
   refLan: "Faz isto no computador.",
   refLanApproval: "Aprova no computador.",
-  refSecret: "Isto parece um código secreto, por isso o John não o aceitou. Nada foi guardado.",
+  refCodeLike: "Isto parece um código secreto, por isso o John não o aceitou. Nada foi guardado.",
   refHourly: "Chegaste ao limite de perguntas desta hora. Tenta mais tarde.",
   refInterface: "A app e o terminal já perguntaram o máximo desta hora. O Telegram continua a funcionar.",
   refQueue: "Já há cinco perguntas à espera. Espera primeiro por uma resposta.",
