@@ -14,10 +14,12 @@ describe("More", () => {
     mockApi()
     renderApp("#/more")
     const nav = await screen.findByRole("navigation", { name: "More" })
+    await within(nav).findByText("Devices") // loopback only: shown once /me says so
     expect(within(nav).getAllByRole("link").map((a) => a.querySelector(".font-medium")?.textContent)).toEqual([
       "John's status",
       "Sources",
       "What John did",
+      "Devices",
       "Settings",
       "This browser",
       "About",

@@ -65,6 +65,8 @@ plugin, TypeScript, Vitest, jsdom, Testing Library and type packages) are not di
 | [react](https://www.npmjs.com/package/react), [react-dom](https://www.npmjs.com/package/react-dom) 19.3 | MIT | User interface |
 | [motion](https://www.npmjs.com/package/motion) 14.12 | MIT | Component enter and exit, layout and gesture motion (Hyaline's Motion presets) |
 | [lucide-react](https://www.npmjs.com/package/lucide-react) 1.71 | ISC | Icons |
+| [@noble/hashes](https://www.npmjs.com/package/@noble/hashes) 2.4 | MIT | HMAC-SHA256 and SHA-256 for the paired phone's key, pairing proof and signed writes (AD-39; no `crypto.subtle` over plain HTTP) |
+| [qrcode-generator](https://www.npmjs.com/package/qrcode-generator) 2.0 | MIT, (c) Kazuhiko Arase | Draws the phone-pairing QR code in the browser (AD-39); "QR Code" is a registered trademark of DENSO WAVE INCORPORATED |
 | [tailwindcss](https://www.npmjs.com/package/tailwindcss) 4.3 (generated CSS only) | MIT | Utility CSS in the built stylesheet |
 | Geist and Geist Mono via [@fontsource/geist-sans](https://www.npmjs.com/package/@fontsource/geist-sans) and [@fontsource/geist-mono](https://www.npmjs.com/package/@fontsource/geist-mono) 5.3, Latin subsets | SIL Open Font License 1.1 | The app's typefaces, served locally |
 | Hyaline design system v4 (`app/design/hyaline/`, `app/public/hyaline/`) | Rodrigo Eloi De Sousa's own design system; its Lucide icons are ISC | Tokens, `bundle.css`, `bundle.js`, the app icon and component references |

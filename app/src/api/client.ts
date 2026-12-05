@@ -1,3 +1,4 @@
+import { deviceKey, forgetDevice, pairProof, readDevice, signedHeaders, writeDevice } from "./device"
 import { hasFixtureFlag } from "./fixtureFlag"
 
 // The one place that talks to the server. Reads and the session routes; every other write call
@@ -28,7 +29,7 @@ export function readToken(): string | null {
   }
 }
 
-function writeToken(token: string): void {
+export function writeToken(token: string): void {
   try {
     window.localStorage.setItem(TOKEN_KEY, token)
   } catch {
@@ -61,8 +62,9 @@ interface Init {
   json?: unknown
 }
 
+/** The two calls made before there is a token: the login code, and a phone's pairing (AD-39). */
 function isSignIn(path: string, init: Init): boolean {
-  return path === "/session" && init.method === "POST"
+  return (path === "/session" || path === "/pair") && init.method === "POST"
 }
 
 async function send(path: string, init: Init): Promise<Answer> {
@@ -74,15 +76,20 @@ async function send(path: string, init: Init): Promise<Answer> {
     const { fixtureRoute } = await import("./fixtures")
     return fixtureRoute(init.method ?? "GET", path, init.json)
   }
+  const method = init.method ?? "GET"
+  // Serialised once, so the signature covers exactly the bytes sent.
+  const sent = init.json === undefined ? undefined : JSON.stringify(init.json)
   const response = await fetch(`/api/v1${path}`, {
-    method: init.method ?? "GET",
+    method,
     credentials: "omit",
     headers: {
       Accept: "application/json",
       ...(isSignIn(path, init) || readToken() === null ? {} : { Authorization: `Bearer ${readToken()}` }),
-      ...(init.json === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(sent === undefined ? {} : { "Content-Type": "application/json" }),
+      // A paired phone signs every write (AD-39); reads carry the bearer token only.
+      ...(method === "GET" || isSignIn(path, init) ? {} : signedHeaders(method, `/api/v1${path}`, sent ?? "")),
     },
-    body: init.json === undefined ? undefined : JSON.stringify(init.json),
+    body: sent,
   })
   if (response.status === 204) return { status: 204, body: null }
   let body: unknown = null
@@ -125,6 +132,8 @@ export async function api<T>(path: string, init: Init = {}): Promise<T> {
   // A refused login link is not a sign-out: a token the owner already holds may still be valid
   // (the link was old, or used in another tab). Any other 401 means the token itself is refused.
   if (answer.status === 401 && !isSignIn(path, init)) {
+    // On a paired phone a 401 means the device was revoked or its signature refused.
+    if (readDevice() !== null) forgetDevice()
     clearToken()
     onUnauthorized?.()
   }
@@ -137,6 +146,23 @@ export async function api<T>(path: string, init: Init = {}): Promise<T> {
 /** `POST /session`: redeems a one-time login code and stores the token it answers with. */
 export async function exchangeLoginCode(code: string): Promise<void> {
   await api<null>("/session", { method: "POST", json: { code } })
+}
+
+/** `POST /pair` from the phone (AD-39): sends the code, the label and the proof, never the secret.
+ * The answer's token is stored by `api()` like a session token; the key stays on this phone. */
+export async function pairDevice(code: string, secret: Uint8Array, label: string): Promise<void> {
+  const key = deviceKey(secret)
+  clearToken() // an older token must not pass for this pairing's
+  const answer = await api<{ device_id?: unknown } | null>("/pair", {
+    method: "POST",
+    json: { code, label, proof: pairProof(key, code) },
+  })
+  const id = answer?.device_id
+  if (typeof id !== "string" || id === "" || readToken() === null) {
+    clearToken()
+    throw new ApiError(0, "source_unavailable", "")
+  }
+  writeDevice(id, key)
 }
 
 /** `DELETE /session`: ends this session on the server and forgets the token here. */
