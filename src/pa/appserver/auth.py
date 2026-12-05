@@ -11,12 +11,14 @@ or a request.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
 import secrets
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -166,6 +168,12 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
         "That was already decided or replaced. Open it again.",
         "superseded_or_decided",
     ),
+    # APP-4 (AD-39): paired phones.
+    "signature": ("permission_denied", "This phone is not paired. Pair it again.", None),
+    "pair_failed": ("permission_denied", "That pairing did not work. Scan a new code.", None),
+    "pair_locked": ("rate_limited", "Pairing is locked for an hour after five tries.", None),
+    "no_lan": ("source_unavailable", "This computer has no home-network address.", None),
+    "lan_down": ("source_unavailable", "John could not listen on the home network.", None),
 }
 
 
@@ -262,8 +270,9 @@ class LoginCodes:
 
 
 class SessionOrigin(StrEnum):
-    """Where a session signed in from. `lan` is the later LAN listener (APP-4); a `lan` session
-    never writes (AD-38 N1)."""
+    """Where a request's session stands. `lan` is a paired phone on the network listener, which
+    never writes (AD-38 N1) unless the request is signed by that phone, which then stands as
+    `loopback` for that one request (AD-39)."""
 
     LOOPBACK = "loopback"
     LAN = "lan"
@@ -273,6 +282,23 @@ class SessionOrigin(StrEnum):
 class SessionInfo:
     interface: OwnerInterface
     origin: SessionOrigin
+
+
+# The session of the one request the guard is serving from a paired device's token (AD-39). Set
+# and reset around that request only, so a device's token is never a session of its own and a
+# signed write's loopback standing ends with its request.
+_REQUEST_SESSION: ContextVar[tuple[str, SessionInfo] | None] = ContextVar(
+    "pa_request_session", default=None
+)
+
+
+@contextlib.contextmanager
+def request_session(token: str, info: SessionInfo) -> Generator[None, None, None]:
+    bound = _REQUEST_SESSION.set((_sha256(token), info))
+    try:
+        yield
+    finally:
+        _REQUEST_SESSION.reset(bound)
 
 
 class Sessions:
@@ -304,6 +330,9 @@ class Sessions:
         if not token or len(token) > MAX_CODE_CHARS:
             return None
         key = _sha256(token)
+        bound = _REQUEST_SESSION.get()
+        if bound is not None and hmac.compare_digest(bound[0], key):
+            return bound[1]
         found = self._seen.get(key)
         if found is None:
             return None
@@ -336,13 +365,16 @@ class Sessions:
         return len(self._seen)
 
 
-def _allowed_hosts(port: int) -> frozenset[str]:
+def _allowed_hosts(port: int, lan_address: str | None = None) -> frozenset[str]:
+    if lan_address is not None:
+        return frozenset({f"{lan_address}:{port}"})
     return frozenset({f"127.0.0.1:{port}", f"localhost:{port}"})
 
 
-def host_allowed(values: Iterable[bytes], port: int) -> bool:
-    """Exactly one `Host` header, naming the loopback address or `localhost` with the bound port.
-    Host names are case-insensitive; nothing else (no userinfo, dot, space or other port) passes."""
+def host_allowed(values: Iterable[bytes], port: int, lan_address: str | None = None) -> bool:
+    """Exactly one `Host` header, naming the loopback address or `localhost` with the bound port
+    (on the network listener: its own address and port, nothing else). Host names are
+    case-insensitive; nothing else (no userinfo, dot, space or other port) passes."""
     found = list(values)
     if len(found) != 1:
         return False
@@ -350,10 +382,12 @@ def host_allowed(values: Iterable[bytes], port: int) -> bool:
         text = found[0].decode("ascii")
     except UnicodeDecodeError:
         return False
-    return text.lower() in _allowed_hosts(port)
+    return text.lower() in _allowed_hosts(port, lan_address)
 
 
-def origin_allowed(origins: list[bytes], fetch_site: list[bytes], port: int) -> bool:
+def origin_allowed(
+    origins: list[bytes], fetch_site: list[bytes], port: int, lan_address: str | None = None
+) -> bool:
     """The rule for every `/api` request. An `Origin` must be the app's own (`null` is refused).
     `Sec-Fetch-Site`, when present, must be `same-origin` or `none`. A request with neither (curl, a
     same-origin fetch that omits them) passes."""
@@ -364,7 +398,7 @@ def origin_allowed(origins: list[bytes], fetch_site: list[bytes], port: int) -> 
             text = origins[0].decode("ascii")
         except UnicodeDecodeError:
             return False
-        if text.lower() not in {f"http://{host}" for host in _allowed_hosts(port)}:
+        if text.lower() not in {f"http://{host}" for host in _allowed_hosts(port, lan_address)}:
             return False
     return not fetch_site or fetch_site[0].decode("ascii", "replace").lower() in {
         "same-origin",

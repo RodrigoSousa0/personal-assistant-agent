@@ -855,6 +855,8 @@ if TYPE_CHECKING:
     from pa.appserver.approve import ApprovalDeps
     from pa.appserver.chat import ChatDeps, InterfaceConnection
     from pa.appserver.confirm import ConfirmDeps
+    from pa.appserver.devices import Devices
+    from pa.appserver.server import LanListener
     from pa.ops.awf_wiring import ChannelRef
 
 
@@ -991,6 +993,8 @@ class Supervisor:
         self._sites: SitesService | None = None
         self._desk: ConfirmationDesk | None = None
         self._command_runner: CommandRunner | None = None
+        # The phone listener and the paired devices, set when the app is built (AD-39).
+        self._lan: tuple[LanListener | None, Devices | None] = (None, None)
         self._web: WebServices | None = None
         # One chat agent per (control connection, chat) a turn carries: the Telegram chat, the
         # app's resource, the terminal's. All are built from the one `ChatParts` (AD-38 R1) and
@@ -1535,15 +1539,22 @@ class Supervisor:
             self.health.note("app", "could not start")
             return
         marker = listening_file(s.data_dir)
+        lan, devices = self._lan
         try:
             marker.unlink(missing_ok=True)  # a file from a run that died names nobody
-            await serve_app(
-                app,
-                port=s.app_port,
-                shutdown_grace_s=s.run_shutdown_grace_s,
-                stop=self._stop,
-                report=self._app_report,
-            )
+            async with anyio.create_task_group() as tg:
+                if lan is not None and devices is not None:
+                    if len(devices) > 0:
+                        lan.open()  # a phone is paired: listen for it from the start (AD-39)
+                    tg.start_soon(lan.run, app, self._stop)
+                await serve_app(
+                    app,
+                    port=s.app_port,
+                    shutdown_grace_s=s.run_shutdown_grace_s,
+                    stop=self._stop,
+                    report=self._app_report,
+                )
+                tg.cancel_scope.cancel()  # no loopback app: no phone listener either
         finally:
             with contextlib.suppress(OSError):
                 marker.unlink(missing_ok=True)
@@ -1688,8 +1699,9 @@ class Supervisor:
         # do not need, and a module-level import would make a cycle through `pa.cli`.
         from pa.agents.roles import ROLE_CARDS
         from pa.appserver.auth import LoginCodes, Sessions
+        from pa.appserver.devices import Devices, MemorySecrets, devices_file
         from pa.appserver.files import login_file, terminal_login_file
-        from pa.appserver.server import create_app
+        from pa.appserver.server import LanListener, create_app
         from pa.appserver.views import ViewDeps
         from pa.ops.run_status import read_run_view
 
@@ -1706,6 +1718,28 @@ class Supervisor:
             minimal=self._app_minimal,
             roles={card.prompt_version: card.role.value for card in ROLE_CARDS.values()},
         )
+        # Paired phones (AD-39): their keys in the same secret store as every other secret, in
+        # memory in fixture mode. No store (a platform without the Credential Manager): the app
+        # runs and no phone can pair.
+        secrets = self._parts.secrets
+        if secrets is None and s.mode is RuntimeMode.FIXTURE:
+            secrets = SecretStore(MemorySecrets())
+        if secrets is None:
+            try:
+                secrets = open_windows_secret_store()
+            except PaError:
+                secrets = None
+        devices = None
+        lan = None
+        if secrets is not None:
+            devices = Devices(devices_file(s.data_dir), secrets, self._clock)
+            lan = LanListener(
+                port=s.app_port,
+                clock=self._clock,
+                shutdown_grace_s=s.run_shutdown_grace_s,
+                report=self._lan_report,
+            )
+        self._lan = (lan, devices)
         return create_app(
             deps=deps,
             logins=LoginCodes(login_file(s.data_dir), self._clock),
@@ -1716,7 +1750,15 @@ class Supervisor:
             chat=chat,
             confirm=confirm,
             approve=self.approval_deps(confirm),
+            devices=devices,
+            lan=lan,
         )
+
+    def _lan_report(self, detail: str | None) -> None:
+        if detail is None:
+            self.health.clear("app_lan")
+        else:
+            self.health.note("app_lan", f"phone listener: {detail}")
 
     async def _heartbeat_step(self) -> float:
         self.health.touch()
