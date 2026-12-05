@@ -44,7 +44,9 @@ TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 def to_text(value: datetime) -> str:
     """Canonical stored form. A naive datetime raises ValueError rather than being guessed."""
-    return ensure_utc(value).strftime(TIME_FORMAT)
+    utc = ensure_utc(value)
+    # The year is padded by hand: glibc's %Y writes year 1 as "1", Windows as "0001".
+    return f"{utc.year:04d}{utc.strftime(TIME_FORMAT[2:])}"
 
 
 def from_text(value: str) -> datetime:

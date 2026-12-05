@@ -6,6 +6,7 @@ in `tmp_path`.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -197,6 +198,7 @@ def test_the_environment_is_utf8_plus_the_owners_values_and_secrets_only() -> No
     assert env == {"PYTHONUTF8": "1", "UNITS": "metric", "WEATHER_API_KEY": value}
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="a Windows search-path answer (npx.CMD)")
 def test_a_command_script_found_by_the_search_path_is_refused_by_its_resolved_name() -> None:
     """On Windows `which("npx")` answers `npx.CMD`: a shell script, whatever was typed."""
     with pytest.raises(LaunchRefusal) as caught:
