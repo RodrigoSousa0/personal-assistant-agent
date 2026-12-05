@@ -15,8 +15,10 @@ server class turns signal capture off and the socket is bound here, not by uvico
 APP-4 (AD-39) adds `LanListener`: the same app on this PC's RFC 1918 address and the same port,
 open while a phone is paired or a pairing is live. Which listener a request came in on is read from
 the socket uvicorn accepted it on (`scope["server"]`), never from a header: the network listener
-takes only device tokens, serves `POST /api/v1/pair` and never the sign-in or device routes, and a
-write there stands as loopback only when the phone signed it (`Devices.verify`).
+takes only device tokens, serves `POST /api/v1/pair` and never the sign-in or device routes, and
+every other write there must be signed by the phone (`Devices.verify`), else a fixed 401 before any
+route runs; a signed write stands as loopback for that request. So no unsigned `lan` turn is ever
+stored, and none can reach recall (AD-38 S5, closed here by the integration owner's decision).
 """
 
 from __future__ import annotations
@@ -227,16 +229,18 @@ class _Guard:
         return outcome
 
     async def _device_session(self, scope: Scope, device: str, body: bytes) -> SessionInfo | None:
-        """A paired phone's standing for this request: `lan` for a read or an unsigned write (the
-        routes then answer as AD-38 N1 says), `loopback` for a write it signed, None for a write
-        that carries a signature header that does not verify."""
+        """A paired phone's standing for this request: `lan` for a read, `loopback` for a write it
+        signed, None (the fixed 401) for any other write, unsigned ones included: an unsigned write
+        never reaches a route, so no unsigned `lan` turn is stored or recalled."""
         lan_only = SessionInfo(OwnerInterface.APP, SessionOrigin.LAN)
         headers: dict[bytes, list[bytes]] = {}
         for name, value in scope["headers"]:
             if name in SIGNED_HEADERS:
                 headers.setdefault(name, []).append(value)
-        if scope["method"] in {"GET", "HEAD"} or not headers:
+        if scope["method"] in {"GET", "HEAD"}:
             return lan_only
+        if not headers:
+            return None
         devices, lan = self.devices, self.lan
         if devices is None or lan is None:  # only the network listener gets here
             return None

@@ -319,16 +319,37 @@ def test_the_pairing_page_and_the_app_are_served_on_the_network_listener(prig: P
 # --- signed writes -----------------------------------------------------------------------------
 
 
-def test_an_unsigned_lan_write_is_still_refused_as_n1(prig: PRig) -> None:
+def turn_count(rig: PRig) -> int:
+    with rig.arig.store.db.reader() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM conversation_turns").fetchone()[0])
+
+
+def test_an_unsigned_lan_post_gets_the_fixed_401_and_stores_nothing(prig: PRig) -> None:
     phone = prig.pair()
     prop = exact(prig.arig)
-    refused = phone.client.post(CHAT, json=chat_line("/pause conn_x"))
-    assert error_reason(refused) == (403, "lan_read_only")
-    code = phone.client.post(
-        f"/api/v1/approvals/{prop.id}/code", json={"payload_hash": prop.digest}
-    )
-    assert error_reason(code) == (403, "lan_read_only")
+    turns = turn_count(prig)
+    posts = [
+        (CHAT, chat_line("When is my dentist appointment?")),  # a chat turn (a question)
+        (CHAT, chat_line("/tasks")),  # a read-only command
+        (CHAT, chat_line("/pause conn_x")),  # a write command
+        ("/api/v1/confirmations/cnf_x/code", {"digest": "0" * 64}),
+        ("/api/v1/confirmations/cnf_x", {"digest": "0" * 64, "answer": "yes"}),
+        (f"/api/v1/approvals/{prop.id}/code", {"payload_hash": prop.digest}),
+        (f"/api/v1/approvals/{prop.id}", {"payload_hash": prop.digest, "code": CODE}),
+        (f"/api/v1/approvals/{prop.id}/deny", {"payload_hash": prop.digest}),
+    ]
+    for path, document in posts:
+        response = phone.client.post(path, json=document)
+        assert response.status_code == 401, path
+        assert response.json()["error"] == {
+            "category": "permission_denied",
+            "message": "This phone is not paired. Pair it again.",
+        }, path
+    assert phone.client.delete(f"/api/v1/devices/{phone.device_id}").status_code == 404
+    assert turn_count(prig) == turns
     assert state(prig.arig, prop) == "awaiting_approval"
+    # Reads still need only the token.
+    assert phone.client.get("/api/v1/today").status_code == 200
 
 
 def test_a_signed_write_acts_as_a_loopback_write_and_records_the_device(
@@ -342,7 +363,7 @@ def test_a_signed_write_acts_as_a_loopback_write_and_records_the_device(
     # The standing lasts for that request only: the next unsigned write is refused again.
     other_id = "1d9c7e4a-1b2c-4d3e-8f90-123456789abc"
     after = phone.client.post(CHAT, json=chat_line("/pause conn_y") | {"client_id": other_id})
-    assert error_reason(after) == (403, "lan_read_only")
+    assert after.status_code == 401
     assert phone.client.get("/api/v1/me").json()["origin"] == "lan"
 
 

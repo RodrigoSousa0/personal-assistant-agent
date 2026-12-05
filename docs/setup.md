@@ -851,7 +851,7 @@ address (a private `192.168.x.x`, `10.x.x.x` or `172.16-31.x.x` address, the sam
 a public one; with no private address, pairing says so and nothing opens. A code works once; five
 wrong tries lock pairing for an hour. The phone keeps its own key, and every change it makes
 (a chat message, a command, a confirmation, an approval with its one-use code) is signed with it, so
-nobody else on the Wi-Fi can make one or send one again. The link is plain HTTP: someone on the
+nobody else on the Wi-Fi can make one or send one again; anything unsigned is refused. The link is plain HTTP: someone on the
 same Wi-Fi could read what the phone is shown. Revoke a phone in Devices; when the last one is
 revoked, John AI stops listening on the network. The first time, Windows may ask whether Python may
 use the network: allow it on private networks only.

@@ -1298,6 +1298,8 @@ def test_the_real_build_is_served_with_the_right_types_and_no_cookie(rig: Rig) -
         ".woff": "font/woff",
         ".svg": "image/svg+xml",
         ".html": "text/html; charset=utf-8",
+        ".png": "image/png",
+        ".webmanifest": "application/manifest+json",
     }
     for path in sorted(STATIC_DIR.rglob("*")):
         if not path.is_file():
