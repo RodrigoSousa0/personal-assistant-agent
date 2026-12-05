@@ -63,7 +63,13 @@ def scope(token: str, *, length: int | None = None, method: str = "POST") -> dic
     ]
     if length is not None:
         headers.append((b"content-length", str(length).encode()))
-    return {"type": "http", "path": "/api/v1/chat/messages", "method": method, "headers": headers}
+    return {
+        "type": "http",
+        "path": "/api/v1/chat/messages",
+        "method": method,
+        "headers": headers,
+        "server": ("127.0.0.1", PORT),  # the loopback socket, as uvicorn reports it
+    }
 
 
 async def drive(
@@ -239,6 +245,12 @@ KINDS = [
     "recovery_hold",
     # H1b-D: a decision landed after the check, or the approval was replaced.
     "superseded_or_decided",
+    # APP-4 (AD-39): paired phones.
+    "signature",
+    "pair_failed",
+    "pair_locked",
+    "no_lan",
+    "lan_down",
 ]
 # `APP-api-v1.md`, "Statuses and reasons": the closed set.
 CONTRACT_REASONS = {

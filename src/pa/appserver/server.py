@@ -11,16 +11,26 @@ answers a crash with a fixed body: nothing a request or an exception said is ech
 `serve_app` runs one uvicorn server on `127.0.0.1` inside the caller's event loop. uvicorn must
 not touch the process's signal handlers or its event loop (the supervisor owns both), so the
 server class turns signal capture off and the socket is bound here, not by uvicorn.
+
+APP-4 (AD-39) adds `LanListener`: the same app on this PC's RFC 1918 address and the same port,
+open while a phone is paired or a pairing is live. Which listener a request came in on is read from
+the socket uvicorn accepted it on (`scope["server"]`), never from a header: the network listener
+takes only device tokens, serves `POST /api/v1/pair` and never the sign-in or device routes, and
+every other write there must be signed by the phone (`Devices.verify`), else a fixed 401 before any
+route runs; a signed write stands as loopback for that request. So no unsigned `lan` turn is ever
+stored, and none can reach recall (AD-38 S5, closed here by the integration owner's decision).
 """
 
 from __future__ import annotations
 
 import contextlib
 import errno
+import ipaddress
 import logging
 import socket
 import sys
 from collections.abc import Callable, Generator, Mapping
+from datetime import datetime
 from pathlib import Path
 
 import anyio
@@ -47,13 +57,17 @@ from pa.appserver.auth import (
     MAX_BODY_BYTES,
     SECURITY_HEADERS,
     LoginCodes,
+    SessionInfo,
+    SessionOrigin,
     Sessions,
     bearer_token,
     host_allowed,
     origin_allowed,
+    request_session,
 )
 from pa.appserver.chat import ChatDeps
 from pa.appserver.confirm import ConfirmDeps
+from pa.appserver.devices import PAIR_PATH, SIGNED_HEADERS, Devices, device_routes
 from pa.appserver.files import (
     HOST,
     listening_file,
@@ -63,6 +77,9 @@ from pa.appserver.files import (
     write_listening,
 )
 from pa.appserver.views import ViewDeps
+from pa.core.clock import Clock
+from pa.core.models import OwnerInterface
+from pa.ops.logging import log_activity
 
 _LOG = logging.getLogger(__name__)
 
@@ -108,12 +125,28 @@ class _Guard:
         sessions: Sessions,
         ready: Callable[[], bool],
         body_timeout_s: float = BODY_TIMEOUT_S,
+        devices: Devices | None = None,
+        lan: LanListener | None = None,
     ) -> None:
         self.app = app
         self.port = port
         self.sessions = sessions
         self.ready = ready
         self.body_timeout_s = body_timeout_s
+        self.devices = devices
+        self.lan = lan
+
+    def _where(self, scope: Scope) -> str | None:
+        """`HOST` for the loopback listener, the network listener's address for that one, None
+        for a socket this server does not know (refused)."""
+        server = scope.get("server")
+        address = server[0] if server else None
+        if address == HOST:
+            return HOST
+        lan = self.lan
+        if lan is not None and lan.address is not None and address == lan.address:
+            return address
+        return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -137,13 +170,31 @@ class _Guard:
             await send(message)
 
         try:
-            refusal = self._refuse(scope, path, is_api)
+            where = self._where(scope)
+            lan = None if where == HOST else where
+            refusal = self._refuse(scope, path, is_api, lan)
+            device: str | None = None
+            token = bearer_token(header_values(scope, b"authorization"))
+            if refusal is None and lan is not None and is_api and path != PAIR_PATH:
+                devices = self.devices
+                if devices is not None:  # `_refuse` already answered a listener without them
+                    device = await anyio.to_thread.run_sync(lambda: devices.authenticate(token))
+                if device is None:
+                    refusal = error_response(401, "signin")
             if refusal is None:
                 body = await self._read_body(receive)
                 if isinstance(body, Response):
                     await body(scope, receive, guarded_send)
                 elif body is not None:  # None: the client left mid-body, nobody to answer
-                    await self.app(scope, _replay(body, receive), guarded_send)
+                    if device is None or token is None:
+                        await self.app(scope, _replay(body, receive), guarded_send)
+                        return
+                    info = await self._device_session(scope, device, body)
+                    if info is None:
+                        await error_response(401, "signature")(scope, receive, guarded_send)
+                        return
+                    with request_session(token, info):
+                        await self.app(scope, _replay(body, receive), guarded_send)
                 return
             await refusal(scope, receive, guarded_send)
         except Exception as exc:
@@ -177,8 +228,40 @@ class _Guard:
                     break
         return outcome
 
-    def _refuse(self, scope: Scope, path: str, is_api: bool) -> Response | None:
-        if not host_allowed(header_values(scope, b"host"), self.port):
+    async def _device_session(self, scope: Scope, device: str, body: bytes) -> SessionInfo | None:
+        """A paired phone's standing for this request: `lan` for a read, `loopback` for a write it
+        signed, None (the fixed 401) for any other write, unsigned ones included: an unsigned write
+        never reaches a route, so no unsigned `lan` turn is stored or recalled."""
+        lan_only = SessionInfo(OwnerInterface.APP, SessionOrigin.LAN)
+        headers: dict[bytes, list[bytes]] = {}
+        for name, value in scope["headers"]:
+            if name in SIGNED_HEADERS:
+                headers.setdefault(name, []).append(value)
+        if scope["method"] in {"GET", "HEAD"}:
+            return lan_only
+        if not headers:
+            return None
+        devices, lan = self.devices, self.lan
+        if devices is None or lan is None:  # only the network listener gets here
+            return None
+        raw_path: bytes = scope.get("raw_path") or scope["path"].encode("utf-8")
+        query: bytes = scope.get("query_string", b"")
+        signed_path = (raw_path + (b"?" + query if query else b"")).decode("latin-1")
+        since = lan.started_at
+        good = await anyio.to_thread.run_sync(
+            lambda: devices.verify(device, scope["method"], signed_path, headers, body, since)
+        )
+        if not good:
+            return None
+        log_activity("app", "device_write", ref=device)
+        return SessionInfo(OwnerInterface.APP, SessionOrigin.LOOPBACK)
+
+    def _refuse(
+        self, scope: Scope, path: str, is_api: bool, lan: str | None = None
+    ) -> Response | None:
+        if self._where(scope) is None:
+            return error_response(421, "host")
+        if not host_allowed(header_values(scope, b"host"), self.port, lan):
             return error_response(421, "host")
         lengths = header_values(scope, b"content-length")
         try:
@@ -190,11 +273,23 @@ class _Guard:
         if not is_api:
             return None
         if not origin_allowed(
-            header_values(scope, b"origin"), header_values(scope, b"sec-fetch-site"), self.port
+            header_values(scope, b"origin"),
+            header_values(scope, b"sec-fetch-site"),
+            self.port,
+            lan,
         ):
             return error_response(403, "origin")
         if not self.ready():
             return error_response(503, "starting")
+        if lan is not None:
+            # The network listener: pairing without a token; sign-in and device management never
+            # (they stay on loopback); everything else needs a device token, checked by the caller.
+            local_only = path == SESSION_PATH or path.startswith("/api/v1/devices")
+            if self.devices is None or local_only:
+                return error_response(404, "not_found")
+            return None
+        if path == PAIR_PATH:
+            return error_response(404, "not_found")  # pairing is the network listener's
         if path == SESSION_PATH and scope["method"] == "POST":
             return None  # signing in needs a code, not a token
         if not self.sessions.valid(bearer_token(header_values(scope, b"authorization"))):
@@ -260,8 +355,11 @@ def create_app(
     confirm: ConfirmDeps | None = None,
     approve: ApprovalDeps | None = None,
     terminal_logins: LoginCodes | None = None,
+    devices: Devices | None = None,
+    lan: LanListener | None = None,
 ) -> Starlette:
-    """The app. `deps` holds every read handle; `logins` and `sessions` the sign-in state."""
+    """The app. `deps` holds every read handle; `logins` and `sessions` the sign-in state;
+    `devices` and `lan` the paired phones and their listener (None: no phone can pair)."""
 
     async def static(request: Request) -> Response:
         path: str = request.scope["path"]
@@ -289,10 +387,19 @@ def create_app(
         approve=approve,
         terminal_logins=terminal_logins,
     )
+    routes += device_routes(
+        devices=devices, lan=lan, sessions=sessions, blocking=blocking, port=port
+    )
     routes.append(Route("/{path:path}", static, methods=["GET"]))
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})
     app.add_middleware(
-        _Guard, port=port, sessions=sessions, ready=ready, body_timeout_s=body_timeout_s
+        _Guard,
+        port=port,
+        sessions=sessions,
+        ready=ready,
+        body_timeout_s=body_timeout_s,
+        devices=devices,
+        lan=lan,
     )
     return app
 
@@ -316,17 +423,76 @@ class _SupervisedServer(uvicorn.Server):
         yield
 
 
+# 192.168/16, 10/8 and 172.16/12, in the order `private_address` prefers them. Written as
+# (first address as a number, prefix) so no text here looks like a wildcard address.
+_RFC1918 = tuple(
+    ipaddress.IPv4Network((first, prefix))
+    for first, prefix in ((0xC0A80000, 16), (0x0A000000, 8), (0xAC100000, 12))
+)
+
+
+def is_rfc1918(address: str) -> bool:
+    """True only for a dotted IPv4 address in 10/8, 172.16/12 or 192.168/16."""
+    try:
+        ip = ipaddress.IPv4Address(address)
+    except ValueError:
+        return False
+    return str(ip) == address and any(ip in net for net in _RFC1918)
+
+
+def private_address(
+    route_probe: Callable[[], str | None] | None = None,
+    host_addresses: Callable[[], list[str]] | None = None,
+) -> str | None:
+    """This PC's RFC 1918 address for the phone, or None when it has none. First the address the
+    default route leaves from (a UDP `connect` sends no packet); else the host's own addresses,
+    192.168/16 first (home Wi-Fi), then 10/8, then 172.16/12 (often a virtual adapter)."""
+    probed = (route_probe or _route_address)()
+    if probed is not None and is_rfc1918(probed):
+        return probed
+    found = [a for a in (host_addresses or _host_addresses)() if is_rfc1918(a)]
+    for net in _RFC1918:
+        for address in found:
+            if ipaddress.IPv4Address(address) in net:
+                return address
+    return None
+
+
+def _route_address() -> str | None:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))  # TEST-NET-1: never a real host, and UDP sends nothing
+            return str(probe.getsockname()[0])
+    except OSError:
+        return None
+
+
+def _host_addresses() -> list[str]:
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except OSError:
+        return []
+    return [str(info[4][0]) for info in infos]
+
+
 def bind_loopback(port: int) -> socket.socket:
-    """A listening socket on 127.0.0.1 only. Raises `OSError` when the port is taken. On Windows
-    the port is taken exclusively (`SO_EXCLUSIVEADDRUSE`), so no other program can share it; on
-    other systems `SO_REUSEADDR` lets a quick restart skip the old connections' wait."""
+    return bind_listener(HOST, port)
+
+
+def bind_listener(host: str, port: int) -> socket.socket:
+    """A listening socket on 127.0.0.1 or one RFC 1918 address, never a wildcard or public one
+    (`ValueError`). Raises `OSError` when the port is taken. On Windows the port is taken
+    exclusively (`SO_EXCLUSIVEADDRUSE`), so no other program can share it; on other systems
+    `SO_REUSEADDR` lets a quick restart skip the old connections' wait."""
+    if host != HOST and not is_rfc1918(host):
+        raise ValueError("the app listens only on loopback or a private address")
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         if sys.platform == "win32":
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         else:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((HOST, port))
+        sock.bind((host, port))
         sock.set_inheritable(False)
     except OSError:
         sock.close()
@@ -338,7 +504,9 @@ def server_config(app: ASGIApp, port: int, shutdown_grace_s: float) -> uvicorn.C
     """The uvicorn settings, in one place so a test can read them. `access_log=False` and
     `log_config=None` keep request paths out of every log and leave the project's logging in
     charge; no proxy header is trusted; the graceful-shutdown wait stays inside the supervisor's
-    grace so a stop is never held by an idle keep-alive connection."""
+    grace so a stop is never held by an idle keep-alive connection. `host` is the loopback literal
+    for both listeners: uvicorn never binds (`serve_app` hands it the socket), so the network
+    listener's address lives only in `bind_listener`."""
     return uvicorn.Config(
         app,
         host=HOST,
@@ -371,12 +539,13 @@ async def serve_app(
     shutdown_grace_s: float,
     stop: anyio.Event,
     report: Callable[[str | None], None],
+    host: str = HOST,
 ) -> None:
     """Serve until `stop` is set or the task is cancelled. Never raises for a port that is taken
     or a server that dies: `report` is called with the one line to show (None once listening), and
     the other tasks of the supervisor keep running. Only cancellation passes through."""
     try:
-        sock = bind_loopback(port)
+        sock = bind_listener(host, port)
     except OSError as exc:
         report(_bind_failure(port, exc))
         return
@@ -428,12 +597,133 @@ async def serve_app(
             sock.close()
 
 
+class LanListener:
+    """The network listener's lifecycle (AD-39 items 1 and 5). `open` picks the address and asks
+    for the listener; `close` stops it; `run`, one task of the supervisor, serves while asked.
+    Everything but `run` is called on the event loop's thread, so the flags need no lock."""
+
+    def __init__(
+        self,
+        *,
+        port: int,
+        clock: Clock,
+        shutdown_grace_s: float,
+        pick: Callable[[], str | None] | None = None,
+        report: Callable[[str | None], None] = lambda _detail: None,
+    ) -> None:
+        self.port = port
+        self.address: str | None = None
+        self.started_at: datetime | None = None
+        self._clock = clock
+        self._grace = shutdown_grace_s
+        self._pick = pick if pick is not None else private_address
+        self._report = report
+        self._wanted = False
+        self._close_at: tuple[datetime, Devices] | None = None
+        self._changed: anyio.Event | None = None
+
+    def _kick(self) -> None:
+        if self._changed is not None:
+            self._changed.set()
+
+    def open(self) -> str | None:
+        """The address the listener serves (or will), or None when this PC has no private one."""
+        if self.address is None:
+            picked = self._pick()
+            if picked is None or not is_rfc1918(picked):
+                return None
+            self.address = picked
+        self._wanted = True
+        self._close_at = None
+        self._kick()
+        return self.address
+
+    def close(self) -> None:
+        self._wanted = False
+        self._kick()
+
+    def close_after(self, when: datetime, devices: Devices) -> None:
+        """Stop at `when` unless a device is paired by then (an unused pairing code)."""
+        self._close_at = (when, devices)
+        self._kick()
+
+    async def wait_listening(self, timeout_s: float = 5.0) -> bool:
+        with anyio.move_on_after(timeout_s):
+            while self._wanted and self.started_at is None:  # noqa: ASYNC110 - flags set by uvicorn's report
+                await anyio.sleep(0.02)
+        return self.started_at is not None
+
+    def _on_report(self, detail: str | None) -> None:
+        if detail is None:
+            self.started_at = self._clock.now()
+            log_activity("app", "lan_listening")
+        else:
+            self._wanted = False  # a taken port or a dead server: not retried until asked again
+            log_activity("app", "lan_not_listening")
+        self._report(detail)
+
+    async def _until_changed(self, stop: anyio.Event, timeout_s: float | None) -> None:
+        changed = self._changed = anyio.Event()
+        async with anyio.create_task_group() as tg:
+            if timeout_s is not None:
+                tg.cancel_scope.deadline = anyio.current_time() + max(0.0, timeout_s)
+
+            async def ended(event: anyio.Event) -> None:
+                await event.wait()
+                tg.cancel_scope.cancel()
+
+            tg.start_soon(ended, changed)
+            tg.start_soon(ended, stop)
+
+    def _due_in(self) -> float | None:
+        if self._close_at is None:
+            return None
+        when, devices = self._close_at
+        if len(devices) > 0:
+            self._close_at = None
+            return None
+        return (when - self._clock.now()).total_seconds()
+
+    async def run(self, app: ASGIApp, stop: anyio.Event) -> None:
+        while not stop.is_set():
+            if not self._wanted or self.address is None:
+                await self._until_changed(stop, None)
+                continue
+            server_stop = anyio.Event()
+
+            async def watch(server_stop: anyio.Event) -> None:
+                while self._wanted and not stop.is_set():
+                    due = self._due_in()
+                    if due is not None and due <= 0:
+                        self._wanted = False
+                        break
+                    await self._until_changed(stop, due)
+                server_stop.set()
+
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(watch, server_stop)
+                await serve_app(
+                    app,
+                    port=self.port,
+                    shutdown_grace_s=self._grace,
+                    stop=server_stop,
+                    report=self._on_report,
+                    host=self.address,
+                )
+                tg.cancel_scope.cancel()
+            self.address = None
+            self.started_at = None
+            self._close_at = None
+
+
 __all__ = [
     "HOST",
     "STATIC_DIR",
+    "LanListener",
     "create_app",
     "listening_file",
     "login_file",
+    "private_address",
     "read_listening",
     "serve_app",
     "server_config",

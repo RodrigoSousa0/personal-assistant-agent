@@ -841,8 +841,20 @@ for you to open) signed in with a one-time link that works once, for two minutes
 not running it says so and does nothing else; with `--no-open` it prints the link instead. The
 app shows your tasks, memory, sources and what John AI's agents did, and you can chat, run
 commands, answer confirmations and approve changes in it (an approval needs its one-use code, as in
-the terminal). Nothing else on your network can reach it, and a browser tab on another site cannot
-either.
+the terminal). Until you pair a phone, nothing else on your network can reach it, and a browser tab
+on another site cannot either.
+
+**Your phone, on your home Wi-Fi.** In the app, More → Devices → Pair a phone shows a QR code.
+Scan it with the phone's camera within five minutes, on the same Wi-Fi, and give the phone a name.
+While a phone is paired (or a code is waiting), John AI also listens on this computer's home-network
+address (a private `192.168.x.x`, `10.x.x.x` or `172.16-31.x.x` address, the same port), never on
+a public one; with no private address, pairing says so and nothing opens. A code works once; five
+wrong tries lock pairing for an hour. The phone keeps its own key, and every change it makes
+(a chat message, a command, a confirmation, an approval with its one-use code) is signed with it, so
+nobody else on the Wi-Fi can make one or send one again; anything unsigned is refused. The link is plain HTTP: someone on the
+same Wi-Fi could read what the phone is shown. Revoke a phone in Devices; when the last one is
+revoked, John AI stops listening on the network. The first time, Windows may ask whether Python may
+use the network: allow it on private networks only.
 
 | Setting | Default | What it does |
 |---|---|---|
