@@ -7,7 +7,7 @@
   hand-off to the PC.
 - **Builds:** AD-36 section 3, item 2 (phone on home Wi-Fi after QR pairing), slice APP-4.
 - **Amends:** AD-38 N1. A `lan` session still never writes **unless the request is signed by a
-  paired device** as below; an unsigned `lan` write keeps answering as N1 says.
+  paired device** as below; an unsigned write on the network listener is refused before any route runs.
 - **Unchanged:** the exact one-use approval (action ID + payload hash + nonce, the app's one-use
   code); owner identity from trusted configuration, never a request field; no CORS, the CSP, the
   `Host` and origin checks; loopback-only pairing and device management; no cloud relay, no push
@@ -49,7 +49,7 @@ can be proved to come from the paired device even on plain HTTP.
    A valid signature from a paired, unrevoked device that matches the bearer token's device makes
    the write act as a loopback app write: chat turns, commands, confirmations and approvals, each
    with every check it already has (the approval still needs its one-use code and binds action ID,
-   payload hash and nonce). Anything else from `lan` stays as N1 says.
+   payload hash and nonce). A write without a valid signature (headers missing included) gets a fixed `401` before any route runs, so no unsigned `lan` turn is ever stored or recalled (AD-38 S5); reads keep the bearer token only.
 5. **Revoke and stop.** The Devices screen (loopback only) lists devices with label, paired and
    last-seen times, and revokes one. Revoking deletes its token hash and key at once. With no paired
    device left, the network listener stops.
