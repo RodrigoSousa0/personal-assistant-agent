@@ -606,16 +606,18 @@ class OwnerCommandHandler:
                 builder.add(f"\n   {label('problems')}: {problems}")
         if len(entries) > len(shown):
             builder.add(f"\n+{len(entries) - len(shown)} {label('more')}")
+        listed = ObligationService(services.store).list_obligations(ctx)
         waiting_you = sum(
-            1
-            for o in ObligationService(services.store).list_obligations(ctx)
-            if o.state in {ObligationState.WAITING_USER, ObligationState.PROPOSED}
+            1 for o in listed if o.state in {ObligationState.WAITING_USER, ObligationState.PROPOSED}
         )
+        waiting_others = sum(1 for o in listed if o.state is ObligationState.WAITING_EXTERNAL)
         builder.add("\n\n").add(label("tasks"), Mark.STRONG)
         builder.add(
             f" \u00b7 {snapshot.open_obligations} {label('open')}"
             f" \u00b7 {waiting_you} {label('waiting_you')}"
         )
+        if waiting_others:
+            builder.add(f" \u00b7 {waiting_others} {label('waiting_others')}")
         builder.add("\n").add(label("approvals"), Mark.STRONG)
         builder.add(f" \u00b7 {snapshot.awaiting_approval} {label('waiting')}")
         if snapshot.expired_approvals:
