@@ -28,7 +28,7 @@ import unicodedata
 from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
@@ -92,7 +92,6 @@ SPINNER_DELAY_S = 0.3
 SPINNER_ELAPSED_AFTER_S = 10.0
 SPINNER_HINT_AFTER_S = 15.0  # the slow-first-answer hint, once per session
 ACTIVITY_LABEL = 9  # the width of the activity lines' family column
-LIVE_REFRESH_PER_S = 4
 _BRUSSELS = ZoneInfo(OWNER_TIMEZONE)
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -380,10 +379,6 @@ def fmt_clock(seconds: int) -> str:
     """A countdown: `4:52`."""
     minutes, rest = divmod(max(0, seconds), 60)
     return f"{minutes}:{rest:02d}"
-
-
-def fmt_utc(value: datetime) -> str:
-    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # The commands that exist both as a session line and as a shell verb. Copy may be written either

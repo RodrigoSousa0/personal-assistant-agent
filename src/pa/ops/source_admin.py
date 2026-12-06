@@ -181,8 +181,3 @@ class SourceActions:
             )
         for name in (REFRESH_TOKEN_KEY, GRANTED_SCOPES_KEY):
             self._secrets.delete(name)
-
-
-def binding_for(owner_id: str, channel: str, chat_id: str) -> Binding:
-    """The binding of a request, from transport facts only (never from message text)."""
-    return Binding(owner_id=owner_id, channel=channel, chat_ref=chat_id)

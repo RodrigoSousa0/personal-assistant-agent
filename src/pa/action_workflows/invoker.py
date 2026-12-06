@@ -144,7 +144,7 @@ class LiveInvoker:
             held=held,
             tainted=state.tainted and not before.tainted,
             category=category,
-            lines=tuple(line for line in state.effects if line not in before.effects),
+            lines=tuple(state.effects[before.effects :]),
         )
 
     async def _offered(
@@ -211,7 +211,7 @@ class _Before:
         self.confirms = len(state.confirmations)
         self.edits = len(state.edits)
         self.tainted = state.tainted
-        self.effects = tuple(state.effects)
+        self.effects = len(state.effects)
 
 
 def _category(state: TurnState, result: str) -> ErrorCategory | None:

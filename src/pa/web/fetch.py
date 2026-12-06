@@ -209,8 +209,8 @@ class HttpxFetcher:
                 raise FetchError(FetchFailure.ENCODING)
             body = bytearray()
             truncated = False
-            declared = response.headers.get("content-length", "")
-            if declared.isdigit() and int(declared) > max_bytes:
+            declared = response.headers.get("content-length", "").strip()
+            if declared.isascii() and declared.isdecimal() and int(declared) > max_bytes:
                 truncated = True
             else:
                 async for chunk in response.aiter_raw():

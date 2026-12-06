@@ -877,24 +877,6 @@ SPINNER_TEXT = {
 # The model step does not ask Ollama when the Claude API is the provider.
 SPINNER_TEXT_HOSTED = {**SPINNER_TEXT, "model": "Checking the Claude API setup"}
 
-# One line under the wait line, never a new error block (spec 4b "Pairing outcomes").
-PAIR_HINTS = {
-    "wrong_code": "That code does not match. Copy it exactly as shown, capitals and digits.",
-    "refused_not_private": (
-        "That came from a group. Pairing works only in a private chat with {bot}. The code is "
-        "used up; a new one is made next time."
-    ),
-    "refused_bot": "That message came from a bot, not from you, so it was refused.",
-    "refused_forwarded": "A forwarded message cannot pair. Send the code as a new message.",
-    "refused_edited": "An edited message cannot pair. Send the code as a new message.",
-    "refused_malformed": "That message could not be read. Send the code as a new message.",
-    "start_without_code": (
-        "You opened the bot without the code. Use the link above, or send /pair and the code."
-    ),
-    "expired": "The code expired after 5 minutes and nothing was paired.",
-    "locked": "The attempts are used up. Run {command} for a new code.",
-}
-
 
 # --- the activity log ---------------------------------------------------------------------------
 # A closed table: no free text from any source, message or model ever enters `john logs`. Rows

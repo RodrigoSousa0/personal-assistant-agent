@@ -125,7 +125,6 @@ RESEARCH_PROVIDER_PREFIX = "pa_research:"
 
 # Written by an erasure itself: the action states the triggers cancel.
 _CANCELLABLE = ("proposed", "awaiting_approval", "ready")
-_UNSENT = (*_CANCELLABLE, "known_not_sent")
 
 # The firing positions. `_AFTER_EVENTS` is the owner-wide sweeps that run after every event; every
 # real event index is below it.

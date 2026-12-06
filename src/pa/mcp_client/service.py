@@ -463,7 +463,7 @@ def _typed(key: str, prop: Mapping[str, Any], value: object) -> object:
     values = prop.get("enum")
     bad = PaError(ErrorCategory.INVALID_INPUT, f"{key} is not a valid value")
     if isinstance(values, list):
-        if value not in values:
+        if not any(value == v and isinstance(value, bool) == isinstance(v, bool) for v in values):
             raise bad
         return value
     if kind == "string":
@@ -482,7 +482,19 @@ def _typed(key: str, prop: Mapping[str, Any], value: object) -> object:
         if kind == "integer" and not float(value).is_integer():
             raise bad
         low, high = prop.get("minimum"), prop.get("maximum")
-        if (low is not None and value < low) or (high is not None and value > high):
-            raise bad
+        if low is not None:
+            if isinstance(low, bool) or not isinstance(low, int | float) or not finite_number(low):
+                raise bad
+            if value < low:
+                raise bad
+        if high is not None:
+            if (
+                isinstance(high, bool)
+                or not isinstance(high, int | float)
+                or not finite_number(high)
+            ):
+                raise bad
+            if value > high:
+                raise bad
         return int(value) if kind == "integer" else value
     raise bad

@@ -31,8 +31,6 @@ from pa.connectors.calendar import (
     CalendarTime,
 )
 
-FAKE_UPDATED = datetime(2026, 10, 20, 9, tzinfo=UTC)
-
 
 def timed(date_time: str, zone: str | None = None) -> CalendarTime:
     return CalendarTime(date_time=date_time, time_zone=zone)
