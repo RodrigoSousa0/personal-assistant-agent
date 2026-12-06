@@ -1823,38 +1823,6 @@
     border-radius: 10px;
   }
 
-  /* -------------------------------------------------------- briefing */
-  .jc-counters {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .jc-counters {
-    gap: 4px 18px;
-  }
-
-  .jc-counter {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font: 400 14px/1.4 var(--font-text);
-    color: var(--ink-muted);
-  }
-
-  .jc-counter b {
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    color: var(--ink);
-  }
-
-  .jc-counter i {
-    width: 6px;
-    height: 6px;
-    border-radius: 2px;
-    background: var(--jc-tone, var(--ink-muted));
-  }
-
   /* Quiet "not available yet" note: one muted sentence, no badge, never a dashed box. */
   .jc-soon {
     display: flex;

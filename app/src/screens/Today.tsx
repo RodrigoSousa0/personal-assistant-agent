@@ -1,29 +1,29 @@
-import { ArrowUp, CalendarDays, ChevronRight, Clock, Eye, Lightbulb, TriangleAlert, type LucideIcon } from "lucide-react"
-import { useState, type CSSProperties, type FormEvent, type ReactNode } from "react"
+import { CalendarDays, ChevronRight, Clock, Eye, Lightbulb, MessageCircle, TriangleAlert, type LucideIcon } from "lucide-react"
+import { useState, type ReactNode } from "react"
 import type { InboxItem, Task, TodayItem } from "@/api/types"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
-import { ApprovalCard } from "@/components/ApprovalCard"
+import { OpenApproval } from "@/components/ApprovalCard"
 import { FocusCard } from "@/components/Focus"
 import { dayMarks, Timeline } from "@/components/Timeline"
 import { TaskActions } from "@/components/TaskActions"
 import { Waiting } from "@/components/Waiting"
-import { AnswerBy, DataView, FollowThrough, PartialNote, SectionTitle, Text, Tip } from "@/components/ui"
+import { AnswerBy, DataView, FollowThrough, PartialNote, SectionTitle, Text } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatDue, formatTime } from "@/lib/format"
 import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
-import { hrefFor } from "@/lib/route"
+import { hrefFor, navigate } from "@/lib/route"
 import { failingSources, needsYou, nextExpiry, pickFocus, taskFor } from "@/lib/today"
 import { useNow } from "@/lib/useNow"
-import { MAX_LINE, useChat } from "@/state/chat"
+import { useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
 
 const SHOWN = 4
 
 /** A glass panel with a heading and its rows: the one section pattern of Today and Tasks. */
-function Panel(props: { id: string; title: string; icon: LucideIcon; count: number; children: ReactNode }) {
+function Panel(props: { id: string; title: string; icon: LucideIcon; count?: number; children: ReactNode }) {
   return (
     <section className="hy-glass hy-glass--card john-panel" aria-labelledby={props.id}>
       <div className="jc-panel-head">
@@ -106,7 +106,7 @@ function ApprovalNeed(props: { approval: InboxItem; open: boolean; onToggle: () 
       ) : null}
       {props.open ? (
         <div className="w-full">
-          <ApprovalCard actionId={props.approval.id} />
+          <OpenApproval actionId={props.approval.id} onClose={props.onToggle} />
         </div>
       ) : features.approvals !== "on" ? (
         <div className="w-full">
@@ -136,50 +136,22 @@ function SourceLine({ name }: { name: string | null }) {
   )
 }
 
-/**
- * The AI input of Today (KokonutUI's input family, our own code): one line to John in the owner's
- * own words, in an elevated field with the model chip and the send button. The label stays visible
- * (it is not the placeholder, which is an example of how to say it), and the waiting note sits
- * inside the same field.
- */
-function QuickAdd() {
+/** Today's way to John: one button to the chat, focused there. The chat is the one place to type. */
+function AskJohn() {
   const { t } = useI18n()
-  const { features } = useFeatures()
   const chat = useChat()
-  const [text, setText] = useState("")
-  const waiting = features.chat !== "on"
-  const note = "quick-add-note"
-  const field = "quick-add-field"
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    if (waiting || text.trim() === "") return
-    if (await chat.send(text, "quick")) setText("")
-  }
   return (
-    <form className="jc-composer" onSubmit={(event) => void submit(event)} aria-label={t("quickAdd")}>
-      <label className="jc-composer__label" htmlFor={field}>
-        {t("quickAddLabel")}
-      </label>
-      <input
-        id={field}
-        className="min-h-11 md:min-h-7"
-        placeholder={t("quickAddPlaceholder")}
-        maxLength={MAX_LINE}
-        autoComplete="off"
-        value={text}
-        disabled={waiting}
-        aria-describedby={waiting ? note : undefined}
-        onChange={(event) => setText(event.target.value)}
-      />
-      <div className="jc-composer__bar">
-        {waiting ? <Waiting feature="chat" id={note} /> : null}
-        <Tip label={t("send")} shortcut="Enter" align="end">
-          <button type="submit" className="hy-btn hy-btn--primary jc-send" disabled={waiting || chat.sending || text.trim() === ""} aria-label={t("send")}>
-            <ArrowUp aria-hidden="true" />
-          </button>
-        </Tip>
-      </div>
-    </form>
+    <button
+      type="button"
+      className="hy-btn min-h-12 w-full justify-start md:w-fit"
+      onClick={() => {
+        chat.requestFocus()
+        navigate(hrefFor("chat"))
+      }}
+    >
+      <MessageCircle aria-hidden="true" />
+      {t("quickAdd")}
+    </button>
   )
 }
 
@@ -248,11 +220,11 @@ export function TodayScreen() {
         const review = (id: string) => setOpenApproval(openApproval === id ? null : id)
 
         const partial = tasks.status === "error" || inbox.status === "error" ? <PartialNote /> : null
-        const quick = <QuickAdd />
+        const quick = <AskJohn />
         const focusCard = <FocusCard focus={focus} waiting={needs.length} onReview={review} reviewing={openApproval} />
         const glance = <Timeline date={data.date} zone={zone} marks={dayMarks(data, tasks.data?.tasks ?? [], inbox.data, now)} />
         const needsPanel = (
-          <Panel id="needs-title" title={t("needsYou")} icon={TriangleAlert} count={listed.length}>
+          <Panel id="needs-title" title={t("needsYou")} icon={TriangleAlert}>
             {listed.length === 0 ? <p className="hy-secondary px-4 pb-4 text-ink-muted">{t(needs.length > 0 ? "needsNothingElse" : "needsNothing")}</p> : null}
             <ul className="hy-list">
               {listed.map((need) =>
@@ -357,22 +329,6 @@ export function TodayScreen() {
               ))}
             </Section>
           ) : null
-        const counters = (
-          <ul className="jc-counters" aria-label={t("countersLabel")} data-testid="counters">
-            <li className="jc-counter" style={{ "--jc-tone": "var(--warning)" } as CSSProperties}>
-              <i aria-hidden="true" />
-              <b>{needs.length}</b> {t("countNeedsYou")}
-            </li>
-            <li className="jc-counter" style={{ "--jc-tone": "var(--info)" } as CSSProperties}>
-              <i aria-hidden="true" />
-              <b>{overdue.length + dueToday.length}</b> {t("countDueToday")}
-            </li>
-            <li className="jc-counter">
-              <i aria-hidden="true" />
-              <b>{calendar.length}</b> {t("countCalendar")}
-            </li>
-          </ul>
-        )
         const day = (
           <>
             {glance}
@@ -385,7 +341,6 @@ export function TodayScreen() {
           return (
             <>
               {partial}
-              {counters}
               <div className="hy-stack min-w-0 gap-3">
                 {focusCard}
                 {quick}
@@ -411,14 +366,13 @@ export function TodayScreen() {
         return (
           <>
             {partial}
-            {counters}
             {focusCard}
             {quick}
-            {glance}
             {needsPanel}
             {overduePanel}
             {duePanel}
             {commandsLine}
+            {glance}
             {calendarPanel}
             {stalePanel}
           </>

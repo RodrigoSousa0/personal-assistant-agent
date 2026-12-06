@@ -1,5 +1,6 @@
 import { Check, ShieldCheck, X } from "lucide-react"
 import { useId, useState } from "react"
+import { createPortal } from "react-dom"
 import { ApiError } from "@/api/client"
 import { approve, approvalCode, deny } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
@@ -7,10 +8,11 @@ import type { ApprovalCardData, CodeAnswer } from "@/api/types"
 import { refreshAll, useResource } from "@/api/useResource"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
+import { useLayout } from "@/lib/layout"
 import { fingerprint } from "@/lib/proof"
 import { useCountdown } from "@/lib/useNow"
 import { CodeStep } from "./CodeStep"
-import { AnswerBy, Details } from "./ui"
+import { AnswerBy, Details, Sheet } from "./ui"
 import { PreviewParts } from "./PreviewParts"
 import { Waiting } from "./Waiting"
 
@@ -198,4 +200,20 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
       )}
     </article>
   )
+}
+
+/** An opened approval: under the words it decides on, or on a phone a full-height sheet, so the
+ * code field and Yes/No get the whole screen instead of a nested card. */
+export function OpenApproval({ actionId, onClose }: { actionId: string; onClose: () => void }) {
+  const { t } = useI18n()
+  const card = <ApprovalCard actionId={actionId} />
+  // Portalled: the animated page above sets a transform, which would pin a fixed sheet to it.
+  return useLayout() === "phone"
+    ? createPortal(
+        <Sheet label={t("decisionTitle")} onClose={onClose} testId="approval-sheet">
+          {card}
+        </Sheet>,
+        document.body,
+      )
+    : card
 }

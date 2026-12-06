@@ -69,10 +69,10 @@ describe("secret shapes are refused before any request", () => {
     expect(secretShaped("/sites list")).toBe(false)
   })
 
-  test("the quick add and the palette take the same path", async () => {
+  test("the chat and the palette take the same path", async () => {
     const { calls } = mockApi({ ...withFeatures(["chat"]), "POST /chat/messages": ok(answers.question) })
-    renderApp("#/today")
-    const field = await screen.findByRole("textbox", { name: "Tell or ask John" })
+    renderApp("#/chat")
+    const field = await screen.findByRole("textbox", { name: "Message John" })
     await waitFor(() => expect(field).toBeEnabled())
     fireEvent.change(field, { target: { value: `sha256:${HEX}` } })
     fireEvent.submit(field.closest("form") as HTMLElement)

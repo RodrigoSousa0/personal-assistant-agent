@@ -291,8 +291,6 @@ export const en = {
   showMore: "Show {n} more",
   showLess: "Show less",
   quickAdd: "Ask John",
-  quickAddLabel: "Tell or ask John",
-  quickAddPlaceholder: "Remind me to call the dentist tomorrow at 18:00",
 
   // approvals and confirmations
   approvalFor: "Approval: {label}",
@@ -448,10 +446,6 @@ export const en = {
   meterCalls: "steps",
   meterTime: "time",
   meterLabel: "{name}: {used} of {cap}",
-  countersLabel: "Today in numbers",
-  countNeedsYou: "needs you",
-  countDueToday: "due today",
-  countCalendar: "on the calendar",
   followThrough: "Follow-through",
   rowPhaseLabel: "Follow-through: {names}",
   decisionTitle: "Waiting for your OK",

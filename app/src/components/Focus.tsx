@@ -10,7 +10,7 @@ import type { Focus } from "@/lib/today"
 import { hrefFor } from "@/lib/route"
 import { useCountdown } from "@/lib/useNow"
 import { useFeatures } from "@/state/features"
-import { ApprovalCard } from "./ApprovalCard"
+import { OpenApproval } from "./ApprovalCard"
 import { TaskActions } from "./TaskActions"
 import { Waiting } from "./Waiting"
 
@@ -128,7 +128,7 @@ export function FocusCard(props: {
                   </button>
                 </div>
                 {/* The card opens here, under the words it decides on, not in a second row below. */}
-                {props.reviewing === focus.approval.id ? <ApprovalCard actionId={focus.approval.id} /> : null}
+                {props.reviewing === focus.approval.id ? <OpenApproval actionId={focus.approval.id} onClose={() => props.onReview(focus.approval.id)} /> : null}
               </div>
             ) : (
               <Waiting feature="approvals" />

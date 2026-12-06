@@ -156,8 +156,9 @@ describe("Needs you", () => {
       expect.stringContaining("Christmas trip"),
       expect.stringContaining("Gmail needs fixing"),
     ])
-    // The count still has all three: the focus card's approval, the suggestion and the source.
-    expect(screen.getByTestId("counters")).toHaveTextContent("3 needs you")
+    // The one count, the headline, has all three: the focus card's approval, the suggestion and the source.
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("3 things need you")
+    expect(screen.queryByTestId("counters")).toBeNull()
   })
 
   test("a second approval stays a row, while the first is in the focus card", async () => {
@@ -180,7 +181,7 @@ describe("Needs you", () => {
     const card = await screen.findByTestId("focus-card")
     expect(screen.queryByText("Approve the old one")).toBeNull()
     expect(card).not.toHaveAttribute("data-focus", "approval")
-    expect(screen.getByTestId("counters")).toHaveTextContent("0 needs you")
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("You are all caught up")
     expect(document.title).toBe("John AI")
   })
 
@@ -196,7 +197,7 @@ describe("Needs you", () => {
     await screen.findByTestId("focus-card")
     // The approval is in the focus card; the nine suggestions are the rows; the count has all ten.
     expect(within(needs()).getAllByRole("listitem")).toHaveLength(9)
-    expect(screen.getByTestId("counters")).toHaveTextContent("10 needs you")
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("10 things need you")
   })
 
   test("an approval is never dropped by a long list of proposals in the digest", async () => {
