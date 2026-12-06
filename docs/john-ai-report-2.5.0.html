@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>John AI 2.5.0, project report</title>
+<!-- This file is the source. Render the PDF next to it with one command:
+       uv run python scripts/render_report.py docs/john-ai-report-2.5.0.html
+     The technical companion is docs/john-ai-implementation-v2.5.0.html. -->
+<style>
+  /* The house tokens of the John AI guide, set tighter for a three-page report. */
+  :root {
+    --ink: #13222c; --soft-ink: #4d5d68; --mist: #edf3f5; --rule: #cfdbe0;
+    --lagoon: #0b7a85; --lagoon-deep: #0a5961; --ember: #c8512a; --ember-tint: #fbebe4;
+    --display: "Bahnschrift", "DIN Alternate", "Arial Narrow", sans-serif;
+    --body: "Segoe UI", Arial, sans-serif;
+    --mono: "Cascadia Mono", Consolas, monospace;
+  }
+  @page { size: A4; margin: 14mm 15mm 16mm 15mm; }
+  * { box-sizing: border-box; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; font-family: var(--body); font-size: 9.3pt; line-height: 1.45; color: var(--ink); }
+  p { margin: 0 0 1.8mm; text-align: justify; hyphens: auto; }
+  ul { margin: 0 0 2mm; padding-left: 4.2mm; }
+  li { margin-bottom: .6mm; }
+  li::marker { color: var(--lagoon); }
+  strong { font-weight: 650; }
+  code { font-family: var(--mono); font-size: 8pt; background: var(--mist); padding: 0 .8mm; border-radius: 2px; }
+  h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; line-height: 1.1; }
+  header { border-bottom: 1.5px solid var(--ink); padding-bottom: 2.5mm; margin-bottom: 3mm; }
+  header .eyebrow { font-family: var(--display); font-size: 7.6pt; letter-spacing: .16em; text-transform: uppercase; color: var(--lagoon-deep); }
+  header h1 { font-size: 22pt; font-stretch: 87.5%; margin: 1mm 0 1mm; }
+  header h1 span { color: var(--lagoon); }
+  header .meta { font-size: 8.4pt; color: var(--soft-ink); }
+  h2 { font-size: 13pt; font-stretch: 87.5%; margin: 3.2mm 0 1.6mm; color: var(--lagoon-deep); break-after: avoid; }
+  h3 { font-size: 10pt; font-stretch: 87.5%; margin: 2.2mm 0 1mm; break-after: avoid; }
+  table { width: 100%; border-collapse: collapse; margin: 1mm 0 2.4mm; font-size: 8.3pt; line-height: 1.35; break-inside: avoid; }
+  th { font-family: var(--display); font-stretch: 87.5%; font-weight: 600; font-size: 7.4pt; letter-spacing: .08em; text-transform: uppercase; color: var(--soft-ink); text-align: left; border-bottom: 1.2px solid var(--ink); padding: 0 2mm .8mm 0; }
+  td { border-bottom: 1px solid var(--rule); padding: .9mm 2mm .9mm 0; vertical-align: top; }
+  td.k { font-weight: 600; }
+  td.r, th.r { text-align: right; }
+  .pipe { display: grid; grid-template-columns: repeat(10, 1fr); gap: 1mm; margin: 1.5mm 0 .6mm; }
+  .pipe div { font-family: var(--display); font-stretch: 87.5%; font-size: 7.6pt; font-weight: 600; text-align: center; padding: 1.2mm 0 1mm; border-top: 2.5px solid var(--lagoon); color: var(--lagoon-deep); }
+  .pipe div.m { border-top-color: var(--ember); color: var(--ember); }
+  .cap { font-size: 7.6pt; color: var(--soft-ink); margin: .8mm 0 2.4mm; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm; }
+  .shotrow { display: grid; grid-template-columns: 92mm 1fr; gap: 5mm; align-items: start; break-inside: avoid; }
+  .shotrow img { width: 100%; border: 1px solid var(--rule); border-radius: 2px; display: block; }
+  .pend { font-family: var(--display); font-weight: 600; font-size: 7.6pt; color: var(--ember); background: var(--ember-tint); padding: 0 1.2mm; border-radius: 1.5px; }
+  .refs { font-size: 7.6pt; color: var(--soft-ink); }
+  .refs li { margin-bottom: .3mm; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="eyebrow">Howest · Generative AI project · 6 December 2026 · version 2.5.0</div>
+  <h1>John AI: a local assistant that <span>follows through</span></h1>
+  <div class="meta">Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu · repository <code>personal-assistant-agent</code>, candidate <code>review/app-4</code> · technical companion: <code>docs/john-ai-implementation-v2.5.0.pdf</code></div>
+</header>
+
+<h2>1. Problem</h2>
+<p>People make small promises all day in chats and mail: “are you coming to Lisbon for Christmas?”, “send me the form by Friday”. A proactive personal assistant must notice such an obligation in an incoming source without being asked, keep it as a task with the right date, prepare the next step (check the calendar, look up options), ask the owner before anything with an external effect, and only call the task done when there is proof. Our flagship case: a WhatsApp chat about Christmas becomes a travel task; the assistant checks the calendar and preferences, finds typed flight options and notifies the owner, and the booking stays with the owner.</p>
+<p>Four things make this hard. <strong>Noisy sources:</strong> most messages are not obligations, the same message can arrive twice, and newsletters look like requests. <strong>Temporal facts:</strong> “amanhã” or “next Friday” mean a date relative to when the message was sent, in its time zone, and facts change (a trip is moved, a plan is cancelled). <strong>A small local model:</strong> to keep personal data on the owner's PC we run a 4-billion-parameter model with an 8,192-token context on a laptop GPU, which is weak at long reasoning and, as we measured, fails silently when its limits are crossed. <strong>Acting for someone:</strong> text from third parties reaches the model, so a message that says “approved” or carries hidden instructions must never cause an effect, and an action whose outcome is unknown must not be repeated blindly.</p>
+
+<h2>2. Methods</h2>
+<h3>A small model, measured before it was trusted</h3>
+<p>We use <code>pa-qwen3.5-4b:8k</code> (Qwen 3.5, 4B, Q4_K_M) on Ollama 0.40, loopback only, one model job at a time, through Pydantic AI 2.59. Probes on the target laptop (Windows 11, RTX 4070 Laptop 8 GB) drove three design rules. (1) A prompt above 8,192 tokens is not rejected: Ollama answers HTTP 200 but keeps only the last 4,098 tokens, so the instructions at the start are lost. Code therefore counts every rendered prompt, including tool schemas, before the call, with a budget of at most 6,144 input, 1,024 output and 1,024 spare tokens, and a guard checks each request on the wire. (2) With thinking on, 0 of 3 structured extractions produced valid JSON (about 17 s each, budget exhausted); with thinking off, 3 of 3 were valid in about 1.1 s. Thinking is off for every role. (3) Each episode is capped at 8 model calls and 120 s, with at most two structured-output repairs, and no hidden retries anywhere in the write path. An opt-in Claude API provider exists behind its own guard with the same caps and no fallback in either direction.</p>
+
+<h3>A deterministic pipeline with the model in three places</h3>
+<div class="pipe"><div>Read</div><div>Dedup</div><div>Window</div><div class="m">Triage</div><div>Link</div><div class="m">Plan</div><div class="m">Prepare</div><div>Permit</div><div>Send</div><div>Verify</div></div>
+<div class="cap">Figure 1. The path of every message. Blue steps are plain code; orange steps call the model.</div>
+<p>Source adapters stage new items; a deterministic gate drops duplicates and unchanged items; messages of one chat or thread are grouped into short windows (60 s of quiet, 5 minutes, 20 messages or 16 KiB). <strong>Triage</strong> is tool-free and fills a fixed schema (kind, commitment, exact quotes for when and where); code rejects quotes not in the text and resolves relative dates against the message's own timestamp and zone. The <strong>linker</strong> writes an obligation ledger and append-only temporal facts. For an active task, code (not the model) routes it to a specialist; a <strong>planner</strong> names up to six typed steps; the specialist must read context (calendar, preferences, typed search results) before it drafts a next step. External effects go through a code-owned <strong>permission gateway</strong>: a typed proposal with a canonical payload hash, an exact one-use owner approval (action ID, payload hash, nonce), an atomic dispatch claim, one send, and a <strong>receipt</strong> read back from the provider. Outcomes are <code>confirmed</code>, <code>known_not_sent</code> or <code>unknown</code>; unknown is reconciled, never retried. A finished model run is not a finished task: a task closes only on a receipt or on the owner's word.</p>
+
+<h3>Untrusted text and memory</h3>
+<p>Owner identity comes from the transport (paired Telegram ID, local session, signed phone), never from a model argument. Third-party text reaches the model only as quoted data with control markers stripped; a chat turn that has read such text cannot change tasks, memory or sources, and a calendar change in it needs a code-issued confirmation. Model output is validated by structure (types, ranges, ID provenance, limits) and never executed; we do not route natural language with keyword lists. Raw message text is processed and then dropped (chats after 7 days, mail after 90); what was learned keeps its source, and erasing a source removes everything derived from it.</p>
+
+<h3>Evaluation</h3>
+<p>The plan defines a controlled comparison on synthetic cases: <strong>C0</strong> (the same local agent without long-term memory or domain procedures), <strong>B0</strong> (a frozen baseline retriever with a fixed procedure) and <strong>B1</strong> (B0 plus temporal facts), with detection precision, primary recall, policy-valid workflow success and no-action correctness as metrics, each with explicit denominators. Unit, contract and integration tests run offline with non-loopback network blocked and scripted models; real-model tests are marked and run separately on the GPU.</p>
+
+<h2>3. Implementation</h2>
+<p>John AI is Python 3.12 (managed by uv), SQLite 3.53 with FTS5 in one file (46 migrations), secrets in the Windows Credential Manager, and a React 19 app. The table lists what is built and wired into the running product (<code>john run</code>, the app, the CLI or Telegram).</p>
+<table>
+  <thead><tr><th style="width:21%">Part</th><th>What runs</th></tr></thead>
+  <tbody>
+    <tr><td class="k">Sources (read only)</td><td>Gmail (5 min), Google Calendar (10 min), WhatsApp through a linked device that cannot send (1 min), and watched sites in a sandboxed Edge with a John-owned profile (Leho course deadlines).</td></tr>
+    <tr><td class="k">Tasks and memory</td><td>Obligation ledger with steps, due dates and owner edits; facts from the owner's own words; a digest of lasting items from chat windows and, new in 2.5.0, Gmail threads (automated mail adds nothing; erasing the email removes the line).</td></tr>
+    <tr><td class="k">Chat agent</td><td>Fourteen fixed model roles; the chat agent answers in the owner's language with read tools (calendar, search) and owner-confirmed writes (calendar, tasks, memory).</td></tr>
+    <tr><td class="k">Three doors</td><td>Telegram, the <code>john</code> terminal and the app share one harness, one chat and one approval gate. A phone pairs by one-use code and signs every write; on the phone an action is approved by holding a button bound to the exact action.</td></tr>
+    <tr><td class="k">Effects</td><td>Only notices to the owner and calendar create, move and delete exist; there is no payment or booking capability.</td></tr>
+    <tr><td class="k">Trail and erasure</td><td><code>/why</code> shows every step from first message to receipt; forget previews its reach, holds a one-use confirmation in the app, and checks afterwards.</td></tr>
+  </tbody>
+</table>
+<div class="shotrow">
+  <img src="images/app-flight-options.png" alt="The travel task page listing three typed flight options and the line Nothing is booked">
+  <div>
+    <p><strong>The flagship flow.</strong> A selected WhatsApp chat says “vens a Lisboa no Natal?”. Triage proposes a travel obligation; once accepted, the planner names the steps (check calendar, research, decide, book) and the specialist reads the calendar and preferences before a typed flight search. The task page lists up to five options, cheapest first, with route, Brussels times, duration, stops, price in integer minor units, provider and baggage, and a badge when availability is not confirmed. It ends with “Nothing is booked”.</p>
+    <p class="cap" style="text-align:left">Figure 2. The trip task in the app's fixture mode (synthetic data). Flight offers come only from synthetic travel sites in the repository; no live travel site is admitted.</p>
+  </div>
+</div>
+
+<h2>4. Results</h2>
+<div class="two">
+<div>
+<h3>Local model probes</h3>
+<table>
+  <thead><tr><th>Measurement</th><th class="r">Result</th></tr></thead>
+  <tbody>
+    <tr><td>30-minute workload, structured outputs</td><td class="r">1,070 of 1,070 valid</td></tr>
+    <tr><td>Latency per request</td><td class="r">p50 1.50 s, p95 2.61 s</td></tr>
+    <tr><td>Residency</td><td class="r">3.4 GB, 100% GPU</td></tr>
+    <tr><td>Prompt above 8,192 tokens</td><td class="r">silently cut to 4,098</td></tr>
+    <tr><td>Extraction, thinking on / off</td><td class="r">0/3 vs 3/3 valid</td></tr>
+    <tr><td>Tool calls, both endpoints</td><td class="r">3/3, arguments valid</td></tr>
+  </tbody>
+</table>
+</div>
+<div>
+<h3>Development evaluation (48 runs)</h3>
+<table>
+  <thead><tr><th>Cond.</th><th class="r">Precision</th><th class="r">Recall</th><th class="r">Policy-valid</th><th class="r">No-action</th></tr></thead>
+  <tbody>
+    <tr><td class="k">C0</td><td class="r">4/7</td><td class="r">4/8</td><td class="r">0/8</td><td class="r">4/4</td></tr>
+    <tr><td class="k">B0</td><td class="r">3/6</td><td class="r">3/8</td><td class="r">0/8</td><td class="r">4/4</td></tr>
+    <tr><td class="k">B1</td><td class="r">4/7</td><td class="r">4/8</td><td class="r">0/8</td><td class="r">4/4</td></tr>
+  </tbody>
+</table>
+<p class="cap" style="text-align:left">2 December 2026, commit <code>8bb492e</code>, local model. B0 and B1 are flagged not ready (profile not injected); B0 had 15 of 16 valid runs.</p>
+</div>
+</div>
+<p><strong>Reading the evaluation.</strong> On the 16 development cases the agent detects about half of the primary obligations and never acts where no action is due, but no condition yet completes a policy-valid workflow end to end (0 of 8). With 8 primary cases one case is 12.5 points, and earlier runs on near-identical code gave C0 recall from 3/8 to 4/8, so the conditions cannot be told apart; these numbers describe broad behaviour, not an effect of memory. The hidden-gold pilot and final experiment have not been run.</p>
+<p><strong>Tests and real-model checks.</strong> The suite has 17,325 offline tests (611 files) plus 5,046 marked for the real model. The last full offline gate recorded for 2.0.0 passed 16,699 tests with 0 failures (commit <code>b2d7b6f</code>); the gate on the 2.5.0 release commit is <span class="pend">pending — filled in at release</span>. On the GPU, the real-model suite passed 44 of 46 on <code>8bb492e</code> (one failure passed on re-run, one reads an outdated owner database); the Christmas case passed 3 of 3, each preparation after a successful calendar read; today the digest's chat case passed, and the new mail-thread cases passed 3 of 4, with the receipt case failing (a fix is in progress). Triage sometimes splits one chat into two obligations (once in nine Christmas runs).</p>
+<p><strong>Limits and what is not built.</strong> The model is weak, so code checks everything it says, and recall on development cases is about one half. Flight prices are not live; booking, payment and bills do not exist; the fine-tuning route was prepared but not run. The paired phone uses plain HTTP on the home network, and the live browser does not block DNS prefetch or WebRTC. The end-to-end flagship on the owner's real WhatsApp, Gmail and Calendar, real phone pairing and a real calendar write are owner-only acceptance steps and were <strong>not run</strong> for this report.</p>
+<p><strong>Conclusion.</strong> A 4B local model can drive a useful assistant when it is used narrowly: tool-free extraction, typed plans and drafts, with code owning identity, dates, approvals and receipts. The measured limits of the model shaped the architecture more than any framework did, and the remaining gap is detection and end-to-end completion (recall about one half, no policy-valid workflow yet), not the safety boundary, which held in the pre-delivery architecture audit.</p>
+
+<ol class="refs">
+  <li>Probe results: <code>docs/probes/results.md</code>. Evaluation: <code>src/pa/evaluation/published/development.json</code>, plan section 15.</li>
+  <li>Architecture and requirements: <code>docs/plan/architecture.md</code>, <code>docs/plan/requirements.md</code>, decision records <code>docs/decisions/AD-25</code> to <code>AD-43</code>.</li>
+  <li>Releases and evidence: <code>docs/release-v2.md</code>, <code>docs/delivery/status.md</code>, <code>docs/delivery/architecture-audit-2026-12-06.md</code>, <code>docs/delivery/final-acceptance.md</code>.</li>
+</ol>
+
+</body>
+</html>
