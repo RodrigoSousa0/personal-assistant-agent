@@ -50,7 +50,7 @@ from pa.ops.deletion_manifest import (
     reapply_deletions,
     reconcile_manifest,
 )
-from pa.ops.secrets import SERVICE_NAME, SecretStore
+from pa.ops.secrets import SERVICE_NAME, SecretStore, service_name_for
 from pa.skills.registry import SkillRegistry
 
 OWNER = OwnerId("owner_a")
@@ -1043,3 +1043,20 @@ def test_a_forget_made_inside_a_batch_is_refused_at_once(
         manifest.record_event_erased(OWNER, CONN, "late", "1", NOW)
         assert manifest.is_forgotten(OWNER, CONN, "late", "1")
         assert manifest.is_object_forgotten(OWNER, CONN, "late")
+
+
+def test_the_high_water_mark_is_per_keyring_namespace(
+    store: Store, manifest_path: Path, keyring: MemoryBackend, tmp_path: Path
+) -> None:
+    """A dev instance sharing the keyring with a personal one must not meet its mark."""
+    event = add(store, "msg-1", "synthetic text one")
+    erase_event_body(store, ctx(), event.event_id)  # the fixture's store wrote a mark
+    dev_manifest = tmp_path / "dev" / "deletion-manifest.jsonl"
+    dev_store = SecretStore(keyring, service_name_for(tmp_path / "dev"))
+
+    with pytest.raises(PaError):  # the bug: one shared namespace met the other's mark
+        open_deletion_manifest(dev_manifest, SecretStore(keyring))
+    fresh = open_deletion_manifest(dev_manifest, dev_store)
+
+    assert fresh.highest_sequence == 0  # nothing recorded yet in its own namespace
+    assert not fresh.has_event(OWNER, CONN, "msg-1", "1")

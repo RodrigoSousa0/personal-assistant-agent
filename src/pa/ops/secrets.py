@@ -9,12 +9,16 @@ into exceptions; backend errors are replaced by a typed error that names the exc
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import secrets
 import sys
+from pathlib import Path
 from typing import Protocol, cast
 
+from pa.core.models import RuntimeMode
 from pa.core.results import ErrorCategory, PaError
+from pa.ops.config import Settings, default_data_dir
 
 SERVICE_NAME = "personal-assistant-agent"
 CHECK_NAME = "pa-round-trip-check"
@@ -30,31 +34,49 @@ class SecretBackend(Protocol):
     def delete_password(self, service: str, username: str) -> None: ...
 
 
+def service_name_for(data_dir: Path, mode: RuntimeMode = RuntimeMode.PERSONAL) -> str:
+    """The keyring namespace of one instance, derived from its data directory and mode.
+
+    The personal install (personal mode, default data directory) keeps the original name, so its
+    stored secrets need no migration. Any other instance (fixture or demo mode, or a dev folder)
+    gets the name plus a short hash of its resolved path and mode, so it neither reads nor
+    overwrites the personal secrets and two instances can coexist. The path is case-folded
+    because Windows paths are case-insensitive.
+    """
+    resolved = data_dir.resolve()
+    if mode is RuntimeMode.PERSONAL and resolved == default_data_dir().resolve():
+        return SERVICE_NAME
+    key = f"{mode}|{str(resolved).casefold()}"
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+    return f"{SERVICE_NAME}-{digest}"
+
+
 class SecretStore:
-    def __init__(self, backend: SecretBackend) -> None:
+    def __init__(self, backend: SecretBackend, service: str = SERVICE_NAME) -> None:
         self._backend = backend
+        self._service = service
 
     def __repr__(self) -> str:
-        return f"SecretStore(service={SERVICE_NAME!r}, backend={type(self._backend).__name__})"
+        return f"SecretStore(service={self._service!r}, backend={type(self._backend).__name__})"
 
     def get(self, name: str) -> str | None:
         self._require_name(name)
         try:
-            return self._backend.get_password(SERVICE_NAME, name)
+            return self._backend.get_password(self._service, name)
         except Exception as exc:  # backend failures are untyped; never surface their text
             raise _backend_failure("read", exc) from None
 
     def set(self, name: str, value: str) -> None:
         self._require_name(name)
         try:
-            self._backend.set_password(SERVICE_NAME, name, value)
+            self._backend.set_password(self._service, name, value)
         except Exception as exc:
             raise _backend_failure("write", exc) from None
 
     def delete(self, name: str) -> None:
         self._require_name(name)
         try:
-            self._backend.delete_password(SERVICE_NAME, name)
+            self._backend.delete_password(self._service, name)
         except Exception as exc:
             raise _backend_failure("delete", exc) from None
 
@@ -121,7 +143,11 @@ def _new_winvault_backend() -> SecretBackend:
 
 
 def open_windows_secret_store() -> SecretStore:
-    """The runtime secret store: WinVaultKeyring on Windows, otherwise a typed refusal."""
+    """The runtime secret store: WinVaultKeyring on Windows, otherwise a typed refusal.
+
+    The namespace follows the instance's data directory and mode (`PA_DATA_DIR`, `PA_MODE`, as
+    `Settings` reads them), so every caller, with or without a `Settings` in hand, lands in the
+    same one."""
     if _platform() != "win32":
         raise PaError(
             ErrorCategory.SOURCE_UNAVAILABLE,
@@ -133,4 +159,5 @@ def open_windows_secret_store() -> SecretStore:
             ErrorCategory.SOURCE_UNAVAILABLE,
             "Windows Credential Manager backend is not viable (is pywin32 installed?)",
         )
-    return SecretStore(backend)
+    settings = Settings()
+    return SecretStore(backend, service_name_for(settings.data_dir, settings.mode))
