@@ -161,8 +161,9 @@ class SetupPorts(Protocol):
     # settings
     def settings_view(self) -> dict[str, object]: ...
     def set_home_airport(self, code: str) -> str: ...
-    def set_provider(self, provider: str) -> str: ...
+    def set_provider(self, provider: str) -> bool: ...
     def hosted_disclosure(self) -> list[str]: ...
+    def restart(self) -> None: ...
 
     # sources
     def recheck_mail(self, emit: Emit) -> dict[str, object]: ...
@@ -664,6 +665,11 @@ def _ok(body: Mapping[str, object]) -> Response:
     return json_response(200, json_document({"schema": 1, **body}))
 
 
+def _word(provider: object) -> str:
+    """The contract's word for a `PA_MODEL_PROVIDER` value."""
+    return "anthropic" if provider == HOSTED_PROVIDER else "local"
+
+
 def _flag(body: Mapping[str, object], name: str) -> bool | None:
     """An optional boolean field: its value, False when absent, None when it is not a boolean."""
     value = body.get(name, False)
@@ -990,11 +996,15 @@ def setup_routes(
         disclosure = await call(ports.hosted_disclosure)
         if isinstance(disclosure, Response):
             return disclosure
-        provider = current.get("provider")
+        saved, active = _word(current.get("provider")), _word(current.get("active_provider"))
         return _ok(
             {
                 "home_airport": current.get("home_airport"),
-                "provider": "anthropic" if provider == HOSTED_PROVIDER else "local",
+                "provider": saved,
+                "active_provider": active,
+                "restart_needed": saved != active,
+                "model": current.get("model"),
+                "claude_key_stored": current.get("claude_key_stored") is True,
                 "hosted_disclosure": "\n\n".join(disclosure),
             }
         )
@@ -1021,23 +1031,51 @@ def setup_routes(
             done = await call(lambda: ports.set_home_airport(airport))
             if isinstance(done, Response):
                 return done
+        restart = False
         if provider == "local":  # back to the local model only narrows: no code
             done = await call(lambda: ports.set_provider(LOCAL_PROVIDER))
             if isinstance(done, Response):
                 return done
+            restart = bool(done)
         if provider != HOSTED_PROVIDER:
-            return _ok({"saved": True})
+            return _ok({"saved": True, "restart_needed": restart})
+        current = await call(ports.settings_view)
+        if isinstance(current, Response):
+            return current
+        if current.get("claude_key_stored") is not True:
+            return error_response(409, "claude_key_first")
         disclosure = await call(ports.hosted_disclosure)
         if isinstance(disclosure, Response):
             return disclosure
         preview = [fixed_part(paragraph + " ") for paragraph in disclosure]
         preview.append(fixed_part("Switch John AI's model to the Claude API."))
-        return hold(
-            "model_provider",
-            {"provider": HOSTED_PROVIDER},
-            preview,
-            lambda: ports.set_provider(HOSTED_PROVIDER),
-        )
+
+        def switch() -> str:
+            # A running turn keeps its model: the switch takes effect at the restart (AD-34).
+            if ports.set_provider(HOSTED_PROVIDER):
+                return "Saved. Restart John AI to use the Claude API."
+            return "Saved. John AI already uses the Claude API."
+
+        return hold("model_provider", {"provider": HOSTED_PROVIDER}, preview, switch)
+
+    async def restart(request: Request) -> Response:
+        started = await posted(request)
+        if isinstance(started, Response):
+            return started
+        if not confirmable:
+            return error_response(503, "no_confirmations")
+        preview = [
+            fixed_part(
+                "Restart John AI now. Work in progress gets its grace period, then John AI stops "
+                "and starts again with the saved settings. This app stays signed in."
+            )
+        ]
+
+        def apply() -> str:
+            ports.restart()
+            return "John AI is restarting."
+
+        return hold("restart", {}, preview, apply)
 
     # --- sources ---
 
@@ -1211,6 +1249,7 @@ def setup_routes(
         Route(f"{p}/update", update_check, methods=["GET"]),
         Route(f"{p}/update", update, methods=["POST"]),
         Route(f"{p}/memory/export", memory_export, methods=["GET"]),
+        Route(f"{p}/restart", restart, methods=["POST"]),
     ]
 
 

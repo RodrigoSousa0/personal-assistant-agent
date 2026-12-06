@@ -186,6 +186,8 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
         "John AI did not do that. The terminal command says why.",
         "setup_failed",
     ),
+    # The switch to the Claude API needs its key first (AD-34); the app keys on `setup_failed`.
+    "claude_key_first": ("permission_denied", "Add your Claude key first.", "setup_failed"),
     "use_setup_route": (
         "invalid_input",
         "That step has its own place in Setup.",

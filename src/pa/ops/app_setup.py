@@ -12,6 +12,7 @@ code-written text.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -136,6 +137,7 @@ class AppSetup:
     desk: ConfirmationDesk | None = None
     service_host: ServiceHost | None = None
     install_host: InstallHost | None = None
+    restarter: Callable[[], None] | None = None  # the supervisor's `request_restart`
 
     # --- onboarding and checks ---
 
@@ -217,7 +219,6 @@ class AppSetup:
             render_qr=lambda payload: show_qr(payload.decode("utf-8", "replace")),
         )
 
-    @staticmethod
     @staticmethod
     def _chat(row: ChatRow) -> dict[str, object]:
         return {
@@ -417,12 +418,23 @@ class AppSetup:
 
     # --- settings ---
 
+    def _saved_provider(self) -> str:
+        """The provider the next start will read: the process environment wins over `.env`."""
+        saved = os.environ.get(PROVIDER_KEY) or _env_value(self.env_path, PROVIDER_KEY)
+        return saved or self.settings.model_provider.value
+
     def settings_view(self) -> dict[str, object]:
         from pa.ops.onboard import home_airport
 
+        active = self.settings.model_provider
+        hosted = active is ModelProvider.ANTHROPIC
         return {
             "home_airport": home_airport(self.settings),
-            "provider": self.settings.model_provider.value,
+            "provider": self._saved_provider(),
+            "active_provider": active.value,
+            "model": self.settings.claude_model if hosted else self.settings.agent_model,
+            "claude_key_stored": self.secrets is not None
+            and bool(self.secrets.get(HOSTED_KEY_NAME)),
         }
 
     def set_home_airport(self, code: str) -> str:
@@ -440,10 +452,25 @@ class AppSetup:
         ).set_departure_airport(self.ctx, code)
         return f"Home airport saved: {code}."
 
-    def set_provider(self, provider: str) -> str:
+    def set_provider(self, provider: str) -> bool:
+        """Save the provider for the next start; True when that differs from the running one (a
+        restart makes it take effect). Never a live swap or a fallback (AD-34)."""
         chosen = ModelProvider(provider)
+        pinned = os.environ.get(PROVIDER_KEY)
+        if pinned is not None and pinned != chosen.value:
+            # The process environment wins over `.env`: saving there would change nothing.
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "PA_MODEL_PROVIDER is set outside .env")
+        if chosen is ModelProvider.ANTHROPIC and not (
+            self.secrets is not None and self.secrets.get(HOSTED_KEY_NAME)
+        ):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "add your Claude key first")
         write_env_value(self.env_path, PROVIDER_KEY, chosen.value)
-        return "Saved. Restart John AI (john run) to use it."
+        return chosen is not self.settings.model_provider
+
+    def restart(self) -> None:
+        if self.restarter is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "this process cannot restart itself")
+        self.restarter()
 
     def hosted_disclosure(self) -> list[str]:
         from pa.ops.onboard import claude_disclosure

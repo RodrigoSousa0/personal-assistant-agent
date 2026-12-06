@@ -19,7 +19,7 @@ from pa.channel.telegram import BINDING_KEY, TOKEN_KEY, TelegramBinding, Telegra
 from pa.core.models import ConnectionState
 from pa.core.results import ErrorCategory, PaError
 from pa.mcp_client.registry import secret_key
-from pa.memory.notes import OwnerNotes
+from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.ops.app_setup import AppSetup, write_env_value
 from pa.ops.config import HOSTED_KEY_NAME
 from pa.ops.secrets import SecretStore
@@ -117,13 +117,50 @@ def test_the_provider_line_is_replaced_or_added_and_other_lines_kept_byte_for_by
     assert other.read_bytes() == b"PA_RUN_OWNER=owner\nPA_MODEL_PROVIDER=ollama\n"
 
 
-def test_set_provider_writes_the_settings_file_and_asks_for_a_restart(prig: PRig) -> None:
-    assert "Restart" in prig.ports.set_provider("anthropic")
+def test_set_provider_writes_the_settings_file_and_says_a_restart_is_needed(
+    prig: PRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PA_MODEL_PROVIDER", raising=False)
+    view = prig.ports.settings_view()
+    assert view["claude_key_stored"] is False
+    assert (view["provider"], view["active_provider"]) == ("ollama", "ollama")
+    assert view["model"] == prig.ports.settings.agent_model
+    with pytest.raises(PaError) as no_key:  # the hosted model needs its key first (AD-34)
+        prig.ports.set_provider("anthropic")
+    assert no_key.value.category is ErrorCategory.PERMISSION_DENIED
+    assert not prig.env.exists()
+
+    prig.ports.store_secret("claude_key", KEY)
+    assert prig.ports.set_provider("anthropic") is True  # differs from the running provider
     assert prig.env.read_text(encoding="utf-8") == "PA_MODEL_PROVIDER=anthropic\n"
+    view = prig.ports.settings_view()
+    assert (view["provider"], view["active_provider"]) == ("anthropic", "ollama")
+    assert view["claude_key_stored"] is True and KEY not in str(view)
+    assert prig.ports.set_provider("ollama") is False  # back to what runs: nothing to restart
     with pytest.raises(ValueError):
         prig.ports.set_provider("elsewhere")
-    assert prig.ports.settings_view()["provider"] == "ollama"  # the running value until restart
     assert prig.ports.hosted_disclosure()  # the AD-34 words, from the onboarding section
+
+
+def test_a_provider_pinned_in_the_process_environment_is_not_saved_over(
+    prig: PRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prig.ports.store_secret("claude_key", KEY)
+    monkeypatch.setenv("PA_MODEL_PROVIDER", "ollama")
+    with pytest.raises(PaError) as pinned:  # `.env` would lose to the environment at restart
+        prig.ports.set_provider("anthropic")
+    assert pinned.value.category is ErrorCategory.PERMISSION_DENIED
+    assert not prig.env.exists()
+
+
+def test_restart_calls_the_supervisor_or_refuses_without_one(prig: PRig) -> None:
+    with pytest.raises(PaError) as refused:
+        prig.ports.restart()
+    assert refused.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    asked: list[bool] = []
+    prig.ports.restarter = lambda: asked.append(True)
+    prig.ports.restart()
+    assert asked == [True]
 
 
 # --- Telegram pairing ---------------------------------------------------------------------------
@@ -208,7 +245,13 @@ def test_service_status_and_uninstall_read_the_fake_scheduler_only(
 
 
 def test_the_memory_export_is_the_cli_markdown(prig: PRig) -> None:
-    OwnerNotes(prig.base.store, prig.base.clock).add(prig.base.confirm.ctx, "Likes green tea")
+    OwnerNotes(prig.base.store, prig.base.clock).save(
+        prig.base.confirm.ctx,
+        kind=NoteKind.NOTE,
+        text="Likes green tea",
+        source=NoteSource.OWNER_STATED,
+        turn_id="turn_seed",
+    )
     text = prig.ports.memory_export()
     assert text.startswith("# John AI memory export")
     assert "Likes green tea" in text

@@ -57,6 +57,8 @@ class FakePorts:
     bound_other: bool = False
     available: str | None = "b2c3d4e"
     desk_item: tuple[str, str] = ("cnf_x", "disconnect:gmail")
+    provider: str = "ollama"  # the saved one; the running one stays `ollama`
+    claude_key: bool = True
 
     def _note(self, name: str, *args: Any) -> None:
         self.calls.append((name, args))
@@ -152,15 +154,25 @@ class FakePorts:
 
     def settings_view(self) -> dict[str, object]:
         self._note("settings_view")
-        return {"home_airport": "BRU", "provider": "ollama"}
+        return {
+            "home_airport": "BRU",
+            "provider": self.provider,
+            "active_provider": "ollama",
+            "model": "pa-qwen3.5-4b:8k",
+            "claude_key_stored": self.claude_key,
+        }
 
     def set_home_airport(self, code: str) -> str:
         self._note("set_home_airport", code)
         return "saved"
 
-    def set_provider(self, provider: str) -> str:
+    def set_provider(self, provider: str) -> bool:
         self._note("set_provider", provider)
-        return "saved"
+        self.provider = provider
+        return provider != "ollama"
+
+    def restart(self) -> None:
+        self._note("restart")
 
     def hosted_disclosure(self) -> list[str]:
         return ["Every prompt is sent to the hosted model.", "Set a spend limit."]
@@ -350,6 +362,7 @@ POST_ROUTES = [
     "backup",
     "backup/verify",
     "update",
+    "restart",
 ]
 
 
@@ -385,6 +398,7 @@ def test_the_route_table_is_the_contract_plus_the_onboarding_run(srig: SRig) -> 
         ("update", "GET"),
         ("update", "POST"),
         ("memory/export", "GET"),
+        ("restart", "POST"),  # the provider switch's restart (AD-34: no live swap)
     }
 
 
@@ -498,6 +512,7 @@ def _confirmed_cases() -> list[tuple[str, dict[str, Any], str]]:
         ("telegram/pairing/ABC234", {"replace": False}, "telegram_approve"),
         (f"whatsapp/chats/{CHAT_REF}", {"excluded": True, "forget": True}, "whatsapp_erase"),
         ("sources/gmail/disconnect", {"remove_google_signin": True}, "disconnect_and_sign_out"),
+        ("restart", {}, "restart"),
     ]
 
 
@@ -568,19 +583,53 @@ def test_settings_read_save_and_the_hosted_switch_with_its_disclosure(srig: SRig
         "schema": 1,
         "home_airport": "BRU",
         "provider": "local",
+        "active_provider": "local",
+        "restart_needed": False,
+        "model": "pa-qwen3.5-4b:8k",
+        "claude_key_stored": True,
         "hosted_disclosure": "Every prompt is sent to the hosted model.\n\nSet a spend limit.",
     }
     switched = client.post(f"{S}/settings", json={"provider": "anthropic", "home_airport": "lis"})
     assert switched.status_code == 202
     assert srig.ports.called("set_home_airport") == [("LIS",)]  # saved at once
     assert srig.ports.called("set_provider") == []  # held
-    text = "".join(p["text"] for p in card(client, switched.json()["confirmation_id"])["preview"])
+    item_id = switched.json()["confirmation_id"]
+    text = "".join(p["text"] for p in card(client, item_id)["preview"])
     assert "hosted model" in text
+    done = decide(client, item_id)
+    assert done.json()["outcome"] == "done", done.text
+    after = client.get(f"{S}/settings").json()
+    assert (after["provider"], after["active_provider"], after["restart_needed"]) == (
+        "anthropic",
+        "local",
+        True,
+    )
     back = client.post(f"{S}/settings", json={"provider": "local"})
-    assert back.json() == {"schema": 1, "saved": True}
-    assert srig.ports.called("set_provider") == [("ollama",)]
+    assert back.json() == {"schema": 1, "saved": True, "restart_needed": False}
+    assert srig.ports.called("set_provider") == [("anthropic",), ("ollama",)]
     assert client.post(f"{S}/settings", json={"provider": "ollama"}).status_code == 400
     assert client.post(f"{S}/settings", json={}).status_code == 400
+
+
+def test_the_hosted_switch_without_a_stored_claude_key_is_refused_and_not_held(
+    srig: SRig,
+) -> None:
+    srig.ports.claude_key = False
+    client = srig.client()
+    assert client.get(f"{S}/settings").json()["claude_key_stored"] is False
+    refused = client.post(f"{S}/settings", json={"provider": "anthropic"})
+    assert reason(refused) == (409, "setup_failed")
+    assert refused.json()["error"]["message"] == "Add your Claude key first."
+    assert client.get("/api/v1/confirmations").json()["items"] == []
+    assert srig.ports.called("set_provider") == []
+
+
+def test_the_restart_is_held_and_runs_once_with_the_code(srig: SRig) -> None:
+    client = srig.client()
+    item_id = client.post(f"{S}/restart").json()["confirmation_id"]
+    assert srig.ports.called("restart") == []
+    assert decide(client, item_id).json()["outcome"] == "done"
+    assert srig.ports.called("restart") == [()]
 
 
 def test_a_telegram_replacement_is_refused_and_not_held(srig: SRig) -> None:
@@ -790,3 +839,66 @@ def test_setup_posts_share_the_session_budget(srig: SRig) -> None:
     codes = [client.post(f"{S}/settings", json={"home_airport": "BRU"}) for _ in range(21)]
     assert [c.status_code for c in codes[:20]] == [200] * 20
     assert reason(codes[20]) == (429, "session_rate")
+
+
+# --- the restart the provider switch needs (AD-34: no live swap) --------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_restart_asked_from_a_worker_thread_stops_the_supervisor_and_keeps_the_sessions(
+    tmp_path: Path,
+) -> None:
+    import anyio
+    import anyio.to_thread
+
+    from pa.appserver.auth import Sessions
+    from pa.core.ids import OwnerId
+    from pa.ops.runtime import Supervisor
+    from tests.integration.test_appserver_api import free_port, started, supervisor_rig
+
+    port = free_port()
+    rig = supervisor_rig(tmp_path, app_port=port)
+    kept = Sessions(rig.parts.clock)
+    token = kept.open()
+    sup = Supervisor(
+        rig.settings, rig.parts, owner=OwnerId(OWNER_ID), db_path=rig.db, app_sessions=kept
+    )
+    with pytest.raises(PaError):  # not running: nothing to restart
+        sup.request_restart()
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(sup.run)
+            await started(sup, port)
+            # A confirmed setup change runs in a worker thread, as this one does.
+            await anyio.to_thread.run_sync(sup.request_restart)
+    assert sup.restart_requested is True
+    assert sup.app_sessions is kept and kept.valid(token)  # the app stays signed in
+
+
+def test_john_run_starts_again_from_the_saved_settings_after_an_app_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+
+    import pa.app as app_module
+    from pa.ops.config import ModelProvider
+    from tests.integration.test_appserver_api import settings_for
+
+    env = tmp_path / ".env"
+    env.write_text("PA_MODEL_PROVIDER=anthropic\n", encoding="utf-8")
+    monkeypatch.delenv("PA_MODEL_PROVIDER", raising=False)
+    monkeypatch.setattr(app_module, "env_search_paths", lambda: (env, env))
+    monkeypatch.setattr(app_module, "_runtime_parts", lambda settings, owner: (object(), None))
+    served: list[tuple[ModelProvider, object]] = []
+    kept = object()
+
+    async def serve(
+        args: Any, settings: Any, owner: Any, parts: Any, close: Any, sessions: Any
+    ) -> tuple[bool, object]:
+        served.append((settings.model_provider, sessions))
+        return len(served) == 1, kept  # the first run asks for a restart, the second stops
+
+    monkeypatch.setattr(app_module, "_serve_runtime", serve)
+    args = argparse.Namespace(owner="owner-1", db=None)
+    assert app_module._run_runtime(args, settings_for(tmp_path)) == 0  # pyright: ignore[reportPrivateUsage]
+    assert served == [(ModelProvider.OLLAMA, None), (ModelProvider.ANTHROPIC, kept)]
