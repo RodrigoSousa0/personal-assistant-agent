@@ -357,6 +357,9 @@ export function buildSeed(now: number, base: SeedBase): Seed {
       ...base.sources.sources,
       { name: "WhatsApp", state: "ok", last_sync_at: soon(-3), next_due_at: soon(2), problem: null, fix: null },
       { name: "Outlook", state: "off", last_sync_at: null, next_due_at: null, problem: null, fix: null },
+      // Watched sites (AD-42) are listed like any other source.
+      { name: "Leho", state: "ok", last_sync_at: soon(-30), next_due_at: soon(0), problem: null, fix: null },
+      { name: "Course portal", state: "failing", last_sync_at: soon(-1440), next_due_at: null, problem: "Signed out", fix: "Open Setup, School and other sites, and press Sign in." },
     ],
   }
 

@@ -3,6 +3,7 @@ import {
   ArchiveRestore,
   ArrowLeft,
   Brain,
+  Globe,
   ChevronDown,
   ChevronRight,
   CircleCheck,
@@ -30,6 +31,7 @@ import { Badge, DataView, PageTitle, Text } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { hrefFor, useRoute } from "@/lib/route"
+import { BrowserSetup } from "./setup/Browser"
 import { GoogleSetup, TelegramSetup, WhatsAppChats, WhatsAppPair } from "./setup/Connect"
 import { KeysSetup, McpSetup } from "./setup/Keys"
 import { BackupSetup, DoctorSetup, ExportSetup, ServiceSetup, SettingsSetup, UpdateSetup } from "./setup/Maintain"
@@ -45,6 +47,7 @@ const screens = {
   "whatsapp-chats": WhatsAppChats,
   telegram: TelegramSetup,
   thinks: ThinksSetup,
+  browser: BrowserSetup,
   settings: SettingsSetup,
   doctor: DoctorSetup,
   backups: BackupSetup,
@@ -242,6 +245,25 @@ function Advanced({ data }: { data: Onboarding | null }) {
   )
 }
 
+/** The fifth row, apart from the four essentials: nobody has to set it up. */
+function SitesRow() {
+  const { t } = useI18n()
+  return (
+    <nav className="hy-glass hy-glass--card hy-cells max-w-3xl" aria-label={t("setupBrowser")}>
+      <a href={setupHref("browser")} className="hy-cellrow min-h-14 text-sm">
+        <span className="hy-cellrow__icon">
+          <Globe aria-hidden="true" />
+        </span>
+        <span className="hy-cellrow__text">
+          <span className="font-medium">{t("setupBrowser")}</span>
+          <span className="hy-meta">{t("setupBrowserShort")}</span>
+        </span>
+        <ChevronRight aria-hidden="true" />
+      </a>
+    </nav>
+  )
+}
+
 function Hub() {
   const { t } = useI18n()
   const resource = useResource<Onboarding>("/setup/onboarding")
@@ -256,6 +278,7 @@ function Hub() {
       <DataView resource={resource} skeletonRows={4}>
         {(data) => <Essentials data={data} />}
       </DataView>
+      <SitesRow />
       <Advanced data={resource.data} />
     </>
   )

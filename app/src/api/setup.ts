@@ -80,6 +80,27 @@ export interface UpdateState {
   available: string | null
 }
 
+export type SiteState = "ok" | "signed_out" | "layout_changed" | "never_read"
+
+/** A site John watches (AD-42). `signed_in` is null while John cannot tell. */
+export interface Site {
+  id: string
+  name: string
+  host: string
+  family: "course_deadlines"
+  approved: boolean
+  signed_in: boolean | null
+  watching: boolean
+  last_read_at: string | null
+  state: SiteState
+  items: number
+}
+
+export interface Sites {
+  schema: 1
+  sites: Site[]
+}
+
 export interface McpAdd {
   name: string
   command: string[]
@@ -124,6 +145,11 @@ export const setup = {
   /** AD-41: the server answers with the exact command; it runs only on `remoteConfirm`. */
   remote: (which: "on" | "off") => post<{ confirmation_id: string; command: string }>(`/remote/${which}`, {}),
   remoteConfirm: (id: string) => post<unknown>("/remote/confirm", { confirmation_id: id }),
+  addSite: (body: { name: string; host: string; family: "course_deadlines" }) => post<Held>("/browser/sites", body),
+  siteSignIn: (id: string) => post<Started>(`/browser/sites/${seg(id)}/sign-in`),
+  siteWatch: (id: string, on: boolean) => post<{ watching: boolean }>(`/browser/sites/${seg(id)}/watch`, { on }),
+  siteRead: (id: string) => post<Started>(`/browser/sites/${seg(id)}/read`),
+  removeSite: (id: string) => api<Held>(`/setup/browser/sites/${seg(id)}`, { method: "DELETE" }),
 }
 
 export const job = <R>(id: string): Promise<Job<R>> => api<Job<R>>(`/setup/jobs/${seg(id)}`)

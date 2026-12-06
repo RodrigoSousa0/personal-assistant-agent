@@ -12,6 +12,20 @@ interface Routed {
 interface FixtureJob {
   kind: string
   polls: number
+  site?: string
+}
+
+interface FixtureSite {
+  id: string
+  name: string
+  host: string
+  family: "course_deadlines"
+  approved: boolean
+  signed_in: boolean | null
+  watching: boolean
+  last_read_at: string | null
+  state: "ok" | "signed_out" | "layout_changed" | "never_read"
+  items: number
 }
 
 const ok = (body: unknown): Routed => ({ status: 200, body: { schema: 1, ...(body as object) } })
@@ -53,6 +67,13 @@ function initial() {
     service: { installed: false, state: null as string | null },
     update: { current: "1.1.0", available: "1.2.0" as string | null },
     paired: null as string | null,
+    // One site in every state (AD-42); the hosts are public school addresses or invented ones.
+    sites: [
+      { id: "site_leho", name: "Leho", host: "leho.howest.be", family: "course_deadlines", approved: true, signed_in: true, watching: true, last_read_at: stamp(-30), state: "ok", items: 6 },
+      { id: "site_portal", name: "Course portal", host: "portal.example.edu", family: "course_deadlines", approved: true, signed_in: false, watching: false, last_read_at: stamp(-1440), state: "signed_out", items: 0 },
+      { id: "site_planner", name: "Study planner", host: "planner.example.org", family: "course_deadlines", approved: true, signed_in: true, watching: true, last_read_at: stamp(-300), state: "layout_changed", items: 0 },
+      { id: "site_thesis", name: "Thesis desk", host: "thesis.example.org", family: "course_deadlines", approved: true, signed_in: null, watching: false, last_read_at: null, state: "never_read", items: 0 },
+    ] as FixtureSite[],
   }
 }
 
@@ -70,10 +91,10 @@ export function resetSetupFixtures(): void {
   state = initial()
 }
 
-function start(kind: string): Routed {
+function start(kind: string, site?: string): Routed {
   counter += 1
   const id = `job_${kind}_${counter}`
-  jobs.set(id, { kind, polls: 0 })
+  jobs.set(id, { kind, polls: 0, site })
   return { status: 202, body: { schema: 1, job_id: id } }
 }
 
@@ -109,6 +130,20 @@ function jobAnswer(id: string): Routed {
     return done({ linked: true })
   }
   if (found.polls < 2) return running()
+  const site = state.sites.find((x) => x.id === found.site)
+  if (found.kind === "browser_sign_in" && site) {
+    site.signed_in = true
+    if (site.state === "signed_out") site.state = "never_read"
+    return done({})
+  }
+  if (found.kind === "browser_read" && site) {
+    // A site that is signed out or changed stays that way; any other reads its deadlines.
+    if (site.state === "layout_changed" || (site.state === "signed_out" && site.signed_in !== true)) {
+      return done({ items: 0, state: site.state })
+    }
+    Object.assign(site, { state: "ok", items: site.items || 4, last_read_at: stamp(0) })
+    return done({ items: site.items, state: "ok" })
+  }
   const results: Record<string, unknown> = {
     doctor: {
       checks: [
@@ -182,10 +217,41 @@ export function setupRoute(method: string, path: string, body: unknown): Routed 
     if (route === "/settings") return ok(state.settings)
     if (route === "/service") return ok(state.service)
     if (route === "/update") return ok(state.update)
+    if (route === "/browser") return ok({ sites: state.sites })
     if (route === "/memory/export") return { status: 200, body: MEMORY }
     return null
   }
+  const site = /^\/browser\/sites\/([^/]+)$/.exec(route)
+  if (method === "DELETE" && site) {
+    const found = state.sites.find((x) => x.id === decodeURIComponent(site[1] ?? ""))
+    if (!found) return refused(404, "invalid_input", "No such site.")
+    return hold([fixed("Remove the site "), owner(found.name), fixed(` (${found.host}) and the sign-in John kept for it`)], () => {
+      state.sites = state.sites.filter((x) => x !== found)
+    })
+  }
   if (method !== "POST") return null
+  if (route === "/browser/sites") {
+    const name = typeof input.name === "string" ? input.name.trim() : ""
+    const host = typeof input.host === "string" ? input.host.trim() : ""
+    if (!name || !host) return refused(400, "invalid_input", "A name and a web address are needed.")
+    return hold(
+      [fixed("Read the deadlines on "), owner(host), fixed(": open the site on this computer, read its list of deadlines and add them to your tasks")],
+      () => {
+        state.sites.push({ id: `site_new${state.sites.length + 1}`, name, host, family: "course_deadlines", approved: true, signed_in: null, watching: false, last_read_at: null, state: "never_read", items: 0 })
+      },
+    )
+  }
+  const action = /^\/browser\/sites\/([^/]+)\/(sign-in|watch|read)$/.exec(route)
+  if (action) {
+    const id = decodeURIComponent(action[1] ?? "")
+    const found = state.sites.find((x) => x.id === id)
+    if (!found) return refused(404, "invalid_input", "No such site.")
+    if (action[2] === "watch") {
+      found.watching = input.on === true
+      return ok({ watching: found.watching })
+    }
+    return start(action[2] === "read" ? "browser_read" : "browser_sign_in", id)
+  }
   if (route === "/doctor") return start("doctor")
   if (route === "/google/client") {
     return typeof input.path === "string" && input.path.trim() !== "" ? ok({ stored: true }) : refused(400, "invalid_input", "A path is needed.")
