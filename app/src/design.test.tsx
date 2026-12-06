@@ -4,7 +4,7 @@ import { confirmations, fixtureRoute, me } from "@/api/fixtures"
 import type { Agents, Confirmations, Inbox, Memory, Sources, TaskDetail, Tasks } from "@/api/types"
 import { makeT } from "@/i18n"
 import { whereRan } from "@/lib/proof"
-import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
+import { ALL, mockApi, ok, openHeld, renderApp, withFeatures } from "@/test/helpers"
 
 // APP-6: the follow-through thread as the task's story, the network page, the phone's wording,
 // and the rich sample data the screens are reviewed with.
@@ -44,8 +44,7 @@ describe("a held change", () => {
   test("its change is the headline, with the fingerprint as small print", async () => {
     mockApi({ ...withFeatures(ALL), "/confirmations": ok(confirmations) })
     renderApp("#/today")
-    const cards = await screen.findAllByTestId("confirmation-card")
-    const card = cards[0]!
+    const card = await openHeld("tap")
     expect(within(card).queryByText("Make this change?")).toBeNull()
     expect(within(card).getByTestId("preview")).toHaveTextContent("Move the reminder to tomorrow at 09:00")
     expect(within(card).getByTestId("fingerprint")).toHaveTextContent("Change a1a1a1")

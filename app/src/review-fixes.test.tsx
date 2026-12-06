@@ -19,7 +19,7 @@ import { makeT } from "@/i18n"
 import { lookup } from "@/lib/lookup"
 import { activityLine } from "@/screens/Chat"
 import { refusedLine } from "@/state/chat"
-import { ALL, mockApi, ok, posts, renderApp, withFeatures } from "@/test/helpers"
+import { ALL, mockApi, ok, openApproval, openHeld, posts, renderApp, withFeatures } from "@/test/helpers"
 
 // Review fixes: the security review (secret shapes, lan, digest, retries, bidi, lookups, i18n) and
 // the slice review (one count for the header, the badge, the tab title and "Needs you").
@@ -148,7 +148,7 @@ describe("a held change's code is bound to its digest", () => {
       "POST /confirmations/cnf_code01/code": ok({ ...codeAnswer, subject: "cnf_code01" }),
     })
     renderApp("#/today")
-    const card = await screen.findByTestId("confirmation-card")
+    const card = await openHeld("code")
     fireEvent.click(within(card).getByRole("button", { name: "Get a code" }))
     await within(card).findByTestId("app-code")
     fireEvent.change(within(card).getByLabelText("Type the code"), { target: { value: "K7Q4MZ" } })
@@ -191,8 +191,7 @@ describe("untrusted inline text is isolated for bidirectional text", () => {
     const preview = [{ t: "quoted" as const, origin: null, text: "mystery", altered: false }]
     mockApi({ ...withFeatures(ALL), "/approvals/act_demo01": ok({ ...approvalCard, preview }) })
     renderApp("#/today")
-    fireEvent.click((await screen.findAllByRole("button", { name: /^Open the approval/ }))[0] as HTMLElement)
-    const card = await screen.findByTestId("approval-card")
+    const card = await openApproval()
     expect(within(card).getByText("Unknown source")).toBeInTheDocument()
     expect(within(card).getByText("mystery").tagName).toBe("BDI")
   })
@@ -218,7 +217,7 @@ describe("lookups keyed by a server string find only the table's own keys", () =
     const preview = [{ t: "quoted" as const, origin: "constructor" as never, text: "x", altered: false }]
     mockApi({ ...withFeatures(ALL), "/approvals/act_demo01": ok({ ...approvalCard, preview }) })
     renderApp("#/today")
-    fireEvent.click((await screen.findAllByRole("button", { name: /^Open the approval/ }))[0] as HTMLElement)
+    await openApproval()
     expect(await screen.findByText("Unknown source")).toBeInTheDocument()
   })
 })
@@ -244,7 +243,7 @@ describe("one count for the header, the badge, the tab title and Needs you", () 
       tasks: Array.from({ length: n }, (_, i) => ({ ...tasks.tasks[0]!, id: `obl_p${i}`, handle: `#p${i}0000`, title: `Suggested ${i}` })),
     })
 
-  // `rows` is what the list shows: an approval in the focus card is counted but not repeated below.
+  // `rows` is what the list shows: the need in the focus card heads the list and is not repeated below.
   async function check(overrides: Record<string, ReturnType<typeof ok>>, expected: number, rows = expected) {
     mockApi({ ...withFeatures(ALL, { needs_attention: 99 }), "/confirmations": ok({ ...confirmations, items: [] }), ...empty, ...overrides })
     renderApp("#/today")
@@ -265,14 +264,15 @@ describe("one count for the header, the badge, the tab title and Needs you", () 
 
   test("held confirmations: the focus card never says 'Nothing needs you'", async () => {
     const quiet = ok({ ...today, sections: today.sections.map((s) => ({ ...s, items: [] })) })
-    const list = await check({ "/today": quiet, "/confirmations": ok({ ...confirmations, items: [confirmations.items[0]!] }) }, 1)
+    const list = await check({ "/today": quiet, "/confirmations": ok({ ...confirmations, items: [confirmations.items[0]!] }) }, 1, 0)
     expect(within(list).queryByText("Nothing needs you right now.")).toBeNull()
     expect(screen.queryByText("Nothing needs you right now.")).toBeNull()
-    expect(screen.getByTestId("focus-card")).toHaveTextContent("Something is waiting for your answer")
+    // The held change itself is the focus, with its Yes and No.
+    expect(within(screen.getByTestId("focus-card")).getByTestId("confirmation-card")).toBeInTheDocument()
   })
 
   test("proposals", async () => {
-    await check({ "/tasks": proposals(3) }, 3)
+    await check({ "/tasks": proposals(3) }, 3, 2)
   })
 
   test("a failing source", async () => {

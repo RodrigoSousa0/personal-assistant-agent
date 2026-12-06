@@ -11,7 +11,7 @@ import { resetReach } from "@/lib/reach"
 import { render } from "@testing-library/react"
 import { recordApproval, witnessOf, WITNESS_CAP } from "@/lib/witness"
 import { setViewport } from "@/test/environment"
-import { ALL, failure, mockApi, ok, posts, renderApp, withFeatures } from "@/test/helpers"
+import { ALL, failure, mockApi, ok, openApproval, posts, renderApp, withFeatures } from "@/test/helpers"
 
 // SF-d: the phone keeps its own copy of what it approved (12), "John lives at home" (13), read
 // Today aloud (14), hold to approve (15, AD-43) and the contract's `awaiting`, `same_source_as`
@@ -245,6 +245,20 @@ describe("idea 14: read Today aloud", () => {
     expect((speak.mock.calls[0]?.[0] as Utterance).voice).toMatchObject({ name: "Local en" })
   })
 
+  test("it is an icon button in the header's tools, with its name as label and tooltip, not in Today's prime spot", async () => {
+    stubVoices([{ name: "Local en", lang: "en-US", localService: true }])
+    mockApi(withFeatures(ALL))
+    renderApp("#/today")
+    const button = await screen.findByRole("button", { name: "Read aloud" })
+    expect(within(screen.getByRole("toolbar", { name: "Tools" })).getByRole("button", { name: "Read aloud" })).toBe(button)
+    expect(button).toHaveAttribute("aria-label", "Read aloud")
+    expect(button.textContent).toBe("")
+    expect(button.closest(".john-tip")).toHaveTextContent("Read aloud")
+    // What it reads is Today's own text, in the order of the screen.
+    fireEvent.click(button)
+    expect((speak.mock.calls[0]?.[0] as Utterance).text).toMatch(/things need you|thing needs you/)
+  })
+
   test("it is hidden when only network voices exist, or none", async () => {
     stubVoices([{ name: "Cloud en", lang: "en-GB", localService: false }])
     mockApi(withFeatures(ALL))
@@ -343,9 +357,7 @@ describe("idea 15: hold to approve on a paired phone (AD-43)", () => {
     [`POST /approvals/${ACT}`]: READY,
   })
   async function openCard() {
-    const focus = await screen.findByTestId("focus-card")
-    fireEvent.click(await within(focus).findByRole("button", { name: /^Open the approval/ }))
-    await screen.findByTestId("approval-card")
+    await openApproval()
     return screen.findByRole("button", { name: /^(Hold to approve|Press again to approve)/ })
   }
   const sleep = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
@@ -568,9 +580,7 @@ describe("idea 15: hold to approve on a paired phone (AD-43)", () => {
     mockApi({ ...routes(), ...withFeatures(ALL) })
     setViewport(1280)
     renderApp("#/today")
-    await screen.findByTestId("focus-card")
-    fireEvent.click(await within(screen.getByTestId("focus-card")).findByRole("button", { name: /^Open the approval/ }))
-    await screen.findByTestId("approval-card")
+    await openApproval()
     expect(screen.getByRole("button", { name: "Get a code" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Hold to approve/ })).toBeNull()
   })

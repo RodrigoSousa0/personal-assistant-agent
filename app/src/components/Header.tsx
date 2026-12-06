@@ -1,4 +1,5 @@
 import { Moon, Search, Sun } from "lucide-react"
+import { TodayReadAloud } from "@/components/ReadAloud"
 import { Tip } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
@@ -76,6 +77,7 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
 
   const tools = (
     <div className="hy-row shrink-0 flex-nowrap gap-1" role="toolbar" aria-label={t("tools")}>
+      {props.place === "today" ? <TodayReadAloud square={square} /> : null}
       {phone ? <Tip label={t("search")}>{search}</Tip> : search}
       <Tip label={t("switchTheme")} align="end">
         <button

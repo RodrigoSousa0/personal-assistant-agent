@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Bell } from "lucide-react"
-import type { CSSProperties } from "react"
+import { useEffect, type CSSProperties } from "react"
 import type { Closure, TaskAction, TaskDetail as Detail, TaskTrail } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { TaskActions } from "@/components/TaskActions"
@@ -12,7 +12,7 @@ import { formatInstant } from "@/lib/format"
 import { stateLabel } from "@/lib/labels"
 import { phaseKeys, phasesOn } from "@/lib/phases"
 import { fingerprint, reminderKeys, taskStory, type StoryEntry } from "@/lib/proof"
-import { hrefFor } from "@/lib/route"
+import { hrefFor, navigate } from "@/lib/route"
 import { witnessOf } from "@/lib/witness"
 
 const reasonKeys: Record<string, Key> = {
@@ -231,7 +231,7 @@ function Story({ detail }: { detail: Detail }) {
   )
 }
 
-function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
+function Body({ detail }: { detail: Detail }) {
   const { t } = useI18n()
   const { why } = detail
   const { lan } = useApp()
@@ -243,16 +243,10 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
   return (
     <div className="hy-stack gap-5">
       <header className="hy-stack gap-3">
-        {/* On a phone the pushed screen's heading is the task itself, not the word "Task". */}
-        {onPhone ? (
-          <h1 className="john-detail-title">
-            <Text value={why.title} />
-          </h1>
-        ) : (
-          <h2 className="john-detail-title">
-            <Text value={why.title} />
-          </h2>
-        )}
+        {/* The pushed page's heading is the task itself, not the word "Task". */}
+        <h1 className="john-detail-title">
+          <Text value={why.title} />
+        </h1>
         {why.due ? <p className="hy-secondary hy-num">{why.due}</p> : null}
         {awaiting && closesKeys[awaiting] ? (
           <p className="hy-secondary text-ink-muted" data-testid="closes-when">
@@ -295,23 +289,33 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
   )
 }
 
-/** One task: why it exists, what John prepared and did, its history, and the actions its state allows. */
-export function TaskDetail({ id, onPhone }: { id: string; onPhone: boolean }) {
+/**
+ * One task: why it exists, what John prepared and did, its history, and the actions its state
+ * allows. It is the Tasks list's sub-page on every screen size, at reading width (about 680px), with
+ * "← Tasks" back; Escape goes back too, as the side sheet it replaces did.
+ */
+export function TaskDetail({ id }: { id: string }) {
   const { t } = useI18n()
   const resource = useResource<Detail>(`/tasks/${encodeURIComponent(id)}`)
+  useEffect(() => {
+    const back = (event: KeyboardEvent) => {
+      // A popover, a dialog or a field that used Escape has stopped it or prevented it already.
+      if (event.key !== "Escape" || event.defaultPrevented) return
+      if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [role=dialog]")) return
+      navigate(hrefFor("tasks"))
+    }
+    window.addEventListener("keydown", back)
+    return () => window.removeEventListener("keydown", back)
+  }, [])
   return (
-    <div className="hy-stack gap-4">
-      {onPhone ? (
-        <>
-          <a href={hrefFor("tasks")} className="hy-btn hy-btn--ghost min-h-12 w-fit -ml-2 px-2">
-            <ArrowLeft aria-hidden="true" />
-            {t("tasks")}
-          </a>
-        </>
-      ) : null}
-      {/* On a phone the page is the surface: no card around the story, so it has the full width. */}
+    <div className="hy-stack w-full max-w-[680px] gap-4" data-testid="task-detail">
+      <a href={hrefFor("tasks")} className="hy-btn hy-btn--ghost min-h-12 w-fit -ml-2 px-2 md:min-h-9">
+        <ArrowLeft aria-hidden="true" />
+        {t("tasks")}
+      </a>
+      {/* The page is the surface: no card around the story. */}
       <DataView resource={resource} skeletonRows={2}>
-        {(detail) => <Body detail={detail} onPhone={onPhone} />}
+        {(detail) => <Body detail={detail} />}
       </DataView>
     </div>
   )

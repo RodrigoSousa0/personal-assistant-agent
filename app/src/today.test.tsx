@@ -1,6 +1,6 @@
 import { fireEvent, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
-import { approvalCard, inbox, sources, tasks, today } from "@/api/fixtures"
+import { approvalCard, confirmations, inbox, sources, tasks, today } from "@/api/fixtures"
 import type { Task, Today } from "@/api/types"
 import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
 
@@ -96,13 +96,25 @@ describe("the day as a timeline", () => {
     mockApi()
     renderApp("#/today")
     const track = await screen.findByTestId("timeline")
-    const kinds = within(track)
-      .getAllByTestId("mark")
-      .map((m) => m.getAttribute("data-kind"))
-      .sort()
+    const marks = within(track).getAllByTestId("mark")
+    const kinds = marks.map((m) => m.getAttribute("data-kind")).sort()
     // 2 calendar starts, the dentist task due at 16:30Z, the approval's expiry. The bill and the trip
-    // are date-only dues and have no hour.
-    expect(kinds).toEqual(["approval", "calendar", "calendar", "task"])
+    // are date-only dues and have no hour. The two calendar starts are close, so they share one dot.
+    expect(kinds).toEqual(["approval", "calendar", "task"])
+    expect(marks.reduce((n, m) => n + Number(m.getAttribute("data-count")), 0)).toBe(4)
+  })
+
+  test("crowded marks share one dot with +N, so a busy hour stays readable", async () => {
+    const at = (hhmm: string) => ({ text: `At ${hhmm}`, task_id: null, action_id: null, at: `2026-11-24T${hhmm}:00Z` })
+    mockApi({ "/today": ok(sectionsOf({ calendar: [at("09:00"), at("09:15"), at("09:30"), at("09:45"), at("15:00")] })), "/inbox": ok(none), "/tasks": ok({ ...tasks, tasks: [] }) })
+    renderApp("#/today")
+    const track = await screen.findByTestId("timeline")
+    const marks = within(track).getAllByTestId("mark")
+    expect(marks.map((m) => m.getAttribute("data-count"))).toEqual(["4", "1"])
+    expect(marks[0]).toHaveTextContent("+3")
+    expect(marks[1]).not.toHaveTextContent("+")
+    // Every item is still said in words in the list below.
+    expect(within(screen.getByRole("list", { name: "Today at a glance" })).getAllByRole("listitem")).toHaveLength(5)
   })
 
   test("on 25 Oct 2026 the day has 25 hours and 12:00 in Brussels sits at 13/25 of the track", async () => {
@@ -149,29 +161,60 @@ describe("Needs you", () => {
     const card = await screen.findByTestId("focus-card")
     const section = needs()
     expect(within(section).getAllByText("Christmas trip to Lisbon")).toHaveLength(1)
-    // The approval in the focus card is said there once, not again as the first row below it.
+    // The approval heads "Needs you" as its focus card, said there once, not again as a row.
+    expect(section).toContainElement(card)
     expect(within(card).getByText("Approve moving 'Team sync' to 15:00")).toBeInTheDocument()
-    expect(within(section).queryByText("Approve moving 'Team sync' to 15:00")).toBeNull()
+    expect(within(section).getAllByText("Approve moving 'Team sync' to 15:00")).toHaveLength(1)
     expect(within(section).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       expect.stringContaining("Christmas trip"),
       expect.stringContaining("Gmail needs fixing"),
     ])
-    // The one count, the headline, has all three: the focus card's approval, the suggestion and the source.
+    // The one count, the headline, has all three: the focus card's approval, the suggestion and the
+    // source, and it is the count of what "Needs you" lists.
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("3 things need you")
+    expect(screen.getByRole("heading", { name: /^Needs you/ })).toHaveTextContent("Needs you3")
     expect(screen.queryByTestId("counters")).toBeNull()
   })
 
-  test("a second approval stays a row, while the first is in the focus card", async () => {
+  test("a second approval is a one-line row that opens its decision in the same focus card", async () => {
     const later = { id: "act_later", preview: "Approve the later one", expires_at: "2026-11-24T08:40:00Z", line_available: true }
-    mockApi({ ...withFeatures(ALL), "/inbox": ok({ ...inbox, items: [...inbox.items, later] }) })
+    mockApi({ "/inbox": ok({ ...inbox, items: [...inbox.items, later] }) })
     renderApp("#/today")
     await screen.findByTestId("focus-card")
     const row = within(needs()).getByTestId("need-approval")
+    // One line: the title and when to answer by, no buttons of its own besides the row itself.
     expect(row).toHaveTextContent("Approve the later one")
-    // No two buttons share one name: each is named after the approval it opens.
-    expect(within(row).getByRole("button", { name: "Open the approval: Approve the later one" })).toBeInTheDocument()
-    expect(within(screen.getByTestId("focus-card")).getByRole("button", { name: "Open the approval: Approve moving 'Team sync' to 15:00" })).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Review" })).toBeNull()
+    expect(within(row).getByTestId("answer-by")).toHaveTextContent("Answer by 09:40")
+    expect(within(row).getAllByRole("button")).toHaveLength(1)
+    expect(screen.queryByRole("button", { name: /Open the approval|Review/ })).toBeNull()
+    fireEvent.click(within(row).getByRole("button", { name: "Approve the later one" }))
+    const card = screen.getByTestId("focus-card")
+    expect(within(card).getByText("Approve the later one")).toBeInTheDocument()
+    expect(card).toHaveFocus()
+    // The first approval took its place as a row: each is still said once.
+    expect(within(needs()).getAllByText("Approve the later one")).toHaveLength(1)
+    expect(within(needs()).getByTestId("need-approval")).toHaveTextContent("Approve moving 'Team sync' to 15:00")
+  })
+
+  test("every decision appears once: Yes and No only on the focus card, the rest one-line rows", async () => {
+    mockApi({ ...withFeatures(ALL), "/confirmations": ok(confirmations), "/approvals/act_demo01": ok(approvalCard) })
+    renderApp("#/today")
+    const card = await screen.findByTestId("focus-card")
+    await within(card).findByTestId("approval-card")
+    expect(screen.getAllByTestId("approval-card")).toHaveLength(1)
+    expect(screen.queryAllByTestId("confirmation-card")).toHaveLength(0)
+    expect(screen.getAllByRole("button", { name: "Yes" })).toHaveLength(1)
+    expect(screen.getAllByRole("button", { name: "No" })).toHaveLength(1)
+    expect(within(needs()).getAllByTestId("need-held")).toHaveLength(2)
+    // The headline counts what "Needs you" lists: the focus card plus each row.
+    const listed = 1 + within(needs()).getAllByRole("listitem").length
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(`${listed} things need you`)
+    // A held change opens in the focus card, in place of the approval, never as a second card.
+    fireEvent.click(within(needs()).getByRole("button", { name: "Move the reminder to tomorrow at 09:00" }))
+    expect(within(screen.getByTestId("focus-card")).getByTestId("confirmation-card")).toBeInTheDocument()
+    expect(screen.queryAllByTestId("approval-card")).toHaveLength(0)
+    expect(screen.getAllByRole("button", { name: "Yes" })).toHaveLength(1)
+    expect(within(needs()).getAllByTestId("need-approval")).toHaveLength(1)
   })
 
   test("an expired approval is not counted and not shown as expiring", async () => {
@@ -249,12 +292,15 @@ describe("Needs you", () => {
     expect(within(section).getAllByRole("listitem")).toHaveLength(4)
   })
 
-  test("with approvals on, Open the approval opens the card inside the focus card", async () => {
+  test("with approvals on, the focus card has Yes, No and the code step directly", async () => {
     mockApi({ ...withFeatures(ALL), "/approvals/act_demo01": ok(approvalCard) })
     renderApp("#/today")
     const card = await screen.findByTestId("focus-card")
-    fireEvent.click(within(card).getByRole("button", { name: /^Open the approval/ }))
-    expect(await within(card).findByTestId("approval-card")).toBeInTheDocument()
+    const decision = await within(card).findByTestId("approval-card")
+    expect(within(decision).getByRole("button", { name: "Yes" })).toBeInTheDocument()
+    expect(within(decision).getByRole("button", { name: "No" })).toBeInTheDocument()
+    expect(within(decision).getByRole("button", { name: "Get a code" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Open the approval/ })).toBeNull()
   })
 })
 
@@ -275,5 +321,38 @@ describe("sections the server cut", () => {
     renderApp("#/today")
     const plain = (await screen.findByRole("heading", { name: /^Overdue/ })).closest("section") as HTMLElement
     expect(within(plain).queryByText(/more not shown/)).toBeNull()
+  })
+})
+
+describe("one vocabulary and one list of the day (UX-A)", () => {
+  test("a suggestion says Yes / Not needed and an overdue task Done / Later, with the old words gone", async () => {
+    const overdueItem = { text: "Renew the passport", task_id: "obl_card01", action_id: null, at: null }
+    mockApi({ ...withFeatures(["commands"]), "/inbox": ok(none), "/today": ok(sectionsOf({ overdue: [overdueItem] })) })
+    renderApp("#/today")
+    const card = await screen.findByTestId("focus-card")
+    expect(card).toHaveAttribute("data-focus", "proposal")
+    expect(within(card).getByRole("button", { name: "Yes" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Not needed" })).toBeInTheDocument()
+    const overdue = (await screen.findByRole("heading", { name: /^Overdue/ })).closest("section") as HTMLElement
+    expect(within(overdue).getByRole("button", { name: "Done" })).toBeInTheDocument()
+    expect(within(overdue).getByRole("button", { name: "Later" })).toBeInTheDocument()
+    for (const name of ["Accept", "Dismiss", "Mark done", "Snooze"]) expect(screen.queryByRole("button", { name })).toBeNull()
+  })
+
+  test("the rail lists the appointments once: no Calendar card beside the timeline's list", async () => {
+    mockApi()
+    renderApp("#/today")
+    await screen.findByTestId("timeline")
+    expect(screen.queryByRole("heading", { name: /^Calendar/ })).toBeNull()
+    expect(screen.getAllByText("Team sync")).toHaveLength(1)
+  })
+
+  test("a desktop has no Read aloud or Ask John in Today's column", async () => {
+    mockApi()
+    renderApp("#/today")
+    const card = await screen.findByTestId("focus-card")
+    expect(screen.queryByRole("button", { name: "Ask John" })).toBeNull()
+    const column = card.closest(".hy-stack") as HTMLElement
+    expect(within(column).queryByRole("button", { name: /Read aloud/ })).toBeNull()
   })
 })

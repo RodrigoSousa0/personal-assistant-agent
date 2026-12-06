@@ -63,7 +63,6 @@ export const en = {
   kindOther: "Other",
   openTask: "Open the task",
   task: "Task",
-  pickTask: "Pick a task to see why it exists and what John did about it.",
 
   // task detail
   phaseNoticed: "Noticed",
@@ -98,10 +97,10 @@ export const en = {
   outcomeWaiting: "Waiting for your approval",
   outcomePending: "Not done yet",
   receiptCheck: "Checked",
-  accept: "Accept",
-  dismiss: "Dismiss",
-  done: "Mark done",
-  snooze: "Snooze",
+  accept: "Yes",
+  dismiss: "Not needed",
+  done: "Done",
+  snooze: "Later",
   reasonCreated: "John noticed it",
   reasonLinked: "More evidence added",
   reasonOwnerDone: "You marked it done",
@@ -278,7 +277,6 @@ export const en = {
   focusApproval: "Waiting for your OK",
   focusProposal: "John suggests",
   review: "Review",
-  hideCard: "Hide",
   expired: "Expired",
   answerBy: "Answer by {time}",
   leftHoursMinutes: "{h} h {m} min",
@@ -529,10 +527,9 @@ export const en = {
   unpairedBody: "To pair it again, open John AI on your computer, go to More, Devices, choose Pair a phone and scan the code.",
 
   // APP-5: polish and the visible proof
-  openApproval: "Open the approval",
-  openApprovalFor: "Open the approval: {what}",
+  answer: "Answer",
+  answerFor: "Answer: {what}",
   refSignature: "John refused that request. Check that this phone sets its clock automatically, then try again.",
-  needsNothingElse: "Nothing else needs you right now.",
   factCount: "{n} facts",
   factCountOne: "1 fact",
   fingerprint: "Change {code}",

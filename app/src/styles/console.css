@@ -1120,31 +1120,44 @@
     overflow-wrap: anywhere;
   }
 
-  a.john-row__title::after {
+  button.john-row__title {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: start;
+    cursor: pointer;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  :is(a, button).john-row__title::after {
     content: "";
     position: absolute;
     inset: 0;
     border-radius: inherit;
   }
 
-  a.john-row__title:hover {
+  :is(a, button).john-row__title:hover {
     text-decoration: underline;
     text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
     text-underline-offset: 3px;
   }
 
-  a.john-row__title:focus-visible {
+  :is(a, button).john-row__title:focus-visible {
     outline: none;
   }
 
-  a.john-row__title:focus-visible::after {
+  :is(a, button).john-row__title:focus-visible::after {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
 
   /* The whole row opens the task (the title's ::after covers it), so the whole row says so. */
   @media (hover: hover) {
-    .john-row:has(a.john-row__title):hover:not(:has(.john-row__actions:hover)) {
+    .john-row:has(:is(a, button).john-row__title):hover:not(:has(.john-row__actions:hover)) {
       background: var(--jc-hover);
     }
   }

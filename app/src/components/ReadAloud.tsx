@@ -1,6 +1,11 @@
-import { Volume2 } from "lucide-react"
+import { Volume2, VolumeX } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useI18n, type Language, type T } from "@/i18n"
+import { useApp } from "@/lib/app-context"
+import { greetingKey, localHour } from "@/lib/dayTime"
+import { failingSources, needsYou, nextExpiry, taskFor } from "@/lib/today"
+import { useNow } from "@/lib/useNow"
+import { Tip } from "./ui"
 
 /** At most this many titles are spoken: it is a glance, not the whole list. */
 export const MAX_SPOKEN = 10
@@ -35,7 +40,7 @@ function useLocalVoice(language: Language): SpeechSynthesisVoice | null {
 
 /** Reads Today aloud with a voice on this device (nothing is sent anywhere). Not drawn where the
  * browser has no speech synthesis or no on-device voice for the language. */
-export function ReadAloud(props: { text: string }) {
+export function ReadAloud(props: { text: string; square: string }) {
   const { t, language } = useI18n()
   const [speaking, setSpeaking] = useState(false)
   const voice = useLocalVoice(language)
@@ -61,10 +66,29 @@ export function ReadAloud(props: { text: string }) {
     setSpeaking(true)
     window.speechSynthesis.speak(utterance)
   }
+  const label = speaking ? t("stopReading") : t("readAloud")
+  // A header tool: an icon with its name as the accessible label and as a tooltip.
   return (
-    <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" onClick={toggle}>
-      <Volume2 aria-hidden="true" />
-      {speaking ? t("stopReading") : t("readAloud")}
-    </button>
+    <Tip label={label} align="end">
+      <button type="button" className={`hy-btn hy-btn--ghost hy-btn--icon ${props.square}`} aria-label={label} onClick={toggle}>
+        {speaking ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}
+      </button>
+    </Tip>
   )
+}
+
+/** Today read aloud from the header: the greeting, how many things need the owner, then the titles
+ * of what needs them and of what is due today, the same lists the Today screen shows. */
+export function TodayReadAloud({ square }: { square: string }) {
+  const { t, zone } = useI18n()
+  const { today, tasks, inbox, sources, confirmations } = useApp()
+  const now = useNow(15_000, nextExpiry(inbox.data)).getTime()
+  const needs = needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data), now)
+  const due = today.data?.sections.find((s) => s.kind === "due_today")?.items ?? []
+  const titles = [
+    ...needs.flatMap((n) => (n.kind === "approval" ? [n.approval.preview] : n.kind === "proposal" ? [n.task.title] : [])),
+    ...due.map((item) => taskFor(tasks.data, item)?.title ?? item.text),
+  ].filter((title): title is string => title !== null && title !== "")
+  if (today.data === null) return null
+  return <ReadAloud square={square} text={spokenToday(t, t(greetingKey(localHour(new Date(now), zone))), needs.length, titles)} />
 }

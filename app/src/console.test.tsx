@@ -173,13 +173,13 @@ describe("the shell", () => {
     expect(screen.queryByRole("meter", { name: /^steps:/ })).toBeNull()
   })
 
-  test("between 1024 and 1279px a task opens in a sheet that Escape closes", async () => {
+  test("between 1024 and 1279px a task opens as its own page, and Escape returns to the list", async () => {
     setViewport(1100)
     mockApi()
     renderApp("#/tasks/obl_trip01")
-    const sheet = await screen.findByRole("dialog", { name: "Task" })
-    expect(await within(sheet).findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
-    fireEvent.keyDown(sheet, { key: "Escape" })
+    const heading = await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })
+    expect(screen.queryByRole("dialog", { name: "Task" })).toBeNull()
+    fireEvent.keyDown(heading, { key: "Escape" })
     expect(window.location.hash).toBe("#/tasks")
   })
 })
