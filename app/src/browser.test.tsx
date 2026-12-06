@@ -135,7 +135,7 @@ describe("removing a site", () => {
     await act(async () => {
       fireEvent.click(leho.getByRole("button", { name: "Remove: Leho" }))
     })
-    expect(await screen.findByTestId("confirmation-card")).toHaveTextContent(/Remove the site.*Leho \(leho\.howest\.be\)/)
+    expect(await screen.findByTestId("confirmation-card")).toHaveTextContent(/Remove the site.*Leho.*\(leho\.howest\.be\)/) // the origin line sits under the quote
     expect(screen.getByTestId("held-what")).toHaveTextContent("John stops reading Leho and deletes the sign-in it kept on this computer.")
     expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/setup/browser/sites/site_leho"])
     expect(posts(calls)).toEqual([])

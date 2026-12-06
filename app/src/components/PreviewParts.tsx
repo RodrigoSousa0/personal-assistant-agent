@@ -12,7 +12,7 @@ const originKeys: Record<string, Key> = {
 }
 
 // Words from someone else carry the caution colour on their rule; John's and the owner's are quiet.
-// The rule is the cue for the eye; the origin is always written above the words as well.
+// The rule is the cue for the eye; the origin is always written on a line under the words as well.
 const ruleOf: Record<string, string> = {
   third_party: "border-warning",
   model: "border-info",
@@ -33,8 +33,8 @@ function Quoted({ part }: { part: PreviewPart }) {
       data-origin={part.origin ?? "unknown"}
       className={`mx-0.5 inline-block max-w-full rounded-r-md border-l-2 bg-[var(--glass-control-hover)] px-2 py-1 align-baseline break-words whitespace-pre-wrap ${rule}`}
     >
-      <span className="hy-meta block">{t(origin)}</span>
       <bdi className="font-medium">{shown}</bdi>
+      <span className="hy-meta block">{t(origin)}</span>
       {part.altered ? <span className="hy-meta block text-warning">{t("partAltered")}</span> : null}
       {long ? (
         <button

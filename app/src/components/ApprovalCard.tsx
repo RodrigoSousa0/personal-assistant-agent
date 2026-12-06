@@ -1,5 +1,6 @@
 import { Check, ShieldCheck, X } from "lucide-react"
-import { useId, useState, type CSSProperties } from "react"
+import { useId, useState } from "react"
+import { createPortal } from "react-dom"
 import { ApiError } from "@/api/client"
 import { approve, approvalCode, deny } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
@@ -7,9 +8,11 @@ import type { ApprovalCardData, CodeAnswer } from "@/api/types"
 import { refreshAll, useResource } from "@/api/useResource"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
+import { useLayout } from "@/lib/layout"
 import { fingerprint } from "@/lib/proof"
-import { formatLeft, useCountdown } from "@/lib/useNow"
+import { useCountdown } from "@/lib/useNow"
 import { CodeStep } from "./CodeStep"
+import { AnswerBy, Details, Sheet } from "./ui"
 import { PreviewParts } from "./PreviewParts"
 import { Waiting } from "./Waiting"
 
@@ -26,22 +29,6 @@ interface Decision {
 
 // A refusal that means the card no longer stands: the decision exists, or the window ended.
 const ENDED = new Set(["already_decided", "superseded_or_decided"])
-
-function Expiry({ at }: { at: string }) {
-  const { t } = useI18n()
-  const left = useCountdown(at)
-  const style = { "--hy-p": left.fraction } as CSSProperties
-  return (
-    <span
-      className={`hy-expiry shrink-0${left.remainingMs < 120_000 ? " is-low" : ""}`}
-      role="timer"
-      aria-label={t("timeLeftToApprove")}
-      style={style}
-    >
-      {left.expired ? t("expired") : formatLeft(left.remainingMs, t)}
-    </span>
-  )
-}
 
 /**
  * The exact approval of a background proposal (Hyaline ExactApproval): what will change, until
@@ -61,6 +48,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
   const [typed, setTyped] = useState("")
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [nudge, setNudge] = useState(false)
   const hintId = useId()
   const data = card.data
   const left = useCountdown(data?.expires_at ?? "")
@@ -122,6 +110,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
         const answer = await approvalCode(actionId, data.payload_hash)
         setIssued({ answer, hash: data.payload_hash })
         setTyped("")
+        setNudge(false)
       } catch (error) {
         fail(error, "approval")
       }
@@ -146,7 +135,9 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
       }
     })
 
-  const short = live !== null && typed.length < 6
+  // Yes is never a silent grey: without the whole code it says what is missing, and sends nothing.
+  const missing = live === null ? t("codeGetFirst") : typed.length < 6 ? t("codeNeedAll") : null
+  const yes = () => (missing === null ? void approveIt() : setNudge(true))
   return (
     <article className="jc-decision" data-kind="approval" aria-label={t("approvalFor", { label: data.label })} data-testid="approval-card">
       <div className="jc-decision__head">
@@ -154,17 +145,19 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
           <ShieldCheck />
         </span>
         <div className="hy-stack min-w-0 flex-1 gap-1">
-          <p className="jc-decision__kicker">{t("decisionApproval")}</p>
+          <p className="jc-decision__kicker">{t("decisionTitle")}</p>
           <p className="hy-title">{data.label}</p>
-          <p className="hy-meta">{t("approvalOnce")}</p>
-          {/* The payload hash's first six: what is approved here is the change that runs. */}
-          <p className="hy-meta jc-mono" data-testid="fingerprint">
-            {t("fingerprint", { code: fingerprint(data.payload_hash) })}
-          </p>
+          <p className="hy-secondary">{t("approvalOnce")}</p>
         </div>
-        <Expiry at={data.expires_at} />
+        <AnswerBy at={data.expires_at} />
       </div>
       <PreviewParts parts={data.preview} />
+      <Details>
+        {/* The payload hash's first six: what is approved here is the change that runs. */}
+        <p className="jc-code" data-testid="fingerprint">
+          {t("fingerprint", { code: fingerprint(data.payload_hash) })}
+        </p>
+      </Details>
       {problem ? (
         <p className="hy-banner hy-banner--warning" role="alert">
           <span className="hy-banner__body">{problem}</span>
@@ -181,34 +174,46 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
           <CodeStep
             issued={live?.answer ?? null}
             typed={typed}
-            onTyped={setTyped}
+            onTyped={(value) => {
+              setTyped(value)
+              setNudge(false)
+            }}
             onGet={() => void getCode()}
             disabled={false}
             busy={busy}
+            describedBy={nudge && missing ? hintId : undefined}
           />
           <div className="hy-row gap-2">
-            {live ? (
-              <button
-                type="button"
-                className="hy-btn hy-btn--primary min-h-12 md:min-h-9"
-                disabled={busy || typed.length < 6}
-                aria-describedby={short ? hintId : undefined}
-                onClick={() => void approveIt()}
-              >
-                {t("approveThis")}
-              </button>
-            ) : null}
-            <button type="button" className="hy-btn min-h-12 md:min-h-9" disabled={busy} onClick={() => void denyIt()}>
-              {t("deny")}
+            <button type="button" className="hy-btn hy-btn--primary min-h-12 min-w-20 md:min-h-10" disabled={busy} onClick={yes}>
+              {t("yes")}
+            </button>
+            <button type="button" className="hy-btn min-h-12 min-w-20 md:min-h-10" disabled={busy} onClick={() => void denyIt()}>
+              {t("no")}
             </button>
           </div>
-          {short ? (
-            <p className="hy-meta" id={hintId}>
-              {t("codeNeedAll")}
+          {nudge && missing ? (
+            <p className="hy-secondary text-warning" id={hintId} role="alert">
+              {missing}
             </p>
           ) : null}
         </div>
       )}
     </article>
   )
+}
+
+/** An opened approval: under the words it decides on, or on a phone a full-height sheet, so the
+ * code field and Yes/No get the whole screen instead of a nested card. */
+export function OpenApproval({ actionId, onClose }: { actionId: string; onClose: () => void }) {
+  const { t } = useI18n()
+  const card = <ApprovalCard actionId={actionId} />
+  // Portalled: the animated page above sets a transform, which would pin a fixed sheet to it.
+  return useLayout() === "phone"
+    ? createPortal(
+        <Sheet label={t("decisionTitle")} onClose={onClose} testId="approval-sheet">
+          {card}
+        </Sheet>,
+        document.body,
+      )
+    : card
 }

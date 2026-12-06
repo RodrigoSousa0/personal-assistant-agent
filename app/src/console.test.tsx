@@ -8,7 +8,7 @@ import { makeT } from "@/i18n"
 import { rowPhases } from "@/lib/phases"
 import { navigate, useRoute } from "@/lib/route"
 import { setViewport } from "@/test/environment"
-import { mockApi, ok, renderApp } from "@/test/helpers"
+import { mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
 
 // APP-7: the agent console. What these tests pin is behaviour the redesign added: the production
 // bundle has no demo switch, the memory map invents no link, a task row never claims more than the
@@ -106,9 +106,11 @@ describe("the memory map", () => {
     expect(leaves).toHaveLength(memory.notes.length + memory.facts.length + memory.skills.length)
   })
 
-  test("is the default on a desktop, every point is a button, and Enter opens it in the inspector", async () => {
-    mockApi()
+  test("is one press from the list, every point is a button, and Enter opens it in the inspector", async () => {
+    mockApi(withFeatures(["chat", "commands"]))
     renderApp("#/memory")
+    // The list is the default; the map is one press away.
+    fireEvent.click(await screen.findByRole("button", { name: "Map" }))
     const map = await screen.findByTestId("memory-map")
     const note = within(map).getByRole("button", { name: "Lives in Kortrijk, You said, Pinned" })
     fireEvent.keyDown(note, { key: "Enter" })
@@ -121,6 +123,7 @@ describe("the memory map", () => {
     const notes = Array.from({ length: 40 }, (_, i) => ({ ...memory.notes[0]!, id: `m${i}`, text: `Note number ${i}` }))
     mockApi({ "/memory": ok({ ...memory, notes }) })
     renderApp("#/memory")
+    fireEvent.click(await screen.findByRole("button", { name: "Map" }))
     const map = await screen.findByTestId("memory-map")
     const leaves = map.querySelectorAll("[data-node-kind=note], [data-node-kind=fact], [data-node-kind=skill]")
     expect(leaves.length).toBeGreaterThan(16)
@@ -140,21 +143,25 @@ describe("the memory map", () => {
 })
 
 describe("the shell", () => {
-  test("a desktop has a status line, and the sidebar collapses to a rail and remembers it", async () => {
+  test("a desktop has no status line or model chip, and the sidebar collapses to a rail and remembers it", async () => {
     mockApi()
     renderApp("#/today")
-    const bar = await screen.findByTestId("status-bar")
-    expect(within(bar).getByText("local model")).toBeInTheDocument()
+    await screen.findByRole("button", { name: "Collapse sidebar" })
+    expect(screen.queryByTestId("status-bar")).toBeNull()
+    expect(screen.queryByText("local model")).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }))
     expect(window.localStorage.getItem("john.rail")).toBe("1")
     expect(screen.getByRole("button", { name: "Expand sidebar" })).toHaveAttribute("aria-expanded", "false")
   })
 
-  test("the inspector's Activity tab reads the agents' runs with their budget meters", async () => {
+  test("the agents' runs and budget meters are under Advanced, not beside the daily screens", async () => {
     setViewport(1440)
     mockApi()
     renderApp("#/today")
-    fireEvent.click(await screen.findByRole("tab", { name: "Activity" }))
+    await screen.findByTestId("inspector")
+    expect(screen.queryByRole("tab", { name: "Activity" })).toBeNull()
+    expect(screen.queryByRole("meter")).toBeNull()
+    window.location.hash = "#/more/agents"
     expect(await screen.findAllByRole("meter", { name: /^steps: \d+ of 8$/ })).not.toHaveLength(0)
   })
 

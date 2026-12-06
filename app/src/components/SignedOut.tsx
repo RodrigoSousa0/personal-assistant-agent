@@ -53,7 +53,7 @@ export function SignedOut() {
     <AuthCard icon={Lock} title={t("signedOutTitle")}>
       <p className="hy-secondary text-ink">
         {before}
-        <code className="hy-kbd font-mono" translate="no">
+        <code className="hy-kbd jc-code" translate="no">
           john app
         </code>
         {after}

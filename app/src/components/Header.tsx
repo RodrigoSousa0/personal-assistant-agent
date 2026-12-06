@@ -1,5 +1,4 @@
-import { Moon, RefreshCw, Search, Sun } from "lucide-react"
-import { refreshAll } from "@/api/useResource"
+import { Moon, Search, Sun } from "lucide-react"
 import { Tip } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
@@ -9,7 +8,6 @@ import { whereRan } from "@/lib/proof"
 import { useLayout } from "@/lib/layout"
 import type { Place } from "@/lib/route"
 import { useNow } from "@/lib/useNow"
-import { useFeatures } from "@/state/features"
 
 const titles: Record<Place, Key> = {
   today: "today",
@@ -32,14 +30,13 @@ export function searchHint(): string {
 }
 
 /**
- * The compact header of a place (APP-7): a mono eyebrow and the three tools on one line, then a 26px
- * title, then the date and John's state in mono. `hideTitle` is for a pushed screen that brings its
+ * The compact header of a place (APP-7): an eyebrow and the tools on one line, then a 26px
+ * title, then the date and John's state. `hideTitle` is for a pushed screen that brings its
  * own heading and a way back.
  */
 export function Header(props: { place: Place; hideTitle: boolean }) {
   const { t, language, zone } = useI18n()
   const { me, today, needs, theme, setTheme, openPalette } = useApp()
-  const features = useFeatures()
   const layout = useLayout()
   const now = useNow(60_000)
   const date = today.data?.date ?? now.toISOString()
@@ -80,19 +77,6 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
   const tools = (
     <div className="hy-row shrink-0 flex-nowrap gap-1" role="toolbar" aria-label={t("tools")}>
       {phone ? <Tip label={t("search")}>{search}</Tip> : search}
-      <Tip label={t("refresh")}>
-        <button
-          type="button"
-          className={`hy-btn hy-btn--ghost hy-btn--icon ${square}`}
-          aria-label={t("refresh")}
-          onClick={() => {
-            refreshAll()
-            features.refresh()
-          }}
-        >
-          <RefreshCw aria-hidden="true" />
-        </button>
-      </Tip>
       <Tip label={t("switchTheme")} align="end">
         <button
           type="button"

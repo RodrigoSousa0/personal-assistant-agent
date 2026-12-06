@@ -194,7 +194,7 @@ describe("the Tools screen", () => {
     renderApp("#/more/tools")
     await screen.findByText("Trip preps")
     expect(screen.queryByRole("button", { name: "Show the list" })).toBeNull()
-    expect(screen.getAllByText(/arrive with the next John update/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/coming in the next update/).length).toBeGreaterThan(0)
     expect(posts(calls)).toEqual([])
   })
 

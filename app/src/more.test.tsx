@@ -60,7 +60,7 @@ describe("More", () => {
   test("the checks line shows while /checks answers 404", async () => {
     mockApi({ "/checks": failure(404, "invalid_input", "Not found.") })
     renderApp("#/more/status")
-    expect(await screen.findByText("Run john doctor in the terminal for the full checks.")).toBeInTheDocument()
+    expect(await screen.findByText("For the full checks, use the computer.")).toBeInTheDocument()
   })
 
   test("a copy button is offered only where the Clipboard API exists", async () => {

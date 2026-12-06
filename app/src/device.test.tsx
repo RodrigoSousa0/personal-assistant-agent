@@ -252,7 +252,7 @@ describe("More → Devices", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Pairing could not start.")
   })
 
-  test("Revoke asks first, then deletes that device", async () => {
+  test("Remove asks first, then deletes that device", async () => {
     let list = devices
     const { calls } = mockApi({
       "/devices": () => ok(list),
@@ -262,12 +262,12 @@ describe("More → Devices", () => {
       },
     })
     renderApp("#/more/devices")
-    fireEvent.click(await screen.findByRole("button", { name: "Revoke Pixel in the kitchen" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Pixel in the kitchen" }))
     expect(calls.some((c) => c.method === "DELETE")).toBe(false)
-    const confirm = screen.getByRole("group", { name: "Revoke Pixel in the kitchen" })
+    const confirm = screen.getByRole("group", { name: "Remove Pixel in the kitchen" })
     expect(confirm).toHaveTextContent("It stops working at once.")
     await act(async () => {
-      fireEvent.click(within(confirm).getByRole("button", { name: "Revoke" }))
+      fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }))
     })
     expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/devices/dev_phone01"])
     await waitFor(() => expect(screen.queryByText("Pixel in the kitchen")).toBeNull())
@@ -276,10 +276,10 @@ describe("More → Devices", () => {
   test("Cancel keeps the device", async () => {
     const { calls } = mockApi()
     renderApp("#/more/devices")
-    fireEvent.click(await screen.findByRole("button", { name: "Revoke Old tablet" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Old tablet" }))
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
     expect(calls.some((c) => c.method === "DELETE")).toBe(false)
-    expect(screen.getByRole("button", { name: "Revoke Old tablet" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Remove Old tablet" })).toBeInTheDocument()
   })
 
   test("no paired phone: an empty state with Pair a phone", async () => {

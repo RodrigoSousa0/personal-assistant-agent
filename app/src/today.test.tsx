@@ -24,15 +24,15 @@ const noProposals = (list: Task[]) => ({ ...tasks, tasks: list.filter((t) => t.s
 const needs = () => screen.getByRole("heading", { name: /^Needs you/ }).closest("section") as HTMLElement
 
 describe("the focus card", () => {
-  test("picks the approval that expires soonest, with the ring and the beam", async () => {
+  test("picks the approval that expires soonest, with its answer-by time and the beam", async () => {
     const soon = { id: "act_soon", preview: "Approve the soon one", expires_at: "2026-11-24T08:05:00Z", line_available: true }
     mockApi({ "/inbox": ok({ ...inbox, items: [...inbox.items, soon] }) })
     renderApp("#/today")
     const card = await screen.findByTestId("focus-card")
     expect(card).toHaveAttribute("data-focus", "approval")
     expect(within(card).getByText("Approve the soon one")).toBeInTheDocument()
-    expect(within(card).getByText("5:00 left")).toBeInTheDocument()
-    expect(within(card).getByTestId("focus-ring")).toBeInTheDocument()
+    expect(within(card).getByTestId("answer-by")).toHaveTextContent("Answer by 09:05")
+    expect(within(card).queryByTestId("focus-ring")).toBeNull()
     expect(card).toHaveClass("hy-beam")
   })
 
@@ -77,7 +77,7 @@ describe("the focus card", () => {
     expect(within(quiet).getByText("Nothing needs you right now.")).toBeInTheDocument()
   })
 
-  test("a task due at an instant gets the ring, and it empties as the deadline nears", async () => {
+  test("a task due at an instant says its time in words, with no ring", async () => {
     const instant = { ...tasks.tasks[1]!, id: "obl_at", title: "Call the plumber", due: "2026-11-24T09:00:00Z", due_is: "at" as const }
     mockApi({
       "/inbox": ok(none),
@@ -86,8 +86,8 @@ describe("the focus card", () => {
     })
     renderApp("#/today")
     const card = await screen.findByTestId("focus-card")
-    expect(within(card).getByTestId("focus-ring")).toHaveAttribute("data-fraction", "1.000")
-    expect(within(card).getByText(/1 h 0 min left/)).toBeInTheDocument()
+    expect(within(card).queryByTestId("focus-ring")).toBeNull()
+    expect(within(card).getByText(/10:00/)).toBeInTheDocument()
   })
 })
 
@@ -156,8 +156,9 @@ describe("Needs you", () => {
       expect.stringContaining("Christmas trip"),
       expect.stringContaining("Gmail needs fixing"),
     ])
-    // The count still has all three: the focus card's approval, the suggestion and the source.
-    expect(screen.getByTestId("counters")).toHaveTextContent("3 needs you")
+    // The one count, the headline, has all three: the focus card's approval, the suggestion and the source.
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("3 things need you")
+    expect(screen.queryByTestId("counters")).toBeNull()
   })
 
   test("a second approval stays a row, while the first is in the focus card", async () => {
@@ -180,7 +181,7 @@ describe("Needs you", () => {
     const card = await screen.findByTestId("focus-card")
     expect(screen.queryByText("Approve the old one")).toBeNull()
     expect(card).not.toHaveAttribute("data-focus", "approval")
-    expect(screen.getByTestId("counters")).toHaveTextContent("0 needs you")
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("You are all caught up")
     expect(document.title).toBe("John AI")
   })
 
@@ -196,7 +197,7 @@ describe("Needs you", () => {
     await screen.findByTestId("focus-card")
     // The approval is in the focus card; the nine suggestions are the rows; the count has all ten.
     expect(within(needs()).getAllByRole("listitem")).toHaveLength(9)
-    expect(screen.getByTestId("counters")).toHaveTextContent("10 needs you")
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("10 things need you")
   })
 
   test("an approval is never dropped by a long list of proposals in the digest", async () => {
@@ -231,7 +232,7 @@ describe("Needs you", () => {
     mockApi()
     renderApp("#/today")
     const row = await screen.findByTestId("focus-card")
-    expect(within(row).getByText("Approve it in Telegram, or with john inbox in the terminal.")).toBeInTheDocument()
+    expect(within(row).getByText("Approving in the app is coming in the next update. Until then, approve it in Telegram.")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Get a code" })).toBeNull()
   })
 
