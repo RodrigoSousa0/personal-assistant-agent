@@ -154,7 +154,8 @@ describe("a held change's code is bound to its digest", () => {
     fireEvent.change(within(card).getByLabelText("Type the code"), { target: { value: "K7Q4MZ" } })
     // The held change is replaced by a newer proposal: same id, another digest.
     digest = `sha256:${"f9".repeat(32)}`
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })
+    fireEvent.click(await screen.findByRole("option", { name: "Refresh" }))
     await waitFor(() => expect(within(screen.getByTestId("confirmation-card")).queryByTestId("app-code")).toBeNull())
     const again = screen.getByTestId("confirmation-card")
     expect(within(again).getByRole("button", { name: "Get a code" })).toBeInTheDocument()

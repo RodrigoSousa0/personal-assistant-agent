@@ -192,9 +192,9 @@ describe("the visible proof", () => {
     expect(runsToday(late, now, "Europe/Brussels").runs).toBe(1)
   })
 
-  test("the status bar says how many runs ran today and that none left this computer", async () => {
+  test("Activity says how many runs ran today and that none left this computer", async () => {
     mockApi()
-    renderApp("#/today")
+    renderApp("#/more/agents")
     expect(await screen.findByTestId("privacy-line")).toHaveTextContent("Today: 3 runs, 0 left this computer")
   })
 })

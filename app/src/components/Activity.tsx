@@ -4,7 +4,8 @@ import { useResource } from "@/api/useResource"
 import { useI18n, type Key, type T } from "@/i18n"
 import { formatInstant } from "@/lib/format"
 import { useApp } from "@/lib/app-context"
-import { whereRan } from "@/lib/proof"
+import { runsToday, whereRan } from "@/lib/proof"
+import { useNow } from "@/lib/useNow"
 import { hrefFor } from "@/lib/route"
 import { Badge, DataView, EmptyState, Meter } from "./ui"
 
@@ -100,9 +101,14 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
 
 /** The runs and today's counts. `compact` is the inspector tab; the full one is under More. */
 export function ActivityList({ data, compact = false }: { data: Agents; compact?: boolean }) {
-  const { t } = useI18n()
+  const { t, zone } = useI18n()
+  const now = useNow(60_000)
+  const day = runsToday(data.runs, now, zone)
   return (
     <div className="hy-stack gap-0">
+      <p className={`hy-secondary pb-3 ${compact ? "px-4" : "px-4 md:px-5"}`} data-testid="privacy-line">
+        {day.runs === 1 ? t("privacyLineOne", { hosted: day.hosted }) : t("privacyLine", { n: day.runs, hosted: day.hosted })}
+      </p>
       {data.roles.length > 0 ? (
         <div className={`border-b border-line py-3 ${compact ? "px-4" : "px-4 md:px-5"}`}>
           <h2 className="john-subhead">{t("agentsSummary")}</h2>

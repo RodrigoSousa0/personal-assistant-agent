@@ -1,21 +1,17 @@
 import { Brain, Ellipsis, House, ListChecks, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, type LucideIcon } from "lucide-react"
 import { motion, useReducedMotion } from "motion/react"
 import { useEffect, useState, type ReactNode } from "react"
-import type { Agents, Task } from "@/api/types"
-import { useResource } from "@/api/useResource"
+import type { Task } from "@/api/types"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
-import { formatTime } from "@/lib/format"
 import { InspectorContext } from "@/lib/inspector"
 import { useLayout, useWide } from "@/lib/layout"
 import { materialise } from "@/lib/motion"
 import { rowPhases } from "@/lib/phases"
-import { runsToday } from "@/lib/proof"
-import { useNow } from "@/lib/useNow"
 import { hrefFor, navigate, useRoute, type Place } from "@/lib/route"
 import { useChat } from "@/state/chat"
 import { ActivityPanel } from "./Activity"
-import { Header, searchHint } from "./Header"
+import { Header } from "./Header"
 import { stateLabel } from "@/lib/labels"
 import { FollowThrough, Tip } from "./ui"
 
@@ -166,41 +162,6 @@ function Sidebar({ rail }: { rail: boolean }) {
   )
 }
 
-/** The status line at the bottom of the desktop workspace (OpenCode): mono, one row, read-only. */
-function StatusBar() {
-  const { t, language, zone } = useI18n()
-  const { me, today } = useApp()
-  const chat = useChat()
-  const route = useRoute()
-  // Under More (like the inspector) the runs are on screen in full, so the line steps aside.
-  const agents = useResource<Agents>(route.place === "more" ? null : "/agents")
-  const now = useNow(60_000)
-  const day = agents.data && route.place !== "more" ? runsToday(agents.data.runs, now, zone) : null
-  const running = me.data?.run_state === "running"
-  const queued = chat.turns.filter((turn) => turn.state === "queued").length
-  const updated = today.data?.now ? formatTime(today.data.now, zone, language) : null
-  return (
-    <footer className="jc-status" aria-label={t("barStatus")} data-testid="status-bar">
-      <span className="jc-status__item">
-        <span className="jc-dot" data-tone={me.data === null ? "danger" : running ? undefined : "warning"} aria-hidden="true" />
-        <span className="text-ink">{running ? t("barRunning") : t("barStopped")}</span>
-      </span>
-      <span className="jc-status__item">{me.data?.provider === "anthropic" ? t("modelClaude") : t("modelLocal")}</span>
-      <span className="jc-status__item">{t("barInterface")}</span>
-      {queued > 0 ? <span className="jc-status__item">{t("barQueued", { n: queued })}</span> : null}
-      {updated ? <span className="jc-status__item">{t("barUpdated", { time: updated })}</span> : null}
-      {day ? (
-        <span className="jc-status__item" data-testid="privacy-line">
-          {day.runs === 1 ? t("privacyLineOne", { hosted: day.hosted }) : t("privacyLine", { n: day.runs, hosted: day.hosted })}
-        </span>
-      ) : null}
-      <span className="jc-status__item jc-status__end">
-        <span className="hy-kbd text-xs">{searchHint()}</span>
-      </span>
-    </footer>
-  )
-}
-
 // The places whose selected item the inspector shows; the others show the agents' activity.
 const detailed = new Set<Place>(["today", "tasks", "memory"])
 
@@ -254,7 +215,7 @@ function Inspector({ place, onTarget }: { place: Place; onTarget: (node: HTMLEle
 
 /**
  * The agent console. From 1024px: a sidebar (248px, or a 56px rail), the place in the centre, the
- * inspector from 1280px, and a status line. Between 720 and 1023px a nav bar over a scrolling page;
+ * inspector from 1280px. Between 720 and 1023px a nav bar over a scrolling page;
  * under 720px the floating tab bar. One shell; the screens never know which one they are in, except
  * through the inspector slot.
  */
@@ -304,7 +265,6 @@ export function Shell({ children }: { children: ReactNode }) {
             <Sidebar rail={rail} />
             <div className="jc-center">{content}</div>
             {inspector ? <Inspector place={route.place} onTarget={setTarget} /> : null}
-            <StatusBar />
           </div>
         ) : (
           <div className={`jc-page px-4 pt-[max(0.75rem,env(safe-area-inset-top))] md:px-6 md:pt-[max(1rem,env(safe-area-inset-top))] ${layout === "phone" ? (chat ? "jc-clear-tabbar jc-clear-tabbar--chat" : "jc-clear-tabbar") : chat ? "pb-6" : "pb-32"}`}>

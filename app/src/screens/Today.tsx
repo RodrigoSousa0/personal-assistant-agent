@@ -4,7 +4,6 @@ import type { InboxItem, Task, TodayItem } from "@/api/types"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
 import { ApprovalCard } from "@/components/ApprovalCard"
 import { FocusCard } from "@/components/Focus"
-import { ModelChip } from "@/components/ModelChip"
 import { dayMarks, Timeline } from "@/components/Timeline"
 import { TaskActions } from "@/components/TaskActions"
 import { Waiting } from "@/components/Waiting"
@@ -182,7 +181,7 @@ function QuickAdd() {
         onChange={(event) => setText(event.target.value)}
       />
       <div className="jc-composer__bar">
-        {waiting ? <Waiting feature="chat" id={note} /> : <ModelChip />}
+        {waiting ? <Waiting feature="chat" id={note} /> : null}
         <Tip label={t("send")} shortcut="Enter" align="end">
           <button type="submit" className="hy-btn hy-btn--primary jc-send" disabled={waiting || chat.sending || text.trim() === ""} aria-label={t("send")}>
             <ArrowUp aria-hidden="true" />

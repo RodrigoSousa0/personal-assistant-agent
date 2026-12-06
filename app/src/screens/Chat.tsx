@@ -6,7 +6,6 @@ import { useResource } from "@/api/useResource"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
 import { Waiting } from "@/components/Waiting"
 import { InterfaceBadge, Text, Tip } from "@/components/ui"
-import { ModelChip } from "@/components/ModelChip"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
@@ -327,7 +326,6 @@ export function ChatScreen() {
             onKeyDown={onKey}
           />
           <div className="jc-composer__bar">
-            <ModelChip />
             <span className="hy-meta hidden md:inline">{t("composerHint")}</span>
             <Tip label={t("send")} shortcut="Enter" align="end" side="top">
               <button

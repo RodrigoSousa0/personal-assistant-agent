@@ -140,11 +140,12 @@ describe("the memory map", () => {
 })
 
 describe("the shell", () => {
-  test("a desktop has a status line, and the sidebar collapses to a rail and remembers it", async () => {
+  test("a desktop has no status line or model chip, and the sidebar collapses to a rail and remembers it", async () => {
     mockApi()
     renderApp("#/today")
-    const bar = await screen.findByTestId("status-bar")
-    expect(within(bar).getByText("local model")).toBeInTheDocument()
+    await screen.findByRole("button", { name: "Collapse sidebar" })
+    expect(screen.queryByTestId("status-bar")).toBeNull()
+    expect(screen.queryByText("local model")).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }))
     expect(window.localStorage.getItem("john.rail")).toBe("1")
     expect(screen.getByRole("button", { name: "Expand sidebar" })).toHaveAttribute("aria-expanded", "false")

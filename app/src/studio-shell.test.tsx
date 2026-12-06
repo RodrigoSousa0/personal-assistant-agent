@@ -27,7 +27,6 @@ describe("shell and header", () => {
     const tools = screen.getByRole("toolbar", { name: "Tools" })
     expect(within(tools).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
       "Search",
-      "Refresh",
       "Switch theme",
     ])
     expect(screen.queryByRole("button", { name: /bell|remind|notification/i })).toBeNull()
@@ -104,12 +103,14 @@ describe("shell and header", () => {
     expect(window.localStorage.getItem("john.theme")).toBe("day")
   })
 
-  test("Refresh reads the visible screen again", async () => {
+  test("Refresh in the search list reads the visible screen again; the header has no Refresh button", async () => {
     const { calls } = mockApi()
     renderApp("#/today")
     await screen.findByRole("heading", { level: 1, name: "3 things need you" })
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull()
     const before = calls.filter((c) => c.path === "/today").length
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })
+    fireEvent.click(await screen.findByRole("option", { name: "Refresh" }))
     await vi.waitFor(() => expect(calls.filter((c) => c.path === "/today").length).toBeGreaterThan(before))
   })
 
