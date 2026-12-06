@@ -225,26 +225,26 @@ def test_the_real_backend_is_constructed_directly_not_discovered() -> None:
     assert type(secrets_module._new_winvault_backend()) is WinVaultKeyring
 
 
-def test_the_default_data_dir_keeps_the_personal_service_name() -> None:
+def test_personal_mode_keeps_the_personal_name_on_any_data_dir(tmp_path: Path) -> None:
     assert service_name_for(default_data_dir()) == SERVICE_NAME
+    assert service_name_for(tmp_path / "encrypted-volume") == SERVICE_NAME
 
 
-def test_fixture_mode_on_the_default_data_dir_gets_its_own_namespace() -> None:
+def test_fixture_and_demo_instances_get_their_own_stable_namespace_per_dir(
+    tmp_path: Path,
+) -> None:
+    fixture = service_name_for(tmp_path / "dev", RuntimeMode.FIXTURE)
+    assert fixture != SERVICE_NAME
+    assert fixture.startswith(SERVICE_NAME + "-")
+    assert fixture == service_name_for(tmp_path / "dev", RuntimeMode.FIXTURE)  # stable
+    assert fixture != service_name_for(tmp_path / "other", RuntimeMode.FIXTURE)
     assert service_name_for(default_data_dir(), RuntimeMode.FIXTURE) != SERVICE_NAME
 
 
-def test_another_data_dir_gets_its_own_stable_namespace(tmp_path: Path) -> None:
-    dev = service_name_for(tmp_path / "dev")
-    assert dev != SERVICE_NAME
-    assert dev.startswith(SERVICE_NAME + "-")
-    assert dev == service_name_for(tmp_path / "dev")  # stable across calls
-    assert dev != service_name_for(tmp_path / "other")
-
-
-def test_a_dev_instance_cannot_see_the_personal_entries(tmp_path: Path) -> None:
+def test_a_fixture_instance_cannot_see_the_personal_entries(tmp_path: Path) -> None:
     backend = MemoryBackend()
-    personal = SecretStore(backend, service_name_for(default_data_dir()))
-    dev = SecretStore(backend, service_name_for(tmp_path / "dev"))
+    personal = SecretStore(backend, service_name_for(tmp_path / "volume"))
+    dev = SecretStore(backend, service_name_for(tmp_path / "dev", RuntimeMode.FIXTURE))
     personal.set("telegram_token", MARKER)
     assert dev.get("telegram_token") is None
     dev.set("telegram_token", "dev-value")
@@ -259,6 +259,6 @@ def test_the_factory_follows_the_data_dir_the_settings_name(
     monkeypatch.setattr(secrets_module, "_platform", lambda: "win32")
     monkeypatch.setattr(secrets_module, "_new_winvault_backend", lambda: backend)
     monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "dev"))
-    monkeypatch.setenv("PA_MODE", "personal")
+    monkeypatch.setenv("PA_MODE", "fixture")
     open_windows_secret_store().set("k", "v")
-    assert list(backend.items) == [(service_name_for(tmp_path / "dev"), "k")]
+    assert list(backend.items) == [(service_name_for(tmp_path / "dev", RuntimeMode.FIXTURE), "k")]

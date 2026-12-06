@@ -1052,7 +1052,7 @@ def test_the_high_water_mark_is_per_keyring_namespace(
     event = add(store, "msg-1", "synthetic text one")
     erase_event_body(store, ctx(), event.event_id)  # the fixture's store wrote a mark
     dev_manifest = tmp_path / "dev" / "deletion-manifest.jsonl"
-    dev_store = SecretStore(keyring, service_name_for(tmp_path / "dev"))
+    dev_store = SecretStore(keyring, service_name_for(tmp_path / "dev", RuntimeMode.FIXTURE))
 
     with pytest.raises(PaError):  # the bug: one shared namespace met the other's mark
         open_deletion_manifest(dev_manifest, SecretStore(keyring))

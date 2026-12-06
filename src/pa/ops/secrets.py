@@ -18,7 +18,7 @@ from typing import Protocol, cast
 
 from pa.core.models import RuntimeMode
 from pa.core.results import ErrorCategory, PaError
-from pa.ops.config import Settings, default_data_dir
+from pa.ops.config import Settings
 
 SERVICE_NAME = "personal-assistant-agent"
 CHECK_NAME = "pa-round-trip-check"
@@ -37,16 +37,15 @@ class SecretBackend(Protocol):
 def service_name_for(data_dir: Path, mode: RuntimeMode = RuntimeMode.PERSONAL) -> str:
     """The keyring namespace of one instance, derived from its data directory and mode.
 
-    The personal install (personal mode, default data directory) keeps the original name, so its
-    stored secrets need no migration. Any other instance (fixture or demo mode, or a dev folder)
-    gets the name plus a short hash of its resolved path and mode, so it neither reads nor
-    overwrites the personal secrets and two instances can coexist. The path is case-folded
-    because Windows paths are case-insensitive.
+    Personal mode always keeps the original name, whatever the data directory: an owner may point
+    PA_DATA_DIR at an encrypted volume, and their stored secrets must not move. Any other mode
+    (fixture or demo) gets the name plus a short hash of its mode and resolved path, so it neither
+    reads nor overwrites the personal secrets and two instances can coexist. The path is
+    case-folded because Windows paths are case-insensitive.
     """
-    resolved = data_dir.resolve()
-    if mode is RuntimeMode.PERSONAL and resolved == default_data_dir().resolve():
+    if mode is RuntimeMode.PERSONAL:
         return SERVICE_NAME
-    key = f"{mode}|{str(resolved).casefold()}"
+    key = f"{mode}|{str(data_dir.resolve()).casefold()}"
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
     return f"{SERVICE_NAME}-{digest}"
 
