@@ -24,8 +24,8 @@ async function openCard() {
 }
 
 function typeCode(code: string) {
-  const boxes = screen.getAllByLabelText(/^Code character/)
-  code.split("").forEach((char, i) => fireEvent.change(boxes[i] as HTMLElement, { target: { value: char } }))
+  const field = screen.getByLabelText("Type the code")
+  fireEvent.change(field, { target: { value: code } })
 }
 
 async function getCode() {
@@ -66,7 +66,7 @@ describe("approval cards", () => {
     renderApp("#/today")
     const card = await openCard()
     expect(within(card).queryByText(long)).toBeNull()
-    expect(within(card).getByText("Written by John")).toBeInTheDocument()
+    expect(within(card).getByText("Message John will send")).toBeInTheDocument()
     expect(within(card).getByText(/Changed for display/)).toBeInTheDocument()
     fireEvent.click(within(card).getByRole("button", { name: "Show full" }))
     expect(within(card).getByText(long)).toBeInTheDocument()
@@ -93,10 +93,15 @@ describe("approval cards", () => {
     renderApp("#/today")
     await openCard()
     await getCode()
-    const approve = screen.getByRole("button", { name: "Approve this change" })
-    expect(approve).toBeDisabled() // six characters first
-    typeCode("k7q-4mz".replace("-", ""))
-    expect(approve).toBeEnabled()
+    const approve = screen.getByRole("button", { name: "Yes" })
+    // Six characters first: a short code is said in words and nothing is sent.
+    typeCode("K7Q")
+    fireEvent.click(approve)
+    expect(screen.getByRole("alert")).toHaveTextContent("Type all six characters of the code first.")
+    expect(posts(calls).filter((c) => c.path === "/approvals/act_demo01")).toEqual([])
+    typeCode("k7q-4mz")
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByLabelText("Type the code")).toBeEnabled()
     fireEvent.click(approve)
     const decided = await screen.findByTestId("approval-decided")
     expect(decided).toHaveTextContent("Approved. John AI will move 'Team sync'.")
@@ -124,7 +129,7 @@ describe("approval cards", () => {
     await openCard()
     await getCode()
     typeCode("K7Q4MZ")
-    fireEvent.click(screen.getByRole("button", { name: "Approve this change" }))
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }))
     expect(await screen.findByText(line)).toBeInTheDocument()
     // A decision that exists or a window that ended collapses the card; the others keep it open.
     await waitFor(() => expect(screen.queryByTestId("approval-card") === null).toBe(ends))
@@ -142,7 +147,7 @@ describe("approval cards", () => {
     await openCard()
     await getCode()
     typeCode("K7Q4MZ")
-    fireEvent.click(screen.getByRole("button", { name: "Approve this change" }))
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }))
     await screen.findByText("This changed since you opened it. Open it again.")
     expect(screen.queryByTestId("app-code")).toBeNull()
     expect(screen.getByRole("button", { name: "Get a code" })).toBeInTheDocument()
@@ -156,7 +161,7 @@ describe("approval cards", () => {
     })
     renderApp("#/today")
     await openCard()
-    fireEvent.click(screen.getByRole("button", { name: "Deny" }))
+    fireEvent.click(screen.getByRole("button", { name: "No" }))
     expect(await screen.findByText("Not approved. John AI will not propose this again.")).toBeInTheDocument()
     expect(posts(calls)).toEqual([
       { method: "POST", path: "/approvals/act_demo01/deny", body: { payload_hash: HASH } },
@@ -174,7 +179,7 @@ describe("approval cards", () => {
     await openCard()
     await getCode()
     typeCode("K7Q4MZ")
-    fireEvent.click(screen.getByRole("button", { name: "Approve this change" }))
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }))
     await screen.findByTestId("approval-decided")
     expect(posts(calls).length).toBeGreaterThan(0)
     for (const call of calls) {
@@ -230,14 +235,15 @@ describe("held changes", () => {
     renderApp("#/today")
     const held = await card("code")
     const yes = within(held).getByRole("button", { name: "Yes" })
-    expect(yes).toBeDisabled()
+    expect(yes).toBeEnabled()
     fireEvent.click(yes)
+    expect(within(held).getByRole("alert")).toHaveTextContent("Get a code first, then type it here.")
     expect(posts(calls)).toEqual([])
     fireEvent.click(within(held).getByRole("button", { name: "Get a code" }))
     await within(held).findByTestId("app-code")
     expect(posts(calls)[0]).toEqual({ method: "POST", path: "/confirmations/cnf_code01/code", body: { digest: DIGEST_CODE } })
-    const boxes = within(held).getAllByLabelText(/^Code character/)
-    "K7Q4MZ".split("").forEach((c, i) => fireEvent.change(boxes[i] as HTMLElement, { target: { value: c } }))
+    // One field takes the code as shown, hyphen and lower case included.
+    fireEvent.change(within(held).getByLabelText("Type the code"), { target: { value: "k7q-4mz" } })
     fireEvent.click(within(held).getByRole("button", { name: "Yes" }))
     await waitFor(() => expect(posts(calls)).toHaveLength(2))
     expect(posts(calls)[1]?.body).toEqual({ answer: "yes", digest: DIGEST_CODE, code: "K7Q4MZ" })

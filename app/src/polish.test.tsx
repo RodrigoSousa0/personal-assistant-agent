@@ -121,7 +121,7 @@ describe("accessibility of held changes", () => {
       expect(within(card).getByRole("button", { name }).getAttribute("aria-describedby")?.split(" ")).toContain(preview.id)
     }
     // The card waiting for an answer says so in plain words.
-    expect(within(card).getByText("Waiting for your yes")).toBeInTheDocument()
+    expect(within(card).getByText("Waiting for your OK")).toBeInTheDocument()
   })
 })
 

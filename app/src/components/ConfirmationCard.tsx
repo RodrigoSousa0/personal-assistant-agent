@@ -10,7 +10,7 @@ import { useApp } from "@/lib/app-context"
 import { fingerprint } from "@/lib/proof"
 import { formatLeft, useCountdown } from "@/lib/useNow"
 import { useToasts } from "@/state/toasts"
-import { InterfaceBadge } from "./ui"
+import { Details } from "./ui"
 import { CodeStep } from "./CodeStep"
 import { PreviewParts } from "./PreviewParts"
 import { Waiting } from "./Waiting"
@@ -35,6 +35,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
   const [problem, setProblem] = useState<string | null>(null)
   const [done, setDone] = useState<{ text: string; yes: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [nudge, setNudge] = useState(false)
   const hintId = useId()
   const previewId = useId()
   const byCode = item.confirm_with === "code"
@@ -76,6 +77,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
       try {
         setIssued({ answer: await confirmationCode(item.id, item.digest), digest: item.digest })
         setTyped("")
+        setNudge(false)
       } catch (error) {
         fail(error)
       }
@@ -90,37 +92,33 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
       }
     })
 
-  // Yes waits for the whole code: the reason is written under the buttons, never a silent grey.
-  const needsCode = byCode && (live === null || typed.length < 6)
+  // Yes is never a silent grey: without the whole code it says what is missing, and sends nothing.
+  const missing = !byCode ? null : live === null ? t("codeGetFirst") : typed.length < 6 ? t("codeNeedAll") : null
+  const yes = () => (missing === null ? void reply("yes") : setNudge(true))
   const style = { "--hy-p": left.fraction } as CSSProperties
   return (
     <article className="jc-decision" data-kind="held" data-testid="confirmation-card" aria-labelledby={previewId}>
       <div className="jc-decision__head">
-        <span className="hy-list__icon text-[var(--accent-text)]" aria-hidden="true">
+        <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
           <ShieldQuestion />
         </span>
-        {/* The change itself is the card's headline: it is what the owner says yes or no to. The
-            kicker asks the question; the fingerprint and where it was asked are the small print. */}
+        {/* The change itself is the card's headline: it is what the owner says yes or no to. */}
         <div className="hy-stack min-w-0 flex-1 gap-1.5">
-          <p className="jc-decision__kicker">{t("decisionHeld")}</p>
+          <p className="jc-decision__kicker">{t("decisionTitle")}</p>
           <PreviewParts parts={item.preview} id={previewId} />
-          <p className="hy-meta flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="jc-mono" data-testid="fingerprint">
-              {t("fingerprint", { code: fingerprint(item.digest) })}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="sr-only">{t(asked[item.asked_in])}</span>
-              <span aria-hidden="true">{t("askedIn")}</span>
-              <span aria-hidden="true">
-                <InterfaceBadge iface={item.asked_in} />
-              </span>
-            </span>
-          </p>
         </div>
         <span className={`hy-expiry shrink-0${left.remainingMs < 120_000 ? " is-low" : ""}`} role="timer" aria-label={t("timeLeftToApprove")} style={style}>
           {left.expired ? t("expired") : formatLeft(left.remainingMs, t)}
         </span>
       </div>
+      <Details>
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="jc-code" data-testid="fingerprint">
+            {t("fingerprint", { code: fingerprint(item.digest) })}
+          </span>
+          <span>{t(asked[item.asked_in])}</span>
+        </p>
+      </Details>
       {problem ? (
         <p className="hy-banner hy-banner--warning" role="alert">
           <span className="hy-banner__body">{problem}</span>
@@ -135,26 +133,36 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
       ) : (
         <div className="jc-decision__actions flex-col items-stretch">
           {byCode ? (
-            <CodeStep issued={live} typed={typed} onTyped={setTyped} onGet={() => void getCode()} disabled={false} busy={busy} />
+            <CodeStep
+              issued={live}
+              typed={typed}
+              onTyped={(value) => {
+                setTyped(value)
+                setNudge(false)
+              }}
+              onGet={() => void getCode()}
+              disabled={false}
+              busy={busy}
+              describedBy={nudge && missing ? hintId : undefined}
+            />
           ) : null}
           <div className="hy-row gap-2">
             <button
               type="button"
-              className="hy-btn hy-btn--sm min-h-12 min-w-16 md:min-h-8"
-              disabled={busy || needsCode}
-              aria-describedby={byCode && live !== null && needsCode ? `${previewId} ${hintId}` : previewId}
-              onClick={() => void reply("yes")}
+              className="hy-btn hy-btn--primary min-h-12 min-w-20 md:min-h-10"
+              disabled={busy}
+              aria-describedby={nudge && missing ? `${previewId} ${hintId}` : previewId}
+              onClick={yes}
             >
-              <Check aria-hidden="true" />
               {t("yes")}
             </button>
-            <button type="button" className="hy-btn hy-btn--sm min-h-12 min-w-16 md:min-h-8" disabled={busy} aria-describedby={previewId} onClick={() => void reply("no")}>
+            <button type="button" className="hy-btn min-h-12 min-w-20 md:min-h-10" disabled={busy} aria-describedby={previewId} onClick={() => void reply("no")}>
               {t("no")}
             </button>
           </div>
-          {byCode && live !== null && needsCode ? (
-            <p className="hy-meta" id={hintId}>
-              {t("codeNeedAll")}
+          {nudge && missing ? (
+            <p className="hy-secondary text-warning" id={hintId} role="alert">
+              {missing}
             </p>
           ) : null}
         </div>

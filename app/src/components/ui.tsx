@@ -384,3 +384,15 @@ export function Badge(props: {
 export function PageTitle({ children }: { children: ReactNode }) {
   return <h1 className="hy-display-sm px-0.5">{children}</h1>
 }
+
+/** "Details": literal data (fingerprints, commands, where something was asked) kept off the daily
+ * view, closed by default. Besides the code, the one place monospace may appear. */
+export function Details({ children, testId }: { children: ReactNode; testId?: string }) {
+  const { t } = useI18n()
+  return (
+    <details className="jc-details hy-meta" data-testid={testId}>
+      <summary>{t("details")}</summary>
+      {children}
+    </details>
+  )
+}
