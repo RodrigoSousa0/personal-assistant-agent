@@ -31,6 +31,20 @@ with the same checks.
 | ![Memory: what John knows, where each item came from, and forget](docs/images/app-memory.png) | |
 | **Memory.** Notes, facts and sources as a map, a list or a timeline, each with where it came from; forget shows what it will erase before it runs. | |
 
+**The app does what the CLI does** ([AD-40](docs/decisions/AD-40-app-does-what-the-cli-does.md)):
+daily commands have buttons, and setup, secrets and sources are set up from the app on this
+computer. A few things stay in the CLI on purpose: `uninstall`, `backup restore`, `recovery
+release`, `run`, `sync --now` and the developer tools (`probe`, `eval`, `fixture`). The app's About
+screen names them. This is being built; the CLI remains complete on its own.
+
+**Your phone** ([AD-39](docs/decisions/AD-39-paired-phone-with-signed-writes.md)). Pair a phone by
+QR code on your home Wi-Fi from More, then Devices. The network listener runs only while a phone is
+paired, and only on a private address (never a public one). Every change made from the phone is
+signed with a key that never crosses the network, and an approval still needs its one-use code.
+Revoke a phone from Devices and it stops working at once. The limit: the connection is plain HTTP,
+so anyone on the same Wi-Fi can read what the phone reads. Writes cannot be forged or replayed.
+Pair only on a network you trust. There are no push notifications.
+
 The screenshots use the app's built-in sample data. To see it without accounts: `npm ci` and
 `npm run dev` in `app/`, then open `http://localhost:5173/?fixtures=all`; `npm run build:demo`
 builds the same as one self-contained HTML file.
@@ -54,6 +68,10 @@ of you**, and around the guarantees that job needs:
 - **A small local model, measured.** It runs a 4B model with an 8k context on a laptop GPU (Hermes
   needs at least 64k), counts every prompt before the call, and has a frozen evaluation with
   published numbers ([docs/release-v2.md](docs/release-v2.md)).
+- **A phone without a cloud.** The phone app is reached on your home network after a QR pairing, and
+  each change it makes is signed by that phone. Cloud relays route your assistant through someone
+  else's servers, and exposed control panels have been a source of incidents for agent frameworks
+  like OpenClaw and Hermes; John does neither.
 - **Learning that cannot escalate.** Workflows are learned from turns you confirmed, by code, never
   written by the model, and a workflow that changes things switches on only with your code.
 

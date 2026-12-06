@@ -159,6 +159,34 @@ helpers, a fullwidth `@` in the search scrubber, about 650 lines of dead code).
   - forgetting the owner's chat took one checkpoint per message;
   - the uninstall helper gave up after a partial delete.
 
+## After the fourth audit: the paired phone, polish and parity
+
+Work on the app since the fourth audit. Decisions are
+[AD-39](decisions/AD-39-paired-phone-with-signed-writes.md) and
+[AD-40](decisions/AD-40-app-does-what-the-cli-does.md).
+
+- **The paired phone (AD-39, APP-4).** A phone pairs by QR code on the home Wi-Fi. The network
+  listener runs only while a phone is paired, on a private address only. Every change from the phone
+  is signed (HMAC over the method, path, time, a one-use nonce and the body) with a key that never
+  crosses the network; an unsigned write on the network listener gets a fixed 401 before any route
+  runs, and an approval still needs its one-use code. Devices (More, Devices, on the PC only) lists
+  and revokes phones. Limit: plain HTTP, so reads can be seen by anyone on the same Wi-Fi.
+- **Security review of APP-4, four fixes**, among them: wrong pairing codes only burn a live code
+  (no hour-long lock that anyone on the Wi-Fi could trigger), revoking a device deletes its key
+  first, and every unsigned write on the network listener is refused with the fixed 401.
+- **Polish and visible proof (APP-5).** An app audit's fixes (one progress rule per task, Today says
+  each thing once, plain words, phone layout, accessibility names) and five features that show the
+  proof: a change fingerprint on each approval, a budget line under each reply, one dated story per
+  task, a "text removed" badge where text was forgotten, and a privacy line in the status bar. A
+  phone forgets its key only on a sign-in 401.
+- **Design (APP-6): in progress.**
+- **The app does what the CLI does (AD-40, APP-7): in progress.** Buttons for the router commands,
+  and desktop-only setup, secrets and sources. `uninstall`, `backup restore`, `recovery release`,
+  `run`, `sync --now` and the developer tools stay in the CLI on purpose.
+- **A real phone, 6 December:** a Samsung phone over home Wi-Fi paired by QR code, read Today and
+  made a signed write. The test also produced a finding about the shared keyring; it is not
+  written up in this note yet.
+
 ## What works, and on what evidence
 
 Numbers are for `8bb492e`, the last commit that changes code (the merged fixes plus two test
@@ -196,7 +224,8 @@ corrections), on Rodrigo's Windows laptop.
 ## Owner-run steps not yet done
 
 - Start `john run` once: it upgrades the real database to migration 045 after a backup.
-- The live checks with real accounts: Telegram pairing, the app on the phone over home Wi-Fi, a
+- The live checks with real accounts: Telegram pairing, the app on the phone (tried once on 6 December,
+  see above), a
   real calendar write through a learned `changes` workflow.
 - Andrei's review of the app screens, including how the activity stage and a stopped turn look.
 - `/stop` is not in the five-command Telegram menu (it works when typed); adding it is a choice.
