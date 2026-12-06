@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
@@ -330,6 +331,15 @@ def _has_complex_key(node: object) -> bool:
     return False
 
 
+def _finite_bound(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 def _property_problem(name: object, schema: object) -> tuple[str, str | None] | None:
     """(refusal, token) for one property, or None when it is a plain scalar or short enum."""
     if not isinstance(name, str) or NAME_RULE.fullmatch(name) is None:
@@ -353,7 +363,13 @@ def _property_problem(name: object, schema: object) -> tuple[str, str | None] | 
             and kind in {None, "string"}
         )
         return None if ok else ("complex_input", None)
-    return None if isinstance(kind, str) and kind in _SCALARS else ("complex_input", None)
+    if not (isinstance(kind, str) and kind in _SCALARS):
+        return "complex_input", None
+    if kind in {"integer", "number"}:
+        for bound in ("minimum", "maximum"):
+            if bound in schema and not _finite_bound(schema[bound]):
+                return "complex_input", None
+    return None
 
 
 def _input_problem(schema: object) -> tuple[str, str | None] | None:
@@ -443,7 +459,7 @@ def _what(prop: Mapping[str, Any]) -> str:
     if kind in {"integer", "number"}:
         low, high = prop.get("minimum"), prop.get("maximum")
         word = "a whole number" if kind == "integer" else "a number"
-        if low is not None and high is not None:
+        if _finite_bound(low) and _finite_bound(high):
             return f"{word}, {low} to {high}"
         return word
     return "text"

@@ -75,14 +75,12 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.sync import (
     COVERAGE_GAP_ID,
-    COVERAGE_GAP_REVISION,
     staged_size,
     with_coverage_gap,
 )
 
 GMAIL_PROVIDER = "gmail"
 GMAIL_COVERAGE_GAP_ID = COVERAGE_GAP_ID
-GMAIL_COVERAGE_GAP_REVISION = COVERAGE_GAP_REVISION
 GMAIL_BODY_MAX_BYTES = 64 * 1024
 GMAIL_TRUNCATION_MARKER = "\n[truncated: message exceeded 64 KiB]"
 # Gmail messages are immutable, so an added message has one revision. A deletion is its own

@@ -104,7 +104,6 @@ class Decision:
 
 
 _RUN = Decision(Behaviour.RUN)
-_PROPOSE = Decision(Behaviour.PROPOSE)
 _REFUSE = Decision(Behaviour.REFUSE)
 
 # The closed tables: every member of every action enum is named, so a new one fails

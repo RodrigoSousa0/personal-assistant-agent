@@ -729,10 +729,18 @@ def _first(pattern: str, text: str) -> str | None:
 
 
 def _is_enabled(definition: str) -> bool | None:
-    settings = _first(r"<Settings>.*?<Enabled>\s*(true|false)\s*</Enabled>", definition)
+    settings_block = _first(r"<Settings\b[^>]*>(.*?)</Settings>", definition)
+    if settings_block is None:
+        return None
+    settings = _first(r"<Enabled>\s*(true|false)\s*</Enabled>", settings_block)
     if settings is None:
         return None
-    trigger = _first(r"<LogonTrigger>.*?<Enabled>\s*(true|false)\s*</Enabled>", definition)
+    trigger_block = _first(r"<LogonTrigger\b[^>]*>(.*?)</LogonTrigger>", definition)
+    trigger = (
+        None
+        if trigger_block is None
+        else _first(r"<Enabled>\s*(true|false)\s*</Enabled>", trigger_block)
+    )
     return settings.lower() == "true" and (trigger or "true").lower() == "true"
 
 

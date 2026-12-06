@@ -777,6 +777,8 @@ class OwnerRouter:
             if matched is None:
                 continue
             argument = matched.groupdict().get("argument") or ""
+            if any(unicodedata.category(ch) in {"Cc", "Cf"} for ch in message.text):
+                raise PaError(ErrorCategory.INVALID_INPUT, "command text has control characters")
             return ToolsRequest(tools_action, argument, message)
 
         for sites_action, sites_pattern in _SITES_GRAMMAR:

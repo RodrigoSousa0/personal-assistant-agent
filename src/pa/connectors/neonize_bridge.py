@@ -175,7 +175,6 @@ class LogKind(StrEnum):
     KEEPALIVE_RESTORED = "keepalive_restored"
 
 
-_READABLE = frozenset({LogKind.MESSAGE, LogKind.EDIT, LogKind.REVOKE})
 _CONNECTION_DOWN = frozenset(
     {LogKind.DISCONNECTED, LogKind.LOGGED_OUT, LogKind.STREAM_REPLACED, LogKind.CONNECT_FAILURE}
 )

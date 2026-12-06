@@ -47,8 +47,9 @@ _HEAD_TAGS = frozenset(
     {"title", "meta", "link", "base", "script", "style", "noscript", "template", "head"}
 )
 _HIDDEN_STYLE = re.compile(
-    r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:px|pt|em|rem|%)?\s*(?:;|$)"
-    r"|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)",
+    r"display\s*:\s*none|visibility\s*:\s*hidden"
+    r"|font-size\s*:\s*0(?:px|pt|em|rem|%)?(?:\s*!\s*important)?\s*(?:;|$)"
+    r"|opacity\s*:\s*0(?:\.0+)?(?:\s*!\s*important)?\s*(?:;|$)",
     re.IGNORECASE,
 )
 _SPACE = re.compile(r"[ \t\r\f\v\xa0]+")

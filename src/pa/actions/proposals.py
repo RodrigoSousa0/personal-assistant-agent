@@ -678,9 +678,18 @@ class ActionService:
         ):
             return False
         conn.execute(
-            "UPDATE actions SET payload_json = NULL, preview = NULL, redacted = 1"
+            "UPDATE actions SET payload_json = NULL, preview = NULL, redacted = 1,"
+            " state = CASE WHEN state IN (?, ?, ?, ?) THEN ? ELSE state END"
             " WHERE owner_id = ? AND action_id = ? AND redacted = 0",
-            (ctx.owner_id, notice_id),
+            (
+                ActionState.PROPOSED.value,
+                ActionState.AWAITING_APPROVAL.value,
+                ActionState.READY.value,
+                ActionState.KNOWN_NOT_SENT.value,
+                ActionState.CANCELLED.value,
+                ctx.owner_id,
+                notice_id,
+            ),
         )
         return True
 

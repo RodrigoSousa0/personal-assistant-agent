@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -458,12 +459,22 @@ def _check_arguments(tool: ToolRecord, arguments: Mapping[str, object]) -> dict[
     return out
 
 
+def _finite_bound(value: object) -> bool:
+    """A schema bound is a real finite number; unlike a call value it may exceed 2**53."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 def _typed(key: str, prop: Mapping[str, Any], value: object) -> object:
     kind = prop.get("type")
     values = prop.get("enum")
     bad = PaError(ErrorCategory.INVALID_INPUT, f"{key} is not a valid value")
     if isinstance(values, list):
-        if value not in values:
+        if not any(value == v and isinstance(value, bool) == isinstance(v, bool) for v in values):
             raise bad
         return value
     if kind == "string":
@@ -482,6 +493,9 @@ def _typed(key: str, prop: Mapping[str, Any], value: object) -> object:
         if kind == "integer" and not float(value).is_integer():
             raise bad
         low, high = prop.get("minimum"), prop.get("maximum")
+        for bound in (low, high):
+            if bound is not None and not _finite_bound(bound):
+                raise bad
         if (low is not None and value < low) or (high is not None and value > high):
             raise bad
         return int(value) if kind == "integer" else value
