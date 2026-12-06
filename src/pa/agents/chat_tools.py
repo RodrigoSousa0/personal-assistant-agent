@@ -2201,8 +2201,8 @@ async def site_read(ctx: RunContext[ToolDeps], name: str) -> str:
         dated = [(item.due.start, item) for item in result.items if item.due.start is not None]
         rows = [
             (
-                f"{start.astimezone(_ZONE):%Y-%m-%d %H:%M} {item.title}"
-                + ("" if item.course is None else f" ({item.course})"),
+                f"{start.astimezone(_ZONE):%Y-%m-%d %H:%M} {untrusted(item.title, 200)}"
+                + ("" if item.course is None else f" ({untrusted(item.course, 100)})"),
                 (),
             )
             for start, item in sorted(dated, key=lambda pair: pair[0])

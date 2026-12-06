@@ -14,8 +14,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import anyio
 import pytest
 
+from pa.browser import sites as sites_module
 from pa.browser.fixtures.sites import LEHO_HOST
 from pa.browser.sites import BrowserSite, BrowserSites, SiteAdapter, SiteState, fixture_browsers
 from pa.connectors.sync import SyncRunner
@@ -256,3 +258,110 @@ async def test_the_watch_replays_the_synthetic_canvas_page_end_to_end(tmp_path: 
         assert states == [ObligationState.PROPOSED.value] * 3
         read = sites.get(ctx(), site.site_id)
         assert read is not None and read.items == 3 and read.signed_in is True
+
+
+# --- audit S2, S4, R3 -------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_stored_deadline_with_a_hidden_character_never_becomes_a_task_title(
+    world: World,
+) -> None:
+    # The replay drops such a row (build_leho_item); this body skips it, as a stored or forged
+    # revision would, and the projection still refuses it.
+    hidden = item("a101", "2026-11-03T12:00:00+01:00").model_copy(
+        update={"title": "Synthetic ‮troper bal"}
+    )
+    await world.read(done(T0, hidden))
+
+    assert world.obligations() == []
+
+
+def test_delete_while_the_browser_is_busy_keeps_the_row_and_the_profile(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sites_module, "_LOCK_WAIT_S", 0.1)
+    profile = world.sites.profile(world.site.site_id)
+    profile.mkdir(parents=True)
+    (profile / "Cookies").write_text("synthetic", encoding="utf-8")
+
+    world.sites._lock.acquire()  # pyright: ignore[reportPrivateUsage] - a read in progress
+    try:
+        with pytest.raises(PaError) as busy:
+            world.sites.delete(ctx(), world.site.site_id)
+    finally:
+        world.sites._lock.release()  # pyright: ignore[reportPrivateUsage]
+
+    assert busy.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert "busy" in busy.value.failure.message
+    assert (profile / "Cookies").exists()
+    assert world.sites.get(ctx(), world.site.site_id) is not None
+    assert world.count("SELECT count(*) FROM connections WHERE state = 'forgotten'") == 0
+
+
+def test_a_profile_that_cannot_be_deleted_keeps_the_row_and_reports_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = world.sites.profile(world.site.site_id)
+    profile.mkdir(parents=True)
+    (profile / "Cookies").write_text("synthetic", encoding="utf-8")
+
+    def locked(*args: object, **kwargs: object) -> None:
+        raise PermissionError("synthetic: the profile is in use")
+
+    monkeypatch.setattr(sites_module.shutil, "rmtree", locked)
+    with pytest.raises(PaError) as failed:
+        world.sites.delete(ctx(), world.site.site_id)
+
+    assert failed.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert world.sites.get(ctx(), world.site.site_id) is not None
+    assert world.count("SELECT count(*) FROM connections WHERE state = 'forgotten'") == 0
+
+
+def test_start_up_sweeps_orphan_profiles_and_nothing_else(world: World, tmp_path: Path) -> None:
+    kept = world.sites.profile(world.site.site_id)
+    kept.mkdir(parents=True)
+    root = kept.parent
+    orphan = root / "site_0123456789abcdef"
+    orphan.mkdir()
+    (orphan / "Cookies").write_text("synthetic", encoding="utf-8")
+    unrelated = [root / "notes", root / "site_0123", root / "site_0123456789abcdefx"]
+    for folder in unrelated:
+        folder.mkdir()
+    a_file = root / "site_fedcba9876543210"
+    a_file.write_text("not a profile", encoding="utf-8")
+
+    BrowserSites(world.store, world.clock, tmp_path)  # start-up
+
+    assert not orphan.exists()
+    assert kept.exists() and a_file.exists()
+    assert all(folder.exists() for folder in unrelated)
+
+
+@pytest.mark.anyio
+async def test_a_read_while_the_browser_is_busy_fails_fast_and_the_watch_moves_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sites_module, "_LOCK_WAIT_S", 0.2)
+    connection = world.store.connections.get_connection(ctx(), world.site.connection_id)
+    assert connection is not None
+    adapter = world.sites.adapter(ctx(), connection)
+    assert adapter is not None
+
+    world.sites._lock.acquire()  # pyright: ignore[reportPrivateUsage] - a sign-in window is open
+    try:
+        with anyio.fail_after(3):
+            with pytest.raises(PaError) as busy:
+                await world.sites.read(ctx(), world.site.site_id)
+            with pytest.raises(PaError) as watch:
+                await world.runner.run_once(
+                    ctx(), adapter, world.site.connection_id, world.clock.now()
+                )
+    finally:
+        world.sites._lock.release()  # pyright: ignore[reportPrivateUsage]
+
+    assert busy.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert "busy" in busy.value.failure.message
+    assert watch.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    site = world.sites.get(ctx(), world.site.site_id)
+    assert site is not None and site.state is SiteState.NEVER_READ  # nothing recorded

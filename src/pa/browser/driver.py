@@ -53,6 +53,8 @@ _STEP_TIMEOUT_MS = 1000
 _SETTLE_TIMEOUT_MS = 1500
 # Starting Edge is not page work: it gets its own bound, which tests on slow runners may raise.
 _LAUNCH_TIMEOUT_MS = 10000
+# Any launch failure, a refused sandbox included: fail closed, never retried unsandboxed.
+_NO_SANDBOXED_EDGE = "installed Edge did not start (sandbox on)"
 # The named read workflows (flights, leho) navigate once; this is that navigation's bound. It is a
 # constant, with the value it always had, so hosted CI can widen it in tests/conftest.py.
 _READ_GOTO_TIMEOUT_MS = 5000
@@ -302,16 +304,24 @@ class FixtureBrowser:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "installed Edge executable unavailable")
         try:
             self._playwright = await async_playwright().start()
-            self._context = await self._playwright.chromium.launch_persistent_context(
-                self._profile,
-                executable_path=self._executable,
-                headless=True,
-                accept_downloads=False,
-                service_workers="block",
-                permissions=[],
-                args=["--disable-gpu", "--disable-background-networking", "--disable-extensions"],
-                timeout=_LAUNCH_TIMEOUT_MS,
-            )
+            try:
+                self._context = await self._playwright.chromium.launch_persistent_context(
+                    self._profile,
+                    executable_path=self._executable,
+                    headless=True,
+                    chromium_sandbox=True,  # Playwright adds --no-sandbox otherwise (audit S1)
+                    accept_downloads=False,
+                    service_workers="block",
+                    permissions=[],
+                    args=[
+                        "--disable-gpu",
+                        "--disable-background-networking",
+                        "--disable-extensions",
+                    ],
+                    timeout=_LAUNCH_TIMEOUT_MS,
+                )
+            except Error as exc:
+                raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, _NO_SANDBOXED_EDGE) from exc
             await self._context.clear_permissions()
             await self._context.route("**/*", self._route)
             await self._context.route_web_socket("**/*", self._socket)
@@ -742,16 +752,20 @@ async def sign_in(
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "installed Edge executable unavailable")
     start = urlsplit(start_url)
     async with async_playwright() as playwright:
-        context = await playwright.chromium.launch_persistent_context(
-            profile,
-            executable_path=executable,
-            headless=headless,
-            accept_downloads=False,
-            service_workers="block",
-            permissions=[],
-            args=["--disable-extensions"],
-            timeout=_LAUNCH_TIMEOUT_MS,
-        )
+        try:
+            context = await playwright.chromium.launch_persistent_context(
+                profile,
+                executable_path=executable,
+                headless=headless,
+                chromium_sandbox=True,  # Playwright adds --no-sandbox otherwise (audit S1)
+                accept_downloads=False,
+                service_workers="block",
+                permissions=[],
+                args=["--disable-extensions"],
+                timeout=_LAUNCH_TIMEOUT_MS,
+            )
+        except Error as exc:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, _NO_SANDBOXED_EDGE) from exc
         try:
             if upstream is not None:
                 await context.route("**/*", _answer_from(upstream))
