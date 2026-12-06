@@ -19,6 +19,8 @@ const byReason: Record<string, Key> = {
   superseded_or_decided: "refSuperseded",
   recovery_hold: "refRecovery",
   tap_item: "refTapItem",
+  // Set by the client for a paired phone's refused signature (see `api()`), not sent by the server.
+  signature: "refSignature",
 }
 
 const byCategory: Record<string, Key> = {
