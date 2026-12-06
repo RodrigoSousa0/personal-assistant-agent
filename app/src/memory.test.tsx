@@ -7,30 +7,85 @@ import { ALL, mockApi, ok, posts, renderApp, showMemoryList, withFeatures } from
 
 const COMMANDS = { ...withFeatures(["chat", "commands"]), "POST /chat/messages": ok(answers.command) }
 const cardOf = (text: string) => screen.getByText(text).closest("[data-testid=note]") as HTMLElement
+const menuButton = (note: string) => within(cardOf(note)).getByRole("button", { name: `Options for “${note}”` })
+/** Opens a row's "⋯" menu and picks an item by its words. */
+function pick(note: string, item: string) {
+  fireEvent.click(menuButton(note))
+  fireEvent.click(within(screen.getByRole("menu", { name: `Options for “${note}”` })).getByRole("menuitem", { name: item }))
+}
 
 describe("Memory", () => {
-  test("Forget asks once in the UI, then sends /memory forget n3", async () => {
+  test("each row has one labelled ⋯ menu with words, no icon-only Pin or Forget", async () => {
+    mockApi(COMMANDS)
+    renderApp("#/memory")
+    await showMemoryList()
+    await screen.findByText("Lives in Kortrijk")
+    const row = cardOf("Lives in Kortrijk")
+    expect(within(row).queryByRole("button", { name: /^(Pin|Unpin|Forget)$/ })).toBeNull()
+    const button = menuButton("Lives in Kortrijk")
+    expect(button).toHaveAttribute("aria-haspopup", "menu")
+    expect(button).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(button)
+    expect(button).toHaveAttribute("aria-expanded", "true")
+    const items = within(screen.getByRole("menu")).getAllByRole("menuitem")
+    expect(items.map((i) => i.textContent)).toEqual(["Unpin", "Forget…"]) // pinned note: Unpin
+    expect(items[0]).toHaveFocus()
+  })
+
+  test("the menu works from the keyboard: arrows move, Escape closes and gives the focus back", async () => {
+    const { calls } = mockApi(COMMANDS)
+    renderApp("#/memory")
+    await showMemoryList()
+    await screen.findByText("Prefers morning flights")
+    const button = menuButton("Prefers morning flights")
+    fireEvent.keyDown(button, { key: "ArrowDown" })
+    const menu = screen.getByRole("menu")
+    const [first, second] = within(menu).getAllByRole("menuitem")
+    expect(first).toHaveTextContent("Pin")
+    await waitFor(() => expect(first).toHaveFocus())
+    fireEvent.keyDown(menu, { key: "ArrowDown" })
+    expect(second).toHaveFocus()
+    fireEvent.keyDown(menu, { key: "ArrowDown" })
+    expect(first).toHaveFocus() // wraps
+    fireEvent.keyDown(menu, { key: "Escape" })
+    expect(screen.queryByRole("menu")).toBeNull()
+    expect(button).toHaveFocus()
+    expect(posts(calls)).toEqual([])
+  })
+
+  test("a click outside closes the menu and sends nothing", async () => {
     const { calls } = mockApi(COMMANDS)
     renderApp("#/memory")
     await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
-    fireEvent.click(within(cardOf("Lives in Kortrijk")).getByRole("button", { name: "Forget" }))
-    expect(posts(calls)).toEqual([]) // the first tap only asks
+    fireEvent.click(menuButton("Lives in Kortrijk"))
+    fireEvent.pointerDown(document.body)
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+    expect(posts(calls)).toEqual([])
+  })
+
+  test("Forget… asks once in the UI, naming the note, then sends /memory forget n3", async () => {
+    const { calls } = mockApi(COMMANDS)
+    renderApp("#/memory")
+    await showMemoryList()
+    await screen.findByText("Lives in Kortrijk")
+    pick("Lives in Kortrijk", "Forget…")
+    expect(posts(calls)).toEqual([]) // the menu only asks
     const ask = within(cardOf("Lives in Kortrijk")).getByRole("group", { name: "Forget “Lives in Kortrijk”?" })
     fireEvent.click(within(ask).getByRole("button", { name: "Forget note" }))
     await waitFor(() => expect(posts(calls)).toHaveLength(1))
     expect((posts(calls)[0]?.body as { text: string }).text).toBe("/memory forget n3")
   })
 
-  test("Cancel in the question sends nothing", async () => {
+  test("Cancel in the question sends nothing and the menu comes back", async () => {
     const { calls } = mockApi(COMMANDS)
     renderApp("#/memory")
     await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
-    fireEvent.click(within(cardOf("Lives in Kortrijk")).getByRole("button", { name: "Forget" }))
+    pick("Lives in Kortrijk", "Forget…")
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
     expect(posts(calls)).toEqual([])
-    expect(within(cardOf("Lives in Kortrijk")).getByRole("button", { name: "Forget" })).toBeInTheDocument()
+    expect(menuButton("Lives in Kortrijk")).toBeInTheDocument()
   })
 
   test("Pin and Unpin send their commands", async () => {
@@ -38,9 +93,10 @@ describe("Memory", () => {
     renderApp("#/memory")
     await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
-    fireEvent.click(within(cardOf("Lives in Kortrijk")).getByRole("button", { name: "Unpin" }))
+    pick("Lives in Kortrijk", "Unpin")
     await waitFor(() => expect(posts(calls)).toHaveLength(1))
-    fireEvent.click(within(cardOf("Prefers morning flights")).getByRole("button", { name: "Pin" }))
+    await waitFor(() => expect(menuButton("Prefers morning flights")).toBeEnabled())
+    pick("Prefers morning flights", "Pin")
     await waitFor(() => expect(posts(calls)).toHaveLength(2))
     expect(posts(calls).map((c) => (c.body as { text: string }).text)).toEqual([
       "/memory unpin n3",
@@ -54,6 +110,7 @@ describe("Memory", () => {
     await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
     expect(screen.queryAllByRole("button", { name: /^(Pin|Unpin|Forget)$/ })).toEqual([])
+    expect(screen.queryAllByRole("button", { name: /^Options for/ })).toEqual([])
     expect(screen.getByText(/Pin and Forget are coming in the next update/)).toBeInTheDocument()
     // The Telegram command is literal data, kept under Details.
     expect(screen.getByText("/memory forget n3").closest("details")).not.toBeNull()
@@ -85,6 +142,7 @@ describe("Memory", () => {
     renderApp("#/memory")
     await screen.findByText("Lives in Kortrijk")
     expect(screen.queryByRole("button", { name: /^(Pin|Unpin|Forget)$/ })).toBeNull()
+    expect(screen.queryByRole("button", { name: /^Options for/ })).toBeNull()
     expect(screen.getByText("Do this on the computer.")).toBeInTheDocument()
   })
 

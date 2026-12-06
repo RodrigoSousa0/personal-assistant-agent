@@ -2004,10 +2004,6 @@
     fill: none;
   }
 
-  .jc-map__edge[data-origin="true"] {
-    stroke-dasharray: 3 4;
-  }
-
   .jc-map__edge.is-lit {
     stroke: var(--accent);
     stroke-opacity: 0.9;
@@ -2030,22 +2026,11 @@
     stroke-width: 1.5;
   }
 
-  .jc-map__node[data-source="derived"] .jc-map__dot {
-    fill: var(--surface);
-  }
-
-  .jc-map__node[data-kind="skill"] .jc-map__dot {
-    fill: var(--surface);
-    stroke: var(--positive);
-  }
-
-  .jc-map__node[data-kind="skill"][data-on="true"] .jc-map__dot {
-    fill: var(--positive);
-  }
-
+  /* Three marks only: filled (you told John), hollow (John noticed: notes, facts and skills alike), pinned. */
+  .jc-map__node[data-source="derived"] .jc-map__dot,
+  .jc-map__node[data-kind="skill"] .jc-map__dot,
   .jc-map__node[data-kind="fact"] .jc-map__dot {
-    fill: var(--info);
-    stroke: var(--info);
+    fill: var(--surface);
   }
 
   .jc-map__hub .jc-map__dot {
@@ -2056,12 +2041,6 @@
   .jc-map__centre .jc-map__dot {
     fill: var(--accent);
     stroke: var(--accent);
-  }
-
-  .jc-map__origin .jc-map__dot {
-    fill: var(--surface);
-    stroke: var(--ink-muted);
-    stroke-dasharray: 2 2;
   }
 
   /* A halo in the surface colour keeps a label readable where an edge passes under it. */
@@ -2076,8 +2055,7 @@
   }
 
   .jc-map__hub .jc-map__label,
-  .jc-map__centre .jc-map__label,
-  .jc-map__origin .jc-map__label {
+  .jc-map__centre .jc-map__label {
     font-size: 12px;
     font-weight: 500;
     fill: var(--ink);

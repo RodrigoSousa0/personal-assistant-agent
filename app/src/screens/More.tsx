@@ -18,6 +18,7 @@ import {
 } from "lucide-react"
 import { motion } from "motion/react"
 import type { ReactNode } from "react"
+import type { Onboarding } from "@/api/setup"
 import type { Agents, Source, Sources, Status, StatusRow } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { searchHint } from "@/components/Header"
@@ -35,7 +36,7 @@ import { useToasts } from "@/state/toasts"
 import { SourceControls } from "@/components/SourceControls"
 import { DevicesScreen } from "./Devices"
 import { ToolsScreen } from "./Tools"
-import { SetupScreen } from "./Setup"
+import { essentialsLeft, SetupScreen } from "./Setup"
 
 const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
   { sub: "status", title: "moreStatus", hint: "moreStatusHint", icon: ActivityIcon },
@@ -67,21 +68,34 @@ function useLoopback(): boolean {
 function MoreIndex() {
   const { t } = useI18n()
   const loopback = useLoopback()
+  // While an essential is still to do, Setup leads the list with its count (the same count as the
+  // Setup hub and Today's banner); once all is done it goes back to its place.
+  const left = essentialsLeft(useResource<Onboarding>(loopback ? "/setup/onboarding" : null).data)
+  const shown = entries.filter((e) => loopback || (e.sub !== "devices" && e.sub !== "setup"))
+  const ordered = left > 0 ? [...shown.filter((e) => e.sub === "setup"), ...shown.filter((e) => e.sub !== "setup")] : shown
   return (
     <>
       <nav className="hy-glass hy-glass--card hy-cells max-w-2xl" aria-label={t("moreTitle")}>
-        {entries.filter((e) => loopback || (e.sub !== "devices" && e.sub !== "setup")).map(({ sub, title, hint, icon: Icon }) => (
-          <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm">
-            <span className="hy-cellrow__icon">
-              <Icon aria-hidden="true" />
-            </span>
-            <span className="hy-cellrow__text">
-              <span className="font-medium">{t(title)}</span>
-              <span className="hy-meta">{t(hint)}</span>
-            </span>
-            <ChevronRight aria-hidden="true" />
-          </a>
-        ))}
+        {ordered.map(({ sub, title, hint, icon: Icon }) => {
+          const todo = sub === "setup" && left > 0
+          return (
+            <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm">
+              <span className={`hy-cellrow__icon${todo ? " text-warning" : ""}`}>
+                <Icon aria-hidden="true" />
+              </span>
+              <span className="hy-cellrow__text">
+                <span className="font-medium">{t(title)}</span>
+                <span className="hy-meta">{todo ? t(left === 1 ? "setupStepsLeftOne" : "setupStepsLeft", { n: left }) : t(hint)}</span>
+              </span>
+              {todo ? (
+                <Badge tone="warning">
+                  <span className="hy-num">{left}</span>
+                </Badge>
+              ) : null}
+              <ChevronRight aria-hidden="true" />
+            </a>
+          )
+        })}
       </nav>
     </>
   )

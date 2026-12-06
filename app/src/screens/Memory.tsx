@@ -1,12 +1,12 @@
-import { Brain, GanttChart, List, MessageCircle, Network, Pin, PinOff, Search, Trash2 } from "lucide-react"
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
+import { Brain, Ellipsis, GanttChart, List, MessageCircle, Network, Pin, Search } from "lucide-react"
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
 import type { Memory, MemoryNote } from "@/api/types"
 import { command } from "@/api/harness"
 import { useResource } from "@/api/useResource"
-import { MemoryMap, type MapNode } from "@/components/MemoryMap"
+import { layoutMemory, MemoryMap, newestNotes, type MapNode } from "@/components/MemoryMap"
 import { MemoryTimeline } from "@/components/MemoryTimeline"
 import { Waiting } from "@/components/Waiting"
-import { Badge, DataView, EmptyState, SectionTitle, SegmentedControl, Switch, Text, Tip } from "@/components/ui"
+import { Badge, DataView, EmptyState, SectionTitle, SegmentedControl, Switch, Text } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { formatInstant } from "@/lib/format"
 import { skillName } from "@/lib/labels"
@@ -20,6 +20,12 @@ import { useChat } from "@/state/chat"
 const small = "hy-btn hy-btn--sm min-h-12 min-w-12 md:min-h-8 md:min-w-0"
 const square = "hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-12 md:size-8"
 
+/** A note cut to `max` characters, by code point so an emoji is never cut in half. */
+function shortNote(text: string, max: number): string {
+  const chars = Array.from(text)
+  return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : text
+}
+
 /**
  * Forget, asked once in place: the question names what happens and that it cannot be undone, the
  * destructive button says what it forgets, Cancel has the focus (the safe default) and Escape is
@@ -30,10 +36,7 @@ function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel:
   const cancel = useRef<HTMLButtonElement>(null)
   useEffect(() => cancel.current?.focus(), [])
   // The question names the note, cut short so a long one does not bury the buttons.
-  const note = props.note ?? ""
-  // By code point, so an emoji is never cut in half.
-  const chars = Array.from(note)
-  const short = chars.length > 60 ? `${chars.slice(0, 59).join("").trimEnd()}…` : note
+  const short = shortNote(props.note ?? "", 60)
   const ask = short === "" ? t("forgetAskPlain") : t("forgetAsk", { note: short })
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
@@ -91,44 +94,121 @@ function NoteActions({ note, labelled = false }: { note: MemoryNote; labelled?: 
     )
   }
   const pinLabel = note.pinned ? t("unpin") : t("pin")
+  const togglePin = () => void actions.run(note.pinned ? command.memoryUnpin(note.id) : command.memoryPin(note.id))
   if (labelled) {
-    // In the inspector there is room for words: the same two controls, with their labels shown.
+    // In the inspector there is room for words: the same two controls, as words only.
     return (
       <div className="hy-row gap-2">
-        <button
-          type="button"
-          className={small}
-          disabled={disabled}
-          onClick={() => void actions.run(note.pinned ? command.memoryUnpin(note.id) : command.memoryPin(note.id))}
-        >
-          {note.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+        <button type="button" className={small} disabled={disabled} onClick={togglePin}>
           {pinLabel}
         </button>
         <button ref={forgetRef} type="button" className={`${small} hy-btn--danger`} disabled={disabled} onClick={() => setAsking(true)}>
-          <Trash2 aria-hidden="true" />
           {t("forget")}
         </button>
       </div>
     )
   }
+  return <NoteMenu note={note} buttonRef={forgetRef} disabled={disabled} pinLabel={pinLabel} onPin={togglePin} onForget={() => setAsking(true)} />
+}
+
+/**
+ * The row's one "⋯" menu: Pin or Unpin and Forget…, in words. It follows the menu-button pattern:
+ * Enter, Space or ArrowDown opens it on the first item, the arrows move, Escape closes it and gives
+ * the focus back, and Tab or a click outside closes it.
+ */
+function NoteMenu(props: {
+  note: MemoryNote
+  buttonRef: RefObject<HTMLButtonElement | null>
+  disabled: boolean
+  pinLabel: string
+  onPin: () => void
+  onForget: () => void
+}) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const menu = useRef<HTMLDivElement>(null)
+  const menuId = useId()
+  const items = () => [...(menu.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])]
+  useEffect(() => {
+    if (!open) return
+    items()[0]?.focus()
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node
+      if (!menu.current?.contains(target) && !props.buttonRef.current?.contains(target)) setOpen(false)
+    }
+    document.addEventListener("pointerdown", outside)
+    return () => document.removeEventListener("pointerdown", outside)
+  }, [open, props.buttonRef])
+  const close = (refocus: boolean) => {
+    setOpen(false)
+    if (refocus) props.buttonRef.current?.focus()
+  }
+  const onMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    const list = items()
+    const at = list.indexOf(document.activeElement as HTMLButtonElement)
+    if (event.key === "Escape") {
+      event.preventDefault()
+      event.stopPropagation()
+      close(true)
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault()
+      const step = event.key === "ArrowDown" ? 1 : -1
+      list[(at + step + list.length) % list.length]?.focus()
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault()
+      list[event.key === "Home" ? 0 : list.length - 1]?.focus()
+    } else if (event.key === "Tab") {
+      setOpen(false)
+    }
+  }
+  const choose = (run: () => void) => {
+    close(true)
+    run()
+  }
   return (
-    <div className="hy-row flex-nowrap gap-1">
-      <Tip label={pinLabel}>
-        <button
-          type="button"
-          className={square}
-          disabled={disabled}
-          aria-label={pinLabel}
-          onClick={() => void actions.run(note.pinned ? command.memoryUnpin(note.id) : command.memoryPin(note.id))}
+    <div className="relative shrink-0">
+      <button
+        ref={props.buttonRef}
+        type="button"
+        className={square}
+        disabled={props.disabled}
+        aria-label={t("noteMenu", { note: shortNote(props.note.text ?? t("hidden"), 40) })}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen(!open)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") {
+            event.preventDefault()
+            setOpen(true)
+          }
+        }}
+      >
+        <Ellipsis aria-hidden="true" />
+      </button>
+      {open ? (
+        <div
+          ref={menu}
+          id={menuId}
+          role="menu"
+          aria-label={t("noteMenu", { note: shortNote(props.note.text ?? t("hidden"), 40) })}
+          className="hy-glass hy-menu absolute right-0 top-full z-20 mt-1 rounded-[10px]"
+          onKeyDown={onMenuKey}
         >
-          {note.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
-        </button>
-      </Tip>
-      <Tip label={t("forget")} align="end">
-        <button ref={forgetRef} type="button" className={square} disabled={disabled} aria-label={t("forget")} onClick={() => setAsking(true)}>
-          <Trash2 aria-hidden="true" />
-        </button>
-      </Tip>
+          <button type="button" role="menuitem" tabIndex={-1} className="hy-menu__item min-h-12 rounded-[6px] md:min-h-9" onClick={() => choose(props.onPin)}>
+            {props.pinLabel}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            className="hy-menu__item hy-menu__item--danger min-h-12 rounded-[6px] md:min-h-9"
+            onClick={() => choose(props.onForget)}
+          >
+            {t("forgetMenu")}
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -243,19 +323,10 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
 }
 
 /** What the map's selected point is: its provenance, its dates and, for a note, Pin and Forget. */
-function NodeDetail({ node, data }: { node: MapNode | null; data: Memory }) {
+function NodeDetail({ node, data, onPick }: { node: MapNode | null; data: Memory; onPick: (id: string) => void }) {
   const { t, language, zone } = useI18n()
-  if (node === null) {
-    return (
-      <div className="hy-stack gap-3 p-5" data-testid="memory-pick">
-        <span className="hy-empty__icon" aria-hidden="true">
-          <Network />
-        </span>
-        <p className="hy-secondary max-w-[40ch]">{t("mapPick")}</p>
-        <p className="hy-meta">{t("mapKeys")}</p>
-      </div>
-    )
-  }
+  // Nothing picked yet: the panel is never empty, it shows the counts and the newest notes.
+  if (node === null) return <MemorySummary data={data} onPick={onPick} />
   const note = node.note ? data.notes.find((n) => n.id === node.note?.id) ?? node.note : null
   return (
     <section className="jc-pane hy-stack gap-4 john-sheet-in" aria-label={node.label} data-testid="memory-node">
@@ -298,8 +369,6 @@ function NodeDetail({ node, data }: { node: MapNode | null; data: Memory }) {
         </dl>
       ) : node.kind === "fact" ? (
         <p className="hy-secondary">{t("mapFactCount", { n: node.count ?? 0 })}</p>
-      ) : node.id === "origin-derived" ? (
-        <p className="hy-secondary">{t("mapNoticedCount", { n: node.count ?? 0 })}</p>
       ) : node.count !== undefined ? (
         <p className="hy-secondary hy-num">{node.count}</p>
       ) : (
@@ -309,8 +378,11 @@ function NodeDetail({ node, data }: { node: MapNode | null; data: Memory }) {
   )
 }
 
-/** The inspector beside the List and the Timeline: what John keeps, in numbers, by where it came from. */
-function MemorySummary({ data }: { data: Memory }) {
+/**
+ * What John keeps, in plain counts by where it came from (facts and skills live under Advanced and
+ * the List). Beside the map it also lists the newest notes, each one press from its detail.
+ */
+function MemorySummary({ data, onPick }: { data: Memory; onPick?: (id: string) => void }) {
   const { t } = useI18n()
   const owned = data.notes.filter((n) => n.source === "owner").length
   return (
@@ -319,20 +391,33 @@ function MemorySummary({ data }: { data: Memory }) {
       <dl className="hy-kv">
         <dt>{t("sumNotes")}</dt>
         <dd className="hy-num">{data.notes.length}</dd>
-        <dt>{t("sumFromYou")}</dt>
+        <dt>{t("mapToldJohn")}</dt>
         <dd className="hy-num">{owned}</dd>
-        <dt>{t("sumNoticed")}</dt>
+        <dt>{t("mapNoticed")}</dt>
         <dd className="hy-num">{data.notes.length - owned}</dd>
         <dt>{t("sumPinned")}</dt>
         <dd className="hy-num">{data.notes.filter((n) => n.pinned).length}</dd>
-        <dt>{t("sumFacts")}</dt>
-        <dd className="hy-num">{data.facts.reduce((sum, f) => sum + f.count, 0)}</dd>
-        <dt>{t("sumSkills")}</dt>
-        <dd className="hy-num">
-          {data.skills.filter((s) => s.state === "on").length}/{data.skills.length}
-        </dd>
       </dl>
-      <p className="hy-meta">{t("mapPick")}</p>
+      {data.conversation_turns > 0 ? <p className="hy-meta">{t("mapNoticedCount", { n: data.conversation_turns })}</p> : null}
+      {onPick ? (
+        <>
+          <p className="john-subhead" id="memory-newest">
+            {t("mapNewest")}
+          </p>
+          <ul className="hy-stack gap-1" aria-labelledby="memory-newest">
+            {newestNotes(data.notes).map((n) => (
+              <li key={n.id}>
+                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal md:min-h-9" onClick={() => onPick(`note-${n.id}`)}>
+                  <span className="truncate">
+                    <Text value={n.text} />
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="hy-meta">{t("mapKeys")}</p>
+        </>
+      ) : null}
     </section>
   )
 }
@@ -347,7 +432,9 @@ function MemoryBody({ data }: { data: Memory }) {
   // The map is the overview on a desktop; a phone starts with the list, which reads better narrow.
   // The list answers "what does John know?" fastest; the map is there for browsing connections.
   const [view, setView] = useState<View>("list")
-  const [picked, setPicked] = useState<MapNode | null>(null)
+  const [picked, setPicked] = useState<string | null>(null)
+  const nodes = useMemo(() => layoutMemory(data, t).nodes, [data, t])
+  const pickedNode = nodes.find((n) => n.id === picked) ?? null
   const [query, setQuery] = useState("")
   const needle = query.trim().toLowerCase()
   const match = (text: string | null) => needle === "" || (text ?? "").toLowerCase().includes(needle)
@@ -356,7 +443,7 @@ function MemoryBody({ data }: { data: Memory }) {
   const note = "memory-actions-note"
   const actions = useActions()
   const chat = useChat()
-  const detail = <NodeDetail node={picked} data={data} />
+  const detail = <NodeDetail node={pickedNode} data={data} onPick={setPicked} />
 
   return (
     <>
@@ -421,7 +508,7 @@ function MemoryBody({ data }: { data: Memory }) {
       {view === "list" ? <ListView data={data} match={match} /> : null}
       {view === "map" ? (
         <div className="hy-stack gap-2">
-          <MemoryMap data={data} now={now} needle={needle} selected={picked?.id ?? null} onSelect={setPicked} />
+          <MemoryMap data={data} needle={needle} selected={picked} onSelect={(node) => setPicked(node.id)} />
           <div className="jc-map-legend">
             <span>
               <i style={{ background: "var(--ink)" }} aria-hidden="true" />
@@ -435,15 +522,6 @@ function MemoryBody({ data }: { data: Memory }) {
               <i style={{ borderColor: "var(--warning)", background: "var(--warning)", width: 6, height: 6 }} aria-hidden="true" />
               {t("pinned")}
             </span>
-            <span>
-              <i style={{ borderColor: "var(--info)", background: "var(--info)" }} aria-hidden="true" />
-              {t("mapFacts")}
-            </span>
-            <span>
-              <i style={{ borderColor: "var(--positive)", background: "var(--positive)" }} aria-hidden="true" />
-              {t("mapSkills")}
-            </span>
-            <span>{t("mapRecent")}</span>
           </div>
           {inspector ? <InspectorSlot>{detail}</InspectorSlot> : <div className="hy-glass hy-glass--card">{detail}</div>}
         </div>

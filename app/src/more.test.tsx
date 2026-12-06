@@ -10,12 +10,19 @@ afterEach(() => {
 })
 
 describe("More", () => {
-  test("lists status, sources, what John did, settings, this browser and about", async () => {
-    mockApi()
+  const done = ok({ schema: 1, sections: ["google", "whatsapp", "telegram", "model"].map((name) => ({ name, title: name, state: "done", next: null })) })
+  const titles = (nav: HTMLElement) => within(nav).getAllByRole("link").map((a) => a.querySelector(".font-medium")?.textContent)
+
+  test("lists status, sources, what John did, settings, this device's data and about", async () => {
+    const { calls } = mockApi({ "/setup/onboarding": done })
     renderApp("#/more")
     const nav = await screen.findByRole("navigation", { name: "More" })
     await within(nav).findByText("Devices") // loopback only: shown once /me says so
-    expect(within(nav).getAllByRole("link").map((a) => a.querySelector(".font-medium")?.textContent)).toEqual([
+    await waitFor(() => expect(calls.some((c) => c.path === "/setup/onboarding")).toBe(true))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(titles(nav)).toEqual([
       "John's status",
       "Sources",
       "Advanced",
@@ -23,9 +30,20 @@ describe("More", () => {
       "Devices",
       "Settings",
       "Setup",
-      "This browser",
+      "This device's data",
       "About",
     ])
+    expect(within(nav).getByRole("link", { name: /This device's data/ })).toHaveTextContent("What this device keeps for John AI, and how to clear it")
+  })
+
+  test("while setup has steps left, Setup leads the list with its count", async () => {
+    mockApi() // the fixture leaves three of the four essentials to do
+    renderApp("#/more")
+    const nav = await screen.findByRole("navigation", { name: "More" })
+    await waitFor(() => expect(titles(nav)[0]).toBe("Setup"))
+    const setup = within(nav).getByRole("link", { name: /Setup/ })
+    expect(setup).toHaveTextContent("3 things still to set up")
+    expect(titles(nav)).toHaveLength(9) // moved, not duplicated
   })
 
   test("Status renders from /status: the verdict in words, the runtime, last active and each fix as text", async () => {
@@ -95,7 +113,7 @@ describe("More", () => {
     window.localStorage.setItem("unrelated", "keep")
     const { calls } = mockApi({ "/session": () => ({ status: 204, body: null }) })
     renderApp("#/more/browser")
-    const clear = await screen.findByRole("button", { name: "Sign out and clear this browser" })
+    const clear = await screen.findByRole("button", { name: "Sign out and clear this device" })
     // Let the screen's own mount effects (it remembers the place) run before the owner taps.
     await act(async () => new Promise((resolve) => setTimeout(resolve, 30)))
     fireEvent.click(clear)

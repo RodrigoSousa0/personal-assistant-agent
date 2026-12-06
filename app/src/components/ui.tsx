@@ -1,4 +1,4 @@
-import { CircleAlert, Monitor, RefreshCw, Send, Terminal, TriangleAlert, X, type LucideIcon } from "lucide-react"
+import { CircleAlert, Laptop, Monitor, RefreshCw, Send, TriangleAlert, X, type LucideIcon } from "lucide-react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import type { ApiError } from "@/api/client"
 import type { Interface } from "@/api/types"
@@ -175,7 +175,7 @@ export function FollowThrough({ on, full = false }: { on: boolean[]; full?: bool
   )
 }
 
-const ifaceIcons: Record<Interface, LucideIcon> = { telegram: Send, terminal: Terminal, app: Monitor }
+const ifaceIcons: Record<Interface, LucideIcon> = { telegram: Send, terminal: Laptop, app: Monitor }
 const ifaceKeys = { telegram: "ifaceTelegram", terminal: "ifaceTerminal", app: "ifaceApp" } as const
 
 /** Where something was asked: one badge for John's three interfaces, everywhere it appears. */
