@@ -531,8 +531,8 @@ class ObligationService:
         )
         return result
 
+    @staticmethod
     def _derive_reminder(
-        self,
         conn: sqlite3.Connection,
         obligation: Obligation,
         requested_at: datetime,
@@ -549,7 +549,7 @@ class ObligationService:
         carried = pending_snoozes(conn, obligation)  # the owner's snoozes of the older revision
         carried_reminds = pending_reminds(conn, obligation) if active or waiting else ()
         carried_follow_ups = pending_follow_ups(conn, obligation) if waiting else ()
-        self._repo.cancel_reminders(
+        ObligationRepository.cancel_reminders(
             conn,
             obligation.owner_id,
             obligation.obligation_id,
@@ -567,7 +567,7 @@ class ObligationService:
                     requested_at,
                 )
             return
-        if not active or self._repo.has_reminder(
+        if not active or ObligationRepository.has_reminder(
             conn, obligation.owner_id, obligation.obligation_id, obligation.revision
         ):
             return
@@ -1299,3 +1299,8 @@ class ObligationService:
         self, ctx: TrustedContext, obligation_id: str
     ) -> tuple[ObligationRedaction, ...]:
         return self._repo.redactions(ctx, obligation_id)
+
+
+# The reminder derivation for code that writes an obligation revision in its own transaction
+# (a watched site's deadline, AD-42): the same rule as every revision written here.
+derive_reminder_in = ObligationService._derive_reminder

@@ -30,7 +30,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from starlette.requests import Request
 from starlette.responses import Response
@@ -64,6 +64,9 @@ from pa.core.clock import Clock
 from pa.core.models import OwnerInterface, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.logging import log_activity
+
+if TYPE_CHECKING:
+    from pa.appserver.setup_browser import BrowserSetup
 
 _LOG = logging.getLogger(__name__)
 
@@ -590,11 +593,14 @@ class SetupDeps:
     clock: Clock
     jobs: Jobs
     holds: SetupHolds
+    browser: BrowserSetup | None = None  # the watched sites (AD-42); None: their routes are off
 
 
-def setup_deps(ports: SetupPorts, clock: Clock) -> SetupDeps:
+def setup_deps(ports: SetupPorts, clock: Clock, browser: BrowserSetup | None = None) -> SetupDeps:
     jobs = Jobs(clock)
-    return SetupDeps(ports=ports, clock=clock, jobs=jobs, holds=SetupHolds(clock, jobs))
+    return SetupDeps(
+        ports=ports, clock=clock, jobs=jobs, holds=SetupHolds(clock, jobs), browser=browser
+    )
 
 
 def _fields(
@@ -673,24 +679,22 @@ def _flag(body: Mapping[str, object], name: str) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
-def setup_routes(
-    *,
-    deps: SetupDeps | None,
-    sessions: Sessions,
-    blocking: BlockingRunner,
-    rates: SessionRates,
-    confirmable: bool,
-) -> list[Route]:
-    """The routes, or none without `deps` (no setup in this process)."""
-    if deps is None:
-        return []
-    d, ports = deps, deps.ports
+@dataclass(frozen=True, slots=True)
+class SetupGate:
+    """The checks every setup route makes: a loopback app session, its budget, the body's shape,
+    and a port call in a worker thread with typed failures as fixed refusals. Shared with the
+    browser routes (`pa.appserver.setup_browser`)."""
 
-    def desktop(request: Request) -> str | Response:
+    sessions: Sessions
+    rates: SessionRates
+    blocking: BlockingRunner
+    clock: Clock
+
+    def desktop(self, request: Request) -> str | Response:
         """The session key of a loopback app session, else the fixed refusal. The guard already
         refused the network listener; this is the second check, on the session."""
         token = bearer_token(header_values(request.scope, b"authorization"))
-        info = sessions.info(token)
+        info = self.sessions.info(token)
         if token is None or info is None:
             return error_response(401, "signin")
         if info.origin is not SessionOrigin.LOOPBACK or info.interface is not OwnerInterface.APP:
@@ -698,17 +702,18 @@ def setup_routes(
         return session_key(token)
 
     async def posted(
+        self,
         request: Request,
         required: frozenset[str] = frozenset(),
         optional: frozenset[str] = frozenset(),
     ) -> tuple[str, dict[str, object]] | Response:
         """The session key and the body of a `POST`, after the session, its budget and the body's
         shape. A route with no fields takes an empty body or `{}`."""
-        found = desktop(request)
+        found = self.desktop(request)
         if isinstance(found, Response):
             return found
         token = bearer_token(header_values(request.scope, b"authorization")) or ""
-        if rates.exceeded(token, d.clock.now()):
+        if self.rates.exceeded(token, self.clock.now()):
             return error_response(429, "session_rate")
         raw = await request.body()
         if not raw.strip() and not required:
@@ -721,10 +726,10 @@ def setup_routes(
             return error_response(400, "bad_body")
         return found, body
 
-    async def call(fn: Callable[[], Any]) -> Any:
+    async def call(self, fn: Callable[[], Any]) -> Any:
         """One port call in a worker thread; a typed failure becomes a fixed refusal."""
         try:
-            return await blocking(fn)
+            return await self.blocking(fn)
         except PaError as exc:
             if exc.category in _REFUSED:
                 return error_response(409, "setup_failed")
@@ -732,6 +737,25 @@ def setup_routes(
         except Exception as exc:
             _LOG.warning("a setup step failed (%s)", type(exc).__name__)
             return error_response(503, "failed")
+
+
+def setup_routes(
+    *,
+    deps: SetupDeps | None,
+    sessions: Sessions,
+    blocking: BlockingRunner,
+    rates: SessionRates,
+    confirmable: bool,
+) -> list[Route]:
+    """The routes, or none without `deps` (no setup in this process)."""
+    if deps is None:
+        return []
+    from pa.appserver.setup_browser import browser_routes  # it imports this module
+
+    d, ports = deps, deps.ports
+
+    gate = SetupGate(sessions, rates, blocking, d.clock)
+    desktop, posted, call = gate.desktop, gate.posted, gate.call
 
     def start_job(owner: str, kind: str, work: Work) -> Response:
         started = d.jobs.start(owner, kind, work)
@@ -1248,6 +1272,7 @@ def setup_routes(
         Route(f"{p}/update", update, methods=["POST"]),
         Route(f"{p}/memory/export", memory_export, methods=["GET"]),
         Route(f"{p}/restart", restart, methods=["POST"]),
+        *browser_routes(d, gate, confirmable=confirmable),
     ]
 
 
@@ -1256,6 +1281,7 @@ __all__ = [
     "Jobs",
     "SetupDeps",
     "SetupDesk",
+    "SetupGate",
     "SetupHolds",
     "SetupPorts",
     "secret_name_ok",

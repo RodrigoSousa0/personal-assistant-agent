@@ -270,7 +270,8 @@ def _specs_of(step: ActionStep) -> Mapping[str, ArgSpec]:
 
 # The name the chat trace gives the call a `use` step stands for.
 _TRACED_USE_NAMES: Mapping[UseTarget | None, set[str]] = {
-    UseTarget.FLIGHT_OFFERS: {"offers", "flight_offers"}
+    UseTarget.FLIGHT_OFFERS: {"offers", "flight_offers"},
+    UseTarget.SITE_READ: {"site_read"},
 }
 
 

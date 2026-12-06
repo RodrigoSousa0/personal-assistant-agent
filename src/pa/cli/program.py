@@ -557,9 +557,13 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     mcp.add_argument("--yes", action="store_true", help="skip the question (forget only)")
     add_global_flags(mcp, suppress=True)
     sites = commands.add_parser(
-        "sites", help="the web sites John AI may read: list, add, remove, refresh"
+        "sites",
+        help="the web sites John AI may read: list, add, remove, refresh; watched sites: browser, "
+        "watch <name> on|off, sign-in <name>, read <name>",
     )
-    sites.add_argument("action", nargs="?", choices=("list", "add", "remove", "confirm", "refresh"))
+    sites.add_argument(
+        "action", nargs="?", choices=("list", "add", "remove", "confirm", "refresh", *BROWSER_VERBS)
+    )
     sites.add_argument("target", nargs="?", help="the address to add, or the site to remove")
     sites.add_argument("rest", nargs="*", help="more path prefixes to read under (add)")
     sites.add_argument(
@@ -1227,6 +1231,8 @@ def _dispatch(
     try:
         if name == "skills" and (getattr(args, "words", None) or [""])[0] == "delete":
             return _skills_delete(args, world, ui, seams, read)
+        if name == "sites" and args.action in BROWSER_VERBS:
+            return _browser_sites(args, world, ui)
         if name == "mcp" and _mcp_shell_verb(args):
             return _mcp_shell(args, world, ui, seams, read)
         if name == "memory" and _memory_data_verb(args):
@@ -1491,6 +1497,64 @@ def _workflows_eval(args: argparse.Namespace, ui: Ui) -> int:
         return 1
     ui.error("john workflows eval takes `run` or `score <runs.json>`.", None, None)
     return 2
+
+
+# Watched sites (AD-42) beside the trusted web sites of `john sites`: the app's Setup > Sites.
+BROWSER_VERBS = ("browser", "watch", "sign-in", "read")
+
+
+def _browser_sites(args: argparse.Namespace, world: World, ui: Ui) -> int:
+    """`john sites browser|watch|sign-in|read`: the app's watched-site controls, by site name.
+    Adding and removing a site stay in the app, where the owner confirms them with the code."""
+    import anyio
+
+    from pa.app import _find_edge
+    from pa.browser.sites import BrowserSites, fixture_browsers
+
+    s = world.settings
+    fixture = s.mode is not RuntimeMode.PERSONAL
+    sites = BrowserSites(
+        world.store,
+        world.clock,
+        s.data_dir,
+        browsers=fixture_browsers(s.data_dir, world.clock) if fixture else None,
+        executable_path=_find_edge(),
+    )
+    ctx = world.channel.ctx
+    if args.action == "browser":
+        rows = sites.list(ctx)
+        if not rows:
+            ui.line("No watched site yet. Add one in the app: Setup > Sites.", indent=2)
+        for site in rows:
+            watching = "watching" if site.watching else "not watching"
+            ui.line(
+                f"{site.name}  {site.host}  {site.state.value}  {watching}  {site.items} items",
+                indent=2,
+            )
+        return 0
+    site = None if args.target is None else sites.by_name(ctx, args.target)
+    if site is None:
+        ui.error("No watched site has that name.", None, ui.fix_copy("`john sites browser`"))
+        return 2
+    if args.action == "watch":
+        if args.rest not in (["on"], ["off"]):
+            ui.error("Say on or off.", None, ui.fix_copy(f"`john sites watch {site.name} on`"))
+            return 2
+        on = sites.set_watch(ctx, site.site_id, args.rest == ["on"])
+        ui.note(Marker.DONE, f"{site.name}: {'watching' if on else 'not watching'}.")
+        return 0
+    if args.action == "sign-in":
+        ui.line("Sign in in the window that opens, then close it.", indent=2)
+        signed_in = anyio.run(sites.sign_in, ctx, site.site_id)
+        if not signed_in:
+            ui.error(f"{site.name}: not signed in.", None, None)
+            return 1
+        ui.note(Marker.DONE, f"{site.name}: signed in.")
+        return 0
+    anyio.run(sites.read, ctx, site.site_id)
+    after = sites.must_get(ctx, site.site_id)
+    ui.note(Marker.DONE, f"{after.name}: {after.state.value}, {after.items} items.")
+    return 0 if after.state.value == "ok" else 1
 
 
 def _skills_delete(

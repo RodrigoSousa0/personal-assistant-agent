@@ -24,6 +24,7 @@ import anyio
 import httpx
 
 from pa import __version__
+from pa.browser.sites import BrowserSites, fixture_browsers
 from pa.channel.cli import CLI_VERBS, add_owner_subcommands, run_owner_cli
 from pa.channel.confirmations import calendar_writers
 from pa.channel.owner_router import (
@@ -906,6 +907,24 @@ def _runtime_parts(
             shared_sites.append(build_sites_service(store, clock, settings))
         return shared_sites[0]
 
+    # The watched sites (AD-42), once for the process: its lock keeps one browser job at a time
+    # across the watch task, the app's reads and sign-ins, and the chat's `site_read`. Fixture
+    # mode reads only the synthetic Canvas-like page (`leho.fixture.invalid`).
+    shared_browser_sites: list[BrowserSites] = []
+
+    def browser_sites(store: Store) -> BrowserSites:
+        if not shared_browser_sites:
+            shared_browser_sites.append(
+                BrowserSites(
+                    store,
+                    clock,
+                    settings.data_dir,
+                    browsers=None if personal else fixture_browsers(settings.data_dir, clock),
+                    executable_path=_find_edge(),
+                )
+            )
+        return shared_browser_sites[0]
+
     # The Tools service, once for the process (AD-38 H1b, D12): its pending disconnect requests
     # live in it, so they outlive a Telegram channel reopen and every interface sees the same
     # list. The standalone `john telegram run` and the terminal keep building their own.
@@ -1204,6 +1223,7 @@ def _runtime_parts(
         ),
         index=index,
         sites=sites,
+        browser_sites=browser_sites,
         confirmations=confirmations,
         web=web,
         retention=retention,

@@ -1,18 +1,22 @@
-"""Real browser reads over intercepted synthetic origins, with no live-site mode.
+"""Real browser reads: intercepted synthetic origins (`FixtureBrowser`) and, for the sites the
+owner approved, the installed Edge on a John-owned profile (`LiveBrowser`, AD-42).
 
-Context routing is an application boundary, not a process/DNS/WebRTC sandbox. Live reads
-remain blocked until a permitted target and an adequate egress boundary are established.
+Context routing is an application boundary, not a process/DNS/WebRTC sandbox. A live read may
+reach only the approved host of the workflow it runs and the asset hosts approved with it; every
+other request is aborted and recorded, which fails the read closed.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Literal, Protocol
 from urllib.parse import urlencode, urlsplit
 
+import anyio
 from anyio import CancelScope, fail_after, move_on_after
 from playwright.async_api import (
     BrowserContext,
@@ -70,6 +74,23 @@ def _site_url(url: str) -> tuple[str, bool]:
         )
     except ValueError:
         return "", False
+
+
+def claim_profile(profile: Path, marker_text: str) -> None:
+    """Make `profile` this browser's own, or refuse it. A folder that holds anything and does not
+    carry exactly this marker (the owner's everyday Edge profile, another site's, a fixture's) is
+    never opened."""
+    marker = profile / _MARKER
+    if (
+        profile.exists()
+        and any(profile.iterdir())
+        and (not marker.is_file() or marker.read_text(encoding="utf-8") != marker_text)
+    ):
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED, "refusing a browser profile John does not own"
+        )
+    profile.mkdir(parents=True, exist_ok=True)
+    marker.write_text(marker_text, encoding="utf-8")
 
 
 class SiteResponder(Protocol):
@@ -142,6 +163,11 @@ class FixtureBrowser:
         return _ACTIVE_TIMEOUT_SECONDS
 
     @property
+    def sign_in_paths(self) -> tuple[str, ...]:
+        """Path patterns of the site's sign-in pages (`fnmatch`); a synthetic site has none."""
+        return ()
+
+    @property
     def boundary_events(self) -> tuple[str, ...]:
         """Content-free actual browser-boundary observations, capped at sixteen."""
         return tuple(self._events)
@@ -207,7 +233,7 @@ class FixtureBrowser:
 
     @asynccontextmanager
     async def site_session(
-        self, responder: SiteResponder, approved_hosts: frozenset[str]
+        self, responder: SiteResponder | None, approved_hosts: frozenset[str]
     ) -> AsyncIterator[Page]:
         """One tab on a routed synthetic site, under the boundaries of the named workflows.
 
@@ -271,20 +297,9 @@ class FixtureBrowser:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "workflow profiles are separate")
         if self._context is not None:
             return self._context
-        marker = self._profile / _MARKER
-        if (
-            self._profile.exists()
-            and any(self._profile.iterdir())
-            and (
-                not marker.is_file()
-                or marker.read_text(encoding="utf-8") != f"fixture-v1:{workflow}"
-            )
-        ):
-            raise PaError(ErrorCategory.PERMISSION_DENIED, "refusing a nonfixture browser profile")
+        claim_profile(self._profile, self._marker(workflow))
         if not self._executable.is_file():
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "installed Edge executable unavailable")
-        self._profile.mkdir(parents=True, exist_ok=True)
-        marker.write_text(f"fixture-v1:{workflow}", encoding="utf-8")
         try:
             self._playwright = await async_playwright().start()
             self._context = await self._playwright.chromium.launch_persistent_context(
@@ -311,6 +326,9 @@ class FixtureBrowser:
             raise
         self._workflow = workflow
         return self._context
+
+    def _marker(self, workflow: str) -> str:
+        return f"fixture-v1:{workflow}"
 
     def _result(
         self,
@@ -579,3 +597,198 @@ class FixtureBrowser:
         finally:
             if page is not None and not page.is_closed():
                 await page.close()
+
+
+# --- live sites (AD-42) -----------------------------------------------------------------------
+
+# What a page shows when it will not let a read through: a password field, a one-time code field
+# (second factor) or a CAPTCHA. Code-owned selectors, never workflow data.
+_STOP_SELECTORS = (
+    "input[type=password]",
+    "input[autocomplete=one-time-code]",
+    "iframe[src*=captcha]",
+    ".g-recaptcha",
+    ".h-captcha",
+    "[data-testid=captcha]",
+    "[data-testid=login]",
+)
+# The event a live session records for a main-frame navigation to a host outside the approval:
+# a site that sends the reader away (to its sign-in provider) is signed out, not readable.
+NAVIGATION_BLOCKED = "navigation_blocked"
+_LIVE_ONLY = "a live profile runs approved workflows only"
+_TYPES = {".js": "application/javascript", ".css": "text/css", ".png": "image/png"}
+
+
+async def asks_to_sign_in(page: Page, sign_in_paths: tuple[str, ...]) -> bool:
+    """Whether the page is a stop: a sign-in path of the site, a password or one-time-code field,
+    or a CAPTCHA. Nothing is read from a page that is one."""
+    path = urlsplit(page.url).path
+    if any(fnmatch(path, pattern) for pattern in sign_in_paths):
+        return True
+    for selector in _STOP_SELECTORS:
+        try:
+            if await page.locator(selector).count():
+                return True
+        except Error:
+            continue
+    return False
+
+
+class LiveBrowser(FixtureBrowser):
+    """The installed Edge on the profile John owns for one site (`<data_dir>/browser/<site_id>`).
+
+    It never opens the owner's everyday profile: the folder must be empty or carry this site's
+    marker. A request may go only to the approved hosts of the running workflow (the site's host
+    and the asset hosts approved with it), with any resource type; a main-frame navigation must be
+    a GET and counts against the navigation cap. Everything else is aborted and recorded, which
+    the interpreter turns into a closed failure; a main-frame navigation off the approved hosts
+    (the site sending the reader to its sign-in provider) is recorded as `navigation_blocked`.
+    Downloads, extra tabs, service workers, WebSockets and permissions stay off, as in fixture
+    mode.
+
+    `upstream` is a trusted test-harness hook: when set, an allowed request is answered from it
+    instead of the network, so a test never leaves the machine. It is never exposed to an agent.
+    """
+
+    def __init__(
+        self,
+        profile_dir: Path,
+        clock: Clock,
+        *,
+        site_id: str,
+        sign_in_paths: tuple[str, ...] = (),
+        executable_path: Path | None = None,
+        upstream: SiteResponder | None = None,
+    ) -> None:
+        super().__init__(profile_dir, clock, executable_path=executable_path)
+        self._site_id = site_id
+        self._sign_in = tuple(sign_in_paths)
+        self._upstream = upstream
+
+    @property
+    def sign_in_paths(self) -> tuple[str, ...]:
+        return self._sign_in
+
+    def _marker(self, workflow: str) -> str:
+        return f"live-v1:{self._site_id}"
+
+    async def search_flights(self, request: FlightSearch) -> BrowserReadResult:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, _LIVE_ONLY)
+
+    async def read_leho(self) -> BrowserReadResult:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, _LIVE_ONLY)
+
+    async def _route(self, route: Route) -> None:
+        request = route.request
+        host, plain = _site_url(request.url)
+        if len(self._hosts) < _MAX_SEEN_HOSTS:
+            self._hosts.add(host)
+        main = request.is_navigation_request() and request.frame.parent_frame is None
+        approved = plain and host in self._approved_hosts and self._pages <= 1
+        if (
+            main
+            and approved
+            and (request.method != "GET" or self._navigations >= _MAX_SITE_NAVIGATIONS)
+        ):
+            approved = False
+        if not approved:
+            if main and not (plain and host in self._approved_hosts):
+                self._event(NAVIGATION_BLOCKED)
+            else:
+                self._event("download_blocked" if "/download" in request.url else "http_blocked")
+            await route.abort("blockedbyclient")
+            return
+        if main:
+            self._navigations += 1
+        if self._upstream is None:
+            await route.continue_()
+            return
+        body = self._upstream.respond(request.url)
+        if body is None:
+            await route.fulfill(status=404, content_type="text/plain", body="")
+            return
+        suffix = Path(urlsplit(request.url).path).suffix
+        kind = _TYPES.get(suffix, "text/html; charset=utf-8")
+        await route.fulfill(status=200, content_type=kind, body=body)
+
+
+SIGN_IN_TIMEOUT_S = 600.0
+_SIGN_IN_POLL_S = 1.0
+
+
+async def sign_in(
+    profile: Path,
+    site_id: str,
+    start_url: str,
+    *,
+    executable_path: Path | None = None,
+    sign_in_paths: tuple[str, ...] = (),
+    timeout_s: float = SIGN_IN_TIMEOUT_S,
+    headless: bool = False,
+    upstream: SiteResponder | None = None,
+) -> bool:
+    """Open the site's own profile in a visible window on its start page, for the owner to sign
+    in (AD-42 rule 2). John types nothing and reads nothing from the page: it only looks at the
+    address and at whether a sign-in field is still showing. True when the start page was seen
+    signed in; False when the owner closed the window first or the time ran out.
+
+    The window is the owner's to drive (a sign-in provider may live on another host), so its
+    requests are not routed; downloads, service workers and permissions stay off. `headless` and
+    `upstream` are test-harness hooks: a test answers every request from `upstream` and never
+    shows a window or leaves the machine."""
+    claim_profile(profile, f"live-v1:{site_id}")
+    executable = executable_path or _EDGE
+    if not executable.is_file():
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "installed Edge executable unavailable")
+    start = urlsplit(start_url)
+    async with async_playwright() as playwright:
+        context = await playwright.chromium.launch_persistent_context(
+            profile,
+            executable_path=executable,
+            headless=headless,
+            accept_downloads=False,
+            service_workers="block",
+            permissions=[],
+            args=["--disable-extensions"],
+            timeout=_LAUNCH_TIMEOUT_MS,
+        )
+        try:
+            if upstream is not None:
+                await context.route("**/*", _answer_from(upstream))
+            page = context.pages[0] if context.pages else await context.new_page()
+            closed = False
+
+            def gone(*_: object) -> None:
+                nonlocal closed
+                closed = True
+
+            context.on("close", gone)
+            page.on("close", gone)
+            with move_on_after(timeout_s):
+                with suppress(Error):
+                    await page.goto(start_url, wait_until="domcontentloaded")
+                while not closed:
+                    with suppress(Error):
+                        here = urlsplit(page.url)
+                        if (here.scheme, here.hostname, here.path) == (
+                            start.scheme,
+                            start.hostname,
+                            start.path,
+                        ) and not await asks_to_sign_in(page, sign_in_paths):
+                            return True
+                    await anyio.sleep(_SIGN_IN_POLL_S)
+            return False
+        finally:
+            with move_on_after(_CLOSE_TIMEOUT_SECONDS, shield=True), suppress(Error):
+                await context.close()
+
+
+def _answer_from(upstream: SiteResponder) -> Callable[[Route], Awaitable[None]]:
+    async def answer(route: Route) -> None:
+        body = upstream.respond(route.request.url)
+        if body is None:
+            await route.abort("blockedbyclient")
+        else:
+            await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=body)
+
+    return answer

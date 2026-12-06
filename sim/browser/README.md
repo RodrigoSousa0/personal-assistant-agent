@@ -39,3 +39,9 @@ uv run pytest tests/contract/test_browser_search.py tests/policy/test_browser_bo
 The actual browser checks skip when the named Edge executable is absent. Pure validation and
 nonbrowser boundary checks still run; a skipped browser test is not browser acceptance evidence.
 The fixture HTML override is a trusted test-harness hook and is never exposed to an agent.
+
+`leho_canvas.html` is the synthetic Canvas-like dashboard behind the bundled course-deadline
+workflow (AD-42): a "To Do" heading and a list whose items carry an item id, a title, a course and
+a `datetime` due. `pa.browser.fixtures.sites.leho_site` serves it on `leho.fixture.invalid`, with
+optional changed, removed or signed-out variants for the watched-site tests. One deadline falls on
+25 Oct 2026, the night Brussels leaves summer time.

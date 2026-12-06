@@ -12,7 +12,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from pa.action_workflows.admission import clean_prefix
-from pa.action_workflows.tracing import FLIGHT_SEARCH, OFFERS, SKILL, is_alias_arg, spec_of
+from pa.action_workflows.tracing import (
+    FLIGHT_SEARCH,
+    OFFERS,
+    SITE_READ,
+    SKILL,
+    is_alias_arg,
+    spec_of,
+)
 from pa.core.action_workflows import (
     MAX_PICK_INPUTS,
     PICKABLE_TOOLS,
@@ -178,6 +185,10 @@ def distil(
         if call.tool == OFFERS:
             step = ActionStep(
                 index=index, kind=ActionStepKind.USE, use=UseTarget.FLIGHT_OFFERS, args=bound
+            )
+        elif call.tool == SITE_READ:
+            step = ActionStep(
+                index=index, kind=ActionStepKind.USE, use=UseTarget.SITE_READ, args=bound
             )
         else:
             tool = StepTool(call.tool)

@@ -24,6 +24,7 @@ SITE_A_HOST = "flights-a.fixture.invalid"
 SITE_B_HOST = "flights-b.fixture.invalid"
 SITE_C_HOST = "flights-c.fixture.invalid"
 EVIL_HOST = "evil.example"
+LEHO_HOST = "leho.fixture.invalid"  # the Canvas-like course site of AD-42 (synthetic)
 
 SITE_A_QUERY = {"from": "BRU", "to": "LIS", "date": "2026-12-20", "currency": "EUR"}
 SITE_B_QUERY = {
@@ -319,3 +320,73 @@ def a_overflow_rows() -> Replacements:
         .replace('datetime="2026-12-20T10:55:00+00:00"', 'datetime="9999-12-31T23:59:59-05:00"')
     )
     return (("<!--more-->", "\n".join((early, late))),)
+
+
+# --- the Canvas-like course site (AD-42) ------------------------------------------------------
+
+_SIM = Path(__file__).resolve().parents[5] / "sim" / "browser"
+
+
+@dataclass(frozen=True, slots=True)
+class Deadline:
+    item_id: str
+    title: str
+    course: str
+    due: str  # ISO instant with offset, as the page's `datetime` attribute carries it
+
+
+# 25 Oct 2026 is the day Brussels goes from +02:00 to +01:00 at 03:00: one deadline falls just
+# before midnight that day, another just after the clocks went back.
+DEADLINES = (
+    Deadline(
+        "assignment_101", "Synthetic lab report", "Synthetic Course A", "2026-10-25T23:59:00+01:00"
+    ),
+    Deadline(
+        "assignment_102",
+        "Synthetic reading quiz",
+        "Synthetic Course B",
+        "2026-10-25T02:30:00+01:00",
+    ),
+    Deadline(
+        "assignment_103",
+        "Synthetic group poster",
+        "Synthetic Course A",
+        "2026-11-03T12:00:00+01:00",
+    ),
+)
+
+
+def _todo(d: Deadline) -> str:
+    return (
+        f'<li class="todo" data-testid="planner-item" data-item-id="{d.item_id}">'
+        f'<a class="item" href="/courses/7/assignments/{d.item_id[-3:]}">'
+        f'<b class="todo-details__title" data-testid="todo-title">{d.title}</b></a>'
+        f'<p class="todo-details__context" data-testid="todo-course">{d.course}</p>'
+        f'<time class="todo-details__due" data-testid="todo-due" datetime="{d.due}">'
+        f"Due {d.due[:10]} {d.due[11:16]}</time></li>"
+    )
+
+
+def leho_page(deadlines: Sequence[Deadline] = DEADLINES, replacements: Replacements = ()) -> str:
+    """The course dashboard with its To Do list, as a signed-in owner sees it."""
+    html = (_SIM / "leho_canvas.html").read_text(encoding="utf-8")
+    items = "\n".join(_todo(d) for d in deadlines)
+    return _apply(html.replace("<!--items-->", items), replacements)
+
+
+def leho_site(
+    deadlines: Sequence[Deadline] = DEADLINES, replacements: Replacements = ()
+) -> FixtureSite:
+    return FixtureSite(LEHO_HOST, {_route("/", {}): leho_page(deadlines, replacements)})
+
+
+# What the course site shows a reader whose session ended: its own login form.
+LEHO_SIGNED_OUT = (
+    '<!doctype html><html lang="en"><body><main><h1>Log in</h1><form>'
+    '<label>Username <input name="u"></label>'
+    '<label>Password <input type="password" name="p"></label></form></main></body></html>'
+)
+
+
+def leho_signed_out() -> FixtureSite:
+    return FixtureSite(LEHO_HOST, {_route("/", {}): LEHO_SIGNED_OUT})

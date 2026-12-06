@@ -402,7 +402,7 @@ class WorkflowStore:
                     result.stop.value,
                     result.failure.category.value if result.failure else None,
                     len(result.steps),
-                    len(result.records),
+                    len(result.records) + len(result.items),
                     result.records_dropped,
                     len(result.drift_steps),
                     result.model_calls,

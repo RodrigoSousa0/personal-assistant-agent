@@ -82,6 +82,7 @@ from pa.agents.chat_state import TurnState
 from pa.agents.evidence import EvidenceItem, EvidenceKind, Retriever
 from pa.agents.shipped_skills import ShippedSkill, shipped_skill
 from pa.agents.tokens import estimate_tokens
+from pa.browser.sites import BrowserSites
 from pa.channel.commands import (
     OwnerCommandHandler,
     OwnerCommandServices,
@@ -150,6 +151,7 @@ from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesCaller, SitesService
 from pa.web.search import SKILL_NAME as WEB_SKILL_NAME
 from pa.web.search import WebSearch
 from pa.web.urls import addresses_in
+from pa.workflows.model import SiteStop
 
 PRIMARY_CALENDAR = "primary"  # what the calendar sync stores as `resource_id` (ops/sources.py)
 DEFAULT_DURATION_MINUTES = 60
@@ -205,6 +207,8 @@ class ChatEnv:
     calendar_problem: Callable[[], str | None] | None = None
     calendar_id: str = PRIMARY_CALENDAR
     sites: SitesService | None = None
+    # The owner's watched sites (AD-42), read by name through `site_read`; None when off.
+    browser_sites: BrowserSites | None = None
     # On-request web search (D5.8); None when the process has none. Its `ready()` also needs a key.
     web: WebSearch | None = None
     # Programs the owner added with `john mcp add` (D11.7f); None when the process has none.
@@ -2174,6 +2178,71 @@ async def site_add(ctx: RunContext[ToolDeps]) -> str:
         return "ok: the owner was shown the address and the code to confirm; nothing is registered"
 
     return await guarded(ctx, "site_add", {}, body, effect=True)
+
+
+async def site_read(ctx: RunContext[ToolDeps], name: str) -> str:
+    """Read one of the owner's approved sites by its name (AD-42) and list the typed deadlines.
+    The model names a site; the host, the steps and every URL come from the approved workflow,
+    never from the model. The deadlines are third-party text, so the turn is tainted."""
+    deps = ctx.deps
+
+    async def body() -> str:
+        watched = deps.env.browser_sites
+        if watched is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "watched sites are not available here")
+        site = await deps.env.blocking(lambda: watched.by_name(deps.ctx, name))
+        if site is None:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "no approved site has that name")
+        result, _ = await watched.read(deps.ctx, site.site_id)
+        if result.failure is not None:
+            state = "signed_out" if result.stop_reason is SiteStop.SIGNED_OUT else "layout_changed"
+            return f"site {site.name}: not read ({state}); the owner can open Setup > Sites"
+        deps.state.taint("a site's text was read")
+        dated = [(item.due.start, item) for item in result.items if item.due.start is not None]
+        rows = [
+            (
+                f"{start.astimezone(_ZONE):%Y-%m-%d %H:%M} {item.title}"
+                + ("" if item.course is None else f" ({item.course})"),
+                (),
+            )
+            for start, item in sorted(dated, key=lambda pair: pair[0])
+        ]
+        head = f"site {site.name}: {len(rows)} deadlines"
+        return data_block(deps, "site", clip_shown(deps.state, [(head, ()), *rows]))
+
+    return await guarded(ctx, "site_read", {"name": name}, body)
+
+
+async def site_gate(ctx: RunContext[ToolDeps], definition: ToolDefinition) -> ToolDefinition | None:
+    """`site_read` is offered only when the owner has a watched site, and its description names
+    them (names the owner typed in Setup; code-read, at most a few). The core schemas sit at their
+    2,000-token ceiling, so it is never one of them."""
+    deps = ctx.deps
+    watched = deps.env.browser_sites
+    if watched is None:
+        return None
+    names = await deps.env.blocking(lambda: [s.name for s in watched.list(deps.ctx)])
+    if not names:
+        return None
+    slim = await slim_schema(ctx, definition)
+    return replace(slim, description=f"Read a watched site: {', '.join(names[:MAX_SITE_NAMES])}.")
+
+
+MAX_SITE_NAMES = 5
+
+
+def site_tools() -> list[Tool[ToolDeps]]:
+    return [
+        Tool(
+            site_read,
+            takes_ctx=True,
+            name="site_read",
+            description="Read a watched site.",
+            max_retries=1,
+            sequential=True,
+            prepare=site_gate,
+        )
+    ]
 
 
 # --- the closed list --------------------------------------------------------------------------

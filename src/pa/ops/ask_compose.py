@@ -27,6 +27,7 @@ from pa.agents.chat_state import TurnLimits
 from pa.agents.chat_tools import CalendarPort, ChatEnv
 from pa.agents.evidence import Retriever
 from pa.agents.role_tools import ChatBudget
+from pa.browser.sites import BrowserSites
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, OwnerId
 from pa.core.models import TrustedContext
@@ -98,6 +99,7 @@ class ChatParts:
         owner_entity: EntityId,
         blocking: Blocking,
         sites: SitesService | None = None,
+        browser_sites: BrowserSites | None = None,
     ) -> ChatAgent:
         env = ChatEnv(
             store=store,
@@ -118,6 +120,7 @@ class ChatParts:
             calendar_problem=self.calendar_problem,
             calendar_id=self.calendar_id,
             sites=sites,
+            browser_sites=browser_sites,
             edits_enabled=self.edits_enabled,
             web=self.web,
             mcp=self.mcp,

@@ -1662,6 +1662,7 @@ class LehoItem(Record):
     item_id: Annotated[str, Field(min_length=1, max_length=100)]
     title: Annotated[str, Field(min_length=1, max_length=200)]
     due: TimeWindow
+    course: Annotated[str, Field(min_length=1, max_length=200)] | None = None
 
 
 class BrowserReadResult(Record):
