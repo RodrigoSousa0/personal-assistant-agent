@@ -25,6 +25,7 @@ from pa.mcp_client.registry import erase_folder, secret_key
 from pa.mcp_client.runner import Discovery, Limits, McpRunner
 from pa.mcp_client.service import McpService
 from pa.ops.doctor import Status, check_mcp_servers
+from tests.integration.conversation_rows import record_exchange
 from tests.integration.d6_support import count, rows
 from tests.integration.mcp_support import (
     CANARY,
@@ -610,7 +611,8 @@ def test_forget_removes_rows_secrets_folder_and_stored_replies(
 def _quote_call(rig: Rig, call_id: str) -> None:
     """Store an exchange whose reply cites the call, as phase 1b will (`mcp_call:<server>:<id>`).
     The conversation log's writer does not know that kind yet, so the citation is set directly."""
-    _, reply = rig.log.record_exchange(
+    _, reply = record_exchange(
+        rig.log,
         rig.local.ctx,
         connection_id=str(TG_CONN),
         chat_id=CONTROL_CHAT,

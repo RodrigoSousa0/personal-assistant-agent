@@ -69,10 +69,10 @@ describe("secret shapes are refused before any request", () => {
     expect(secretShaped("/sites list")).toBe(false)
   })
 
-  test("the quick add and the palette take the same path", async () => {
+  test("the chat and the palette take the same path", async () => {
     const { calls } = mockApi({ ...withFeatures(["chat"]), "POST /chat/messages": ok(answers.question) })
-    renderApp("#/today")
-    const field = await screen.findByRole("textbox", { name: "Tell or ask John" })
+    renderApp("#/chat")
+    const field = await screen.findByRole("textbox", { name: "Message John" })
     await waitFor(() => expect(field).toBeEnabled())
     fireEvent.change(field, { target: { value: `sha256:${HEX}` } })
     fireEvent.submit(field.closest("form") as HTMLElement)
@@ -151,15 +151,16 @@ describe("a held change's code is bound to its digest", () => {
     const card = await screen.findByTestId("confirmation-card")
     fireEvent.click(within(card).getByRole("button", { name: "Get a code" }))
     await within(card).findByTestId("app-code")
-    "K7Q4MZ".split("").forEach((c, i) => fireEvent.change(within(card).getAllByLabelText(/^Code character/)[i] as HTMLElement, { target: { value: c } }))
-    expect(within(card).getByRole("button", { name: "Yes" })).toBeEnabled()
+    fireEvent.change(within(card).getByLabelText("Type the code"), { target: { value: "K7Q4MZ" } })
     // The held change is replaced by a newer proposal: same id, another digest.
     digest = `sha256:${"f9".repeat(32)}`
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })
+    fireEvent.click(await screen.findByRole("option", { name: "Refresh" }))
     await waitFor(() => expect(within(screen.getByTestId("confirmation-card")).queryByTestId("app-code")).toBeNull())
     const again = screen.getByTestId("confirmation-card")
-    expect(within(again).getByRole("button", { name: "Yes" })).toBeDisabled()
     expect(within(again).getByRole("button", { name: "Get a code" })).toBeInTheDocument()
+    fireEvent.click(within(again).getByRole("button", { name: "Yes" }))
+    expect(within(again).getByRole("alert")).toHaveTextContent("Get a code first")
     expect(posts(calls).filter((c) => c.path === "/confirmations/cnf_code01")).toEqual([])
   })
 })

@@ -6,9 +6,11 @@ import type { Resource } from "@/api/useResource"
 import { phaseKeys } from "@/lib/phases"
 import { useAwayFrom } from "@/lib/reach"
 import { useI18n } from "@/i18n"
+import { formatTime } from "@/lib/format"
+import { useCountdown } from "@/lib/useNow"
 
 /** A panel's heading: an optional mark, the words and the count. The count is part of the heading's
- * text, so a screen reader hears "Needs you 5" and the eye reads it as data (Geist Mono). */
+ * text, so a screen reader hears "Needs you 5" and the eye reads it as data (tabular figures). */
 export function SectionTitle(props: { id: string; icon?: LucideIcon; count?: number; children: ReactNode }) {
   const Icon = props.icon
   return (
@@ -144,6 +146,9 @@ export function Switch(props: { id?: string; checked: boolean; labelledBy: strin
  * task row; `full` is the larger one that heads a task, with the current phase named under it. The
  * same marks head each phase of the task's story, so the motif reads the same from Today to a task.
  */
+// The full thread's caption: where the task stands, as one sentence, not a phase name and "3 of 5".
+const phaseSays = ["phaseSaysNoticed", "phaseSaysRemembered", "phaseSaysPrepared", "phaseSaysActed", "phaseSaysVerified"] as const
+
 export function FollowThrough({ on, full = false }: { on: boolean[]; full?: boolean }) {
   const { t } = useI18n()
   const last = on.lastIndexOf(true)
@@ -159,12 +164,12 @@ export function FollowThrough({ on, full = false }: { on: boolean[]; full?: bool
     </div>
   )
   if (!full) return line
-  const now = phaseKeys[last]
+
   return (
     <div className="flex items-center gap-3" data-testid="follow-through">
       {line}
       <p className="jc-ft__caption" aria-hidden="true">
-        {now ? t("phaseStep", { name: t(now), n: last + 1 }) : t("phaseNone")}
+        {t(phaseSays[last] ?? "phaseNone")}
       </p>
     </div>
   )
@@ -386,4 +391,30 @@ export function Badge(props: {
 
 export function PageTitle({ children }: { children: ReactNode }) {
   return <h1 className="hy-display-sm px-0.5">{children}</h1>
+}
+
+/** When a decision closes, as a clock time ("Answer by 13:01"), not a ring: red only in the last
+ * five minutes, "Expired" after. shortcut: the time has no date, since a decision window is hours
+ * long; add the day if windows ever cross midnight. */
+export function AnswerBy({ at }: { at: string }) {
+  const { t, language, zone } = useI18n()
+  const left = useCountdown(at)
+  const late = !left.expired && left.remainingMs < 5 * 60_000
+  return (
+    <span className={`hy-secondary hy-num shrink-0${late ? " text-danger" : ""}`} data-testid="answer-by">
+      {left.expired ? t("expired") : t("answerBy", { time: formatTime(at, zone, language) })}
+    </span>
+  )
+}
+
+/** "Details": literal data (fingerprints, commands, where something was asked) kept off the daily
+ * view, closed by default. Besides the code, the one place monospace may appear. */
+export function Details({ children, testId }: { children: ReactNode; testId?: string }) {
+  const { t } = useI18n()
+  return (
+    <details className="jc-details hy-meta" data-testid={testId}>
+      <summary>{t("details")}</summary>
+      {children}
+    </details>
+  )
 }

@@ -176,8 +176,39 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
     ),
     "pair_failed": ("permission_denied", "That pairing did not work. Scan a new code.", None),
     "devices_full": ("invalid_input", "Too many devices are paired: revoke one first.", None),
+    "remote_not_ready": (
+        "source_unavailable",
+        "Tailscale is not ready on this computer. Install it, sign in and enable HTTPS first.",
+        None,
+    ),
+    "remote_failed": ("source_unavailable", "Away-from-home access could not be changed.", None),
     "no_lan": ("source_unavailable", "This computer has no home-network address.", None),
     "lan_down": ("source_unavailable", "John could not listen on the home network.", None),
+    # APP-7b (AD-40): the desktop-only setup routes (`APP-7-setup-contract.md`).
+    "desktop_only": ("permission_denied", "Do this on the computer.", "desktop_only"),
+    "job_not_found": ("invalid_input", "That job is not known here.", "job_not_found"),
+    "setup_failed": (
+        "permission_denied",
+        "John AI did not do that. The terminal command says why.",
+        "setup_failed",
+    ),
+    # The switch to the Claude API needs its key first (AD-34); the app keys on `setup_failed`.
+    "claude_key_first": ("permission_denied", "Add your Claude key first.", "setup_failed"),
+    "use_setup_route": (
+        "invalid_input",
+        "That step has its own place in Setup.",
+        "use_setup_route",
+    ),
+    "job_running": (
+        "rate_limited",
+        "That is already running. Wait for it to finish.",
+        "job_running",
+    ),
+    "pairing_replace": (
+        "permission_denied",
+        "John AI is paired with another Telegram account. Replace it in the terminal.",
+        "pairing_replace",
+    ),
 }
 
 

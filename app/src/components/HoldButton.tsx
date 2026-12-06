@@ -1,7 +1,7 @@
 import { Fingerprint } from "lucide-react"
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react"
 
-/** Tests shorten these; the shipped values are AD-41's: a 1.5 s hold, a second press within 5 s,
+/** Tests shorten these; the shipped values are AD-43's: a 1.5 s hold, a second press within 5 s,
  * and at least 0.6 s between the arming press and the confirming one (no double-tap by accident). */
 export const holdTiming = { holdMs: 1500, armMs: 5000, minGapMs: 600 }
 
@@ -9,7 +9,7 @@ export const holdTiming = { holdMs: 1500, armMs: 5000, minGapMs: 600 }
 const POINTER_CLICK_MS = 1000
 
 /**
- * Press and hold to confirm (AD-41, Hyaline HoldButton). Holding for `holdMs` calls `onConfirm`;
+ * Press and hold to confirm (AD-43, Hyaline HoldButton). Holding for `holdMs` calls `onConfirm`;
  * letting go early, or sliding off, does nothing. A click that no pointer gesture on this button
  * explains (the keyboard, a screen reader) is the other path: the first press arms the button and
  * says so, a separate second press within `armMs` confirms. Key auto-repeat and a double tap

@@ -33,7 +33,7 @@ describe("chat waiting", () => {
   test("the composer and chips are disabled with the chat line, and nothing is posted", async () => {
     const { calls } = mockApi()
     renderApp("#/chat")
-    expect(await screen.findByText(/Chat in the app arrives with the next John update/)).toBeInTheDocument()
+    expect(await screen.findByText(/Chat in the app is coming in the next update/)).toBeInTheDocument()
     expect(box()).toBeDisabled()
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled()
     for (const chip of within(screen.getByRole("group", { name: "Suggestions" })).getAllByRole("button")) {
@@ -185,10 +185,11 @@ describe("polling", () => {
     expect(screen.getByTestId("budget-line")).toHaveTextContent("2 of 8 steps · 4 s · on this computer")
   })
 
-  test("writes the activity line from its fields", async () => {
+  test("writes what John is doing from the activity fields, without steps", async () => {
     await startQuestion(async () => ok(turnQueued))
     await flush(1000)
-    expect(screen.getByTestId("activity")).toHaveTextContent("Reading your calendar · 2 of 8 steps · 4 s")
+    // While John works the line says what he is doing; steps and seconds wait for Details.
+    expect(screen.getByTestId("activity")).toHaveTextContent(/^Reading your calendar$/)
   })
 
   test("pauses while the tab is hidden and goes on when it is shown", async () => {
@@ -253,7 +254,7 @@ function turnTelegram(): Turn {
 describe("chat refusals", () => {
   test.each([
     ["hourly_cap", "You have reached this hour's limit of questions. Try again later."],
-    ["interface_cap", "The app and the terminal have asked as much as they can this hour. Telegram still works."],
+    ["interface_cap", "The app has asked as much as it can this hour. Telegram still works."],
     ["queue_full", "Five questions are already waiting. Wait for an answer first."],
     ["session_rate", "That was too many requests in a minute. Wait a moment."],
     ["secret_shaped", "That looks like a secret code, so John did not take it. Nothing was saved."],
@@ -312,7 +313,7 @@ describe("chat refusals", () => {
     renderApp("#/chat")
     await waitFor(() => expect(box()).toBeEnabled())
     await send("/done obl_bill01")
-    expect(await screen.findByText(/arrive with the next John update/)).toBeInTheDocument()
+    expect(await screen.findByText(/coming in the next update/)).toBeInTheDocument()
     expect(posts(calls)).toEqual([])
   })
 

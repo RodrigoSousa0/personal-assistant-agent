@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
 import { memory, sources, taskDetails, tasks } from "@/api/fixtures"
 import { setViewport } from "@/test/environment"
-import { mockApi, renderApp, showMemoryList } from "@/test/helpers"
+import { mockApi, renderApp, showMemoryList, withFeatures } from "@/test/helpers"
 
 // APP-2 acceptance 1 still holds for the task detail, Memory and the More pages. Today, Tasks, Chat
 // and the More index are covered by today.test, tasks.test, chat.test and more.test.
@@ -21,11 +21,11 @@ describe("Task detail", () => {
     expect(screen.getByText("John noticed it")).toBeInTheDocument()
     expect(screen.getByText("More evidence added")).toBeInTheDocument()
     // One story, oldest first, with the reminder in it.
-    expect(within(screen.getByTestId("task-story")).getByText("Reminder: Planned")).toBeInTheDocument()
+    expect(within(screen.getByTestId("task-story")).getByText(/^Reminder on /)).toBeInTheDocument()
     expect(screen.getByText("Three flights found; the cheapest leaves 23 Dec 18:40.")).toBeInTheDocument()
     // Outcomes in words, and no retry control anywhere.
     expect(screen.getAllByText("Not sent").length).toBeGreaterThan(0)
-    expect(screen.getAllByText("Unknown — check it yourself").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("John couldn't confirm this went through. Check your calendar.").length).toBeGreaterThan(0)
     expect(screen.queryByRole("button", { name: /retry|try again|resend/i })).toBeNull()
     // No identifier on screen: the hash handle is shown only inside a command line.
     expect(screen.queryByText("#3f2a9c")).toBeNull()
@@ -40,20 +40,21 @@ describe("Task detail", () => {
     expect(screen.getByText("read back from Google Calendar")).toBeInTheDocument()
   })
 
-  test("a suggestion offers Accept and Dismiss, other tasks Done and Snooze, all waiting for the route", async () => {
+  test("a suggestion offers Accept and Dismiss, other tasks Done and Snooze; while the route waits none is drawn", async () => {
     setViewport(375) // one detail on screen, so each button is found once
     mockApi()
     const first = renderApp("#/tasks/obl_trip01")
-    for (const name of ["Accept", "Dismiss"]) {
-      const button = await screen.findByRole("button", { name })
-      expect(button).toBeDisabled()
-      expect(button).toHaveAccessibleDescription(/arrive with the next John update/)
-    }
-    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull()
+    expect((await screen.findAllByText("Some buttons are coming in the next update.")).length).toBeGreaterThan(0)
+    for (const name of ["Accept", "Dismiss", "Mark done"]) expect(screen.queryByRole("button", { name })).toBeNull()
     first.unmount()
-    mockApi()
+    mockApi(withFeatures(["chat", "commands"]))
+    const second = renderApp("#/tasks/obl_trip01")
+    for (const name of ["Accept", "Dismiss"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
+    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull()
+    second.unmount()
+    mockApi(withFeatures(["chat", "commands"]))
     renderApp("#/tasks/obl_bill01")
-    for (const name of ["Mark done", "Snooze"]) expect(await screen.findByRole("button", { name })).toBeDisabled()
+    for (const name of ["Mark done", "Snooze"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull()
   })
 
@@ -175,10 +176,10 @@ describe("More", () => {
     mockApi()
     renderApp("#/more/settings")
     await screen.findByRole("heading", { level: 1, name: "Settings" })
-    fireEvent.click(screen.getByRole("button", { name: "Day" }))
+    fireEvent.click(screen.getByRole("button", { name: "Light" }))
     expect(document.documentElement.dataset.theme).toBe("day")
     expect(window.localStorage.getItem("john.theme")).toBe("day")
-    const solid = screen.getByRole("switch", { name: "Solid surfaces" })
+    const solid = screen.getByRole("switch", { name: "Simpler look" })
     expect(solid).toHaveAttribute("aria-checked", "false")
     fireEvent.click(solid)
     expect(document.documentElement.dataset.glassTier).toBe("solid")

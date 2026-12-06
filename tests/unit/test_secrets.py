@@ -8,13 +8,22 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from pathlib import Path
 
 import keyring
 import pytest
 
+from pa.core.models import RuntimeMode
 from pa.core.results import ErrorCategory, PaError
 from pa.ops import secrets as secrets_module
-from pa.ops.secrets import CHECK_NAME, SERVICE_NAME, SecretStore, open_windows_secret_store
+from pa.ops.config import default_data_dir
+from pa.ops.secrets import (
+    CHECK_NAME,
+    SERVICE_NAME,
+    SecretStore,
+    open_windows_secret_store,
+    service_name_for,
+)
 
 MARKER = "synthetic-secret-value-0451"
 
@@ -214,3 +223,42 @@ def test_the_real_backend_is_constructed_directly_not_discovered() -> None:
     from keyring.backends.Windows import WinVaultKeyring
 
     assert type(secrets_module._new_winvault_backend()) is WinVaultKeyring
+
+
+def test_personal_mode_keeps_the_personal_name_on_any_data_dir(tmp_path: Path) -> None:
+    assert service_name_for(default_data_dir()) == SERVICE_NAME
+    assert service_name_for(tmp_path / "encrypted-volume") == SERVICE_NAME
+
+
+def test_fixture_and_demo_instances_get_their_own_stable_namespace_per_dir(
+    tmp_path: Path,
+) -> None:
+    fixture = service_name_for(tmp_path / "dev", RuntimeMode.FIXTURE)
+    assert fixture != SERVICE_NAME
+    assert fixture.startswith(SERVICE_NAME + "-")
+    assert fixture == service_name_for(tmp_path / "dev", RuntimeMode.FIXTURE)  # stable
+    assert fixture != service_name_for(tmp_path / "other", RuntimeMode.FIXTURE)
+    assert service_name_for(default_data_dir(), RuntimeMode.FIXTURE) != SERVICE_NAME
+
+
+def test_a_fixture_instance_cannot_see_the_personal_entries(tmp_path: Path) -> None:
+    backend = MemoryBackend()
+    personal = SecretStore(backend, service_name_for(tmp_path / "volume"))
+    dev = SecretStore(backend, service_name_for(tmp_path / "dev", RuntimeMode.FIXTURE))
+    personal.set("telegram_token", MARKER)
+    assert dev.get("telegram_token") is None
+    dev.set("telegram_token", "dev-value")
+    assert personal.get("telegram_token") == MARKER
+    assert ("personal-assistant-agent", "telegram_token") in backend.items  # old name, no migration
+
+
+def test_the_factory_follows_the_data_dir_the_settings_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    backend = MemoryBackend()
+    monkeypatch.setattr(secrets_module, "_platform", lambda: "win32")
+    monkeypatch.setattr(secrets_module, "_new_winvault_backend", lambda: backend)
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "dev"))
+    monkeypatch.setenv("PA_MODE", "fixture")
+    open_windows_secret_store().set("k", "v")
+    assert list(backend.items) == [(service_name_for(tmp_path / "dev", RuntimeMode.FIXTURE), "k")]

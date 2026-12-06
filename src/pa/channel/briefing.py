@@ -78,7 +78,12 @@ from pa.channel.owner_text import (
     label,
     task_handles,
 )
-from pa.channel.previews import notice_title, render_new_task_notice, render_preview
+from pa.channel.previews import (
+    notice_title,
+    owner_due_date,
+    render_new_task_notice,
+    render_preview,
+)
 from pa.channel.quiet_hours import QuietHours
 from pa.channel.status import read_status, sync_detail, week_start
 from pa.channel.transport_language import primary_language
@@ -273,19 +278,6 @@ def seconds_until_window(
 # --- the typed digest -----------------------------------------------------------------------
 
 
-def _local_day(due: Any, tz: zoneinfo.ZoneInfo) -> date | None:
-    """The local day of a certain due, or None for an uncertain or undated one."""
-    if due.uncertain:
-        return None
-    point = due.start or due.end
-    if point is not None:
-        try:
-            return point.astimezone(tz).date()
-        except (OverflowError, ValueError):
-            return None
-    return due.start_day or due.end_day
-
-
 def _task_line(obligation: Obligation, day: date | None) -> TaskLine:
     return TaskLine(
         obligation.obligation_id,
@@ -463,7 +455,7 @@ def build_digest(
     for obligation in ObligationRepository(store.db).list_obligations(ctx):
         if obligation.state not in _OPEN_TASK_STATES or not is_open(obligation.state):
             continue
-        day = _local_day(obligation.due, tz)
+        day = owner_due_date(obligation.due)
         if obligation.state is ObligationState.WAITING_EXTERNAL:
             # Its own section: what others owe the owner is not the owner's overdue or stale. The
             # daily lists only what needs a nudge today (late, or due today); the weekly all.

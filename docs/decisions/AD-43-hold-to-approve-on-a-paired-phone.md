@@ -1,4 +1,4 @@
-# AD-41: Hold to approve on a paired phone
+# AD-43: Hold to approve on a paired phone
 
 - **Status:** adopted by Rodrigo on 6 December 2026 ("apply all", idea 15 of the short-features
   brainstorm), built in slice SF-d.

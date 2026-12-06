@@ -78,6 +78,13 @@ from pa.appserver.files import (
     terminal_login_file,
     write_listening,
 )
+from pa.appserver.remote import (
+    RemoteControl,
+    remote_host_allowed,
+    remote_origin_allowed,
+    remote_routes,
+)
+from pa.appserver.setup import SETUP_PREFIX, SetupDeps
 from pa.appserver.views import ViewDeps
 from pa.core.clock import Clock
 from pa.core.models import OwnerInterface
@@ -112,6 +119,9 @@ MIME_TYPES: Mapping[str, str] = {
 }
 
 
+REMOTE = "remote"  # `_where` for the tailnet listener (AD-41); no address can be this text
+
+
 async def _in_thread(fn: Callable[[], object]) -> object:
     return await anyio.to_thread.run_sync(fn)
 
@@ -129,7 +139,9 @@ class _Guard:
         body_timeout_s: float = BODY_TIMEOUT_S,
         devices: Devices | None = None,
         lan: LanListener | None = None,
+        remote: RemoteListener | None = None,
     ) -> None:
+        self.remote = remote
         self.app = app
         self.port = port
         self.sessions = sessions
@@ -143,6 +155,10 @@ class _Guard:
         for a socket this server does not know (refused)."""
         server = scope.get("server")
         address = server[0] if server else None
+        remote = self.remote
+        # AD-41: the remote listener is loopback too, told apart by the port it accepted on.
+        if remote is not None and address == HOST and server and server[1] == remote.port:
+            return REMOTE
         if address == HOST:
             return HOST
         lan = self.lan
@@ -191,7 +207,10 @@ class _Guard:
                     if device is None or token is None:
                         await self.app(scope, _replay(body, receive), guarded_send)
                         return
-                    info = await self._device_session(scope, device, body)
+                    since = self.remote if where == REMOTE else self.lan
+                    info = await self._device_session(
+                        scope, device, body, since.started_at if since is not None else None
+                    )
                     if info is None:
                         await error_response(401, "signature")(scope, receive, guarded_send)
                         return
@@ -230,7 +249,9 @@ class _Guard:
                     break
         return outcome
 
-    async def _device_session(self, scope: Scope, device: str, body: bytes) -> SessionInfo | None:
+    async def _device_session(
+        self, scope: Scope, device: str, body: bytes, since: datetime | None
+    ) -> SessionInfo | None:
         """A paired phone's standing for this request: `lan` for a read, `loopback` for a write it
         signed, None (the fixed 401) for any other write, unsigned ones included: an unsigned write
         never reaches a route, so no unsigned `lan` turn is stored or recalled."""
@@ -243,13 +264,12 @@ class _Guard:
             return lan_only
         if not headers:
             return None
-        devices, lan = self.devices, self.lan
-        if devices is None or lan is None:  # only the network listener gets here
+        devices = self.devices
+        if devices is None:  # only a network listener gets here
             return None
         raw_path: bytes = scope.get("raw_path") or scope["path"].encode("utf-8")
         query: bytes = scope.get("query_string", b"")
         signed_path = (raw_path + (b"?" + query if query else b"")).decode("latin-1")
-        since = lan.started_at
         good = await anyio.to_thread.run_sync(
             lambda: devices.verify(device, scope["method"], signed_path, headers, body, since)
         )
@@ -263,7 +283,12 @@ class _Guard:
     ) -> Response | None:
         if self._where(scope) is None:
             return error_response(421, "host")
-        if not host_allowed(header_values(scope, b"host"), self.port, lan):
+        remote = self.remote
+        if lan == REMOTE:
+            host_ok = remote_host_allowed(header_values(scope, b"host"), remote and remote.name)
+        else:
+            host_ok = host_allowed(header_values(scope, b"host"), self.port, lan)
+        if not host_ok:
             return error_response(421, "host")
         lengths = header_values(scope, b"content-length")
         try:
@@ -274,19 +299,30 @@ class _Guard:
             return error_response(413, "large")
         if not is_api:
             return None
-        if not origin_allowed(
+        origins, fetch_site = (
             header_values(scope, b"origin"),
             header_values(scope, b"sec-fetch-site"),
-            self.port,
-            lan,
-        ):
+        )
+        if lan == REMOTE:
+            origin_ok = remote_origin_allowed(origins, fetch_site, remote and remote.name)
+        else:
+            origin_ok = origin_allowed(origins, fetch_site, self.port, lan)
+        if not origin_ok:
             return error_response(403, "origin")
         if not self.ready():
             return error_response(503, "starting")
         if lan is not None:
+            # AD-40: setup is the computer's, whatever the request carries. Decided here, on the
+            # listener, so a signed phone write (which stands as loopback) never reaches it.
+            if path == SETUP_PREFIX or path.startswith(SETUP_PREFIX + "/"):
+                return error_response(403, "desktop_only")
             # The network listener: pairing without a token; sign-in and device management never
             # (they stay on loopback); everything else needs a device token, checked by the caller.
-            local_only = path == SESSION_PATH or path.startswith("/api/v1/devices")
+            local_only = (
+                path == SESSION_PATH
+                or path.startswith("/api/v1/devices")
+                or path.startswith("/api/v1/setup")
+            )
             if self.devices is None or local_only:
                 return error_response(404, "not_found")
             return None
@@ -359,9 +395,12 @@ def create_app(
     terminal_logins: LoginCodes | None = None,
     devices: Devices | None = None,
     lan: LanListener | None = None,
+    remote: RemoteControl | None = None,
+    setup: SetupDeps | None = None,
 ) -> Starlette:
     """The app. `deps` holds every read handle; `logins` and `sessions` the sign-in state;
-    `devices` and `lan` the paired phones and their listener (None: no phone can pair)."""
+    `devices` and `lan` the paired phones and their listener (None: no phone can pair); `setup`
+    the desktop-only setup routes (None: none are served)."""
 
     async def static(request: Request) -> Response:
         path: str = request.scope["path"]
@@ -388,10 +427,17 @@ def create_app(
         confirm=confirm,
         approve=approve,
         terminal_logins=terminal_logins,
+        setup=setup,
     )
     routes += device_routes(
-        devices=devices, lan=lan, sessions=sessions, blocking=blocking, port=port
+        devices=devices,
+        lan=lan,
+        sessions=sessions,
+        blocking=blocking,
+        port=port,
+        remote=remote.listener if remote is not None else None,
     )
+    routes += remote_routes(control=remote, sessions=sessions, blocking=blocking)
     routes.append(Route("/{path:path}", static, methods=["GET"]))
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})
     app.add_middleware(
@@ -402,6 +448,7 @@ def create_app(
         body_timeout_s=body_timeout_s,
         devices=devices,
         lan=lan,
+        remote=remote.listener if remote is not None else None,
     )
     return app
 
@@ -704,10 +751,40 @@ class LanListener:
             self._stopped()
 
 
+class RemoteListener(LanListener):
+    """The listener `tailscale serve` forwards the tailnet's HTTPS to (AD-41): `127.0.0.1` at its
+    own port, so a request on it has the home-network listener's rights, told apart from the
+    desktop by the port the socket accepted it on. `name` is the PC's tailnet name, the only Host
+    and Origin it accepts; without one it answers nothing."""
+
+    def __init__(
+        self,
+        *,
+        port: int,
+        clock: Clock,
+        shutdown_grace_s: float,
+        report: Callable[[str | None], None] = lambda _detail: None,
+    ) -> None:
+        super().__init__(port=port, clock=clock, shutdown_grace_s=shutdown_grace_s, report=report)
+        self.name: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return self._wanted and self.name is not None
+
+    def open(self) -> str | None:
+        self.address = HOST
+        self._wanted = True
+        self._close_at = None
+        self._kick()
+        return HOST
+
+
 __all__ = [
     "HOST",
     "STATIC_DIR",
     "LanListener",
+    "RemoteListener",
     "create_app",
     "listening_file",
     "login_file",

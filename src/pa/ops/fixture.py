@@ -2,18 +2,12 @@
 
 from __future__ import annotations
 
-import os
-import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from pa.core.results import ErrorCategory, PaError
-
-if sys.platform == "win32":
-    import msvcrt
-else:
-    import fcntl
+from pa.ops.file_lock import try_lock
 
 
 @contextmanager
@@ -27,14 +21,7 @@ def fixture_replay_lock(db_path: Path) -> Iterator[Path]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_name(path.name + ".replay.lock").open("a+b") as stream:
         try:
-            if sys.platform == "win32":
-                if stream.seek(0, os.SEEK_END) == 0:
-                    stream.write(b"\0")
-                    stream.flush()
-                stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try_lock(stream)
         except OSError as exc:
             raise PaError(
                 ErrorCategory.SOURCE_UNAVAILABLE, "another fixture replay holds this database"

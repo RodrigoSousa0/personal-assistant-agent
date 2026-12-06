@@ -15,8 +15,9 @@ describe("Tasks groups", () => {
     mockApi()
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
-    expect(headings()).toEqual(["Needs approval", "Suggested", "Due today", "Later", "No date"])
-    expect(within(group("approval")).getByText("Approve moving 'Team sync' to 15:00")).toBeInTheDocument()
+    // Decisions are made on Today only: Tasks has no approval group and no "Open in Today".
+    expect(headings()).toEqual(["Suggested", "Due today", "Later", "No date"])
+    expect(screen.queryByText("Approve moving 'Team sync' to 15:00")).toBeNull()
     expect(within(group("proposed")).getByText("Christmas trip to Lisbon")).toBeInTheDocument()
     expect(within(group("due_today")).getByText("Pay the electricity bill")).toBeInTheDocument()
     expect(
@@ -87,7 +88,7 @@ describe("Tasks groups", () => {
     fireEvent.click(chips[2] as HTMLElement)
     expect(headings()).toEqual(["Later"])
     fireEvent.click(chips[0] as HTMLElement)
-    expect(headings()).toHaveLength(5)
+    expect(headings()).toHaveLength(4)
   })
 })
 

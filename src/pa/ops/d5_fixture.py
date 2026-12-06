@@ -169,7 +169,7 @@ async def seed_d5_workflow(
 
     `calendar_busy` adds the read-only `calendar_busy` tool (D3.15) to the handoff's tool scope.
     The runtime binds that tool to the handoff's own owner, so planning can read the owner's busy
-    time (and run `check_travel_window` over the same projection) but never another owner's, and
+    time but never another owner's, and
     nothing it returns carries a title. Off by default: the existing replays keep their scope."""
     from pa.app import FIXTURE_OWNER, run_fixture_triage
 

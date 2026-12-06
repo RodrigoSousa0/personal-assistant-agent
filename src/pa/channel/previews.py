@@ -12,7 +12,6 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from zoneinfo import ZoneInfo
 
 from pa.actions.calendar_events import clean_title, parse_create, render_delete_preview
 from pa.channel.owner_text import (
@@ -126,22 +125,28 @@ def render_approval_request(
     return builder.build()
 
 
-def _due_day(window: TimeWindow) -> str | None:
-    """The day an obligation is due as an ISO date, or None when it is not resolved.
+def owner_due_date(window: TimeWindow) -> date | None:
+    """The day an obligation is due in the owner's zone, or None when it is not resolved.
 
-    Follows the reminder's own rule (`reminder_time`, D4.10): only a certain window with a date
-    names a day; an uncertain or label-only one is never turned into a date, so the notice says
-    the date is unclear. An instant is read in the window's zone (else the owner's), and a day
-    window's first day is the due day (its end is exclusive)."""
+    The one rule for every surface (notice, reminder, briefing): a task shows one due day, so a
+    23:30 Lisbon due is the next day in Brussels everywhere. Follows the reminder's own rule
+    (`reminder_time`, D4.10): only a certain window with a date names a day; an uncertain or
+    label-only one is never turned into a date. A day window's first day is the due day (its end
+    is exclusive)."""
     if window.uncertain:
         return None
     point = window.start or window.end
     if point is not None:
-        if window.zone:
-            return ensure_utc(point).astimezone(ZoneInfo(window.zone)).date().isoformat()
-        return to_owner_local(point).date().isoformat()
-    named = window.start_day or window.end_day
-    return None if named is None else named.isoformat()
+        try:
+            return to_owner_local(point).date()
+        except (OverflowError, ValueError):
+            return None
+    return window.start_day or window.end_day
+
+
+def _due_day(window: TimeWindow) -> str | None:
+    day = owner_due_date(window)
+    return None if day is None else day.isoformat()
 
 
 MAX_NOTICE_TITLE_CHARS = 80
@@ -166,11 +171,6 @@ def notice_title(title: str) -> str:
     return cleaned[: MAX_NOTICE_TITLE_CHARS - 1] + "\u2026"
 
 
-def _due_date(window: TimeWindow) -> date | None:
-    day = _due_day(window)
-    return None if day is None else date.fromisoformat(day)
-
-
 def render_new_task_notice(
     obligation: Obligation, language: str | None = None, phone_link: str | None = None
 ) -> Styled:
@@ -185,7 +185,7 @@ def render_new_task_notice(
     command). The title comes from third-party text, so the notice is shown only in the owner's
     own private chat, and the Telegram minimal-reply mode sends the first line only
     (`TelegramOwnerChannel`)."""
-    day = _due_date(obligation.due)
+    day = owner_due_date(obligation.due)
     headline = label(
         "suggested_task" if obligation.state is ObligationState.PROPOSED else "new_task", language
     )

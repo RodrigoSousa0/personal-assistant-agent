@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from pa.core.results import ErrorCategory, Failure, PaError
+from pa.core.results import MAX_MESSAGE_CHARS, ErrorCategory, Failure, PaError
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "pa"
 
@@ -258,3 +258,10 @@ def test_the_wording_check_sees_the_files_it_is_meant_to() -> None:
         for c in ast.walk(sample)
         if isinstance(c, ast.Constant)
     )
+
+
+def test_a_message_over_the_limit_is_cut_and_still_a_pa_error() -> None:
+
+    error = PaError(ErrorCategory.PERMISSION_DENIED, "entry " * 400)
+    assert len(error.failure.message) == MAX_MESSAGE_CHARS
+    assert error.failure.message.endswith("…")

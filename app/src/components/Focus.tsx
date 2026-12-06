@@ -1,17 +1,16 @@
 import { CalendarClock, CircleCheck, Lightbulb, ShieldCheck, TriangleAlert } from "lucide-react"
 import { useReducedMotion } from "motion/react"
 import type { CSSProperties } from "react"
-import { FollowThrough, Text } from "@/components/ui"
+import { AnswerBy, FollowThrough, Text } from "@/components/ui"
 import { phaseKeys, rowPhases } from "@/lib/phases"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatDue } from "@/lib/format"
-import { focusDeadline, type Focus } from "@/lib/today"
+import type { Focus } from "@/lib/today"
 import { hrefFor } from "@/lib/route"
-import { formatLeft, useCountdown } from "@/lib/useNow"
+import { useCountdown } from "@/lib/useNow"
 import { useFeatures } from "@/state/features"
-import { ApprovalCard } from "./ApprovalCard"
-import { Ring } from "./Ring"
+import { OpenApproval } from "./ApprovalCard"
 import { TaskActions } from "./TaskActions"
 import { Waiting } from "./Waiting"
 
@@ -31,8 +30,8 @@ const tones: Record<Focus["kind"], string> = {
 }
 
 /**
- * The one thing that needs the owner most (the rules are in `pickFocus`), and the app's signature:
- * an instant deadline gets the ring with the time left inside it, emptying as time runs out; a
+ * The one thing that needs the owner most (the rules are in `pickFocus`). An instant deadline is a
+ * clock time ("Answer by 13:01"), red only in its last five minutes, never a ring; a
  * date-only due shows its day and no ring, never an invented time. The beam turns only around an
  * approval that is still open, and not under reduced motion. The action sits under the words it
  * acts on, and it is the one accent-filled button of the screen.
@@ -49,8 +48,8 @@ export function FocusCard(props: {
   const { features } = useFeatures()
   const reduced = useReducedMotion()
   const { focus } = props
-  const deadline = focus === null ? null : focusDeadline(focus)
-  const left = useCountdown(deadline ?? "")
+  // Only for the beam: it turns while the approval is still open.
+  const left = useCountdown(focus?.kind === "approval" ? focus.approval.expires_at : "")
 
   if (focus === null) {
     // Nothing to put first, but something below (a held change, a source to fix) still waits: the
@@ -78,7 +77,6 @@ export function FocusCard(props: {
   const beam = open && !reduced
   const style = beam ? ({ "--hy-tone": "var(--accent)" } as CSSProperties) : undefined
   const due = task ? formatDue(task, zone, language, t) : null
-  const remaining = left.expired ? t("expired") : t("timeLeft", { left: formatLeft(left.remainingMs, t) })
 
   return (
     <section
@@ -89,27 +87,19 @@ export function FocusCard(props: {
       data-focus={focus.kind}
     >
       <div className="flex items-start gap-4 md:gap-5">
-        {deadline !== null ? (
-          <Ring
-            fraction={left.fraction}
-            label={remaining}
-            inner={left.expired ? "0:00" : formatLeft(left.remainingMs, t)}
-            remainingMs={left.remainingMs}
-            size={64}
-          />
-        ) : (
-          <span className="hy-list__icon size-10" aria-hidden="true">
-            <Icon />
-          </span>
-        )}
+        <span className={`hy-list__icon size-10${focus.kind === "approval" ? " hy-list__icon--warning" : ""}`} aria-hidden="true">
+          <Icon />
+        </span>
         <div className="hy-stack min-w-0 flex-1 gap-3">
           <div className="hy-stack gap-1">
             <p className={`hy-label ${tones[focus.kind]}`}>{t(eyebrows[focus.kind])}</p>
             <h2 className="john-focus-title" id="focus-title">
               <Text value={title} />
             </h2>
-            {deadline !== null ? (
-              <p className="hy-secondary">{remaining}</p>
+            {focus.kind === "approval" ? (
+              <p>
+                <AnswerBy at={focus.approval.expires_at} />
+              </p>
             ) : due ? (
               <p className="hy-secondary">{due}</p>
             ) : null}
@@ -138,7 +128,7 @@ export function FocusCard(props: {
                   </button>
                 </div>
                 {/* The card opens here, under the words it decides on, not in a second row below. */}
-                {props.reviewing === focus.approval.id ? <ApprovalCard actionId={focus.approval.id} /> : null}
+                {props.reviewing === focus.approval.id ? <OpenApproval actionId={focus.approval.id} onClose={() => props.onReview(focus.approval.id)} /> : null}
               </div>
             ) : (
               <Waiting feature="approvals" />

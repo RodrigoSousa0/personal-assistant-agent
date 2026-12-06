@@ -20,7 +20,6 @@ from pa.core.models import FactAuthority
 from pa.db.retention import erase_event_body
 from pa.memory.chunk_index import MemoryEntry
 from pa.memory.memory_index import MemoryIndex, MemoryKind, MemoryRecord
-from pa.memory.owner_profile import OwnerProfile
 from tests.integration.memory_support import (
     CONTROL_CONN,
     OTHER,
@@ -29,6 +28,7 @@ from tests.integration.memory_support import (
     MemWorld,
     build_mem_world,
 )
+from tests.integration.profile_rows import write_profile_section
 
 NOW = T0 + timedelta(days=2)
 
@@ -123,18 +123,14 @@ def test_an_obligation_is_found_by_its_title(w: MemWorld) -> None:
 
 
 def test_the_owner_profile_is_found_as_a_typed_profile_record(w: MemWorld) -> None:
-    profile = OwnerProfile(
+    turn = w.chat.say("my dentist is Dr Costa and my mother is called Ana")
+    write_profile_section(
         w.store,
         w.chat.clock,
-        w.chat.log,
-        control_connection_id=CONTROL_CONN,
-        owner_entity=w.chat.owner_entity,
-    )
-    turn = w.chat.say("my dentist is Dr Costa and my mother is called Ana")
-    profile.record(
         w.ctx,
-        turn.event_id,  # type: ignore[arg-type]  # the chat world returns the event id as text
-        [("people", "dentist", "Dr Costa"), ("people", "mother", "Ana")],
+        w.chat.owner_entity,
+        "people",
+        [(turn.event_id, "dentist", "Dr Costa"), (turn.event_id, "mother", "Ana")],
     )
     w.memory.sync(w.ctx)
 
@@ -213,15 +209,15 @@ def test_a_retracted_source_takes_its_fact_out_of_the_index_and_the_results(w: M
 
 
 def test_an_erased_message_removes_the_profile_line_and_the_obligation_words(w: MemWorld) -> None:
-    profile = OwnerProfile(
+    turn = w.chat.say("my dentist is Dr Costa")
+    write_profile_section(
         w.store,
         w.chat.clock,
-        w.chat.log,
-        control_connection_id=CONTROL_CONN,
-        owner_entity=w.chat.owner_entity,
+        w.ctx,
+        w.chat.owner_entity,
+        "people",
+        [(turn.event_id, "dentist", "Dr Costa")],
     )
-    turn = w.chat.say("my dentist is Dr Costa")
-    profile.record(w.ctx, turn.event_id, [("people", "dentist", "Dr Costa")])  # type: ignore[arg-type]
     source = w.message("Family: please book flights home for Christmas", key="xmas")
     w.obligation("Book flights home for Christmas", source, key="xmas")
     w.memory.sync(w.ctx)
@@ -541,15 +537,15 @@ def test_a_profile_line_needs_the_owners_own_chat_message_as_support(w: MemWorld
 def test_a_profile_line_about_another_subject_is_refused_when_the_owner_entity_is_known(
     w: MemWorld,
 ) -> None:
-    profile = OwnerProfile(
+    turn = w.chat.say("my dentist is Dr Costa")
+    write_profile_section(
         w.store,
         w.chat.clock,
-        w.chat.log,
-        control_connection_id=CONTROL_CONN,
-        owner_entity=w.chat.owner_entity,
+        w.ctx,
+        w.chat.owner_entity,
+        "people",
+        [(turn.event_id, "dentist", "Dr Costa")],
     )
-    turn = w.chat.say("my dentist is Dr Costa")
-    profile.record(w.ctx, turn.event_id, [("people", "dentist", "Dr Costa")])  # type: ignore[arg-type]
     stranger = w.entity("Somebody Else")
 
     strict = MemoryIndex(w.store, w.chunks, w.chat.clock, owner_entity=stranger)

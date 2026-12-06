@@ -18,6 +18,7 @@ from pa.agents.chat_state import MAX_CITED, TurnState
 from pa.agents.chat_tools import ToolDeps
 from pa.mcp_client.runner import LaunchSpec, McpRunner
 from tests.integration.chat_support import Call, Script
+from tests.integration.conversation_rows import record_exchange
 from tests.integration.test_mcp_in_chat import (
     FORECAST,
     VIEW,
@@ -106,7 +107,8 @@ async def test_a_full_forget_erases_a_reply_that_cited_many_things(rig: McpRig) 
     state = crowded()
     state.supplied.pop("mcp_call:weather:mcpcall_late")
     state.supply(f"mcp_call:weather:{call_id}")
-    _, reply = rig.chat.log.record_exchange(
+    _, reply = record_exchange(
+        rig.chat.log,
         ctx,
         connection_id=str(rig.chat.env.control_connection_id),
         chat_id=rig.chat.env.control_chat_id,
@@ -160,7 +162,8 @@ async def test_forget_removes_the_servers_tool_trace_from_stored_plans(rig: McpR
     result = await rig.turn(script)  # refused before it started: nothing cited, only the trace
     assert ["mcp_weather_forecast", "invalid_input"] in result.plan["tool_trace"]
     ctx = rig.chat.ctx
-    rig.chat.log.record_exchange(
+    record_exchange(
+        rig.chat.log,
         ctx,
         connection_id=str(rig.chat.env.control_connection_id),
         chat_id=rig.chat.env.control_chat_id,

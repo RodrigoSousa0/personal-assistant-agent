@@ -9,9 +9,11 @@ import {
   Moon,
   Plug,
   Sun,
+  ListChecks,
   Settings as SettingsIcon,
   Smartphone,
   TriangleAlert,
+  Wrench,
   type LucideIcon,
 } from "lucide-react"
 import type { ReactNode } from "react"
@@ -20,7 +22,7 @@ import { useResource } from "@/api/useResource"
 import { searchHint } from "@/components/Header"
 import { Waiting } from "@/components/Waiting"
 import { ActivityList } from "@/components/Activity"
-import { Badge, DataView, EmptyState, PageTitle, SegmentedControl, Tip } from "@/components/ui"
+import { Badge, DataView, Details, EmptyState, PageTitle, SegmentedControl, Tip } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
@@ -28,14 +30,19 @@ import { lookup } from "@/lib/lookup"
 import { whereRan } from "@/lib/proof"
 import { hrefFor, type MoreSub } from "@/lib/route"
 import { useToasts } from "@/state/toasts"
+import { SourceControls } from "@/components/SourceControls"
 import { DevicesScreen } from "./Devices"
+import { ToolsScreen } from "./Tools"
+import { SetupScreen } from "./Setup"
 
 const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
   { sub: "status", title: "moreStatus", hint: "moreStatusHint", icon: ActivityIcon },
   { sub: "sources", title: "moreSources", hint: "moreSourcesHint", icon: Plug },
+  { sub: "tools", title: "moreTools", hint: "moreToolsHint", icon: Wrench },
   { sub: "agents", title: "moreAgents", hint: "moreAgentsHint", icon: Cpu },
   { sub: "devices", title: "moreDevices", hint: "moreDevicesHint", icon: Smartphone },
   { sub: "settings", title: "moreSettings", hint: "moreSettingsHint", icon: SettingsIcon },
+  { sub: "setup", title: "moreSetup", hint: "moreSetupHint", icon: ListChecks },
   { sub: "browser", title: "moreBrowser", hint: "moreBrowserHint", icon: Globe },
   { sub: "about", title: "moreAbout", hint: "moreAboutHint", icon: Info },
 ]
@@ -61,7 +68,7 @@ function MoreIndex() {
   return (
     <>
       <nav className="hy-glass hy-glass--card hy-cells max-w-2xl" aria-label={t("moreTitle")}>
-        {entries.filter((e) => loopback || e.sub !== "devices").map(({ sub, title, hint, icon: Icon }) => (
+        {entries.filter((e) => loopback || (e.sub !== "devices" && e.sub !== "setup")).map(({ sub, title, hint, icon: Icon }) => (
           <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm">
             <span className="hy-cellrow__icon">
               <Icon aria-hidden="true" />
@@ -108,10 +115,13 @@ function SourceRow({ source }: { source: Source }) {
             <span>{source.problem}</span>
           </>
         ) : null}
+        {/* The server's fix names a command, so the daily line says where; the steps are Details. */}
         {source.fix ? (
           <>
-            <br />
-            <span className="hy-secondary">{source.fix}</span>
+            <span className="hy-secondary block">{t("fixOnComputer")}</span>
+            <Details>
+              <p className="jc-code">{source.fix}</p>
+            </Details>
           </>
         ) : null}
       </div>
@@ -132,12 +142,11 @@ function SourcesScreen() {
         isEmpty={(d) => d.sources.length === 0}
         empty={
           <EmptyState icon={Plug} title={t("sourcesEmptyTitle")} body={t("sourcesEmptyBody")}>
-            <p className="hy-secondary text-ink">
-              {t("sourcesEmptyHow")}{" "}
-              <code className="hy-kbd font-mono" translate="no">
+            <Details>
+              <code className="hy-kbd jc-code" translate="no">
                 john connect
               </code>
-            </p>
+            </Details>
           </EmptyState>
         }
       >
@@ -145,6 +154,7 @@ function SourcesScreen() {
           const ok = data.sources.filter((s) => s.state === "ok").length
           const failing = data.sources.filter((s) => s.state === "failing").length
           return (
+            <>
             <section className="hy-glass hy-glass--card max-w-3xl overflow-clip" aria-label={t("moreSources")}>
               <div className="jc-panel-head border-b border-line">
                 <p className="hy-title">{t("sourcesSummary", { ok, total: data.sources.length })}</p>
@@ -163,6 +173,8 @@ function SourcesScreen() {
                 ))}
               </ul>
             </section>
+            <SourceControls sources={data.sources} />
+            </>
           )
         }}
       </DataView>
@@ -254,17 +266,25 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
                 <b>{area ? t(area) : row.area}</b>
                 <br />
                 <span>{code ? t(code) : row.code}</span>
-                {row.fix.map((fix, i) => (
-                  <span key={i} className="hy-secondary mt-1.5 flex flex-wrap items-center gap-2 text-ink">
-                    {fix.command ? (
-                      <code className="hy-kbd font-mono" translate="no">
-                        {fix.command}
-                      </code>
-                    ) : null}
-                    {fix.command ? <CopyButton text={fix.command} /> : null}
-                    {fix.note ? <span>{fix.note}</span> : null}
-                  </span>
-                ))}
+                {row.fix.length > 0 ? (
+                  <>
+                    <span className="hy-secondary mt-1 block">{t("fixOnComputer")}</span>
+                    {/* Commands are literal data: under Details, never on the daily line. */}
+                    <Details>
+                      {row.fix.map((fix, i) => (
+                        <span key={i} className="mt-1.5 flex flex-wrap items-center gap-2 text-ink">
+                          {fix.command ? (
+                            <code className="hy-kbd jc-code" translate="no">
+                              {fix.command}
+                            </code>
+                          ) : null}
+                          {fix.command ? <CopyButton text={fix.command} /> : null}
+                          {fix.note ? <span>{fix.note}</span> : null}
+                        </span>
+                      ))}
+                    </Details>
+                  </>
+                ) : null}
               </div>
             </li>
           )
@@ -295,11 +315,11 @@ function StatusScreen() {
                 <dt>{t("status")}</dt>
                 <dd>{data.runtime.state === "running" ? t("runStateRunning") : t("runStateOther")}</dd>
                 <dt>{t("lastActive")}</dt>
-                <dd className="jc-mono">{data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone, language) : t("neverActive")}</dd>
+                <dd className="hy-num">{data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone, language) : t("neverActive")}</dd>
                 {Object.entries(data.tasks).map(([name, count]) => (
                   <div key={name} className="contents">
                     <dt>{t(lookup(taskCountKeys, name) ?? "countOther")}</dt>
-                    <dd className="hy-num jc-mono">{count}</dd>
+                    <dd className="hy-num">{count}</dd>
                   </div>
                 ))}
               </dl>
@@ -336,7 +356,7 @@ function BrowserScreen() {
         <hr className="hy-divider" />
         <p className="hy-secondary">
           {t("browserForget")}{" "}
-          <code className="hy-kbd font-mono" translate="no">
+          <code className="hy-kbd jc-code" translate="no">
             /forget chat
           </code>
         </p>
@@ -447,10 +467,10 @@ function AboutScreen() {
             <dl className="hy-kv">
               <dt>{t("appName")}</dt>
               <dd>
-                {t("version")} <span className="font-mono">{data.app_version}</span>
+                {t("version")} <span className="hy-num">{data.app_version}</span>
               </dd>
               <dt>{t("build")}</dt>
-              <dd className="font-mono">{data.build}</dd>
+              <dd className="hy-num">{data.build}</dd>
               <dt>{t("status")}</dt>
               <dd>{data.run_state === "running" ? t("runStateRunning") : t("runStateOther")}</dd>
               <dt>{t("runsOn")}</dt>
@@ -459,6 +479,7 @@ function AboutScreen() {
               <dd>{data.zone}</dd>
             </dl>
             <p className="hy-meta mt-3">{t("shortcutHint", { keys: searchHint() })}</p>
+            <p className="hy-meta mt-3">{t("chHistoryNote")}</p>
             {data.minimal_replies ? (
               <p className="hy-meta mt-3">
                 {t("hiddenNote")}
@@ -474,9 +495,11 @@ function AboutScreen() {
 export function MoreScreen({ sub }: { sub: MoreSub | null }) {
   const loopback = useLoopback()
   if (sub === "devices" && loopback) return <DevicesScreen back={<Back />} />
+  if (sub === "setup") return <SetupScreen />
   if (sub === "status") return <StatusScreen />
   if (sub === "browser") return <BrowserScreen />
   if (sub === "sources") return <SourcesScreen />
+  if (sub === "tools") return <ToolsScreen back={<Back />} />
   if (sub === "agents") return <AgentsScreen />
   if (sub === "settings") return <SettingsScreen />
   if (sub === "about") return <AboutScreen />

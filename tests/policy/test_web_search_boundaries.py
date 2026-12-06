@@ -35,6 +35,7 @@ IMPORTERS: dict[str, str] = {
     "cli/program.py": "the web-search line of `john status`",
     "cli/views.py": "the web-search line of `john status`",
     "ops/ask_compose.py": "carries the service from the process to the chat environment",
+    "ops/app_setup.py": "the app's setup (AD-40): stores the key, as `john onboard web`",
     "ops/onboard.py": "`john onboard web`: stores the key",
     "web/search.py": "the service",
     "agents/chat_state.py": "annotation only (TYPE_CHECKING): the per-turn hit table",

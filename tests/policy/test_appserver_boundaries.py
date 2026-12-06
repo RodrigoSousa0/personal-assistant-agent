@@ -224,6 +224,7 @@ ALLOWED_PA = {
     "pa.agents.fact_keys",
     "pa.channel.api_lines",
     "pa.channel.briefing",
+    "pa.channel.card_parts",  # setup.py: the fixed and quoted parts of a held setup change's card
     "pa.channel.commands",
     "pa.channel.held_changes",  # confirm.py: the desk, which lists and decides held changes
     "pa.channel.interface_approvals",  # approve.py: the reads and card of an exact approval
@@ -247,6 +248,9 @@ ALLOWED_PA = {
     "pa.ops.logging",  # codes.py: `log_activity`, one content-free line per refused code
     "pa.ops.memory_view",
     "pa.ops.run_status",
+    # remote.py (AD-41): the fixed command builders and the status parser; the runner that runs
+    # the program is injected by the supervisor, so the app server starts no process itself.
+    "pa.ops.tailscale",
     "pa.ops.tools_catalog",
     "pa.skills.registry",
 }
@@ -335,6 +339,7 @@ def test_every_clock_read_goes_through_the_injected_clock() -> None:
         "confirm.py",
         "approve.py",
         "files.py",
+        "setup.py",
     ):
         for node in ast.walk(parse(name)):
             if (

@@ -53,7 +53,7 @@ from pa.core.results import PaError
 from pa.ops.logging import log_activity
 
 if TYPE_CHECKING:
-    from pa.appserver.server import LanListener
+    from pa.appserver.server import LanListener, RemoteListener
 
 _LOG = logging.getLogger(__name__)
 
@@ -430,6 +430,7 @@ def device_routes(
     sessions: Sessions,
     blocking: BlockingRunner,
     port: int,
+    remote: RemoteListener | None = None,
 ) -> list[Route]:
     """Pairing and device management (loopback only; the guard keeps them off the network
     listener), and `POST /api/v1/pair` (the network listener only)."""
@@ -450,12 +451,19 @@ def device_routes(
         started = await blocking(devices.start_pairing)
         if started is None:
             return error_response(409, "devices_full")
+        code, secret, expires = started
+        if remote is not None and remote.active and remote.name is not None:
+            # AD-41: the code names the tailnet address, so a phone paired once works everywhere.
+            if not await remote.wait_listening():
+                return error_response(503, "lan_down")
+            url = f"https://{remote.name}/pair#c={code}&s={secret}"
+            body = {"schema": 1, "url": url, "expires_at": utc_text(expires)}
+            return json_response(200, json_document(body))
         address = lan.open()
         if address is None:
             return error_response(503, "no_lan")
         if not await lan.wait_listening():
             return error_response(503, "lan_down")
-        code, secret, expires = started
         url = f"http://{address}:{port}/pair#c={code}&s={secret}"
         lan.close_after(expires, devices)
         body = {"schema": 1, "url": url, "expires_at": utc_text(expires)}

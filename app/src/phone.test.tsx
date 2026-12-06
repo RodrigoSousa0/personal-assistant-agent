@@ -14,7 +14,7 @@ import { setViewport } from "@/test/environment"
 import { ALL, failure, mockApi, ok, posts, renderApp, withFeatures } from "@/test/helpers"
 
 // SF-d: the phone keeps its own copy of what it approved (12), "John lives at home" (13), read
-// Today aloud (14), hold to approve (15, AD-41) and the contract's `awaiting`, `same_source_as`
+// Today aloud (14), hold to approve (15, AD-43) and the contract's `awaiting`, `same_source_as`
 // and action fingerprints.
 
 const HASH = approvalCard.payload_hash
@@ -146,7 +146,7 @@ describe("idea 13: John lives at home", () => {
     pair()
     mockApi(withFeatures(ALL, { origin: "lan" }))
     renderApp("#/today")
-    await screen.findByTestId("counters")
+    await screen.findByTestId("timeline")
     vi.setSystemTime(new Date("2026-11-24T12:30:00Z"))
     down()
     await poll()
@@ -163,7 +163,7 @@ describe("idea 13: John lives at home", () => {
     pair()
     mockApi(withFeatures(ALL, { origin: "lan" }))
     renderApp("#/today")
-    await screen.findByTestId("counters")
+    await screen.findByTestId("timeline")
     down()
     await poll()
     await screen.findByTestId("away-banner")
@@ -175,7 +175,7 @@ describe("idea 13: John lives at home", () => {
   test("on the desktop there is no banner: the refresh error stays", async () => {
     mockApi(withFeatures(ALL))
     renderApp("#/today")
-    await screen.findByTestId("counters")
+    await screen.findByTestId("timeline")
     down()
     await poll()
     expect(await screen.findAllByText(/could not be refreshed/)).not.toHaveLength(0)
@@ -186,7 +186,7 @@ describe("idea 13: John lives at home", () => {
     pair()
     mockApi(withFeatures(ALL, { origin: "lan" }))
     renderApp("#/today")
-    await screen.findByTestId("counters")
+    await screen.findByTestId("timeline")
     down()
     await poll()
     await screen.findByTestId("away-banner")
@@ -199,7 +199,7 @@ describe("idea 13: John lives at home", () => {
     pair()
     mockApi(withFeatures(ALL, { origin: "lan" }))
     renderApp("#/today")
-    await screen.findByTestId("counters")
+    await screen.findByTestId("timeline")
     mockApi({ ...withFeatures(ALL, { origin: "lan" }), "/today": failure(503, "source_unavailable", "busy") })
     await poll()
     expect(screen.queryByTestId("away-banner")).toBeNull()
@@ -249,7 +249,7 @@ describe("idea 14: read Today aloud", () => {
     stubVoices([{ name: "Cloud en", lang: "en-GB", localService: false }])
     mockApi(withFeatures(ALL))
     renderApp("#/today")
-    await screen.findByTestId("counters")
+    await screen.findByTestId("timeline")
     expect(screen.queryByRole("button", { name: "Read aloud" })).toBeNull()
     stubVoices([])
     renderApp("#/today")
@@ -267,7 +267,7 @@ describe("idea 14: read Today aloud", () => {
     })
     mockApi(withFeatures(ALL))
     renderApp("#/today")
-    await screen.findByTestId("counters")
+    await screen.findByTestId("timeline")
     expect(screen.queryByRole("button", { name: "Read aloud" })).toBeNull()
     voices.push({ name: "Local en", lang: "en-GB", localService: true })
     act(() => loaded?.())
@@ -311,7 +311,7 @@ describe("idea 14: read Today aloud", () => {
     vi.unstubAllGlobals()
     mockApi(withFeatures(ALL))
     renderApp("#/today")
-    await screen.findByTestId("counters")
+    await screen.findByTestId("timeline")
     expect(screen.queryByRole("button", { name: "Read aloud" })).toBeNull()
   })
 
@@ -326,7 +326,7 @@ describe("idea 14: read Today aloud", () => {
   })
 })
 
-describe("idea 15: hold to approve on a paired phone (AD-41)", () => {
+describe("idea 15: hold to approve on a paired phone (AD-43)", () => {
   const saved = { ...holdTiming }
   beforeEach(() => {
     holdTiming.holdMs = 40
@@ -362,7 +362,7 @@ describe("idea 15: hold to approve on a paired phone (AD-41)", () => {
     expect(hold).toHaveAccessibleName("Hold to approve change c3c3c3")
     expect(screen.queryByRole("button", { name: "Get a code" })).toBeNull()
     expect(screen.queryAllByLabelText(/^Code character/)).toHaveLength(0)
-    expect(screen.getByRole("button", { name: "Deny" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "No" })).toBeInTheDocument()
   })
 
   test("letting go early does nothing", async () => {

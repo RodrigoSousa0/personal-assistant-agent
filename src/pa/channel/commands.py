@@ -31,7 +31,6 @@ error's category instead).
 from __future__ import annotations
 
 import hashlib
-import threading
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -80,7 +79,7 @@ from pa.channel.task_refs import task_ref_start
 from pa.cli.voice import source_name
 from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE
-from pa.core.ids import ConnectionId, EntityId, EventId, JobId, OwnerId, new_id
+from pa.core.ids import ConnectionId, EntityId, EventId, JobId, new_id
 from pa.core.models import (
     ERASED_STEP_LABEL,
     MAX_STEPS_PER_OBLIGATION,
@@ -201,8 +200,6 @@ class CommandResult:
     styled: Styled | None = None
 
 
-LISTING_TTL = timedelta(minutes=30)
-
 # --- the sentences the owner reads (D11.3b). Each says what happened and what to do, is fixed
 # text, and names nothing the owner or a source wrote. They are the only messages of this module
 # that `PaError(..., owner_visible=True)` carries.
@@ -306,48 +303,6 @@ def snooze_problem_text(problem: SnoozeProblem, hours: int | None, command: str 
     else:
         text = SNOOZE_PROBLEM_TEXT[problem]
     return text if command == "snooze" else text.replace("/snooze", f"/{command}")
-
-
-@dataclass(frozen=True, slots=True)
-class TaskListing:
-    """The two lists `/tasks` last showed the owner, as obligation IDs in the order shown."""
-
-    at: datetime
-    open_ids: tuple[str, ...]
-    proposed_ids: tuple[str, ...]
-
-
-class ListingMemory:
-    """Remembers, in this process, the last `/tasks` listing per owner so that "the second one"
-    in a plain-language message means the second line the owner was looking at (D4.12).
-
-    It is deliberately not stored: a restart forgets it, and an ordinal without a listing is then
-    answered with a question, never a guess. IDs only, never titles. The poller thread writes it
-    (`/tasks`) and the supervisor's thread reads it, so it is guarded by a lock."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._last: dict[OwnerId, TaskListing] = {}
-
-    def remember(self, owner_id: OwnerId, listing: TaskListing) -> None:
-        with self._lock:
-            self._last[owner_id] = listing
-
-    def recall(self, owner_id: OwnerId, now: datetime) -> TaskListing | None:
-        """The owner's last listing while it is recent enough to still mean what they saw."""
-        with self._lock:
-            listing = self._last.get(owner_id)
-        if listing is None or now - listing.at > LISTING_TTL or listing.at > now + LISTING_TTL:
-            return None
-        return listing
-
-    def clear(self) -> None:
-        with self._lock:
-            self._last.clear()
-
-
-# The one the handler and the plain-language actions share unless a test passes its own.
-TASK_LISTINGS = ListingMemory()
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,11 +426,9 @@ class OwnerCommandHandler:
         self,
         approvals: ApprovalService,
         services: OwnerCommandServices | None = None,
-        listing: ListingMemory | None = None,
     ) -> None:
         self._approvals = approvals
         self._services = services
-        self._listing = TASK_LISTINGS if listing is None else listing
 
     def handle(
         self, ctx: TrustedContext, command: OwnerCommand | ObligationDecision, now: datetime
@@ -641,22 +594,12 @@ class OwnerCommandHandler:
         proposed = [o for o in everything if o.state is ObligationState.PROPOSED]
         open_ones = [o for o in everything if o.state is not ObligationState.PROPOSED]
         if not open_ones and not proposed:
-            self._listing.remember(ctx.owner_id, TaskListing(now, (), ()))
             return Styled(label("no_open_tasks"))
         latest = datetime.max.replace(tzinfo=UTC)
         open_ones.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
         proposed.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
         shown_open = open_ones[:MAX_TASKS_SHOWN]
         shown_proposed = proposed[:MAX_PROPOSED_SHOWN]
-        # What is shown is what "the second one" will mean: the listing is remembered as shown.
-        self._listing.remember(
-            ctx.owner_id,
-            TaskListing(
-                now,
-                tuple(o.obligation_id for o in shown_open),
-                tuple(o.obligation_id for o in shown_proposed),
-            ),
-        )
         builder = StyledBuilder()
         number = 0
         handles = task_handles(o.obligation_id for o in (*shown_open, *shown_proposed))

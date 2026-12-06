@@ -1,15 +1,12 @@
-"""Bounded interval arithmetic for one flexible block, and a per-day availability check from the
-calendar projection; never dispatches Calendar changes."""
+"""Bounded interval arithmetic for one flexible block; never dispatches Calendar changes."""
 
 from __future__ import annotations
 
-from datetime import date, timedelta
-from enum import StrEnum
+from datetime import timedelta
 
 from pydantic import ValidationError
 
 from pa.core.models import (
-    Record,
     RepairState,
     ScheduleRepairRequest,
     ScheduleRepairResult,
@@ -17,11 +14,8 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.memory.calendar_projection import CalendarProjection, Coverage, SlotKind, local_day_start
 
 MAX_CANDIDATES = 4096
-# A run of local days fits the projection's 31-day window even across a 25-hour day.
-MAX_TRAVEL_DAYS = 30
 
 
 def _working_union(windows: tuple[ScheduleWindow, ...]) -> tuple[ScheduleWindow, ...]:
@@ -141,110 +135,3 @@ def repair_schedule(ctx: TrustedContext, request: ScheduleRepairRequest) -> Sche
         all_reasons.add("working_window")
     # Stable public reason codes are data, never instructions or inferred permission.
     return result(RepairState.BLOCKED, None, considered, tuple(sorted(all_reasons)))
-
-
-class DayState(StrEnum):
-    FREE = "free"
-    TENTATIVE = "tentative"
-    BUSY = "busy"
-
-
-class CalendarDay(Record):
-    day: date
-    state: DayState
-
-
-class TravelWindowCheck(Record):
-    """The owner's local days (Europe/Brussels) in a trip window, each free, tentative or busy.
-
-    `coverage` says what the projection could not see (an excluded connection, a pending update,
-    recurring series that are not expanded), so a free day is a lower bound on what is free.
-    """
-
-    days: tuple[CalendarDay, ...]
-    coverage: Coverage
-
-
-def check_travel_window(
-    ctx: TrustedContext, calendar: CalendarProjection, first_day: date, last_day: date
-) -> TravelWindowCheck:
-    """Classify each local day from `first_day` to `last_day` (inclusive) from the projection.
-
-    A day is busy when a busy slot touches any part of it, tentative when only tentative slots do.
-    The calendar read is one query for the whole window, with no model call and no event text.
-    """
-    if not isinstance(ctx, TrustedContext):
-        raise PaError(ErrorCategory.PERMISSION_DENIED, "trusted owner context is required")
-    count = (last_day - first_day).days + 1
-    if not 1 <= count <= MAX_TRAVEL_DAYS:
-        raise PaError(
-            ErrorCategory.INVALID_INPUT, f"a travel window is 1 to {MAX_TRAVEL_DAYS} days"
-        )
-    try:
-        window_end = last_day + timedelta(1)
-    except OverflowError:
-        raise PaError(ErrorCategory.INVALID_INPUT, "date is outside the supported range") from None
-    report = calendar.busy(ctx, local_day_start(first_day), local_day_start(window_end))
-    days: list[CalendarDay] = []
-    for offset in range(count):
-        day = first_day + timedelta(offset)
-        start, end = local_day_start(day), local_day_start(day + timedelta(1))
-        kinds = {slot.kind for slot in report.slots if slot.start < end and slot.end > start}
-        state = (
-            DayState.BUSY
-            if SlotKind.BUSY in kinds
-            else DayState.TENTATIVE
-            if kinds
-            else DayState.FREE
-        )
-        days.append(CalendarDay(day=day, state=state))
-    return TravelWindowCheck(days=tuple(days), coverage=report.coverage)
-
-
-class FreeRun(Record):
-    """A run of local days with no known busy day, and what the calendar could not see.
-
-    `confirmed` is true only when the projection's coverage is complete. A run that is not
-    confirmed means "no busy slot is known", never "the owner is free".
-    """
-
-    first_day: date
-    last_day: date
-    coverage: Coverage
-
-    @property
-    def confirmed(self) -> bool:
-        return self.coverage.complete
-
-
-def earliest_free_run(
-    check: TravelWindowCheck,
-    length: int,
-    *,
-    tentative_blocks: bool = True,
-    allow_incomplete: bool = False,
-) -> FreeRun | None:
-    """The first run of `length` consecutive local days with no busy day (and no tentative day,
-    unless `tentative_blocks` is false), or None when the window has none.
-
-    When the calendar coverage is incomplete (a paused connection, a pending update, a series
-    beyond its horizon) a run is not proof that the owner is free: it is refused with `ambiguous`
-    unless the caller passes `allow_incomplete=True` and reads `FreeRun.confirmed`.
-    """
-    if length < 1:
-        raise PaError(ErrorCategory.INVALID_INPUT, "a run is at least one day")
-    blocked = {DayState.BUSY} | ({DayState.TENTATIVE} if tentative_blocks else set())
-    run: list[date] = []
-    for item in check.days:
-        if item.state in blocked:
-            run = []
-            continue
-        run.append(item.day)
-        if len(run) == length:
-            if not check.coverage.complete and not allow_incomplete:
-                raise PaError(
-                    ErrorCategory.AMBIGUOUS,
-                    "calendar coverage is incomplete, so a free run cannot be confirmed",
-                )
-            return FreeRun(first_day=run[0], last_day=run[-1], coverage=check.coverage)
-    return None

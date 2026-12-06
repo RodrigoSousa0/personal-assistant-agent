@@ -62,6 +62,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import anyio
+import anyio.from_thread
+import anyio.lowlevel
 from anyio.abc import TaskGroup
 from pydantic_ai.models import Model
 
@@ -199,6 +201,7 @@ from pa.ops.run_status import MODEL_STATES, STATUS_FILE_SUFFIX, read_run_status
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
+from pa.ops.tailscale import system_runner
 from pa.skills.background import BackgroundState, ensure_learning_policy, run_background_pass
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesService
@@ -851,12 +854,17 @@ class _IdleBackoff:
 if TYPE_CHECKING:
     # Not imported at run time: the app's views pull in the terminal's view models, and a
     # module-level import would make a cycle through `pa.cli`.
+    from anyio.lowlevel import EventLoopToken
+
     from pa.action_workflows.commands_service import WorkflowCommands
     from pa.appserver.approve import ApprovalDeps
+    from pa.appserver.auth import Sessions
     from pa.appserver.chat import ChatDeps, InterfaceConnection
     from pa.appserver.confirm import ConfirmDeps
     from pa.appserver.devices import Devices
+    from pa.appserver.remote import RemoteControl
     from pa.appserver.server import LanListener
+    from pa.appserver.setup import SetupDeps
     from pa.ops.awf_wiring import ChannelRef
 
 
@@ -943,8 +951,13 @@ class Supervisor:
         owner: OwnerId,
         db_path: Path | None = None,
         announce: Callable[[str], None] | None = None,
+        app_sessions: Sessions | None = None,
     ) -> None:
         self._announce = announce
+        # The app's signed-in browsers, kept across an app-asked restart so the app stays in.
+        self.app_sessions = app_sessions
+        self.restart_requested = False
+        self._loop: EventLoopToken | None = None
         self._settings = settings
         self._parts = parts
         self._clock = parts.clock
@@ -997,6 +1010,7 @@ class Supervisor:
         self._lan: tuple[LanListener | None, Devices | None] = (None, None)
         # Its bound address while it serves, recorded in `listening.json` for the phone link.
         self._lan_address: str | None = None
+        self._remote: RemoteControl | None = None
         self._web: WebServices | None = None
         # One chat agent per (control connection, chat) a turn carries: the Telegram chat, the
         # app's resource, the terminal's. All are built from the one `ChatParts` (AD-38 R1) and
@@ -1101,9 +1115,19 @@ class Supervisor:
         """Ask for a graceful stop. Call it from the event loop's thread."""
         self._stop.set()
 
+    def request_restart(self) -> None:
+        """Ask for a graceful stop after which `john run` starts again with the saved settings
+        (the app's restart, AD-40). Call it from a worker thread of this loop, as a confirmed
+        setup change runs."""
+        if self._loop is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "john run is not running")
+        self.restart_requested = True
+        anyio.from_thread.run_sync(self.request_stop, token=self._loop)
+
     async def run(self) -> None:
         """Start, serve until a stop is requested, shut down and release the lock. A refused
         start (`PaError`) raises before any loop runs and leaves nothing held."""
+        self._loop = anyio.lowlevel.current_token()
         with ExitStack() as stack:
             self._start(stack)
             try:
@@ -1563,6 +1587,10 @@ class Supervisor:
                     if len(devices) > 0:
                         lan.open()  # a phone is paired: listen for it from the start (AD-39)
                     tg.start_soon(lan.run, app, self._stop)
+                remote = self._remote
+                if remote is not None:
+                    tg.start_soon(remote.listener.run, app, self._stop)
+                    await anyio.to_thread.run_sync(remote.restore)  # left on: listen again
                 await serve_app(
                     app,
                     port=s.app_port,
@@ -1717,7 +1745,8 @@ class Supervisor:
         from pa.appserver.auth import LoginCodes, Sessions
         from pa.appserver.devices import Devices, MemorySecrets, devices_file
         from pa.appserver.files import login_file, terminal_login_file
-        from pa.appserver.server import LanListener, create_app
+        from pa.appserver.remote import RemoteControl, remote_state_file
+        from pa.appserver.server import LanListener, RemoteListener, create_app
         from pa.appserver.views import ViewDeps
         from pa.ops.run_status import read_run_view
 
@@ -1757,11 +1786,24 @@ class Supervisor:
                 stopped=lambda: self._lan_address_changed(None),
             )
         self._lan = (lan, devices)
+        remote_port = s.app_remote_port or s.app_port + 1
+        if devices is not None and remote_port != s.app_port and remote_port <= 65535:
+            self._remote = RemoteControl(
+                listener=RemoteListener(
+                    port=remote_port, clock=self._clock, shutdown_grace_s=s.run_shutdown_grace_s
+                ),
+                clock=self._clock,
+                state_file=remote_state_file(s.data_dir),
+                run=system_runner,
+            )
+        if self.app_sessions is None:
+            self.app_sessions = Sessions(self._clock)
         return create_app(
+            setup=self._setup_deps(secrets),
             deps=deps,
             logins=LoginCodes(login_file(s.data_dir), self._clock),
             terminal_logins=LoginCodes(terminal_login_file(s.data_dir), self._clock),
-            sessions=Sessions(self._clock),
+            sessions=self.app_sessions,
             port=s.app_port,
             ready=lambda: not self._stopping,
             chat=chat,
@@ -1769,7 +1811,29 @@ class Supervisor:
             approve=self.approval_deps(confirm),
             devices=devices,
             lan=lan,
+            remote=self._remote,
         )
+
+    def _setup_deps(self, secrets: SecretStore | None) -> SetupDeps:
+        """The app's desktop-only setup routes (AD-40): the CLI's service functions over this
+        supervisor's store, secret store and confirmation desk."""
+        from pa.appserver.setup import setup_deps
+        from pa.ops.app_setup import AppSetup
+        from pa.ops.paths import default_env_path
+
+        s = self._settings
+        ports = AppSetup(
+            settings=s,
+            store=self.store,
+            ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
+            clock=self._clock,
+            secrets=secrets,
+            env_path=default_env_path(),
+            db_path=self._db_path,
+            desk=self._desk,
+            restarter=self.request_restart,
+        )
+        return setup_deps(ports, self._clock)
 
     def _lan_report(self, detail: str | None) -> None:
         lan = self._lan[0]

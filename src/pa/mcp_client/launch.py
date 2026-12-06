@@ -38,8 +38,6 @@ __all__ = [
 
 NAME_RULE = re.compile(r"[a-z][a-z0-9-]{1,23}")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-# A name that looks like a secret may not go through `--env`, which stores plain text.
-SECRET_LOOKING = re.compile(r"TOKEN|SECRET|PASSWORD|KEY", re.IGNORECASE)
 
 SHELLS = frozenset({"cmd", "powershell", "pwsh", "bash", "sh", "zsh", "fish", "dash", "wsl"})
 SCRIPT_SUFFIXES = frozenset({".bat", ".cmd", ".ps1"})

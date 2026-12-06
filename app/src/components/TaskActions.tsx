@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type KeyboardEvent } from "react"
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
 import { command } from "@/api/harness"
 import type { Task } from "@/api/types"
 import { useI18n } from "@/i18n"
@@ -17,6 +17,7 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
   const [words, setWords] = useState("")
   const menuId = useId()
   const wordsId = useId()
+  const root = useRef<HTMLSpanElement>(null)
 
   const close = () => {
     setOpen(false)
@@ -31,6 +32,15 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
     event.preventDefault()
     if (words.trim() !== "") pick(command.snoozeWords(id, words))
   }
+  // The popover covers the rows below, so a press anywhere else puts it away.
+  useEffect(() => {
+    if (!open) return
+    const away = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) close()
+    }
+    document.addEventListener("pointerdown", away)
+    return () => document.removeEventListener("pointerdown", away)
+  }, [open])
   const onKey = (event: KeyboardEvent<HTMLSpanElement>) => {
     if (event.key === "Escape" && open) {
       event.stopPropagation()
@@ -40,7 +50,7 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
   }
 
   return (
-    <span className="relative inline-flex flex-col gap-2" onKeyDown={onKey}>
+    <span ref={root} className="relative inline-flex" onKeyDown={onKey}>
       <button
         type="button"
         id={`${menuId}-toggle`}
@@ -53,39 +63,42 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
       >
         {t("snooze")}
       </button>
+      {/* A popover over the rows below, so opening it never pushes the list around. */}
       {open ? (
-        <span id={menuId} role="group" aria-label={t("snoozeFor")} className="hy-row gap-2">
-          <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "3h"))}>
-            {t("snooze3h")}
-          </button>
-          <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "tomorrow"))}>
-            {t("snoozeTomorrow")}
-          </button>
-          <button type="button" className="hy-chip min-h-12 md:min-h-8" aria-pressed={other} onClick={() => setOther(!other)}>
-            {t("snoozeOther")}
-          </button>
-        </span>
-      ) : null}
-      {open && other ? (
-        <form className="hy-stack gap-1" onSubmit={submit}>
-          <label className="hy-meta" htmlFor={wordsId}>
-            {t("snoozeWords")}
-          </label>
-          <span className="hy-row flex-nowrap gap-2">
-            <input
-              id={wordsId}
-              className="hy-input h-12 min-w-0 md:h-10"
-              placeholder={t("snoozeWordsHint")}
-              maxLength={120}
-              autoComplete="off"
-              value={words}
-              onChange={(event) => setWords(event.target.value)}
-            />
-            <button type="submit" className={button} disabled={words.trim() === ""}>
-              {t("snooze")}
+        <span className="jc-popover hy-stack gap-2">
+          <span id={menuId} role="group" aria-label={t("snoozeFor")} className="hy-row gap-2">
+            <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "3h"))}>
+              {t("snooze3h")}
+            </button>
+            <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "tomorrow"))}>
+              {t("snoozeTomorrow")}
+            </button>
+            <button type="button" className="hy-chip min-h-12 md:min-h-8" aria-pressed={other} onClick={() => setOther(!other)}>
+              {t("snoozeOther")}
             </button>
           </span>
-        </form>
+        {other ? (
+          <form className="hy-stack gap-1" onSubmit={submit}>
+            <label className="hy-meta" htmlFor={wordsId}>
+              {t("snoozeWords")}
+            </label>
+            <span className="hy-row flex-nowrap gap-2">
+              <input
+                id={wordsId}
+                className="hy-input h-12 min-w-0 md:h-10"
+                placeholder={t("snoozeWordsHint")}
+                maxLength={120}
+                autoComplete="off"
+                value={words}
+                onChange={(event) => setWords(event.target.value)}
+              />
+              <button type="submit" className={button} disabled={words.trim() === ""}>
+                {t("snooze")}
+              </button>
+            </span>
+          </form>
+        ) : null}
+        </span>
       ) : null}
     </span>
   )
@@ -94,7 +107,7 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
 /**
  * The buttons that follow a task's state: a suggestion gets Accept and Dismiss, every other open
  * state Mark done and Snooze. They send the router's command through the harness. While the
- * commands route is waiting they are disabled and point at the line that says so; in a `lan`
+ * commands route is waiting they are not drawn and the detail says so once; in a `lan`
  * session they are not drawn at all (the screen says "Do this on the computer." once).
  *
  * `variant="focus"` is the screen's one job (the focus card, the task detail): its first button is
@@ -113,6 +126,8 @@ export function TaskActions(props: {
   const { t } = useI18n()
   const own = useId()
   if (actions.lan) return null
+  // A dead control is not drawn: until the route answers, the detail says so once in words.
+  if (actions.waiting) return props.hint ? <Waiting feature="commands" handle={props.task.handle} id={own} /> : null
   const hintId = props.describedBy ?? (props.hint ? own : undefined)
   const disabled = !actions.enabled || actions.busy
   const send = (text: string) => void actions.run(text)
@@ -139,7 +154,6 @@ export function TaskActions(props: {
           </>
         )}
       </div>
-      {props.hint && actions.waiting ? <Waiting feature="commands" handle={props.task.handle} id={own} /> : null}
     </div>
   )
 }

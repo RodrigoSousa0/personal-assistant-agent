@@ -83,7 +83,6 @@ from pa.agents.evidence import EvidenceItem, EvidenceKind, Retriever
 from pa.agents.shipped_skills import ShippedSkill, shipped_skill
 from pa.agents.tokens import estimate_tokens
 from pa.channel.commands import (
-    TASK_LISTINGS,
     OwnerCommandHandler,
     OwnerCommandServices,
 )
@@ -243,7 +242,6 @@ class ChatEnv:
                 ),
                 owner_entity=self.owner_entity,
             ),
-            TASK_LISTINGS,
         )
 
 

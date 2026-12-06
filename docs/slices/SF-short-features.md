@@ -125,7 +125,7 @@ for the export renderer, `src/pa/ops/forget_preview.py` and the forget reply ren
 
 Allowed: `app/` (source, tests, fixtures, both i18n files), `src/pa/appserver/static/` (rebuilt
 output only), `src/pa/appserver/views.py` (function `_actions` only), its tests. Read AD-39 and
-AD-41 first.
+AD-43 first.
 
 1. **Server:** `payload_hash` on each task action (contract above); update the comment above
    `_actions` (the payload hash is already shown on approval cards, so it is not a secret). Test in
@@ -150,7 +150,7 @@ AD-41 first.
    the owner, and the titles of what needs them and is due today (the text already on screen; at most
    ten items); the control becomes "Stop". On-device voice only, nothing sent. Hidden when the API is
    missing. Tests with a stubbed `speechSynthesis`.
-5. **Idea 15, hold to approve (AD-41).** On a paired phone the approval card offers "Hold to approve
+5. **Idea 15, hold to approve (AD-43).** On a paired phone the approval card offers "Hold to approve
    change ab12cd" (1.5 s press-and-hold with a filling ring; releasing early does nothing; reduced
    motion: no animation, same timing) which calls `approvalCode` then `approve` with that code. The
    keyboard and screen-reader path is the same button needing a second press within five seconds
@@ -176,7 +176,7 @@ first: integration owner's GPU queue); push notifications; anything needing a mi
 
 Integrated on `integration/short-features`: SF-0 `ac91826`, SF-a `8a8d4da`, SF-b `4e750b0`, SF-c
 `2cc0cb8`, SF-d `c36bac5`, plus orchestrator commits (listening file `6377875`, wiring `3c534c7`,
-AD-41 limit `67a27d7`). Every group had a slice-reviewer pass; c and d also a security review.
+AD-43 limit `67a27d7`). Every group had a slice-reviewer pass; c and d also a security review.
 
 Review fixes folded in before merge:
 
@@ -214,3 +214,18 @@ Left out, named follow-ups:
   paired browser (an iOS home-screen app keeps separate storage from Safari).
 - `tests/integration/test_quiet_briefing_runtime.py::test_a_hosted_wait_sends_the_briefing_by_code_without_asking_the_model`
   hangs (seen on the branch and reported on base `9cc0fe9`); deselected in the integrated run.
+
+### Merge into `review/app-4`
+
+- The decision was written as AD-41; `review/app-4` had meanwhile adopted AD-41 (Tailscale) and
+  AD-42 (live browser), so hold to approve is **AD-43**. Its file and every reference were renamed.
+- The APP-9 design pass rebuilt the approval card, Task detail and Today. SF-d follows it: on a paired
+  phone the hold control replaces the code boxes and "Yes", "No" (deny) stays; the witness badges and
+  "Closes when" sit in the new Task detail without icons ("one mark per badge"); "Change ab12cd" uses
+  the code face; Read aloud moved from the removed counters row to its own row above the focus card.
+- Integrated-run fixes before the merge (`c1bffd9`): the phone link imported `pa.appserver.server`,
+  which put the app server and chat side in what `pa.evaluation` reaches (the closure policy test);
+  `is_rfc1918` now lives in `pa.appserver.files`. `john task` is in the help, the proof page keeps
+  the CLI style rule, and Today's fixture fakes the digest's two new reads.
+- `tests/integration/test_workflow_discovery.py::test_a_blocked_probe_does_not_leave_the_next_navigation_interrupted`
+  fails on base `3316dea` too; not touched here.

@@ -16,7 +16,9 @@ from pa.channel.previews import (
     MAX_REMINDER_CHARS,
     DigestItem,
     digest_item,
+    owner_due_date,
     render_approval_request,
+    render_new_task_notice,
     render_preview,
     render_reminder_digest,
     render_reminder_text,
@@ -331,3 +333,13 @@ def test_a_reminder_has_no_hint_line_because_its_buttons_do_that() -> None:
             assert "/done" not in text.text and "/snooze" not in text.text
             assert text.text.count("\n") == 1
     assert "obl_1" not in render_reminder_text(task).text
+
+
+def test_a_late_lisbon_due_shows_the_same_owner_day_in_every_surface() -> None:
+    # 23:30 Lisbon on the 20th (UTC+0 in winter) is 00:30 on the 21st in Brussels.
+    due = TimeWindow(
+        start=datetime(2026, 12, 20, 23, 30, tzinfo=UTC), zone="Europe/Lisbon", uncertain=False
+    )
+    assert owner_due_date(due) == date(2026, 12, 21)
+    assert "2026-12-21" in render_reminder_text(obligation(due, tentative=False)).text
+    assert "2026-12-21" in render_new_task_notice(obligation(due, tentative=False)).text

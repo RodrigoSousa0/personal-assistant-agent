@@ -1042,13 +1042,8 @@ triage job.
   its domain's tool set (`allowed_tool_ids`) in every condition (plan 24.4: current Calendar
   checks); the runtime binds the lookup to the trusted owner, so the model's only inputs are the
   two window bounds and an extra argument such as an owner is denied.
-- **Planning.** `check_travel_window` classifies each local day of a trip window (at most 30
-  days) as free, tentative or busy; `earliest_free_run` picks the first run of free days.
-  `repair_schedule` still takes pinned fixed appointments and does not read the projection.
-  `earliest_free_run` returns a `FreeRun` that carries the coverage and refuses (`ambiguous`) to
-  name a run when the coverage is incomplete, unless the caller passes `allow_incomplete=True` and
-  reads `confirmed`. These planning helpers have no production caller yet; D3.14b wires the
-  specialist handoff that offers `calendar_busy`.
+- **Planning.** `repair_schedule` takes pinned fixed appointments and does not read the
+  projection; the specialist handoff that offers `calendar_busy` is the only reader (D3.14b).
 - **Not done (recorded).** Busy and free is advisory: a third-party invite can mark itself
   transparent and so not block time. The tool is not scoped per handoff to chosen connections.
   Budget errors can be used as a lever to learn how many slots exist (a lower tool cap than the
