@@ -37,3 +37,8 @@ press. Deny stays one tap.
   pinned at pairing.
 - A pocket press cannot approve: the card must be open and in view, and the hold is 1.5 seconds on
   a control that sits under the change text.
+- The phone's own copy of what it approved (SF-d, "Approved from this phone") compares a hash kept
+  in the phone's storage with the hash the server reports over the same plain-HTTP channel. It
+  shows a drift between what the phone approved and what the server later records; it is not
+  tamper evidence against someone who can rewrite the home network's traffic, so the badge says
+  "approved from this phone", never "verified".
