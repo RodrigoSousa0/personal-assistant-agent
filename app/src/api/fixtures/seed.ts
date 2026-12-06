@@ -263,46 +263,126 @@ export function buildSeed(now: number, base: SeedBase): Seed {
     ],
   }
 
-  const note = (id: string, kind: string, text: string, source: "owner" | "derived", created: number, used: number | null, pinned = false) => ({
+  // The server's own source phrases (`pa.memory.source_labels`), dated a few minutes before.
+  const APP = "your message in the app"
+  const TG = "your message in Telegram"
+  const MY_WA = "your WhatsApp message"
+  const THEIR_WA = "a contact's WhatsApp message"
+  const THEIR_MAIL = "a contact's Gmail message"
+  const from = (label: string, days: number, hour = 17) => ({ label, at: at(-days, hour, 52) })
+  const note = (
+    id: string,
+    kind: string,
+    text: string,
+    source: "owner" | "derived",
+    created: number,
+    used: number | null,
+    sources: { label: string | null; at: string | null }[] = [],
+    changed: number | null = null,
+  ) => ({
     id,
     kind,
     text,
     source,
-    pinned,
     last_used_at: used === null ? null : at(-used, 10, 0),
     created_at: at(-created, 18, 0),
+    updated_at: at(-(changed ?? created), 18, 0),
+    sources,
+  })
+  const fact = (
+    id: string,
+    subject: string,
+    predicate: string,
+    value: string,
+    seen: number,
+    sources: { label: string | null; at: string | null }[],
+    more: Partial<Memory["facts"][number]> = {},
+  ): Memory["facts"][number] => ({
+    id,
+    subject,
+    predicate,
+    value,
+    valid_from: at(-seen, 18, 0),
+    valid_to: null,
+    valid_label: null,
+    status: "supported",
+    authority: "source",
+    observed_at: at(-seen, 17, 52),
+    sources,
+    superseded_count: 0,
+    ...more,
+  })
+  const line = (
+    id: string,
+    kind: Memory["digest"][number]["kind"],
+    text: string,
+    days: number,
+    source: { label: string | null; at: string | null },
+    more: Partial<Memory["digest"][number]> = {},
+  ): Memory["digest"][number] => ({
+    id,
+    kind,
+    text,
+    relation: null,
+    when: null,
+    with_whom: null,
+    from_owner: source.label === MY_WA,
+    recorded_at: at(-days, 21, 0),
+    sources: [source],
+    ...more,
   })
   const memory: Memory = {
-    schema: 1,
+    schema: 2,
     notes: [
       ...base.memory.notes,
-      note("n10", "profile", "Studies applied statistics at university", "owner", 30, 0, true),
-      note("n11", "profile", "Speaks Portuguese with family and Dutch at work", "owner", 28, 2),
-      note("n12", "profile", "Allergic to penicillin", "owner", 40, null, true),
-      note("n13", "note", "Lotte lent the drill on the 2nd", "derived", 12, 5),
-      note("n14", "note", "Football training is on Wednesdays at 19:30", "owner", 26, 0),
-      note("n15", "note", "The landlord prefers calls after 17:00", "derived", 21, 21),
+      note("n10", "profile", "Studies applied statistics at university", "owner", 30, 0),
+      note("n11", "profile", "Speaks Portuguese with family and Dutch at work", "owner", 28, 2, [from(APP, 28)]),
+      note("n12", "profile", "Allergic to penicillin", "owner", 40, null),
+      note("n13", "note", "Lotte lent the drill on the 2nd", "derived", 12, 5, [from(MY_WA, 12), from(THEIR_WA, 12, 16)]),
+      note("n14", "note", "Football training is on Wednesdays at 19:30", "owner", 26, 0, [from(TG, 26)], 8),
+      note("n15", "note", "The landlord prefers calls after 17:00", "derived", 21, 21, [from(THEIR_MAIL, 21)]),
       note("n16", "note", "Bike lock code is kept in the password manager, not here", "owner", 19, 9),
-      note("n17", "profile", "Prefers the window seat on trains", "derived", 15, 3),
-      note("n18", "note", "Noor lives near Amsterdam Centraal", "derived", 3, 1),
-      note("n19", "note", "O ginásio cobra a quota no dia 5", "derived", 33, 27),
-      note("n20", "note", "Thesis supervisor answers email on Mondays", "derived", 18, 1),
-      note("n21", "profile", "Vegetarian", "owner", 45, 6),
+      note("n17", "profile", "Prefers the window seat on trains", "derived", 15, 3, [from(TG, 15)]),
+      note("n18", "note", "Noor lives near Amsterdam Centraal", "derived", 3, null, [from(THEIR_WA, 3)]),
+      note("n19", "note", "O ginásio cobra a quota no dia 5", "derived", 33, 27, [from(MY_WA, 33)]),
+      note("n20", "note", "Thesis supervisor answers email on Mondays", "derived", 18, 1, [from(THEIR_MAIL, 18), { label: "a source that is gone", at: null }]),
+      note("n21", "profile", "Vegetarian", "owner", 45, 6, [from(APP, 45)]),
     ],
     facts: [
       ...base.memory.facts,
-      { label: "Calendar habits", count: 6 },
-      { label: "People you mention", count: 11 },
-      { label: "Bills and due days", count: 4 },
-      { label: "Places", count: 5 },
+      fact("f4", "Alex", "preference.travel.departure_airport", "BRU", 25, [from(APP, 25)], { authority: "owner" }),
+      fact("f5", "Alex", "preference.travel.max_stops", "direct", 25, [from(APP, 25)], { authority: "owner", superseded_count: 2 }),
+      fact("f6", "Statistics report", "deadline.due", "2026-12-11", 6, [from(THEIR_MAIL, 6)], {
+        valid_from: null,
+        valid_to: "2026-12-11",
+      }),
+      fact("f7", "Noor", "project.membership", "Thesis reading group", 9, [from(THEIR_WA, 9)]),
+      fact("f8", "Alex", "style.greeting", "Short replies, no emoji", 14, [from(TG, 14)], { authority: "owner" }),
+      fact("f9", "Porto weekend", "obligation.travel.when", "Christmas", 4, [from(MY_WA, 4)], {
+        status: "uncertain",
+        valid_from: null,
+        valid_label: "Christmas",
+      }),
     ],
+    digest: [
+      ...base.memory.digest,
+      line("d4", "person", "Noor is a friend from the reading group", 9, from(THEIR_WA, 9), { relation: "friend" }),
+      line("d5", "person", "Lotte is the neighbour on the second floor", 12, from(MY_WA, 12), { relation: "neighbour" }),
+      line("d6", "person", "Jonas is the flatmate", 29, from(MY_WA, 29), { relation: "friend" }),
+      line("d7", "person", "Inês is a cousin in Porto", 30, from(THEIR_WA, 30), { relation: "family" }),
+      line("d8", "plan", "Reading group meets at the library", 2, from(THEIR_WA, 2), { when: "Thursday 19:00", with_whom: "Noor" }),
+      line("d9", "plan", "Weekend in Porto with Inês", 4, from(MY_WA, 4), { when: "Christmas", with_whom: "Inês" }),
+      line("d10", "owner_fact", "Works three evenings a week at the bike shop", 16, from(MY_WA, 16)),
+      line("d11", "preference", "Prefers voice notes to long messages", 7, from(THEIR_WA, 7)),
+    ],
+    digest_total: base.memory.digest.length + 8,
     skills: [
       ...base.memory.skills,
       { name: "weekly-review", state: "on", learned_at: at(-9, 20, 0) },
       { name: "train-times", state: "on", learned_at: at(-3, 9, 0) },
       { name: "rent_reminder", state: "off", learned_at: at(-30, 9, 0) },
     ],
-    conversation_turns: base.memory.conversation_turns,
+    learning: base.memory.learning,
   }
 
   // 24 runs over the last week, every role, one hosted and one failed today.

@@ -97,21 +97,22 @@ describe("Task detail", () => {
 })
 
 describe("Memory", () => {
-  test("shows sections, provenance, pin marks and the message count", async () => {
+  test("shows the five sections, one provenance mark per note and real facts", async () => {
     mockApi()
     renderApp("#/memory")
     await showMemoryList()
     const headings = (await screen.findAllByRole("heading", { level: 2 })).map((h) => h.textContent)
-    expect(headings).toEqual(["About you", "Things to remember", "Skills John learned", "Also remembered"])
+    expect(headings).toEqual(["About you", "Things to remember", "People and plans", "Facts John keeps", "Skills John learned"])
     expect(screen.getByText("Lives in Kortrijk")).toBeInTheDocument()
-    expect(screen.getAllByText("You said").length).toBe(2)
-    expect(screen.getAllByText("John noted").length).toBe(2)
-    expect(screen.getByText("Pinned")).toBeInTheDocument()
+    expect(screen.getAllByText("Kept by you", { selector: ".hy-badge" }).length).toBe(2)
+    expect(screen.getAllByText("John noted", { selector: ".hy-badge" }).length).toBe(2)
+    expect(screen.queryByText("Pinned")).toBeNull()
     expect(screen.getAllByText("Not used yet", { selector: "span" }).length).toBe(2)
     // The "read N messages in this chat" line belongs where a chat is in view, not here.
     expect(screen.queryByText(/messages in this chat/)).toBeNull()
     expect(screen.getByText("Trip preps")).toBeInTheDocument()
-    expect(screen.getByText("3 facts")).toBeInTheDocument()
+    expect(screen.getByText("Flight budget: EUR 120.00")).toBeInTheDocument()
+    expect(screen.getByText("Dinner at Mum's on Sunday")).toBeInTheDocument()
   })
 
   test("search filters on the client and offers to clear", async () => {

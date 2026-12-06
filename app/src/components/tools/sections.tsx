@@ -35,17 +35,20 @@ function SwitchRow(props: { id: string; label: string; hint?: string; checked: b
   )
 }
 
-export function SkillsSection({ skills }: { skills: Memory["skills"] }) {
+export function SkillsSection({ skills, learning }: { skills: Memory["skills"]; learning: Memory["learning"] }) {
   const { t } = useI18n()
   const line = useToolLine()
-  // No route reads the learning policy, and it starts on (AD-33), so the switch shows on until the
-  // owner flips it here. shortcut: a change made from Telegram is not seen; upgrade when /memory carries it.
-  const [learning, setLearning] = useState(true)
+  // The stored policy from /memory: only "on" is on (no policy is off, fail closed; paused is off).
+  // A switch flipped here holds its new state until /memory is read again.
+  const [flipped, setFlipped] = useState<boolean | null>(null)
+  const checked = flipped ?? learning === "on"
+  // A frozen catalog refuses the change, so the switch is not offered as if it worked.
+  const frozen = learning === "frozen"
   const acting = !line.lan && !line.waiting
   const setLearningTo = async (on: boolean) => {
     const answer = await line.send(toolLine.skillsLearning(on))
     // Only a line that ran moves the switch; a held one waits for the owner's code on its card.
-    if (answer?.kind === "command" && answer.executed) setLearning(on)
+    if (answer?.kind === "command" && answer.executed) setFlipped(on)
   }
   return (
     <ToolSection id="tools-skills" title={t("tcSkills")} hint={t("tcSkillsHint")}>
@@ -73,9 +76,9 @@ export function SkillsSection({ skills }: { skills: Memory["skills"] }) {
           <SwitchRow
             id="tools-learning"
             label={t("tcLearning")}
-            hint={t("tcLearningHint")}
-            checked={learning}
-            disabled={line.off}
+            hint={frozen ? t("tcLearningFrozen") : t("tcLearningHint")}
+            checked={checked}
+            disabled={line.off || frozen}
             onChange={(next) => void setLearningTo(next)}
           />
         </ul>

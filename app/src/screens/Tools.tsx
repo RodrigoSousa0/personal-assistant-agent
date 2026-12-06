@@ -17,7 +17,7 @@ export function ToolsScreen({ back }: { back: ReactNode }) {
     <>
       {back}
       <PageTitle>{t("toolsTitle")}</PageTitle>
-      <DataView resource={memory}>{(data) => <SkillsSection skills={data.skills} />}</DataView>
+      <DataView resource={memory}>{(data) => <SkillsSection skills={data.skills} learning={data.learning} />}</DataView>
       <WorkflowsSection />
       <SitesSection />
       <McpSection />

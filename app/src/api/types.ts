@@ -146,22 +146,67 @@ export interface TaskDetail {
   actions: TaskAction[]
 }
 
+/** Where a memory item came from: the server's code-written label (null under minimal replies)
+ * and the source's date (null for a source that is gone). */
+export interface MemorySource {
+  label: string | null
+  at: string | null
+}
+
 export interface MemoryNote {
   id: string
   kind: string
   text: string | null
+  /** One stored bit, flipped by Keep and Let John manage: "owner" is kept, "derived" John manages. */
   source: "owner" | "derived"
-  pinned: boolean
+  /** null until the note was used after it was saved or last changed. */
   last_used_at: string | null
   created_at: string
+  updated_at: string
+  sources: MemorySource[]
+}
+
+/** A current temporal fact. `valid_from` and `valid_to` are an instant or a `YYYY-MM-DD` date. */
+export interface MemoryFact {
+  id: string
+  subject: string | null
+  predicate: string
+  value: string | null
+  valid_from: string | null
+  valid_to: string | null
+  valid_label: string | null
+  status: "supported" | "uncertain" | "conflict" | "missing"
+  authority: string
+  observed_at: string
+  sources: MemorySource[]
+  superseded_count: number
+}
+
+export type DigestKind = "person" | "preference" | "plan" | "owner_fact"
+export type Relation = "family" | "partner" | "friend" | "colleague" | "client" | "neighbour" | "other"
+
+/** A line John wrote from the owner's chats (the chat digest). */
+export interface MemoryDigest {
+  id: string
+  kind: DigestKind
+  text: string | null
+  relation: Relation | null
+  when: string | null
+  with_whom: string | null
+  from_owner: boolean
+  recorded_at: string
+  sources: MemorySource[]
 }
 
 export interface Memory {
-  schema: 1
+  schema: 2
   notes: MemoryNote[]
-  facts: { label: string; count: number }[]
+  facts: MemoryFact[]
+  digest: MemoryDigest[]
+  /** How many digest lines are stored; `digest` carries at most 500. */
+  digest_total: number
   skills: { name: string; state: string; learned_at: string | null }[]
-  conversation_turns: number
+  learning: "on" | "off" | "paused" | "frozen"
 }
 
 export interface AgentRun {
