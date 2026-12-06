@@ -466,6 +466,7 @@ function AboutScreen() {
               <dd>{data.zone}</dd>
             </dl>
             <p className="hy-meta mt-3">{t("shortcutHint", { keys: searchHint() })}</p>
+            <p className="hy-meta mt-3">{t("chHistoryNote")}</p>
             {data.minimal_replies ? (
               <p className="hy-meta mt-3">
                 {t("hiddenNote")}

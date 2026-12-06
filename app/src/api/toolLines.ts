@@ -26,6 +26,20 @@ function token(value: string, max: number): string {
   return word.length >= 1 && word.length <= max && !SPACE.test(word) ? word : bad()
 }
 
+// The router's `_TASK_REF` (the `#` is optional) and `_FREE_TEXT`: one line, no line break of any kind.
+const TASK = /^#?[A-Za-z0-9_.-]{1,128}$/
+const BREAKS = /[\r\n\u2028\u2029\u0085]/
+
+function task(value: string): string {
+  return TASK.test(value) ? value : bad()
+}
+
+/** The owner's own words: one line (a line break is refused, never collapsed), at most 1,000 characters. */
+function words(value: string): string {
+  const line = value.trim()
+  return line.length >= 1 && line.length <= 1000 && !BREAKS.test(line) ? line : bad()
+}
+
 /** The line, or null when an argument is not one the router would accept (the control stays off). */
 export function tryLine(build: () => string): string | null {
   try {
@@ -70,6 +84,25 @@ export const toolLine = {
   senders: (): string => "/sources senders",
   senderExclude: (sender: string): string => `/sources exclude-sender ${token(sender, 300)}`,
   senderInclude: (sender: string): string => `/sources include-sender ${token(sender, 300)}`,
+
+  // The owner's edits of a task (AD-37); the words after the ID are read by the router's resolver.
+  due: (id: string, when: string): string => `/due ${task(id)} ${words(when)}`,
+  rename: (id: string, title: string): string => `/rename ${task(id)} ${words(title)}`,
+  remind: (id: string, when: string): string => `/remind ${task(id)} ${words(when)}`,
+  /** Without a time the task waits with no date. */
+  wait: (id: string, when = ""): string => (when.trim() === "" ? `/wait ${task(id)}` : `/wait ${task(id)} until ${words(when)}`),
+  /** The router takes a task here only as `#handle` or `obl_...`. */
+  resumeTask: (id: string): string => (/^(#[A-Za-z0-9_.-]{1,128}|obl_[A-Za-z0-9_.-]{0,124})$/.test(id) ? `/resume ${id}` : bad()),
+  stepMark: (id: string, number: string, action: "done" | "skip"): string =>
+    /^[0-9]{1,2}$/.test(number.trim()) ? `/step ${task(id)} ${number.trim()} ${action}` : bad(),
+  stepAdd: (id: string, text: string): string => `/step ${task(id)} add ${words(text)}`,
+  plan: (id: string): string => `/plan ${task(id)}`,
+
+  // The chat (owner_router.py `_CONVERSATION_GRAMMAR`, `_GRAMMAR`, `_HELP`).
+  stop: (): string => "/stop",
+  newChat: (): string => "/new",
+  correct: (text: string): string => `/correct ${words(text)}`,
+  help: (): string => "/help",
 } as const
 
 /** One line of the router's bare `/pause` or `/resume` answer: a connection the owner may pick. */
