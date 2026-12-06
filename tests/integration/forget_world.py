@@ -224,6 +224,20 @@ def _seed(c: sqlite3.Connection) -> None:
             "INSERT INTO connections VALUES (?, ?, 'fixture', 'principal', 'active', 1, ?, ?)",
             (conn_id, owner, STAMP, STAMP),
         )
+    # AD-42: a watched site's settings, so the oracle proves no erasure scope touches them.
+    for owner, digit in ((OWNER, "a"), (OTHER, "b")):
+        site_conn = f"conn_fw_site_{digit}"
+        c.execute(
+            "INSERT INTO connections VALUES (?, ?, 'fixture', 'principal', 'active', 1, ?, ?)",
+            (site_conn, owner, STAMP, STAMP),
+        )
+        c.execute(
+            "INSERT INTO browser_sites (owner_id, site_id, name, host, family, workflow_id,"
+            " connection_id, sign_in_paths_json, created_at)"
+            " VALUES (?, ?, 'Leho', 'leho.example.test', 'course_deadlines', 'wf_leho', ?,"
+            " '[]', ?)",
+            (owner, "site_" + digit * 16, site_conn, STAMP),
+        )
     for owner in (OWNER, OTHER):
         c.execute(
             "INSERT INTO vector_generations (owner_id, model, model_digest, dimension,"
@@ -863,6 +877,7 @@ EXCLUDED_TABLES: dict[str, tuple[str, tuple[Cause, ...]]] = {
     **{
         name: (UNTOUCHED, ())
         for name in (
+            "browser_sites",  # the owner's site settings (AD-42); no message text in it
             "fact_supports",
             "memory_page_sources",
             "skill_version_support",

@@ -692,7 +692,8 @@ def test_the_exchange_writer_refuses_an_unknown_kind_too(cw: ChatWorld) -> None:
         for name, member in inspect.getmembers(type(cw.log), inspect.isfunction)
         if "cited" in inspect.signature(member).parameters
     ]
-    assert "record_reply" in writers and len(writers) >= 2  # every writer shares the check
+    # Audit4-20 removed the exchange recorder; any writer added later must share the check too.
+    assert "record_reply" in writers
     for name in writers:
         source = inspect.getsource(getattr(type(cw.log), name))
         assert "check_cited(" in source, name

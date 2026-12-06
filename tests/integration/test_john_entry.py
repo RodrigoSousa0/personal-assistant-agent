@@ -767,6 +767,9 @@ def test_run_writes_the_content_free_log_file_and_logs_reads_it(
     from types import SimpleNamespace
 
     class StubSupervisor:
+        restart_requested = False  # the run loop asks after a stop; this stub never restarts
+        app_sessions = None
+
         def __init__(self, *_a: object, **_k: object) -> None: ...
 
         async def run(self) -> None:
@@ -798,6 +801,9 @@ def test_run_prints_the_telegram_line_after_started(
     from types import SimpleNamespace
 
     class StubSupervisor:
+        restart_requested = False  # the run loop asks after a stop; this stub never restarts
+        app_sessions = None
+
         def __init__(self, *_a: object, announce: Any = None, **_k: object) -> None:
             self.announce = announce
 

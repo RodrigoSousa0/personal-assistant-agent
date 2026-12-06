@@ -24,6 +24,38 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D10 | Training route probe | Rodrigo | in_progress | fixture_only | Separate `finetune/` project (not in the runtime lock): deterministic 20/8 synthetic dataset, leakage and label-permutation tests, train/export/evaluate scripts, stage-report template (all `not_run`). `f483046`, `8097b66`; CI 40232829217. [Slice](../slices/D10-finetune-route.md) | Rodrigo's GPU: lock, train, export, Ollama import, post-restart checks; Andrei: label review |
 | D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below. v1.0.0 notes: [release-v1.md](../release-v1.md) | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
 
+## The app for the delivery — 6 December 2026 (branch `review/app-4`)
+
+Owner requests of 6 Dec: the app does what the CLI does, simple enough for anyone ("your grandma
+should be able to use John AI"), a professional design, synthetic seed data, Tailscale away from
+home (no Funnel), a model switch, and "Make the proper browser work, it should synergise with
+learned workflows". Gate on the integrated commit: see *Gate* below.
+
+- **AD-40, APP-7a/7b/7c:** buttons for every router command (Tools, Sources, task Change menu,
+  chat controls); desktop-only setup routes (403 `desktop_only` on network listeners); the Setup
+  screens. Merges `d889367`, `53a5583`, `da40b69`.
+- **AD-41, APP-8:** remote listener on loopback for `tailscale serve`; the QR names the tailnet
+  HTTPS name. Merge `ebb8747`.
+- **AD-42, BROWSER-1/2:** live Edge with a John-owned profile per site, the owner signs in, Leho as
+  the bundled `course_deadlines` workflow, watched sites as a source, `site_read` for chat and
+  learned workflows. Merges `3307efe`, `5530ded`; the app server reaches the browser only through a
+  port (policy test).
+- **APP-9, design pass:** the Opus critique applied (one decision card, type scale, no CLI strings
+  on daily screens). Merge `6fb0076`.
+- **DEV-SEED, KEYRING, E2E, Audit4:** a synthetic ten-week world; per-instance keyring names
+  (personal mode keeps the old name); `scripts/phone_e2e.py`; small fixes. Merges `40b76fd`,
+  `cf64672`, `084be77`, `e935652`.
+- **SEC, the security review fixes:** a setup hold is bound to the session that asked (a phone can
+  neither see nor decide a desktop hold); remote on and off are held changes; a stop during a
+  restart wins; `tailscale` only from Program Files or a system folder; refused over a Funnel or a
+  foreign 443 handler; atomic `.env` writes, share paths refused, a Claude key replacement is held.
+  Merge `7cf167d`.
+- **Not verified for real:** the restart, Tailscale and a live Leho read (fake JSON and synthetic
+  pages only); the real-phone run (`scripts/phone_e2e.py`) waits for Rodrigo.
+- **Known gaps:** the sign-in notice does not retry after `known_not_sent`; a CLI read while
+  `john run` runs fails; an empty to-do list reads as `layout_changed`; the design pass left the
+  next step as a button, chat scrolling and the "Ask John" tab.
+
 ## Teacher improvements (`integration/teacher-improvements`)
 
 Every slice integrated on this branch since `main` (`38e2b94`, 16 Nov), newest first. Counts are

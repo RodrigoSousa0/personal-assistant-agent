@@ -260,7 +260,7 @@ def is_non_sync_provider(provider: str) -> bool:
     return provider.strip().casefold() in NON_SYNC_PROVIDERS
 
 
-SITE_NOTICE_CHECK_S = 60.0  # how often a watched site's sign-out is looked for (AD-42)
+SITE_NOTICE_CHECK_S = 600.0  # sign-outs are found by reads (every 30 min); ten minutes is prompt
 DISCOVER_INTERVAL_S = 30.0  # how often new or re-activated connections are picked up
 MAX_SLEEP_S = 60.0  # a sync task re-reads its connection at least this often (pause, revoke)
 STALE_FAILURE_LIMIT = 5  # lost races in a row that count as a failed sync
