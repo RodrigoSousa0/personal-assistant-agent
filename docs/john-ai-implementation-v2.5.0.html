@@ -151,12 +151,12 @@
   .pend { font-family: var(--display); font-weight: 600; font-size: 8.4pt; letter-spacing: .04em; color: var(--ember); background: var(--ember-tint); padding: .2mm 1.4mm; border-radius: 1.5px; }
   .shot img { display: block; width: 100%; border: 1px solid var(--rule); border-radius: 3px; }
   .shot.narrow img { width: 62%; }
-  .phone-row { display: grid; grid-template-columns: 1fr 44mm; gap: 5mm; align-items: start; break-inside: avoid; }
   .toc div:empty { border-top: none; }
 </style>
-<!-- Printed with Playwright page.pdf() on installed Edge (channel msedge): prefer_css_page_size,
-     print_background, display_header_footer with a footer 'JOHN AI 2.5.0 · IMPLEMENTATION REPORT  n / N';
-     before printing, each screenshot is re-encoded in the page as JPEG (long side at most 820 px, quality 0.45). -->
+<!-- This file is the source. Render the PDF next to it with one command:
+       uv run python scripts/render_report.py
+     (Playwright on installed Edge, A4, footer with page numbers; screenshots re-encoded as JPEG;
+     refuses a PDF over the repository's 500 KB large-file limit). -->
 </head>
 <body>
 
@@ -175,7 +175,7 @@
   </div>
   <div class="meta">
     <div>Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu</div>
-    <div>Candidate <code>review/app-4</code> at <code>b2b8c2b</code></div>
+    <div>Candidate <code>review/app-4</code>; counts measured on <code>b2b8c2b</code></div>
     <div>Version 2.5.0 (initial version of this report)</div>
     <div>Replaces the implementation report for 1.1.0</div>
   </div>
@@ -243,6 +243,9 @@
     <tr><td class="k">Flight view <span class="tag c">NEW</span></td><td>The trip task lists up to five typed flight options, cheapest first. Nothing is booked. The offers come from the repository's synthetic travel sites only.</td><td>FLIGHT-VIEW</td></tr>
     <tr><td class="k">Live browser <span class="tag c">NEW</span></td><td>Edge with a John-owned profile per site. Watched sites (Leho course deadlines) as a source.</td><td>AD-42</td></tr>
     <tr><td class="k">Short features <span class="tag c">NEW</span></td><td>When a task closes, duplicates, a weekly follow-through score, waiting-on list, privacy line, task export, read-aloud.</td><td>SF-a to SF-d</td></tr>
+    <tr><td class="k">Delivery-day fixes <span class="tag c">NEW</span></td><td>Each chat question gets its own turn; commands answer as the real server does; the thread is in time order. “New conversation” lists only the current conversation and the app clears the old thread. The same-message link on a task row opens the linked task.</td><td>CHAT-FIX, BUGHUNT-SERVER, BUGHUNT-SCREENS</td></tr>
+    <tr><td class="k">Forget asks first <span class="tag c">NEW</span></td><td>Forget on the Memory page holds a one-use confirmation; nothing is erased until you say yes. More shows “How John was tested”.</td><td>AUDIT5-APP</td></tr>
+    <tr><td class="k">Accessibility pass <span class="tag c">NEW</span></td><td>Heading order, focus ring and sheet focus trap for select and summary, 44 px target for the duplicate link.</td><td>A11Y-250</td></tr>
     <tr><td class="k">Audits before delivery <span class="tag c">NEW</span></td><td>Edge sandboxed, site text quoted as untrusted, notice voiced before the send is claimed, typed busy database, repair and lease caps.</td><td>AUDIT-SEC, AUDIT-REL</td></tr>
   </tbody>
 </table>
@@ -525,8 +528,8 @@
       <tr><td class="k">Today</td><td>See what needs you now: decisions, due, overdue, agenda, an away banner</td></tr>
       <tr><td class="k">Chat</td><td>Talk to John, with a budget line under each reply; read-aloud</td></tr>
       <tr><td class="k">Tasks</td><td>Open a task: its story, evidence, steps, flight options, approvals, trail; export it</td></tr>
-      <tr><td class="k">Memory</td><td>See notes and their sources; pin, forget, export</td></tr>
-      <tr><td class="k">More</td><td>Setup, sources, tools, devices, doctor, what John's agents did, a weekly follow-through score</td></tr>
+      <tr><td class="k">Memory</td><td>See notes and their sources; pin, forget (held for a one-use confirmation), export</td></tr>
+      <tr><td class="k">More</td><td>Setup, sources, tools, devices, doctor, what John's agents did, a weekly follow-through score, and “How John was tested” (the published evaluation)</td></tr>
     </tbody>
   </table>
   <ul>
@@ -539,8 +542,6 @@
 <div class="sec"><div class="rail"><div class="no">17</div><span class="new">NEW</span><div class="files">AD-39, AD-41, AD-43<br>APP-4, APP-8<br>scripts/phone_e2e.py</div></div><div class="main">
   <h3>The paired phone</h3>
   <p class="say">A phone pairs once by QR code. After that it signs every write.</p>
-  <div class="phone-row">
-    <div>
       <ul>
         <li><strong>Pairing</strong> with a one-use code on the home Wi-Fi. The network listener runs only while a phone is paired, on a private address only.</li>
         <li><strong>Signed writes.</strong> HMAC over method, path, time, a one-use nonce and the body, with a key that never crosses the network. An unsigned write gets a fixed 401 before any route runs.</li>
@@ -550,10 +551,6 @@
         <li><strong>Real-phone fixes in 2.5.0:</strong> a tap on Send is no longer lost when the keyboard closes; in landscape the message box stays above the tab bar.</li>
       </ul>
       <p class="quiet">Limit: plain HTTP on the home network, so reads can be seen by anyone on the same Wi-Fi; the listener reopens on any private network once a phone is paired (audit S3).</p>
-    </div>
-    <div class="shot"><img src="images/app-phone-flight.png" alt="The trip task on a phone-sized screen">
-      <div class="cap">FIGURE 2 The trip task at phone width, fixture mode.</div></div>
-  </div>
 </div></div>
 
 <div class="sec end"><div class="rail"><div class="no">18</div><div class="files">channel/<br>cli/</div></div><div class="main">
@@ -657,6 +654,7 @@ Kept: 2 tasks you made yourself
   <ul>
     <li>Erase is by identity, not by text: triggers reach every copy (index, digest, replies, workflows made from the message).</li>
     <li>A keyed fingerprint stops a backup or a resent message from bringing it back.</li>
+    <li>2.5.0 (AUDIT5-APP): Forget on the app's Memory page holds a one-use confirmation; without it the router only previews.</li>
       </ul>
 </div></div>
 
@@ -753,10 +751,10 @@ Kept: 2 tasks you made yourself
       <tr><td>Offline gate on the merged commit (ruff, format, pyright, pytest)</td><td><span class="pend">pending — filled in at release</span></td></tr>
       <tr><td>App: typecheck, Vitest, build current</td><td><span class="pend">pending — filled in at release</span></td></tr>
       <tr><td>Real model, digest prompt, chat case</td><td>1 passed in 100 s on <code>b2b8c2b</code></td></tr>
-      <tr><td>Real model, digest prompt, mail threads</td><td>not run at the time of writing (tests being written)</td></tr>
+      <tr><td>Real model, digest prompt, mail threads (4 cases)</td><td>3 of 4 passed on the GPU; the receipt case failed and its fix is in progress: <span class="pend">pending — filled in at release</span></td></tr>
       <tr><td>Real phone over adb (send, keyboard, landscape, approval sheet)</td><td>passed on the device, fixture data only</td></tr>
       <tr><td>Security review of <code>main...candidate</code></td><td>not run at the time of writing</td></tr>
-      <tr><td>Accessibility pass (WCAG 2.1 AA)</td><td>not run at the time of writing</td></tr>
+      <tr><td>Accessibility pass (WCAG 2.1 AA)</td><td>A11Y-250 merged: heading order, focus ring, sheet trap, 44 px target</td></tr>
       <tr><td>Hosted CI (Windows and Ubuntu), run ID and counts</td><td><span class="pend">pending — filled in at release</span></td></tr>
       <tr><td>Known flaky policy test in <code>test_browser_boundaries.py</code> (accessibility checkpoint)</td><td>under investigation: failed alone in one agent's run, passed alone in another's</td></tr>
     </tbody>
@@ -824,7 +822,7 @@ cd app &amp;&amp; npm ci &amp;&amp; npx vite   <span class="d"># the app on synt
       <tr><td class="k">ops, db, evaluation</td><td>Runtime, setup, backup; database and erasure; harness and metrics</td></tr>
     </tbody>
   </table>
-  <p class="quiet">Also: <code>app/</code> (React), <code>tests/</code>, <code>docs/</code> (19 decision records AD-25 to AD-43, 138 slice briefs and reports).</p>
+  <p class="quiet">Also: <code>app/</code> (React), <code>tests/</code>, <code>docs/</code> (19 decision records AD-25 to AD-43, 138 slice briefs and reports). The 2.5.0 docs pass refreshed the README, setup, operations and status, archived historical working files and added a docs index.</p>
 </div></div>
 
 <div class="sec"><div class="rail"><div class="no">35</div><div class="files">AGENTS.md<br>docs/agents/</div></div><div class="main">
@@ -886,8 +884,15 @@ cd app &amp;&amp; npm ci &amp;&amp; npx vite   <span class="d"># the app on synt
 
 <div class="sec"><div class="rail"><div class="no">38</div><div class="files">release-2.5.0.md</div></div><div class="main">
   <h3>Bugs found in the final testing</h3>
-  <p>Two chat bugs were reported on delivery day: a sent message did not appear; and “New conversation” showed an unrelated old reply (a task-action fixture reply leaking into the chat). Three bug hunts are running: the chat screen, the server side of chat, and every other screen.</p>
-  <div class="card ember"><h4>Status</h4><p>The fixes are not on <code>b2b8c2b</code>. Each bug, its cause, its fix and its test will be listed in the release notes once merged; this report does not claim them.</p></div>
+  <p>Two chat bugs were reported on delivery day: a sent message did not appear; and “New conversation” showed an unrelated old reply (a task-action fixture reply leaking into the chat). Three bug hunts followed: the chat screen, the server side of chat, and every other screen.</p>
+  <table class="keep">
+    <thead><tr><th style="width:24%">Slice</th><th>Fix, merged on <code>review/app-4</code></th></tr></thead>
+    <tbody>
+      <tr><td class="k">CHAT-FIX</td><td>The fixture server gives each question its own turn; commands answer as the real server does; the thread is in time order; decided held lines show as decided.</td></tr>
+      <tr><td class="k">BUGHUNT-SERVER</td><td>After “New conversation” the chat list shows only the current conversation's turns (<code>scope=all</code> shows every turn); the app clears the old thread from the composer and the menu.</td></tr>
+      <tr><td class="k">BUGHUNT-SCREENS</td><td>The same-message link stays above a task row's click overlay and opens the linked task.</td></tr>
+    </tbody>
+  </table>
 </div></div>
 
 <div class="sec"><div class="rail"><div class="no">39</div><div class="files">final-acceptance.md</div></div><div class="main">
@@ -908,13 +913,12 @@ cd app &amp;&amp; npm ci &amp;&amp; npx vite   <span class="d"># the app on synt
 
 <div class="sec"><div class="rail"><div class="no">40</div><div class="files">plan, ADs, limitations.md<br>src/pa/app.py</div></div><div class="main">
   <h3>Not built, or not used</h3>
-  <p class="say">In the plan or a record, but not part of the running product on <code>b2b8c2b</code>.</p>
+  <p class="say">In the plan or a record, but not part of the running product on the <code>review/app-4</code> candidate.</p>
   <ul>
     <li><strong>Booking and paying.</strong> There is no payment or booking capability; bills (FR-22) are not implemented.</li>
     <li><strong>Live travel sites.</strong> Flight offers come only from the synthetic sites in the repository.</li>
     <li><strong>Fine-tuning (D10).</strong> Dataset and scripts in a separate <code>finetune/</code> project; every stage is not run, and nothing of it is in the runtime.</li>
     <li><strong>The controlled experiment.</strong> Harness and metrics exist; hidden gold, pilot and final runs do not.</li>
-    <li><strong>Forget confirmation card (AUDIT5-APP)</strong> and the delivery-day chat bug fixes: not merged on this commit.</li>
     <li><strong>Live-browser DNS and WebRTC blocking</strong> (audit S5): not built.</li>
   </ul>
 </div></div>
@@ -924,7 +928,7 @@ cd app &amp;&amp; npm ci &amp;&amp; npx vite   <span class="d"># the app on synt
   <table class="keep">
     <thead><tr><th style="width:6%">#</th><th>Step</th><th class="r" style="width:20%">State</th></tr></thead>
     <tbody>
-      <tr><td class="k">1</td><td>Merge the bug fixes, gate fixes, AUDIT5-APP, cleanup, docs, accessibility and mail-model tests</td><td class="r"><span class="state next">PENDING</span></td></tr>
+      <tr><td class="k">1</td><td>Merge the remaining fixes, including the mail digest's receipt case</td><td class="r"><span class="state next">PENDING</span></td></tr>
       <tr><td class="k">2</td><td>Rebuild the app once; full offline gate, reading pytest's own exit code</td><td class="r"><span class="state next">PENDING</span></td></tr>
       <tr><td class="k">3</td><td>Real-model checks for the changed prompt (chat and mail cases)</td><td class="r"><span class="state next">PENDING</span></td></tr>
       <tr><td class="k">4</td><td>Bump <code>pyproject.toml</code> from 2.0.0 to 2.5.0; merge into <code>main</code>, no force-push</td><td class="r"><span class="state next">PENDING</span></td></tr>
