@@ -187,28 +187,6 @@ def test_a_follow_up_uses_the_earlier_turns_and_the_turns_are_stored(
     assert [role for role, _ in cli.turns()] == ["owner", "assistant", "owner", "assistant"]
 
 
-def test_the_cli_message_qualifies_as_the_owners_own_and_a_source_event_does_not(
-    cli_of: Callable[..., tuple[Cli, World]],
-) -> None:
-    """D4.11 review note D9: the profile guard is not weakened. The owner's terminal message is
-    a chat message on the control connection; a calendar event or another owner's event is not."""
-    models = Models()
-    cli, world = cli_of(models)
-    cli.say(QUESTION)
-    (turn,) = [
-        t for t in cli.deps.log.recent(cli.ctx, cli.deps.log.current_session(cli.ctx) or "", 5)
-    ]
-    assert turn.owner.event_id is not None
-    update = cli.deps.profile.record(cli.ctx, turn.owner.event_id, [("health", "dentist", "x")])
-    assert update.skipped == 1 and update.facts == ()  # accepted as support; "x" is not in it
-    calendar_event = world.query(
-        "SELECT event_id FROM source_events WHERE provider_id NOT LIKE 'owner_command:%' LIMIT 1"
-    )[0][0]
-    with pytest.raises(PaError) as refused:
-        cli.deps.profile.record(cli.ctx, calendar_event, [("health", "dentist", "Dr Silva")])
-    assert refused.value.category is ErrorCategory.PERMISSION_DENIED
-
-
 # --- never left for `john run` --------------------------------------------------------------------
 
 

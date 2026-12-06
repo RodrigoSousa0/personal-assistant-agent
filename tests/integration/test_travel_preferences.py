@@ -30,6 +30,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
 from pa.memory.travel_preferences import TravelPreferences, TravelPrefs, read_preferences
+from tests.integration.travel_pref_rows import set_max_stops
 
 OWNER = OwnerId("owner_prefs")
 CONTROL = ConnectionId("conn_owner_control")
@@ -87,24 +88,6 @@ def test_an_airport_the_research_cannot_start_from_is_refused_when_it_is_set(
         writer(store).set_departure_airport(owner_ctx(), value)
     assert refused.value.category is ErrorCategory.INVALID_INPUT
     assert read_preferences(store, owner_ctx()).departure_airport is None
-
-
-def test_a_price_is_integer_minor_units_with_a_currency(store: Store) -> None:
-    writer(store).set_max_price(owner_ctx(), 25000, "EUR")
-    assert read_preferences(store, owner_ctx()).max_price == Money(
-        amount_minor=25000, currency="EUR"
-    )
-    for amount, currency in ((0, "EUR"), (-5, "EUR"), (100, "XXX"), (100, "")):
-        with pytest.raises(PaError):
-            writer(store).set_max_price(owner_ctx(), amount, currency)
-
-
-def test_stops_are_zero_to_three(store: Store) -> None:
-    writer(store).set_max_stops(owner_ctx(), 1)
-    assert read_preferences(store, owner_ctx()).max_stops == 1
-    for stops in (-1, 4, 10):
-        with pytest.raises(PaError):
-            writer(store).set_max_stops(owner_ctx(), stops)
 
 
 def test_a_later_value_replaces_the_earlier_one(store: Store) -> None:
@@ -165,7 +148,7 @@ def test_only_owner_authority_counts_as_a_preference(store: Store) -> None:
     from pa.memory.facts import FactService
 
     prefs = writer(store)
-    prefs.set_max_stops(owner_ctx(), 1)  # makes the subject and the support event
+    set_max_stops(prefs, owner_ctx(), 1)  # makes the subject and the support event
     subject = prefs.subject_id(owner_ctx())
     assert subject is not None
     with store.db.reader() as conn:

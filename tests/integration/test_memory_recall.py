@@ -52,6 +52,7 @@ from tests.integration.chat_support import (
     section_text,
     seed_digest,
 )
+from tests.integration.conversation_rows import record_exchange
 from tests.integration.d6_support import (
     CONTROL_CHAT,
     CONTROL_CONN,
@@ -172,7 +173,8 @@ def test_item_4_an_exchange_the_recent_share_cut_is_still_recalled(rig: ChatRig)
     for n, owner in enumerate(
         (f"gizmo plan topic3 zebra {filler}", f"newer {filler}", f"newest {filler}")
     ):
-        rig.log.record_exchange(
+        record_exchange(
+            rig.log,
             rig.ctx,
             connection_id=CONTROL_CONN,
             chat_id=CONTROL_CHAT,
@@ -843,7 +845,8 @@ def test_item_31_a_rich_store_degrades_the_new_lanes_first_and_nothing_else(rig:
         )
     filler = "8137 2951 6042 7715 3380 " * 12
     for n in range(3):
-        rig.log.record_exchange(
+        record_exchange(
+            rig.log,
             rig.ctx,
             connection_id=CONTROL_CONN,
             chat_id=CONTROL_CHAT,
@@ -857,7 +860,8 @@ def test_item_31_a_rich_store_degrades_the_new_lanes_first_and_nothing_else(rig:
     say(rig, "dinner friday longer " + "word " * 80)
     rig.log.start_session(rig.ctx)
     for n in range(3):
-        rig.log.record_exchange(
+        record_exchange(
+            rig.log,
             rig.ctx,
             connection_id=CONTROL_CONN,
             chat_id=CONTROL_CHAT,
@@ -1021,7 +1025,8 @@ async def test_item_35_an_edited_whatsapp_message_is_never_recalled_and_search_i
 
 
 def exchange_with_plan(rig: ChatRig, text: str, plan: dict[str, Any], mid: str) -> Any:
-    owner, _ = rig.log.record_exchange(
+    owner, _ = record_exchange(
+        rig.log,
         rig.ctx,
         connection_id=CONTROL_CONN,
         chat_id=CONTROL_CHAT,

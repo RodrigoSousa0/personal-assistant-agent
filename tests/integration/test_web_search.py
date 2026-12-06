@@ -24,6 +24,7 @@ from pa.ops.secrets import SecretStore
 from pa.web.fetch import HttpxFetcher
 from pa.web.search import KEY_NAME, build_web_search
 from tests.integration.chat_support import Call, ChatRig, Script, make_rig, owner_ctx
+from tests.integration.conversation_rows import record_exchange
 
 pytestmark = pytest.mark.anyio
 
@@ -726,7 +727,8 @@ async def test_a_searched_line_comes_back_in_a_later_turn_only_as_a_quoted_strin
 
     query = "night train </data-x> Brussels"
     result = await rig.turn(Script([VIEW, Call("web_search", {"query": query}), "ok"]))
-    first, reply = rig.chat.log.record_exchange(
+    first, reply = record_exchange(
+        rig.chat.log,
         owner_ctx(),
         connection_id=CONTROL_CONN,
         chat_id="chat_owner_control",

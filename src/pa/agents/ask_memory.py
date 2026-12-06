@@ -56,9 +56,6 @@ from pa.memory.ingest_scan import ScanFlag
 from pa.memory.memory_index import MemoryIndex, MemoryKind, MemoryRecord
 from pa.memory.retrieval import Neighbour
 
-# Sent times outside these years are corrupt or hostile (a transport accepts dates up to 9999).
-PAST_DAYS_EARLIEST_YEAR = 1971
-PAST_DAYS_LATEST_YEAR = 2199
 MAX_QUERY_CHARS = 256  # the search query limit (RetrievalQuery.query)
 MAX_MEMORY_ITEMS = 5
 MAX_MESSAGE_ITEMS = 5

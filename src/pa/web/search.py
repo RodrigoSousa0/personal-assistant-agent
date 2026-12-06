@@ -122,9 +122,9 @@ def scrub_query(text: str) -> str:
 
     `invalid_input` when nothing is left. A date such as 2026-10-30 is kept: it is a date shape,
     not a number that identifies a person."""
-    cleaned = "".join(
-        " " if unicodedata.category(c).startswith("C") else c for c in text[:MAX_RAW_QUERY_CHARS]
-    )
+    # NFKC first: a fullwidth at sign or full stop would otherwise slip past the e-mail shape.
+    cleaned = unicodedata.normalize("NFKC", text[:MAX_RAW_QUERY_CHARS])
+    cleaned = "".join(" " if unicodedata.category(c).startswith("C") else c for c in cleaned)
     cleaned = _EMAIL.sub(" ", cleaned)
     cleaned = _IBAN.sub(" ", cleaned)
     cleaned = _DIGIT_RUN.sub(_keep_digit_run, cleaned)

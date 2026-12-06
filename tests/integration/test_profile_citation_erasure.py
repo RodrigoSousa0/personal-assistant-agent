@@ -20,8 +20,8 @@ import pytest
 from pa.agents.ask_memory import AskRetrieval
 from pa.db.retention import erase_event_body
 from pa.memory.conversation import Turn
-from pa.memory.owner_profile import OwnerProfile
 from tests.integration.memory_support import CONTROL_CONN, MemWorld, build_mem_world
+from tests.integration.profile_rows import write_profile_section
 
 pytestmark = pytest.mark.anyio
 
@@ -41,17 +41,13 @@ class Stated:
 
     def __init__(self, w: MemWorld) -> None:
         self.w = w
-        profile = OwnerProfile(
-            w.store,
-            w.chat.clock,
-            w.chat.log,
-            control_connection_id=CONTROL_CONN,
-            owner_entity=w.chat.owner_entity,
-        )
         self.first = w.chat.say("my mother is called Ana")
-        profile.record(w.ctx, self.first.event_id, [("people", "mother", "Ana")])  # type: ignore[arg-type]
         self.second = w.chat.say("my dentist is Dr Costa")
-        profile.record(w.ctx, self.second.event_id, [("people", "dentist", "Dr Costa")])  # type: ignore[arg-type]
+        mother = (self.first.event_id, "mother", "Ana")
+        for lines in ([mother], [mother, (self.second.event_id, "dentist", "Dr Costa")]):
+            write_profile_section(
+                w.store, w.chat.clock, w.ctx, w.chat.owner_entity, "people", lines
+            )
         w.memory.sync(w.ctx)
 
     async def reply(self) -> Turn:

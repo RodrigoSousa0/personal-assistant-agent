@@ -506,23 +506,7 @@ def snooze_survives(run_at: datetime, due: TimeWindow, now: datetime) -> bool:
 
 def pending_snoozes(conn: sqlite3.Connection, obligation: Obligation) -> tuple[PendingSnooze, ...]:
     """The task's pending snoozes that belong to an older revision than `obligation`'s."""
-    prefix = f"{SNOOZE_KEY_PREFIX}{obligation.obligation_id}:"
-    found = conn.execute(
-        "SELECT dedupe_key, run_at FROM jobs WHERE owner_id = ? AND obligation_id = ?"
-        " AND kind = ? AND state IN (?, ?) AND obligation_revision <> ?"
-        " AND substr(dedupe_key, 1, ?) = ?",
-        (
-            obligation.owner_id,
-            obligation.obligation_id,
-            JobKind.OBLIGATION_REMINDER.value,
-            JobState.PENDING.value,
-            JobState.LEASED.value,
-            obligation.revision,
-            len(prefix),
-            prefix,
-        ),
-    ).fetchall()
-    return tuple(PendingSnooze(row["dedupe_key"], from_text(row["run_at"])) for row in found)
+    return _pending_with_prefix(conn, obligation, f"{SNOOZE_KEY_PREFIX}{obligation.obligation_id}:")
 
 
 def carry_snoozes(
