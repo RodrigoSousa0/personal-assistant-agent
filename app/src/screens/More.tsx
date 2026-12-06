@@ -9,10 +9,11 @@ import {
   Moon,
   Plug,
   Sun,
-  Wrench,
+  ListChecks,
   Settings as SettingsIcon,
   Smartphone,
   TriangleAlert,
+  Wrench,
   type LucideIcon,
 } from "lucide-react"
 import type { ReactNode } from "react"
@@ -32,6 +33,7 @@ import { useToasts } from "@/state/toasts"
 import { SourceControls } from "@/components/SourceControls"
 import { DevicesScreen } from "./Devices"
 import { ToolsScreen } from "./Tools"
+import { SetupScreen } from "./Setup"
 
 const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
   { sub: "status", title: "moreStatus", hint: "moreStatusHint", icon: ActivityIcon },
@@ -40,6 +42,7 @@ const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
   { sub: "agents", title: "moreAgents", hint: "moreAgentsHint", icon: Cpu },
   { sub: "devices", title: "moreDevices", hint: "moreDevicesHint", icon: Smartphone },
   { sub: "settings", title: "moreSettings", hint: "moreSettingsHint", icon: SettingsIcon },
+  { sub: "setup", title: "moreSetup", hint: "moreSetupHint", icon: ListChecks },
   { sub: "browser", title: "moreBrowser", hint: "moreBrowserHint", icon: Globe },
   { sub: "about", title: "moreAbout", hint: "moreAboutHint", icon: Info },
 ]
@@ -65,7 +68,7 @@ function MoreIndex() {
   return (
     <>
       <nav className="hy-glass hy-glass--card hy-cells max-w-2xl" aria-label={t("moreTitle")}>
-        {entries.filter((e) => loopback || e.sub !== "devices").map(({ sub, title, hint, icon: Icon }) => (
+        {entries.filter((e) => loopback || (e.sub !== "devices" && e.sub !== "setup")).map(({ sub, title, hint, icon: Icon }) => (
           <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm">
             <span className="hy-cellrow__icon">
               <Icon aria-hidden="true" />
@@ -482,6 +485,7 @@ function AboutScreen() {
 export function MoreScreen({ sub }: { sub: MoreSub | null }) {
   const loopback = useLoopback()
   if (sub === "devices" && loopback) return <DevicesScreen back={<Back />} />
+  if (sub === "setup") return <SetupScreen />
   if (sub === "status") return <StatusScreen />
   if (sub === "browser") return <BrowserScreen />
   if (sub === "sources") return <SourcesScreen />

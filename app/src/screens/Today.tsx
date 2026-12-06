@@ -20,6 +20,7 @@ import { failingSources, needsYou, nextExpiry, pickFocus, taskFor } from "@/lib/
 import { formatLeft, useCountdown, useNow } from "@/lib/useNow"
 import { MAX_LINE, useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
+import { SetupBanner } from "./Setup"
 
 const SHOWN = 4
 
@@ -245,6 +246,8 @@ export function TodayScreen() {
   const listed = needs.filter((n) => !(focus?.kind === "approval" && n.kind === "approval" && n.approval.id === focus.approval.id))
 
   return (
+    <>
+      <SetupBanner />
     <DataView resource={today} skeletonRows={3}>
       {(data) => {
         const section = (kind: string) => data.sections.find((s) => s.kind === kind)?.items ?? []
@@ -435,5 +438,6 @@ export function TodayScreen() {
         )
       }}
     </DataView>
+    </>
   )
 }
