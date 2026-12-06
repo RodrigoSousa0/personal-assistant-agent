@@ -18,9 +18,12 @@ function name(value: string): string {
   return NAME.test(word) ? word : bad()
 }
 
+// Python's \S also treats U+0085 and U+001C-U+001F as white space; so must a token here.
+const SPACE = /[\s\u0085\u001c-\u001f]/
+
 function token(value: string, max: number): string {
   const word = value.trim()
-  return word.length >= 1 && word.length <= max && !/\s/.test(word) ? word : bad()
+  return word.length >= 1 && word.length <= max && !SPACE.test(word) ? word : bad()
 }
 
 /** The line, or null when an argument is not one the router would accept (the control stays off). */
@@ -44,8 +47,8 @@ export const toolLine = {
   sites: (): string => "/sites",
   /** Prefixes are paths, each starting with `/`, separated by spaces (at most 7). */
   siteAdd: (url: string, prefixes = ""): string => {
-    const list = prefixes.trim() === "" ? [] : prefixes.trim().split(/\s+/)
-    if (list.length > 7 || list.some((p) => !p.startsWith("/") || p.length > 200)) bad()
+    const list = prefixes.trim() === "" ? [] : prefixes.trim().split(/ +/)
+    if (list.length > 7 || list.some((p) => !p.startsWith("/") || p.length > 200 || SPACE.test(p))) bad()
     return ["/sites add", token(url, 2048), ...list].join(" ")
   },
   siteRemove: (host: string): string => `/sites remove ${token(host, 253)}`,
