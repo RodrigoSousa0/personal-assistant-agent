@@ -27,9 +27,9 @@ with the same checks.
 | | |
 |---|---|
 | ![A task and its follow-through: why it exists, what John prepared, what it did](docs/images/app-task-trail.png) | ![Chat, with every agent step and its budget in the Activity panel](docs/images/app-chat-agents.png) |
-| **Tasks.** Every task shows its follow-through (Noticed → Remembered → Prepared → Acted → Verified), the message it came from, the next step, what John prepared and the reminders. | **Chat and activity.** Ask or tell John anything; the Activity panel shows each agent step (triage, planner, specialist, chat) with its calls, time and tokens. |
+| **Tasks.** Every task shows its follow-through (Noticed → Remembered → Prepared → Acted → Verified), the message it came from, the next step, what John prepared and the reminders. A travel task lists the typed flight options John found and says that nothing is booked. | **Chat and activity.** Ask or tell John anything; the Activity panel shows each agent step (triage, planner, specialist, chat) with its calls, time and tokens. |
 | ![Memory: what John knows, where each item came from, and forget](docs/images/app-memory.png) | |
-| **Memory.** Notes, facts and sources as a map, a list or a timeline, each with where it came from; forget shows what it will erase before it runs. | |
+| **Memory.** Notes, facts and sources as a map, a list or a timeline, each with where it came from; people and plans are learned from your email as well as your chats. Forget shows what it will erase before it runs. | |
 
 **The app does what the CLI does** ([AD-40](docs/decisions/AD-40-app-does-what-the-cli-does.md)):
 daily commands have buttons, and setup, secrets and sources are set up from the app on this
@@ -138,7 +138,9 @@ the study deadline stays honestly open. The walk-through is in [docs/demo.md](do
 - 30-minute workload on the local model (26 October): 1,070 of 1,070 structured outputs valid,
   0 errors, p95 2.6 s, fully on the GPU.
 - Real-model chat cases on the laptop (8 November): 20 of 21 in each of three runs.
-- The offline suite has about 12,500 tests and takes about an hour on the laptop; the fast part
+- The offline suite collects 17,325 tests (6 December; the 46 real-model tests and the 5,000-seed
+  `slow` simulation are left out by default), the app has 502 more (vitest). The offline suite
+  takes about an hour on the laptop; the fast part
   (`tests/unit tests/policy tests/contract tests/recovery`) takes about seven minutes.
 
 **What is not claimed.** Fixture replays are not live evidence. The controlled experiment
@@ -410,7 +412,7 @@ Setting up the harness on a new machine:
 src/pa/
   app.py          command-line entry point (the module is named `pa`)
   core/           shared records, ids, clocks, canonical hashing, typed failures
-  db/             migrations 001-035, single writer, repositories, retention
+  db/             migrations 001-046, single writer, repositories, retention
   connectors/     source adapters: Gmail, Calendar, the WhatsApp bridge, Google sign-in, fakes
   channel/        owner channel: Telegram transport, command router, confirmations, briefing
   cli/            the terminal: session, screens, themes (presentation only)

@@ -850,9 +850,13 @@ your password: you sign in yourself, in a window John AI opens.
 Only the approved host and its asset hosts are reachable; everything else is blocked and recorded.
 When the site signs you out, John AI stops reading, keeps your tasks as they are and tells you once
 ("Sign in to Leho again"). When the page changes so the list cannot be found, the read stops as
-`layout_changed` instead of guessing, and nothing is removed. Removing the site in Setup deletes its
-profile folder, with the sign-in saved there. Fixture mode reads only the synthetic page
-`leho.fixture.invalid` (add it under that host).
+`layout_changed` instead of guessing, and nothing is removed. Edge always runs with its sandbox on;
+if it will not start that way the read fails as `source_unavailable` and is never retried without
+it. While another browser job (a sign-in window, say) holds the browser, a read waits at most five
+seconds and then reports "browser busy, try again". Removing the site in Setup deletes its profile
+folder, with the sign-in saved there, before the site itself (if the folder cannot be deleted the
+site stays listed so you can try again); a folder left behind is removed at the next start.
+Fixture mode reads only the synthetic page `leho.fixture.invalid` (add it under that host).
 
 ## The app
 
@@ -927,8 +931,8 @@ it. Replacing a paired Telegram owner or bot token stays in the terminal, with `
   until you link again. Not covered: media, reactions and group membership events. In the default
   lexical search profile old chats are found through what was learned (tasks and facts), not
   through their text; `PA_RETRIEVAL_PROFILE=hybrid` keeps text searchable within the grace period
-  too. The digest of a chat is stored, but nothing shows it to the chat agent or the search yet
-  (`docs/delivery/traceability.toml`, D3.21 gap).
+  too. The digest of a chat (and, since MEM-MAIL, of each Gmail thread) is shown on the Memory
+  page with where each line came from, and the chat agent reads it through its chat search.
 - `john forget chat` erases the conversation, what you told John AI and the profile built from
   it. Removing your accounts and the data folder is by hand: section 11.
 - What is new in v1, the steps only you can run and the known limits are in

@@ -13,8 +13,9 @@ retrospective or a review finding that could recur. Keep each entry to one rule 
   integrated commit on `main`.
 - **Tests must be hermetic across operating systems.**
   - Do not depend on the host's SQLite build or on real-browser timing: inject the profile.
-  - Hosted-CI relaxations live only in `tests/conftest.py`, keyed on `CI=true`; production
-    limits stay unchanged.
+  - Test relaxations live only in `tests/conftest.py`; production limits stay unchanged. The
+    browser time limits are widened on every run (AUDIT-REL); only `time_factor` is keyed on
+    `CI=true`.
 - **Wait for asynchronous events with a bounded loop** (e.g. 50 × 0.1 s with `anyio.sleep`)
   before asserting, not a single check.
 

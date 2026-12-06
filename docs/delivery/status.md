@@ -24,6 +24,40 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D10 | Training route probe | Rodrigo | in_progress | fixture_only | Separate `finetune/` project (not in the runtime lock): deterministic 20/8 synthetic dataset, leakage and label-permutation tests, train/export/evaluate scripts, stage-report template (all `not_run`). `f483046`, `8097b66`; CI 40232829217. [Slice](../slices/D10-finetune-route.md) | Rodrigo's GPU: lock, train, export, Ollama import, post-restart checks; Andrei: label review |
 | D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below. v1.0.0 notes: [release-v1.md](../release-v1.md) | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
 
+## Delivery 2.5.0 — 6 December 2026 (evening merges on `main`, up to `b2b8c2b`)
+
+Merged after the app section below, each built on its own branch and then merged into `main`
+(`git log --first-parent b2b8c2b`). Each stays `in_progress` until the gate on the integrated commit is recorded. The
+audit that set AUDIT-SEC and AUDIT-REL is
+[architecture-audit-2026-12-06.md](architecture-audit-2026-12-06.md); the owner's run is
+[final-acceptance.md](final-acceptance.md).
+
+| ID | What | Merge | Status | Mode |
+|---|---|---|---|---|
+| AUDIT-SEC | Edge launched with its sandbox (fails closed as `source_unavailable`), `site_read` quotes site text, site items with hidden characters refused, profile deleted before the site row, bounded browser-lock wait (audit S1, S2, S4, R3) | `ff843f8` | in_progress | fixture_only |
+| AUDIT-REL | notice voice rewritten before the dispatch claim, restart refused while a setup job runs, a busy database is a typed `source_unavailable`, chat output repairs capped at 2, a job failed after 25 leases, browser test limits widened on every run, scheduled backups documented (audit R1, R2, R4, R6, R7, T1, D1) | `49f2cc5` | in_progress | fixture_only |
+| UX-A, UX-B, UI-MOTION | each Today decision once, one button vocabulary, plain switches, note menu, calmer Memory map, motion on Devices and Sources | `6eda90a` (`8a26e6e`, `1203773`) | in_progress | fixture_only |
+| MEM-REL | `/memory` sends stored facts, digest lines, note sources and the learning policy; the Memory page shows them | `6eda90a` (`bb37381`) | in_progress | fixture_only |
+| UX-C | phone and Memory design-audit fixes; real-phone fixes: send with the keyboard open, landscape composer above the tab bar | `6eda90a` (`75ce6aa`, `9bae236`) | in_progress | fixture_only |
+| MEM-MAIL | Gmail threads go through the same digest as chats; mail text waits for the digest; a digest line from email says so on the Memory page | `6eda90a` (`c5d19e0`, `a2fdc2d`) | in_progress | fixture_only |
+| FLIGHT-VIEW | the travel task page shows the typed flight options and says nothing is booked | `b2b8c2b` | in_progress | fixture_only |
+
+- **Measured on `b2b8c2b`:** `uv run pytest --collect-only -q -p no:cacheprovider` collects
+  17,325 tests (22,371 in all; 46 `local_model` and the 5,000-seed `slow` simulation are left out
+  by default); `npx vitest list` in `app/` lists 502 app tests in 42 files; 46 migrations
+  (`001` to `046`).
+- **Gate on the integrated commit:** pending (full offline suite, CI run ID not yet known).
+- **Open:**
+  - The owner's final acceptance run ([final-acceptance.md](final-acceptance.md)): not run.
+  - The real-phone end-to-end script (`scripts/phone_e2e.py`): not run.
+  - Live checks of the restart, Tailscale and a Leho read: not run (fake JSON and synthetic pages
+    only).
+  - The sign-in notice for a site is not retried after `known_not_sent`.
+  - A CLI command that writes while `john run` holds the write lock is refused, now with a typed
+    busy line (AUDIT-REL); use the app or Telegram then.
+  - Known limits for the defence (audit S3, S5, S6) and the after-delivery structure list stay as
+    written in the audit.
+
 ## The app for the delivery — 6 December 2026 (branch `review/app-4`)
 
 Owner requests of 6 Dec: the app does what the CLI does, simple enough for anyone ("your grandma
@@ -53,7 +87,7 @@ learned workflows". Gate on the integrated commit: see *Gate* below.
 - **Not verified for real:** the restart, Tailscale and a live Leho read (fake JSON and synthetic
   pages only); the real-phone run (`scripts/phone_e2e.py`) waits for Rodrigo.
 - **Known gaps:** the sign-in notice does not retry after `known_not_sent`; a CLI read while
-  `john run` runs fails; an empty to-do list reads as `layout_changed`; the design pass left the
+  `john run` runs fails (now a typed busy line, AUDIT-REL; see *Delivery 2.5.0* above); an empty to-do list reads as `layout_changed`; the design pass left the
   next step as a button, chat scrolling and the "Ask John" tab.
 
 ## Teacher improvements (`integration/teacher-improvements`)
