@@ -8,7 +8,17 @@ import { ALL, mockApi, ok, posts, renderApp, withFeatures } from "@/test/helpers
 // phone the decisions come before the glance and an approval opens as a full-height sheet.
 
 describe("Ask John on Today", () => {
-  test("is one button that opens the chat with its box focused, and sends nothing by itself", async () => {
+  test("a desktop has no Ask John button on Today: the sidebar and the Chat tab are the way", async () => {
+    setViewport(1280)
+    mockApi(withFeatures(["chat"]))
+    renderApp("#/today")
+    await screen.findByTestId("focus-card")
+    expect(screen.queryByRole("button", { name: "Ask John" })).toBeNull()
+    expect(screen.getByRole("button", { name: /Ask John something/ })).toBeInTheDocument()
+  })
+
+  test("on a phone it is one button that opens the chat with its box focused, and sends nothing by itself", async () => {
+    setViewport(390)
     const { calls } = mockApi(withFeatures(["chat"]))
     renderApp("#/today")
     await screen.findByTestId("focus-card")
@@ -35,7 +45,7 @@ describe("Today on a phone", () => {
     mockApi({ ...withFeatures(ALL), "/approvals/act_demo01": ok(approvalCard) })
     renderApp("#/today")
     const focus = await screen.findByTestId("focus-card")
-    fireEvent.click(within(focus).getByRole("button", { name: /^Open the approval/ }))
+    fireEvent.click(within(focus).getByRole("button", { name: /^Answer/ }))
     const sheet = await screen.findByTestId("approval-sheet")
     expect(sheet).toHaveAttribute("role", "dialog")
     expect(await within(sheet).findByTestId("approval-card")).toBeInTheDocument()

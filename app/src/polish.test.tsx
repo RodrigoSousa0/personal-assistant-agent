@@ -8,7 +8,7 @@ import { skillName } from "@/lib/labels"
 import { budgetLine, fingerprint, runsToday, taskStory } from "@/lib/proof"
 import { makeT } from "@/i18n"
 import { setViewport } from "@/test/environment"
-import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
+import { ALL, mockApi, ok, openApproval, openHeld, renderApp, withFeatures } from "@/test/helpers"
 
 // APP-5: the sample data tells one story, on one clock.
 
@@ -115,6 +115,7 @@ describe("accessibility of held changes", () => {
   test("each held-change card is named after its change, and Yes and No are described by it", async () => {
     mockApi({ ...withFeatures(ALL), "/confirmations": ok(confirmations) })
     renderApp("#/today")
+    await openHeld("tap")
     const card = await screen.findByRole("article", { name: "Move the reminder to tomorrow at 09:00" })
     const preview = within(card).getByTestId("preview")
     for (const name of ["Yes", "No"]) {
@@ -134,12 +135,13 @@ describe("the visible proof", () => {
   test("every approval and held-change card shows its fingerprint", async () => {
     mockApi({ ...withFeatures(ALL), "/confirmations": ok(confirmations), "/approvals/act_demo01": ok(approvalCard) })
     renderApp("#/today")
-    const focus = await screen.findByTestId("focus-card")
-    within(focus).getByRole("button", { name: /^Open the approval/ }).click()
-    const card = await screen.findByTestId("approval-card")
+    const card = await openApproval()
     expect(within(card).getByTestId("fingerprint")).toHaveTextContent("Change c3c3c3")
-    const held = await screen.findAllByTestId("confirmation-card")
-    expect(held.map((c) => within(c).getByTestId("fingerprint").textContent)).toEqual(["Change a1a1a1", "Change b2b2b2"])
+    // A held change shows one at a time, in the focus card.
+    const tap = await openHeld("tap")
+    expect(within(tap).getByTestId("fingerprint")).toHaveTextContent("Change a1a1a1")
+    const code = await openHeld("code")
+    expect(within(code).getByTestId("fingerprint")).toHaveTextContent("Change b2b2b2")
   })
 
   test("the budget line says the steps, the seconds and where the reply ran", () => {

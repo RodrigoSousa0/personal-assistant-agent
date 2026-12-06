@@ -12,7 +12,7 @@ import {
   turnQueued,
   turnsPage,
 } from "@/api/fixtures"
-import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
+import { ALL, mockApi, ok, openApproval, renderApp, withFeatures } from "@/test/helpers"
 
 // Acceptance 20: the browser keeps no John data, and uses no notification, database or worker.
 
@@ -94,7 +94,7 @@ describe("storage", () => {
     // Actions: a command, a question, a held change, an approval's code.
     window.location.hash = "#/tasks"
     await screen.findByText("Pay the electricity bill")
-    fireEvent.click(screen.getAllByRole("button", { name: "Mark done" })[0] as HTMLElement)
+    fireEvent.click(screen.getAllByRole("button", { name: "Done" })[0] as HTMLElement)
     window.location.hash = "#/chat"
     const box = await screen.findByRole("textbox", { name: "Message John" })
     await waitFor(() => expect(box).toBeEnabled())
@@ -102,9 +102,7 @@ describe("storage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }))
     await screen.findByText("I found three flights for the Christmas trip; the cheapest leaves 23 December at 18:40. Nothing has been booked yet: pick one on the task.", {}, { timeout: 4000 })
     window.location.hash = "#/today"
-    const focus = await screen.findByTestId("focus-card")
-    fireEvent.click(within(focus).getByRole("button", { name: /^Open the approval/ }))
-    const card = await screen.findByTestId("approval-card")
+    const card = await openApproval()
     fireEvent.click(within(card).getByRole("button", { name: "Get a code" }))
     await within(card).findByTestId("app-code")
     window.location.hash = "#/memory"

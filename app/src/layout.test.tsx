@@ -76,10 +76,10 @@ describe("shell layout", () => {
     expect(screen.queryByText("Pay the electricity bill")).toBeNull()
   })
 
-  test("a desktop keeps the board beside the detail pane", async () => {
+  test("a desktop opens a task as the list's sub-page, as a phone does", async () => {
     mockApi()
     renderApp("#/tasks/obl_trip01")
-    expect(await screen.findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
-    expect(await screen.findByText("Pay the electricity bill")).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
+    expect(screen.queryByText("Pay the electricity bill")).toBeNull()
   })
 })

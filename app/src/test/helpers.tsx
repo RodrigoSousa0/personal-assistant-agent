@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { vi } from "vitest"
 import { App } from "@/App"
 import { fixtureRoute, me, type Routed } from "@/api/fixtures"
@@ -72,6 +72,45 @@ export const ALL = ["chat", "commands", "confirmations", "approvals"]
 export async function showMemoryList(): Promise<void> {
   const group = await screen.findByRole("group", { name: "View" })
   fireEvent.click(within(group).getByRole("button", { name: "List" }))
+}
+
+/**
+ * UX-A: Today shows one decision at a time, in the focus card. A row of "Needs you" (named by its
+ * title) opens its decision there; this returns the focus card once it shows it.
+ */
+export async function openNeed(title: string | RegExp): Promise<HTMLElement> {
+  const row = () => {
+    const heading = screen.queryByRole("heading", { name: /^Needs you/ })
+    return heading ? within(heading.closest("section") as HTMLElement).queryByRole("button", { name: title }) : null
+  }
+  const shown = () => {
+    const focus = screen.queryByTestId("focus-card")
+    return focus !== null && within(focus).queryAllByText(title).length > 0
+  }
+  // Already the focus (it was first), or one row below it.
+  await waitFor(() => {
+    if (row() === null && !shown()) throw new Error(`no need named ${String(title)}`)
+  })
+  const button = row()
+  if (button) fireEvent.click(button)
+  return screen.findByTestId("focus-card")
+}
+
+/** The held change "tap" (cnf_tap01) or "code" (cnf_code01) of the fixtures, opened in the focus card. */
+export async function openHeld(which: "tap" | "code"): Promise<HTMLElement> {
+  const focus = await openNeed(which === "tap" ? "Move the reminder to tomorrow at 09:00" : /^Add to trusted sites/)
+  return within(focus).findByTestId("confirmation-card")
+}
+
+/** The focus card's approval: on a computer it is on the card; on a phone "Answer" opens its sheet. */
+export async function openApproval(): Promise<HTMLElement> {
+  await waitFor(() => {
+    const focus = screen.getByTestId("focus-card")
+    if (!within(focus).queryByTestId("approval-card") && !within(focus).queryByRole("button", { name: /^Answer/ })) throw new Error("no approval yet")
+  })
+  const answer = within(screen.getByTestId("focus-card")).queryByRole("button", { name: /^Answer/ })
+  if (answer) fireEvent.click(answer)
+  return screen.findByTestId("approval-card")
 }
 
 export function renderApp(hash = "#/today") {

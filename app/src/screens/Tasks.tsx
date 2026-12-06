@@ -1,14 +1,12 @@
-import { ListChecks, MessageCircle, MousePointerClick, Search } from "lucide-react"
+import { ListChecks, MessageCircle, Search } from "lucide-react"
 import { useState } from "react"
 import type { Task } from "@/api/types"
 import { TaskActions } from "@/components/TaskActions"
 import { Waiting } from "@/components/Waiting"
-import { Badge, DataView, EmptyState, FollowThrough, SegmentedControl, Sheet, Text } from "@/components/ui"
+import { Badge, DataView, EmptyState, FollowThrough, SegmentedControl, Text } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatDue } from "@/lib/format"
-import { InspectorSlot, useHasInspector } from "@/lib/inspector"
-import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
 import { hrefFor, navigate } from "@/lib/route"
 import { groupTasks, type GroupName } from "@/lib/today"
@@ -51,12 +49,11 @@ function Facts({ task }: { task: Task }) {
 
 const stripes: Partial<Record<GroupName, string>> = { proposed: "suggestion", overdue: "overdue", due_today: "due" }
 
-function TaskRow({ task, selected, hintId, group }: { task: Task; selected: boolean; hintId: string; group: GroupName }) {
+function TaskRow({ task, hintId, group }: { task: Task; hintId: string; group: GroupName }) {
   const { t } = useI18n()
   return (
     <li
       className="hy-list__row john-row jc-stripe flex-wrap items-center gap-x-4 gap-y-2"
-      aria-current={selected ? "true" : undefined}
       data-stripe={stripes[group]}
       data-testid="task-row"
     >
@@ -78,7 +75,7 @@ function TaskRow({ task, selected, hintId, group }: { task: Task; selected: bool
   )
 }
 
-function Body(props: { selected: string | null }) {
+function Body() {
   const { t } = useI18n()
   const { tasks, today, lan } = useApp()
   const { features } = useFeatures()
@@ -155,7 +152,7 @@ function Body(props: { selected: string | null }) {
                 </div>
                 <ul className="hy-list">
                   {group.tasks.map((task) => (
-                    <TaskRow key={task.id} task={task} selected={props.selected === task.id} hintId={hintId} group={group.name} />
+                    <TaskRow key={task.id} task={task} hintId={hintId} group={group.name} />
                   ))}
                 </ul>
               </section>
@@ -167,55 +164,16 @@ function Body(props: { selected: string | null }) {
   )
 }
 
-/** The inspector with nothing picked yet: it holds its place, so picking a task never reflows the
- * list, and it says what will appear. */
-function PickATask() {
-  const { t } = useI18n()
-  return (
-    <div className="hy-stack items-start gap-3 p-5" data-testid="detail-empty">
-      <span className="hy-empty__icon" aria-hidden="true">
-        <MousePointerClick />
-      </span>
-      <p className="hy-secondary max-w-[40ch] text-pretty">{t("pickTask")}</p>
-    </div>
-  )
-}
-
 /**
- * Tasks as list and detail side by side (OpenCode's session list, VectorLab Split Pane). From 1280px
- * the detail is the inspector, so choosing a task updates it and never moves the list; from 1024px
- * it is a slide-over sheet (Escape closes it); on a phone and a tablet a task is a pushed screen with
- * a way back.
+ * Tasks: the list is the page and a task is its sub-page, on every screen size (VectorLab List +
+ * Detail). A picked task opens in the centre column at reading width with a way back to the list,
+ * so the detail never squeezes into a side rail; the route stays `#/tasks/<id>`.
  */
 export function TasksScreen({ selected }: { selected: string | null }) {
-  const { t } = useI18n()
-  const layout = useLayout()
-  const inspector = useHasInspector()
-  const desktop = layout === "desktop"
-
-  if (selected && !desktop) return <TaskDetail id={selected} onPhone />
-
+  if (selected) return <TaskDetail id={selected} />
   return (
-    <>
-      <div className="hy-stack min-w-0 gap-3">
-        <Body selected={selected} />
-      </div>
-      {desktop && inspector ? (
-        <InspectorSlot>
-          {selected ? (
-            <aside key={selected} aria-label={t("task")} className="jc-pane john-sheet-in">
-              <TaskDetail id={selected} onPhone={false} />
-            </aside>
-          ) : (
-            <PickATask />
-          )}
-        </InspectorSlot>
-      ) : null}
-      {desktop && !inspector && selected ? (
-        <Sheet label={t("task")} onClose={() => navigate(hrefFor("tasks"))} testId="task-sheet">
-          <TaskDetail id={selected} onPhone={false} />
-        </Sheet>
-      ) : null}
-    </>
+    <div className="hy-stack min-w-0 gap-3">
+      <Body />
+    </div>
   )
 }

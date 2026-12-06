@@ -18,15 +18,15 @@ describe("with the commands route waiting", () => {
     const details = line.closest("[role=status]")!.querySelector("details") as HTMLElement
     expect(within(details).getByText("/done #a81d40").tagName).toBe("CODE")
     expect(details).not.toHaveAttribute("open")
-    for (const name of ["Mark done", "Snooze"]) expect(within(rowOf("Pay the electricity bill")).queryByRole("button", { name })).toBeNull()
-    for (const name of ["Accept", "Dismiss"]) expect(within(rowOf("Christmas trip to Lisbon")).queryByRole("button", { name })).toBeNull()
+    for (const name of ["Done", "Later"]) expect(within(rowOf("Pay the electricity bill")).queryByRole("button", { name })).toBeNull()
+    for (const name of ["Yes", "Not needed"]) expect(within(rowOf("Christmas trip to Lisbon")).queryByRole("button", { name })).toBeNull()
     expect(posts(calls)).toEqual([])
   })
 
   test("the detail builds the example from its own handle", async () => {
     mockApi()
     renderApp("#/tasks/obl_trip01")
-    await screen.findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })
+    await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })
     expect(screen.getAllByText("/done #3f2a9c").length).toBeGreaterThan(0)
   })
 })
@@ -36,7 +36,7 @@ describe("with the commands route on", () => {
     const { calls } = mockApi({ ...COMMANDS, "POST /chat/messages": ok(answers.command) })
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
-    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Mark done" }))
+    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
     expect(await screen.findByText("Done: Pay the electricity bill.")).toBeInTheDocument()
     const sent = posts(calls)
     expect(sent).toHaveLength(1)
@@ -53,10 +53,10 @@ describe("with the commands route on", () => {
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
     const bill = () => rowOf("Pay the electricity bill")
-    fireEvent.click(within(bill()).getByRole("button", { name: "Snooze" }))
+    fireEvent.click(within(bill()).getByRole("button", { name: "Later" }))
     fireEvent.click(within(bill()).getByRole("button", { name: "3 hours" }))
     await waitFor(() => expect(posts(calls)).toHaveLength(1))
-    fireEvent.click(within(bill()).getByRole("button", { name: "Snooze" }))
+    fireEvent.click(within(bill()).getByRole("button", { name: "Later" }))
     fireEvent.click(within(bill()).getByRole("button", { name: "Tomorrow morning" }))
     await waitFor(() => expect(posts(calls)).toHaveLength(2))
     expect(posts(calls).map((c) => (c.body as { text: string }).text)).toEqual([
@@ -70,7 +70,7 @@ describe("with the commands route on", () => {
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
     const bill = () => rowOf("Pay the electricity bill")
-    fireEvent.click(within(bill()).getByRole("button", { name: "Snooze" }))
+    fireEvent.click(within(bill()).getByRole("button", { name: "Later" }))
     fireEvent.pointerDown(within(bill()).getByRole("button", { name: "3 hours" }))
     expect(within(bill()).getByRole("group", { name: "Snooze for" })).toBeInTheDocument()
     fireEvent.pointerDown(document.body)
@@ -83,7 +83,7 @@ describe("with the commands route on", () => {
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
     const bill = () => rowOf("Pay the electricity bill")
-    fireEvent.click(within(bill()).getByRole("button", { name: "Snooze" }))
+    fireEvent.click(within(bill()).getByRole("button", { name: "Later" }))
     fireEvent.click(within(bill()).getByRole("button", { name: "Other…" }))
     fireEvent.change(within(bill()).getByRole("textbox", { name: "Snooze until, in your own words" }), {
       target: { value: "  next   Monday morning " },
@@ -98,10 +98,10 @@ describe("with the commands route on", () => {
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
     const trip = rowOf("Christmas trip to Lisbon")
-    expect(within(trip).queryByRole("button", { name: "Mark done" })).toBeNull()
-    fireEvent.click(within(trip).getByRole("button", { name: "Accept" }))
+    expect(within(trip).queryByRole("button", { name: "Done" })).toBeNull()
+    fireEvent.click(within(trip).getByRole("button", { name: "Yes" }))
     await waitFor(() => expect(posts(calls)).toHaveLength(1))
-    fireEvent.click(within(rowOf("Christmas trip to Lisbon")).getByRole("button", { name: "Dismiss" }))
+    fireEvent.click(within(rowOf("Christmas trip to Lisbon")).getByRole("button", { name: "Not needed" }))
     await waitFor(() => expect(posts(calls)).toHaveLength(2))
     expect(posts(calls).map((c) => (c.body as { text: string }).text)).toEqual([
       "/accept obl_trip01",
@@ -113,7 +113,7 @@ describe("with the commands route on", () => {
     mockApi({ ...COMMANDS, "POST /chat/messages": ok(answers.refused) })
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
-    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Mark done" }))
+    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
     const toast = await screen.findByText("That task changed. Check it and try again.")
     expect(toast.closest("[role=status]")).toHaveClass("hy-toast--danger")
     expect(screen.queryByText("Done.")).toBeNull()
@@ -123,7 +123,7 @@ describe("with the commands route on", () => {
     mockApi({ ...COMMANDS, "POST /chat/messages": ok(answers.replay) })
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
-    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Mark done" }))
+    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
     expect(await screen.findByText("Done.")).toBeInTheDocument()
   })
 
@@ -139,7 +139,7 @@ describe("with the commands route on", () => {
     })
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
-    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Mark done" }))
+    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
     const retry = await screen.findByRole("button", { name: "Retry" })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(posts(calls)).toHaveLength(1) // no hidden retry
@@ -157,7 +157,7 @@ describe("with the commands route on", () => {
     })
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
-    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Mark done" }))
+    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
     expect(await screen.findByText("John could not take that now. Try again in a moment.")).toBeInTheDocument()
     expect(posts(calls)).toHaveLength(1)
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
@@ -172,7 +172,7 @@ describe("with the commands route on", () => {
     await screen.findByText("Pay the electricity bill")
     const count = (path: string) => calls.filter((c) => c.method === "GET" && c.path === path).length
     const before = ["/tasks", "/today", "/me"].map(count)
-    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Mark done" }))
+    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
     await screen.findByText("Done: Pay the electricity bill.")
     await waitFor(() => {
       const after = ["/tasks", "/today", "/me"].map(count)
@@ -184,7 +184,7 @@ describe("with the commands route on", () => {
     mockApi({ ...COMMANDS, "POST /chat/messages": failure(401, "permission_denied", "Sign in with john app.") })
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
-    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Mark done" }))
+    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
     expect(await screen.findByText("john app")).toBeInTheDocument()
   })
 })
@@ -194,8 +194,9 @@ describe("in a lan session", () => {
     mockApi({ ...withFeatures(ALL, { origin: "lan" }) })
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
-    for (const name of ["Mark done", "Snooze", "Accept", "Dismiss"]) {
-      expect(screen.queryByRole("button", { name })).toBeNull()
+    // In the rows: the filter above the list has its own "Later", which is not an action.
+    for (const row of screen.getAllByTestId("task-row")) {
+      for (const name of ["Done", "Later", "Yes", "Not needed"]) expect(within(row).queryByRole("button", { name })).toBeNull()
     }
     expect(screen.getByText("Do this on the computer.")).toBeInTheDocument()
   })

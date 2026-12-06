@@ -14,7 +14,7 @@ import {
   today,
   turnAnswered,
 } from "@/api/fixtures"
-import { ALL, mockApi, ok, renderApp, showMemoryList, withFeatures } from "@/test/helpers"
+import { ALL, mockApi, ok, openApproval, openNeed, renderApp, showMemoryList, withFeatures } from "@/test/helpers"
 
 // Acceptance 4 and 5: text from other people is only ever a text node, and minimal replies hide it.
 
@@ -98,7 +98,7 @@ describe("minimal replies", () => {
 
     // The detail: title, quotes, next step and preparation.
     renderApp("#/tasks/obl_trip01")
-    expect(await screen.findByRole("heading", { level: 2, name: "Hidden" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: "Hidden" })).toBeInTheDocument()
     // title, two quotes, and the preparation text
     expect(screen.getAllByText("Hidden").length).toBeGreaterThanOrEqual(4)
   })
@@ -160,9 +160,12 @@ describe("untrusted text in the AD-38 screens", () => {
       "/confirmations": ok({ ...confirmations, items: [{ ...confirmations.items[0]!, preview }] }),
     })
     const { container } = renderApp("#/today")
-    fireEvent.click((await screen.findAllByRole("button", { name: /^Open the approval/ }))[0] as HTMLElement)
-    await screen.findByTestId("approval-card")
-    expect((await screen.findAllByText(hostile)).length).toBeGreaterThanOrEqual(2)
+    await openApproval()
+    expect((await screen.findAllByText(hostile)).length).toBeGreaterThanOrEqual(1)
+    noMarkup(container)
+    // The held change's row says it as text too, and so does its card once opened.
+    const held = await openNeed(`Move ${hostile}`)
+    expect(within(held).getAllByText(hostile).length).toBeGreaterThanOrEqual(1)
     noMarkup(container)
   })
 
@@ -185,7 +188,7 @@ describe("untrusted text in the AD-38 screens", () => {
       "POST /chat/messages": ok({ ...answers.command, reply: hostile }),
     })
     const { container } = renderApp("#/tasks")
-    fireEvent.click((await screen.findAllByRole("button", { name: "Mark done" }))[0] as HTMLElement)
+    fireEvent.click((await screen.findAllByRole("button", { name: "Done" }))[0] as HTMLElement)
     expect(await screen.findByText(hostile)).toBeInTheDocument()
     noMarkup(container)
   })

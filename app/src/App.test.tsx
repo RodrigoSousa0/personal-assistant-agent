@@ -11,7 +11,7 @@ describe("Task detail", () => {
   test("shows why, history, reminders, preparation and receipts in words", async () => {
     mockApi()
     renderApp("#/tasks/obl_trip01")
-    expect(await screen.findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
     // Evidence is a quote with its source and time read; a dropped text says so.
     const quote = screen.getByText(/vamos a Lisboa no Natal\?/).closest("blockquote") as HTMLElement
     expect(quote).toHaveClass("hy-evidence")
@@ -45,17 +45,17 @@ describe("Task detail", () => {
     mockApi()
     const first = renderApp("#/tasks/obl_trip01")
     expect((await screen.findAllByText("Some buttons are coming in the next update.")).length).toBeGreaterThan(0)
-    for (const name of ["Accept", "Dismiss", "Mark done"]) expect(screen.queryByRole("button", { name })).toBeNull()
+    for (const name of ["Yes", "Not needed", "Done"]) expect(screen.queryByRole("button", { name })).toBeNull()
     first.unmount()
     mockApi(withFeatures(["chat", "commands"]))
     const second = renderApp("#/tasks/obl_trip01")
-    for (const name of ["Accept", "Dismiss"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
-    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull()
+    for (const name of ["Yes", "Not needed"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull()
     second.unmount()
     mockApi(withFeatures(["chat", "commands"]))
     renderApp("#/tasks/obl_bill01")
-    for (const name of ["Mark done", "Snooze"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
-    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull()
+    for (const name of ["Done", "Later"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
+    expect(screen.queryByRole("button", { name: "Yes" })).toBeNull()
   })
 
   test("the phase strip lights only phases John has data for", async () => {

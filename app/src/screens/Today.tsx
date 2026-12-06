@@ -1,23 +1,20 @@
-import { CalendarDays, ChevronRight, Clock, Eye, Lightbulb, MessageCircle, TriangleAlert, type LucideIcon } from "lucide-react"
-import { useState, type ReactNode } from "react"
-import type { InboxItem, Task, TodayItem } from "@/api/types"
-import { ConfirmationCard } from "@/components/ConfirmationCard"
+import { ChevronRight, Clock, Eye, Lightbulb, MessageCircle, ShieldCheck, ShieldQuestion, TriangleAlert, type LucideIcon } from "lucide-react"
+import { useEffect, useState, type ReactNode } from "react"
+import type { Task, TodayItem } from "@/api/types"
 import { OpenApproval } from "@/components/ApprovalCard"
 import { FocusCard } from "@/components/Focus"
-import { ReadAloud, spokenToday } from "@/components/ReadAloud"
 import { dayMarks, Timeline } from "@/components/Timeline"
 import { TaskActions } from "@/components/TaskActions"
 import { Waiting } from "@/components/Waiting"
 import { AnswerBy, DataView, FollowThrough, PartialNote, SectionTitle, Text } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
-import { greetingKey, localHour } from "@/lib/dayTime"
-import { formatDue, formatTime } from "@/lib/format"
+import { formatDue } from "@/lib/format"
 import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
 import { hrefFor, navigate } from "@/lib/route"
-import { failingSources, needsYou, nextExpiry, pickFocus, taskFor } from "@/lib/today"
+import { failingSources, focusKey, needFocus, needsYou, nextExpiry, pickFocus, taskFor, type NeedItem } from "@/lib/today"
 import { useNow } from "@/lib/useNow"
 import { useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
@@ -64,10 +61,9 @@ function Section(props: { id: string; title: string; icon: LucideIcon; count: nu
  * hover can say so, it is what tells a row that opens apart from a row that only informs. */
 const opens = <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-ink-muted" />
 
-function Row(props: { children: ReactNode; href?: string | null; lead?: ReactNode }) {
+function Row(props: { children: ReactNode; href?: string | null }) {
   return (
     <li className="hy-list__row john-row items-center">
-      {props.lead}
       <div className="hy-list__body min-w-0">
         {props.href ? (
           <a href={props.href} className="john-row__title">
@@ -78,48 +74,6 @@ function Row(props: { children: ReactNode; href?: string | null; lead?: ReactNod
         )}
       </div>
       {props.href ? opens : null}
-    </li>
-  )
-}
-
-function ApprovalNeed(props: { approval: InboxItem; open: boolean; onToggle: () => void }) {
-  const { t } = useI18n()
-  const { lan } = useApp()
-  const { features } = useFeatures()
-  return (
-    <li className="hy-list__row jc-stripe flex-wrap items-center gap-3" data-stripe="approval" data-testid="need-approval">
-      <div className="hy-list__body min-w-0">
-        <p className="john-row__title">
-          <Text value={props.approval.preview} />
-        </p>
-        <p>
-          <AnswerBy at={props.approval.expires_at} />
-        </p>
-      </div>
-      {features.approvals === "on" && !lan ? (
-        <button
-          type="button"
-          className="hy-btn hy-btn--sm min-h-12 md:min-h-8"
-          aria-expanded={props.open}
-          aria-label={props.open ? undefined : t("openApprovalFor", { what: props.approval.preview ?? t("hidden") })}
-          onClick={props.onToggle}
-        >
-          {props.open ? t("hideCard") : t("openApproval")}
-        </button>
-      ) : null}
-      {props.open ? (
-        <div className="w-full">
-          <OpenApproval actionId={props.approval.id} onClose={props.onToggle} />
-        </div>
-      ) : features.approvals !== "on" ? (
-        <div className="w-full">
-          <Waiting feature="approvals" />
-        </div>
-      ) : lan ? (
-        <div className="w-full">
-          <Waiting feature="lanApproval" />
-        </div>
-      ) : null}
     </li>
   )
 }
@@ -139,14 +93,67 @@ function SourceLine({ name }: { name: string | null }) {
   )
 }
 
-/** Today's way to John: one button to the chat, focused there. The chat is the one place to type. */
+/**
+ * One line of "Needs you": what it is and when it must be answered. The whole row opens that same
+ * decision in the focus card (on a phone an approval opens in its sheet); the row never carries a
+ * second set of Yes/No buttons. A source to fix is a link to Sources.
+ */
+function NeedRow({ need, onOpen }: { need: NeedItem; onOpen: () => void }) {
+  const { t } = useI18n()
+  if (need.kind === "source") {
+    return (
+      <li className="hy-list__row john-row jc-stripe items-center gap-3" data-stripe="source" data-testid="need-source">
+        <span className="hy-list__icon hy-list__icon--danger" aria-hidden="true">
+          <Eye />
+        </span>
+        <div className="hy-list__body min-w-0">
+          <a href={hrefFor("more", "sources")} className="john-row__title">
+            <SourceLine name={need.name} />
+          </a>
+          <p className="hy-meta">{t("blindSpot")}</p>
+        </div>
+        {opens}
+      </li>
+    )
+  }
+  const Icon = need.kind === "approval" ? ShieldCheck : need.kind === "held" ? ShieldQuestion : Lightbulb
+  const title = need.kind === "approval" ? need.approval.preview : need.kind === "held" ? need.item.preview.map((p) => p.text).join("") : need.task.title
+  return (
+    <li
+      className="hy-list__row john-row jc-stripe items-center gap-3"
+      data-stripe={need.kind === "proposal" ? "suggestion" : "approval"}
+      data-testid={`need-${need.kind}`}
+    >
+      <span className={`hy-list__icon${need.kind === "proposal" ? "" : " hy-list__icon--warning"}`} aria-hidden="true">
+        <Icon />
+      </span>
+      <div className="hy-list__body min-w-0">
+        <button type="button" className="john-row__title" onClick={onOpen}>
+          <Text value={title} />
+        </button>
+        <p>
+          {need.kind === "approval" ? (
+            <AnswerBy at={need.approval.expires_at} />
+          ) : need.kind === "held" ? (
+            <AnswerBy at={need.item.expires_at} />
+          ) : (
+            <span className="hy-meta">{t("suggested")}</span>
+          )}
+        </p>
+      </div>
+      {opens}
+    </li>
+  )
+}
+
+/** On a phone, Today's way to John besides the Chat tab: one button to the chat, focused there. */
 function AskJohn() {
   const { t } = useI18n()
   const chat = useChat()
   return (
     <button
       type="button"
-      className="hy-btn min-h-12 w-full justify-start md:w-fit"
+      className="hy-btn min-h-12 w-full justify-start"
       onClick={() => {
         chat.requestFocus()
         navigate(hrefFor("chat"))
@@ -190,213 +197,164 @@ function TaskRow(props: { item: TodayItem; task: Task | null; hintId: string; st
 }
 
 /**
- * Today. On a phone it is one column in Studio's order. On a desktop the same panels are sorted by
- * who acts (Hyaline Assistant rule 2): what needs the owner on the left (the focus card, "Needs
- * you", overdue and due today), and the day John watches on the right (the timeline, the calendar,
- * what went quiet, what John cannot see). Two columns from 1280px; one below.
+ * Today. On a phone it is one column. On a desktop the same panels are sorted by who acts (Hyaline
+ * Assistant rule 2): what needs the owner on the left ("Needs you" with its decision first, overdue
+ * and due today), and the day John watches on the right (the timeline and what went quiet). Two
+ * columns from 1280px; one below.
+ *
+ * One place, one way to decide: the focus card holds the one open decision with its Yes/No, and it
+ * heads "Needs you" when it is one of the needs, so the headline's count is the panel's count. Every
+ * other need is a one-line row that opens its decision in that same card.
  */
 export function TodayScreen() {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { today, tasks, inbox, sources, confirmations, lan } = useApp()
   const { features } = useFeatures()
   const layout = useLayout()
   const inspector = useHasInspector()
-  const [openApproval, setOpenApproval] = useState<string | null>(null)
+  const [picked, setPicked] = useState<string | null>(null)
+  const [sheet, setSheet] = useState<string | null>(null)
 
   const now = useNow(15_000, nextExpiry(inbox.data)).getTime()
   const needs = needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data), now)
-  const focus = pickFocus(inbox.data, tasks.data, today.data, now)
-  // The approval in the focus card is said there once, not again as the first row below it.
-  const listed = needs.filter((n) => !(focus?.kind === "approval" && n.kind === "approval" && n.approval.id === focus.approval.id))
+  const chosen = needs.find((n) => n.key === picked)
+  const auto = pickFocus(inbox.data, tasks.data, today.data, now)
+  // A held change outranks a late task: it is a decision with a deadline, like an approval.
+  const held = auto === null || auto.kind === "overdue" || auto.kind === "due_today" ? needs.find((n) => n.kind === "held") : undefined
+  const focus = (chosen ? needFocus(chosen) : null) ?? (held ? needFocus(held) : null) ?? auto
+  const key = focusKey(focus)
+  const headed = key !== null && needs.some((n) => n.key === key)
+  const rows = needs.filter((n) => n.key !== key)
+  const phone = layout === "phone"
+
+  // A row put its decision in the focus card: move the reader there too.
+  useEffect(() => {
+    if (picked !== null) document.querySelector<HTMLElement>('[data-testid="focus-card"]')?.focus()
+  }, [picked])
+
+  const openNeed = (need: NeedItem) => {
+    if (need.kind === "approval" && phone && features.approvals === "on" && !lan) setSheet(need.approval.id)
+    else setPicked(need.key)
+  }
 
   return (
     <>
       <SetupBanner />
-    <DataView resource={today} skeletonRows={3}>
-      {(data) => {
-        const section = (kind: string) => data.sections.find((s) => s.kind === kind)?.items ?? []
-        const cut = (kind: string) => data.sections.find((s) => s.kind === kind)?.more ?? 0
-        const overdue = section("overdue")
-        const dueToday = section("due_today")
-        const calendar = section("calendar").filter((i) => i.at !== null)
-        const stale = section("stale")
-        const hintId = "today-commands-line"
-        const first = tasks.data?.tasks.find((x) => x.state !== "proposed")
-        const review = (id: string) => setOpenApproval(openApproval === id ? null : id)
+      {sheet !== null ? <OpenApproval actionId={sheet} onClose={() => setSheet(null)} /> : null}
+      <DataView resource={today} skeletonRows={3}>
+        {(data) => {
+          const section = (kind: string) => data.sections.find((s) => s.kind === kind)?.items ?? []
+          const cut = (kind: string) => data.sections.find((s) => s.kind === kind)?.more ?? 0
+          const overdue = section("overdue")
+          const dueToday = section("due_today")
+          const stale = section("stale")
+          const hintId = "today-commands-line"
+          const first = tasks.data?.tasks.find((x) => x.state !== "proposed")
 
-        const partial = tasks.status === "error" || inbox.status === "error" ? <PartialNote /> : null
-        const quick = <AskJohn />
-        const focusCard = <FocusCard focus={focus} waiting={needs.length} onReview={review} reviewing={openApproval} />
-        const glance = <Timeline date={data.date} zone={zone} marks={dayMarks(data, tasks.data?.tasks ?? [], inbox.data, now)} />
-        const needsPanel = (
-          <Panel id="needs-title" title={t("needsYou")} icon={TriangleAlert}>
-            {listed.length === 0 ? <p className="hy-secondary px-4 pb-4 text-ink-muted">{t(needs.length > 0 ? "needsNothingElse" : "needsNothing")}</p> : null}
-            <ul className="hy-list">
-              {listed.map((need) =>
-                need.kind === "approval" ? (
-                  <ApprovalNeed
-                    key={need.key}
-                    approval={need.approval}
-                    open={openApproval === need.approval.id}
-                    onToggle={() => setOpenApproval(openApproval === need.approval.id ? null : need.approval.id)}
-                  />
-                ) : need.kind === "held" ? (
-                  <li key={need.key} className="hy-list__row">
-                    <div className="w-full">
-                      <ConfirmationCard item={need.item} />
-                    </div>
-                  </li>
-                ) : need.kind === "source" ? (
-                  <li key={need.key} className="hy-list__row john-row jc-stripe items-center gap-3" data-stripe="source" data-testid="need-source">
-                    <span className="hy-list__icon hy-list__icon--danger" aria-hidden="true">
-                      <Eye />
-                    </span>
-                    <div className="hy-list__body min-w-0">
-                      <a href={hrefFor("more", "sources")} className="john-row__title">
-                        <SourceLine name={need.name} />
-                      </a>
-                      <p className="hy-meta">{t("blindSpot")}</p>
-                    </div>
-                    {opens}
-                  </li>
-                ) : (
-                  <li key={need.key} className="hy-list__row john-row jc-stripe flex-wrap items-center gap-x-3 gap-y-2" data-stripe="suggestion">
-                    <span className="hy-list__icon" aria-hidden="true">
-                      <Lightbulb />
-                    </span>
-                    <div className="hy-list__body min-w-0">
-                      <a href={hrefFor("tasks", need.task.id)} className="john-row__title">
-                        <Text value={need.task.title} />
-                      </a>
-                      <div className="mt-1 flex items-center gap-3">
-                        <FollowThrough on={rowPhases(need.task)} />
-                        <p className="hy-meta">{t("suggested")}</p>
-                      </div>
-                    </div>
-                    <div className="john-row__actions">
-                      <TaskActions task={need.task} describedBy={hintId} />
-                    </div>
-                  </li>
-                ),
-              )}
-            </ul>
-            {inbox.data && inbox.data.more > 0 ? <p className="hy-meta border-t border-line px-4 py-3">{t("moreApprovals", { n: inbox.data.more })}</p> : null}
-            {lan ? (
-              <div className="px-4 py-3">
-                <Waiting feature="lan" />
-              </div>
-            ) : features.commands !== "on" && needs.some((n) => n.kind === "proposal") ? (
-              <div className="px-4 py-3">
-                <Waiting feature="commands" handle={tasks.data?.tasks.find((x) => x.state === "proposed")?.handle} id={hintId} />
-              </div>
-            ) : null}
-          </Panel>
-        )
-        const overduePanel =
-          overdue.length > 0 ? (
-            <Section id="overdue-title" title={t("overdue")} icon={TriangleAlert} count={overdue.length} more={cut("overdue")}>
-              {overdue.map((item, i) => (
-                <TaskRow key={`o-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} stripe="overdue" />
-              ))}
-            </Section>
-          ) : null
-        const duePanel =
-          dueToday.length > 0 ? (
-            <Section id="due-title" title={t("dueToday")} icon={Clock} count={dueToday.length} more={cut("due_today")}>
-              {dueToday.map((item, i) => (
-                <TaskRow key={`d-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} stripe="due" />
-              ))}
-            </Section>
-          ) : null
-        const commandsLine =
-          (overdue.length > 0 || dueToday.length > 0) && !lan && features.commands !== "on" && first && needs.every((n) => n.kind !== "proposal") ? (
-            <Waiting feature="commands" handle={first.handle} id={hintId} />
-          ) : null
-        const calendarPanel =
-          calendar.length > 0 ? (
-            <Section id="calendar-title" title={t("calendar")} icon={CalendarDays} count={calendar.length} more={cut("calendar")}>
-              {calendar.map((item, i) => (
-                <Row key={`c-${i}`} lead={<span className="hy-num w-11 shrink-0  text-xs text-ink-muted">{formatTime(item.at ?? "", zone, language)}</span>}>
-                  <span className="john-row__title">
+          const partial = tasks.status === "error" || inbox.status === "error" ? <PartialNote /> : null
+          const focusCard = headed ? null : <FocusCard focus={focus} waiting={needs.length} onAnswer={setSheet} />
+          // One list of the day: the timeline lists calendar starts, dues and expiries in words.
+          const glance = <Timeline date={data.date} zone={zone} marks={dayMarks(data, tasks.data?.tasks ?? [], inbox.data, now)} />
+          const needsPanel = (
+            <Panel id="needs-title" title={t("needsYou")} icon={TriangleAlert} count={needs.length > 0 ? needs.length : undefined}>
+              {headed ? <FocusCard focus={focus} waiting={needs.length} inline onAnswer={setSheet} /> : null}
+              {needs.length === 0 ? <p className="hy-secondary px-4 pb-4 text-ink-muted">{t("needsNothing")}</p> : null}
+              {rows.length > 0 ? (
+                <ul className="hy-list">
+                  {rows.map((need) => (
+                    <NeedRow key={need.key} need={need} onOpen={() => openNeed(need)} />
+                  ))}
+                </ul>
+              ) : null}
+              {inbox.data && inbox.data.more > 0 ? <p className="hy-meta border-t border-line px-4 py-3">{t("moreApprovals", { n: inbox.data.more })}</p> : null}
+              {lan ? (
+                <div className="px-4 py-3">
+                  <Waiting feature="lan" />
+                </div>
+              ) : features.commands !== "on" && needs.some((n) => n.kind === "proposal") ? (
+                <div className="px-4 py-3">
+                  <Waiting feature="commands" handle={tasks.data?.tasks.find((x) => x.state === "proposed")?.handle} id={hintId} />
+                </div>
+              ) : null}
+            </Panel>
+          )
+          const overduePanel =
+            overdue.length > 0 ? (
+              <Section id="overdue-title" title={t("overdue")} icon={TriangleAlert} count={overdue.length} more={cut("overdue")}>
+                {overdue.map((item, i) => (
+                  <TaskRow key={`o-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} stripe="overdue" />
+                ))}
+              </Section>
+            ) : null
+          const duePanel =
+            dueToday.length > 0 ? (
+              <Section id="due-title" title={t("dueToday")} icon={Clock} count={dueToday.length} more={cut("due_today")}>
+                {dueToday.map((item, i) => (
+                  <TaskRow key={`d-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} stripe="due" />
+                ))}
+              </Section>
+            ) : null
+          const commandsLine =
+            (overdue.length > 0 || dueToday.length > 0) && !lan && features.commands !== "on" && first && needs.every((n) => n.kind !== "proposal") ? (
+              <Waiting feature="commands" handle={first.handle} id={hintId} />
+            ) : null
+          const stalePanel =
+            stale.length > 0 ? (
+              <Section id="stale-title" title={t("stale")} icon={Eye} count={stale.length} more={cut("stale")}>
+                {stale.map((item, i) => (
+                  <Row key={`s-${i}`} href={item.task_id ? hrefFor("tasks", item.task_id) : null}>
                     <Text value={item.text} />
-                  </span>
-                </Row>
-              ))}
-            </Section>
-          ) : null
-        const stalePanel =
-          stale.length > 0 ? (
-            <Section id="stale-title" title={t("stale")} icon={Eye} count={stale.length} more={cut("stale")}>
-              {stale.map((item, i) => (
-                <Row key={`s-${i}`} href={item.task_id ? hrefFor("tasks", item.task_id) : null}>
-                  <Text value={item.text} />
-                </Row>
-              ))}
-            </Section>
-          ) : null
-        // What is read aloud is the text on this screen: what needs the owner, then what is due today.
-        const titles = [
-          ...needs.flatMap((n) => (n.kind === "approval" ? [n.approval.preview] : n.kind === "proposal" ? [n.task.title] : [])),
-          ...dueToday.map((item) => taskFor(tasks.data, item)?.title ?? item.text),
-        ].filter((title): title is string => title !== null && title !== "")
-        const aloud = spokenToday(t, t(greetingKey(localHour(new Date(now), zone))), needs.length, titles)
-        const aloudRow = (
-          <div className="flex justify-end">
-            <ReadAloud text={aloud} />
-          </div>
-        )
-        const day = (
-          <>
-            {glance}
-            {calendarPanel}
-            {stalePanel}
-          </>
-        )
+                  </Row>
+                ))}
+              </Section>
+            ) : null
+          const day = (
+            <>
+              {glance}
+              {stalePanel}
+            </>
+          )
 
-        if (layout === "desktop") {
+          if (layout === "desktop") {
+            return (
+              <>
+                {partial}
+                <div className="hy-stack min-w-0 gap-3">
+                  {focusCard}
+                  {needsPanel}
+                  {overduePanel}
+                  {duePanel}
+                  {commandsLine}
+                </div>
+                {inspector ? (
+                  <InspectorSlot>
+                    <div className="hy-stack gap-3 p-4" data-testid="today-rail">
+                      {day}
+                    </div>
+                  </InspectorSlot>
+                ) : (
+                  <div className="grid items-start gap-3 lg:grid-cols-2" data-testid="today-rail">
+                    {day}
+                  </div>
+                )}
+              </>
+            )
+          }
           return (
             <>
               {partial}
-              <div className="hy-stack min-w-0 gap-3">
-                {aloudRow}
-                {focusCard}
-                {quick}
-                {needsPanel}
-                {overduePanel}
-                {duePanel}
-                {commandsLine}
-              </div>
-              {inspector ? (
-                <InspectorSlot>
-                  <div className="hy-stack gap-3 p-4" data-testid="today-rail">
-                    {day}
-                  </div>
-                </InspectorSlot>
-              ) : (
-                <div className="grid items-start gap-3 lg:grid-cols-2" data-testid="today-rail">
-                  {day}
-                </div>
-              )}
+              {focusCard}
+              {needsPanel}
+              <AskJohn />
+              {overduePanel}
+              {duePanel}
+              {commandsLine}
+              {glance}
+              {stalePanel}
             </>
           )
-        }
-        return (
-          <>
-            {partial}
-            {aloudRow}
-            {focusCard}
-            {quick}
-            {needsPanel}
-            {overduePanel}
-            {duePanel}
-            {commandsLine}
-            {glance}
-            {calendarPanel}
-            {stalePanel}
-          </>
-        )
-      }}
-    </DataView>
+        }}
+      </DataView>
     </>
   )
 }

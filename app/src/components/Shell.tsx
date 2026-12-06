@@ -117,7 +117,7 @@ function Sidebar({ rail }: { rail: boolean }) {
 }
 
 // The places with a selection to show beside the list. The agents' activity lives under Advanced.
-const detailed = new Set<Place>(["today", "tasks", "memory"])
+const detailed = new Set<Place>(["today", "memory"])
 
 /** The right pane (1280px and wider): the place's selected item, nothing else. */
 function Inspector({ onTarget }: { onTarget: (node: HTMLElement | null) => void }) {
@@ -145,8 +145,8 @@ export function Shell({ children }: { children: ReactNode }) {
   const { rail, needs } = useApp()
   const attention = needs ?? 0
   const [target, setTarget] = useState<HTMLElement | null>(null)
-  // A pushed screen (a More page, a task on a phone) has its own heading and a way back.
-  const hideTitle = route.sub !== null && (route.place === "more" || (route.place === "tasks" && layout !== "desktop"))
+  // A pushed screen (a More page, a task) has its own heading and a way back.
+  const hideTitle = route.sub !== null && (route.place === "more" || route.place === "tasks")
   const chat = route.place === "chat"
   const desktop = layout === "desktop"
   const inspector = desktop && wide && detailed.has(route.place)

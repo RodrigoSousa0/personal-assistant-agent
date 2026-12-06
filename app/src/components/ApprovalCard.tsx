@@ -12,6 +12,7 @@ import { useApp } from "@/lib/app-context"
 import { useLayout } from "@/lib/layout"
 import { fingerprint } from "@/lib/proof"
 import { useCountdown } from "@/lib/useNow"
+import { useToasts } from "@/state/toasts"
 import { CodeStep } from "./CodeStep"
 import { HoldButton } from "./HoldButton"
 import { AnswerBy, Details, Sheet } from "./ui"
@@ -42,6 +43,7 @@ const ENDED = new Set(["already_decided", "superseded_or_decided"])
 export function ApprovalCard({ actionId }: { actionId: string }) {
   const { t } = useI18n()
   const { lan } = useApp()
+  const toasts = useToasts()
   const [decision, setDecision] = useState<Decision | null>(null)
   const card = useResource<ApprovalCardData>(
     decision === null ? `/approvals/${encodeURIComponent(actionId)}` : null,
@@ -77,6 +79,8 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
   const live = issued !== null && issued.hash === data.payload_hash ? issued : null
   const finish = (text: string, tone: Decision["tone"]) => {
     setDecision({ tone, text })
+    // The list is read again and this card may leave the screen with it: the answer stays as a toast.
+    toasts.push({ text })
     refreshAll()
   }
   const fail = (error: unknown, context: "approval" | "code") => {
