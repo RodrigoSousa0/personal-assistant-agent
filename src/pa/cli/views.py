@@ -169,6 +169,10 @@ class TaskItem:
     # `tasks_to_json` does not carry them, so the scripts' schema 1 stays what it was.
     steps_done: int = 0
     steps_total: int = 0
+    # Other open or proposed tasks that cite one of the same messages (sorted), and the newest
+    # task of that group, the one `/dismiss` would drop. Empty / None when there is none.
+    same_source_as: tuple[str, ...] = ()
+    newest_duplicate: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,9 +221,26 @@ def build_tasks_view(
         .items()
     }
 
+    cited: dict[str, set[str]] = {}
+    for o in everything:
+        cited[o.obligation_id] = {ref.source_event_id for ref in o.evidence}
+    by_id: dict[str, Obligation] = {o.obligation_id: o for o in everything}
+
     def item(o: Obligation) -> TaskItem:
         due, prefix = _due_of(o.due)
         done, counted = progress.get(o.obligation_id, (0, 0))
+        same = sorted(
+            other for other, events in cited.items()
+            if other != o.obligation_id and events & cited[o.obligation_id]
+        )  # fmt: skip
+        newest = (
+            max(
+                (by_id[i] for i in (*same, o.obligation_id)),
+                key=lambda x: (x.created_at, x.obligation_id),
+            )
+            if same
+            else None
+        )
         return TaskItem(
             obligation_id=o.obligation_id,
             state=o.state.value,
@@ -229,6 +250,8 @@ def build_tasks_view(
             title="" if minimal else safe_text(o.title),
             steps_done=done,
             steps_total=counted,
+            same_source_as=tuple(same),
+            newest_duplicate=newest.obligation_id if newest else None,
         )
 
     proposed = sorted(
@@ -272,6 +295,7 @@ class WhyView:
     # Steps done of the steps that count; both 0 when the task has none. Not in `why_to_json`.
     steps_done: int = 0
     steps_total: int = 0
+    awaiting: str | None = None  # the closure predicate while the task is open
 
 
 def build_why_view(
@@ -304,6 +328,7 @@ def build_why_view(
         texts_dropped=len(dropped_text_notes(store, ctx, [EventId(e) for e in seen])),
         steps_done=done,
         steps_total=counted,
+        awaiting=obligation.closure.value if is_open(obligation.state) else None,
     )
 
 
@@ -504,6 +529,7 @@ def trail_to_json(trail: Trail) -> dict[str, object]:
         "revision": trail.revision,
         "complete": trail.complete,
         "omitted": trail.omitted,
+        "awaiting": trail.awaiting,
         "entries": [_entry_json(entry) for entry in trail.entries],
         "gaps": [{"role": gap.role, "reason": gap.reason} for gap in trail.gaps],
         "not_recorded": list(trail.not_recorded),

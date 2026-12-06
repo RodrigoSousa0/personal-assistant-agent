@@ -66,7 +66,7 @@ from pa.ingest.retraction import RETRACTION_REASON
 from pa.memory.conversation import interface_of
 from pa.memory.evidence import require_owner_channel, validate_evidence
 from pa.obligations.reminders import FOLLOW_UP_KEY_PREFIX, REMIND_KEY_PREFIX, SNOOZE_KEY_PREFIX
-from pa.obligations.service import OWNER_DONE_RECEIPT_PREFIX, SYSTEM_CLOSE_REASONS
+from pa.obligations.service import OWNER_DONE_RECEIPT_PREFIX, SYSTEM_CLOSE_REASONS, is_open
 
 # --- caps (decision D6) -------------------------------------------------------------------------
 
@@ -524,6 +524,8 @@ class Trail:
     complete: bool
     gaps: tuple[Gap, ...] = field(default_factory=lambda: tuple(Gap(r) for r in GAP_ROLES))
     not_recorded: tuple[str, ...] = NOT_RECORDED
+    # The closure predicate the task waits for (`ClosurePredicate` value) while it is open.
+    awaiting: str | None = None
 
 
 # --- the builder ---------------------------------------------------------------------------------
@@ -606,6 +608,7 @@ def build_trail(
         entries=tuple(ordered),
         omitted=cut + read.unread,
         complete=read.complete,
+        awaiting=obligation.closure.value if is_open(obligation.state) else None,
     )
 
 

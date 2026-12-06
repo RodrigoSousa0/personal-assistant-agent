@@ -686,7 +686,8 @@ def test_the_json_has_schema_one_and_one_object_per_entry(w: World) -> None:
     for entry, record in zip(entries, trail.entries, strict=True):
         assert entry["at"] == record.at.strftime("%Y-%m-%dT%H:%M:%SZ")
     assert set(document) == {
-        "schema", "id", "state", "kind", "origin", "revision", "complete", "omitted", "entries",
+        "schema", "id", "state", "kind", "origin", "revision", "complete", "omitted",
+        "awaiting", "entries",
         "gaps", "not_recorded",
     }  # fmt: skip
     json.dumps(document)  # plain JSON all the way down

@@ -443,6 +443,7 @@ TASK_KEYS = {
     "due_uncertain",
     "prepared",
     "updated_at",
+    "same_source_as",
 }
 ITEM_KEYS = {"text", "task_id", "action_id", "at"}
 DETAIL_KEYS = {
@@ -533,6 +534,9 @@ def test_tasks_lists_every_open_and_proposed_task_with_the_documented_fields(
         assert set(task) == TASK_KEYS
         assert task["handle"] == "#" + task["id"][4:10] and task["kind"] == "travel"
         assert task["updated_at"].endswith("Z")
+        same = task["same_source_as"]  # SF-a: the other open tasks citing one of its messages
+        assert same == sorted(same) and task["id"] not in same and set(same) <= set(listed)
+        assert all(task["id"] in listed[o]["same_source_as"] for o in same)
     marker = listed[rig.task_ids["marker"]]
     assert marker["prepared"] is True and marker["due"] == "2026-12-24"
     assert marker["due_is"] == "by" and marker["due_uncertain"] is False
