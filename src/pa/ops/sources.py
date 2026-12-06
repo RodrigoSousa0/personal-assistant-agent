@@ -77,6 +77,7 @@ from pa.core.models import (
 )
 from pa.core.ports import SourceAdapter
 from pa.core.results import ErrorCategory, PaError
+from pa.db.jobs import SITE_PROVIDER
 from pa.db.store import Store
 from pa.ops.config import Settings
 from pa.ops.secrets import SecretStore
@@ -113,6 +114,8 @@ CALENDAR_ID = "primary"
 # this is how a connection notices that the credential was replaced by another account's.
 TOKEN_HASH_PREFIX = "google_connected_token:"  # noqa: S105  # pragma: allowlist secret  (a keyring name, not a credential)
 
+# A watched site (AD-42) is replayed in a real browser: every 30 minutes, not every minute.
+SITE_INTERVAL = timedelta(minutes=30)
 KNOWN_PROVIDERS = (GMAIL_PROVIDER, CALENDAR_PROVIDER, WHATSAPP_PROVIDER)
 
 # A factory returns None when it cannot build an adapter yet (for example the keyring has no
@@ -145,6 +148,7 @@ class SourceRegistry:
         self._intervals = {
             GMAIL_PROVIDER: timedelta(seconds=cfg.run_gmail_interval_s),
             CALENDAR_PROVIDER: timedelta(seconds=cfg.run_calendar_interval_s),
+            SITE_PROVIDER: SITE_INTERVAL,
             WHATSAPP_PROVIDER: timedelta(seconds=cfg.run_whatsapp_interval_s),
         }
         self._factories: dict[str, SourceFactory] = {}

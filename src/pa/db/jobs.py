@@ -35,6 +35,9 @@ from pa.db.connection import Database
 DEFAULT_CAPACITY = 1000
 _FINISHING = frozenset({JobState.SUCCEEDED, JobState.FAILED})
 # The kinds a model may read. Everything else is routed without a job.
+# A watched site's records (AD-42) never go to triage: `project_site_event_in` writes the ledger.
+SITE_PROVIDER = "browser_site"
+ROUTE_REASON_SITE = "site_record"
 _TRIAGE_KINDS = frozenset({EventKind.MESSAGE.value, EventKind.EDIT.value, EventKind.EMAIL.value})
 ROUTE_REASON_RETRACTED = "retracted"
 ROUTE_REASON_DELETE = "retracted_at_intake"
@@ -83,6 +86,7 @@ class JobRepository:
             events = conn.execute(
                 "SELECT e.seq, e.event_id, e.event_kind, e.connection_id,"
                 " e.connection_generation, e.provider_id, e.revision, c.state AS conn_state,"
+                " c.provider AS provider,"
                 " c.generation AS conn_generation, EXISTS (SELECT 1 FROM source_retractions r"
                 " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id) AS retracted,"
                 " EXISTS (SELECT 1 FROM refused_deletes f WHERE f.owner_id = e.owner_id"
@@ -115,6 +119,12 @@ class JobRepository:
                 )
                 if route == "triage" and runnable and room <= 0:
                     break  # the watermark stays before this row, so it is never skipped
+                if route == "skipped" and reason == ROUTE_REASON_SITE:
+                    # A watched site's deadline is typed already: code projects it, no model
+                    # (AD-42). Imported here for the same cycle as the calendar projection.
+                    from pa.obligations.site_deadlines import project_site_event_in
+
+                    reason = project_site_event_in(conn, ctx.owner_id, ev["event_id"], now)
                 if route == "calendar":
                     # Imported here: pa.memory imports the stores, which import this module.
                     from pa.memory.calendar_projection import project_event_in
@@ -173,6 +183,8 @@ class JobRepository:
             return "skipped", ROUTE_REASON_RETRACTED
         if kind in _TRIAGE_KINDS and event["unchanged"]:
             return "skipped", ROUTE_REASON_UNCHANGED
+        if event["provider"] == SITE_PROVIDER:
+            return "skipped", ROUTE_REASON_SITE  # replaced by the projection's outcome
         return "triage", None
 
     @staticmethod
