@@ -131,7 +131,7 @@ function Reply({ turn }: { turn: Turn }) {
         {turn.state === "answered" && turn.activity ? (
           <p className="hy-meta jc-mono" data-testid="budget-line">
             {/* shortcut: a turn carries no provider, so this is the provider John runs now; upgrade when the API returns one per turn. */}
-            {budgetLine(t, turn.activity, me.data?.provider)}
+            {budgetLine(t, turn.activity, me.data?.provider, me.data?.origin === "lan")}
           </p>
         ) : null}
       </div>

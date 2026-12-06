@@ -365,6 +365,7 @@ import {
   turnAnswered,
   turnsPage,
 } from "./ad38"
+import { buildSeed, type Seed } from "./seed"
 
 // The chat, confirmation and approval routes answer 404 here, like a server that has only the
 // AD-38 contract (H0): every control that needs one shows its waiting state. Tests override them.
@@ -405,6 +406,14 @@ function live<T>(value: T): T {
   ) as T
 }
 
+/** The rich sample set (seed.ts) on the live clock, built from the small fixtures moved to now. */
+function seeded(): Seed {
+  return buildSeed(
+    Date.now(),
+    live({ today, tasks, taskDetails, inbox, confirmations, approvalCard, memory, agents, sources, devices }),
+  )
+}
+
 function liveRoute(method: string, path: string, body: unknown): Routed | null {
   const clean = path.split("?")[0] ?? path
   const ok = (data: unknown): Routed => ({ status: 200, body: live(data) })
@@ -412,9 +421,29 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
     if (clean === "/me") return ok({ ...me, features: ["chat", "commands", "confirmations", "approvals"] })
     if (clean === "/chat/turns") return ok(turnsPage)
     if (/^\/chat\/turns\/turn_216$/.test(clean)) return ok({ ...turnAnswered, turn_id: "turn_216", question: "What is on tomorrow?" })
-    if (clean === "/confirmations") return ok(confirmations)
-    if (clean === "/approvals/act_demo01") return ok(approvalCard)
-    return null
+    const seed = seeded()
+    if (clean === "/confirmations") return { status: 200, body: seed.confirmations }
+    const card = /^\/approvals\/([^/]+)$/.exec(clean)
+    if (card) {
+      const found = seed.approvalCards[decodeURIComponent(card[1] ?? "")]
+      return found ? { status: 200, body: found } : notFound
+    }
+    const detail = /^\/tasks\/([^/]+)$/.exec(clean)
+    if (detail) {
+      const found = seed.taskDetails[decodeURIComponent(detail[1] ?? "")]
+      return found ? { status: 200, body: found } : notFound
+    }
+    const table: Record<string, unknown> = {
+      "/today": seed.today,
+      "/tasks": seed.tasks,
+      "/inbox": seed.inbox,
+      "/agents": seed.agents,
+      "/sources": seed.sources,
+      "/memory": seed.memory,
+      "/devices": seed.devices,
+      "/status": live(status),
+    }
+    return table[clean] !== undefined ? { status: 200, body: table[clean] } : null
   }
   if (method === "POST") {
     if (clean === "/chat/messages") {
@@ -437,13 +466,6 @@ export function fixtureRoute(method: string, path: string, payload?: unknown): R
   if (liveMode()) {
     const routed = liveRoute(method, path, payload)
     if (routed) return routed
-    if (method === "GET") {
-      const clean = path.split("?")[0] ?? path
-      const detail = taskDetails[decodeURIComponent(clean.split("/")[2] ?? "")]
-      const table: Record<string, unknown> = { "/today": today, "/tasks": tasks, "/inbox": inbox, "/agents": agents, "/status": status, "/sources": sources, "/memory": memory }
-      if (clean.startsWith("/tasks/") && detail) return { status: 200, body: live(detail) }
-      if (table[clean] !== undefined) return { status: 200, body: live(table[clean]) }
-    }
   }
   if (method !== "GET") return notFound
   const clean = path.split("?")[0] ?? path

@@ -5,6 +5,7 @@ import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { greetingKey, localHour } from "@/lib/dayTime"
 import { formatDay } from "@/lib/format"
+import { whereRan } from "@/lib/proof"
 import { useLayout } from "@/lib/layout"
 import type { Place } from "@/lib/route"
 import { useNow } from "@/lib/useNow"
@@ -112,7 +113,7 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
         <span className="john-status" data-tone={me.data.run_state === "running" ? "positive" : "warning"} data-testid="run-state">
           {me.data.run_state === "running" ? t("runStateRunning") : t("runStateOther")}
           {" · "}
-          {me.data.provider === "anthropic" ? t("onClaude") : t("onComputer")}
+          {whereRan(t, me.data.provider, me.data.origin === "lan")}
         </span>
       ) : null}
     </p>
@@ -121,13 +122,19 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
   return (
     <header className="jc-header" data-testid="header">
       <div className="jc-header__top">
+        {/* A pushed screen (a task on a phone, a More page) brings its own heading and a way back:
+            the place's eyebrow and status line would only push it down. */}
         <p className="jc-eyebrow min-w-0" data-testid="eyebrow">
-          {eyebrow}
+          {props.hideTitle ? null : eyebrow}
         </p>
         {tools}
       </div>
-      {props.hideTitle ? null : <h1 className="hy-display-sm">{title}</h1>}
-      {meta}
+      {props.hideTitle ? null : (
+        <>
+          <h1 className={props.place === "today" ? "jc-display" : "hy-display-sm"}>{title}</h1>
+          {meta}
+        </>
+      )}
     </header>
   )
 }

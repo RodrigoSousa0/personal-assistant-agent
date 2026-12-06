@@ -11,14 +11,23 @@ export function fingerprint(hash: string): string {
   return hex.slice(0, 6)
 }
 
+/**
+ * Where John ran: "on Claude", or the owner's computer, which is "this computer" on the PC and
+ * "your computer" on a paired phone (a `lan` session), where "this" would name the phone.
+ */
+export function whereRan(t: T, provider: "local" | "anthropic", lan = false): string {
+  if (provider === "anthropic") return t("onClaude")
+  return lan ? t("onYourComputer") : t("onComputer")
+}
+
 /** "3 of 8 steps · 14 s · on this computer", under a finished reply. */
-export function budgetLine(t: T, activity: Activity, provider: "local" | "anthropic" | null | undefined): string {
+export function budgetLine(t: T, activity: Activity, provider: "local" | "anthropic" | null | undefined, lan = false): string {
   const parts: string[] = []
   if (activity.calls_used !== null && activity.calls_cap !== null) {
     parts.push(t("steps", { used: activity.calls_used, cap: activity.calls_cap }))
   }
   if (activity.seconds !== null) parts.push(t("seconds", { n: Math.round(activity.seconds) }))
-  if (provider) parts.push(provider === "anthropic" ? t("onClaude") : t("onComputer"))
+  if (provider) parts.push(whereRan(t, provider, lan))
   return parts.join(" · ")
 }
 
@@ -30,10 +39,10 @@ export function runsToday(runs: AgentRun[], now: Date, zone: string): { runs: nu
 }
 
 export type StoryEntry =
-  | { kind: "noticed"; at: string; source: string; dropped: boolean }
+  | { kind: "noticed"; at: string; source: string; dropped: boolean; quote: string | null }
   | { kind: "history"; at: string; reason: string; state: string }
   | { kind: "prepared"; at: string }
-  | { kind: "action"; at: string; label: string; outcome: "confirmed" | "known_not_sent" | "unknown" | null; state: string }
+  | { kind: "action"; at: string; label: string; outcome: "confirmed" | "known_not_sent" | "unknown" | null; state: string; receipt: string | null }
   | { kind: "reminder"; at: string; state: "pending" | "done" | "cancelled" | "held" }
 
 const ORDER: Record<StoryEntry["kind"], number> = { noticed: 0, history: 1, prepared: 2, action: 3, reminder: 4 }
@@ -45,10 +54,10 @@ const ORDER: Record<StoryEntry["kind"], number> = { noticed: 0, history: 1, prep
  */
 export function taskStory(detail: TaskDetail): StoryEntry[] {
   const entries: StoryEntry[] = [
-    ...detail.evidence.map((e): StoryEntry => ({ kind: "noticed", at: e.read_at, source: e.source, dropped: e.dropped })),
+    ...detail.evidence.map((e): StoryEntry => ({ kind: "noticed", at: e.read_at, source: e.source, dropped: e.dropped, quote: e.quote })),
     ...detail.history.map((h): StoryEntry => ({ kind: "history", at: h.at, reason: h.reason, state: h.state })),
     ...(detail.preparation ? [{ kind: "prepared", at: detail.preparation.at } as StoryEntry] : []),
-    ...detail.actions.map((a): StoryEntry => ({ kind: "action", at: a.at, label: a.label, outcome: a.outcome, state: a.state })),
+    ...detail.actions.map((a): StoryEntry => ({ kind: "action", at: a.at, label: a.label, outcome: a.outcome, state: a.state, receipt: a.receipt })),
     ...detail.reminders.map((r): StoryEntry => ({ kind: "reminder", at: r.at, state: r.state })),
   ]
   const time = (at: string) => {
