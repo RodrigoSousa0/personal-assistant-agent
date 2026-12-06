@@ -45,6 +45,7 @@
   .cap { font-size: 7.6pt; color: var(--soft-ink); margin: .8mm 0 2.4mm; }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm; }
   .shotrow { display: grid; grid-template-columns: 92mm 1fr; gap: 5mm; align-items: start; break-inside: avoid; margin-bottom: 2.4mm; }
+  .shotrow.cli { grid-template-columns: 100mm 1fr; }
   .shotrow img { width: 100%; border: 1px solid var(--rule); border-radius: 2px; display: block; }
   .pend { font-family: var(--display); font-weight: 600; font-size: 7.6pt; color: var(--ember); background: var(--ember-tint); padding: 0 1.2mm; border-radius: 1.5px; }
   .refs { font-size: 7.6pt; color: var(--soft-ink); }
@@ -164,6 +165,13 @@
 <p><strong>Reading the evaluation.</strong> On the 16 development cases John detects about half of the primary promises and never acts when no action is due. No setup yet completes a policy-valid workflow end to end (0 of 8). With only 8 primary cases, one case moves recall by 12.5 points, and earlier runs on nearly the same code gave C0 between 3/8 and 4/8. So the setups cannot be told apart: these numbers show broad behaviour, not an effect of memory. The hidden-gold pilot and the final experiment were not run.</p>
 <p><strong>Tests and real-model checks.</strong> The suite has 17,325 offline tests in 611 files, plus 5,046 for the real model. The last full offline run recorded for 2.0.0 passed 16,699 tests with 0 failures. On the 2.5.0 release commit, ruff, format and pyright are clean and the app passes 573 of 573 tests; the full offline suite did not finish locally before the deadline and runs in hosted CI on Windows and Ubuntu. On the GPU, the real-model suite passed 44 of 46 (one failure passed on re-run; one reads an outdated owner database). The Christmas case passed 3 of 3, each time after a successful calendar read, and the digest cases for chats and mail passed 4 of 4. A real phone paired by scanning the QR code of the 2.5.0 build. Triage sometimes splits one chat into two tasks (once in nine Christmas runs).</p>
 <p><strong>Limits.</strong> The model is weak, so code checks everything it says, and recall is about one half. Flight prices are not live; booking, payment and bills do not exist; fine-tuning was prepared but not run. The paired phone uses plain HTTP on the home network, and the live browser does not block DNS prefetch or WebRTC. The full flagship on the owner’s real WhatsApp, Gmail and Calendar, pairing with the owner’s own John, and a real calendar write are owner-only steps and were <strong>not run</strong> for this report.</p>
+<div class="shotrow cli">
+  <img src="images/cli-session.png" alt="The john command line: a question about the week, the calendar and notes it read, its answer, and a move that waits for the owner's confirmation">
+  <div>
+    <p><strong>The command line.</strong> The same chat runs in the <code>john</code> terminal. Here the owner asks what is on this week. John shows which sources it read (calendar, notes), answers, and moves a dinner only after the owner confirms, because the event has guests.</p>
+    <p class="cap">Figure 3. The <code>john</code> command line, drawn by the production code from synthetic data.</p>
+  </div>
+</div>
 <p><strong>Conclusion.</strong> A 4B local model can drive a useful assistant when it is used narrowly: extraction without tools, typed plans and drafts, and code that owns identity, dates, approvals and receipts. The model’s measured limits shaped the design more than any framework did. What is still missing is detection and end-to-end completion (recall about one half, no policy-valid workflow yet), not safety: the safety boundary held in our pre-delivery code review.</p>
 
 <ol class="refs">
