@@ -1064,7 +1064,7 @@
   .jc-popover {
     position: absolute;
     top: calc(100% + 6px);
-    right: 0;
+    left: 0;
     z-index: 20;
     width: max-content;
     max-width: min(22rem, calc(100vw - 2rem));
@@ -1073,6 +1073,12 @@
     border-radius: 10px;
     background: var(--surface-overlay);
     box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+  }
+
+  /* In a row the buttons sit at the right edge, so the popover opens leftward from there. */
+  .john-row__actions .jc-popover {
+    left: auto;
+    right: 0;
   }
 
   /* A row with actions keeps at least 14rem for its words: on a phone the buttons drop to their own

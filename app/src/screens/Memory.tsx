@@ -31,7 +31,9 @@ function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel:
   useEffect(() => cancel.current?.focus(), [])
   // The question names the note, cut short so a long one does not bury the buttons.
   const note = props.note ?? ""
-  const short = note.length > 60 ? `${note.slice(0, 59).trimEnd()}…` : note
+  // By code point, so an emoji is never cut in half.
+  const chars = Array.from(note)
+  const short = chars.length > 60 ? `${chars.slice(0, 59).join("").trimEnd()}…` : note
   const ask = short === "" ? t("forgetAskPlain") : t("forgetAsk", { note: short })
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {

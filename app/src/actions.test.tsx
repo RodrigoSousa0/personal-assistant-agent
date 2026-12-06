@@ -65,6 +65,19 @@ describe("with the commands route on", () => {
     ])
   })
 
+  test("the snooze popover closes on a press outside it, and sends nothing", async () => {
+    const { calls } = mockApi({ ...COMMANDS, "POST /chat/messages": ok(answers.command) })
+    renderApp("#/tasks")
+    await screen.findByText("Pay the electricity bill")
+    const bill = () => rowOf("Pay the electricity bill")
+    fireEvent.click(within(bill()).getByRole("button", { name: "Snooze" }))
+    fireEvent.pointerDown(within(bill()).getByRole("button", { name: "3 hours" }))
+    expect(within(bill()).getByRole("group", { name: "Snooze for" })).toBeInTheDocument()
+    fireEvent.pointerDown(document.body)
+    expect(within(bill()).queryByRole("group", { name: "Snooze for" })).toBeNull()
+    expect(posts(calls)).toHaveLength(0)
+  })
+
   test("Snooze Other sends the owner's own words on one line", async () => {
     const { calls } = mockApi({ ...COMMANDS, "POST /chat/messages": ok(answers.command) })
     renderApp("#/tasks")

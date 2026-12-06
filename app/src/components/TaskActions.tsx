@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type KeyboardEvent } from "react"
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
 import { command } from "@/api/harness"
 import type { Task } from "@/api/types"
 import { useI18n } from "@/i18n"
@@ -17,6 +17,7 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
   const [words, setWords] = useState("")
   const menuId = useId()
   const wordsId = useId()
+  const root = useRef<HTMLSpanElement>(null)
 
   const close = () => {
     setOpen(false)
@@ -31,6 +32,15 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
     event.preventDefault()
     if (words.trim() !== "") pick(command.snoozeWords(id, words))
   }
+  // The popover covers the rows below, so a press anywhere else puts it away.
+  useEffect(() => {
+    if (!open) return
+    const away = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) close()
+    }
+    document.addEventListener("pointerdown", away)
+    return () => document.removeEventListener("pointerdown", away)
+  }, [open])
   const onKey = (event: KeyboardEvent<HTMLSpanElement>) => {
     if (event.key === "Escape" && open) {
       event.stopPropagation()
@@ -40,7 +50,7 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
   }
 
   return (
-    <span className="relative inline-flex" onKeyDown={onKey}>
+    <span ref={root} className="relative inline-flex" onKeyDown={onKey}>
       <button
         type="button"
         id={`${menuId}-toggle`}
