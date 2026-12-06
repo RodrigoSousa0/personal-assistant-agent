@@ -458,11 +458,12 @@ FIXTURE_CANCEL = FIXTURE_CHAT.with_name("christmas-cancel.json")
 
 
 def _fixture_db_path(given: Path | None) -> Path:
-    """Never the real runtime data folder: `PA_DATA_DIR` (a dev folder) or the temp folder."""
+    """Never the real runtime data folder: `PA_DATA_DIR` (a dev folder) or a new temp folder."""
     if given is not None:
         return given
     folder = os.environ.get("PA_DATA_DIR")
-    base = Path(folder) if folder else Path(tempfile.gettempdir())
+    # A fresh temp folder each run, so a file left by an older schema is never reused.
+    base = Path(folder) if folder else Path(tempfile.mkdtemp(prefix="pa-fixture-"))
     base.mkdir(parents=True, exist_ok=True)
     return base / "pa-fixture-chat.db"
 

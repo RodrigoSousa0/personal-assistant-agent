@@ -550,12 +550,7 @@ The plan adds canonical typed records/enums, lifecycle generation and cursor pub
 
 ## Proposal resubmitted - 2026-10-16
 
-- **Leho:** attempt 2 of "Submit project proposal" submitted 16 Oct 18:34 (Rodrigo uploaded it himself): `Personal_Assistant_Agent_Proposal_Final.pdf`, 266,586 bytes. Attempt 1 (4 Oct) was `GenAI_Proposal_Rodrigo-Andrei.pdf`.
-- **Teacher feedback on attempt 1** (Dieter De Preester, Leho comment 7 Oct): "This project needs more depth. Maybe a personal assistant for marketing or sales, but a simple general-purpose assistant isn't enough."
-- **Teachers:** Dieter De Preester (Dieter.DE.PREESTER@howest.be, from the Howest directory) and Gilles Depypere (gilles.depypere@howest.be, resolves in the directory).
-- **Email, 16 Oct:** a short "proposal resubmitted" note was sent from Rodrigo's personal Gmail by mistake (he wanted his school email). The copy to the guessed dieter.depreester@howest.be bounced; Gilles likely received it. Rodrigo then sent the same note himself from his Howest Outlook to both teachers (16 Oct, ~18:40).
-- **Preference:** emails to teachers go from Rodrigo's Howest school account, not his personal Gmail.
-- **Open:** teacher response to the resubmission.
+- The revised proposal was resubmitted on Leho after teacher feedback asked for more depth.
 
 ## Development plan reconciled with current concept - 2026-10-19
 

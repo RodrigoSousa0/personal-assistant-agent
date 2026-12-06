@@ -30,7 +30,7 @@ repository_lf_sha256 = "edcb30a81a96c7d48622b4a1916560f89525c850a4f176c08a597e22
 file = "supporting/genai-connected-life-assistant.md"
 source = "30-projects/genai-connected-life-assistant/genai-connected-life-assistant.md"
 source_raw_sha256 = "796d3e4102d0e84d5e9ba80b82fe4df1255081d71e527a1fe537ce1aa9572cb7" # pragma: allowlist secret (document checksum)
-repository_lf_sha256 = "796d3e4102d0e84d5e9ba80b82fe4df1255081d71e527a1fe537ce1aa9572cb7" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "e5bc124496b712230e4145700fb8615da7edada394ec55b960c5ea3f18680555" # pragma: allowlist secret (document checksum)
 
 [[documents]]
 file = "development-plan.md"

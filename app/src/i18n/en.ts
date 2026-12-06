@@ -876,9 +876,9 @@ export const en = {
   setupMcpCommandHint: "One word per line: the program first, then each argument",
   setupMcpEnv: "Settings it needs (optional)",
   setupMcpEnvHint: "One per line, as NAME=value",
-  setupMcpSecrets: "Secret settings (optional)",
-  setupMcpSecretsHint: "Only the names, one per line; you type each value after this, and it is stored like a key",
-  setupMcpSecretHint: "Secret setting for {server}",
+  setupMcpSecrets: "Secret settings (optional)", // pragma: allowlist secret
+  setupMcpSecretsHint: "Only the names, one per line; you type each value after this, and it is stored like a key", // pragma: allowlist secret
+  setupMcpSecretHint: "Secret setting for {server}", // pragma: allowlist secret
   setupMcpInvalid: "Check the fields: a name, at least one command word, and settings as NAME=value in capitals.",
   setupMcpAdd: "Add a program",
   setupBanner: "John is not fully set up yet: {n} things left.",
@@ -949,7 +949,7 @@ export const en = {
   setupBrowser: "School and other sites",
   setupBrowserShort: "Let John watch a site for deadlines",
   setupBrowserHint: "John reads the deadlines on these sites and adds them to your tasks.",
-  browserNoPassword: "John never asks for your password. You sign in yourself.",
+  browserNoPassword: "John never asks for your password. You sign in yourself.", // pragma: allowlist secret
   browserSites: "Your sites",
   browserNone: "No sites yet. Add one below.",
   browserStateOk: "Reading fine · {n} deadlines · checked {when}",

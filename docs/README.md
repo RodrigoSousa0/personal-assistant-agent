@@ -2,7 +2,7 @@
 
 ## Read first
 
-1. [john-ai-report-2.5.0.pdf](john-ai-report-2.5.0.pdf) ([HTML](john-ai-report-2.5.0.html)): the
+1. [genai-project-report-rodrigo-eloi-de-sousa-andrei-rares-dobrescu.pdf](genai-project-report-rodrigo-eloi-de-sousa-andrei-rares-dobrescu.pdf) ([HTML](genai-project-report-rodrigo-eloi-de-sousa-andrei-rares-dobrescu.html)): the
    report for version 2.5.0.
 2. The [root README](../README.md): what John AI is, the evidence, and the quick start.
 3. [setup.md](setup.md): from a fresh clone to a running assistant on Windows 11, with your own

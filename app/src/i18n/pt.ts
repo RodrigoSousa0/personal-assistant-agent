@@ -859,9 +859,9 @@ export const pt: Strings = {
   setupMcpCommandHint: "Uma palavra por linha: primeiro o programa, depois cada argumento",
   setupMcpEnv: "Definições de que precisa (opcional)",
   setupMcpEnvHint: "Uma por linha, como NOME=valor",
-  setupMcpSecrets: "Definições secretas (opcional)",
-  setupMcpSecretsHint: "Só os nomes, um por linha; escreves cada valor a seguir e fica guardado como uma chave",
-  setupMcpSecretHint: "Definição secreta para {server}",
+  setupMcpSecrets: "Definições secretas (opcional)", // pragma: allowlist secret
+  setupMcpSecretsHint: "Só os nomes, um por linha; escreves cada valor a seguir e fica guardado como uma chave", // pragma: allowlist secret
+  setupMcpSecretHint: "Definição secreta para {server}", // pragma: allowlist secret
   setupMcpInvalid: "Verifica os campos: um nome, pelo menos uma palavra no comando e definições como NOME=valor em maiúsculas.",
   setupMcpAdd: "Adicionar um programa",
   setupBanner: "O John não está todo configurado: faltam {n} coisas.",
@@ -932,7 +932,7 @@ export const pt: Strings = {
   setupBrowser: "Escola e outros sites",
   setupBrowserShort: "Deixa o John vigiar os prazos de um site",
   setupBrowserHint: "O John lê os prazos destes sites e junta-os às tuas tarefas.",
-  browserNoPassword: "O John nunca pede a tua palavra-passe. Entras tu.",
+  browserNoPassword: "O John nunca pede a tua palavra-passe. Entras tu.", // pragma: allowlist secret
   browserSites: "Os teus sites",
   browserNone: "Ainda não há sites. Junta um abaixo.",
   browserStateOk: "A ler bem · {n} prazos · verificado às {when}",
