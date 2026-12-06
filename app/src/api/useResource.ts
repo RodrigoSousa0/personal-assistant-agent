@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { reportRead } from "@/lib/reach"
 import { api, ApiError } from "./client"
 
 export const POLL_MS = 5000
@@ -47,6 +48,7 @@ export function useResource<T>(path: string | null): Resource<T> {
     inflight.current = mine
     try {
       const data = await api<T>(path)
+      reportRead(true)
       // Same route and JSON as the state on screen: skip the update so an unchanged poll renders
       // nothing (an updater returning the old state still costs React a render).
       const key = `${path}\n${JSON.stringify(data)}`
@@ -58,6 +60,7 @@ export function useResource<T>(path: string | null): Resource<T> {
       if (ticket !== alive.current) return
       shown.current = null
       const error = caught instanceof ApiError ? caught : new ApiError(0, "source_unavailable", "")
+      if (error.status === 0) reportRead(false)
       setHeld((now) => ({ path, data: now.path === path ? now.data : null, error }))
     } finally {
       if (inflight.current === mine) inflight.current = null

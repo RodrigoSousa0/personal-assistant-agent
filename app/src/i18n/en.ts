@@ -575,6 +575,27 @@ export const en = {
   textRemovedBadge: "text removed",
   privacyLine: "Today: {n} runs, {hosted} left this computer",
   privacyLineOne: "Today: 1 run, {hosted} left this computer",
+
+  // SF-d: the phone (ideas 12 to 15) and the contract's new fields
+  approvedFromPhone: "Approved from this phone · change {code}",
+  differsFromApproved: "Differs from what this phone approved ({code})",
+  awayBanner:
+    "Can't reach your computer. You may be away from your home Wi-Fi, or the computer is asleep. John keeps working there; this phone catches up when it is back. Showing what it saw at {time}.",
+  readAloud: "Read aloud",
+  stopReading: "Stop",
+  speakNone: "Nothing needs you right now.",
+  speakOne: "One thing needs you.",
+  speakMany: "{n} things need you.",
+  speakDue: "On your list:",
+  holdToApprove: "Hold to approve change {code}",
+  pressAgainToApprove: "Press again to approve change {code}",
+  holdHint: "Press and hold for one and a half seconds. With a keyboard or a screen reader, press twice.",
+  closesBooking: "Closes when a booking confirmation arrives",
+  closesPayment: "Closes when a payment matches",
+  closesCalendar: "Closes when the calendar shows it",
+  closesSubmission: "Closes when a submission receipt arrives",
+  closesOwner: "Closes when you say it is done",
+  sameSource: "Same message as another task",
 } as const
 
 export type Strings = { [K in keyof typeof en]: string }

@@ -1,6 +1,6 @@
-import { ArrowLeft, ArrowRight, Bell, Check, CircleHelp, Clock, X } from "lucide-react"
+import { ArrowLeft, ArrowRight, Bell, Check, CircleHelp, Clock, TriangleAlert, X } from "lucide-react"
 import type { CSSProperties } from "react"
-import type { TaskAction, TaskDetail as Detail } from "@/api/types"
+import type { Closure, TaskAction, TaskDetail as Detail, TaskTrail } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { TaskActions } from "@/components/TaskActions"
 import { Waiting } from "@/components/Waiting"
@@ -10,8 +10,9 @@ import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
 import { kindLabel, stateLabel } from "@/lib/labels"
 import { phaseKeys, phasesOn } from "@/lib/phases"
-import { reminderKeys, taskStory, type StoryEntry } from "@/lib/proof"
+import { fingerprint, reminderKeys, taskStory, type StoryEntry } from "@/lib/proof"
 import { hrefFor } from "@/lib/route"
+import { witnessOf } from "@/lib/witness"
 
 const reasonKeys: Record<string, Key> = {
   created: "reasonCreated",
@@ -30,6 +31,14 @@ function outcomeOf(action: Pick<TaskAction, "outcome" | "state">, t: T): { text:
   if (action.outcome === "unknown") return { text: t("outcomeUnknown"), tone: "danger" }
   if (action.state === "awaiting_approval") return { text: t("outcomeWaiting"), tone: "warning" }
   return { text: t("outcomePending"), tone: undefined }
+}
+
+const closesKeys: Record<Closure, Key> = {
+  booking_confirmation: "closesBooking",
+  payment_match: "closesPayment",
+  calendar_readback: "closesCalendar",
+  submission_receipt: "closesSubmission",
+  owner_verified: "closesOwner",
 }
 
 type Entry = StoryEntry
@@ -63,6 +72,7 @@ function Evidence({ entry }: { entry: Noticed }) {
 function ActionCard({ entry }: { entry: Action }) {
   const { t, language, zone } = useI18n()
   const outcome = outcomeOf(entry, t)
+  const witness = witnessOf(entry.id, entry.hash)
   const Icon = entry.outcome === "confirmed" ? Check : entry.outcome === "known_not_sent" ? X : entry.outcome === "unknown" ? CircleHelp : Clock
   return (
     <li className="jc-story__act">
@@ -78,6 +88,26 @@ function ActionCard({ entry }: { entry: Action }) {
           {outcome.text}
         </Badge>
       </span>
+      {entry.hash ? (
+        <p className="hy-meta jc-mono" data-testid="action-fingerprint">
+          {t("fingerprint", { code: fingerprint(entry.hash) })}
+        </p>
+      ) : null}
+      {witness ? (
+        <span className="w-fit max-w-full whitespace-normal" data-testid="witness">
+          {witness.state === "match" ? (
+            <Badge tone="positive">
+              <Check aria-hidden="true" className="size-3" />
+              {t("approvedFromPhone", { code: witness.approved })}
+            </Badge>
+          ) : (
+            <Badge tone="danger">
+              <TriangleAlert aria-hidden="true" className="size-3" />
+              {t("differsFromApproved", { code: witness.approved })}
+            </Badge>
+          )}
+        </span>
+      ) : null}
     </li>
   )
 }
@@ -207,6 +237,10 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
   const { why } = detail
   const { lan } = useApp()
   const open = why.state !== "closed" && why.state !== "cancelled"
+  // What the task waits for comes from the trail (SF-a). A server without it, or a failed read,
+  // just leaves the line out: it is never an error on this screen.
+  const trail = useResource<TaskTrail>(`/tasks/${encodeURIComponent(why.id)}/trail`)
+  const awaiting = trail.data?.awaiting
   return (
     <div className="hy-stack gap-5">
       <header className="hy-stack gap-3">
@@ -228,6 +262,11 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
           {why.due ? <span className="jc-mono">{why.due}</span> : null}
           <span>{stateLabel(t, why.state)}</span>
         </p>
+        {awaiting && closesKeys[awaiting] ? (
+          <p className="hy-secondary text-ink-muted" data-testid="closes-when">
+            {t(closesKeys[awaiting])}
+          </p>
+        ) : null}
         {/* The signature: how far John has followed this task through, from the data alone. */}
         <FollowThrough on={phasesOn(detail)} full />
       </header>

@@ -1,6 +1,7 @@
 import { Check, ShieldCheck, X } from "lucide-react"
 import { useId, useState, type CSSProperties } from "react"
 import { ApiError } from "@/api/client"
+import { readDevice } from "@/api/device"
 import { approve, approvalCode, deny } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
 import type { ApprovalCardData, CodeAnswer } from "@/api/types"
@@ -10,6 +11,7 @@ import { useApp } from "@/lib/app-context"
 import { fingerprint } from "@/lib/proof"
 import { formatLeft, useCountdown } from "@/lib/useNow"
 import { CodeStep } from "./CodeStep"
+import { HoldButton } from "./HoldButton"
 import { PreviewParts } from "./PreviewParts"
 import { Waiting } from "./Waiting"
 
@@ -146,6 +148,25 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
       }
     })
 
+  // AD-41: a paired phone approves with a deliberate hold (or a second press). The code is still
+  // asked from the server for this change and sent back with it: two signed requests in a row.
+  const holdIt = () =>
+    run(async () => {
+      const hash = data.payload_hash
+      let code: CodeAnswer
+      try {
+        code = await approvalCode(actionId, hash)
+      } catch (error) {
+        return fail(error, "approval")
+      }
+      try {
+        const answer = await approve(actionId, hash, code.code)
+        finish(answer.reply ?? t("approvedLine"), "positive")
+      } catch (error) {
+        fail(error, "code")
+      }
+    })
+  const phone = readDevice() !== null
   const short = live !== null && typed.length < 6
   return (
     <article className="jc-decision" data-kind="approval" aria-label={t("approvalFor", { label: data.label })} data-testid="approval-card">
@@ -178,16 +199,28 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
         </p>
       ) : (
         <div className="jc-decision__actions flex-col items-stretch">
-          <CodeStep
-            issued={live?.answer ?? null}
-            typed={typed}
-            onTyped={setTyped}
-            onGet={() => void getCode()}
-            disabled={false}
-            busy={busy}
-          />
+          {phone ? (
+            <HoldButton
+              key={data.payload_hash}
+              label={t("holdToApprove", { code: fingerprint(data.payload_hash) })}
+              again={t("pressAgainToApprove", { code: fingerprint(data.payload_hash) })}
+              hint={t("holdHint")}
+              hintId={hintId}
+              disabled={busy}
+              onConfirm={() => void holdIt()}
+            />
+          ) : (
+            <CodeStep
+              issued={live?.answer ?? null}
+              typed={typed}
+              onTyped={setTyped}
+              onGet={() => void getCode()}
+              disabled={false}
+              busy={busy}
+            />
+          )}
           <div className="hy-row gap-2">
-            {live ? (
+            {live && !phone ? (
               <button
                 type="button"
                 className="hy-btn hy-btn--primary min-h-12 md:min-h-9"
@@ -202,7 +235,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
               {t("deny")}
             </button>
           </div>
-          {short ? (
+          {short && !phone ? (
             <p className="hy-meta" id={hintId}>
               {t("codeNeedAll")}
             </p>

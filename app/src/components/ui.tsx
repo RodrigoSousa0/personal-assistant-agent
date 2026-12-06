@@ -4,6 +4,7 @@ import type { ApiError } from "@/api/client"
 import type { Interface } from "@/api/types"
 import type { Resource } from "@/api/useResource"
 import { phaseKeys } from "@/lib/phases"
+import { useAwayFrom } from "@/lib/reach"
 import { useI18n } from "@/i18n"
 
 /** A panel's heading: an optional mark, the words and the count. The count is part of the heading's
@@ -339,6 +340,8 @@ export function ErrorState({ error, retry }: { error: ApiError | null; retry: ()
 /** The line shown when a refresh failed but earlier data is still on screen (the "partial" state). */
 export function PartialNote() {
   const { t } = useI18n()
+  // A paired phone that cannot reach its computer says so once, in the banner (SF-d idea 13).
+  if (useAwayFrom() !== null) return null
   return (
     <p className="hy-banner hy-banner--warning" role="status">
       <CircleAlert aria-hidden="true" />

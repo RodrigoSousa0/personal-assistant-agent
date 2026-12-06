@@ -123,10 +123,10 @@ describe("the built app", () => {
     )
   })
 
-  test("localStorage is used only in api/client.ts, api/device.ts and lib/theme.ts, and no other store is used", () => {
+  test("localStorage is used only in api/client.ts, api/device.ts, lib/theme.ts and lib/witness.ts, and no other store is used", () => {
     const sources = appSources()
     const users = sources.filter((f) => readFileSync(f, "utf8").includes("localStorage"))
-    expect(users.map(shortName).sort()).toEqual(["api/client.ts", "api/device.ts", "lib/theme.ts"])
+    expect(users.map(shortName).sort()).toEqual(["api/client.ts", "api/device.ts", "lib/theme.ts", "lib/witness.ts"])
     for (const file of sources) {
       const text = readFileSync(file, "utf8")
       for (const banned of ["sessionStorage", "indexedDB", "serviceWorker", "caches.open", "new Notification", "requestPermission", "document.cookie"]) {

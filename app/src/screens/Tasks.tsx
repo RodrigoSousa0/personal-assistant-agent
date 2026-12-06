@@ -53,6 +53,7 @@ function Facts({ task }: { task: Task }) {
 const stripes: Partial<Record<GroupName, string>> = { proposed: "suggestion", overdue: "overdue", due_today: "due" }
 
 function TaskRow({ task, selected, hintId, group }: { task: Task; selected: boolean; hintId: string; group: GroupName }) {
+  const { t } = useI18n()
   return (
     <li
       className="hy-list__row john-row jc-stripe flex-wrap items-center gap-x-4 gap-y-2"
@@ -65,6 +66,11 @@ function TaskRow({ task, selected, hintId, group }: { task: Task; selected: bool
           <Text value={task.title} />
         </a>
         <Facts task={task} />
+        {task.same_source_as?.[0] ? (
+          <a href={hrefFor("tasks", task.same_source_as[0])} className="hy-meta underline" data-testid="same-source">
+            {t("sameSource")}
+          </a>
+        ) : null}
       </div>
       <div className="john-row__actions">
         <TaskActions task={task} describedBy={hintId} />
