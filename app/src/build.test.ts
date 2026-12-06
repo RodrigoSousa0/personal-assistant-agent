@@ -119,6 +119,8 @@ describe("the built app", () => {
         "POST /approvals/{id}/deny",
         "POST /confirmations/{id}",
         "POST /confirmations/{id}/code",
+        // AD-42: removing a watched site; the card answers it like every held change.
+        "DELETE /setup/browser/sites/{id}",
         // api/setup.ts's one `post()` helper; the setup paths behind it are listed below.
         "POST /setup{id}",
       ].sort(),
@@ -148,6 +150,10 @@ describe("the built app", () => {
         "/backup",
         "/backup/verify",
         "/update",
+        "/browser/sites",
+        "/browser/sites/{id}/sign-in",
+        "/browser/sites/{id}/watch",
+        "/browser/sites/{id}/read",
       ].sort(),
     )
   })
