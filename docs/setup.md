@@ -827,6 +827,33 @@ john theme light
 one run. Inside the session `/skin` and `/theme` do the same. The choice is a presentation setting
 in `cli.json` in the data folder; it changes no behaviour.
 
+### 7.6 Leho and other sites (optional; watched, read-only, AD-42)
+
+John AI can read the **To Do** list of a Canvas-style course site such as Leho and turn each
+deadline into a task you accept or dismiss. It uses its own Edge profile for that one site (under
+`browser\<site>` in the data folder), never your normal browser profile, and it never sees or types
+your password: you sign in yourself, in a window John AI opens.
+
+1. In the app, open **Setup > Sites** and add the site: a name (`Leho`), the host you use (for
+   example the Leho address your school gave you) and, if the page loads its scripts or styles from
+   another host, up to three asset hosts. The card shows the host, the asset hosts and the steps;
+   confirm it with the app code. That approves exactly that read.
+2. Choose **Sign in**. A visible Edge window opens on the site's start page; sign in there, then
+   close the window. `john sites sign-in Leho` does the same from a terminal.
+3. Switch **Watch** on (`john sites watch Leho on`). While `john run` runs, John AI reads the list
+   every 30 minutes. A new deadline becomes a proposed task, a moved one changes the same task, and a
+   deadline that left the list flags its task for you. An unchanged list does nothing, and no model
+   reads the page: the deadline's date comes from the page's own `datetime`, never from text.
+4. `john sites browser` lists the sites and their state; `john sites read Leho` reads once now. In
+   chat, "what is due on Leho?" reads it by name (`site_read`).
+
+Only the approved host and its asset hosts are reachable; everything else is blocked and recorded.
+When the site signs you out, John AI stops reading, keeps your tasks as they are and tells you once
+("Sign in to Leho again"). When the page changes so the list cannot be found, the read stops as
+`layout_changed` instead of guessing, and nothing is removed. Removing the site in Setup deletes its
+profile folder, with the sign-in saved there. Fixture mode reads only the synthetic page
+`leho.fixture.invalid` (add it under that host).
+
 ## The app
 
 While `john run` runs, John AI also serves its app on this computer only (`127.0.0.1`, port 8765).

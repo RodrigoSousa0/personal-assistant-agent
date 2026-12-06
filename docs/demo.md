@@ -70,6 +70,10 @@ each step.** Name the difference from a general agent (Hermes, OpenClaw) as you 
    one task on the phone, then show the change on the PC. *The phone stays on the home network; the
    change was signed by that phone, and a key never crossed the Wi-Fi.* Say the limit: plain HTTP,
    so reads can be seen on the same Wi-Fi.
+6b. **A watched site (30 s, optional).** Setup > Sites shows Leho (fixture mode: the synthetic
+   page `leho.fixture.invalid`); choose Read: three deadlines are counted, no model runs. Switch
+   Watch on and, at the watch's next pass, they arrive as proposed tasks, one due on 25 Oct 2026,
+   the night the clocks go back, still dated the 25th in Brussels.
 7. **Close (30 s).** A 4B model with an 8k context on this laptop, measured: the frozen evaluation
    and its numbers are in `docs/release-v2.md`. Everything runs locally; the Claude API is opt-in.
 

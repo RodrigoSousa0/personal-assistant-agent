@@ -28,6 +28,7 @@ from pa.agents.chat_tools import (
     _open_tasks,
     parse_day,
     parse_when,
+    site_read,
 )
 from pa.agents.chat_web import web_search
 from pa.channel.confirmations import clean_preview
@@ -56,6 +57,7 @@ BODIES: Mapping[StepTool | UseTarget, Callable[..., Awaitable[str]]] = {
     **{tool: TOOL_FUNCTIONS[tool.value] for tool in StepTool if tool.value in TOOL_FUNCTIONS},
     StepTool.WEB_SEARCH: web_search,
     UseTarget.FLIGHT_OFFERS: offers,
+    UseTarget.SITE_READ: site_read,
 }
 _CALENDAR_WRITES = frozenset(
     {StepTool.CALENDAR_CREATE, StepTool.CALENDAR_MOVE, StepTool.CALENDAR_DELETE}

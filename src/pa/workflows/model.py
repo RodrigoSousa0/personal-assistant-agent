@@ -7,8 +7,9 @@ Cross-field rules (a host outside the approved set, a placeholder that is not an
 undeclared outbound field) live in `validate_workflow`, which the store and the interpreter both
 call, so a hand-built object that skipped validation is still refused at run time.
 
-Fixture mode only: hosts must end in `.fixture.invalid` (H-4). A later slice that adds a live gate
-widens `ALLOWED_HOST_SUFFIXES` deliberately; nothing here can do it by data.
+Hosts must end in `.fixture.invalid` (H-4), with one exception (AD-42): a read-only deadline
+workflow (it extracts `LehoItem` records, sends no typed value and has no fill, select, use or
+effect step) may name the owner's own site, which the owner typed and approves exactly.
 """
 
 from __future__ import annotations
@@ -28,10 +29,12 @@ from pa.core.clock import UtcDatetime
 from pa.core.models import (
     FlightOption,
     FlightSearch,
+    LehoItem,
     Money,
     NonNegativeInt,
     Record,
     Sha256,
+    TimeWindow,
 )
 from pa.core.results import ErrorCategory, Failure, PaError
 
@@ -60,6 +63,11 @@ FLIGHT_FIELDS = frozenset(
         "baggage",
     }
 )
+# The fields a LehoItem row is built from (AD-42): `course` is optional, the zone is code's.
+LEHO_REQUIRED = frozenset({"item_id", "title", "due"})
+LEHO_FIELDS = LEHO_REQUIRED | {"course"}
+RecordType = Literal["FlightOption", "LehoItem"]
+DEADLINE_ZONE = "Europe/Brussels"
 
 
 def _clean(value: str) -> str:
@@ -267,7 +275,7 @@ class ExtractListStep(Record):
     op: Literal["extract_list"] = "extract_list"
     container_locators: LocatorLadder
     fields: Annotated[tuple[FieldBinding, ...], Field(min_length=1, max_length=16)]
-    record_type: Literal["FlightOption"] = "FlightOption"
+    record_type: RecordType = "FlightOption"
     fingerprint: Sha256 | None = None
 
 
@@ -343,7 +351,7 @@ class Workflow(Record):
     approved_hosts: Annotated[tuple[Host, ...], Field(min_length=1, max_length=4)]
     approved_path_templates: Annotated[tuple[PathTemplate, ...], Field(min_length=1, max_length=8)]
     input_schema: Literal["FlightSearch"] = "FlightSearch"
-    output_record: Literal["FlightOption"] | None = "FlightOption"
+    output_record: RecordType | None = "FlightOption"
     outbound_fields: Annotated[tuple[FieldName, ...], Field(max_length=8)] = ()
     steps: Annotated[tuple[Step, ...], Field(min_length=1, max_length=MAX_STEPS)]
 
@@ -395,8 +403,11 @@ def validate_workflow(workflow: Workflow) -> Workflow:
         raise PaError(ErrorCategory.INVALID_INPUT, "not a workflow")
     if len(workflow.steps) > MAX_STEPS:
         raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "workflow has too many steps")
+    read_only = is_read_only_deadlines(workflow)
     for host in workflow.approved_hosts:
-        if not host.endswith(ALLOWED_HOST_SUFFIXES):
+        if host.endswith(ALLOWED_HOST_SUFFIXES):
+            continue
+        if not read_only or host.rsplit(".", 1)[-1].isdigit():
             raise PaError(ErrorCategory.PERMISSION_DENIED, "approved host is outside fixture mode")
     outbound = set(workflow.outbound_fields)
     if not outbound <= INPUT_FIELDS:
@@ -421,8 +432,15 @@ def validate_workflow(workflow: Workflow) -> Workflow:
         if isinstance(step, ExtractListStep):
             extracts += 1
             names = [binding.field for binding in step.fields]
-            if len(set(names)) != len(names) or set(names) != FLIGHT_FIELDS:
+            bound = set(names)
+            if step.record_type == "LehoItem":
+                fits = LEHO_REQUIRED <= bound <= LEHO_FIELDS
+            else:
+                fits = bound == FLIGHT_FIELDS
+            if len(bound) != len(names) or not fits:
                 raise PaError(ErrorCategory.INVALID_INPUT, "extract_list must bind each field once")
+            if step.record_type != workflow.output_record:
+                raise PaError(ErrorCategory.INVALID_INPUT, "extract_list is not the output record")
     for template in workflow.approved_path_templates:
         if not set(placeholders(template)) <= outbound:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "path template field is not declared")
@@ -430,11 +448,25 @@ def validate_workflow(workflow: Workflow) -> Workflow:
         if workflow.output_record is not None:
             raise PaError(ErrorCategory.INVALID_INPUT, "a fragment has no output record")
     else:
-        if workflow.output_record != "FlightOption" or extracts != 1:
+        if workflow.output_record is None or extracts != 1:
             raise PaError(ErrorCategory.INVALID_INPUT, "a workflow extracts exactly one list")
         if not isinstance(workflow.steps[0], GotoStep):
             raise PaError(ErrorCategory.INVALID_INPUT, "a workflow starts with goto")
     return workflow
+
+
+def is_read_only_deadlines(workflow: Workflow) -> bool:
+    """A workflow that only reads deadlines: it extracts `LehoItem`, sends no typed value and
+    has no step that types, picks, composes or leads to an effect (AD-42)."""
+    return (
+        workflow.role is WorkflowRole.WORKFLOW
+        and workflow.output_record == "LehoItem"
+        and not workflow.outbound_fields
+        and all(
+            isinstance(s, GotoStep | ClickStep | WaitForStep | AssertStep | ExtractListStep)
+            for s in workflow.steps
+        )
+    )
 
 
 # --- URLs and typed values --------------------------------------------------------------------
@@ -546,6 +578,22 @@ def build_flight_option(
     )
 
 
+def build_leho_item(raw: Mapping[str, str | None]) -> LehoItem:
+    """Validate one extracted deadline row. The due must be an ISO instant with an offset (a
+    `datetime` attribute); text such as "Due Friday" is never guessed into a date. The window
+    keeps the owner's display zone; the instant is UTC."""
+    due = _instant(raw, "due")
+    if not 1970 <= due.year <= 2200:
+        raise ValueError("due is outside the supported range")
+    course = (raw.get("course") or "").strip()
+    return LehoItem(
+        item_id=(raw.get("item_id") or "").strip(),
+        title=" ".join((raw.get("title") or "").split()),
+        due=TimeWindow(start=due, end=due, zone=DEADLINE_ZONE, uncertain=False),
+        course=" ".join(course.split()) or None,
+    )
+
+
 # --- Run records ------------------------------------------------------------------------------
 
 
@@ -553,6 +601,14 @@ class WorkflowStop(StrEnum):
     COMPLETED = "completed"
     STOPPED_BEFORE_EFFECT = "stopped_before_effect"
     FAILED = "failed"
+
+
+class SiteStop(StrEnum):
+    """Why a read of a site stopped with `source_unavailable` (AD-42): the site asked for a
+    sign-in, a CAPTCHA or a second factor, or no locator rung matched its page any more."""
+
+    SIGNED_OUT = "signed_out"
+    LAYOUT_CHANGED = "layout_changed"
 
 
 class FingerprintState(StrEnum):
@@ -598,7 +654,9 @@ class WorkflowRunResult(Record):
     stop: WorkflowStop
     effect_kind: EffectKind | None = None
     failure: Failure | None = None
+    stop_reason: SiteStop | None = None
     records: Annotated[tuple[FlightOption, ...], Field(max_length=MAX_RECORDS)] = ()
+    items: Annotated[tuple[LehoItem, ...], Field(max_length=MAX_RECORDS)] = ()
     records_dropped: NonNegativeInt = 0
     dropped_fields: tuple[FieldName, ...] = ()
     steps: tuple[StepOutcome, ...] = ()
@@ -618,8 +676,12 @@ class WorkflowRunResult(Record):
         failed = self.stop is WorkflowStop.FAILED
         if failed != (self.failure is not None):
             raise ValueError("a failed run carries a failure, and only a failed run does")
-        if failed and self.records:
+        if failed and (self.records or self.items):
             raise ValueError("a failed run reports no records")
+        if self.stop_reason is not None and (
+            self.failure is None or self.failure.category is not ErrorCategory.SOURCE_UNAVAILABLE
+        ):
+            raise ValueError("a stop reason belongs to a source_unavailable failure")
         if (self.stop is WorkflowStop.STOPPED_BEFORE_EFFECT) != (self.effect_kind is not None):
             raise ValueError("effect_kind belongs to stopped_before_effect only")
         if len(self.rung_hits) != RUNG_COUNT:

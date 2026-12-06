@@ -81,6 +81,7 @@ from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.agents.skill_learner import LearnerState, run_skill_learner_pass
 from pa.agents.voice import VoiceWriter
+from pa.browser.sites import SIGN_IN_AGAIN, BrowserSites
 from pa.channel.api_commands import CommandRunner
 from pa.channel.briefing import BriefingOutcome, deliver_briefing, seconds_until_window
 from pa.channel.commands import ConversationCommands
@@ -106,7 +107,7 @@ from pa.channel.inbound import (
     sweep_stale_answers,
 )
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
-from pa.channel.notifications import deliver_due_reminders
+from pa.channel.notifications import deliver_due_reminders, notify_owner_payload
 from pa.channel.quiet_hours import QuietHours, QuietHoursAdapter
 from pa.channel.result_lines import not_done
 from pa.channel.skill_confirm import LearnedSkill, SkillUndos
@@ -125,11 +126,13 @@ from pa.channel.workflow_switch import offer_pending
 from pa.connectors.base import RateLimited
 from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.sync import SyncRunner
+from pa.core.canonical import stable_key
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ActionId, ConnectionId, EntityId, EpisodeId, OwnerId, new_id
 from pa.core.models import (
     LOCAL_OWNER_CONNECTION_ID,
     LOCAL_OWNER_PROVIDER,
+    ActionState,
     CapabilityId,
     ConnectionState,
     DispatchOutcome,
@@ -148,6 +151,7 @@ from pa.core.models import (
 from pa.core.ports import ObligationLinker, SourceAdapter
 from pa.core.results import ErrorCategory, PaError
 from pa.db.connection import Database
+from pa.db.jobs import SITE_PROVIDER
 from pa.db.retention import BodyRule, drop_processed_bodies
 from pa.db.runs import RunRepository
 from pa.db.store import Store
@@ -256,6 +260,7 @@ def is_non_sync_provider(provider: str) -> bool:
     return provider.strip().casefold() in NON_SYNC_PROVIDERS
 
 
+SITE_NOTICE_CHECK_S = 60.0  # how often a watched site's sign-out is looked for (AD-42)
 DISCOVER_INTERVAL_S = 30.0  # how often new or re-activated connections are picked up
 MAX_SLEEP_S = 60.0  # a sync task re-reads its connection at least this often (pause, revoke)
 STALE_FAILURE_LIMIT = 5  # lost races in a row that count as a failed sync
@@ -558,6 +563,10 @@ class RuntimeParts:
     # and so must the owner channel the same wiring builds, because the pending confirmation codes
     # live in it. None leaves that action off.
     sites: Callable[[Store], SitesService] | None = None
+    # The owner's watched sites (AD-42): their `browser_site` source slot, the sign-out notice and
+    # the chat's `site_read`. One instance per process, so one browser job runs at a time. None
+    # leaves watched sites off.
+    browser_sites: Callable[[Store], BrowserSites] | None = None
     # The process's one confirmation desk (AD-38 H1b): it lists and decides every held change for
     # the app, and the heartbeat sweeps it. None leaves the app's confirmation routes unwired.
     confirmations: Callable[[Store], ConfirmationDesk | None] | None = None
@@ -1004,6 +1013,7 @@ class Supervisor:
         self._honing: HoningDeps | None = None
         self._honing_state = HoningState()
         self._sites: SitesService | None = None
+        self.browser_sites: BrowserSites | None = None
         self._desk: ConfirmationDesk | None = None
         self._command_runner: CommandRunner | None = None
         # The phone listener and the paired devices, set when the app is built (AD-39).
@@ -1188,6 +1198,13 @@ class Supervisor:
             self._honing = self._parts.honing(store)
         if self._parts.sites is not None:
             self._sites = self._parts.sites(store)
+        if self._parts.browser_sites is not None:
+            watched = self._parts.browser_sites(store)
+            self.browser_sites = watched
+            ctx = self._ctx
+            self._parts.registry.register(
+                SITE_PROVIDER, lambda connection: watched.adapter(ctx, connection)
+            )
         if self._parts.confirmations is not None:
             self._desk = self._parts.confirmations(store)
         if self._parts.web is not None:
@@ -1335,8 +1352,47 @@ class Supervisor:
                 tg.start_soon(self._forever, "skill_learner", self._skill_learner_step)
                 tg.start_soon(self._forever, "skill_work", self._skill_work_step)
                 tg.start_soon(self._forever, "workflow_offers", self._workflow_offer_step)
+        if self.browser_sites is not None:
+            tg.start_soon(self._forever, "site_notices", self._site_notice_step)
         tg.start_soon(self._forever, "owner_channel", self._poller_step)
         tg.start_soon(self._forever, "channel_probe", self._probe_step)
+
+    async def _site_notice_step(self) -> float:
+        """Tell the owner once when a watched site signed them out (AD-42): "Sign in to <name>
+        again". The intent key makes a restart or a second pass a no-op; the site is marked told
+        only when the notice was handed to the channel."""
+        watched, channel = self.browser_sites, self._channel
+        if watched is None or channel is None:
+            return SITE_NOTICE_CHECK_S
+        ctx, adapter, store = self._ctx, channel.adapter, self.store
+
+        def tell() -> None:
+            for site in watched.unnotified_sign_outs(ctx):
+                if send_hold(adapter) is not None:
+                    return
+                now = self._clock.now()
+                payload = notify_owner_payload(
+                    ctx.owner_id,
+                    target=adapter.chat_id,
+                    text=SIGN_IN_AGAIN.format(name=site.name),
+                )
+                last = "" if site.last_read_at is None else site.last_read_at.isoformat()
+                proposed = ActionService(store).propose(
+                    ctx,
+                    payload,
+                    intent_key=stable_key("site_signed_out", site.site_id, last),
+                    now=now,
+                    target_connection_id=ConnectionId(adapter.connection_id),
+                )
+                if proposed.state is ActionState.READY:
+                    sent = Outbox(store).dispatch(ctx, proposed.proposal.action_id, adapter, now)
+                    if sent.outcome is DispatchOutcome.KNOWN_NOT_SENT:
+                        continue
+                watched.mark_notified(ctx, site.site_id)
+
+        await self._parts.blocking(tell)
+        self.health.ok("site_notices")
+        return SITE_NOTICE_CHECK_S
 
     async def _probe_step(self) -> float:
         """Ask a held channel whether it is back (`getMe`), in a worker thread, on its own task so
@@ -1801,14 +1857,16 @@ class Supervisor:
         """The app's desktop-only setup routes (AD-40): the CLI's service functions over this
         supervisor's store, secret store and confirmation desk."""
         from pa.appserver.setup import setup_deps
+        from pa.appserver.setup_browser import BrowserSetup
         from pa.ops.app_setup import AppSetup
         from pa.ops.paths import default_env_path
 
         s = self._settings
+        ctx = issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode)
         ports = AppSetup(
             settings=s,
             store=self.store,
-            ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
+            ctx=ctx,
             clock=self._clock,
             secrets=secrets,
             env_path=default_env_path(),
@@ -1816,7 +1874,9 @@ class Supervisor:
             desk=self._desk,
             restarter=self.request_restart,
         )
-        return setup_deps(ports, self._clock)
+        watched = self.browser_sites
+        browser = None if watched is None else BrowserSetup(watched, ctx)
+        return setup_deps(ports, self._clock, browser)
 
     def _lan_report(self, detail: str | None) -> None:
         if detail is None:
@@ -3396,6 +3456,7 @@ class Supervisor:
                 owner_entity=entity if entity is not None else EntityId("no_owner_entity_yet"),
                 blocking=self._parts.blocking,
                 sites=self._sites,
+                browser_sites=self.browser_sites,
             )
             self._chat_agents[key] = agent
         return agent

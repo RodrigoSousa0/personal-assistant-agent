@@ -29,15 +29,16 @@ from playwright.async_api import Error, Frame, Locator, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from pydantic import ValidationError
 
-from pa.browser.driver import FixtureBrowser, SiteResponder
+from pa.browser.driver import NAVIGATION_BLOCKED, FixtureBrowser, SiteResponder, asks_to_sign_in
 from pa.core.clock import Clock
 from pa.core.ids import new_id
-from pa.core.models import FlightOption, FlightSearch, TrustedContext
+from pa.core.models import FlightOption, FlightSearch, LehoItem, TrustedContext
 from pa.core.results import ErrorCategory, Failure, PaError
 from pa.workflows import locators
 from pa.workflows.locators import Resolution
 from pa.workflows.model import (
     FLIGHT_FIELDS,
+    LEHO_FIELDS,
     MAX_RECORDS,
     MAX_STEPS,
     MAX_TEXT,
@@ -52,6 +53,7 @@ from pa.workflows.model import (
     GotoStep,
     Postcondition,
     SelectStep,
+    SiteStop,
     Step,
     StepOutcome,
     StopBeforeEffectStep,
@@ -62,6 +64,7 @@ from pa.workflows.model import (
     WorkflowRunResult,
     WorkflowStop,
     build_flight_option,
+    build_leho_item,
     build_url,
     input_values,
     path_allowed,
@@ -79,6 +82,18 @@ _GOTO_TIMEOUT_MS = 5000
 # warm-up would be a second way to navigate outside `build_url`.
 _FIRST_GOTO_TIMEOUT_MS = 10000
 _FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]*")
+
+
+class SiteStopped(PaError):
+    """A `source_unavailable` failure with its site reason (AD-42), so a watched site can tell
+    "sign in again" from "the page changed" without reading a message."""
+
+    def __init__(self, reason: SiteStop, message: str) -> None:
+        super().__init__(ErrorCategory.SOURCE_UNAVAILABLE, message)
+        self.reason = reason
+
+
+_SIGNED_OUT = "the site asks for a sign-in"
 
 
 class NavFailure(StrEnum):
@@ -183,10 +198,12 @@ class _Run:
     def __init__(self) -> None:
         self.outcomes: list[StepOutcome] = []
         self.records: list[FlightOption] = []
+        self.items: list[LehoItem] = []
         self.dropped = 0
         self.dropped_fields: set[str] = set()
         self.effect: EffectKind | None = None
         self.rung_hits = [0] * RUNG_COUNT
+        self.reason: SiteStop | None = None
         self.drift: list[int] = []
         # Step position -> (accessibility region, fingerprint state), for honing (D5.6c). Kept
         # apart from the outcomes, which hold no page text.
@@ -208,7 +225,7 @@ class WorkflowInterpreter:
         search: FlightSearch,
         *,
         browser: FixtureBrowser,
-        site: SiteResponder,
+        site: SiteResponder | None = None,
     ) -> WorkflowRunResult:
         """Replay the owner's approved workflow. Refusals before a browser opens are raised;
         everything after is returned as a typed, recorded result."""
@@ -238,6 +255,8 @@ class WorkflowInterpreter:
                     )
         except PaError as exc:
             failure = exc.failure
+            if isinstance(exc, SiteStopped):
+                run.reason = exc.reason
         if timed_out:
             await browser.close()
         elapsed = int((time.perf_counter() - began) * 1000)
@@ -357,6 +376,9 @@ class WorkflowInterpreter:
                     raise PaError(ErrorCategory.INVALID_INPUT, "unresolved use step")
             if isinstance(step, GotoStep | ClickStep | FillStep | SelectStep):
                 await self._settle(page, browser)
+                # Before the boundary and location checks: a sign-in page is a stop, not a breach.
+                if await asks_to_sign_in(page, browser.sign_in_paths):
+                    raise SiteStopped(SiteStop.SIGNED_OUT, _SIGNED_OUT)
             self._check_boundary(browser, workflow)
             self._check_location(page, workflow)
         except PaError as exc:
@@ -466,7 +488,7 @@ class WorkflowInterpreter:
         action targets and postconditions, never a result list (that is data, not a target)."""
         if found.locator is None or found.rung is None:
             hint = "ambiguous match" if found.ambiguous else "no locator matched"
-            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, f"every rung failed: {hint}")
+            raise SiteStopped(SiteStop.LAYOUT_CHANGED, f"every rung failed: {hint}")
         seen = await locators.observe(
             found.locator, structural=structural, timeout_ms=browser.step_timeout_ms
         )
@@ -525,18 +547,29 @@ class WorkflowInterpreter:
         for index in range(total):
             raw, used = await read_row(rows.nth(index), step.fields, browser.step_timeout_ms)
             worst = max(worst, used)
+            built: FlightOption | LehoItem
             try:
-                record = build_flight_option(raw, observed_at=self._clock.now(), page_url=page.url)
+                if step.record_type == "LehoItem":
+                    built = build_leho_item(raw)
+                else:
+                    built = build_flight_option(
+                        raw, observed_at=self._clock.now(), page_url=page.url
+                    )
             except (ValueError, ValidationError, ArithmeticError) as exc:
                 run.dropped += 1
                 run.dropped_fields.update(_bad_fields(exc))
                 continue
-            if record.offer_id in seen:
+            leho = isinstance(built, LehoItem)
+            key = built.item_id if isinstance(built, LehoItem) else built.offer_id
+            if key in seen:
                 run.dropped += 1
-                run.dropped_fields.add("offer_id")
+                run.dropped_fields.add("item_id" if leho else "offer_id")
                 continue
-            seen.add(record.offer_id)
-            run.records.append(record)
+            seen.add(key)
+            if isinstance(built, LehoItem):
+                run.items.append(built)
+            else:
+                run.records.append(built)
         return outcome.model_copy(update={"rung": worst})
 
     # --- boundaries ---------------------------------------------------------------------------
@@ -548,6 +581,10 @@ class WorkflowInterpreter:
 
     @staticmethod
     def _check_boundary(browser: FixtureBrowser, workflow: Workflow) -> None:
+        if NAVIGATION_BLOCKED in browser.boundary_events:
+            # Only a live session records it: the site sent the reader to another host (its
+            # sign-in provider). Nothing was read from there; the owner signs in again.
+            raise SiteStopped(SiteStop.SIGNED_OUT, _SIGNED_OUT)
         if browser.boundary_events:
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED,
@@ -599,7 +636,9 @@ class WorkflowInterpreter:
                 "stop": stop,
                 "effect_kind": None if failed else run.effect,
                 "failure": failure,
+                "stop_reason": run.reason if failed else None,
                 "records": () if failed else tuple(run.records),
+                "items": () if failed else tuple(run.items),
                 "records_dropped": run.dropped,
                 "dropped_fields": tuple(sorted(run.dropped_fields)),
                 "steps": tuple(run.outcomes),
@@ -678,4 +717,5 @@ def _bad_fields(exc: Exception) -> set[str]:
         match = _FIELD_NAME.match(str(exc))
         names = {match.group(0)} if match else set()
     # Money reports its own member names; the page field behind them is the price.
-    return {"price_minor" if name == "amount_minor" else name for name in names} & FLIGHT_FIELDS
+    known = FLIGHT_FIELDS | LEHO_FIELDS
+    return {"price_minor" if name == "amount_minor" else name for name in names} & known
