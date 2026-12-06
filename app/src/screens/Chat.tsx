@@ -14,7 +14,7 @@ import { lookup } from "@/lib/lookup"
 import { unreachableKey } from "@/lib/reach"
 import { budgetLine } from "@/lib/proof"
 import { hrefFor } from "@/lib/route"
-import { MAX_LINE, refusedLine, useChat } from "@/state/chat"
+import { MAX_LINE, refusedLine, useChat, type LocalEntry } from "@/state/chat"
 import { useFeatures } from "@/state/features"
 
 const toolKeys: Record<string, Key> = {
@@ -143,6 +143,32 @@ function Reply({ turn }: { turn: Turn }) {
   )
 }
 
+/** A command typed in the composer and the router's reply. Once the held change it made is decided
+ * or expired, its card leaves the list; the line saying so stays. */
+function LocalReply({ entry }: { entry: LocalEntry }) {
+  const { t } = useI18n()
+  const { confirmations } = useApp()
+  const held = entry.heldId ? confirmations.data?.items.find((i) => i.id === entry.heldId) : undefined
+  return (
+    <div className="hy-stack gap-3" data-testid="local-entry">
+      <div className="jc-bubble break-words whitespace-pre-wrap">
+        <bdi>{entry.text}</bdi>
+      </div>
+      <div className="jc-answer">
+        <span className="hy-msg__mark grid place-items-center" aria-hidden="true">
+          J
+        </span>
+        <div className="hy-stack min-w-0 gap-3">
+          <p className={`break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
+            <bdi>{entry.heldId && !held && confirmations.data ? t("refAlreadyDecided") : entry.reply}</bdi>
+          </p>
+          {held ? <ConfirmationCard item={held} /> : null}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function Asked({ turn }: { turn: Turn }) {
   const { t, language, zone } = useI18n()
   return (
@@ -206,6 +232,9 @@ export function ChatScreen() {
   }, [chat, chat.focusRequested, on])
 
   const turns = merge([earlier?.turns ?? [], page.data?.turns ?? [], chat.turns])
+  // Commands and questions in the order the owner sent them.
+  const when = (item: Turn | LocalEntry) => ("turn_id" in item ? item.asked_at : item.at)
+  const thread = [...turns, ...chat.local].sort((a, b) => when(a).localeCompare(when(b)))
   const more = earlier ? earlier.more : (page.data?.more ?? false)
 
   const showEarlier = async () => {
@@ -280,33 +309,16 @@ export function ChatScreen() {
               {turns.length === 0 && page.status === "ready" && chat.local.length === 0 ? (
                 <p className="hy-secondary text-center">{t("chatEmpty")}</p>
               ) : null}
-              {turns.map((turn) => (
-                <div key={turn.turn_id} className="hy-stack gap-3" data-testid="turn" data-turn={turn.turn_id}>
-                  <Asked turn={turn} />
-                  <Reply turn={turn} />
-                </div>
-              ))}
-              {chat.local.map((entry) => {
-                const held = entry.heldId ? confirmations.data?.items.find((i) => i.id === entry.heldId) : undefined
-                return (
-                  <div key={entry.id} className="hy-stack gap-3" data-testid="local-entry">
-                    <div className="jc-bubble break-words whitespace-pre-wrap">
-                      <bdi>{entry.text}</bdi>
-                    </div>
-                    <div className="jc-answer">
-                      <span className="hy-msg__mark grid place-items-center" aria-hidden="true">
-                        J
-                      </span>
-                      <div className="hy-stack min-w-0 gap-3">
-                        <p className={`break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
-                          <bdi>{entry.reply}</bdi>
-                        </p>
-                        {held ? <ConfirmationCard item={held} /> : null}
-                      </div>
-                    </div>
+              {thread.map((item) =>
+                "turn_id" in item ? (
+                  <div key={item.turn_id} className="hy-stack gap-3" data-testid="turn" data-turn={item.turn_id}>
+                    <Asked turn={item} />
+                    <Reply turn={item} />
                   </div>
-                )
-              })}
+                ) : (
+                  <LocalReply key={item.id} entry={item} />
+                ),
+              )}
             </>
           )}
         </div>

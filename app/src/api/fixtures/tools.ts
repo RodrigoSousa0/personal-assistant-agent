@@ -1,4 +1,4 @@
-import type { ChatAnswer } from "../types"
+import type { ChatAnswer, Turn } from "../types"
 
 // APP-7a fixtures: what the router answers to the Tools and Sources command lines, in the words of
 // its own text replies (tools_text.py, bare_commands.py). Every name is invented.
@@ -25,6 +25,12 @@ export const heldAnswer: ChatAnswer = {
 const HELD = [/^\/skills enable /, /^\/skills learning on$/, /^\/sites (add|remove|refresh)/, /^\/sources include-sender /]
 
 const lists: Record<string, string> = {
+  // The router's fixed replies (conversation_text.py, bare_commands.py): a command that is not a
+  // task verb must not answer with the task fixture's "Done: Pay the electricity bill.".
+  "/new": "Started a new conversation. I still remember what you told me before.",
+  "/stop": "Nothing is running.",
+  "/help": "Ask me anything, or send /tasks, /memory, /new or /stop.",
+  "/memory": "Memory: 4 notes. Open the Memory page to read them.",
   "/workflows": "Workflows John learned:\nweekly-digest · reads · on\nbook-gym · changes · off",
   "/workflows all": "Workflows John learned:\nweekly-digest · reads · on\nbook-gym · changes · off\nold-trip · reads · archived",
   "/sites": "Trusted sites:\nexample.org · read 2 days ago\ntransit.example.net · never read",
@@ -41,4 +47,31 @@ export function toolAnswer(text: string): ChatAnswer | null {
   if (list !== undefined) return reply(list)
   if (/^\/(skills|workflows|mcp|sources|pause|resume|sites)\b/.test(text)) return reply("Done.")
   return null
+}
+
+/** Questions the fixture server took, by turn id: each send is its own turn, so it shows up in the
+ * thread (one fixed `turn_216` for every send hid the second behind the first). */
+const asked = new Map<string, { question: string; at: string }>()
+
+export function fixtureQuestion(question: string): ChatAnswer {
+  const turn_id = `turn_${300 + asked.size}`
+  asked.set(turn_id, { question, at: new Date().toISOString() })
+  return { schema: 1, kind: "question", turn_id, state: "queued", repeated: false, poll_after_ms: 600 }
+}
+
+/** The turn behind `fixtureQuestion`, answered on first read, or null for any other id. */
+export function fixtureTurn(turnId: string): Turn | null {
+  const found = asked.get(turnId)
+  if (!found) return null
+  return {
+    turn_id: turnId,
+    interface: "app",
+    asked_at: found.at,
+    question: found.question,
+    state: "answered",
+    category: null,
+    reply: { at: found.at, text: "Sample answer: the fixture server has no model.", citations: [] },
+    activity: null,
+    poll_after_ms: null,
+  }
 }

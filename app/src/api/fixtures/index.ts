@@ -494,7 +494,7 @@ import {
 } from "./ad38"
 import { DEVICE_KEY, readDevice, writeDevice } from "../device"
 import { buildSeed, type Seed } from "./seed"
-import { toolAnswer } from "./tools"
+import { fixtureQuestion, fixtureTurn, toolAnswer } from "./tools"
 import { setupHeld, setupProvider, setupRoute } from "./setup"
 
 export { resetSetupFixtures, setupHeld } from "./setup"
@@ -574,6 +574,8 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
       return ok({ ...me, provider: setupProvider(), origin: phoneMode() ? "lan" : me.origin, features: ["chat", "commands", "confirmations", "approvals"] })
     }
     if (clean === "/chat/turns") return ok(turnsPage)
+    const sent = fixtureTurn(clean.replace("/chat/turns/", ""))
+    if (sent) return ok(sent)
     if (/^\/chat\/turns\/turn_216$/.test(clean)) return ok({ ...turnAnswered, turn_id: "turn_216", question: "What is on tomorrow?" })
     const seed = seeded()
     if (clean === "/confirmations") return { status: 200, body: { ...seed.confirmations, items: [...seed.confirmations.items, ...setupHeld] } }
@@ -607,7 +609,8 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
   if (method === "POST") {
     if (clean === "/chat/messages") {
       const text = (body as { text?: string } | null)?.text ?? ""
-      return ok(toolAnswer(text) ?? (text.startsWith("/") ? answers.command : answers.question))
+      const task = /^\/(done|accept|dismiss|snooze|memory (forget|pin|unpin))/.test(text)
+      return ok(toolAnswer(text) ?? (task ? answers.command : text.startsWith("/") ? { ...answers.command, reply: "Done." } : fixtureQuestion(text)))
     }
     if (clean.endsWith("/code")) return ok(codeAnswer)
     if (clean.startsWith("/approvals/")) return ok({ schema: 1, action_id: "act_demo01", state: "ready", repeated: false, reply: "Approved." })
