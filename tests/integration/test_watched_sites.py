@@ -136,6 +136,24 @@ async def test_a_changed_deadline_revises_the_same_obligation(world: World) -> N
 
 
 @pytest.mark.anyio
+async def test_a_deadline_moved_back_to_its_first_date_revises_again(world: World) -> None:
+    await world.read(done(T0, item("a101", "2026-11-03T12:00:00+01:00")))
+    await world.read(done(T0, item("a101", "2026-11-05T12:00:00+01:00")))
+    await world.read(done(T0, item("a101", "2026-11-03T12:00:00+01:00")))
+
+    [(_, _, due)] = world.obligations()
+    assert "2026-11-03T11:00:00" in due
+
+
+@pytest.mark.anyio
+async def test_a_read_with_an_unusable_row_tombstones_nothing(world: World) -> None:
+    await world.read(done(T0, item("a101", "2026-11-03T12:00:00+01:00")))
+    await world.read(done(T0).model_copy(update={"records_dropped": 1}))
+
+    assert world.count("SELECT count(*) FROM source_events WHERE event_kind = 'delete'") == 0
+
+
+@pytest.mark.anyio
 async def test_an_unchanged_read_publishes_nothing_and_reaches_no_model(world: World) -> None:
     await world.read(done(T0, item("a101", "2026-11-03T12:00:00+01:00")))
     events = world.count("SELECT count(*) FROM source_events")

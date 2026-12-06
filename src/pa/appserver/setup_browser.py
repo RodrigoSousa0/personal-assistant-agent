@@ -110,6 +110,7 @@ def browser_routes(deps: SetupDeps, gate: SetupGate, *, confirmable: bool) -> li
         assets = body.get("asset_hosts", [])
         if (
             not isinstance(name, str)
+            or not name.isprintable()
             or not isinstance(host, str)
             or family != COURSE_DEADLINES
             or not isinstance(assets, list)

@@ -179,12 +179,14 @@ class JobRepository:
             return "retraction", ROUTE_REASON_DELETE
         if kind == EventKind.CALENDAR_CHANGE.value:
             return "calendar", None  # the reason is the projection's outcome, set by the caller
+        if event["provider"] == SITE_PROVIDER:
+            # Before the unchanged gate: a deadline moved back to an earlier date has the content
+            # of an older revision but must still revise the obligation (the projection compares).
+            return "skipped", ROUTE_REASON_SITE  # replaced by the projection's outcome
         if kind in _TRIAGE_KINDS and event["retracted"]:
             return "skipped", ROUTE_REASON_RETRACTED
         if kind in _TRIAGE_KINDS and event["unchanged"]:
             return "skipped", ROUTE_REASON_UNCHANGED
-        if event["provider"] == SITE_PROVIDER:
-            return "skipped", ROUTE_REASON_SITE  # replaced by the projection's outcome
         return "triage", None
 
     @staticmethod

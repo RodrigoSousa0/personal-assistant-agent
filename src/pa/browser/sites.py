@@ -463,7 +463,9 @@ class SiteAdapter:
             # so A -> B -> A is a new revision instead of a duplicate of the first A.
             revision = digest if provider_id not in heads else f"{digest}@{stamp}"
             staged.append(self._stage(batch, provider_id, revision, EventKind.EMAIL, body, at))
-        for provider_id, head in sorted(heads.items()):
+        # A row the read could not use may still be on the page: no tombstones from such a read.
+        gone = {} if result.records_dropped else heads
+        for provider_id, head in sorted(gone.items()):
             if head is not None and provider_id not in seen:
                 staged.append(
                     self._stage(
