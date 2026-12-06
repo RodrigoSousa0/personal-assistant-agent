@@ -92,6 +92,12 @@ _RESERVED = frozenset(
 )
 
 
+def _without_text(payload: ActionPayload) -> ActionPayload:
+    """A notice without its wording: what the voice may change and nothing else."""
+    kept = {k: v for k, v in payload.arguments.items() if k not in {"text", "format"}}
+    return payload.model_copy(update={"arguments": kept})
+
+
 def new_nonce() -> str:
     """A one-use approval nonce that never starts with "-".
 
@@ -338,6 +344,7 @@ class ActionService:
         `task_ref` is the task a notice is about, for a tap or a reply to find; it defaults to the
         obligation the payload names and, unlike that pin, never cancels the notice."""
         spec = self._check_payload(ctx, payload)
+        payload = self._voiced(ctx, payload, intent_key)
         origin = default_origin(spec) if origin is None else origin
         if origin is ProposalOrigin.OWNER_CHAT and ctx.channel not in _OWNER_CHAT_CHANNELS:
             raise PaError(
@@ -762,6 +769,43 @@ class ActionService:
         return None if row is None else action_from_row(row)
 
     # --- checks -----------------------------------------------------------------------------
+
+    def _voiced(
+        self, ctx: TrustedContext, payload: ActionPayload, intent_key: str
+    ) -> ActionPayload:
+        """An owner notice in the voice's words (D4.18), decided here, before the store and the
+        claim, so the hash covers the text that is sent and no model runs after a claim.
+
+        The rewrite differs on every call, so when this notice is already stored in its spoken
+        form the stored payload is reused (a replay links to it instead of conflicting with its
+        own earlier wording). A stored notice with other content, or with its text erased, is
+        left to the usual checks, and the payload goes in as code wrote it. A rewrite the gateway
+        would refuse falls back to the code text."""
+        voice = self._store.notice_voice
+        speak = None if voice is None else voice(payload)
+        if speak is None:
+            return payload
+        try:
+            key = logical_effect_key(payload, intent_key)
+        except ValueError:
+            return payload  # `propose` refuses it with its typed error
+        with self._store.db.reader() as conn:
+            stored = conn.execute(
+                "SELECT payload_json FROM actions WHERE owner_id = ? AND logical_effect_key = ?"
+                " AND effect_occurrence = 1 AND payload_json IS NOT NULL ORDER BY rowid DESC"
+                " LIMIT 1",
+                (ctx.owner_id, key),
+            ).fetchone()
+        if stored is not None:
+            earlier = ActionPayload.model_validate_json(stored["payload_json"])
+            return earlier if _without_text(earlier) == _without_text(payload) else payload
+        spoken = speak()  # outside any transaction: it may wait for the model
+        try:
+            spoken = ActionPayload.model_validate(spoken.model_dump())
+            self._check_payload(ctx, spoken)
+        except (ValueError, PaError):
+            return payload
+        return spoken
 
     @staticmethod
     def _check_payload(ctx: TrustedContext, payload: ActionPayload) -> CapabilitySpec:

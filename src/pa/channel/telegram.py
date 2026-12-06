@@ -106,7 +106,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, TypeGuard, runtime_checkable
 
@@ -131,7 +130,7 @@ from pa.channel.commands import (
 )
 from pa.channel.inbound import DEFAULT_ASK_PER_HOUR, LoopResult, OwnerChannelLoop
 from pa.channel.new_task_notices import NEW_TASK_TEMPLATE
-from pa.channel.notifications import FOLLOW_UP_TEMPLATE, MAX_ATTEMPTS
+from pa.channel.notifications import FOLLOW_UP_TEMPLATE
 from pa.channel.owner_router import (
     DurableSeenMessages,
     OwnerChannelConfig,
@@ -268,7 +267,6 @@ COOLDOWN_DEFAULT_S = 5  # when a 429 names no wait
 BLOCKED_NOTE = "John AI's bot is blocked in Telegram; unblock it there, then send any message"
 HOLD_COOLING = "Telegram asked John AI to slow down; nothing is sent until the wait is over"
 HOLD_BLOCKED = "the owner chat blocked the bot; nothing is sent until the owner writes again"
-HOLD_VOICE = "the model that writes John AI's messages is not answering; the notice waits"
 HOLD_OFFLINE = "Telegram cannot be reached; messages wait until the connection is back"
 HOLD_STOPPED = "Telegram rejected the bot token; messages wait until it is replaced"
 # Notices the voice never rewrites (D4.18): the chat agent's own answer, and the requests whose
@@ -291,6 +289,8 @@ TYPING_TIMEOUT_S = 5.0  # a typing bubble is not worth a long wait
 TYPING_MAX_REJECTIONS = 3  # consecutive 4xx answers (token, block, chat) before typing stops
 MAX_KEPT_RESULTS = 100
 REPLY_TEMPLATE = "owner_reply"  # the loop's template; only these replies are minimised
+# The templates `execute` cuts down in minimal mode (`/memory` asks, D11.12).
+_MINIMISED = frozenset({REPLY_TEMPLATE, PREPARED_TEMPLATE, NEW_TASK_TEMPLATE, FOLLOW_UP_TEMPLATE})
 
 _SEND_NOT_STARTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _LOG = logging.getLogger(__name__)
@@ -1740,9 +1740,6 @@ class TelegramOwnerChannel:
         self._retired = False  # the paired chat was replaced: this adapter never sends again
         self._probing = False  # single flight: one probe at a time, never inside `hold_reason`
         self._voice: Voice | None = None
-        # The claimed action's attempt number, read from its row (never counted in memory, so a
-        # restart cannot cost a notice). `build_telegram_channel` wires it.
-        self._attempt_of: Callable[[str], int] | None = None
         self.voice_written = 0
         self.voice_fallbacks = 0  # notices sent as code wrote them after every draft failed
 
@@ -1879,48 +1876,54 @@ class TelegramOwnerChannel:
                 self._probing = False
         return True
 
-    def set_attempt_reader(self, reader: Callable[[str], int] | None) -> None:
-        """How `execute` learns which attempt it is (the claimed action's `attempts`)."""
-        self._attempt_of = reader
-
-    def _on_last_attempt(self, correlation: str) -> bool:
-        """Whether this send is the last the outbox will make. When the number cannot be read the
-        answer is yes: a notice goes out in code text rather than being lost."""
-        reader = self._attempt_of
-        if reader is None:
-            return False
-        try:
-            return reader(correlation) >= MAX_ATTEMPTS
-        except Exception:  # a failed read must never cost the owner a notice
-            return True
-
     def set_voice(self, voice: Voice | None) -> None:
-        """Have notices said in the model's own words before they are sent (D4.18). `pa run`
+        """Have notices said in the model's own words before they are stored (D4.18). `pa run`
         sets it when `PA_VOICE=model`; without it every notice goes out as code wrote it."""
         self._voice = voice
 
-    def _spoken(self, outgoing: str, template: object, correlation: str) -> str | None:
-        """The notice in the model's words, or None to send it as it is (no voice, an exempt
-        template, or the counted last resort after every draft failed the check). While the model
-        cannot be reached a send that is not the last stays `known_not_sent` and is tried again;
-        the one that would use the last attempt goes out as code wrote it, so a silent model
-        never makes a notice fail. Nothing here is a hold: exempt templates never wait for it."""
+    def voice_for(self, payload: ActionPayload) -> Callable[[], ActionPayload] | None:
+        """How to say this notice in the model's words, or None when it goes out as code wrote it
+        (no voice, an exempt template, another chat, or a minimised template in minimal mode).
+
+        The gateway calls it before the notice is proposed (`Store.notice_voice`), never after
+        the dispatch claim: the rewritten text is what is stored, hashed and sent, so a slow or
+        silent model can only delay a proposal, never strand a claimed send. When the model is
+        silent or its draft fails the check, the code text is used, counted."""
         voice = self._voice
-        if voice is None or template in VOICE_EXEMPT:
+        template = payload.arguments.get("template")
+        text = payload.arguments.get("text")
+        if (
+            voice is None
+            or template in VOICE_EXEMPT
+            or payload.capability is not CapabilityId.NOTIFY_OWNER
+            or payload.target != self.chat_id
+            or not isinstance(text, str)
+            or not text
+        ):
             return None
-        spoken, unavailable = voice(outgoing, template if isinstance(template, str) else "notice")
-        if spoken is not None and spoken.strip():
-            self.voice_written += 1
-            return fit_message(spoken)
-        if unavailable:
-            if self._on_last_attempt(correlation):
-                self.voice_fallbacks += 1
-                _LOG.warning("owner channel: a notice was sent as code wrote it (model silent)")
-                return None
-            raise KnownNotSent(HOLD_VOICE)
-        self.voice_fallbacks += 1
-        _LOG.warning("owner channel: a notice was sent as code wrote it (no usable draft)")
-        return None
+        if self._minimal and template in _MINIMISED:
+            # `execute` cuts these down to code-only lines; a rewrite of the full text could move
+            # the dropped words (a task title) into the part that is kept.
+            return None
+
+        def speak() -> ActionPayload:
+            spoken, unavailable = voice(
+                fit_message(text), template if isinstance(template, str) else "notice"
+            )
+            if spoken is not None and spoken.strip():
+                arguments = {k: v for k, v in payload.arguments.items() if k != "format"}
+                # The spans were made for the text code wrote; a rewrite is sent plain.
+                arguments["text"] = fit_message(spoken)
+                self.voice_written += 1
+                return payload.model_copy(update={"arguments": arguments})
+            self.voice_fallbacks += 1
+            _LOG.warning(
+                "owner channel: a notice was sent as code wrote it (%s)",
+                "model silent" if unavailable else "no usable draft",
+            )
+            return payload
+
+        return speak
 
     def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
         text = payload.arguments.get("text")
@@ -1964,10 +1967,6 @@ class TelegramOwnerChannel:
             buttons = buttons_of(payload)
         except PaError:
             raise KnownNotSent("the notice buttons are not well formed") from None
-        spoken = self._spoken(outgoing, payload.arguments.get("template"), correlation)
-        if spoken is not None:
-            # The spans were made for the text code wrote; a rewrite is sent plain.
-            outgoing, entities = spoken, None
         try:
             sent = self._client.send_message(
                 self._binding.chat_id, outgoing, entities=entities, buttons=buttons
@@ -2421,15 +2420,6 @@ def tools_service(
     )
 
 
-def _attempts_of(store: Store, owner: OwnerId, action_id: str) -> int:
-    """The attempt number the outbox claimed for this action, from its row."""
-    with store.db.reader() as conn:
-        row = conn.execute(
-            "SELECT attempts FROM actions WHERE owner_id = ? AND action_id = ?", (owner, action_id)
-        ).fetchone()
-    return 0 if row is None else int(row["attempts"])
-
-
 def build_telegram_channel(
     store: Store,
     *,
@@ -2482,7 +2472,6 @@ def build_telegram_channel(
     adapter = TelegramOwnerChannel(
         client, binding, connection_id, env.clock, minimal_replies=minimal_replies
     )
-    adapter.set_attempt_reader(partial(_attempts_of, store, owner))
     router = OwnerRouter(
         config,
         # A new owner message (not a redelivery) ends a blocked-bot hold, before its reply.

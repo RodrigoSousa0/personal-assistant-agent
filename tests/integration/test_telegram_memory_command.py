@@ -6,9 +6,11 @@ per piece, a pointer in minimal mode. Synthetic data only."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 
 import pa.agents.voice as voice
@@ -25,7 +27,14 @@ from pa.memory.notes import Note, NoteKind, NoteSource, OwnerNotes
 from pa.ops.deletion_manifest import open_deletion_manifest
 from tests.integration.d6_support import OWNER
 from tests.integration.memory_view_support import echoing, scripted
-from tests.integration.telegram_support import OTHER_USER_ID, memory_secrets, message, user
+from tests.integration.telegram_support import (
+    OTHER_USER_ID,
+    failure,
+    memory_secrets,
+    message,
+    ok,
+    user,
+)
 from tests.integration.test_telegram_loop import Rig, build_rig, owner_ctx
 
 STATED = NoteSource.OWNER_STATED
@@ -304,22 +313,17 @@ def cancelled_redacted(r: Rig) -> int:
         )
 
 
-@pytest.mark.parametrize("hold", ["voice", "flood_wait"])
 def test_a_held_piece_keeps_no_note_text_and_a_later_forget_leaves_no_trace(
-    rig: Rig, tmp_path: Path, hold: str
+    rig: Rig, tmp_path: Path
 ) -> None:
     rig.w.store.deletion_manifest = open_deletion_manifest(tmp_path / "m.jsonl", memory_secrets())
     note = stated(rig, SECRET_TEXT)
-    if hold == "voice":
-        rig.adapter.set_voice(lambda text, kind: (None, True))  # the model cannot be reached
-    else:
-        # A flood wait: the channel holds every send until it is over.
-        rig.adapter._cooldown_until = rig.w.clock.monotonic() + 10_000  # pyright: ignore[reportPrivateUsage]
+    # A flood wait: the channel holds every send until it is over.
+    rig.adapter._cooldown_until = rig.w.clock.monotonic() + 10_000  # pyright: ignore[reportPrivateUsage]
     assert ask(rig, 1, "/memory") == []  # nothing was sent
     assert stored_text_rows(rig, SECRET_TEXT) == 0  # the held piece was cancelled and redacted
     assert cancelled_redacted(rig) >= 1
     # The owner forgets the note later: no copy of it is left in the action ledger.
-    rig.adapter.set_voice(None)
     rig.adapter._cooldown_until = 0.0  # pyright: ignore[reportPrivateUsage]
     ask(rig, 2, f"/memory forget {short_id(note.note_id)}")
     ask(rig, 3, f"/memory forget {short_id(note.note_id)} confirm")
@@ -343,14 +347,15 @@ def test_the_pieces_are_counted_against_the_cap_before_the_first_is_sent(rig: Ri
 
 def test_a_list_that_stops_midway_says_so_in_one_fixed_line(rig: Rig) -> None:
     notes = long_world(rig)
-    calls: list[str] = []
 
-    def voice_for(text: str, kind: str) -> tuple[str | None, bool]:
-        calls.append(kind)
-        held = kind == "memory" and calls.count("memory") == 2  # the second piece is held
-        return (None, held)
+    def first_sent(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        rig.fake.sent.append(body)
+        chat = {"id": body["chat_id"], "type": "private"}
+        return ok({"message_id": 1, "chat": chat, "date": 1, "text": body["text"]})
 
-    rig.adapter.set_voice(voice_for)
+    # Telegram takes the first piece and refuses the second (nothing sent).
+    rig.fake.script["sendMessage"] = [first_sent, lambda _r: failure(400, "Bad Request")]
     texts = ask(rig, 1, "/memory")
     assert texts[-1] == MEMORY_CUT_SHORT and len(texts) == 2  # the first piece, then the line
     assert f"#{short_id(notes[8].note_id)}" in texts[0]  # the profile comes first

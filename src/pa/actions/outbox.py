@@ -26,6 +26,8 @@ it into `unknown` at the next start.
 from __future__ import annotations
 
 import sqlite3
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -64,9 +66,15 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, Failure, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
+from pa.db.writer import DatabaseBusy
 from pa.ops.recovery import approval_expired_by_recovery, connection_hold_refusal, hold_refusal
 
 CONNECTION_UNAVAILABLE = "connection_unavailable"  # `actions.cancel_reason`, migration 020
+# The settle after a provider call is retried this many times while the database is busy, waiting
+# `SETTLE_BACKOFF_S` times the try number in between. Database only: the provider is not asked
+# again. Without it a send that went out stays `dispatching` and becomes `unknown` at restart.
+SETTLE_TRIES = 4
+SETTLE_BACKOFF_S = 0.25
 
 _FAILURE_CATEGORY = {
     DispatchOutcome.KNOWN_NOT_SENT: ErrorCategory.KNOWN_NOT_SENT,
@@ -315,6 +323,15 @@ class Outbox:
 
     # --- settle -----------------------------------------------------------------------------
 
+    def _settle[T](self, write: Callable[[], T]) -> T:
+        """Run one settle transaction, again after a short wait while the database is busy."""
+        for attempt in range(1, SETTLE_TRIES):
+            try:
+                return write()
+            except DatabaseBusy:
+                time.sleep(SETTLE_BACKOFF_S * attempt)
+        return write()
+
     def _settle_failure(
         self,
         claim: _Claim,
@@ -333,6 +350,18 @@ class Outbox:
             message = "the event is already gone; nothing was changed"
         else:
             message = "the provider refused the request; nothing was sent"
+        self._settle(lambda: self._write_failure(claim, outcome, category, now))
+        return DispatchResult(
+            action_id=claim.action.action_id,
+            attempt=claim.attempt,
+            outcome=outcome,
+            failure=Failure(category=category, message=message),
+            observed_at=now,
+        )
+
+    def _write_failure(
+        self, claim: _Claim, outcome: DispatchOutcome, category: ErrorCategory, now: datetime
+    ) -> None:
         with self._store.writer.transaction() as conn:
             _finish_attempt(conn, claim, outcome.value, None, category.value, now)
             memory_piece = claim.payload.arguments.get("template") == MEMORY_TEMPLATE
@@ -353,15 +382,13 @@ class Outbox:
             ):
                 # A delete is never retried, so a refused one keeps no text either.
                 _forget_approval_nonce(conn, claim.action, claim.payload)
-        return DispatchResult(
-            action_id=claim.action.action_id,
-            attempt=claim.attempt,
-            outcome=outcome,
-            failure=Failure(category=category, message=message),
-            observed_at=now,
-        )
 
     def _settle_confirmed(
+        self, claim: _Claim, ack: AdapterAck, receipt: ActionReceipt | None, now: datetime
+    ) -> PaError | None:
+        return self._settle(lambda: self._write_confirmed(claim, ack, receipt, now))
+
+    def _write_confirmed(
         self, claim: _Claim, ack: AdapterAck, receipt: ActionReceipt | None, now: datetime
     ) -> PaError | None:
         with self._store.writer.transaction() as conn:

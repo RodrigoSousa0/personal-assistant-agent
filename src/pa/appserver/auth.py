@@ -204,6 +204,11 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
         "That is already running. Wait for it to finish.",
         "job_running",
     ),
+    "restart_job_running": (
+        "rate_limited",
+        "Wait until the setup job finishes, then restart John AI.",
+        "job_running",
+    ),
     "pairing_replace": (
         "permission_denied",
         "John AI is paired with another Telegram account. Replace it in the terminal.",

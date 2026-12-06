@@ -261,6 +261,8 @@ KINDS = [
     "use_setup_route",
     "job_running",
     "pairing_replace",
+    # AUDIT-REL R2: the restart while a setup job runs (reason `job_running`)
+    "restart_job_running",
 ]
 # `APP-api-v1.md`, "Statuses and reasons": the closed set.
 CONTRACT_REASONS = {

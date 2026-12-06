@@ -7,12 +7,13 @@ later CLI or worker slice) decides where the file lives.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING
 
-from pa.core.models import RuntimeMode
+from pa.core.models import ActionPayload, RuntimeMode
 from pa.core.results import ErrorCategory, PaError
 from pa.db.connection import UPDATE_RESTART_TEXT, Database
 from pa.db.jobs import JobRepository
@@ -26,6 +27,8 @@ if TYPE_CHECKING:
 
 
 _LOG = logging.getLogger(__name__)
+# A notice -> how to say it in the voice's words, or None to send it as code wrote it.
+NoticeVoice = Callable[[ActionPayload], Callable[[], ActionPayload] | None]
 
 
 class Store:
@@ -39,6 +42,9 @@ class Store:
         self.jobs = JobRepository(db)
         self.sync = SyncRepository(db, self.events)
         self.recovery = RecoveryService(db)
+        # How an owner notice is put in the model's words before it is proposed (D4.18): set by
+        # `pa run` when the voice is on, read by `ActionService.propose`. None: code text.
+        self.notice_voice: NoticeVoice | None = None
 
     @property
     def writer(self) -> Writer:

@@ -262,8 +262,11 @@ john backup restore <backup>.db --db <pa.db>
   (schema version, instance ID, SHA-256, `created_at`, the deletion manifest's highest sequence
   and the per-connection cursor versions; IDs and hashes only). A folder inside any repository
   working tree is refused. Only the newest 7 are kept, because every older backup still holds text
-  the owner may since have erased. There is no encryption beyond the encrypted volume, and no
-  scheduled backup until the runtime supervisor exists.
+  the owner may since have erased. There is no encryption beyond the encrypted volume. While
+  `john run` runs, its supervisor also takes a backup into `<data_dir>\backups` on a schedule
+  (every `PA_RUN_BACKUP_INTERVAL_H` hours, default 24, keeping `PA_RUN_BACKUP_KEEP`, default 7; a
+  failed one is shown and tried again an hour later; see "Backups" under `john run`), so `create`
+  by hand is for an extra copy, such as before a restore.
 - **Verify** checks the hash, opens the copy read-only, runs `integrity_check` and refuses a schema
   newer than the code. It prints warnings (exit code still 0) when the deletion manifest's key was
   replaced or the manifest is behind the backup.
