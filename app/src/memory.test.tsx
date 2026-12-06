@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
-import { answers, memory } from "@/api/fixtures"
+import { answers, confirmations, memory } from "@/api/fixtures"
 import keys from "@/api/fixtures/memory-keys.json"
 import { ALL, mockApi, ok, posts, renderApp, showMemoryList, withFeatures } from "@/test/helpers"
 import { makeT } from "@/i18n"
@@ -67,8 +67,12 @@ describe("Memory", () => {
     expect(posts(calls)).toEqual([])
   })
 
-  test("Forget… asks once in the UI, naming the note, then sends /memory forget n3", async () => {
-    const { calls } = mockApi(COMMANDS)
+  test("Forget… asks once in the UI, naming the note, then sends /memory forget n3 confirm and shows the held card", async () => {
+    const { calls } = mockApi({
+      ...withFeatures(["chat", "commands", "confirmations"]),
+      "/confirmations": ok(confirmations),
+      "POST /chat/messages": ok(answers.held),
+    })
     renderApp("#/memory")
     await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
@@ -77,7 +81,9 @@ describe("Memory", () => {
     const ask = within(cardOf("Lives in Kortrijk")).getByRole("group", { name: "Forget “Lives in Kortrijk”?" })
     fireEvent.click(within(ask).getByRole("button", { name: "Forget note" }))
     await waitFor(() => expect(posts(calls)).toHaveLength(1))
-    expect((posts(calls)[0]?.body as { text: string }).text).toBe("/memory forget n3")
+    expect((posts(calls)[0]?.body as { text: string }).text).toBe("/memory forget n3 confirm")
+    // Held, not done: the one-use card for the note shows right under it.
+    expect(await screen.findByTestId("confirmation-card")).toBeInTheDocument()
   })
 
   test("Cancel in the question sends nothing and the menu comes back", async () => {
@@ -116,7 +122,7 @@ describe("Memory", () => {
     expect(screen.queryAllByRole("button", { name: /^Options for/ })).toEqual([])
     expect(screen.getByText(/Pin and Forget are coming in the next update/)).toBeInTheDocument()
     // The Telegram command is literal data, kept under Details.
-    expect(screen.getByText("/memory forget n3").closest("details")).not.toBeNull()
+    expect(screen.getByText("/memory forget n3 confirm").closest("details")).not.toBeNull()
     expect(posts(calls)).toEqual([])
   })
 

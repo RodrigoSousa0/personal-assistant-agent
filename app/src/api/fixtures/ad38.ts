@@ -27,6 +27,27 @@ export const status: Status = {
   ],
   decisions: [{ area: "tasks", code: "proposed_waiting", fix: [] }],
   tasks: { open: 5, proposed: 1, approvals: 1, unconfirmed: 0 },
+  evidence: {
+    state: "ok",
+    commit: "0123abc",
+    model: "pa-qwen3.5-4b:8k",
+    model_digest: "sha256:demo",
+    run_date: "2026-11-20",
+    runs: 3,
+    conditions: [
+      {
+        condition: "baseline",
+        planned: 30,
+        executed: 30,
+        valid: 29,
+        detection_precision: { numerator: 18, denominator: 20 },
+        primary_recall: { numerator: 9, denominator: 10 },
+        policy_valid_success: { numerator: 29, denominator: 30 },
+        no_action_correctness: { numerator: 0, denominator: 0 },
+        unready_reasons: [],
+      },
+    ],
+  },
 }
 
 export const inbox: Inbox = {

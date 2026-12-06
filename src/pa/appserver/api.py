@@ -48,7 +48,7 @@ BlockingRunner = Callable[[Callable[[], Any]], Awaitable[Any]]
 
 # The AD-38 capabilities `/me.features` may list, in this order. Each slice adds its entry
 # where it registers its routes; the closed list lives here and not in `chat.py`.
-FEATURES = ("chat", "commands", "confirmations", "approvals", "activity")
+FEATURES = ("chat", "commands", "confirmations", "approvals")
 
 # The read routes, by their path under /api/v1 and the name of the view that answers. The only table
 # of them; the view is looked up when a request arrives, so a test can replace one.

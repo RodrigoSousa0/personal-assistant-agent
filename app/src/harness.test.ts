@@ -61,7 +61,7 @@ describe("command text comes from the builders", () => {
     expect(command.snooze("obl_x", "3h")).toBe("/snooze obl_x in 3h")
     expect(command.snooze("obl_x", "tomorrow")).toBe("/snooze obl_x tomorrow 09:00")
     expect(command.snooze("obl_x", "next Monday")).toBe("/snooze obl_x next Monday")
-    expect(command.memoryForget("n3")).toBe("/memory forget n3")
+    expect(command.memoryForget("n3")).toBe("/memory forget n3 confirm")
     expect(command.memoryPin("n3")).toBe("/memory pin n3")
     expect(command.memoryUnpin("n3")).toBe("/memory unpin n3")
     expect(command.forgetChat()).toBe("/forget chat")

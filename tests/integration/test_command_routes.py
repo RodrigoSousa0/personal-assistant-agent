@@ -1235,6 +1235,26 @@ def test_c13_a_forget_confirm_applies_through_the_runner_and_erases_the_note(
     assert all(n.note_id != note_id for n in rig.chat.notes.list(rig.chat.ctx))
 
 
+def test_audit5_the_apps_forget_sends_confirm_so_it_holds_a_card_and_erases_nothing_until_yes(
+    rig: CRig,
+) -> None:
+    """The app's Forget used to send the bare line, a read-only preview: nothing was ever held."""
+    note_id, short = seed_note(rig)
+    client = rig.client()
+
+    def present() -> bool:
+        return any(n.note_id == note_id for n in rig.chat.notes.list(rig.chat.ctx))
+
+    preview = post(client, f"/memory forget {short}").json()
+    assert preview["kind"] == "command" and listed(client) == [] and present()
+
+    item_id = held(client, f"/memory forget {short} confirm")
+    assert [item["id"] for item in listed(client)] == [item_id] and present()
+
+    assert yes(client, item_id).status_code == 200
+    assert not present()
+
+
 def test_c13_the_erasing_kinds_are_exactly_the_three_forgets() -> None:
     assert {
         HeldCommandKind.FORGET_CHAT,
