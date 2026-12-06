@@ -1,5 +1,5 @@
-import { ArrowLeft, Bell, Check, CircleHelp, Clock, Eye, Lightbulb, X, type LucideIcon } from "lucide-react"
-import type { ReactNode } from "react"
+import { ArrowLeft, ArrowRight, Bell, Check, CircleHelp, Clock, X } from "lucide-react"
+import type { CSSProperties } from "react"
 import type { TaskAction, TaskDetail as Detail } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { TaskActions } from "@/components/TaskActions"
@@ -9,7 +9,7 @@ import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
 import { kindLabel, stateLabel } from "@/lib/labels"
-import { phasesOn } from "@/lib/phases"
+import { phaseKeys, phasesOn } from "@/lib/phases"
 import { reminderKeys, taskStory, type StoryEntry } from "@/lib/proof"
 import { hrefFor } from "@/lib/route"
 
@@ -24,7 +24,7 @@ const reasonKeys: Record<string, Key> = {
 export { kindLabel, stateLabel } from "@/lib/labels"
 export { phaseKeys, phasesOn } from "@/lib/phases"
 
-function outcomeOf(action: TaskAction, t: T): { text: string; tone: "positive" | "warning" | "danger" | undefined } {
+function outcomeOf(action: Pick<TaskAction, "outcome" | "state">, t: T): { text: string; tone: "positive" | "warning" | "danger" | undefined } {
   if (action.outcome === "confirmed") return { text: t("outcomeConfirmed"), tone: "positive" }
   if (action.outcome === "known_not_sent") return { text: t("outcomeNotSent"), tone: "warning" }
   if (action.outcome === "unknown") return { text: t("outcomeUnknown"), tone: "danger" }
@@ -32,107 +32,182 @@ function outcomeOf(action: TaskAction, t: T): { text: string; tone: "positive" |
   return { text: t("outcomePending"), tone: undefined }
 }
 
-function Receipt({ action }: { action: TaskAction }) {
+type Entry = StoryEntry
+type Noticed = Extract<Entry, { kind: "noticed" }>
+type Action = Extract<Entry, { kind: "action" }>
+
+function Evidence({ entry }: { entry: Noticed }) {
   const { t, language, zone } = useI18n()
-  const outcome = outcomeOf(action, t)
-  const Icon = action.outcome === "confirmed" ? Check : action.outcome === "known_not_sent" ? X : action.outcome === "unknown" ? CircleHelp : Clock
   return (
-    <li className="hy-list__row items-start gap-3 px-3">
-      <span
-        className={`hy-list__icon${outcome.tone ? ` hy-list__icon--${outcome.tone}` : ""}`}
-        aria-hidden="true"
-      >
-        <Icon />
-      </span>
-      <div className="hy-stack min-w-0 flex-1 gap-1">
-        <p className="john-row__title">{action.label}</p>
-        <p className="hy-meta">{formatInstant(action.at, zone, language)}</p>
-        <span className="w-fit max-w-full whitespace-normal">
-          <Badge tone={outcome.tone}>{outcome.text}</Badge>
-        </span>
-        {action.receipt ? (
-          <dl className="hy-kv mt-1">
-            <dt>{t("receiptCheck")}</dt>
-            <dd>{action.receipt}</dd>
-          </dl>
-        ) : null}
+    <blockquote className="hy-evidence">
+      <p>
+        {entry.dropped ? (
+          <span className="inline-flex flex-wrap items-center gap-2 text-ink-muted">
+            <Badge>{t("textRemovedBadge")}</Badge>
+            {t("textRemoved")}
+          </span>
+        ) : (
+          <>
+            “<Text value={entry.quote} />”
+          </>
+        )}
+      </p>
+      <footer className="hy-meta">
+        <Text value={entry.source} /> · {t("readAt", { when: formatInstant(entry.at, zone, language) })}
+      </footer>
+    </blockquote>
+  )
+}
+
+/** An action under Acted: what it was, when, and how it ended, in words and in one outcome colour. */
+function ActionCard({ entry }: { entry: Action }) {
+  const { t, language, zone } = useI18n()
+  const outcome = outcomeOf(entry, t)
+  const Icon = entry.outcome === "confirmed" ? Check : entry.outcome === "known_not_sent" ? X : entry.outcome === "unknown" ? CircleHelp : Clock
+  return (
+    <li className="jc-story__act">
+      <div className="jc-story__act-head">
+        <p className="john-row__title">{entry.label}</p>
+        <time className="jc-story__when" dateTime={entry.at}>
+          {formatInstant(entry.at, zone, language)}
+        </time>
       </div>
+      <span className="w-fit max-w-full whitespace-normal">
+        <Badge tone={outcome.tone}>
+          <Icon aria-hidden="true" className="size-3" />
+          {outcome.text}
+        </Badge>
+      </span>
     </li>
   )
 }
 
-/** One line of the task's story: its words, its mark and, for an action, how it ended. */
-function StoryLine({ entry }: { entry: StoryEntry }) {
+/** What a phase's station says when nothing proves it yet: what would. */
+const hints: Key[] = ["phaseHintNoticed", "phaseHintRemembered", "phaseHintPrepared", "phaseHintActed", "phaseHintVerified"]
+
+/**
+ * The task's story told down the follow-through thread: one station per phase, with the date the
+ * data proved it, and under it the entries that prove it (oldest first, each with its own date).
+ * A phase with entries that prove nothing yet (an outcome that is unknown or not sent) shows them
+ * under an open station; a phase with none says what would prove it. Reminders close the story.
+ */
+function Story({ detail }: { detail: Detail }) {
   const { t, language, zone } = useI18n()
-  let Icon: LucideIcon = Check
-  let title: ReactNode
-  let meta: ReactNode = null
-  if (entry.kind === "noticed") {
-    Icon = Eye
-    const marker = "\u0000"
-    const [before = "", after = ""] = t("storyNoticed", { source: marker }).split(marker)
-    title = (
-      <>
-        {before}
-        <bdi>{entry.source}</bdi>
-        {after}
-      </>
-    )
-    meta = entry.dropped ? <Badge>{t("textRemovedBadge")}</Badge> : null
-  } else if (entry.kind === "history") {
-    const key = reasonKeys[entry.reason]
-    title = key ? t(key) : entry.reason.replaceAll("_", " ")
-    meta = stateLabel(t, entry.state)
-  } else if (entry.kind === "prepared") {
-    Icon = Lightbulb
-    title = t("storyPrepared")
-  } else if (entry.kind === "action") {
-    const outcome = outcomeOf({ id: "", label: entry.label, state: entry.state, outcome: entry.outcome, at: entry.at, receipt: null }, t)
-    Icon = entry.outcome === "confirmed" ? Check : entry.outcome === "known_not_sent" ? X : entry.outcome === "unknown" ? CircleHelp : Clock
-    title = entry.label
-    meta = <Badge tone={outcome.tone}>{outcome.text}</Badge>
-  } else {
-    Icon = Bell
-    title = t("storyReminder", { state: t(reminderKeys[entry.state]) })
+  const story = taskStory(detail)
+  const lit = phasesOn(detail)
+  const last = lit.lastIndexOf(true)
+  const actions = story.filter((e): e is Action => e.kind === "action")
+  const checked = actions.filter((a) => a.outcome === "confirmed" && a.receipt !== null)
+  const buckets: Entry[][] = [
+    story.filter((e) => e.kind === "noticed"),
+    story.filter((e) => e.kind === "history"),
+    story.filter((e) => e.kind === "prepared"),
+    actions,
+    checked,
+  ]
+  const reminders = story.filter((e): e is Extract<Entry, { kind: "reminder" }> => e.kind === "reminder")
+  const provenAt = (i: number): string | null => {
+    if (!lit[i]) return null
+    if (i === 0 && detail.why.first_seen) return detail.why.first_seen
+    if (i === 3) return actions.find((a) => a.outcome === "confirmed")?.at ?? null
+    return buckets[i]?.[0]?.at ?? null
   }
-  return (
-    <li className="hy-timeline__item" data-story={entry.kind}>
-      <span className="hy-list__icon" aria-hidden="true">
-        <Icon />
-      </span>
-      <div className="hy-timeline__body">
-        <p>
-          <b>{title}</b>
-        </p>
-        {meta ? <div className="hy-meta">{meta}</div> : null}
-      </div>
-      <time className="hy-list__meta jc-mono text-xs text-ink-muted" dateTime={entry.at}>
-        {formatInstant(entry.at, zone, language)}
-      </time>
-    </li>
-  )
-}
 
-function Section(props: { id: string; title: string; children: ReactNode }) {
   return (
-    <section className="hy-stack gap-2.5 border-t border-line pt-4" aria-labelledby={props.id}>
-      <h3 className="john-subhead" id={props.id}>
-        {props.title}
-      </h3>
-      {props.children}
-    </section>
+    <div data-testid="task-story">
+      <ol className="jc-story">
+        {phaseKeys.map((key, i) => {
+          const entries = buckets[i] ?? []
+          const state = i === last ? "now" : lit[i] ? "on" : entries.length > 0 ? "open" : "off"
+          const at = provenAt(i)
+          return (
+            <li key={key} className="jc-story__phase" data-state={state} data-phase={key} style={{ "--i": i } as CSSProperties}>
+              <span className="jc-story__station" aria-hidden="true" />
+              <div className="jc-story__head">
+                <h4 className="jc-story__name">{t(key)}</h4>
+                {at ? (
+                  <time className="jc-story__when" dateTime={at}>
+                    {formatInstant(at, zone, language)}
+                  </time>
+                ) : state === "open" ? (
+                  <span className="jc-story__when">{t("phaseOpen")}</span>
+                ) : null}
+              </div>
+              <div className="jc-story__body">
+                {entries.length === 0 ? <p className="jc-story__hint">{t(hints[i] ?? "phaseNone")}</p> : null}
+                {i === 0 ? entries.map((e, n) => (e.kind === "noticed" ? <Evidence key={n} entry={e} /> : null)) : null}
+                {i === 1 && entries.length > 0 ? (
+                  <ul className="jc-story__entries">
+                    {entries.map((e, n) =>
+                      e.kind === "history" ? (
+                        <li key={n} className="jc-story__entry">
+                          <span>
+                            {reasonKeys[e.reason] ? t(reasonKeys[e.reason]!) : e.reason.replaceAll("_", " ")}
+                            <span className="text-ink-muted"> · {stateLabel(t, e.state)}</span>
+                          </span>
+                          <time dateTime={e.at}>{formatInstant(e.at, zone, language)}</time>
+                        </li>
+                      ) : null,
+                    )}
+                  </ul>
+                ) : null}
+                {i === 2 && detail.preparation ? (
+                  <div className="jc-story__act">
+                    <p className="text-sm text-ink">
+                      <Text value={detail.preparation.text} />
+                    </p>
+                  </div>
+                ) : null}
+                {i === 3 && entries.length > 0 ? (
+                  <ul className="jc-story__entries">
+                    {entries.map((e, n) => (e.kind === "action" ? <ActionCard key={n} entry={e} /> : null))}
+                  </ul>
+                ) : null}
+                {i === 4 && entries.length > 0 ? (
+                  <ul className="jc-story__entries">
+                    {entries.map((e, n) =>
+                      e.kind === "action" ? (
+                        <li key={n} className="jc-story__entry">
+                          <span>{e.label}</span>
+                          <span className="text-ink-muted">{e.receipt}</span>
+                        </li>
+                      ) : null,
+                    )}
+                  </ul>
+                ) : null}
+              </div>
+            </li>
+          )
+        })}
+      </ol>
+      {reminders.length > 0 ? (
+        <div className="jc-story__coda">
+          <Bell aria-hidden="true" />
+          <div className="hy-stack gap-1.5">
+            <h4 className="jc-story__name">{t("remindersTitle")}</h4>
+            <ul className="jc-story__entries">
+              {reminders.map((r, n) => (
+                <li key={n} className="jc-story__entry">
+                  <span>{t("storyReminder", { state: t(reminderKeys[r.state]) })}</span>
+                  <time dateTime={r.at}>{formatInstant(r.at, zone, language)}</time>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      ) : null}
+    </div>
   )
 }
 
 function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
-  const { t, language, zone } = useI18n()
+  const { t } = useI18n()
   const { why } = detail
   const { lan } = useApp()
   const open = why.state !== "closed" && why.state !== "cancelled"
-  const story = taskStory(detail)
   return (
     <div className="hy-stack gap-5">
-      <header className="hy-stack gap-2.5">
+      <header className="hy-stack gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Badge>{kindLabel(t, detail.kind)}</Badge>
           {detail.preparation ? <Badge tone="info">{t("prepared")}</Badge> : null}
@@ -151,13 +226,21 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
           {why.due ? <span className="jc-mono">{why.due}</span> : null}
           <span>{stateLabel(t, why.state)}</span>
         </p>
+        {/* The signature: how far John has followed this task through, from the data alone. */}
+        <FollowThrough on={phasesOn(detail)} full />
       </header>
 
-      {/* The signature: how far John has followed this task through, from the data alone. */}
-      <div className="hy-stack gap-2">
-        <p className="john-subhead">{t("followThrough")}</p>
-        <FollowThrough on={phasesOn(detail)} full />
-      </div>
+      {why.next_step !== "" ? (
+        <section className="jc-next" aria-labelledby={`next-${why.id}`}>
+          <ArrowRight aria-hidden="true" />
+          <h3 className="john-subhead" id={`next-${why.id}`}>
+            {t("nextStep")}
+          </h3>
+          <p className="col-start-2 text-sm text-ink">
+            <Text value={why.next_step} />
+          </p>
+        </section>
+      ) : null}
 
       {/* What the owner can do sits under what it acts on (VectorLab Detail: actions in the header). */}
       {lan ? (
@@ -166,70 +249,12 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
         <TaskActions task={{ id: why.id, handle: detail.handle, state: why.state }} hint variant="focus" />
       ) : null}
 
-      <Section id={`why-${why.id}`} title={t("whyTitle")}>
-        {why.first_seen ? (
-          <p className="hy-meta">{t("firstSeen", { when: formatInstant(why.first_seen, zone, language) })}</p>
-        ) : null}
-        {detail.evidence.map((item, index) => (
-          <blockquote key={index} className="hy-evidence">
-            <p>
-              {item.dropped ? (
-                <span className="inline-flex flex-wrap items-center gap-2 text-ink-muted">
-                  <Badge>{t("textRemovedBadge")}</Badge>
-                  {t("textRemoved")}
-                </span>
-              ) : (
-                <>
-                  “<Text value={item.quote} />”
-                </>
-              )}
-            </p>
-            <footer className="hy-meta">
-              <Text value={item.source} /> · {t("readAt", { when: formatInstant(item.read_at, zone, language) })}
-            </footer>
-          </blockquote>
-        ))}
-      </Section>
-
-      {why.next_step !== "" ? (
-        <Section id={`next-${why.id}`} title={t("nextStep")}>
-          <p className="text-sm text-ink">
-            <Text value={why.next_step} />
-          </p>
-        </Section>
-      ) : null}
-
-      {detail.preparation ? (
-        <Section id={`prep-${why.id}`} title={t("preparedTitle")}>
-          <div className="rounded-lg border border-line bg-[var(--surface-raised)] p-3">
-            <p className="text-sm text-ink">
-              <Text value={detail.preparation.text} />
-            </p>
-            <p className="hy-meta jc-mono mt-1.5">{formatInstant(detail.preparation.at, zone, language)}</p>
-          </div>
-        </Section>
-      ) : null}
-
-      {detail.actions.length > 0 ? (
-        <Section id={`act-${why.id}`} title={t("actionsTitle")}>
-          <ul className="hy-list overflow-clip rounded-lg border border-line">
-            {detail.actions.map((action) => (
-              <Receipt key={action.id} action={action} />
-            ))}
-          </ul>
-        </Section>
-      ) : null}
-
-      {/* One story, oldest first: noticed, remembered, prepared, acted, checked, reminded. */}
-      {story.length > 0 ? (
-        <Section id={`story-${why.id}`} title={t("storyTitle")}>
-          <ol className="hy-timeline" data-testid="task-story">
-            {story.map((entry, i) => (
-              <StoryLine key={i} entry={entry} />
-            ))}
-          </ol>
-        </Section>
-      ) : null}
+      <section className="hy-stack gap-3 border-t border-line pt-4" aria-labelledby={`story-${why.id}`}>
+        <h3 className="john-subhead" id={`story-${why.id}`}>
+          {t("storyTitle")}
+        </h3>
+        <Story detail={detail} />
+      </section>
     </div>
   )
 }
@@ -248,11 +273,10 @@ export function TaskDetail({ id, onPhone }: { id: string; onPhone: boolean }) {
           </a>
         </>
       ) : null}
-      <div className={onPhone ? "hy-glass hy-glass--card p-4" : undefined}>
-        <DataView resource={resource} skeletonRows={2}>
-          {(detail) => <Body detail={detail} onPhone={onPhone} />}
-        </DataView>
-      </div>
+      {/* On a phone the page is the surface: no card around the story, so it has the full width. */}
+      <DataView resource={resource} skeletonRows={2}>
+        {(detail) => <Body detail={detail} onPhone={onPhone} />}
+      </DataView>
     </div>
   )
 }

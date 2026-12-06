@@ -1,7 +1,8 @@
 import { CalendarClock, CircleCheck, Lightbulb, ShieldCheck, TriangleAlert } from "lucide-react"
 import { useReducedMotion } from "motion/react"
 import type { CSSProperties } from "react"
-import { Text } from "@/components/ui"
+import { FollowThrough, Text } from "@/components/ui"
+import { phaseKeys, rowPhases } from "@/lib/phases"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatDue } from "@/lib/format"
@@ -111,6 +112,13 @@ export function FocusCard(props: {
               <p className="hy-secondary">{remaining}</p>
             ) : due ? (
               <p className="hy-secondary">{due}</p>
+            ) : null}
+            {/* The same thread as the task's own page: how far John has followed it through. */}
+            {task ? (
+              <div className="mt-1 flex items-center gap-2">
+                <FollowThrough on={rowPhases(task)} />
+                <span className="hy-meta">{t(phaseKeys[rowPhases(task).lastIndexOf(true)] ?? "phaseNone")}</span>
+              </div>
             ) : null}
           </div>
           {focus.kind === "approval" ? (

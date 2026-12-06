@@ -56,7 +56,7 @@ function SideTask({ task, current }: { task: Task; current: boolean }) {
       <span className="jc-side-task__title" data-title={title} dir="auto" aria-hidden="true" />
       <span className="flex items-center gap-2" aria-hidden="true">
         <FollowThrough on={rowPhases(task)} />
-        <span className={`jc-mono text-[11px] ${task.state === "proposed" || task.state === "waiting_user" ? "text-warning" : "text-ink-muted"}`}>
+        <span className={`text-xs ${task.state === "proposed" || task.state === "waiting_user" ? "text-warning" : "text-ink-muted"}`}>
           {stateLabel(t, task.state)}
         </span>
       </span>
@@ -307,7 +307,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <StatusBar />
           </div>
         ) : (
-          <div className={`jc-page px-4 pt-[max(0.75rem,env(safe-area-inset-top))] md:px-6 md:pt-[max(1rem,env(safe-area-inset-top))] ${chat ? (layout === "phone" ? "pb-24" : "pb-6") : "pb-32"}`}>
+          <div className={`jc-page px-4 pt-[max(0.75rem,env(safe-area-inset-top))] md:px-6 md:pt-[max(1rem,env(safe-area-inset-top))] ${layout === "phone" ? (chat ? "jc-clear-tabbar jc-clear-tabbar--chat" : "jc-clear-tabbar") : chat ? "pb-6" : "pb-32"}`}>
             {layout === "tablet" ? (
               <nav className="hy-glass hy-nav mb-5 w-fit max-w-full" aria-label={t("main")}>
                 {places.map(({ place, label, icon: Icon }) => (

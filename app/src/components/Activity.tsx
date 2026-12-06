@@ -3,6 +3,8 @@ import type { AgentRun, Agents } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { useI18n, type Key, type T } from "@/i18n"
 import { formatInstant } from "@/lib/format"
+import { useApp } from "@/lib/app-context"
+import { whereRan } from "@/lib/proof"
 import { hrefFor } from "@/lib/route"
 import { Badge, DataView, EmptyState, Meter } from "./ui"
 
@@ -45,6 +47,7 @@ function outcomeTone(outcome: string | null): "positive" | "warning" | "danger" 
  */
 function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
   const { t, language, zone } = useI18n()
+  const lan = useApp().me.data?.origin === "lan"
   // A number with its meter is said once, by the meter; the line keeps only what has no meter.
   const callsMeter = run.calls_used !== null && run.calls_cap !== null
   const timeMeter = run.seconds !== null && run.seconds_cap !== null
@@ -70,7 +73,7 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
         <p className="hy-meta jc-mono">
           {[
             ...parts,
-            run.provider === null ? null : run.provider === "anthropic" ? t("onClaude") : t("onComputer"),
+            run.provider === null ? null : whereRan(t, run.provider, lan),
             formatInstant(run.started_at, zone, language),
           ]
             .filter(Boolean)

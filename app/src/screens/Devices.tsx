@@ -1,4 +1,4 @@
-import { Plus, Smartphone, TriangleAlert } from "lucide-react"
+import { CloudOff, Laptop, Plus, QrCode, Signature, Smartphone, TriangleAlert, Wifi } from "lucide-react"
 import qrcode from "qrcode-generator"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { ApiError } from "@/api/client"
@@ -120,6 +120,57 @@ function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevic
   )
 }
 
+/**
+ * "Your phone, your network": the pairing model of AD-39 drawn as what it is, this computer and the
+ * phone on one home Wi-Fi with nothing in between, and the three facts it rests on. The drawing is
+ * decoration (the facts say the same in words); its link moves only while a pairing code is open,
+ * in answer to the owner, and not under reduced motion. The plain-HTTP limit stays in full under it.
+ */
+function Network({ pairing, phones }: { pairing: boolean; phones: number }) {
+  const { t } = useI18n()
+  return (
+    <section className="jc-net max-w-3xl" aria-labelledby="net-title" data-testid="network">
+      <h2 className="hy-title" id="net-title">
+        {t("devicesWhereTitle")}
+      </h2>
+      <div className="jc-net__map" aria-hidden="true" data-pairing={pairing ? "true" : undefined}>
+        <span className="jc-net__node">
+          <Laptop />
+          {t("devicesThisComputer")}
+        </span>
+        <span className="jc-net__link">
+          <span className="jc-net__wifi">
+            <Wifi />
+            {t("devicesHomeWifi")}
+          </span>
+        </span>
+        <span className="jc-net__node" data-on={phones > 0 ? "true" : undefined}>
+          <Smartphone />
+          {t("devicesYourPhone")}
+        </span>
+      </div>
+      <ul className="jc-net__facts">
+        <li>
+          <QrCode aria-hidden="true" />
+          {t("devicesFactQr")}
+        </li>
+        <li>
+          <CloudOff aria-hidden="true" />
+          {t("devicesFactLocal")}
+        </li>
+        <li>
+          <Signature aria-hidden="true" />
+          {t("devicesFactSigned")}
+        </li>
+      </ul>
+      <p className="jc-net__note">
+        <TriangleAlert aria-hidden="true" />
+        <span>{t("devicesHttp")}</span>
+      </p>
+    </section>
+  )
+}
+
 /** More → Devices (AD-39 item 5), loopback only: pair a phone by QR code, see and revoke phones. */
 export function DevicesScreen({ back }: { back: ReactNode }) {
   const { t } = useI18n()
@@ -164,6 +215,7 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
     <>
       {back}
       <PageTitle>{t("moreDevices")}</PageTitle>
+      <Network pairing={pairing !== null} phones={count} />
       {failed ? (
         <p className="hy-banner hy-banner--warning max-w-3xl" role="alert">
           <TriangleAlert aria-hidden="true" />
@@ -196,7 +248,6 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
           </section>
         )}
       </DataView>
-      <p className="hy-meta max-w-[60ch]">{t("devicesHttp")}</p>
     </>
   )
 }

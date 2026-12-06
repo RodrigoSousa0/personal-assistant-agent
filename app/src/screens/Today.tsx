@@ -396,9 +396,9 @@ export function TodayScreen() {
             <>
               {partial}
               {counters}
-              {quick}
               <div className="hy-stack min-w-0 gap-3">
                 {focusCard}
+                {quick}
                 {needsPanel}
                 {overduePanel}
                 {duePanel}
@@ -422,8 +422,8 @@ export function TodayScreen() {
           <>
             {partial}
             {counters}
-            {quick}
             {focusCard}
+            {quick}
             {glance}
             {needsPanel}
             {overduePanel}
