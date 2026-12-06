@@ -1,7 +1,7 @@
 """Render a report's HTML to its PDF: a developer script, not the suite.
 
     uv run python scripts/render_report.py                                 # implementation report
-    uv run python scripts/render_report.py docs/john-ai-report-2.5.0.html  # three-page report
+    uv run python scripts/render_report.py docs/genai-project-report-*.html   # 3-page report
 
 The HTML is the source; the PDF goes next to it. Printed with Playwright on the installed Edge
 (`channel="msedge"`), A4 from the CSS, backgrounds on, a footer with the page title and page

@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>John AI 2.5.0, project report</title>
+<title>Personal Assistant Agent: GenAI project report</title>
 <!-- This file is the source. Render the PDF next to it with one command:
-       uv run python scripts/render_report.py docs/john-ai-report-2.5.0.html
+       uv run python scripts/render_report.py docs/genai-project-report-rodrigo-eloi-de-sousa-andrei-rares-dobrescu.html
      The technical companion is docs/john-ai-implementation-v2.5.0.html. -->
 <style>
   /* The house tokens of the John AI guide, set tighter for a three-page report. */
@@ -30,6 +30,7 @@
   header .eyebrow { font-family: var(--display); font-size: 7.6pt; letter-spacing: .16em; text-transform: uppercase; color: var(--lagoon-deep); }
   header h1 { font-size: 22pt; font-stretch: 87.5%; margin: 1mm 0 1mm; }
   header h1 span { color: var(--lagoon); }
+  header .sub { font-size: 11pt; color: var(--ink); margin-bottom: .8mm; }
   header .meta { font-size: 8.4pt; color: var(--soft-ink); }
   h2 { border-top: 1px solid var(--rule); padding-top: 2mm; font-size: 13pt; font-stretch: 87.5%; margin: 3.2mm 0 1.6mm; color: var(--lagoon-deep); break-after: avoid; }
   h3 { font-size: 10pt; font-stretch: 87.5%; margin: 2.2mm 0 1mm; break-after: avoid; }
@@ -60,9 +61,10 @@
 <body>
 
 <header>
-  <div class="eyebrow">Howest · Generative AI project · 6 December 2026 · version 2.5.0</div>
-  <h1>John AI: a local assistant that <span>follows through</span></h1>
-  <div class="meta">Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu · repository <code>personal-assistant-agent</code>, release <code>v2.5.0</code> · technical companion: <code>docs/john-ai-implementation-v2.5.0.pdf</code></div>
+  <div class="eyebrow">Howest · Generative AI · Project report · 6 December 2026</div>
+  <h1>Personal Assistant <span>Agent</span></h1>
+  <div class="sub">John AI, a local assistant that notices your promises and follows through</div>
+  <div class="meta">Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu · version 2.5.0</div>
 </header>
 
 <p class="lead">John AI reads your chats, mail and calendar on your own PC. It notices when you promise something, keeps it as a task with the right date, prepares the next step and asks before it does anything for you. You talk to it through three interfaces: the <code>john</code> command line, Telegram and a desktop and phone app. It runs a small local model, and code, not the model, decides everything that matters.</p>
@@ -80,7 +82,7 @@
 
 <h2>2. Methods</h2>
 <h3>Measure the model before trusting it</h3>
-<p>We use <code>pa-qwen3.5-4b:8k</code> (Qwen 3.5, 4B, Q4_K_M) on Ollama 0.40, on loopback only and one job at a time, through Pydantic AI 2.59. Tests on the target laptop (Windows 11, RTX 4070 Laptop, 8 GB) gave us three rules:</p>
+<p>We use Qwen 3.5 with 4 billion parameters (4-bit) on Ollama, on the PC only and one job at a time, through Pydantic AI. Tests on the target laptop (Windows 11, RTX 4070 Laptop, 8 GB) gave us three rules:</p>
 <ol class="rules">
   <li><strong>Count every prompt before sending it.</strong> Above 8,192 tokens Ollama does not refuse: it answers HTTP 200 and keeps only the last 4,098 tokens, so the instructions at the start are lost. The budget is 6,144 tokens in, 1,024 out and 1,024 spare, tool schemas included, and a guard checks each request.</li>
   <li><strong>Turn thinking off.</strong> With thinking on, 0 of 3 structured extractions gave valid JSON (about 17 s each). With it off, 3 of 3 were valid in about 1.1 s.</li>
@@ -91,8 +93,8 @@
 <h3>A fixed pipeline, with the model in three places</h3>
 <div class="pipe"><div>Read</div><div>Dedup</div><div>Window</div><div class="m">Triage</div><div>Link</div><div class="m">Plan</div><div class="m">Prepare</div><div>Permit</div><div>Send</div><div>Verify</div></div>
 <div class="cap">Figure 1. The path of every message. Teal steps are plain code; orange steps call the model.</div>
-<p>Source adapters store new items. Code drops duplicates and unchanged items, and groups the messages of one chat into short windows (60 s of quiet, at most 5 minutes, 20 messages or 16 KiB). <strong>Triage</strong> reads a window without tools and fills a fixed form: kind, commitment, and exact quotes for when and where. Code rejects quotes that are not in the text and turns relative dates into real dates, using the message’s own time and zone. The <strong>linker</strong> then writes the task list (an obligation ledger) and dated facts that are never overwritten.</p>
-<p>For an active task, code picks a specialist. The <strong>planner</strong> names up to six typed steps, and the specialist must read context (calendar, preferences, search results) before it drafts a next step. Anything with an outside effect goes through a <strong>permission gateway</strong> in code: a typed proposal with a hash of its content, a one-use owner approval tied to that hash, one send, and a <strong>receipt</strong> read back from the provider. The outcome is <code>confirmed</code>, <code>known_not_sent</code> or <code>unknown</code>; unknown is checked, never retried. A finished model run is not a finished task: a task closes only on a receipt or on the owner’s word.</p>
+<p>Source adapters store new items. Code drops duplicates and unchanged items, and groups the messages of one chat into short windows (60 s of quiet, at most 5 minutes, 20 messages or 16 KiB). <strong>Triage</strong> reads a window without tools and fills a fixed form: kind, commitment, and exact quotes for when and where. Code rejects quotes that are not in the text and turns relative dates into real dates, using the message’s own time and zone. The <strong>linker</strong> then writes the task and dated facts that are never overwritten.</p>
+<p>For an active task, code picks a specialist. The <strong>planner</strong> names up to six typed steps, and the specialist must read context (calendar, preferences, search results) before it drafts a next step. Anything with an outside effect goes through a <strong>permission gateway</strong> in code: a typed proposal with a hash of its content, a one-use owner approval tied to that hash, one send, and a <strong>receipt</strong> read back from the provider. The outcome is confirmed, not sent, or unknown; an unknown outcome is checked, never retried. A finished model run is not a finished task: a task closes only on a receipt or on the owner’s word.</p>
 
 <h3>Agents, retrieval and MCP</h3>
 <ul>
@@ -102,14 +104,14 @@
   <li><strong>Data.</strong> John reads Gmail, Google Calendar, WhatsApp and chosen websites. Evaluation uses only synthetic cases (<code>sim/development</code>), never personal data. A fine-tuning route was prepared but not run.</li>
 </ul>
 
-<h3>Untrusted text and memory</h3>
-<p>Who the owner is comes from the channel (paired Telegram account, local session, signed phone), never from the model. Text from other people reaches the model only as quoted data. A chat turn that has read such text cannot change tasks, memory or sources, and a calendar change in that turn needs a confirmation issued by code. Model output is checked by its structure (types, ranges, where IDs came from, limits) and never run as code; we do not route language with keyword lists. Raw message text is deleted after processing (chats after 7 days, mail after 90). What John learned keeps its source, and erasing a source removes everything derived from it.</p>
+<h3>Safety and privacy</h3>
+<p>Who the owner is comes from the channel (paired Telegram account, local session, signed phone), never from the model. Text from other people reaches the model only as quoted data. A chat turn that has read such text cannot change tasks, memory or sources, and a calendar change in that turn needs a confirmation issued by code. Model output is checked by its structure (types, ranges, limits) and never run as code. Raw message text is deleted after processing (chats after 7 days, mail after 90). What John learned keeps its source, and erasing a source removes everything derived from it.</p>
 
 <h3>Evaluation</h3>
-<p>We compare three setups on synthetic cases: <strong>C0</strong> (the same agent without long-term memory or procedures), <strong>B0</strong> (a fixed baseline retriever and procedure) and <strong>B1</strong> (B0 plus dated facts). The metrics are detection precision, recall on primary cases, policy-valid workflow success and correct no-action, each with its denominator shown. Unit, contract and integration tests run offline with scripted models and the outside network blocked; real-model tests run separately on the GPU.</p>
+<p>We compare three setups on synthetic cases: <strong>C0</strong> is the agent without long-term memory, <strong>B0</strong> adds a fixed retriever, and <strong>B1</strong> adds dated facts to B0. We measure how many detected tasks are real (precision), how many real tasks are found (recall), how many workflows finish within the rules, and whether John stays quiet when nothing is due. Unit, contract and integration tests run offline with scripted models and the outside network blocked; real-model tests run separately on the GPU.</p>
 
 <h2>3. Implementation</h2>
-<p>John AI is Python 3.12 (uv), one SQLite 3.53 file with FTS5 (46 migrations), secrets in the Windows Credential Manager, and a React 19 app. Everything in the table is built and used by the running product (<code>john run</code>, the app, the terminal or Telegram).</p>
+<p>John AI is written in Python 3.12, keeps everything in one SQLite file, stores secrets in the Windows Credential Manager, and has a React app. Everything in the table is built and used by the running product.</p>
 <table>
   <thead><tr><th style="width:19%">Part</th><th>What runs</th></tr></thead>
   <tbody>
@@ -160,14 +162,14 @@
 </div>
 </div>
 <p><strong>Reading the evaluation.</strong> On the 16 development cases John detects about half of the primary promises and never acts when no action is due. No setup yet completes a policy-valid workflow end to end (0 of 8). With only 8 primary cases, one case moves recall by 12.5 points, and earlier runs on nearly the same code gave C0 between 3/8 and 4/8. So the setups cannot be told apart: these numbers show broad behaviour, not an effect of memory. The hidden-gold pilot and the final experiment were not run.</p>
-<p><strong>Tests and real-model checks.</strong> The suite has 17,325 offline tests in 611 files, plus 5,046 for the real model. The last full offline run recorded for 2.0.0 passed 16,699 tests with 0 failures (<code>b2d7b6f</code>). On the 2.5.0 release commit, ruff, format and pyright are clean and the app passes 573 of 573 tests; the full offline suite did not finish locally before the deadline and runs in hosted CI on Windows and Ubuntu. On the GPU, the real-model suite passed 44 of 46 on <code>8bb492e</code> (one failure passed on re-run; one reads an outdated owner database). The Christmas case passed 3 of 3, each time after a successful calendar read, and the digest cases for chats and mail passed 4 of 4. A real phone paired by scanning the QR code of the 2.5.0 build. Triage sometimes splits one chat into two tasks (once in nine Christmas runs).</p>
+<p><strong>Tests and real-model checks.</strong> The suite has 17,325 offline tests in 611 files, plus 5,046 for the real model. The last full offline run recorded for 2.0.0 passed 16,699 tests with 0 failures. On the 2.5.0 release commit, ruff, format and pyright are clean and the app passes 573 of 573 tests; the full offline suite did not finish locally before the deadline and runs in hosted CI on Windows and Ubuntu. On the GPU, the real-model suite passed 44 of 46 (one failure passed on re-run; one reads an outdated owner database). The Christmas case passed 3 of 3, each time after a successful calendar read, and the digest cases for chats and mail passed 4 of 4. A real phone paired by scanning the QR code of the 2.5.0 build. Triage sometimes splits one chat into two tasks (once in nine Christmas runs).</p>
 <p><strong>Limits.</strong> The model is weak, so code checks everything it says, and recall is about one half. Flight prices are not live; booking, payment and bills do not exist; fine-tuning was prepared but not run. The paired phone uses plain HTTP on the home network, and the live browser does not block DNS prefetch or WebRTC. The full flagship on the owner’s real WhatsApp, Gmail and Calendar, pairing with the owner’s own John, and a real calendar write are owner-only steps and were <strong>not run</strong> for this report.</p>
 <p><strong>Conclusion.</strong> A 4B local model can drive a useful assistant when it is used narrowly: extraction without tools, typed plans and drafts, and code that owns identity, dates, approvals and receipts. The model’s measured limits shaped the design more than any framework did. What is still missing is detection and end-to-end completion (recall about one half, no policy-valid workflow yet), not safety: the safety boundary held in our pre-delivery code review.</p>
 
 <ol class="refs">
-  <li>Probe results: <code>docs/probes/results.md</code>. Evaluation: <code>src/pa/evaluation/published/development.json</code>, plan section 15.</li>
-  <li>Architecture and requirements: <code>docs/plan/architecture.md</code>, <code>docs/plan/requirements.md</code>, decision records <code>docs/decisions/AD-25</code> to <code>AD-43</code>.</li>
-  <li>Releases and evidence: <code>docs/delivery/release-2.5.0.md</code>, <code>docs/delivery/status.md</code>, <code>docs/delivery/architecture-audit-2026-12-06.md</code>, <code>docs/delivery/final-acceptance.md</code>.</li>
+  <li>Full technical report: <code>docs/john-ai-implementation-v2.5.0.pdf</code>. Install and use: <code>README.md</code>, <code>docs/setup.md</code>.</li>
+  <li>Measurements: <code>docs/probes/results.md</code>. Evaluation data: <code>src/pa/evaluation/published/development.json</code>.</li>
+  <li>Design decisions: <code>docs/decisions/</code>. Release notes and evidence: <code>docs/delivery/release-2.5.0.md</code>, <code>docs/delivery/status.md</code>.</li>
 </ol>
 
 </body>
