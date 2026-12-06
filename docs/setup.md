@@ -935,8 +935,9 @@ it. Replacing a paired Telegram owner or bot token stays in the terminal, with `
   page with where each line came from, and the chat agent reads it through its chat search.
 - `john forget chat` erases the conversation, what you told John AI and the profile built from
   it. Removing your accounts and the data folder is by hand: section 11.
-- What is new in v1, the steps only you can run and the known limits are in
-  [release-v1.md](release-v1.md).
+- What is new in 2.5.0 and its known limits are in
+  [delivery/release-2.5.0.md](delivery/release-2.5.0.md); the steps only you can run are checked
+  in [delivery/final-acceptance.md](delivery/final-acceptance.md).
 
 ## 9. Troubleshooting
 

@@ -36,7 +36,7 @@ with the same checks.
 daily commands have buttons, and setup, secrets and sources are set up from the app on this
 computer. A few things stay in the CLI on purpose: `uninstall`, `backup restore`, `recovery
 release`, `run`, `sync --now` and the developer tools (`probe`, `eval`, `fixture`). The app's About
-screen names them. This is being built; the CLI remains complete on its own.
+screen names them. The CLI remains complete on its own.
 
 **Your phone** ([AD-39](docs/decisions/AD-39-paired-phone-with-signed-writes.md)). Pair a phone by
 QR code on your home Wi-Fi from More, then Devices. The network listener runs only while a phone is
@@ -140,14 +140,15 @@ the study deadline stays honestly open. The walk-through is in [docs/demo.md](do
   0 errors, p95 2.6 s, fully on the GPU.
 - Real-model chat cases on the laptop (8 November): 20 of 21 in each of three runs.
 - The offline suite collects 17,325 tests (6 December; the 46 real-model tests and the 5,000-seed
-  `slow` simulation are left out by default), the app has 502 more (vitest). The offline suite
+  `slow` simulation are left out by default), the app has 573 more (vitest). The offline suite
   takes about an hour on the laptop; the fast part
   (`tests/unit tests/policy tests/contract tests/recovery`) takes about seven minutes.
 
 **What is not claimed.** Fixture replays are not live evidence. The controlled experiment
 (harness, verifiers, metrics) exists as code with development cases only: no pilot or final run.
-The steps only an owner can run (WhatsApp pairing, a live calendar write, live web search) are
-listed as open in [docs/release-v1.md](docs/release-v1.md).
+The steps only an owner can run on real accounts (WhatsApp pairing, a live calendar write, the
+flagship on real sources) are listed in [docs/delivery/release-2.5.0.md](docs/delivery/release-2.5.0.md)
+and checked by [docs/delivery/final-acceptance.md](docs/delivery/final-acceptance.md).
 
 **Decisions worth asking about:**
 

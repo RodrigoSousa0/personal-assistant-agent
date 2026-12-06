@@ -3190,7 +3190,10 @@ The few problems an owner meets first, each with its one next step. Longer table
 read-only JSON API under `/api/v1` (contract: `docs/slices/APP-api-v1.md`). It runs in the supervisor's
 process, so it reads the same store; it calls no model and writes nothing except its own session.
 
-- **The port.** Loopback only: another device on the Wi-Fi is refused by the bind itself. If the port
+- **The port.** Loopback only: another device on the Wi-Fi is refused by the bind itself. The one
+  exception is a paired phone (AD-39): while a phone is paired or a pairing code is waiting, John AI
+  also listens on the computer's private home-network address, and every change from the phone is
+  signed (owner steps in `docs/setup.md`, "Your phone, on your home Wi-Fi"). If the port
   is taken, `john status` shows `app: port 8765 in use` and the other loops keep running; pick another
   port with `PA_APP_PORT` and restart. A stop (Ctrl-C, SIGTERM, Ctrl-Break) closes it within the
   shutdown grace.
