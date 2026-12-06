@@ -784,6 +784,7 @@ LABELS: dict[str, dict[str, str]] = {
             "\u201cyes\u201d is not enough."
         ),
         "valid_until": "Valid until",
+        "on_your_phone": "On your phone",
         "needs_your_ok": "Needs your OK",
         "add_to_calendar_q": "Add to your calendar?",
         "task_prepared": "Task prepared",
@@ -1137,6 +1138,7 @@ LABELS: dict[str, dict[str, str]] = {
             "Nada mudou ainda. Só a linha exata de aprovação aprova; \u201csim\u201d não chega."
         ),
         "valid_until": "Válido até",
+        "on_your_phone": "No telemóvel",
         "needs_your_ok": "Precisa do teu OK",
         "add_to_calendar_q": "Adicionar ao calendário?",
         "task_prepared": "Tarefa preparada",

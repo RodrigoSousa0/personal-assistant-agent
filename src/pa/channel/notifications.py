@@ -45,6 +45,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, new_button_token, with_buttons
@@ -52,12 +53,13 @@ from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService, ProposedAction
 from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, label, task_handle
+from pa.channel.phone_link import phone_task_link
 from pa.channel.previews import digest_item, render_reminder_digest, render_reminder_text
 from pa.channel.quiet_hours import QuietHours, is_urgent
 from pa.channel.result_lines import one_line
 from pa.core.canonical import stable_key
 from pa.core.clock import Clock
-from pa.core.ids import ConnectionId, ObligationId, OwnerId
+from pa.core.ids import ActionId, ConnectionId, ObligationId, OwnerId
 from pa.core.models import (
     ActionPayload,
     ActionState,
@@ -135,7 +137,7 @@ REMINDER_BUTTONS = (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
 FOLLOW_UP_BUTTONS = (ButtonKind.DONE, ButtonKind.WHY)
 
 
-def render_follow_up_text(obligation: Obligation) -> Styled:
+def render_follow_up_text(obligation: Obligation, phone_link: str | None = None) -> Styled:
     """The follow-up notice of a task that waits for someone else (AD-37 section 2): the task, a
     question whether it is still waiting, and the two commands that answer it, as code. Nothing
     changes state by itself; the owner answers with `/resume` or `/done`.
@@ -149,6 +151,8 @@ def render_follow_up_text(obligation: Obligation) -> Styled:
     builder.add(one_line(obligation.title), Mark.STRONG)
     builder.add(f"\n{label('still_waiting')} {label('follow_up_hint')}\n")
     builder.add(f"/resume {handle}", Mark.CODE).add("  ").add(f"/done {handle}", Mark.CODE)
+    if phone_link:
+        builder.add(f"\n{label('on_your_phone')}: {phone_link}")
     return builder.build()
 
 
@@ -212,6 +216,7 @@ def deliver_due_reminders(
     clock: Clock,
     worker_id: str,
     quiet: QuietHours | None = None,
+    data_dir: Path | None = None,
 ) -> ReminderReport:
     """Deliver every reminder job that is due now, then report what happened to each.
 
@@ -222,6 +227,9 @@ def deliver_due_reminders(
     `quiet` (D6.9): inside quiet hours a reminder is held until the window ends unless its task
     is due before then (`is_urgent`). Holding moves the pending job's time, so a crash at any
     point leaves it durable and the one notice still goes out once.
+
+    `data_dir` lets a single-task reminder end with the "On your phone" link (`phone_link`); None
+    never adds one. A digest stands for several tasks and never carries it.
     """
     # Recovery fence (plan 24.7): while the instance is in recovery no reminder is leased or
     # sent. Due reminders are recorded as skipped and stay pending for after the release.
@@ -338,7 +346,7 @@ def deliver_due_reminders(
             held = True  # the rest keep their leases and are looked at after the hold
             break
         try:
-            outcome = _send_single(ctx, actions, outbox, adapter, clock, item)
+            outcome = _send_single(ctx, store, actions, outbox, adapter, clock, item, data_dir)
         except PaError:
             outcome = ("failed", JobState.FAILED)
         finish(item.job, outcome)
@@ -388,11 +396,13 @@ def _hold_for_quiet(
 
 def _send_single(
     ctx: TrustedContext,
+    store: Store,
     actions: ActionService,
     outbox: Outbox,
     adapter: OwnerChannelAdapter,
     clock: Clock,
     item: _Due,
+    data_dir: Path | None = None,
 ) -> _Outcome:
     """One reminder, with its lateness label when it is late.
 
@@ -400,14 +410,18 @@ def _send_single(
     with the other wording. The candidates are therefore every spelling of the same reminder,
     this pass's first, and a conflict with an earlier spelling moves on to the next."""
     now = clock.now()
+    # The link can appear, vanish or change between two attempts; a stored notice with other
+    # content is resumed as stored by `_send_notice` (`resume_stored_notice`).
+    link = phone_task_link(data_dir, item.obligation.obligation_id)
     if is_follow_up_job(item.job.dedupe_key):
         return _send_notice(
             ctx,
+            store,
             actions,
             outbox,
             adapter,
             now,
-            texts=[render_follow_up_text(item.obligation)],
+            texts=[render_follow_up_text(item.obligation, phone_link=link)],
             intent_key=f"reminder:{item.job.dedupe_key}",
             pin=item.obligation,
             buttons=FOLLOW_UP_BUTTONS,
@@ -415,11 +429,12 @@ def _send_single(
     # The late label is the dated form whatever day it is: the weekday form was English, and the
     # clock-only form hid which day (D11.8).
     dated = was_due_forms(item.job.run_at)[2]
-    plain = render_reminder_text(item.obligation)
-    current = render_reminder_text(item.obligation, was_due=dated)
+    plain = render_reminder_text(item.obligation, phone_link=link)
+    current = render_reminder_text(item.obligation, was_due=dated, phone_link=link)
     ordered = [current, plain] if item.late else [plain, current]
     return _send_notice(
         ctx,
+        store,
         actions,
         outbox,
         adapter,
@@ -464,6 +479,42 @@ def _action_state(
     for state in (ActionState.CONFIRMED, ActionState.UNKNOWN, ActionState.DISPATCHING):
         if state in states:
             return state
+    return None
+
+
+def resume_stored_notice(
+    ctx: TrustedContext,
+    store: Store,
+    outbox: Outbox,
+    adapter: OwnerChannelAdapter,
+    now: datetime,
+    *,
+    intent_key: str,
+    payload: ActionPayload,
+) -> tuple[ActionState, DispatchResult | None] | None:
+    """The notice already stored under `intent_key`, driven on as stored; None when none is.
+
+    A `propose` with other text answers `ambiguous` while an earlier attempt is still reserved.
+    The outbox sends the stored payload, never a text guessed here. A ready notice is sent once,
+    a provably unsent one is retried, and a confirmed, in-flight or unknown one is not sent
+    again (the caller never reports `unknown` as delivered). Only a notice stored for this very
+    connection is resumed: an action from before migration 020 has no target, and sending it
+    would spend consent for one connection on another, so it stays deferred."""
+    key = logical_effect_key(payload, intent_key)
+    with store.db.reader() as conn:
+        rows = conn.execute(
+            "SELECT action_id, state FROM actions WHERE owner_id = ? AND logical_effect_key = ?"
+            " AND effect_occurrence = 1 AND target_connection_id = ? ORDER BY rowid",
+            (ctx.owner_id, key, adapter.connection_id),
+        ).fetchall()
+    for row in rows:
+        state, action_id = ActionState(row["state"]), ActionId(row["action_id"])
+        if state is ActionState.READY:
+            return state, outbox.dispatch(ctx, action_id, adapter, now)
+        if state is ActionState.KNOWN_NOT_SENT:
+            return state, outbox.retry_known_not_sent(ctx, action_id, adapter, now)
+        if state in {ActionState.CONFIRMED, ActionState.UNKNOWN, ActionState.DISPATCHING}:
+            return state, None
     return None
 
 
@@ -600,6 +651,7 @@ def _send_digest(
     _record_members(store, ctx, clock.now(), ordered, key)
     return _send_notice(
         ctx,
+        store,
         actions,
         outbox,
         adapter,
@@ -614,6 +666,7 @@ def _send_digest(
 
 def _send_notice(
     ctx: TrustedContext,
+    store: Store,
     actions: ActionService,
     outbox: Outbox,
     adapter: OwnerChannelAdapter,
@@ -631,6 +684,7 @@ def _send_notice(
     `texts` are the wordings of one reminder, preferred first. Only a conflict (`ambiguous`:
     the same intent exists with other content) moves on to the next one."""
     proposed: ProposedAction | None = None
+    state: ActionState | None = None
     result: DispatchResult | None = None
     # Every wording with its buttons first, then without them: a notice proposed before buttons
     # existed (or by a build that sent none) has the same intent and other content, and is
@@ -664,21 +718,34 @@ def _send_notice(
                 now=now,
                 target_connection_id=ConnectionId(adapter.connection_id),
             )
-            if proposed.state is ActionState.READY:
+            state = proposed.state
+            if state is ActionState.READY:
                 result = outbox.dispatch(ctx, proposed.proposal.action_id, adapter, now)
-            elif proposed.state is ActionState.KNOWN_NOT_SENT:
+            elif state is ActionState.KNOWN_NOT_SENT:
                 result = outbox.retry_known_not_sent(ctx, proposed.proposal.action_id, adapter, now)
         except PaError as exc:
-            if exc.category is ErrorCategory.AMBIGUOUS and index + 1 < len(variants):
-                continue
+            if exc.category is ErrorCategory.AMBIGUOUS:
+                # A stored notice with other content (a phone link that appeared, vanished or
+                # changed): resume it as stored instead of guessing its text.
+                try:
+                    resumed = resume_stored_notice(
+                        ctx, store, outbox, adapter, now, intent_key=intent_key, payload=payload
+                    )
+                except PaError as inner:
+                    return _refused(inner)
+                if resumed is not None:
+                    state, result = resumed
+                    break
+                if index + 1 < len(variants):
+                    continue
             return _refused(exc)
         break
-    if proposed is None:  # unreachable: the loop either proposes or returns
+    if state is None:  # unreachable: the loop either proposes, resumes or returns
         return "failed", JobState.FAILED
 
     if result is None:
         # Already confirmed, in flight or unresolved: nothing to send from here.
-        confirmed = proposed.state is ActionState.CONFIRMED
+        confirmed = state is ActionState.CONFIRMED
         return ("already_handled" if confirmed else "unknown"), JobState.SUCCEEDED
     if result.outcome is DispatchOutcome.CONFIRMED:
         return "delivered", JobState.SUCCEEDED

@@ -32,13 +32,20 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import ButtonKind, with_buttons
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
-from pa.channel.notifications import MAX_ATTEMPTS, notice_buttons, notify_owner_payload
+from pa.channel.notifications import (
+    MAX_ATTEMPTS,
+    notice_buttons,
+    notify_owner_payload,
+    resume_stored_notice,
+)
 from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, label
+from pa.channel.phone_link import phone_task_link
 from pa.channel.previews import render_new_task_notice
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId
@@ -191,6 +198,7 @@ def deliver_new_task_notices(
     clock: Clock,
     *,
     per_hour: int | None = None,
+    data_dir: Path | None = None,
 ) -> NewTaskReport:
     """Send the notice for every obligation created in the look-back that has none yet, within
     the hourly cap; fold what the cap holds back into one "+N more" line. One obligation's
@@ -245,8 +253,20 @@ def deliver_new_task_notices(
                 return outbox.retry_known_not_sent(ctx, action_id, adapter, now)
             return None  # confirmed, in flight or unresolved: nothing to send from here
         except PaError as exc:
-            if exc.category is ErrorCategory.AMBIGUOUS and plain:
-                return send(plain[0], intent_key, plain[1:])
+            if exc.category is ErrorCategory.AMBIGUOUS:
+                # Another text is stored under this intent (a phone link that appeared, vanished
+                # or changed): resume the stored notice as stored.
+                try:
+                    resumed = resume_stored_notice(
+                        ctx, store, outbox, adapter, now, intent_key=intent_key, payload=payload
+                    )
+                except PaError:
+                    counts["deferred"] += 1
+                    return None
+                if resumed is not None:
+                    return resumed[1]
+                if plain:
+                    return send(plain[0], intent_key, plain[1:])
             if exc.category in {
                 ErrorCategory.SOURCE_UNAVAILABLE,  # the control connection is not active
                 ErrorCategory.KNOWN_NOT_SENT,  # held by recovery: nothing was written
@@ -260,7 +280,17 @@ def deliver_new_task_notices(
         obligation = obligations.get_obligation(ctx, obligation_id)
         if obligation is None:
             continue
-        notice = render_new_task_notice(obligation)
+        intent_key = f"new_task:{obligation.obligation_id}:{obligation.revision}"
+        # An invitation is decided with accept or dismiss (the /accept and /dismiss service), a
+        # task that is already the owner's gets done and later; both get why.
+        kinds = (
+            (ButtonKind.ACCEPT, ButtonKind.DISMISS, ButtonKind.WHY)
+            if obligation.state is ObligationState.PROPOSED
+            else (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
+        )
+        notice = render_new_task_notice(
+            obligation, phone_link=phone_task_link(data_dir, obligation.obligation_id)
+        )
         payload = notify_owner_payload(
             ctx.owner_id,
             target=adapter.chat_id,
@@ -269,14 +299,6 @@ def deliver_new_task_notices(
             obligation_id=obligation.obligation_id,
             obligation_revision=obligation.revision,
             format=notice.format(),
-        )
-        intent_key = f"new_task:{obligation.obligation_id}:{obligation.revision}"
-        # An invitation is decided with accept or dismiss (the /accept and /dismiss service), a
-        # task that is already the owner's gets done and later; both get why.
-        kinds = (
-            (ButtonKind.ACCEPT, ButtonKind.DISMISS, ButtonKind.WHY)
-            if obligation.state is ObligationState.PROPOSED
-            else (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
         )
         buttoned = with_buttons(payload, notice_buttons(ctx.owner_id, intent_key, kinds))
         # An older build stored this notice without buttons, or without its style: those come

@@ -81,6 +81,7 @@ from pa.cli.session import (
     run_line,
     run_session,
 )
+from pa.cli.task_export import render_proof_html, write_proof
 from pa.cli.theme import Role
 from pa.cli.uiports import Keyboard, MenuPort, PromptRelay
 from pa.cli.views import (
@@ -99,6 +100,7 @@ from pa.cli.views import (
     resolve_prefix,
     status_probe,
     tasks_to_json,
+    trail_to_json,
     why_to_json,
 )
 from pa.core.clock import Clock, SystemClock
@@ -108,6 +110,8 @@ from pa.core.results import PaError
 from pa.db.store import Store, open_store
 from pa.memory.conversation import ensure_local_owner_connection
 from pa.obligations.service import ObligationService
+from pa.obligations.trail import build_trail
+from pa.ops.backup import ensure_outside_repository
 from pa.ops.config import ModelProvider, Settings
 from pa.ops.deletion_manifest import MANIFEST_FILE_NAME, DeletionManifest, open_deletion_manifest
 from pa.ops.doctor import display_url, run_checks, stored_hosted_key
@@ -515,6 +519,20 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     memory.add_argument("--yes", action="store_true", help="skip the question (forget only)")
     memory.add_argument("--counts", action="store_true", help="numbers only, no text")
     memory.add_argument("--out", type=Path, help="where export writes the Markdown file")
+    task = commands.add_parser("task", help="one task: export it as a proof file")
+    task_commands = task.add_subparsers(dest="task_command", required=True)
+    export = task_commands.add_parser(
+        "export",
+        help="write a task and its trail as one HTML file",
+        description="One self-contained page (no script, nothing loaded from the internet) with "
+        "the task, where it came from, what John AI did and the full trail. It follows the "
+        "minimal-replies setting. Default file: ./john-task-<handle>.html.",
+    )
+    export.add_argument("task", help="the task ID, or the first characters of it")
+    export.add_argument("--out", type=Path, help="where to write the file")
+    export.add_argument("--force", action="store_true", help="replace the file if it exists")
+    owner(export)
+    add_global_flags(export, suppress=True)
     tools = commands.add_parser("tools", help="everything John AI uses, on one screen")
     mcp = commands.add_parser(
         "mcp",
@@ -1150,6 +1168,7 @@ def run_program_command(
         "service",
         "update",
         "uninstall",
+        "task",
         *_LINE_VERBS,
     }:
         name = str(command)
@@ -1212,6 +1231,8 @@ def _dispatch(
             return _mcp_shell(args, world, ui, seams, read)
         if name == "memory" and _memory_data_verb(args):
             return _memory_data(args, world, ui)
+        if name == "task":
+            return _task_export(args, world, ui)
         if name == "status":
             return _status(args, world, ui, _writer(seams))
         if name in _JSON_VERBS and getattr(args, "json", False):
@@ -1245,6 +1266,47 @@ def _dispatch(
         )
     finally:
         world.close()
+
+
+def _task_export(args: argparse.Namespace, world: World, ui: Ui) -> int:
+    """`john task export <task>`: the trail of one task as a proof page on this computer. Terminal
+    only, like `john memory export`: a chat message can never write a file. An existing file is
+    never replaced without `--force`."""
+    from pa import __version__
+
+    ctx, now = world.channel.ctx, world.clock.now()
+    ids = [o.obligation_id for o in ObligationService(world.store).list_obligations(ctx)]
+    resolved = resolve_prefix(str(args.task), ids)
+    full = resolved.full
+    why = (
+        None if full is None else build_why_view(world.store, ctx, full, now, minimal=world.minimal)
+    )
+    trail = (
+        None if full is None else build_trail(world.store, ctx, full, now, minimal=world.minimal)
+    )
+    if full is None or why is None or trail is None:
+        ui.error("No task matches that ID.", None, ui.fix_copy("`john tasks` lists them."))
+        return 1
+    target: Path = args.out or Path(f"john-task-{full.partition('_')[2][:6]}.html")
+    page = render_proof_html(
+        title=why.title, trail=trail_to_json(trail), exported_at=now, version=__version__
+    )
+    try:
+        if not args.force:  # the page holds quotes: not into a git tree, as `john memory export`
+            ensure_outside_repository(target.expanduser().parent)
+        write_proof(target, page, force=bool(args.force))
+    except PaError as exc:
+        ui.error(
+            exc.failure.message,
+            None,
+            ui.fix_copy(
+                "`--out <file>` names another place; "
+                "`--force` replaces a file or writes inside a repository."
+            ),
+        )
+        return 1
+    ui.line(f"Wrote {target}")
+    return 0
 
 
 def _memory_data_verb(args: argparse.Namespace) -> bool:
