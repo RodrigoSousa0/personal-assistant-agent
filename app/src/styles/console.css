@@ -1230,7 +1230,7 @@
   /* A phone names all five phases too: smaller, and a long word may take a second line. */
   @media (max-width: 479.98px) {
     .jc-ft-names {
-      gap: 2px;
+      gap: 6px;
       font-size: 10px;
       line-height: 1.2;
     }
@@ -1456,7 +1456,8 @@
   }
 
   [data-layout="phone"] .john-chat-main {
-    height: calc(100dvh - 104px - env(safe-area-inset-bottom));
+    /* One scroll area on a phone: the thread scrolls, the page does not (the top inset included). */
+    height: calc(100dvh - 108px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
 
   .john-chat {
