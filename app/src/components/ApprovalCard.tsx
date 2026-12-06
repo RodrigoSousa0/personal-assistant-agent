@@ -10,8 +10,10 @@ import { refreshAll, useResource } from "@/api/useResource"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { useLayout } from "@/lib/layout"
+import { unreachableKey } from "@/lib/reach"
 import { fingerprint } from "@/lib/proof"
 import { useCountdown } from "@/lib/useNow"
+import { useToasts } from "@/state/toasts"
 import { CodeStep } from "./CodeStep"
 import { HoldButton } from "./HoldButton"
 import { AnswerBy, Details, Sheet } from "./ui"
@@ -39,9 +41,10 @@ const ENDED = new Set(["already_decided", "superseded_or_decided"])
  * and a `lan` session can read the card but not act on it. "Approve this change" is the card's one
  * accent-filled button, and it waits for all six characters with the reason written under it.
  */
-export function ApprovalCard({ actionId }: { actionId: string }) {
+export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDecided?: () => void }) {
   const { t } = useI18n()
   const { lan } = useApp()
+  const toasts = useToasts()
   const [decision, setDecision] = useState<Decision | null>(null)
   const card = useResource<ApprovalCardData>(
     decision === null ? `/approvals/${encodeURIComponent(actionId)}` : null,
@@ -52,6 +55,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
   const [busy, setBusy] = useState(false)
   const [nudge, setNudge] = useState(false)
   const hintId = useId()
+  const problemId = useId()
   const data = card.data
   const left = useCountdown(data?.expires_at ?? "")
 
@@ -66,7 +70,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
   if (data === null) {
     return card.status === "error" ? (
       <p className="hy-meta" role="status">
-        {card.error?.status === 404 ? t("approvalGone") : t("errorBody")}
+        {card.error?.status === 404 ? t("approvalGone") : t(unreachableKey(card.error))}
       </p>
     ) : (
       <div className="hy-skel h-24 w-full" aria-label={t("loading")} role="status" />
@@ -77,7 +81,11 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
   const live = issued !== null && issued.hash === data.payload_hash ? issued : null
   const finish = (text: string, tone: Decision["tone"]) => {
     setDecision({ tone, text })
+    // The list is read again and this card may leave the screen with it: the answer stays as a toast.
+    toasts.push({ text })
     refreshAll()
+    // A phone's sheet closes on the answer: the toast says what happened.
+    onDecided?.()
   }
   const fail = (error: unknown, context: "approval" | "code") => {
     const api = error instanceof ApiError ? error : new ApiError(0, "source_unavailable", "")
@@ -180,7 +188,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
         </p>
       </Details>
       {problem ? (
-        <p className="hy-banner hy-banner--warning" role="alert">
+        <p className="hy-banner hy-banner--warning" role="alert" id={problemId}>
           <span className="hy-banner__body">{problem}</span>
         </p>
       ) : null}
@@ -195,8 +203,8 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
           {phone ? (
             <HoldButton
               key={data.payload_hash}
-              label={t("holdToApprove", { code: fingerprint(data.payload_hash) })}
-              again={t("pressAgainToApprove", { code: fingerprint(data.payload_hash) })}
+              label={t("holdToApprove")}
+              again={t("pressAgainToApprove")}
               hint={t("holdHint")}
               hintId={hintId}
               disabled={busy}
@@ -209,11 +217,13 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
               onTyped={(value) => {
                 setTyped(value)
                 setNudge(false)
+                setProblem(null)
               }}
               onGet={() => void getCode()}
               disabled={false}
               busy={busy}
-              describedBy={nudge && missing ? hintId : undefined}
+              describedBy={[nudge && missing ? hintId : "", problem ? problemId : ""].join(" ").trim() || undefined}
+              invalid={problem !== null}
             />
           )}
           <div className="hy-row gap-2">
@@ -241,14 +251,21 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
  * code field and Yes/No get the whole screen instead of a nested card. */
 export function OpenApproval({ actionId, onClose }: { actionId: string; onClose: () => void }) {
   const { t } = useI18n()
-  const card = <ApprovalCard actionId={actionId} />
   // Portalled: the animated page above sets a transform, which would pin a fixed sheet to it.
   return useLayout() === "phone"
     ? createPortal(
         <Sheet label={t("decisionTitle")} onClose={onClose} testId="approval-sheet">
-          {card}
+          <ApprovalCard
+            actionId={actionId}
+            onDecided={() => {
+              onClose()
+              // The row that opened it leaves with the decision: focus goes to the page, after the
+              // sheet has given it back to that row.
+              window.setTimeout(() => document.getElementById("main")?.focus(), 0)
+            }}
+          />
         </Sheet>,
         document.body,
       )
-    : card
+    : <ApprovalCard actionId={actionId} />
 }

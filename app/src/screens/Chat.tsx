@@ -1,5 +1,5 @@
 import { ArrowUp, ListChecks, Quote } from "lucide-react"
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
 import { history, isFinal } from "@/api/harness"
 import type { Activity, Turn, TurnsPage } from "@/api/types"
 import { useResource } from "@/api/useResource"
@@ -11,6 +11,7 @@ import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
 import { lookup } from "@/lib/lookup"
+import { unreachableKey } from "@/lib/reach"
 import { budgetLine } from "@/lib/proof"
 import { hrefFor } from "@/lib/route"
 import { MAX_LINE, refusedLine, useChat } from "@/state/chat"
@@ -174,6 +175,28 @@ export function ChatScreen() {
   const [earlierFailed, setEarlierFailed] = useState(false)
   const [text, setText] = useState("")
   const box = useRef<HTMLTextAreaElement>(null)
+  const log = useRef<HTMLDivElement>(null)
+  // The thread follows the newest message while the owner is at (or near) the bottom, and always
+  // after the owner sends; scrolled up to read, it stays where it is.
+  const near = useRef(true)
+  const stick = useRef(false)
+  useLayoutEffect(() => {
+    const el = log.current
+    if (el && (near.current || stick.current)) {
+      el.scrollTop = el.scrollHeight
+      stick.current = false
+    }
+  })
+  // The box itself changes height too (the phone keyboard and tab bar come and go).
+  useEffect(() => {
+    const el = log.current
+    if (!el || typeof ResizeObserver === "undefined") return
+    const keep = new ResizeObserver(() => {
+      if (near.current) el.scrollTop = el.scrollHeight
+    })
+    keep.observe(el)
+    return () => keep.disconnect()
+  }, [])
 
   useEffect(() => {
     if (chat.focusRequested && box.current) {
@@ -203,6 +226,7 @@ export function ChatScreen() {
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
     if (!on || chat.sending || text.trim() === "") return
+    stick.current = true
     if (await chat.send(text, "chat")) setText("")
   }
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -219,7 +243,12 @@ export function ChatScreen() {
   return (
     <section className="john-chat jc-chat" aria-label={t("chatTitle")}>
       <div
+        ref={log}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        onScroll={(event) => {
+          const el = event.currentTarget
+          near.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+        }}
         role="log"
         aria-live="polite"
         aria-label={t("chatThread")}
@@ -245,7 +274,7 @@ export function ChatScreen() {
               ) : null}
               {page.status === "error" && turns.length === 0 ? (
                 <p className="hy-secondary text-center" role="status">
-                  {t("errorBody")}
+                  {t(unreachableKey(page.error))}
                 </p>
               ) : null}
               {turns.length === 0 && page.status === "ready" && chat.local.length === 0 ? (
@@ -292,7 +321,10 @@ export function ChatScreen() {
               className="shrink-0"
               disabled={!on || chat.sending}
               aria-describedby={on ? undefined : note}
-              onClick={() => void chat.send(t(key), "chip")}
+              onClick={() => {
+                stick.current = true
+                void chat.send(t(key), "chip")
+              }}
             >
               {t(key)}
             </button>
@@ -338,6 +370,11 @@ export function ChatScreen() {
                 disabled={!on || chat.sending || text.trim() === ""}
                 aria-describedby={on ? undefined : note}
                 aria-label={t("send")}
+                // Keep focus in the box on a touch press: a blur closes the phone keyboard, the
+                // page grows, the button moves away from the finger and the tap is lost.
+                onPointerDown={(event) => {
+                  if (event.pointerType !== "mouse") event.preventDefault()
+                }}
               >
                 <ArrowUp aria-hidden="true" />
               </button>

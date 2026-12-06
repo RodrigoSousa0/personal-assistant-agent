@@ -338,6 +338,13 @@
     font-size: 14px;
   }
 
+  /* iOS zooms into any field under 16px; a phone gets 16px. */
+  @media (max-width: 719px) {
+    .hy-input {
+      font-size: 16px;
+    }
+  }
+
   .hy-input:hover {
     border-color: color-mix(in srgb, var(--ink) 22%, transparent);
   }
@@ -367,6 +374,13 @@
     border: 1px solid var(--line);
     color: var(--ink);
     white-space: nowrap;
+  }
+
+  /* No keyboard shortcuts on a touch screen; a command to type (.jc-code) stays. */
+  @media (hover: none) {
+    .hy-kbd:not(.jc-code) {
+      display: none;
+    }
   }
 
   .hy-badge {
@@ -766,8 +780,116 @@
     --jc-tabbar-clear: calc(64px + max(12px, env(safe-area-inset-bottom)) + 12px);
   }
 
+  /* While the owner types in the chat on a phone the keyboard is up: the tab bar steps aside and
+     the thread gets its room. */
+  [data-layout="phone"]:has(.jc-composer textarea:focus) .jc-tabbar {
+    display: none;
+  }
+
+  [data-layout="phone"]:has(.jc-composer textarea:focus) .jc-clear-tabbar--chat {
+    --jc-tabbar-clear: 12px;
+  }
+
+  [data-layout="phone"]:has(.jc-composer textarea:focus) .john-chat-main {
+    height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+
   .hy-tabbar__item {
     position: relative;
+  }
+
+  /* The active place's highlight is one element that slides between places (Shell's Pill, adapted
+     from ObsidianUI's dashboard-shell block), so the item itself drops its own background. */
+  .hy-sidebar__item,
+  .hy-nav__item {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .hy-sidebar__item[aria-current="page"],
+  .hy-nav__item[aria-current="page"],
+  .hy-tabbar__item[aria-current="page"] svg {
+    background: none;
+    box-shadow: none;
+  }
+
+  .jc-nav-pill,
+  .jc-tab-pill {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+  }
+
+  .jc-nav-pill {
+    border-radius: 6px;
+    background: var(--glass-control-hover);
+  }
+
+  .jc-tab-icon {
+    position: relative;
+    isolation: isolate;
+    display: inline-grid;
+  }
+
+  .jc-tab-pill {
+    border-radius: 6px;
+    background: var(--accent-soft);
+  }
+
+  /* More -> Sources: one segment per source, grouped by state, over a legend that carries the
+     counts in words (the bar is decoration). Adapted from ObsidianUI's status-bars block. */
+  .jc-health {
+    display: grid;
+    gap: 8px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .jc-health__bar {
+    display: flex;
+    gap: 3px;
+    height: 8px;
+  }
+
+  .jc-health__seg {
+    flex: 1;
+    min-width: 0;
+    border-radius: 2px;
+    transform-origin: bottom;
+  }
+
+  .jc-health__legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  .jc-health__legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .jc-health__dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+
+  .jc-health [data-state="ok"] { --jc-health: var(--positive); }
+  .jc-health [data-state="failing"] { --jc-health: var(--warning); }
+  .jc-health [data-state="paused"] { --jc-health: var(--ink-muted); }
+  .jc-health [data-state="off"] { --jc-health: color-mix(in srgb, var(--ink-muted) 40%, transparent); }
+
+  .jc-health__seg,
+  .jc-health__dot {
+    background: var(--jc-health);
   }
 
   /* The "needs you" count on the phone's Today tab, the sidebar count's twin. */
@@ -1026,31 +1148,44 @@
     overflow-wrap: anywhere;
   }
 
-  a.john-row__title::after {
+  button.john-row__title {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: start;
+    cursor: pointer;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  :is(a, button).john-row__title::after {
     content: "";
     position: absolute;
     inset: 0;
     border-radius: inherit;
   }
 
-  a.john-row__title:hover {
+  :is(a, button).john-row__title:hover {
     text-decoration: underline;
     text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
     text-underline-offset: 3px;
   }
 
-  a.john-row__title:focus-visible {
+  :is(a, button).john-row__title:focus-visible {
     outline: none;
   }
 
-  a.john-row__title:focus-visible::after {
+  :is(a, button).john-row__title:focus-visible::after {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
 
   /* The whole row opens the task (the title's ::after covers it), so the whole row says so. */
   @media (hover: hover) {
-    .john-row:has(a.john-row__title):hover:not(:has(.john-row__actions:hover)) {
+    .john-row:has(:is(a, button).john-row__title):hover:not(:has(.john-row__actions:hover)) {
       background: var(--jc-hover);
     }
   }
@@ -1110,6 +1245,13 @@
     width: 3px;
     border-radius: 0 3px 3px 0;
     background: var(--jc-stripe, transparent);
+  }
+
+  /* Inside a card the stripe stands clear of the card's edge, so a row never reads as running past
+     the border (phone audit). */
+  .john-panel .jc-stripe::before {
+    left: 4px;
+    border-radius: 3px;
   }
 
   .jc-stripe[data-stripe="approval"] {
@@ -1363,6 +1505,12 @@
     border-radius: 10px;
     border: 1px solid var(--line);
     background: var(--surface-raised);
+  }
+
+  /* "Could not confirm" and its kin wrap on a phone instead of running out of the card. */
+  .jc-story__act .hy-badge {
+    white-space: normal;
+    height: auto;
   }
 
   .jc-story__act-head {
@@ -1624,6 +1772,33 @@
     height: calc(100dvh - 108px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
 
+  /* A phone on its side is ~410px tall, and the page header sits inside the chat column: a
+     fixed height left the thread 0px and the composer under the tab bar (real-phone test,
+     landscape). There the page scrolls instead, and the thread keeps a readable height. */
+  @media (max-height: 500px) {
+    [data-layout="phone"] .john-chat-main {
+      min-height: 0;
+      height: auto;
+    }
+
+    /* !important: the thread's `flex-1 min-h-0` utilities sit in a later layer than this one. */
+    [data-layout="phone"] .john-chat [role="log"] {
+      flex: none !important;
+      height: 45dvh;
+    }
+
+    [data-layout="phone"] .john-chat {
+      flex: none;
+    }
+  }
+
+  /* "Enter sends · Shift Enter adds a line" means nothing on a touch keyboard. */
+  @media (hover: none) {
+    .jc-composer__bar .hy-meta {
+      display: none;
+    }
+  }
+
   .john-chat {
     flex: 1 1 0;
     min-height: 0;
@@ -1743,8 +1918,16 @@
 
   .jc-decision__head {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     gap: 10px;
+  }
+
+  /* On a phone "Answer by" takes its own line under the title, so the title keeps its width. */
+  @media (max-width: 719.98px) {
+    .jc-decision__head > [data-testid="answer-by"] {
+      flex-basis: 100%;
+    }
   }
 
   .jc-decision__kicker {
@@ -1897,10 +2080,6 @@
     fill: none;
   }
 
-  .jc-map__edge[data-origin="true"] {
-    stroke-dasharray: 3 4;
-  }
-
   .jc-map__edge.is-lit {
     stroke: var(--accent);
     stroke-opacity: 0.9;
@@ -1923,38 +2102,32 @@
     stroke-width: 1.5;
   }
 
-  .jc-map__node[data-source="derived"] .jc-map__dot {
-    fill: var(--surface);
-  }
-
-  .jc-map__node[data-kind="skill"] .jc-map__dot {
-    fill: var(--surface);
-    stroke: var(--positive);
-  }
-
-  .jc-map__node[data-kind="skill"][data-on="true"] .jc-map__dot {
-    fill: var(--positive);
-  }
-
+  /* Filled: kept by you. Hollow: John manages it (notes, chat lines, facts and skills alike). */
+  .jc-map__node[data-source="derived"] .jc-map__dot,
+  .jc-map__node[data-kind="digest"] .jc-map__dot,
+  .jc-map__node[data-kind="skill"] .jc-map__dot,
   .jc-map__node[data-kind="fact"] .jc-map__dot {
-    fill: var(--info);
-    stroke: var(--info);
+    fill: var(--surface);
   }
 
-  .jc-map__hub .jc-map__dot {
-    fill: var(--surface-raised);
-    stroke: var(--line-strong);
-  }
-
-  .jc-map__centre .jc-map__dot {
-    fill: var(--accent);
+  /* What a stored link points at: a source, a relation or person, a fact's subject. */
+  .jc-map__target .jc-map__dot {
+    fill: color-mix(in srgb, var(--accent) 18%, var(--surface));
     stroke: var(--accent);
   }
 
-  .jc-map__origin .jc-map__dot {
-    fill: var(--surface);
-    stroke: var(--ink-muted);
-    stroke-dasharray: 2 2;
+  /* A group is a way of sorting, never a link: a faint dashed arc and a muted name. */
+  .jc-map__group {
+    fill: none;
+    stroke: var(--line-strong);
+    stroke-opacity: 0.5;
+    stroke-dasharray: 3 5;
+    stroke-width: 1.5;
+  }
+
+  .jc-map__group-label {
+    font: 500 12px "Geist Sans", var(--font-text);
+    fill: var(--ink-muted);
   }
 
   /* A halo in the surface colour keeps a label readable where an edge passes under it. */
@@ -1968,22 +2141,9 @@
     stroke-linejoin: round;
   }
 
-  .jc-map__hub .jc-map__label,
-  .jc-map__centre .jc-map__label,
-  .jc-map__origin .jc-map__label {
-    font-size: 12px;
+  .jc-map__target .jc-map__label {
     font-weight: 500;
     fill: var(--ink);
-  }
-
-  .jc-map__centre .jc-map__label {
-    fill: var(--on-accent);
-    font-weight: 600;
-    stroke: none;
-  }
-
-  .jc-map__pin {
-    fill: var(--warning);
   }
 
   .jc-map__focus {
@@ -2076,7 +2236,9 @@
     right: 0;
     bottom: 0;
     z-index: calc(var(--z-overlay) + 1);
-    width: min(480px, 100vw);
+    width: min(480px, 100%);
+    /* Under a phone's notch and above its home bar. */
+    padding-top: env(safe-area-inset-top);
     display: flex;
     flex-direction: column;
     background: var(--surface);
@@ -2101,7 +2263,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 18px 20px 28px;
+    padding: 18px 20px calc(28px + env(safe-area-inset-bottom));
   }
 
   @keyframes jc-fade {

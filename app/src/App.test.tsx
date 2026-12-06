@@ -11,7 +11,7 @@ describe("Task detail", () => {
   test("shows why, history, reminders, preparation and receipts in words", async () => {
     mockApi()
     renderApp("#/tasks/obl_trip01")
-    expect(await screen.findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
     // Evidence is a quote with its source and time read; a dropped text says so.
     const quote = screen.getByText(/vamos a Lisboa no Natal\?/).closest("blockquote") as HTMLElement
     expect(quote).toHaveClass("hy-evidence")
@@ -22,7 +22,9 @@ describe("Task detail", () => {
     expect(screen.getByText("More evidence added")).toBeInTheDocument()
     // One story, oldest first, with the reminder in it.
     expect(within(screen.getByTestId("task-story")).getByText(/^Reminder on /)).toBeInTheDocument()
-    expect(screen.getByText("Three flights found; the cheapest leaves 23 Dec 18:40.")).toBeInTheDocument()
+    // What John prepared is shown beside the next step that points at it (D17), and in the story.
+    expect(within(screen.getByTestId("next-prepared")).getByText(/1\. Brussels to Lisbon, 23 Dec 18:40/)).toBeInTheDocument()
+    expect(within(screen.getByTestId("task-story")).getByText(/Three flights found, nothing booked/)).toBeInTheDocument()
     // Outcomes in words, and no retry control anywhere.
     expect(screen.getAllByText("Not sent").length).toBeGreaterThan(0)
     expect(screen.getAllByText("John couldn't confirm this went through. Check your calendar.").length).toBeGreaterThan(0)
@@ -45,17 +47,17 @@ describe("Task detail", () => {
     mockApi()
     const first = renderApp("#/tasks/obl_trip01")
     expect((await screen.findAllByText("Some buttons are coming in the next update.")).length).toBeGreaterThan(0)
-    for (const name of ["Accept", "Dismiss", "Mark done"]) expect(screen.queryByRole("button", { name })).toBeNull()
+    for (const name of ["Track this", "Not needed", "Done"]) expect(screen.queryByRole("button", { name })).toBeNull()
     first.unmount()
     mockApi(withFeatures(["chat", "commands"]))
     const second = renderApp("#/tasks/obl_trip01")
-    for (const name of ["Accept", "Dismiss"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
-    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull()
+    for (const name of ["Track this", "Not needed"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull()
     second.unmount()
     mockApi(withFeatures(["chat", "commands"]))
     renderApp("#/tasks/obl_bill01")
-    for (const name of ["Mark done", "Snooze"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
-    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull()
+    for (const name of ["Done", "Later"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
+    expect(screen.queryByRole("button", { name: "Yes" })).toBeNull()
   })
 
   test("the phase strip lights only phases John has data for", async () => {
@@ -97,21 +99,22 @@ describe("Task detail", () => {
 })
 
 describe("Memory", () => {
-  test("shows sections, provenance, pin marks and the message count", async () => {
+  test("shows the five sections, one provenance mark per note and real facts", async () => {
     mockApi()
     renderApp("#/memory")
     await showMemoryList()
     const headings = (await screen.findAllByRole("heading", { level: 2 })).map((h) => h.textContent)
-    expect(headings).toEqual(["About you", "Things to remember", "Skills John learned", "Also remembered"])
+    expect(headings).toEqual(["About you", "Things to remember", "People and plans", "Facts John keeps", "Skills John learned"])
     expect(screen.getByText("Lives in Kortrijk")).toBeInTheDocument()
-    expect(screen.getAllByText("You said").length).toBe(2)
-    expect(screen.getAllByText("John noted").length).toBe(2)
-    expect(screen.getByText("Pinned")).toBeInTheDocument()
+    expect(screen.getAllByText("Kept by you", { selector: ".hy-badge" }).length).toBe(2)
+    expect(screen.getAllByText("John may forget this", { selector: ".hy-badge" }).length).toBe(2)
+    expect(screen.queryByText("Pinned")).toBeNull()
     expect(screen.getAllByText("Not used yet", { selector: "span" }).length).toBe(2)
     // The "read N messages in this chat" line belongs where a chat is in view, not here.
     expect(screen.queryByText(/messages in this chat/)).toBeNull()
     expect(screen.getByText("Trip preps")).toBeInTheDocument()
-    expect(screen.getByText("3 facts")).toBeInTheDocument()
+    expect(screen.getByText("Flight budget: EUR 120.00")).toBeInTheDocument()
+    expect(screen.getByText("Dinner at Mum's on Sunday")).toBeInTheDocument()
   })
 
   test("search filters on the client and offers to clear", async () => {

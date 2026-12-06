@@ -1,0 +1,21 @@
+{
+  "top": ["schema", "notes", "facts", "digest", "digest_total", "skills", "learning"],
+  "notes": ["id", "kind", "text", "source", "last_used_at", "created_at", "updated_at", "sources"],
+  "facts": [
+    "id",
+    "subject",
+    "predicate",
+    "value",
+    "valid_from",
+    "valid_to",
+    "valid_label",
+    "status",
+    "authority",
+    "observed_at",
+    "sources",
+    "superseded_count"
+  ],
+  "digest": ["id", "kind", "text", "relation", "when", "with_whom", "from_owner", "recorded_at", "sources", "provider"],
+  "skills": ["name", "state", "learned_at"],
+  "source": ["label", "at"]
+}

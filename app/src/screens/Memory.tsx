@@ -1,15 +1,15 @@
-import { Brain, GanttChart, List, MessageCircle, Network, Pin, PinOff, Search, Trash2 } from "lucide-react"
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
-import type { Memory, MemoryNote } from "@/api/types"
+import { Brain, ChevronRight, Ellipsis, GanttChart, List, MessageCircle, Network, Search } from "lucide-react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
+import type { Memory, MemoryDigest, MemoryFact, MemoryNote, MemorySource } from "@/api/types"
 import { command } from "@/api/harness"
 import { useResource } from "@/api/useResource"
-import { MemoryMap, type MapNode } from "@/components/MemoryMap"
+import { layoutMemory, MemoryMap, newestNotes, type MapNode } from "@/components/MemoryMap"
 import { MemoryTimeline } from "@/components/MemoryTimeline"
 import { Waiting } from "@/components/Waiting"
-import { Badge, DataView, EmptyState, SectionTitle, SegmentedControl, Switch, Text, Tip } from "@/components/ui"
-import { useI18n } from "@/i18n"
-import { formatInstant } from "@/lib/format"
-import { skillName } from "@/lib/labels"
+import { Badge, DataView, EmptyState, SectionTitle, SegmentedControl, Text } from "@/components/ui"
+import { useI18n, type Language, type T } from "@/i18n"
+import { formatInstant, valueText } from "@/lib/format"
+import { digestKindLabel, factTitle, predicateLabel, relationLabel, skillName, sourceLabel } from "@/lib/labels"
 import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
 import { hrefFor, navigate } from "@/lib/route"
@@ -17,8 +17,17 @@ import { useNow } from "@/lib/useNow"
 import { useActions } from "@/state/actions"
 import { useChat } from "@/state/chat"
 
+// The mail providers a digest line can come from (`fake_mail` and `mail_fixture` in demo mode).
+const MAIL_PROVIDERS: ReadonlySet<string> = new Set(["gmail", "fake_mail", "mail_fixture"])
+
 const small = "hy-btn hy-btn--sm min-h-12 min-w-12 md:min-h-8 md:min-w-0"
 const square = "hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-12 md:size-8"
+
+/** A note cut to `max` characters, by code point so an emoji is never cut in half. */
+function shortNote(text: string, max: number): string {
+  const chars = Array.from(text)
+  return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : text
+}
 
 /**
  * Forget, asked once in place: the question names what happens and that it cannot be undone, the
@@ -30,10 +39,7 @@ function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel:
   const cancel = useRef<HTMLButtonElement>(null)
   useEffect(() => cancel.current?.focus(), [])
   // The question names the note, cut short so a long one does not bury the buttons.
-  const note = props.note ?? ""
-  // By code point, so an emoji is never cut in half.
-  const chars = Array.from(note)
-  const short = chars.length > 60 ? `${chars.slice(0, 59).join("").trimEnd()}…` : note
+  const short = shortNote(props.note ?? "", 60)
   const ask = short === "" ? t("forgetAskPlain") : t("forgetAsk", { note: short })
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
@@ -62,7 +68,7 @@ function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel:
   )
 }
 
-/** Pin or Unpin as an icon toggle with its tooltip, and Forget behind its question. The same
+/** Keep or Let John manage as an icon toggle with its tooltip, and Forget behind its question. The same
  * handlers serve a list row and the map's inspector. */
 function NoteActions({ note, labelled = false }: { note: MemoryNote; labelled?: boolean }) {
   const { t } = useI18n()
@@ -90,76 +96,306 @@ function NoteActions({ note, labelled = false }: { note: MemoryNote; labelled?: 
       />
     )
   }
-  const pinLabel = note.pinned ? t("unpin") : t("pin")
+  // Keep and Let John manage flip the one stored bit (`/memory pin` and `/memory unpin`).
+  const kept = note.source === "owner"
+  const pinLabel = kept ? t("letJohnManage") : t("keep")
+  const togglePin = () => void actions.run(kept ? command.memoryUnpin(note.id) : command.memoryPin(note.id))
   if (labelled) {
-    // In the inspector there is room for words: the same two controls, with their labels shown.
+    // In the inspector there is room for words: the same two controls, as words only.
     return (
       <div className="hy-row gap-2">
-        <button
-          type="button"
-          className={small}
-          disabled={disabled}
-          onClick={() => void actions.run(note.pinned ? command.memoryUnpin(note.id) : command.memoryPin(note.id))}
-        >
-          {note.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+        <button type="button" className={small} disabled={disabled} onClick={togglePin}>
           {pinLabel}
         </button>
         <button ref={forgetRef} type="button" className={`${small} hy-btn--danger`} disabled={disabled} onClick={() => setAsking(true)}>
-          <Trash2 aria-hidden="true" />
           {t("forget")}
         </button>
       </div>
     )
   }
+  return <NoteMenu note={note} buttonRef={forgetRef} disabled={disabled} pinLabel={pinLabel} onPin={togglePin} onForget={() => setAsking(true)} />
+}
+
+/**
+ * The row's one "⋯" menu: Keep or Let John manage, and Forget…, in words. It follows the menu-button pattern:
+ * Enter, Space or ArrowDown opens it on the first item, the arrows move, Escape closes it and gives
+ * the focus back, and Tab or a click outside closes it.
+ */
+function NoteMenu(props: {
+  note: MemoryNote
+  buttonRef: RefObject<HTMLButtonElement | null>
+  disabled: boolean
+  pinLabel: string
+  onPin: () => void
+  onForget: () => void
+}) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const menu = useRef<HTMLDivElement>(null)
+  const menuId = useId()
+  const items = () => [...(menu.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])]
+  useEffect(() => {
+    if (!open) return
+    items()[0]?.focus()
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node
+      if (!menu.current?.contains(target) && !props.buttonRef.current?.contains(target)) setOpen(false)
+    }
+    document.addEventListener("pointerdown", outside)
+    return () => document.removeEventListener("pointerdown", outside)
+  }, [open, props.buttonRef])
+  const close = (refocus: boolean) => {
+    setOpen(false)
+    if (refocus) props.buttonRef.current?.focus()
+  }
+  const onMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    const list = items()
+    const at = list.indexOf(document.activeElement as HTMLButtonElement)
+    if (event.key === "Escape") {
+      event.preventDefault()
+      event.stopPropagation()
+      close(true)
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault()
+      const step = event.key === "ArrowDown" ? 1 : -1
+      list[(at + step + list.length) % list.length]?.focus()
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault()
+      list[event.key === "Home" ? 0 : list.length - 1]?.focus()
+    } else if (event.key === "Tab") {
+      setOpen(false)
+    }
+  }
+  const choose = (run: () => void) => {
+    close(true)
+    run()
+  }
   return (
-    <div className="hy-row flex-nowrap gap-1">
-      <Tip label={pinLabel}>
-        <button
-          type="button"
-          className={square}
-          disabled={disabled}
-          aria-label={pinLabel}
-          onClick={() => void actions.run(note.pinned ? command.memoryUnpin(note.id) : command.memoryPin(note.id))}
+    <div className="relative shrink-0">
+      <button
+        ref={props.buttonRef}
+        type="button"
+        className={square}
+        disabled={props.disabled}
+        aria-label={t("noteMenu", { note: shortNote(props.note.text ?? t("hidden"), 40) })}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen(!open)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") {
+            event.preventDefault()
+            setOpen(true)
+          }
+        }}
+      >
+        <Ellipsis aria-hidden="true" />
+      </button>
+      {open ? (
+        <div
+          ref={menu}
+          id={menuId}
+          role="menu"
+          aria-label={t("noteMenu", { note: shortNote(props.note.text ?? t("hidden"), 40) })}
+          className="hy-glass hy-menu absolute right-0 top-full z-20 mt-1 rounded-[10px]"
+          onKeyDown={onMenuKey}
         >
-          {note.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
-        </button>
-      </Tip>
-      <Tip label={t("forget")} align="end">
-        <button ref={forgetRef} type="button" className={square} disabled={disabled} aria-label={t("forget")} onClick={() => setAsking(true)}>
-          <Trash2 aria-hidden="true" />
-        </button>
-      </Tip>
+          <button type="button" role="menuitem" tabIndex={-1} className="hy-menu__item min-h-12 rounded-[6px] md:min-h-9" onClick={() => choose(props.onPin)}>
+            {props.pinLabel}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            className="hy-menu__item hy-menu__item--danger min-h-12 rounded-[6px] md:min-h-9"
+            onClick={() => choose(props.onForget)}
+          >
+            {t("forgetMenu")}
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 }
 
 function Provenance({ note }: { note: MemoryNote }) {
   const { t } = useI18n()
-  return <Badge tone={note.source === "owner" ? "accent" : "info"}>{note.source === "owner" ? t("youSaid") : t("johnNoted")}</Badge>
+  return <Badge tone={note.source === "owner" ? "accent" : "info"}>{note.source === "owner" ? t("kept") : t("johnNoted")}</Badge>
 }
 
-function NoteRow({ note }: { note: MemoryNote }) {
+/** Each source as its label and date, or the plain sentence for an item with none: "you told John
+ * directly" only for a note the owner keeps, since only that is known to come from the owner. */
+function Origins({ sources, owner }: { sources: MemorySource[]; owner: boolean }) {
   const { t, language, zone } = useI18n()
+  if (sources.length === 0) return <p className="hy-meta">{owner ? t("noSource") : t("noSourceKept")}</p>
   return (
-    <li className="hy-list__row flex-wrap items-start gap-x-3 gap-y-2" data-testid="note">
+    <ul className="hy-stack gap-1" data-testid="origins">
+      {sources.map((s, i) => {
+        const label = s.label === null ? t("hidden") : sourceLabel(t, s.label)
+        return (
+          <li key={i} className="text-sm text-ink">
+            {s.at ? t("sourceDate", { label, when: formatInstant(s.at, zone, language) }) : label}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+/** A fact's valid window in words: "from X to Y", "from X", "until Y", its label, or not known. */
+function validText(fact: MemoryFact, t: T, zone: string, language: Language): string {
+  const from = fact.valid_from ? formatInstant(fact.valid_from, zone, language) : null
+  const to = fact.valid_to ? formatInstant(fact.valid_to, zone, language) : null
+  if (from && to) return t("factValidRange", { from, to })
+  if (from) return t("factValidFrom", { from })
+  if (to) return t("factValidUntil", { to })
+  return fact.valid_label ?? t("factValidUnknown")
+}
+
+/** What is stored about one item, beside its sources: dates, window, earlier values. */
+function ItemFacts({ item }: { item: Item }) {
+  const { t, language, zone } = useI18n()
+  const when = (value: string) => formatInstant(value, zone, language)
+  if (item.kind === "note") {
+    const note = item.note
+    return (
+      <dl className="hy-kv">
+        <dt>{t("tlLearned")}</dt>
+        <dd className="hy-num">{when(note.created_at)}</dd>
+        {note.updated_at !== note.created_at ? (
+          <>
+            <dt>{t("noteChanged")}</dt>
+            <dd className="hy-num">{when(note.updated_at)}</dd>
+          </>
+        ) : null}
+        <dt>{t("tlUsed")}</dt>
+        <dd className="hy-num">{note.last_used_at ? when(note.last_used_at) : t("neverUsed")}</dd>
+      </dl>
+    )
+  }
+  if (item.kind === "digest") {
+    const line = item.line
+    return (
+      <dl className="hy-kv">
+        <dt>{t("tlLearned")}</dt>
+        <dd className="hy-num">{when(line.recorded_at)}</dd>
+        <dt>{t("saidBy")}</dt>
+        <dd>{line.from_owner ? t("digestFromYou") : MAIL_PROVIDERS.has(line.provider ?? "") ? t("digestFromMail") : t("digestFromChat")}</dd>
+      </dl>
+    )
+  }
+  const fact = item.fact
+  return (
+    <>
+      <dl className="hy-kv">
+        <dt>{t("factValid")}</dt>
+        <dd className="hy-num">{validText(fact, t, zone, language)}</dd>
+        <dt>{t("factSeen")}</dt>
+        <dd className="hy-num">{when(fact.observed_at)}</dd>
+      </dl>
+      {fact.superseded_count > 0 ? (
+        <p className="hy-meta">{fact.superseded_count === 1 ? t("factEarlierOne") : t("factEarlier", { n: fact.superseded_count })}</p>
+      ) : null}
+    </>
+  )
+}
+
+type Item = { kind: "note"; note: MemoryNote } | { kind: "digest"; line: MemoryDigest } | { kind: "fact"; fact: MemoryFact }
+
+const sourcesOf = (item: Item) => (item.kind === "note" ? item.note.sources : item.kind === "digest" ? item.line.sources : item.fact.sources)
+const ownerSaid = (item: Item) => item.kind === "note" && item.note.source === "owner"
+
+/** The row's title and its one meta line, the same for the list and the map's inspector. */
+function itemTitle(item: Item, t: T, day: (value: string) => string): string | null {
+  if (item.kind === "note") return item.note.text
+  if (item.kind === "digest") return item.line.text
+  return factTitle(t, item.fact, day)
+}
+
+/** The day formatter for date-only values, stable per zone and language (the map memoises on it). */
+function useDay(): (value: string) => string {
+  const { language, zone } = useI18n()
+  return useCallback((value: string) => valueText(value, zone, language), [zone, language])
+}
+
+/** The meta line; `children` ends it (the list puts "Where this came from" there). */
+function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
+  const { t, language, zone } = useI18n()
+  if (item.kind === "note") {
+    const note = item.note
+    return (
+      <p className="jc-facts">
+        <Provenance note={note} />
+        <span className="hy-num">{note.last_used_at ? t("lastUsed", { when: formatInstant(note.last_used_at, zone, language) }) : t("neverUsed")}</span>
+        {children}
+      </p>
+    )
+  }
+  if (item.kind === "digest") {
+    const line = item.line
+    return (
+      <p className="jc-facts">
+        <Badge tone="info">{digestKindLabel(t, line.kind)}</Badge>
+        {line.relation ? <Badge>{relationLabel(t, line.relation)}</Badge> : null}
+        {line.when ? (
+          <span>
+            {t("digestWhen")} <Text value={line.when} />
+          </span>
+        ) : null}
+        {line.with_whom ? (
+          <span>
+            {t("digestWith")} <Text value={line.with_whom} />
+          </span>
+        ) : null}
+        {children}
+      </p>
+    )
+  }
+  const fact = item.fact
+  return (
+    <p className="jc-facts">
+      <span>
+        <Text value={fact.subject} />
+      </span>
+      {fact.status === "uncertain" ? <Badge tone="warning">{t("factUncertain")}</Badge> : null}
+      {fact.status === "conflict" ? <Badge tone="danger">{t("factConflict")}</Badge> : null}
+      {children}
+    </p>
+  )
+}
+
+/** One item of the list: its title and meta, the note menu, and "Where this came from" to open. */
+function ItemRow({ item }: { item: Item }) {
+  const { t } = useI18n()
+  const day = useDay()
+  const [open, setOpen] = useState(false)
+  const panel = useId()
+  return (
+    <li className="hy-list__row flex-wrap items-start gap-x-3 gap-y-2" data-testid={item.kind}>
       <div className="hy-stack min-w-[11rem] flex-1 basis-0 gap-1.5">
         <p className="john-row__title">
-          <Text value={note.text} />
+          <Text value={itemTitle(item, t, day)} />
         </p>
-        <p className="jc-facts">
-          <Provenance note={note} />
-          <span className="hy-num">
-            {note.last_used_at ? t("lastUsed", { when: formatInstant(note.last_used_at, zone, language) }) : t("neverUsed")}
-          </span>
-          {note.pinned ? (
-            <span className="inline-flex items-center gap-1 text-warning">
-              <Pin aria-hidden="true" className="size-3.5" />
-              {t("pinned")}
-            </span>
-          ) : null}
-        </p>
+        <ItemMeta item={item}>
+          <button
+            type="button"
+            className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 px-1 text-xs font-normal text-ink-muted md:min-h-6"
+            aria-expanded={open}
+            aria-controls={panel}
+            onClick={() => setOpen(!open)}
+          >
+            <ChevronRight aria-hidden="true" className={`size-4 ${open ? "rotate-90" : ""}`} />
+            {t("whereFrom")}
+          </button>
+        </ItemMeta>
+        {open ? (
+          <div id={panel} className="hy-stack gap-2 border-l-2 border-line pl-3" data-testid="item-origin">
+            <Origins sources={sourcesOf(item)} owner={ownerSaid(item)} />
+            <ItemFacts item={item} />
+          </div>
+        ) : null}
       </div>
-      <NoteActions note={note} />
+      {item.kind === "note" ? <NoteActions note={item.note} /> : null}
     </li>
   )
 }
@@ -178,21 +414,30 @@ function Panel(props: { id: string; title: string; count?: number; hint?: string
   )
 }
 
-/** The List view: the text equivalent of the map, and where every note can be pinned or forgotten. */
+/** Everything the list and the search look at, per section. */
+function sections(data: Memory, match: (text: string | null) => boolean, t: T) {
+  return {
+    about: data.notes.filter((n) => n.kind === "profile" && match(n.text)),
+    remember: data.notes.filter((n) => n.kind !== "profile" && match(n.text)),
+    digest: data.digest.filter((d) => match(d.text) || match(d.with_whom)),
+    facts: data.facts.filter((f) => match(f.value) || match(f.subject) || match(predicateLabel(t, f.predicate))),
+    skills: data.skills.filter((s) => match(s.name) || match(skillName(s.name))),
+  }
+}
+
+/** The List view: the text equivalent of the map, and where every note can be kept or forgotten. */
 function ListView(props: { data: Memory; match: (text: string | null) => boolean }) {
   const { t, language, zone } = useI18n()
-  const { data, match } = props
-  const about = data.notes.filter((n) => n.kind === "profile" && match(n.text))
-  const remember = data.notes.filter((n) => n.kind !== "profile" && match(n.text))
-  const skills = data.skills.filter((s) => match(s.name) || match(skillName(s.name)))
-  const facts = data.facts.filter((f) => match(f.label))
+  const { data } = props
+  const { about, remember, digest, facts, skills } = sections(data, props.match, t)
+  const capped = data.digest_total > data.digest.length
   return (
     <>
       {about.length > 0 ? (
         <Panel id="mem-about" title={t("aboutYou")}>
           <ul className="hy-list">
             {about.map((n) => (
-              <NoteRow key={n.id} note={n} />
+              <ItemRow key={n.id} item={{ kind: "note", note: n }} />
             ))}
           </ul>
         </Panel>
@@ -201,7 +446,29 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
         <Panel id="mem-notes" title={t("thingsToRemember")}>
           <ul className="hy-list">
             {remember.map((n) => (
-              <NoteRow key={n.id} note={n} />
+              <ItemRow key={n.id} item={{ kind: "note", note: n }} />
+            ))}
+          </ul>
+        </Panel>
+      ) : null}
+      {digest.length > 0 ? (
+        <Panel
+          id="mem-digest"
+          title={t("peopleAndPlans")}
+          hint={capped ? t("digestShown", { shown: data.digest.length, total: data.digest_total }) : t("peopleAndPlansHint")}
+        >
+          <ul className="hy-list">
+            {digest.map((d) => (
+              <ItemRow key={d.id} item={{ kind: "digest", line: d }} />
+            ))}
+          </ul>
+        </Panel>
+      ) : null}
+      {facts.length > 0 ? (
+        <Panel id="mem-facts" title={t("factsJohnKeeps")}>
+          <ul className="hy-list">
+            {facts.map((f) => (
+              <ItemRow key={f.id} item={{ kind: "fact", fact: f }} />
             ))}
           </ul>
         </Panel>
@@ -219,75 +486,57 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
                     {s.learned_at ? t("learned", { when: formatInstant(s.learned_at, zone, language) }) : null}
                   </p>
                 </div>
-                <span className="hy-meta w-8 text-right">{s.state === "on" ? t("skillOn") : s.state === "off" ? t("skillOff") : s.state}</span>
-                <Switch checked={s.state === "on"} labelledBy={`skill-${s.name}`} disabled />
+                <span className="hy-meta min-w-8 whitespace-nowrap text-right">{s.state === "on" ? t("skillOn") : s.state === "off" ? t("skillOff") : s.state}</span>
               </li>
             ))}
           </ul>
-        </Panel>
-      ) : null}
-      {facts.length > 0 ? (
-        <Panel id="mem-facts" title={t("alsoRemembered")}>
-          <dl className="hy-kv border-t border-line px-4">
-            {facts.map((f) => (
-              <div key={f.label} className="contents">
-                <dt>{f.label}</dt>
-                <dd className="hy-num">{f.count === 1 ? t("factCountOne") : t("factCount", { n: f.count })}</dd>
-              </div>
-            ))}
-          </dl>
         </Panel>
       ) : null}
     </>
   )
 }
 
-/** What the map's selected point is: its provenance, its dates and, for a note, Pin and Forget. */
-function NodeDetail({ node, data }: { node: MapNode | null; data: Memory }) {
+const itemOf = (node: MapNode): Item | null =>
+  node.note ? { kind: "note", note: node.note } : node.digest ? { kind: "digest", line: node.digest } : node.fact ? { kind: "fact", fact: node.fact } : null
+
+/** What the map's selected point is: its sources, its dates and, for a note, Keep and Forget. */
+function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data: Memory; linked: MapNode[]; onPick: (id: string) => void }) {
   const { t, language, zone } = useI18n()
-  if (node === null) {
-    return (
-      <div className="hy-stack gap-3 p-5" data-testid="memory-pick">
-        <span className="hy-empty__icon" aria-hidden="true">
-          <Network />
-        </span>
-        <p className="hy-secondary max-w-[40ch]">{t("mapPick")}</p>
-        <p className="hy-meta">{t("mapKeys")}</p>
-      </div>
-    )
-  }
-  const note = node.note ? data.notes.find((n) => n.id === node.note?.id) ?? node.note : null
+  const day = useDay()
+  // Nothing picked yet: the panel is never empty, it shows the counts and the newest notes.
+  if (node === null) return <MemorySummary data={data} onPick={onPick} />
+  const found = itemOf(node)
+  // A note acted on since the map was drawn: show its current state.
+  const item: Item | null = found?.kind === "note" ? { kind: "note", note: data.notes.find((n) => n.id === found.note.id) ?? found.note } : found
+  const group =
+    item?.kind === "note"
+      ? item.note.kind === "profile"
+        ? t("aboutYou")
+        : t("thingsToRemember")
+      : item?.kind === "digest"
+        ? t("peopleAndPlans")
+        : item?.kind === "fact"
+          ? t("factsJohnKeeps")
+          : node.kind === "skill"
+            ? t("sumSkills")
+            : null
   return (
     <section className="jc-pane hy-stack gap-4 john-sheet-in" aria-label={node.label} data-testid="memory-node">
       <div className="hy-stack gap-2">
-        <p className="john-subhead">
-          {node.kind === "note"
-            ? note?.kind === "profile"
-              ? t("aboutYou")
-              : t("thingsToRemember")
-            : node.kind === "skill"
-              ? t("mapSkills")
-              : node.kind === "fact"
-                ? t("mapFacts")
-                : node.label}
-        </p>
+        {group ? <p className="john-subhead">{group}</p> : null}
         <p className="john-detail-title">
-          <Text value={note ? note.text : node.label} />
+          <Text value={item ? itemTitle(item, t, day) : node.label} />
         </p>
       </div>
-      {note ? (
+      {item ? (
         <>
-          <div className="flex flex-wrap items-center gap-2">
-            <Provenance note={note} />
-            {note.pinned ? <Badge tone="warning">{t("pinned")}</Badge> : null}
+          <ItemMeta item={item} />
+          <div className="hy-stack gap-2">
+            <p className="john-subhead">{t("whereFrom")}</p>
+            <Origins sources={sourcesOf(item)} owner={ownerSaid(item)} />
           </div>
-          <dl className="hy-kv">
-            <dt>{t("tlLearned")}</dt>
-            <dd className="hy-num">{formatInstant(note.created_at, zone, language)}</dd>
-            <dt>{t("tlUsed")}</dt>
-            <dd className="hy-num">{note.last_used_at ? formatInstant(note.last_used_at, zone, language) : t("neverUsed")}</dd>
-          </dl>
-          <NoteActions note={note} labelled />
+          <ItemFacts item={item} />
+          {item.kind === "note" ? <NoteActions note={item.note} labelled /> : null}
         </>
       ) : node.kind === "skill" ? (
         <dl className="hy-kv">
@@ -296,67 +545,101 @@ function NodeDetail({ node, data }: { node: MapNode | null; data: Memory }) {
           <dt>{t("tlLearned")}</dt>
           <dd className="hy-num">{node.learnedAt ? formatInstant(node.learnedAt, zone, language) : "—"}</dd>
         </dl>
-      ) : node.kind === "fact" ? (
-        <p className="hy-secondary">{t("mapFactCount", { n: node.count ?? 0 })}</p>
-      ) : node.id === "origin-derived" ? (
-        <p className="hy-secondary">{t("mapNoticedCount", { n: node.count ?? 0 })}</p>
-      ) : node.count !== undefined ? (
-        <p className="hy-secondary hy-num">{node.count}</p>
       ) : (
-        <p className="hy-secondary">{t("mapSummary", { notes: data.notes.length, facts: data.facts.length, skills: data.skills.length })}</p>
+        <div className="hy-stack gap-2">
+          <p className="hy-secondary">{t("mapTargetNode", { label: node.label, n: node.count ?? 0 })}</p>
+          <ul className="hy-stack gap-1" data-testid="node-links">
+            {linked.map((n) => (
+              <li key={n.id}>
+                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal md:min-h-9" onClick={() => onPick(n.id)}>
+                  <span className="truncate">
+                    <Text value={n.label} />
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </section>
   )
 }
 
-/** The inspector beside the List and the Timeline: what John keeps, in numbers, by where it came from. */
-function MemorySummary({ data }: { data: Memory }) {
+/**
+ * What John keeps, in counts that add up: notes split by the one stored bit (kept by you or managed
+ * by John), then chat lines, facts and skills. Beside the map it also lists the newest notes.
+ */
+function MemorySummary({ data, onPick }: { data: Memory; onPick?: (id: string) => void }) {
   const { t } = useI18n()
-  const owned = data.notes.filter((n) => n.source === "owner").length
+  const kept = data.notes.filter((n) => n.source === "owner").length
   return (
     <section className="jc-pane hy-stack gap-3" aria-label={t("sumTitle")} data-testid="memory-summary">
       <p className="john-subhead">{t("sumTitle")}</p>
       <dl className="hy-kv">
         <dt>{t("sumNotes")}</dt>
         <dd className="hy-num">{data.notes.length}</dd>
-        <dt>{t("sumFromYou")}</dt>
-        <dd className="hy-num">{owned}</dd>
-        <dt>{t("sumNoticed")}</dt>
-        <dd className="hy-num">{data.notes.length - owned}</dd>
-        <dt>{t("sumPinned")}</dt>
-        <dd className="hy-num">{data.notes.filter((n) => n.pinned).length}</dd>
+        <dt className="pl-3">{t("kept")}</dt>
+        <dd className="hy-num">{kept}</dd>
+        <dt className="pl-3">{t("sumManaged")}</dt>
+        <dd className="hy-num">{data.notes.length - kept}</dd>
+        <dt>{t("sumDigest")}</dt>
+        <dd className="hy-num">{data.digest_total}</dd>
         <dt>{t("sumFacts")}</dt>
-        <dd className="hy-num">{data.facts.reduce((sum, f) => sum + f.count, 0)}</dd>
+        <dd className="hy-num">{data.facts.length}</dd>
         <dt>{t("sumSkills")}</dt>
-        <dd className="hy-num">
-          {data.skills.filter((s) => s.state === "on").length}/{data.skills.length}
-        </dd>
+        <dd className="hy-num">{data.skills.length}</dd>
       </dl>
-      <p className="hy-meta">{t("mapPick")}</p>
+      {onPick ? (
+        <>
+          <p className="john-subhead" id="memory-newest">
+            {t("mapNewest")}
+          </p>
+          <ul className="hy-stack gap-1" aria-labelledby="memory-newest">
+            {newestNotes(data.notes).map((n) => (
+              <li key={n.id}>
+                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal md:min-h-9" onClick={() => onPick(`note-${n.id}`)}>
+                  <span className="truncate">
+                    <Text value={n.text} />
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="hy-meta">{t("mapKeys")}</p>
+        </>
+      ) : null}
     </section>
   )
 }
 
 type View = "map" | "list" | "timeline"
 
-function MemoryBody({ data }: { data: Memory }) {
+function MemoryBody({ data: all }: { data: Memory }) {
   const { t } = useI18n()
+  // Calendar facts are Today's: here they would flood "Facts John keeps".
+  const data = useMemo(() => ({ ...all, facts: all.facts.filter((f) => !f.predicate.startsWith("calendar.")) }), [all])
+  const day = useDay()
   const layout = useLayout()
   const inspector = useHasInspector()
   const now = useNow(60_000).getTime()
-  // The map is the overview on a desktop; a phone starts with the list, which reads better narrow.
-  // The list answers "what does John know?" fastest; the map is there for browsing connections.
+  // The list answers "what does John know?" fastest; the map is there for browsing the links.
   const [view, setView] = useState<View>("list")
-  const [picked, setPicked] = useState<MapNode | null>(null)
+  const [picked, setPicked] = useState<string | null>(null)
+  const { nodes, edges } = useMemo(() => layoutMemory(data, t, day), [data, t, day])
+  const pickedNode = nodes.find((n) => n.id === picked) ?? null
+  const linked = edges.filter((e) => e.to === picked).flatMap((e) => nodes.filter((n) => n.id === e.from))
   const [query, setQuery] = useState("")
   const needle = query.trim().toLowerCase()
   const match = (text: string | null) => needle === "" || (text ?? "").toLowerCase().includes(needle)
-  const nothing =
-    data.notes.filter((n) => match(n.text)).length + data.skills.filter((s) => match(s.name)).length + data.facts.filter((f) => match(f.label)).length === 0
+  const nothing = Object.values(sections(data, match, t)).every((list) => list.length === 0)
   const note = "memory-actions-note"
   const actions = useActions()
   const chat = useChat()
-  const detail = <NodeDetail node={picked} data={data} />
+  const detail = <NodeDetail node={pickedNode} data={data} linked={linked} onPick={setPicked} />
+  // A phone is too narrow for the ring: there is no Map there, and a map picked on a wider window
+  // shows the list once the window narrows.
+  const mapFits = layout !== "phone"
+  const shown: View = view === "map" && !mapFits ? "list" : view
 
   return (
     <>
@@ -381,12 +664,12 @@ function MemoryBody({ data }: { data: Memory }) {
           </div>
           <SegmentedControl
             label={t("memView")}
-            value={view}
             onChange={setView}
+            value={shown}
             options={[
-              { value: "list", label: t("memViewList"), icon: List },
-              { value: "map", label: t("memViewMap"), icon: Network },
-              { value: "timeline", label: t("memViewTimeline"), icon: GanttChart },
+              { value: "list" as const, label: t("memViewList"), icon: List },
+              ...(mapFits ? [{ value: "map" as const, label: t("memViewMap"), icon: Network }] : []),
+              { value: "timeline" as const, label: t("memViewTimeline"), icon: GanttChart },
             ]}
           />
         </div>
@@ -418,38 +701,33 @@ function MemoryBody({ data }: { data: Memory }) {
         </EmptyState>
       ) : null}
 
-      {view === "list" ? <ListView data={data} match={match} /> : null}
-      {view === "map" ? (
+      {shown === "list" ? <ListView data={data} match={match} /> : null}
+      {shown === "map" ? (
         <div className="hy-stack gap-2">
-          <MemoryMap data={data} now={now} needle={needle} selected={picked?.id ?? null} onSelect={setPicked} />
+          <MemoryMap data={data} needle={needle} selected={picked} onSelect={(node) => setPicked(node.id)} day={day} />
           <div className="jc-map-legend">
             <span>
               <i style={{ background: "var(--ink)" }} aria-hidden="true" />
-              {t("youSaid")}
+              {t("kept")}
             </span>
             <span>
               <i aria-hidden="true" />
-              {t("johnNoted")}
+              {t("notKept")}
             </span>
             <span>
-              <i style={{ borderColor: "var(--warning)", background: "var(--warning)", width: 6, height: 6 }} aria-hidden="true" />
-              {t("pinned")}
+              <span className="inline-block h-px w-5 bg-[var(--line-strong)]" aria-hidden="true" />
+              {t("mapLink")}
             </span>
             <span>
-              <i style={{ borderColor: "var(--info)", background: "var(--info)" }} aria-hidden="true" />
-              {t("mapFacts")}
+              <span className="inline-block w-5 border-t-[1.5px] border-dashed border-[var(--line-strong)]" aria-hidden="true" />
+              {t("mapGroup")}
             </span>
-            <span>
-              <i style={{ borderColor: "var(--positive)", background: "var(--positive)" }} aria-hidden="true" />
-              {t("mapSkills")}
-            </span>
-            <span>{t("mapRecent")}</span>
           </div>
           {inspector ? <InspectorSlot>{detail}</InspectorSlot> : <div className="hy-glass hy-glass--card">{detail}</div>}
         </div>
       ) : null}
-      {view === "timeline" ? <MemoryTimeline data={data} now={now} needle={needle} narrow={layout === "phone"} /> : null}
-      {view !== "map" && inspector ? (
+      {shown === "timeline" ? <MemoryTimeline data={data} now={now} needle={needle} narrow={layout === "phone"} /> : null}
+      {shown !== "map" && inspector ? (
         <InspectorSlot>
           <MemorySummary data={data} />
         </InspectorSlot>
@@ -465,7 +743,7 @@ export function MemoryScreen() {
   return (
     <DataView
       resource={resource}
-      isEmpty={(d) => d.notes.length + d.skills.length + d.facts.length === 0}
+      isEmpty={(d) => d.notes.length + d.digest.length + d.skills.length + d.facts.length === 0}
       empty={
         <EmptyState icon={Brain} title={t("memoryEmptyTitle")} body={t("memoryEmptyBody")}>
           <button

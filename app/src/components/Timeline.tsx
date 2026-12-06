@@ -39,6 +39,26 @@ export function dayMarks(today: Today | null, tasks: Task[], inbox: Inbox | null
   return marks.filter((m) => !Number.isNaN(m.at.getTime())).sort((a, b) => a.at.getTime() - b.at.getTime())
 }
 
+/** Marks closer than this (in % of the day, about 1.5 hours) share one dot: a dot and its "+N" need about 16px of a track of about 270px. */
+const NEAR = 6
+const rank = { approval: 0, task: 1, calendar: 2 } as const
+
+/** Neighbouring marks as one dot each, so a busy hour stays readable: the dot sits at the first
+ * mark, takes the most urgent kind (an approval over a task over a calendar start), and counts the
+ * rest as "+N". `places` are percentages along the track, in time order. */
+export function clusterMarks<M extends { kind: keyof typeof rank }>(marks: M[], places: number[]): { at: number; kind: M["kind"]; count: number; key: number }[] {
+  const out: { at: number; kind: M["kind"]; count: number; key: number }[] = []
+  marks.forEach((mark, i) => {
+    const at = places[i] ?? 0
+    const last = out[out.length - 1]
+    if (last && at - last.at < NEAR) {
+      last.count += 1
+      if (rank[mark.kind] < rank[last.kind]) last.kind = mark.kind
+    } else out.push({ at, kind: mark.kind, count: 1, key: i })
+  })
+  return out
+}
+
 const kindKeys = { calendar: "markCalendar", task: "markTask", approval: "markApproval" } as const
 
 /**
@@ -79,15 +99,19 @@ export function Timeline(props: { date: string; zone: string; marks: Mark[] }) {
             aria-hidden="true"
           />
         ) : null}
-        {todays.map((mark) => (
+        {clusterMarks(todays, todays.map((m) => place(m.at) ?? 0)).map((dot) => (
           <span
-            key={mark.key}
+            key={dot.key}
             data-testid="mark"
-            data-kind={mark.kind}
-            className={`absolute top-2 size-3 -translate-x-1/2 ring-2 ring-[var(--surface)] ${shapes[mark.kind]}`}
-            style={{ left: `${place(mark.at)}%` }}
+            data-kind={dot.kind}
+            data-count={dot.count}
+            className="absolute top-2 -translate-x-1/2"
+            style={{ left: `${dot.at}%` }}
             aria-hidden="true"
-          />
+          >
+            <span className={`block size-3 ring-2 ring-[var(--surface)] ${shapes[dot.kind]}`} />
+            {dot.count > 1 ? <span className="hy-num absolute -top-3.5 left-2 text-xs leading-none text-ink-muted">+{dot.count - 1}</span> : null}
+          </span>
         ))}
       </div>
       {todays.length === 0 ? (

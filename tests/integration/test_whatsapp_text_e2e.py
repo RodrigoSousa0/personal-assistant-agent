@@ -259,9 +259,12 @@ def test_personal_mode_reads_whatsapp_only_once_paired_and_turns_retention_on(
         assert adapter is not None and adapter.provider == "whatsapp"
 
         deps = parts.retention(store)
-        assert deps is not None and deps.digest_providers == {"whatsapp"}
+        # Mail is digested too (MEM-MAIL): its text waits for the same digest version, and its
+        # raw chunks stay searchable (only a chat's raw chunks go with the body, AD-31).
+        assert deps is not None and deps.digest_providers == {"whatsapp", "gmail"}
         assert deps.rules["whatsapp"].days == 3 and deps.rules["whatsapp"].drop_chunks
         assert deps.rules["whatsapp"].digest_version and deps.rules["gmail"].days == 90
+        assert deps.rules["gmail"].digest_version == deps.rules["whatsapp"].digest_version
         assert not deps.rules["gmail"].drop_chunks and deps.scrub_log is not None
 
 

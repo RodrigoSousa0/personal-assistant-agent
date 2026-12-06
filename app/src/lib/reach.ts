@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react"
+import type { ApiError } from "@/api/client"
 import { readDevice } from "@/api/device"
 
 // Whether the last read reached the computer (SF-d idea 13). A paired phone leaves the home Wi-Fi
@@ -44,4 +45,10 @@ const subscribe = (listener: () => void) => {
 export function useAwayFrom(): string | null {
   const since = useSyncExternalStore(subscribe, () => (down ? lastGood : null))
   return since !== null && readDevice() !== null ? since : null
+}
+
+/** "Check that John is running on this computer" is wrong on a paired phone that cannot reach the
+ * computer: there it is the Wi-Fi to check. */
+export function unreachableKey(error: ApiError | null): "pairUnreachable" | "errorBody" {
+  return readDevice() !== null && (error === null || error.status === 0) ? "pairUnreachable" : "errorBody"
 }

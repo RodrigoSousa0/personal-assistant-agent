@@ -105,8 +105,8 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
 }
 
 /**
- * The buttons that follow a task's state: a suggestion gets Accept and Dismiss, every other open
- * state Mark done and Snooze. They send the router's command through the harness. While the
+ * The buttons that follow a task's state: a suggestion gets Yes and Not needed (accept, dismiss),
+ * every other open state Done and Later (done, snooze). They send the router's command through the harness. While the
  * commands route is waiting they are not drawn and the detail says so once; in a `lan`
  * session they are not drawn at all (the screen says "Do this on the computer." once).
  *

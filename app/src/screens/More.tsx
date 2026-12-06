@@ -16,7 +16,9 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react"
+import { motion } from "motion/react"
 import type { ReactNode } from "react"
+import type { Onboarding } from "@/api/setup"
 import type { Agents, Source, Sources, Status, StatusRow } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { searchHint } from "@/components/Header"
@@ -27,13 +29,14 @@ import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
 import { lookup } from "@/lib/lookup"
+import { dur, ease } from "@/lib/motion"
 import { whereRan } from "@/lib/proof"
 import { hrefFor, type MoreSub } from "@/lib/route"
 import { useToasts } from "@/state/toasts"
 import { SourceControls } from "@/components/SourceControls"
 import { DevicesScreen } from "./Devices"
 import { ToolsScreen } from "./Tools"
-import { SetupScreen } from "./Setup"
+import { ComputerOnly, essentialsLeft, SetupScreen } from "./Setup"
 
 const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
   { sub: "status", title: "moreStatus", hint: "moreStatusHint", icon: ActivityIcon },
@@ -65,21 +68,34 @@ function useLoopback(): boolean {
 function MoreIndex() {
   const { t } = useI18n()
   const loopback = useLoopback()
+  // While an essential is still to do, Setup leads the list with its count (the same count as the
+  // Setup hub and Today's banner); once all is done it goes back to its place.
+  const left = essentialsLeft(useResource<Onboarding>(loopback ? "/setup/onboarding" : null).data)
+  const shown = entries.filter((e) => loopback || (e.sub !== "devices" && e.sub !== "setup"))
+  const ordered = left > 0 ? [...shown.filter((e) => e.sub === "setup"), ...shown.filter((e) => e.sub !== "setup")] : shown
   return (
     <>
       <nav className="hy-glass hy-glass--card hy-cells max-w-2xl" aria-label={t("moreTitle")}>
-        {entries.filter((e) => loopback || (e.sub !== "devices" && e.sub !== "setup")).map(({ sub, title, hint, icon: Icon }) => (
-          <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm">
-            <span className="hy-cellrow__icon">
-              <Icon aria-hidden="true" />
-            </span>
-            <span className="hy-cellrow__text">
-              <span className="font-medium">{t(title)}</span>
-              <span className="hy-meta">{t(hint)}</span>
-            </span>
-            <ChevronRight aria-hidden="true" />
-          </a>
-        ))}
+        {ordered.map(({ sub, title, hint, icon: Icon }) => {
+          const todo = sub === "setup" && left > 0
+          return (
+            <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm">
+              <span className={`hy-cellrow__icon${todo ? " text-warning" : ""}`}>
+                <Icon aria-hidden="true" />
+              </span>
+              <span className="hy-cellrow__text">
+                <span className="font-medium">{t(title)}</span>
+                <span className="hy-meta">{todo ? t(left === 1 ? "setupStepsLeftOne" : "setupStepsLeft", { n: left }) : t(hint)}</span>
+              </span>
+              {todo ? (
+                <Badge tone="warning">
+                  <span className="hy-num">{left}</span>
+                </Badge>
+              ) : null}
+              <ChevronRight aria-hidden="true" />
+            </a>
+          )
+        })}
       </nav>
     </>
   )
@@ -91,6 +107,43 @@ const sourceKeys = {
   failing: "sourceFailing",
   off: "sourceOff",
 } as const
+
+const stateOrder = ["ok", "paused", "failing", "off"] as const
+
+// Health segments adapted from ObsidianUI's status-bars block (MIT): its day strip became a source strip.
+/** One segment per source, grouped by state, and the counts in words. A source that changes state
+ * grows its segment back in, so the change is seen; the words carry the meaning, the bar pictures them. */
+function SourceHealth({ sources }: { sources: Source[] }) {
+  const { t } = useI18n()
+  const sorted = [...sources].sort((a, b) => stateOrder.indexOf(a.state) - stateOrder.indexOf(b.state))
+  return (
+    <div className="jc-health" data-testid="source-health">
+      <div className="jc-health__bar" aria-hidden="true">
+        {sorted.map((s, i) => (
+          <motion.span
+            key={`${s.name}:${s.state}`}
+            className="jc-health__seg"
+            data-state={s.state}
+            initial={{ opacity: 0, scaleY: 0.4 }}
+            animate={{ opacity: 1, scaleY: 1 }}
+            transition={{ duration: dur.base, ease: ease.out, delay: Math.min(i, 6) * dur.stagger }}
+          />
+        ))}
+      </div>
+      <ul className="jc-health__legend">
+        {stateOrder.map((state) => {
+          const n = sources.filter((s) => s.state === state).length
+          return n === 0 ? null : (
+            <li key={state} data-state={state}>
+              <span className="jc-health__dot" aria-hidden="true" />
+              {`${t(sourceKeys[state])} · ${n}`}
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
 
 function SourceRow({ source }: { source: Source }) {
   const { t, language, zone } = useI18n()
@@ -159,11 +212,12 @@ function SourcesScreen() {
               <div className="jc-panel-head border-b border-line">
                 <p className="hy-title">{t("sourcesSummary", { ok, total: data.sources.length })}</p>
               </div>
+              <SourceHealth sources={data.sources} />
               {failing > 0 ? (
                 <p className="hy-banner hy-banner--warning m-3 w-auto" role="status">
                   <TriangleAlert aria-hidden="true" />
                   <span className="hy-banner__body">
-                    {t(failing === 1 ? "sourcesProblem" : "sourcesProblems", { n: failing })}. {t("blindSpot")}
+                    {t(failing === 1 ? "sourcesProblem" : "sourcesProblems", { n: failing })}. {t(failing === 1 ? "blindSpot" : "blindSpotMany")}
                   </span>
                 </p>
               ) : null}
@@ -493,8 +547,9 @@ function AboutScreen() {
 }
 
 export function MoreScreen({ sub }: { sub: MoreSub | null }) {
+  const { t } = useI18n()
   const loopback = useLoopback()
-  if (sub === "devices" && loopback) return <DevicesScreen back={<Back />} />
+  if (sub === "devices") return loopback ? <DevicesScreen back={<Back />} /> : <ComputerOnly title={t("moreDevices")} />
   if (sub === "setup") return <SetupScreen />
   if (sub === "status") return <StatusScreen />
   if (sub === "browser") return <BrowserScreen />

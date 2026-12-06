@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { agents, memory, tasks } from "@/api/fixtures"
-import { layoutMemory } from "@/components/MemoryMap"
+import { layoutMemory, newestNotes } from "@/components/MemoryMap"
 import { makeT } from "@/i18n"
 import { rowPhases } from "@/lib/phases"
 import { navigate, useRoute } from "@/lib/route"
@@ -84,26 +84,73 @@ describe("the follow-through line", () => {
 
 describe("the memory map", () => {
   const t = makeT("en")
-  const now = new Date("2026-11-24T08:00:00Z").getTime()
 
-  test("is deterministic and links only what the route carries", () => {
-    const first = layoutMemory(memory, t, now)
-    expect(layoutMemory(memory, t, now)).toEqual(first)
-    const ids = new Set(first.nodes.map((n) => n.id))
-    for (const edge of first.edges) {
-      expect(ids.has(edge.from) && ids.has(edge.to)).toBe(true)
-      const to = first.nodes.find((n) => n.id === edge.to)
-      if (edge.origin) {
-        // An origin links a note to where it came from, by its own `source` field.
-        expect(to?.kind).toBe("note")
-        expect(edge.from).toBe(to?.source === "owner" ? "origin-owner" : "origin-derived")
-      } else {
-        expect(["you", "hub-about", "hub-remember", "hub-facts", "hub-skills"]).toContain(edge.from)
-      }
-    }
-    // One leaf per note, fact group and skill, and nothing else on the outer ring.
-    const leaves = first.nodes.filter((n) => n.kind === "note" || n.kind === "fact" || n.kind === "skill")
-    expect(leaves).toHaveLength(memory.notes.length + memory.facts.length + memory.skills.length)
+  test("is deterministic and every line is a stored relation, never a group", () => {
+    const first = layoutMemory(memory, t)
+    expect(layoutMemory(memory, t)).toEqual(first)
+    // The links the data holds, computed here from the route's fields alone.
+    const hidden = t("hidden")
+    const want = new Set<string>([
+      // A source that is gone (no date) links nowhere (D4).
+      ...memory.notes.flatMap((n) => n.sources.filter((s) => s.at !== null).map((s) => `note-${n.id}>src:${s.label ?? hidden}`)),
+      ...memory.digest.flatMap((d) => [
+        ...(d.relation ? [`digest-${d.id}>rel:${d.relation}`] : []),
+        ...(d.with_whom ? [`digest-${d.id}>ent:${d.with_whom}`] : []),
+      ]),
+      ...memory.facts.map((f) => `fact-${f.id}>ent:${f.subject ?? hidden}`),
+    ])
+    expect(new Set(first.edges.map((e) => `${e.from}>${e.to}`))).toEqual(want)
+    // A note without a source and every skill have no line at all; no edge touches a group.
+    const touched = new Set(first.edges.flatMap((e) => [e.from, e.to]))
+    expect(touched.has("note-n3")).toBe(false)
+    for (const s of memory.skills) expect(touched.has(`skill-${s.name}`)).toBe(false)
+    for (const g of first.groups) expect(touched.has(g.id)).toBe(false)
+    // One leaf per note, chat line, fact and skill; the rest are the link targets.
+    const leaves = first.nodes.filter((n) => n.kind !== "target")
+    expect(leaves).toHaveLength(memory.notes.length + memory.digest.length + memory.facts.length + memory.skills.length)
+    const targets = first.nodes.filter((n) => n.kind === "target").map((n) => n.id)
+    expect(new Set(targets)).toEqual(new Set(first.edges.map((e) => e.to)))
+    // Two notes from "your WhatsApp message" share one source point.
+    expect(targets.filter((id) => id === "src:your WhatsApp message")).toHaveLength(1)
+  })
+
+  test("draws a line per stored relation and a dashed arc per group, and the legend names both", async () => {
+    mockApi(withFeatures(["chat", "commands"]))
+    renderApp("#/memory")
+    fireEvent.click(await screen.findByRole("button", { name: "Map" }))
+    const map = await screen.findByTestId("memory-map")
+    expect(map.querySelectorAll(".jc-map__edge")).toHaveLength(layoutMemory(memory, t).edges.length)
+    expect(map.querySelectorAll(".jc-map__group")).toHaveLength(5)
+    expect(map.querySelector("[data-node-kind=origin], [data-node-kind=hub], [data-node-kind=you]")).toBeNull()
+    const legend = document.querySelector(".jc-map-legend")?.textContent ?? ""
+    expect(legend).toMatch(/Line: where a note came from, the person or relation a line names/)
+    expect(legend).toMatch(/Not kept by you/)
+    expect(legend).toMatch(/Dashed arc: a group, not a link/)
+  })
+
+  test("the panel is never empty: plain counts and the five newest notes, each one press from its detail", async () => {
+    mockApi(withFeatures(["chat", "commands"]))
+    renderApp("#/memory")
+    fireEvent.click(await screen.findByRole("button", { name: "Map" }))
+    await screen.findByTestId("memory-map")
+    const panel = screen.getByTestId("memory-summary")
+    expect(within(panel).getByText("Kept by you")).toBeInTheDocument()
+    expect(within(panel).getByText("John may forget this")).toBeInTheDocument()
+    expect(panel.textContent).not.toMatch(/noticed in your chats|messages John read|Pinned/)
+    const newest = within(within(panel).getByRole("list", { name: "Newest notes" })).getAllByRole("button")
+    expect(newest.map((b) => b.textContent)).toEqual(newestNotes(memory.notes).map((n) => n.text))
+    expect(newest.length).toBe(Math.min(5, memory.notes.length))
+    fireEvent.click(within(panel).getByRole("button", { name: "Lives in Kortrijk" }))
+    const detail = await screen.findByTestId("memory-node")
+    expect(within(detail).getByText("Lives in Kortrijk")).toBeInTheDocument()
+    // The map draws no floating origin nodes; its legend names the two marks, the link and the group.
+    expect(screen.getByTestId("memory-map").querySelector("[data-node-kind=origin]")).toBeNull()
+    expect(document.querySelectorAll(".jc-map-legend > span")).toHaveLength(4)
+  })
+
+  test("newest notes come first by when John learned them", () => {
+    const notes = [0, 3, 1, 5, 2, 4, 6].map((d) => ({ ...memory.notes[0]!, id: `d${d}`, created_at: `2026-11-0${d + 1}T10:00:00Z` }))
+    expect(newestNotes(notes).map((n) => n.id)).toEqual(["d6", "d5", "d4", "d3", "d2"])
   })
 
   test("is one press from the list, every point is a button, and Enter opens it in the inspector", async () => {
@@ -112,25 +159,31 @@ describe("the memory map", () => {
     // The list is the default; the map is one press away.
     fireEvent.click(await screen.findByRole("button", { name: "Map" }))
     const map = await screen.findByTestId("memory-map")
-    const note = within(map).getByRole("button", { name: "Lives in Kortrijk, You said, Pinned" })
+    const note = within(map).getByRole("button", { name: "Lives in Kortrijk, Kept by you" })
     fireEvent.keyDown(note, { key: "Enter" })
     const detail = await screen.findByTestId("memory-node")
-    expect(within(detail).getByRole("button", { name: "Unpin" })).toBeInTheDocument()
+    expect(within(detail).getByRole("button", { name: "Let John forget it" })).toBeInTheDocument()
     expect(within(detail).getByRole("button", { name: "Forget" })).toBeInTheDocument()
   })
 
-  test("with 40 notes a leaf shows its label only when focused", async () => {
-    const notes = Array.from({ length: 40 }, (_, i) => ({ ...memory.notes[0]!, id: `m${i}`, text: `Note number ${i}` }))
+  test("with 40 notes the five newest keep their label and any other leaf shows it on hover or focus", async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 9, 1 + i, 10)).toISOString()
+    const notes = Array.from({ length: 40 }, (_, i) => ({ ...memory.notes[0]!, id: `m${i}`, text: `Note number ${i}`, created_at: at(i) }))
     mockApi({ "/memory": ok({ ...memory, notes }) })
     renderApp("#/memory")
     fireEvent.click(await screen.findByRole("button", { name: "Map" }))
     const map = await screen.findByTestId("memory-map")
-    const leaves = map.querySelectorAll("[data-node-kind=note], [data-node-kind=fact], [data-node-kind=skill]")
+    const leaves = [...map.querySelectorAll("[data-node-kind=note], [data-node-kind=fact], [data-node-kind=skill]")]
     expect(leaves.length).toBeGreaterThan(16)
-    for (const leaf of leaves) expect(leaf.querySelector("text")).toBeNull()
+    const labels = () => [...map.querySelectorAll("[data-node-kind=note] text")].map((n) => n.textContent)
+    expect(labels().sort()).toEqual(["Note number 35", "Note number 36", "Note number 37", "Note number 38", "Note number 39"])
+    expect(map.querySelectorAll("[data-node-kind=fact] text, [data-node-kind=skill] text")).toHaveLength(0)
     fireEvent.focus(leaves[3] as Element)
     expect(leaves[3]?.querySelector("text")).toHaveTextContent("Note number 3")
-    expect(map.querySelectorAll("[data-node-kind=note] text")).toHaveLength(1)
+    fireEvent.blur(leaves[3] as Element)
+    fireEvent.pointerEnter(leaves[4] as Element)
+    expect(leaves[4]?.querySelector("text")).toHaveTextContent("Note number 4")
+    expect(labels()).toHaveLength(6)
   })
 
   test("a phone opens on the list", async () => {
@@ -139,6 +192,74 @@ describe("the memory map", () => {
     renderApp("#/memory")
     expect(await screen.findByRole("heading", { level: 2, name: "About you" })).toBeInTheDocument()
     expect(screen.queryByTestId("memory-map")).toBeNull()
+  })
+
+  test("on a phone there is no Map to pick (M16)", async () => {
+    setViewport(375)
+    mockApi()
+    renderApp("#/memory")
+    const group = await screen.findByRole("group", { name: "View" })
+    expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["List", "Timeline"])
+    expect(screen.queryByTestId("memory-map")).toBeNull()
+  })
+
+  test("a map picked on a wide window shows the list once the window narrows", async () => {
+    mockApi()
+    renderApp("#/memory")
+    fireEvent.click(await screen.findByRole("button", { name: "Map" }))
+    await screen.findByTestId("memory-map")
+    act(() => setViewport(375))
+    expect(await screen.findByRole("heading", { level: 2, name: "About you" })).toBeInTheDocument()
+    expect(screen.queryByTestId("memory-map")).toBeNull()
+  })
+
+  test("one point per person, and a gone source links nowhere (D3, D4)", () => {
+    const data = {
+      ...memory,
+      notes: [{ ...memory.notes[0]!, id: "g1", sources: [{ label: "a source that is gone", at: null }] }, { ...memory.notes[0]!, id: "g2", sources: [{ label: "a source that is gone", at: null }] }],
+      digest: [{ ...memory.digest[0]!, id: "p1", relation: null, with_whom: "Noor" }],
+      facts: [{ ...memory.facts[0]!, id: "q1", subject: "Noor" }],
+      skills: [],
+    }
+    const { nodes, edges } = layoutMemory(data, t)
+    expect(nodes.filter((n) => n.kind === "target").map((n) => n.id)).toEqual(["ent:Noor"])
+    expect(nodes.find((n) => n.id === "ent:Noor")?.count).toBe(2)
+    expect(edges.some((e) => e.to.startsWith("src:"))).toBe(false)
+  })
+
+  test("a date-only fact value reads as a day, on the map and in the list (D1)", async () => {
+    const data = { ...memory, facts: [{ ...memory.facts[0]!, predicate: "deadline.due", value: "2026-12-11" }] }
+    mockApi({ "/memory": ok(data) })
+    renderApp("#/memory")
+    expect(await screen.findByText("Due: Fri 11 Dec")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Map" }))
+    const map = await screen.findByTestId("memory-map")
+    expect(within(map).getByRole("button", { name: "Due: Fri 11 Dec" })).toBeInTheDocument()
+  })
+
+  test("a person's point lists what links to it, each one press away (D10)", async () => {
+    mockApi(withFeatures(["chat", "commands"]))
+    renderApp("#/memory")
+    fireEvent.click(await screen.findByRole("button", { name: "Map" }))
+    const map = await screen.findByTestId("memory-map")
+    fireEvent.click(within(map).getByRole("button", { name: /^Alex: linked to/ }))
+    const links = await screen.findByTestId("node-links")
+    const first = within(links).getAllByRole("button")[0] as HTMLElement
+    expect(within(links).getAllByRole("button").length).toBeGreaterThan(0)
+    fireEvent.click(first)
+    expect(within(await screen.findByTestId("memory-node")).queryByTestId("node-links")).toBeNull()
+  })
+
+  test("a fact's detail on the map shows its subject, sources and window", async () => {
+    mockApi(withFeatures(["chat", "commands"]))
+    renderApp("#/memory")
+    fireEvent.click(await screen.findByRole("button", { name: "Map" }))
+    const map = await screen.findByTestId("memory-map")
+    fireEvent.click(within(map).getByRole("button", { name: "Flight budget: EUR 120.00" }))
+    const detail = await screen.findByTestId("memory-node")
+    expect(within(detail).getByText("Alex")).toBeInTheDocument()
+    expect(within(detail).getByText(/^your message in Telegram, /)).toBeInTheDocument()
+    expect(within(detail).getByText("Replaced 1 earlier value")).toBeInTheDocument()
   })
 })
 
@@ -173,13 +294,13 @@ describe("the shell", () => {
     expect(screen.queryByRole("meter", { name: /^steps:/ })).toBeNull()
   })
 
-  test("between 1024 and 1279px a task opens in a sheet that Escape closes", async () => {
+  test("between 1024 and 1279px a task opens as its own page, and Escape returns to the list", async () => {
     setViewport(1100)
     mockApi()
     renderApp("#/tasks/obl_trip01")
-    const sheet = await screen.findByRole("dialog", { name: "Task" })
-    expect(await within(sheet).findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
-    fireEvent.keyDown(sheet, { key: "Escape" })
+    const heading = await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })
+    expect(screen.queryByRole("dialog", { name: "Task" })).toBeNull()
+    fireEvent.keyDown(heading, { key: "Escape" })
     expect(window.location.hash).toBe("#/tasks")
   })
 })

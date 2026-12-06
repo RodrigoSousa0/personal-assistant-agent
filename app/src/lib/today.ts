@@ -63,7 +63,25 @@ export function nextExpiry(inbox: Inbox | null): number | null {
 export type Focus =
   | { kind: "approval"; approval: InboxItem }
   | { kind: "proposal"; task: Task }
+  | { kind: "held"; item: ConfirmationItem }
   | { kind: "overdue" | "due_today"; item: TodayItem; task: Task | null }
+
+/** The "Needs you" key of the thing a focus shows, or null when it is not one of the needs. */
+export function focusKey(focus: Focus | null): string | null {
+  if (focus === null) return null
+  if (focus.kind === "approval") return `approval-${focus.approval.id}`
+  if (focus.kind === "proposal") return `proposal-${focus.task.id}`
+  if (focus.kind === "held") return `held-${focus.item.id}`
+  return null
+}
+
+/** The focus that shows one need, so a row of "Needs you" opens its decision in the one focus card. */
+export function needFocus(need: NeedItem): Focus | null {
+  if (need.kind === "approval") return { kind: "approval", approval: need.approval }
+  if (need.kind === "proposal") return { kind: "proposal", task: need.task }
+  if (need.kind === "held") return { kind: "held", item: need.item }
+  return null
+}
 
 function section(today: Today | null, kind: "overdue" | "due_today"): TodayItem[] {
   return today?.sections.find((s) => s.kind === kind)?.items ?? []

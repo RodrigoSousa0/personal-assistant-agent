@@ -81,6 +81,7 @@ __all__ = [
     "Relation",
     "canonical_key",
     "digest_items",
+    "digest_total",
     "encode_line",
     "matching_digest_items",
     "write_digest_items",
@@ -357,6 +358,18 @@ def digest_items(
             if len(found) == limit:
                 break
     return tuple(found)
+
+
+def digest_total(store: Store, ctx: TrustedContext) -> int:
+    """How many digest lines are stored, so a reader that shows at most 500 can say so. A line
+    that does not parse is counted here though `digest_items` skips it."""
+    require_digest_writer(ctx)
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM owner_notes WHERE owner_id = ? AND kind = ? AND source = ?",
+            (ctx.owner_id, NoteKind.INFO.value, NoteSource.CHAT_DIGEST.value),
+        ).fetchone()
+    return int(row[0])
 
 
 # --- recall: the lines that match a message (MEM-1) ---------------------------------------------

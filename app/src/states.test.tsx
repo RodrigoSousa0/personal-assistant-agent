@@ -38,7 +38,7 @@ const views: {
     name: "Memory",
     hash: "#/memory",
     path: "/memory",
-    empty: ok({ ...memory, notes: [], skills: [], facts: [] }),
+    empty: ok({ ...memory, notes: [], skills: [], facts: [], digest: [], digest_total: 0 }),
     emptyText: "Things you tell John, and things it learns from your messages, appear here.",
   },
   {
@@ -121,6 +121,6 @@ describe("Task detail", () => {
     renderApp("#/tasks/obl_trip01")
     expect(await screen.findByRole("alert")).toHaveTextContent("John did not answer")
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
-    expect(await screen.findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
   })
 })

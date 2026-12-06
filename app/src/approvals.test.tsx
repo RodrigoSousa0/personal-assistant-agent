@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { approvalCard, codeAnswer, confirmations, refusals } from "@/api/fixtures"
 import type { PreviewPart } from "@/api/types"
-import { ALL, failure, mockApi, ok, posts, renderApp, withFeatures } from "@/test/helpers"
+import { ALL, failure, mockApi, ok, openHeld, posts, renderApp, withFeatures } from "@/test/helpers"
 
 // Acceptance 13, 14 and 15 (approvals and held changes, the code flow, the lan rule).
 
@@ -17,10 +17,10 @@ afterEach(() => {
 const HASH = approvalCard.payload_hash
 const CARD = { "/approvals/act_demo01": ok(approvalCard) }
 
+// UX-A: on a computer the approval's Yes/No and code step are on the focus card itself.
 async function openCard() {
   const focus = await screen.findByTestId("focus-card")
-  fireEvent.click(await within(focus).findByRole("button", { name: /^Open the approval/ }))
-  return screen.findByTestId("approval-card")
+  return within(focus).findByTestId("approval-card")
 }
 
 function typeCode(code: string) {
@@ -39,7 +39,7 @@ describe("approval cards", () => {
     renderApp("#/today")
     const row = await screen.findByTestId("focus-card")
     expect(within(row).getByText("Approving in the app is coming in the next update. Until then, approve it in Telegram.")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /Get a code|Open the approval/ })).toBeNull()
+    expect(screen.queryByRole("button", { name: /Get a code|Answer/ })).toBeNull()
   })
 
   test("renders the preview parts, quoted parts boxed with their origin", async () => {
@@ -142,7 +142,8 @@ describe("approval cards", () => {
     await getCode()
     typeCode("K7Q4MZ")
     fireEvent.click(screen.getByRole("button", { name: "Yes" }))
-    expect(await screen.findByText(line)).toBeInTheDocument()
+    // An ending answer is also a toast, since the card may leave the screen with the next read.
+    expect((await screen.findAllByText(line)).length).toBeGreaterThan(0)
     // A decision that exists or a window that ended collapses the card; the others keep it open.
     await waitFor(() => expect(screen.queryByTestId("approval-card") === null).toBe(ends))
   })
@@ -174,7 +175,7 @@ describe("approval cards", () => {
     renderApp("#/today")
     await openCard()
     fireEvent.click(screen.getByRole("button", { name: "No" }))
-    expect(await screen.findByText("Not approved. John AI will not propose this again.")).toBeInTheDocument()
+    expect((await screen.findAllByText("Not approved. John AI will not propose this again.")).length).toBeGreaterThan(0)
     expect(posts(calls)).toEqual([
       { method: "POST", path: "/approvals/act_demo01/deny", body: { payload_hash: HASH } },
     ])
@@ -216,7 +217,7 @@ describe("held changes", () => {
     "/confirmations": ok(confirmations),
     "/approvals/act_demo01": ok(approvalCard),
   }
-  const card = (id: string) => screen.findAllByTestId("confirmation-card").then((all) => all[id === "tap" ? 0 : 1] as HTMLElement)
+  const card = (id: "tap" | "code") => openHeld(id)
   const DIGEST_TAP = confirmations.items[0]!.digest
   const DIGEST_CODE = confirmations.items[1]!.digest
 
@@ -290,7 +291,9 @@ describe("held changes", () => {
     fireEvent.click(within(tap).getByRole("button", { name: "Yes" }))
     expect((await screen.findAllByText("This was already decided, here or somewhere else.")).length).toBeGreaterThan(0)
     await waitFor(() => expect(calls.filter((c) => c.path === "/confirmations").length).toBeGreaterThan(before))
-    await waitFor(() => expect(screen.getAllByTestId("confirmation-card")).toHaveLength(1))
+    // The answered change leaves "Needs you"; the other is still one row there.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Move the reminder to tomorrow at 09:00" })).toBeNull())
+    expect(screen.getAllByTestId("need-held")).toHaveLength(1)
   })
 })
 
@@ -304,7 +307,7 @@ describe("in a lan session", () => {
     renderApp("#/today")
     const row = await screen.findByTestId("focus-card")
     expect(within(row).getByText("Approve on the computer.")).toBeInTheDocument()
-    for (const name of [/Get a code/, /Approve/, /Deny/, /^Yes$/, /^No$/, /Open the approval/]) {
+    for (const name of [/Get a code/, /Approve/, /Deny/, /^Yes$/, /^No$/, /^Answer/]) {
       expect(screen.queryByRole("button", { name })).toBeNull()
     }
     expect((await screen.findAllByText("Do this on the computer.")).length).toBeGreaterThan(0)

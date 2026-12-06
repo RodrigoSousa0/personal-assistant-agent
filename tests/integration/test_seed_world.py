@@ -148,8 +148,9 @@ def test_a_task_detail_has_evidence_in_three_languages_history_steps_and_a_prepa
 def test_memory_agents_sources_inbox_and_confirmations_are_filled(seeded: Seeded) -> None:
     assert get(seeded, "me")["language"] == "en"
     memory = get(seeded, "memory")
-    assert len(memory["notes"]) >= 5 and memory["facts"] and memory["conversation_turns"] >= 10
+    assert len(memory["notes"]) >= 5 and memory["facts"] and memory["digest"]
     assert {n["source"] for n in memory["notes"]} == {"owner", "derived"}
+    assert memory["digest_total"] >= len(memory["digest"])
     agents = get(seeded, "agents")
     assert len(agents["runs"]) >= 20
     assert len({r["role"] for r in agents["runs"]}) >= 5
@@ -184,3 +185,19 @@ def test_a_seeded_approval_goes_through_with_its_code_and_its_receipt_shows(
     (action,) = [a for a in get(seeded, f"tasks/{task_id}")["actions"] if a["id"] == action_id]
     assert action["outcome"] == "confirmed"
     assert action["receipt"] == "read back from the provider"
+
+
+def test_memory_facts_are_the_current_values_and_notes_keep_their_sources(seeded: Seeded) -> None:
+    """MEM-REL: the seed supersedes the city and the flight budget once each; only the newer
+    values are current, each with its evidence label and one earlier value."""
+    memory = get(seeded, "memory")
+    facts = {f["predicate"]: f for f in memory["facts"] if f["subject"] is not None}
+    city, budget = facts["location"], facts["preference.travel.max_price"]
+    assert [f["value"] for f in memory["facts"] if f["predicate"] == "location"] == [
+        "Ghent, Leiezicht flat"
+    ]
+    assert budget["value"] == "EUR 120.00"
+    assert city["superseded_count"] == budget["superseded_count"] == 1
+    assert city["sources"] and all(s["label"] for s in city["sources"])
+    derived = [n for n in memory["notes"] if n["source"] == "derived"]
+    assert derived and all(n["sources"] for n in derived)

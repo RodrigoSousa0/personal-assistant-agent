@@ -93,14 +93,32 @@ describe("Tasks groups", () => {
 })
 
 describe("the detail", () => {
-  test("at 1280px it is a panel beside the list", async () => {
+  test("at 1280px it opens in the centre column at reading width, with a way back, not in a side rail", async () => {
     setViewport(1280)
     mockApi()
     renderApp("#/tasks/obl_trip01")
-    const panel = await screen.findByRole("complementary", { name: "Task" })
-    expect(await within(panel).findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
-    expect(screen.getByText("Pay the electricity bill")).toBeInTheDocument()
-    expect(screen.getByText("Christmas trip to Lisbon", { selector: "a bdi" }).closest("li")).toHaveAttribute("aria-current", "true")
+    expect(await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
+    const main = document.getElementById("main") as HTMLElement
+    const detail = within(main).getByTestId("task-detail")
+    expect(detail).toHaveClass("max-w-[680px]")
+    expect(within(main).getByRole("link", { name: "Tasks" })).toHaveAttribute("href", "#/tasks")
+    // The list is the page and the task its sub-page: no rail, no list beside it.
+    expect(screen.queryByTestId("inspector")).toBeNull()
+    expect(screen.queryByRole("complementary", { name: "Task" })).toBeNull()
+    expect(screen.queryByText("Pay the electricity bill")).toBeNull()
+  })
+
+  test("at 1280px the whole row opens the task, and the back link returns to the list", async () => {
+    setViewport(1280)
+    mockApi()
+    renderApp("#/tasks")
+    const link = await screen.findByRole("link", { name: "Christmas trip to Lisbon" })
+    expect(link).toHaveClass("john-row__title")
+    expect(link).toHaveAttribute("href", "#/tasks/obl_trip01")
+    window.location.hash = "#/tasks/obl_trip01"
+    const back = await within(document.getElementById("main") as HTMLElement).findByRole("link", { name: "Tasks" })
+    window.location.hash = back.getAttribute("href") as string
+    expect(await screen.findByText("Pay the electricity bill")).toBeInTheDocument()
   })
 
   test("at 375px it is a pushed screen with a way back", async () => {
@@ -119,6 +137,6 @@ describe("the detail", () => {
     mockApi({ "/tasks/obl_bill01": ok(detail) })
     renderApp("#/tasks/obl_bill01")
     await screen.findByRole("heading", { level: 1, name: "Pay the electricity bill" })
-    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull()
   })
 })

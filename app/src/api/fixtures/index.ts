@@ -167,7 +167,7 @@ const tripDetail: TaskDetail = {
   reminders: [{ at: "2026-12-23T07:00:00Z", state: "pending" }],
   preparation: {
     at: "2026-11-21T08:03:00Z",
-    text: "Three flights found; the cheapest leaves 23 Dec 18:40.",
+    text: "Three flights found, nothing booked:\n1. Brussels to Lisbon, 23 Dec 18:40, direct, EUR 112\n2. Brussels to Lisbon, 23 Dec 07:15, direct, EUR 128\n3. Brussels to Lisbon, 22 Dec 21:05, one stop, EUR 96",
   },
   actions: [
     {
@@ -253,51 +253,140 @@ export const taskDetails: Record<string, TaskDetail> = {
 }
 
 export const memory: Memory = {
-  schema: 1,
+  schema: 2,
   notes: [
     {
       id: "n3",
       kind: "profile",
       text: "Lives in Kortrijk",
       source: "owner",
-      pinned: true,
       last_used_at: "2026-11-24T07:58:00Z",
       created_at: "2026-11-02T10:11:00Z",
+      updated_at: "2026-11-02T10:11:00Z",
+      sources: [],
     },
     {
       id: "n4",
       kind: "profile",
       text: "Prefers morning flights",
       source: "derived",
-      pinned: false,
       last_used_at: null,
       created_at: "2026-11-05T18:30:00Z",
+      updated_at: "2026-11-05T18:30:00Z",
+      sources: [{ label: "your message in the app", at: "2026-11-05T18:29:40Z" }],
     },
     {
       id: "n7",
       kind: "note",
       text: "Gym is on Tuesdays and Thursdays at 18:00",
       source: "owner",
-      pinned: false,
       last_used_at: "2026-11-21T08:03:00Z",
       created_at: "2026-11-09T12:00:00Z",
+      updated_at: "2026-11-14T09:30:00Z",
+      sources: [{ label: "your message in Telegram", at: "2026-11-09T11:59:20Z" }],
     },
     {
       id: "n9",
       kind: "note",
       text: "Mum's birthday is on 3 January",
       source: "derived",
-      pinned: false,
       last_used_at: null,
       created_at: "2026-11-12T20:00:00Z",
+      updated_at: "2026-11-12T20:00:00Z",
+      sources: [
+        { label: "your WhatsApp message", at: "2026-11-12T19:58:00Z" },
+        { label: "a source that is gone", at: null },
+      ],
     },
   ],
-  facts: [{ label: "Travel preferences", count: 3 }],
+  facts: [
+    {
+      id: "f1",
+      subject: "Alex",
+      predicate: "location",
+      value: "Kortrijk",
+      valid_from: "2026-09-01",
+      valid_to: null,
+      valid_label: null,
+      status: "supported",
+      authority: "owner",
+      observed_at: "2026-11-02T10:10:30Z",
+      sources: [{ label: "your message in the app", at: "2026-11-02T10:10:30Z" }],
+      superseded_count: 1,
+    },
+    {
+      id: "f2",
+      subject: "Alex",
+      predicate: "preference.travel.max_price",
+      value: "EUR 120.00",
+      valid_from: "2026-11-15T21:00:00Z",
+      valid_to: null,
+      valid_label: null,
+      status: "supported",
+      authority: "owner",
+      observed_at: "2026-11-15T20:58:00Z",
+      sources: [{ label: "your message in Telegram", at: "2026-11-15T20:58:00Z" }],
+      superseded_count: 1,
+    },
+    {
+      id: "f3",
+      subject: "Christmas trip",
+      predicate: "obligation.travel.destination",
+      value: "LIS",
+      valid_from: "2026-12-20",
+      valid_to: "2026-12-28",
+      valid_label: null,
+      status: "uncertain",
+      authority: "source",
+      observed_at: "2026-11-18T19:12:00Z",
+      sources: [{ label: "a contact's WhatsApp message", at: "2026-11-18T19:12:00Z" }],
+      superseded_count: 0,
+    },
+  ],
+  digest: [
+    {
+      id: "d1",
+      kind: "person",
+      text: "Lotte is a colleague from the lab",
+      relation: "colleague",
+      when: null,
+      with_whom: null,
+      from_owner: false,
+      provider: "whatsapp",
+      recorded_at: "2026-11-19T21:00:00Z",
+      sources: [{ label: "a contact's WhatsApp message", at: "2026-11-19T18:40:00Z" }],
+    },
+    {
+      id: "d2",
+      kind: "plan",
+      text: "Dinner at Mum's on Sunday",
+      relation: null,
+      when: "Sunday",
+      with_whom: "Mum",
+      from_owner: true,
+      provider: "whatsapp",
+      recorded_at: "2026-11-20T21:00:00Z",
+      sources: [{ label: "your WhatsApp message", at: "2026-11-20T17:05:00Z" }],
+    },
+    {
+      id: "d3",
+      kind: "preference",
+      text: "Takes the train rather than the bus for short trips",
+      relation: null,
+      when: null,
+      with_whom: null,
+      from_owner: true,
+      provider: "whatsapp",
+      recorded_at: "2026-11-21T21:00:00Z",
+      sources: [{ label: "your WhatsApp message", at: "2026-11-21T08:15:00Z" }],
+    },
+  ],
+  digest_total: 3,
   skills: [
     { name: "trip-preps", state: "on", learned_at: "2026-11-12T09:00:00Z" },
     { name: "bill-reminders", state: "off", learned_at: null },
   ],
-  conversation_turns: 214,
+  learning: "on",
 }
 
 export const agents: Agents = {
@@ -371,6 +460,7 @@ import {
   turnAnswered,
   turnsPage,
 } from "./ad38"
+import { DEVICE_KEY, readDevice, writeDevice } from "../device"
 import { buildSeed, type Seed } from "./seed"
 import { toolAnswer } from "./tools"
 import { setupHeld, setupProvider, setupRoute } from "./setup"
@@ -431,11 +521,26 @@ function trailBody(detail: TaskDetail): unknown {
   return { schema: 1, id: detail.why.id, state: detail.why.state, kind: detail.kind, awaiting }
 }
 
+// `?fixtures=all&phone` (dev only): the app as a paired phone sees it, a `lan` origin with a
+// device kept, so the phone screens can be checked in a narrow browser window.
+const FIXTURE_PHONE = "dev_fixture_phone"
+
+function phoneMode(): boolean {
+  if (typeof window === "undefined" || import.meta.env.MODE === "demo") return false
+  const on = new URLSearchParams(window.location.search).has("phone")
+  if (on && readDevice() === null) writeDevice(FIXTURE_PHONE, new Uint8Array(32).fill(7))
+  // Leaving phone mode drops the fixture device, never a real one.
+  if (!on && readDevice()?.id === FIXTURE_PHONE) window.localStorage.removeItem(DEVICE_KEY)
+  return on
+}
+
 function liveRoute(method: string, path: string, body: unknown): Routed | null {
   const clean = path.split("?")[0] ?? path
   const ok = (data: unknown): Routed => ({ status: 200, body: live(data) })
   if (method === "GET") {
-    if (clean === "/me") return ok({ ...me, provider: setupProvider(), features: ["chat", "commands", "confirmations", "approvals"] })
+    if (clean === "/me") {
+      return ok({ ...me, provider: setupProvider(), origin: phoneMode() ? "lan" : me.origin, features: ["chat", "commands", "confirmations", "approvals"] })
+    }
     if (clean === "/chat/turns") return ok(turnsPage)
     if (/^\/chat\/turns\/turn_216$/.test(clean)) return ok({ ...turnAnswered, turn_id: "turn_216", question: "What is on tomorrow?" })
     const seed = seeded()

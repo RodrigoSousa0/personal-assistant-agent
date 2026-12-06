@@ -7,6 +7,11 @@ function dateOnly(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value)
 }
 
+/** A stored value as the owner reads it: a date-only value ("2026-12-24") as a day, else as sent. */
+export function valueText(value: string, zone: string, language: Language): string {
+  return dateOnly(value) ? formatDay(value, zone, language) : value
+}
+
 /** "Thu 24 Dec" for a date-only value or an instant, in the owner's zone. */
 export function formatDay(value: string, zone: string, language: Language): string {
   // A date-only value has no zone: read it at noon UTC and format in UTC so it never shifts a day.

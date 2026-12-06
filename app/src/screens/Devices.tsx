@@ -1,6 +1,7 @@
 import { CloudOff, Laptop, Plus, QrCode, Signature, Smartphone, TriangleAlert, Wifi } from "lucide-react"
+import { AnimatePresence, motion } from "motion/react"
 import qrcode from "qrcode-generator"
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
 import { ApiError } from "@/api/client"
 import { revokeDevice, startPairing } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
@@ -9,6 +10,7 @@ import { useResource } from "@/api/useResource"
 import { DataView, Details, EmptyState, PageTitle, Text } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { formatInstant } from "@/lib/format"
+import { dur, ease } from "@/lib/motion"
 import { formatLeft, useCountdown } from "@/lib/useNow"
 import { useToasts } from "@/state/toasts"
 
@@ -66,16 +68,42 @@ function PairingPanel(props: { pairing: Pairing; renew: () => void; close: () =>
   )
 }
 
-function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevice) => Promise<void> }) {
+// Row and confirmation motion adapted from ObsidianUI's active-sessions block (MIT).
+// Rows come in and leave by opacity and a few pixels of travel; the rows below close the gap by
+// `layout` (a transform), never by animating height. Under reduced motion only the fade is left.
+const swap = {
+  initial: { opacity: 0, y: 4 },
+  animate: { opacity: 1, y: 0 },
+  exit: { opacity: 0, y: -4, transition: { duration: dur.instant } },
+  transition: { duration: dur.base, ease: ease.out },
+} as const
+
+function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevice) => Promise<void>; ref?: Ref<HTMLLIElement> }) {
   const { t, language, zone } = useI18n()
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
+  // Swapping Remove for its question moves focus with it, and Cancel puts it back.
+  const moved = useRef(false)
+  const focusIfMoved = (el: HTMLButtonElement | null) => {
+    if (el && moved.current) {
+      moved.current = false
+      el.focus()
+    }
+  }
   const { device } = props
   const seen = device.last_seen_at
     ? t("devicesSeen", { when: formatInstant(device.last_seen_at, zone, language) })
     : t("devicesNeverSeen")
   return (
-    <li className="hy-list__row flex-wrap items-center">
+    <motion.li
+      ref={props.ref}
+      layout="position"
+      className="hy-list__row relative flex-wrap items-center"
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, x: 8, transition: { duration: dur.fast, ease: ease.in } }}
+      transition={{ duration: dur.base, ease: ease.out }}
+    >
       <span className="hy-list__icon" aria-hidden="true">
         <Smartphone />
       </span>
@@ -88,35 +116,52 @@ function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevic
           {t("devicesPaired", { when: formatInstant(device.paired_at, zone, language) })} · {seen}
         </span>
       </div>
-      {confirming ? (
-        <div className="hy-row w-full items-center gap-2 md:w-auto" role="group" aria-label={t("devicesRevokeLabel", { label: device.label })}>
-          <span className="hy-secondary text-ink">{t("devicesRevokeConfirm", { label: device.label })}</span>
-          <button
-            type="button"
-            className="hy-btn hy-btn--danger min-h-12 md:min-h-9"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true)
-              void props.onRevoke(device).finally(() => setBusy(false))
-            }}
-          >
-            {t("devicesRevoke")}
-          </button>
-          <button type="button" className="hy-btn hy-btn--ghost min-h-12 md:min-h-9" onClick={() => setConfirming(false)}>
-            {t("cancel")}
-          </button>
-        </div>
-      ) : (
-        <button
-          type="button"
-          className="hy-btn hy-btn--ghost min-h-12 md:min-h-9"
-          aria-label={t("devicesRevokeLabel", { label: device.label })}
-          onClick={() => setConfirming(true)}
-        >
-          {t("devicesRevoke")}
-        </button>
-      )}
-    </li>
+      <AnimatePresence initial={false} mode="popLayout">
+        {confirming ? (
+          <motion.div key="confirm" {...swap} className="hy-row w-full items-center gap-2 md:w-auto" role="group" aria-label={t("devicesRevokeLabel", { label: device.label })}>
+            <span className="hy-secondary text-ink">{t("devicesRevokeConfirm", { label: device.label })}</span>
+            <button
+              type="button"
+              className="hy-btn hy-btn--danger min-h-12 md:min-h-9"
+              disabled={busy}
+              onClick={() => {
+                setBusy(true)
+                void props.onRevoke(device).finally(() => setBusy(false))
+              }}
+            >
+              {t("devicesRevoke")}
+            </button>
+            <button
+              ref={focusIfMoved}
+              type="button"
+              className="hy-btn hy-btn--ghost min-h-12 md:min-h-9"
+              onClick={() => {
+                moved.current = true
+                setConfirming(false)
+              }}
+            >
+              {t("cancel")}
+            </button>
+          </motion.div>
+        ) : (
+          // A wrapper, because popLayout puts its own ref on the presence child.
+          <motion.span key="action" {...swap} className="inline-flex">
+            <button
+              ref={focusIfMoved}
+              type="button"
+              className="hy-btn hy-btn--ghost min-h-12 md:min-h-9"
+              aria-label={t("devicesRevokeLabel", { label: device.label })}
+              onClick={() => {
+                moved.current = true
+                setConfirming(true)
+              }}
+            >
+              {t("devicesRevoke")}
+            </button>
+          </motion.span>
+        )}
+      </AnimatePresence>
+    </motion.li>
   )
 }
 
@@ -246,10 +291,12 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
             {pairing ? (
               <PairingPanel pairing={pairing.answer} renew={() => void pair()} close={() => setPairing(null)} />
             ) : null}
-            <ul className="hy-list">
-              {data.devices.map((device) => (
-                <DeviceRow key={device.id} device={device} onRevoke={revoke} />
-              ))}
+            <ul className="hy-list relative">
+              <AnimatePresence initial={false} mode="popLayout">
+                {data.devices.map((device) => (
+                  <DeviceRow key={device.id} device={device} onRevoke={revoke} />
+                ))}
+              </AnimatePresence>
             </ul>
           </section>
         )}
