@@ -366,6 +366,7 @@ import {
   turnsPage,
 } from "./ad38"
 import { buildSeed, type Seed } from "./seed"
+import { toolAnswer } from "./tools"
 
 // The chat, confirmation and approval routes answer 404 here, like a server that has only the
 // AD-38 contract (H0): every control that needs one shows its waiting state. Tests override them.
@@ -448,7 +449,7 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
   if (method === "POST") {
     if (clean === "/chat/messages") {
       const text = (body as { text?: string } | null)?.text ?? ""
-      return ok(text.startsWith("/") ? answers.command : answers.question)
+      return ok(toolAnswer(text) ?? (text.startsWith("/") ? answers.command : answers.question))
     }
     if (clean.endsWith("/code")) return ok(codeAnswer)
     if (clean.startsWith("/approvals/")) return ok({ schema: 1, action_id: "act_demo01", state: "ready", repeated: false, reply: "Approved." })

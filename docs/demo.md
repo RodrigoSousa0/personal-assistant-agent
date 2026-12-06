@@ -13,6 +13,10 @@ app. Everything below the walk-through is the fallback and the reviewer's offlin
   Gmail every 300 s (`PA_RUN_GMAIL_INTERVAL_S`), a conversation window closes after about 60 s of
   quiet, and the outbox ticks every 30 s (`PA_RUN_OUTBOX_TICK_S`). For the session, lower the
   WhatsApp and Gmail intervals in `.env` and restart `john run`.
+- **Check the phone once.** Windows Firewall asks once to allow the network listener on private
+  networks: allow it, and make sure the Wi-Fi is set to a private network. The phone and the PC
+  must be on the same Wi-Fi (a guest network or a hotspot that isolates devices will not work).
+  Pair the phone, make one change from it, then revoke the test phone from Devices afterwards.
 - **Mind the question cap.** The assistant answers 20 questions per rolling hour
   (`PA_ASK_RATE_PER_HOUR`); a rehearsal just before counts.
 - **Decide what is on the projector.** The app shows your real tasks, notes and the lines your
@@ -33,7 +37,7 @@ uv run john app
 healthy. To show the terminal in English on a computer set to another language, start it with
 `$env:LANG = "en_US.UTF-8"`.
 
-## The walk-through (about eight minutes)
+## The walk-through (about nine minutes)
 
 The thread through every step: **John follows through on what people ask of you, and it can prove
 each step.** Name the difference from a general agent (Hermes, OpenClaw) as you go.
@@ -61,7 +65,12 @@ each step.** Name the difference from a general agent (Hermes, OpenClaw) as you 
 5. **Memory and forgetting (1 min).** Memory: notes and facts with where each came from. Run a
    forget with its dry run and show what it would erase before it does. *Erasure follows derived
    data and survives a backup restore.*
-6. **Close (30 s).** A 4B model with an 8k context on this laptop, measured: the frozen evaluation
+6. **The phone (1 min).** In the app on the PC, open More, then Devices, and choose "Pair a phone".
+   Scan the QR code with the phone on the same Wi-Fi, and show Today on the phone. Accept or snooze
+   one task on the phone, then show the change on the PC. *The phone stays on the home network; the
+   change was signed by that phone, and a key never crossed the Wi-Fi.* Say the limit: plain HTTP,
+   so reads can be seen on the same Wi-Fi.
+7. **Close (30 s).** A 4B model with an 8k context on this laptop, measured: the frozen evaluation
    and its numbers are in `docs/release-v2.md`. Everything runs locally; the Claude API is opt-in.
 
 If the model server fails mid-session, `john status` shows `triage: failing (model unavailable

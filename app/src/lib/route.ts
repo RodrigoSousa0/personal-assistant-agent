@@ -3,7 +3,7 @@ import { readPlace } from "./theme"
 
 // Hash routes: the server only has to serve index.html, and `#login=` never collides with them.
 export type Place = "today" | "chat" | "tasks" | "memory" | "more"
-export type MoreSub = "status" | "sources" | "agents" | "devices" | "settings" | "browser" | "about"
+export type MoreSub = "status" | "sources" | "tools" | "agents" | "devices" | "settings" | "browser" | "about"
 
 export interface Route {
   place: Place
@@ -12,7 +12,7 @@ export interface Route {
 }
 
 const places: Place[] = ["today", "chat", "tasks", "memory", "more"]
-const moreSubs: MoreSub[] = ["status", "sources", "agents", "devices", "settings", "browser", "about"]
+const moreSubs: MoreSub[] = ["status", "sources", "tools", "agents", "devices", "settings", "browser", "about"]
 
 export function parseRoute(hash: string): Route {
   const [, first, second] = hash.replace(/^#/, "").split("/")

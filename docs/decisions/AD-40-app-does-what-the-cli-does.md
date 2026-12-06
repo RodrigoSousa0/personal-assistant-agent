@@ -13,6 +13,11 @@
 
 ## Rules
 
+0. **Simple by default (the teachers: "your grandma should be able to use John AI").** The daily
+   things (what needs me, yes or no, ask John, what is coming) need no technical word and one obvious
+   action each. Everything else in this record lives behind an "Advanced" entry, collapsed by
+   default, in plain language (for example "Things John learned to do", "Other programs"). Parity
+   means the app can do what the CLI does, not that every screen shows it.
 1. **Every router command gets a control.** What the shared router already runs from the app's chat
    (task edits, plan, pause and resume, sources test and senders, skills, workflows, sites, MCP read,
    disable and off, correct, new, stop, help) gets a button or form that sends the same command line

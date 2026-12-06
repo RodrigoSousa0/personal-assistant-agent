@@ -18,6 +18,7 @@ describe("More", () => {
     expect(within(nav).getAllByRole("link").map((a) => a.querySelector(".font-medium")?.textContent)).toEqual([
       "John's status",
       "Sources",
+      "Advanced",
       "What John did",
       "Devices",
       "Settings",
