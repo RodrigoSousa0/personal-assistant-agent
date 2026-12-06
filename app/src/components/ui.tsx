@@ -137,16 +137,17 @@ export function Switch(props: { id?: string; checked: boolean; labelledBy: strin
 }
 
 /**
- * The follow-through line, John's signature: Noticed, Remembered, Prepared, Acted, Verified, drawn
- * from what the data proves. `full` is the labelled version that heads a task; the thin one sits on
- * every task row. A segment fills (scaleX, 180 ms) when the state advances; reduced motion turns
- * the fill instant.
+ * The follow-through thread, John's signature: five stations, Noticed, Remembered, Prepared, Acted,
+ * Verified, joined by one line that is solid where the data proves a phase and dotted where it does
+ * not yet. The furthest proven station is the accent (the one "now"). The thin thread sits on every
+ * task row; `full` is the larger one that heads a task, with the current phase named under it. The
+ * same marks head each phase of the task's story, so the motif reads the same from Today to a task.
  */
 export function FollowThrough({ on, full = false }: { on: boolean[]; full?: boolean }) {
   const { t } = useI18n()
   const last = on.lastIndexOf(true)
   const names = phaseKeys.filter((_, i) => on[i]).map((k) => t(k))
-  // The full line is the task's progress; a row's thin line names itself apart, so a screen with
+  // The full thread is the task's progress; a row's thin one names itself apart, so a screen with
   // both still has one "Progress" image.
   const label = t(full ? "phaseLabel" : "rowPhaseLabel", { names: names.length ? names.join(", ") : t("phaseNone") })
   const line = (
@@ -157,16 +158,13 @@ export function FollowThrough({ on, full = false }: { on: boolean[]; full?: bool
     </div>
   )
   if (!full) return line
+  const now = phaseKeys[last]
   return (
-    <div className="hy-stack gap-0" data-testid="follow-through">
+    <div className="flex items-center gap-3" data-testid="follow-through">
       {line}
-      <ol className="jc-ft-names" aria-hidden="true">
-        {phaseKeys.map((key, i) => (
-          <li key={key} className={i === last ? "is-now" : on[i] ? "is-on" : undefined}>
-            {t(key)}
-          </li>
-        ))}
-      </ol>
+      <p className="jc-ft__caption" aria-hidden="true">
+        {now ? t("phaseStep", { name: t(now), n: last + 1 }) : t("phaseNone")}
+      </p>
     </div>
   )
 }

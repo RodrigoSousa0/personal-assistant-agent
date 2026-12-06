@@ -99,17 +99,21 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
         <span className="hy-list__icon text-[var(--accent-text)]" aria-hidden="true">
           <ShieldQuestion />
         </span>
-        <div className="hy-stack min-w-0 flex-1 gap-1">
+        {/* The change itself is the card's headline: it is what the owner says yes or no to. The
+            kicker asks the question; the fingerprint and where it was asked are the small print. */}
+        <div className="hy-stack min-w-0 flex-1 gap-1.5">
           <p className="jc-decision__kicker">{t("decisionHeld")}</p>
-          <p className="hy-title">{t("confirmTitle")}</p>
-          <p className="hy-meta jc-mono" data-testid="fingerprint">
-            {t("fingerprint", { code: fingerprint(item.digest) })}
-          </p>
-          <p className="hy-meta flex flex-wrap items-center gap-1.5">
-            <span className="sr-only">{t(asked[item.asked_in])}</span>
-            <span aria-hidden="true">{t("askedIn")}</span>
-            <span aria-hidden="true">
-              <InterfaceBadge iface={item.asked_in} />
+          <PreviewParts parts={item.preview} id={previewId} />
+          <p className="hy-meta flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="jc-mono" data-testid="fingerprint">
+              {t("fingerprint", { code: fingerprint(item.digest) })}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="sr-only">{t(asked[item.asked_in])}</span>
+              <span aria-hidden="true">{t("askedIn")}</span>
+              <span aria-hidden="true">
+                <InterfaceBadge iface={item.asked_in} />
+              </span>
             </span>
           </p>
         </div>
@@ -117,7 +121,6 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
           {left.expired ? t("expired") : formatLeft(left.remainingMs, t)}
         </span>
       </div>
-      <PreviewParts parts={item.preview} id={previewId} />
       {problem ? (
         <p className="hy-banner hy-banner--warning" role="alert">
           <span className="hy-banner__body">{problem}</span>

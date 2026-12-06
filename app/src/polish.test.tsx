@@ -62,8 +62,13 @@ describe("the sample data", () => {
     const box = fixtureRoute("GET", "/inbox").body as typeof inbox
     expect(new Date(box.items[0]!.expires_at).getTime()).toBeGreaterThan(now)
     // The day's runs are today's runs.
+    // The day's runs are today's runs, and "Steps John took today" counts exactly those.
     const runs = fixtureRoute("GET", "/agents").body as typeof agents
-    expect(runs.runs.filter((r) => r.started_at.startsWith(new Date(now).toISOString().slice(0, 10)))).toHaveLength(3)
+    const day = new Date(now).toISOString().slice(0, 10)
+    const todays = runs.runs.filter((r) => r.started_at.startsWith(day))
+    expect(todays.length).toBeGreaterThanOrEqual(3)
+    expect(runs.roles.reduce((sum, r) => sum + r.runs_today, 0)).toBe(todays.length)
+    expect(todays.every((r) => new Date(r.started_at).getTime() <= now)).toBe(true)
   })
 })
 
@@ -156,15 +161,25 @@ describe("the visible proof", () => {
     expect(trip).toHaveLength(2 + 2 + 1 + 2 + 1)
   })
 
-  test("the task story renders as one dated list, and dropped text carries a badge", async () => {
+  test("the task story runs down the five phases, oldest first, and dropped text carries a badge", async () => {
     mockApi()
     renderApp("#/tasks/obl_trip01")
     const story = await screen.findByTestId("task-story")
-    const items = within(story).getAllByRole("listitem")
-    expect(items[0]).toHaveTextContent("Noticed in Gmail")
-    expect(within(items[0]!).getByText("text removed")).toBeInTheDocument()
-    expect(items.at(-1)).toHaveTextContent("Reminder: Planned")
-    expect(screen.getAllByText("text removed").length).toBe(2) // in the evidence and in the story
+    const phases = Array.from(story.querySelectorAll<HTMLElement>("[data-phase]"))
+    expect(phases.map((p) => p.dataset.phase)).toEqual(["phaseNoticed", "phaseRemembered", "phasePrepared", "phaseActed", "phaseVerified"])
+    // Proven phases are on, the furthest is now; the actions that proved nothing leave Acted open.
+    expect(phases.map((p) => p.dataset.state)).toEqual(["on", "on", "now", "open", "off"])
+    // Under Noticed: the evidence, oldest first, the forgotten text with its badge.
+    const quotes = within(phases[0]!).getAllByRole("blockquote")
+    expect(quotes[0]).toHaveTextContent("Gmail")
+    expect(within(quotes[0]!).getByText("text removed")).toBeInTheDocument()
+    expect(quotes[1]).toHaveTextContent("vamos a Lisboa no Natal?")
+    // Under Acted: each outcome in words; Verified says what would prove it.
+    expect(within(phases[3]!).getByText("Unknown — check it yourself")).toBeInTheDocument()
+    expect(within(phases[3]!).getByText("Not sent")).toBeInTheDocument()
+    expect(within(phases[4]!).getByText("Proven when John reads the result back from where it went.")).toBeInTheDocument()
+    expect(within(story).getByText("Reminder: Planned")).toBeInTheDocument()
+    expect(screen.getAllByText("text removed")).toHaveLength(1) // said once, where the text was
   })
 
   test("today's runs are counted in the owner's zone, with the hosted ones", () => {

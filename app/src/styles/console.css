@@ -49,6 +49,8 @@
     --jc-hover: rgb(255 255 255 / 3.5%);
     --jc-select: rgb(95 224 208 / 9%);
     --jc-stripe-held: #5fe0d0;
+    --jc-thread-on: #96a3a4;
+    --jc-thread-off: rgb(255 255 255 / 24%);
   }
 
   [data-theme="day"] {
@@ -86,6 +88,8 @@
     --jc-hover: rgb(13 30 32 / 3%);
     --jc-select: rgb(11 107 99 / 7%);
     --jc-stripe-held: #0b6b63;
+    --jc-thread-on: #4d5a5b;
+    --jc-thread-off: rgb(13 20 21 / 34%);
   }
 
   /* Hyaline names the family "Geist"; the bundled Fontsource face is "Geist Sans". */
@@ -118,7 +122,7 @@
 
   @media (max-width: 719.98px) {
     html {
-      scroll-padding-bottom: 112px;
+      scroll-padding-bottom: calc(64px + max(12px, env(safe-area-inset-bottom)) + 16px);
     }
   }
 
@@ -581,9 +585,7 @@
 
   .jc-side-label {
     padding: 0 10px;
-    font: 500 11px/1.2 "Geist Mono", var(--font-mono);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font: 600 12px/1.2 var(--font-text);
     color: var(--ink-muted);
   }
 
@@ -671,7 +673,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    font: 400 11px/1.3 "Geist Mono", var(--font-mono);
+    font: 400 12px/1.3 var(--font-text);
     color: var(--ink-muted);
     white-space: nowrap;
   }
@@ -824,6 +826,17 @@
     padding: 4px 16px;
   }
 
+  /* The floating tab bar is 64px tall and sits max(12px, the safe area) above the bottom edge: the
+     page ends that far up plus a breath, so its last row is never under the bar (real-phone test). */
+  .jc-clear-tabbar {
+    --jc-tabbar-clear: calc(64px + max(12px, env(safe-area-inset-bottom)) + 24px);
+    padding-bottom: var(--jc-tabbar-clear);
+  }
+
+  .jc-clear-tabbar--chat {
+    --jc-tabbar-clear: calc(64px + max(12px, env(safe-area-inset-bottom)) + 12px);
+  }
+
   .hy-tabbar__item {
     position: relative;
   }
@@ -873,10 +886,25 @@
   }
 
   .jc-eyebrow {
-    font: 500 12px/1.2 "Geist Mono", var(--font-mono);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    font: 500 13px/1.3 var(--font-text);
     color: var(--ink-muted);
+  }
+
+  /* Today's headline: the day's story in one line, the largest type in the app and the only 600
+     weight at this size. Tight tracking, balanced lines; the phone steps it down. */
+  .jc-display {
+    font-family: var(--font-display);
+    font-size: 34px;
+    line-height: 1.08;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    text-wrap: balance;
+  }
+
+  @media (max-width: 719.98px) {
+    .jc-display {
+      font-size: 30px;
+    }
   }
 
   .jc-header__meta {
@@ -884,7 +912,8 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 4px 14px;
-    font: 400 12px/1.4 "Geist Mono", var(--font-mono);
+    font: 400 13px/1.4 var(--font-text);
+    font-variant-numeric: tabular-nums;
     color: var(--ink-muted);
   }
 
@@ -1034,9 +1063,8 @@
   }
 
   .john-subhead {
-    font: 500 11px/1.3 "Geist Mono", var(--font-mono);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font: 600 12.5px/1.3 var(--font-text);
+    letter-spacing: 0;
     color: var(--ink-muted);
   }
 
@@ -1102,6 +1130,16 @@
     z-index: 1;
   }
 
+  /* A row with actions keeps at least 14rem for its words: on a phone the buttons drop to their own
+     line under the title instead of squeezing it into a two-word column. */
+  .hy-list__row.flex-wrap > .hy-list__body {
+    flex: 1 1 14rem;
+  }
+
+  .hy-list__row.flex-wrap > .john-row__actions {
+    margin-left: auto;
+  }
+
   .john-row[aria-current="true"] {
     background: var(--jc-select);
     box-shadow: inset 2px 0 0 var(--accent);
@@ -1153,93 +1191,284 @@
     color: var(--ink-muted);
   }
 
-  /* ---------------------------------------- the follow-through line */
+  /* ------------------------------------------ the follow-through thread */
+  /*
+   * APP-6 signature. Five stations on one line: a proven station is filled, the furthest one is the
+   * accent with a soft ring, an unproven one is an open circle. The link into a station is solid when
+   * that station is proven and dotted when it is not, so "how far" reads without a legend.
+   */
   .jc-ft {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 3px;
-    width: 70px;
+    --st: 7px;
+    --gap: 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap);
     flex: none;
+    padding: 3px;
   }
 
   .jc-ft > i {
     position: relative;
-    height: 3px;
-    border-radius: 2px;
-    background: var(--glass-control-hover);
-    overflow: hidden;
+    width: var(--st);
+    height: var(--st);
+    flex: none;
+    border-radius: 50%;
+    border: 1.5px solid var(--jc-thread-off);
+    background: transparent;
   }
 
-  .jc-ft > i::after {
+  /* The link into a station, drawn from its left edge back to the previous station. */
+  .jc-ft > i + i::before {
     content: "";
     position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    background: var(--ink-muted);
-    transform: scaleX(0);
-    transform-origin: left;
-    transition: transform 180ms var(--ease-out);
+    top: 50%;
+    right: calc(100% + 1.5px);
+    width: var(--gap);
+    height: 0;
+    border-top: 1.5px dotted var(--jc-thread-off);
+    transform: translateY(-50%);
   }
 
-  .jc-ft > i.is-on::after {
-    transform: scaleX(1);
+  .jc-ft > i.is-on {
+    border-color: var(--jc-thread-on);
+    background: var(--jc-thread-on);
   }
 
-  .jc-ft > i.is-now::after {
-    transform: scaleX(1);
+  .jc-ft > i.is-on::before,
+  .jc-ft > i.is-now::before {
+    border-top-style: solid;
+    border-color: var(--jc-thread-on);
+  }
+
+  .jc-ft > i.is-now {
+    border-color: var(--accent);
     background: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
 
   .jc-ft--full {
-    width: 100%;
-    gap: 4px;
+    --st: 11px;
+    --gap: 20px;
+    padding: 4px;
   }
 
-  .jc-ft--full > i {
-    height: 5px;
+  .jc-ft--full > i.is-now {
+    box-shadow: 0 0 0 4px var(--accent-soft);
   }
 
-  .jc-ft-names {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 4px;
-    margin: 6px 0 0;
+  .jc-ft__caption {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ------------------------------------- the task's story, by phase */
+  /*
+   * The task detail tells one story down a vertical thread: each phase is a station with the date it
+   * was proven (or what would prove it), and under it the evidence, history, preparation, actions or
+   * receipts that prove it. Entries keep their own dates, so it still reads oldest first.
+   */
+  .jc-story {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
     padding: 0;
     list-style: none;
-    /* Sans, not mono: "Remembered" fits a fifth of the 368px inspector without an ellipsis. */
-    font: 500 11px/1.3 var(--font-text);
-    /* Muted, not disabled: these are readable words (WCAG 1.4.3), lit phases step up to ink. */
-    color: var(--ink-muted);
   }
 
-  .jc-ft-names li {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .jc-story__phase {
+    --st: 13px;
+    position: relative;
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr);
+    column-gap: 12px;
+    padding-bottom: 22px;
+    animation: jc-phase-in 260ms var(--ease-out) both;
+    animation-delay: calc(var(--i, 0) * 70ms);
   }
 
-  .jc-ft-names li.is-on {
+  /* The thread itself: from this station down to the next one, solid when the next is proven. */
+  .jc-story__phase::before {
+    content: "";
+    position: absolute;
+    left: 10px;
+    top: 22px;
+    bottom: 2px;
+    border-left: 1.5px dotted var(--jc-thread-off);
+  }
+
+  .jc-story__phase:last-of-type {
+    padding-bottom: 0;
+  }
+
+  .jc-story__phase:last-of-type::before {
+    display: none;
+  }
+
+  .jc-story__phase:has(+ .jc-story__phase[data-state="on"])::before,
+  .jc-story__phase:has(+ .jc-story__phase[data-state="now"])::before {
+    border-left-style: solid;
+    border-color: var(--jc-thread-on);
+  }
+
+  .jc-story__station {
+    grid-row: 1 / span 2;
+    justify-self: center;
+    margin-top: 4px;
+    width: var(--st);
+    height: var(--st);
+    border-radius: 50%;
+    border: 1.5px solid var(--jc-thread-off);
+    background: var(--surface);
+    z-index: 1;
+    animation: jc-station-in 220ms var(--ease-out) both;
+    animation-delay: calc(var(--i, 0) * 70ms + 60ms);
+  }
+
+  .jc-story__phase[data-state="on"] .jc-story__station {
+    border-color: var(--jc-thread-on);
+    background: var(--jc-thread-on);
+  }
+
+  .jc-story__phase[data-state="now"] .jc-story__station {
+    border-color: var(--accent);
+    background: var(--accent);
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+
+  .jc-story__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 12px;
+    min-height: 22px;
+  }
+
+  .jc-story__name {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
     color: var(--ink);
   }
 
-  .jc-ft-names li.is-now {
+  .jc-story__phase[data-state="off"] .jc-story__name,
+  .jc-story__phase[data-state="open"] .jc-story__name {
+    color: var(--ink-muted);
+  }
+
+  .jc-story__phase[data-state="now"] .jc-story__name {
     color: var(--accent-text);
   }
 
-  /* A phone names all five phases too: smaller, and a long word may take a second line. */
-  @media (max-width: 479.98px) {
-    .jc-ft-names {
-      gap: 6px;
-      font-size: 10px;
-      line-height: 1.2;
-    }
+  .jc-story__when,
+  .jc-story__entry > time {
+    font: 400 12px/1.4 "Geist Mono", var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
 
-    .jc-ft-names li {
-      overflow: visible;
-      white-space: normal;
-      overflow-wrap: anywhere;
-      hyphens: auto;
+  .jc-story__body {
+    grid-column: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding-top: 6px;
+  }
+
+  .jc-story__hint {
+    font-size: 13px;
+    color: var(--ink-muted);
+  }
+
+  .jc-story__entries {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .jc-story__entry {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 12px;
+    font-size: 13px;
+    color: var(--ink);
+  }
+
+  /* An action under Acted: a small card with its outcome, the one place outcome colour appears. */
+  .jc-story__act {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--surface-raised);
+  }
+
+  .jc-story__act-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 12px;
+  }
+
+  .jc-story__coda {
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr);
+    column-gap: 12px;
+    margin-top: 22px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+
+  .jc-story__coda > svg {
+    justify-self: center;
+    width: 15px;
+    height: 15px;
+    margin-top: 2px;
+    color: var(--ink-muted);
+  }
+
+  /* The next step: the one thing that moves the task on, set apart under the title. */
+  .jc-next {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    gap: 2px 10px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--surface-raised);
+    border: 1px solid var(--line);
+  }
+
+  .jc-next > svg {
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    color: var(--accent-text);
+  }
+
+  /* Stations light up in order when a story opens: the one orchestrated moment of the app. */
+  @keyframes jc-station-in {
+    from {
+      opacity: 0;
+      transform: scale(0.4);
+    }
+  }
+
+  @keyframes jc-phase-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
     }
   }
 
@@ -1343,9 +1572,7 @@
   }
 
   .jc-composer__label {
-    font: 500 11px/1.2 "Geist Mono", var(--font-mono);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    font: 600 12.5px/1.2 var(--font-text);
     color: var(--ink-muted);
   }
 
@@ -1425,6 +1652,11 @@
   }
 
   @media (max-width: 719.98px) {
+    /* Swiped on a touch screen: the row needs no scrollbar under it. */
+    .jc-suggest {
+      scrollbar-width: none;
+    }
+
     .jc-suggest > button {
       height: 44px;
     }
@@ -1589,9 +1821,7 @@
   }
 
   .jc-decision__kicker {
-    font: 500 11px/1.3 "Geist Mono", var(--font-mono);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    font: 600 12.5px/1.3 var(--font-text);
     color: var(--warning);
   }
 
@@ -1666,21 +1896,21 @@
     gap: 6px;
   }
 
+  .jc-counters {
+    gap: 4px 18px;
+  }
+
   .jc-counter {
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    height: 26px;
-    padding: 0 9px;
-    border-radius: 7px;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    font: 400 12px/1 "Geist Mono", var(--font-mono);
+    font: 400 14px/1.4 var(--font-text);
     color: var(--ink-muted);
   }
 
   .jc-counter b {
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
     color: var(--ink);
   }
 
@@ -2037,9 +2267,180 @@
     animation: john-sheet-in 160ms var(--ease-out);
   }
 
+  /* ------------------------------------------- your phone, your network */
+  .jc-net {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 18px 20px 20px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .jc-net__map {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 18px 16px;
+    border-radius: 10px;
+    background: var(--surface-raised);
+    border: 1px solid var(--line);
+  }
+
+  .jc-net__node {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    min-width: 84px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink);
+    text-align: center;
+  }
+
+  .jc-net__node svg {
+    width: 44px;
+    height: 44px;
+    padding: 10px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--ink);
+  }
+
+  .jc-net__node[data-on="true"] svg {
+    color: var(--accent-text);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  }
+
+  /* The link: one dashed line between the two, with the network named on it. */
+  .jc-net__link {
+    position: relative;
+    display: grid;
+    place-items: center;
+    height: 44px;
+    margin-bottom: 26px;
+  }
+
+  .jc-net__link::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    border-top: 1.5px dashed var(--jc-thread-on);
+  }
+
+  .jc-net__wifi {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface-raised);
+    font-size: 12px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+
+  .jc-net__wifi svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  /* While a pairing code is open, the line turns the accent and breathes: it waits for the phone.
+     Opacity only, and still under reduced motion. */
+  .jc-net__map[data-pairing="true"] .jc-net__link::before {
+    border-top-color: var(--accent);
+    animation: jc-net-wait 1400ms var(--ease-out) infinite alternate;
+  }
+
+  @keyframes jc-net-wait {
+    from {
+      opacity: 0.35;
+    }
+  }
+
+  .jc-net__facts {
+    display: grid;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .jc-net__facts li {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    gap: 10px;
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--ink);
+  }
+
+  .jc-net__facts svg {
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    color: var(--accent-text);
+  }
+
+  .jc-net__note {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    gap: 10px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--ink-muted);
+  }
+
+  .jc-net__note svg {
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    color: var(--warning);
+  }
+
+  /* A 390px phone leaves the link about 140px: the nodes narrow so the network's name fits on it. */
+  @media (max-width: 479.98px) {
+    .jc-net__map {
+      gap: 8px;
+      padding: 16px 12px;
+    }
+
+    .jc-net__node {
+      min-width: 68px;
+    }
+
+    .jc-net__wifi {
+      gap: 4px;
+      padding: 3px 7px;
+      font-size: 11.5px;
+    }
+  }
+
+  @media (min-width: 720px) {
+    .jc-net__facts {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .jc-net__facts li {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+      font-size: 13.5px;
+    }
+  }
+
   /* ------------------------------------------------- reduced motion */
   @media (prefers-reduced-motion: reduce) {
-    .jc-ft > i::after,
     .jc-composer,
     .jc-send,
     .jc-send svg,
@@ -2053,6 +2454,12 @@
     .jc-sheet-scrim,
     .john-sheet-in {
       animation: jc-fade 1ms linear;
+    }
+
+    .jc-story__phase,
+    .jc-story__station,
+    .jc-net__map[data-pairing="true"] .jc-net__link::before {
+      animation: none;
     }
   }
 }

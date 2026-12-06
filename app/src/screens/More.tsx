@@ -25,6 +25,7 @@ import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
 import { lookup } from "@/lib/lookup"
+import { whereRan } from "@/lib/proof"
 import { hrefFor, type MoreSub } from "@/lib/route"
 import { useToasts } from "@/state/toasts"
 import { DevicesScreen } from "./Devices"
@@ -453,7 +454,7 @@ function AboutScreen() {
               <dt>{t("status")}</dt>
               <dd>{data.run_state === "running" ? t("runStateRunning") : t("runStateOther")}</dd>
               <dt>{t("runsOn")}</dt>
-              <dd>{data.provider === "anthropic" ? t("onClaude") : t("onComputer")}</dd>
+              <dd>{whereRan(t, data.provider, data.origin === "lan")}</dd>
               <dt>{t("zone")}</dt>
               <dd>{data.zone}</dd>
             </dl>
