@@ -7,7 +7,7 @@ import { FocusCard } from "@/components/Focus"
 import { dayMarks, Timeline } from "@/components/Timeline"
 import { TaskActions } from "@/components/TaskActions"
 import { Waiting } from "@/components/Waiting"
-import { DataView, FollowThrough, PartialNote, SectionTitle, Text, Tip } from "@/components/ui"
+import { AnswerBy, DataView, FollowThrough, PartialNote, SectionTitle, Text, Tip } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatDue, formatTime } from "@/lib/format"
@@ -16,7 +16,7 @@ import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
 import { hrefFor } from "@/lib/route"
 import { failingSources, needsYou, nextExpiry, pickFocus, taskFor } from "@/lib/today"
-import { formatLeft, useCountdown, useNow } from "@/lib/useNow"
+import { useNow } from "@/lib/useNow"
 import { MAX_LINE, useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
 
@@ -83,16 +83,14 @@ function ApprovalNeed(props: { approval: InboxItem; open: boolean; onToggle: () 
   const { t } = useI18n()
   const { lan } = useApp()
   const { features } = useFeatures()
-  const left = useCountdown(props.approval.expires_at)
   return (
     <li className="hy-list__row jc-stripe flex-wrap items-center gap-3" data-stripe="approval" data-testid="need-approval">
-      <MiniRing at={props.approval.expires_at} />
       <div className="hy-list__body min-w-0">
         <p className="john-row__title">
           <Text value={props.approval.preview} />
         </p>
-        <p className={`hy-meta hy-num ${left.expired ? "" : left.remainingMs < 120_000 ? "text-warning" : ""}`}>
-          {left.expired ? t("expired") : t("expiresIn", { left: formatLeft(left.remainingMs, t) })}
+        <p>
+          <AnswerBy at={props.approval.expires_at} />
         </p>
       </div>
       {features.approvals === "on" && !lan ? (
@@ -136,13 +134,6 @@ function SourceLine({ name }: { name: string | null }) {
       {after}
     </>
   )
-}
-
-/** The small countdown ring of an approval row: the share of the window left, amber near the end. */
-function MiniRing({ at }: { at: string }) {
-  const left = useCountdown(at)
-  const style = { "--hy-p": left.fraction } as CSSProperties
-  return <span className={`hy-expiry shrink-0${left.remainingMs < 120_000 ? " is-low" : ""}`} style={style} aria-hidden="true" />
 }
 
 /**

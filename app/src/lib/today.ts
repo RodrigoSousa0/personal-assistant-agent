@@ -89,13 +89,6 @@ export function taskFor(tasks: Tasks | null, item: TodayItem): Task | null {
   return item.task_id === null ? null : (tasks?.tasks.find((t) => t.id === item.task_id) ?? null)
 }
 
-/** The instant a focus item is due, or null for a date-only due (which has no ring). */
-export function focusDeadline(focus: Focus): string | null {
-  if (focus.kind === "approval") return focus.approval.expires_at
-  const task = focus.task
-  return task?.due && isInstant(task.due) ? task.due : null
-}
-
 // --- Tasks groups -------------------------------------------------------------------------------
 
 export type GroupName = "approval" | "proposed" | "overdue" | "due_today" | "later" | "no_date"

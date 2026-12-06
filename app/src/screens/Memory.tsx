@@ -92,7 +92,6 @@ function NoteActions({ note, labelled = false }: { note: MemoryNote; labelled?: 
           type="button"
           className={small}
           disabled={disabled}
-
           onClick={() => void actions.run(note.pinned ? command.memoryUnpin(note.id) : command.memoryPin(note.id))}
         >
           {note.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
@@ -112,7 +111,6 @@ function NoteActions({ note, labelled = false }: { note: MemoryNote; labelled?: 
           type="button"
           className={square}
           disabled={disabled}
-
           aria-label={pinLabel}
           onClick={() => void actions.run(note.pinned ? command.memoryUnpin(note.id) : command.memoryPin(note.id))}
         >

@@ -1808,42 +1808,6 @@
     border-top: 1px solid var(--line);
   }
 
-  .hy-expiry {
-    font-family: var(--font-text);
-  }
-
-  /* ------------------------------------------------------ the ring */
-  .john-ring {
-    position: relative;
-    display: inline-grid;
-    place-items: center;
-    flex: none;
-  }
-
-  .john-ring > .hy-ring {
-    width: 100%;
-    height: 100%;
-  }
-
-  .john-ring .hy-ring circle {
-    stroke-width: 7;
-  }
-
-  .john-ring__label {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    font-family: var(--font-text);
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-    color: var(--ink);
-  }
-
-  .john-ring.is-low .hy-ring__fill {
-    stroke: var(--warning);
-  }
-
   .john-focus-title,
   .john-detail-title {
     font-family: var(--font-display);

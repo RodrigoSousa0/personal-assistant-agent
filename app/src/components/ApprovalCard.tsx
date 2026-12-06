@@ -1,5 +1,5 @@
 import { Check, ShieldCheck, X } from "lucide-react"
-import { useId, useState, type CSSProperties } from "react"
+import { useId, useState } from "react"
 import { ApiError } from "@/api/client"
 import { approve, approvalCode, deny } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
@@ -8,9 +8,9 @@ import { refreshAll, useResource } from "@/api/useResource"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { fingerprint } from "@/lib/proof"
-import { formatLeft, useCountdown } from "@/lib/useNow"
+import { useCountdown } from "@/lib/useNow"
 import { CodeStep } from "./CodeStep"
-import { Details } from "./ui"
+import { AnswerBy, Details } from "./ui"
 import { PreviewParts } from "./PreviewParts"
 import { Waiting } from "./Waiting"
 
@@ -27,22 +27,6 @@ interface Decision {
 
 // A refusal that means the card no longer stands: the decision exists, or the window ended.
 const ENDED = new Set(["already_decided", "superseded_or_decided"])
-
-function Expiry({ at }: { at: string }) {
-  const { t } = useI18n()
-  const left = useCountdown(at)
-  const style = { "--hy-p": left.fraction } as CSSProperties
-  return (
-    <span
-      className={`hy-expiry shrink-0${left.remainingMs < 120_000 ? " is-low" : ""}`}
-      role="timer"
-      aria-label={t("timeLeftToApprove")}
-      style={style}
-    >
-      {left.expired ? t("expired") : formatLeft(left.remainingMs, t)}
-    </span>
-  )
-}
 
 /**
  * The exact approval of a background proposal (Hyaline ExactApproval): what will change, until
@@ -163,7 +147,7 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
           <p className="hy-title">{data.label}</p>
           <p className="hy-secondary">{t("approvalOnce")}</p>
         </div>
-        <Expiry at={data.expires_at} />
+        <AnswerBy at={data.expires_at} />
       </div>
       <PreviewParts parts={data.preview} />
       <Details>

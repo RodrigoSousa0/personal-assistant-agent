@@ -1,5 +1,5 @@
 import { Check, ShieldQuestion, X } from "lucide-react"
-import { useId, useState, type CSSProperties } from "react"
+import { useId, useState } from "react"
 import { ApiError } from "@/api/client"
 import { answer, confirmationCode } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
@@ -8,9 +8,9 @@ import { refreshAll } from "@/api/useResource"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { fingerprint } from "@/lib/proof"
-import { formatLeft, useCountdown } from "@/lib/useNow"
+import { useCountdown } from "@/lib/useNow"
 import { useToasts } from "@/state/toasts"
-import { Details } from "./ui"
+import { AnswerBy, Details } from "./ui"
 import { CodeStep } from "./CodeStep"
 import { PreviewParts } from "./PreviewParts"
 import { Waiting } from "./Waiting"
@@ -95,7 +95,6 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
   // Yes is never a silent grey: without the whole code it says what is missing, and sends nothing.
   const missing = !byCode ? null : live === null ? t("codeGetFirst") : typed.length < 6 ? t("codeNeedAll") : null
   const yes = () => (missing === null ? void reply("yes") : setNudge(true))
-  const style = { "--hy-p": left.fraction } as CSSProperties
   return (
     <article className="jc-decision" data-kind="held" data-testid="confirmation-card" aria-labelledby={previewId}>
       <div className="jc-decision__head">
@@ -107,9 +106,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
           <p className="jc-decision__kicker">{t("decisionTitle")}</p>
           <PreviewParts parts={item.preview} id={previewId} />
         </div>
-        <span className={`hy-expiry shrink-0${left.remainingMs < 120_000 ? " is-low" : ""}`} role="timer" aria-label={t("timeLeftToApprove")} style={style}>
-          {left.expired ? t("expired") : formatLeft(left.remainingMs, t)}
-        </span>
+        <AnswerBy at={item.expires_at} />
       </div>
       <Details>
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1">

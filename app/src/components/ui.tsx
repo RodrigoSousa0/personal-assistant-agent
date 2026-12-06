@@ -5,9 +5,11 @@ import type { Interface } from "@/api/types"
 import type { Resource } from "@/api/useResource"
 import { phaseKeys } from "@/lib/phases"
 import { useI18n } from "@/i18n"
+import { formatTime } from "@/lib/format"
+import { useCountdown } from "@/lib/useNow"
 
 /** A panel's heading: an optional mark, the words and the count. The count is part of the heading's
- * text, so a screen reader hears "Needs you 5" and the eye reads it as data (Geist Mono). */
+ * text, so a screen reader hears "Needs you 5" and the eye reads it as data (tabular figures). */
 export function SectionTitle(props: { id: string; icon?: LucideIcon; count?: number; children: ReactNode }) {
   const Icon = props.icon
   return (
@@ -383,6 +385,20 @@ export function Badge(props: {
 
 export function PageTitle({ children }: { children: ReactNode }) {
   return <h1 className="hy-display-sm px-0.5">{children}</h1>
+}
+
+/** When a decision closes, as a clock time ("Answer by 13:01"), not a ring: red only in the last
+ * five minutes, "Expired" after. shortcut: the time has no date, since a decision window is hours
+ * long; add the day if windows ever cross midnight. */
+export function AnswerBy({ at }: { at: string }) {
+  const { t, language, zone } = useI18n()
+  const left = useCountdown(at)
+  const late = !left.expired && left.remainingMs < 5 * 60_000
+  return (
+    <span className={`hy-secondary hy-num shrink-0${late ? " text-danger" : ""}`} data-testid="answer-by">
+      {left.expired ? t("expired") : t("answerBy", { time: formatTime(at, zone, language) })}
+    </span>
+  )
 }
 
 /** "Details": literal data (fingerprints, commands, where something was asked) kept off the daily

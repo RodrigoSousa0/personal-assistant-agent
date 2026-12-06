@@ -24,15 +24,15 @@ const noProposals = (list: Task[]) => ({ ...tasks, tasks: list.filter((t) => t.s
 const needs = () => screen.getByRole("heading", { name: /^Needs you/ }).closest("section") as HTMLElement
 
 describe("the focus card", () => {
-  test("picks the approval that expires soonest, with the ring and the beam", async () => {
+  test("picks the approval that expires soonest, with its answer-by time and the beam", async () => {
     const soon = { id: "act_soon", preview: "Approve the soon one", expires_at: "2026-11-24T08:05:00Z", line_available: true }
     mockApi({ "/inbox": ok({ ...inbox, items: [...inbox.items, soon] }) })
     renderApp("#/today")
     const card = await screen.findByTestId("focus-card")
     expect(card).toHaveAttribute("data-focus", "approval")
     expect(within(card).getByText("Approve the soon one")).toBeInTheDocument()
-    expect(within(card).getByText("5:00 left")).toBeInTheDocument()
-    expect(within(card).getByTestId("focus-ring")).toBeInTheDocument()
+    expect(within(card).getByTestId("answer-by")).toHaveTextContent("Answer by 09:05")
+    expect(within(card).queryByTestId("focus-ring")).toBeNull()
     expect(card).toHaveClass("hy-beam")
   })
 
@@ -77,7 +77,7 @@ describe("the focus card", () => {
     expect(within(quiet).getByText("Nothing needs you right now.")).toBeInTheDocument()
   })
 
-  test("a task due at an instant gets the ring, and it empties as the deadline nears", async () => {
+  test("a task due at an instant says its time in words, with no ring", async () => {
     const instant = { ...tasks.tasks[1]!, id: "obl_at", title: "Call the plumber", due: "2026-11-24T09:00:00Z", due_is: "at" as const }
     mockApi({
       "/inbox": ok(none),
@@ -86,8 +86,8 @@ describe("the focus card", () => {
     })
     renderApp("#/today")
     const card = await screen.findByTestId("focus-card")
-    expect(within(card).getByTestId("focus-ring")).toHaveAttribute("data-fraction", "1.000")
-    expect(within(card).getByText(/1 h 0 min left/)).toBeInTheDocument()
+    expect(within(card).queryByTestId("focus-ring")).toBeNull()
+    expect(within(card).getByText(/10:00/)).toBeInTheDocument()
   })
 })
 

@@ -269,14 +269,12 @@ export const en = {
   deniedLine: "Not approved.",
 
   // today
-  focusApproval: "Needs your approval",
+  focusApproval: "Waiting for your OK",
   focusProposal: "John suggests",
   review: "Review",
   hideCard: "Hide",
   expired: "Expired",
-  expiresIn: "Expires in {left}",
-  timeLeft: "{left} left",
-  timeLeftToApprove: "Time left to approve",
+  answerBy: "Answer by {time}",
   leftHoursMinutes: "{h} h {m} min",
   leftDaysHours: "{d} d {h} h",
   glance: "Today at a glance",

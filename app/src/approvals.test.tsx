@@ -52,7 +52,19 @@ describe("approval cards", () => {
     const quoted = preview.querySelector("[data-part=quoted]") as HTMLElement
     expect(quoted).toHaveAttribute("data-origin", "third_party")
     expect(quoted).toHaveTextContent("From someone else")
-    expect(within(card).getByRole("timer", { name: "Time left to approve" })).toHaveTextContent("14:52")
+    // A clock time in Brussels, not a ring; red only in the last five minutes.
+    const by = within(card).getByTestId("answer-by")
+    expect(by).toHaveTextContent("Answer by 09:14")
+    expect(by).not.toHaveClass("text-danger")
+    expect(card.querySelector(".hy-expiry, .john-ring, [role=timer]")).toBeNull()
+  })
+
+  test("the answer-by time turns red in its last five minutes", async () => {
+    vi.setSystemTime(new Date("2026-11-24T08:11:00Z"))
+    mockApi({ ...withFeatures(ALL), ...CARD })
+    renderApp("#/today")
+    const card = await openCard()
+    expect(within(card).getByTestId("answer-by")).toHaveClass("text-danger")
   })
 
   test("a part changed for display says so, and a long quoted part is folded with Show full", async () => {
