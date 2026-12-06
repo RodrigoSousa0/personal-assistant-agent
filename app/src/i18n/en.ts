@@ -321,7 +321,6 @@ export const en = {
   showFull: "Show full",
 
   // tasks
-  groupApproval: "Needs approval",
   groupLater: "Later",
   groupNoDate: "No date",
   filterAll: "All",
@@ -432,7 +431,6 @@ export const en = {
   focusWaitingTitle: "Something is waiting for your answer",
 
   // APP-7 agent console
-  openTasks: "Open tasks",
   newAsk: "New",
   newAskHint: "Ask John something",
   collapseSidebar: "Collapse sidebar",
@@ -525,7 +523,6 @@ export const en = {
   // APP-5: polish and the visible proof
   openApproval: "Open the approval",
   openApprovalFor: "Open the approval: {what}",
-  openInToday: "Open in Today",
   refSignature: "John refused that request. Check that this phone sets its clock automatically, then try again.",
   needsNothingElse: "Nothing else needs you right now.",
   factCount: "{n} facts",

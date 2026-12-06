@@ -308,7 +308,6 @@ export const pt: Strings = {
   partAltered: "Alterado para mostrar: foram removidos alguns carateres ocultos.",
   showFull: "Mostrar tudo",
 
-  groupApproval: "Precisa de aprovação",
   groupLater: "Mais tarde",
   groupNoDate: "Sem data",
   filterAll: "Todas",
@@ -416,7 +415,6 @@ export const pt: Strings = {
   focusWaitingTitle: "Algo está à espera da tua resposta",
 
   // APP-7 agent console
-  openTasks: "Tarefas abertas",
   newAsk: "Nova",
   newAskHint: "Perguntar algo ao John",
   collapseSidebar: "Recolher a barra lateral",
@@ -508,7 +506,6 @@ export const pt: Strings = {
   // APP-5: polish and the visible proof
   openApproval: "Abrir a aprovação",
   openApprovalFor: "Abrir a aprovação: {what}",
-  openInToday: "Abrir em Hoje",
   refSignature: "O John recusou esse pedido. Confirma que este telemóvel acerta o relógio automaticamente e tenta de novo.",
   needsNothingElse: "Mais nada precisa de ti neste momento.",
   factCount: "{n} factos",

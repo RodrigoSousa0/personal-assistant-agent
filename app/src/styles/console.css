@@ -621,52 +621,6 @@
     background: color-mix(in srgb, var(--warning) 13%, transparent);
   }
 
-  .jc-side-label {
-    padding: 0 10px;
-    font: 600 12px/1.2 var(--font-text);
-    color: var(--ink-muted);
-  }
-
-  .jc-side-tasks {
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    margin: 0 -4px;
-    padding: 0 4px;
-  }
-
-  .jc-side-task {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
-    border-radius: 6px;
-    color: var(--ink);
-    text-decoration: none;
-    font-size: 14px;
-    line-height: 1.35;
-  }
-
-  .jc-side-task:hover {
-    background: var(--jc-hover);
-  }
-
-  .jc-side-task[aria-current="true"] {
-    background: var(--jc-select);
-    box-shadow: inset 2px 0 0 var(--accent);
-  }
-
-  .jc-side-task__title::before {
-    content: attr(data-title);
-  }
-
-  .jc-side-task__title {
-    overflow: hidden;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-  }
-
   .jc-side-foot {
     margin-top: auto;
     display: flex;

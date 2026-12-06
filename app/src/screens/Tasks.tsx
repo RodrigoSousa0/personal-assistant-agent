@@ -1,4 +1,4 @@
-import { ListChecks, MessageCircle, MousePointerClick, Search, ShieldCheck } from "lucide-react"
+import { ListChecks, MessageCircle, MousePointerClick, Search } from "lucide-react"
 import { useState } from "react"
 import type { Task } from "@/api/types"
 import { TaskActions } from "@/components/TaskActions"
@@ -17,7 +17,6 @@ import { useFeatures } from "@/state/features"
 import { kindLabel, stateLabel, TaskDetail } from "./TaskDetail"
 
 const headings: Record<GroupName, Key> = {
-  approval: "groupApproval",
   proposed: "groupProposed",
   overdue: "overdue",
   due_today: "dueToday",
@@ -75,7 +74,7 @@ function TaskRow({ task, selected, hintId, group }: { task: Task; selected: bool
 
 function Body(props: { selected: string | null }) {
   const { t } = useI18n()
-  const { tasks, today, inbox, lan } = useApp()
+  const { tasks, today, lan } = useApp()
   const { features } = useFeatures()
   const chat = useChat()
   const [query, setQuery] = useState("")
@@ -85,7 +84,7 @@ function Body(props: { selected: string | null }) {
   return (
     <DataView
       resource={tasks}
-      isEmpty={(d) => d.tasks.length === 0 && (inbox.data?.items.length ?? 0) === 0}
+      isEmpty={(d) => d.tasks.length === 0}
       empty={
         <EmptyState icon={ListChecks} title={t("tasksEmptyTitle")} body={t("tasksEmptyBody")}>
           <button
@@ -106,11 +105,7 @@ function Body(props: { selected: string | null }) {
         const needle = query.trim().toLowerCase()
         const match = (text: string | null) => needle === "" || (text ?? "").toLowerCase().includes(needle)
         const allowed = filters.find((f) => f.id === filter)?.groups ?? null
-        const groups = groupTasks(
-          data.tasks.filter((task) => match(task.title)),
-          today.data,
-          inbox.data === null ? null : { ...inbox.data, items: inbox.data.items.filter((i) => match(i.preview)) },
-        ).filter((g) => allowed === null || allowed.includes(g.name))
+        const groups = groupTasks(data.tasks.filter((task) => match(task.title)), today.data).filter((g) => allowed === null || allowed.includes(g.name))
         const actionable = data.tasks.find((task) => task.state !== "proposed") ?? data.tasks[0]
         return (
           <>
@@ -149,23 +144,10 @@ function Body(props: { selected: string | null }) {
                 <div className="jc-panel-head">
                   <h2 className="hy-title john-section-title" id={`tg-${group.name}`}>
                     <span className="min-w-0">{t(headings[group.name])}</span>
-                    <span className="john-count">{group.tasks.length + group.approvals.length}</span>
+                    <span className="john-count">{group.tasks.length}</span>
                   </h2>
                 </div>
                 <ul className="hy-list">
-                  {group.approvals.map((approval) => (
-                    <li key={approval.id} className="hy-list__row john-row jc-stripe items-center gap-3" data-stripe="approval" data-testid="approval-row">
-                      <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
-                        <ShieldCheck />
-                      </span>
-                      <span className="john-row__title min-w-0 flex-1">
-                        <Text value={approval.preview} />
-                      </span>
-                      <a href={hrefFor("today")} className="hy-btn hy-btn--sm john-row__actions min-h-12 md:min-h-8">
-                        {t("openInToday")}
-                      </a>
-                    </li>
-                  ))}
                   {group.tasks.map((task) => (
                     <TaskRow key={task.id} task={task} selected={props.selected === task.id} hintId={hintId} group={group.name} />
                   ))}

@@ -91,15 +91,14 @@ export function taskFor(tasks: Tasks | null, item: TodayItem): Task | null {
 
 // --- Tasks groups -------------------------------------------------------------------------------
 
-export type GroupName = "approval" | "proposed" | "overdue" | "due_today" | "later" | "no_date"
+export type GroupName = "proposed" | "overdue" | "due_today" | "later" | "no_date"
 
 export interface TaskGroup {
   name: GroupName
   tasks: Task[]
-  approvals: InboxItem[]
 }
 
-const ORDER: GroupName[] = ["approval", "proposed", "overdue", "due_today", "later", "no_date"]
+const ORDER: GroupName[] = ["proposed", "overdue", "due_today", "later", "no_date"]
 
 /**
  * Each open task is in exactly one group: a proposal under Suggested whatever its due; otherwise
@@ -107,7 +106,7 @@ const ORDER: GroupName[] = ["approval", "proposed", "overdue", "due_today", "lat
  * else No date. Overdue and due today are the digest's own lists, never recomputed here, so the app
  * and the briefing cannot disagree.
  */
-export function groupTasks(tasks: Task[], today: Today | null, inbox: Inbox | null, now: number = Date.now()): TaskGroup[] {
+export function groupTasks(tasks: Task[], today: Today | null): TaskGroup[] {
   const overdue = new Set(section(today, "overdue").map((i) => i.task_id))
   const dueToday = new Set(section(today, "due_today").map((i) => i.task_id))
   const groupOf = (task: Task): GroupName =>
@@ -122,9 +121,8 @@ export function groupTasks(tasks: Task[], today: Today | null, inbox: Inbox | nu
             : "no_date"
   return ORDER.map((name) => ({
     name,
-    tasks: name === "approval" ? [] : tasks.filter((task) => groupOf(task) === name),
-    approvals: name === "approval" ? openApprovals(inbox, now) : [],
-  })).filter((group) => group.tasks.length + group.approvals.length > 0)
+    tasks: tasks.filter((task) => groupOf(task) === name),
+  })).filter((group) => group.tasks.length > 0)
 }
 
 /**
