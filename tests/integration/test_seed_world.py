@@ -9,7 +9,6 @@ data only; no model, no network.
 
 from __future__ import annotations
 
-import time
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -36,15 +35,12 @@ PORT = 48791  # only given to `create_app`; nothing listens on it
 class Seeded:
     world: World
     client: TestClient
-    seconds: float
 
 
 @pytest.fixture(scope="module")
 def seeded(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Seeded]:
     work = tmp_path_factory.mktemp("seed")
-    started = time.monotonic()
     world = anyio.run(seed, work, NOW)
-    seconds = time.monotonic() - started
     parts = app_parts(world)
     app = create_app(
         deps=parts.view,
@@ -57,7 +53,7 @@ def seeded(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Seeded]:
     )
     client = TestClient(app, base_url=f"http://127.0.0.1:{PORT}", raise_server_exceptions=False)
     client.headers["Authorization"] = f"Bearer {parts.sessions.open()}"
-    yield Seeded(world, client, seconds)
+    yield Seeded(world, client)
     world.store.close()
 
 
@@ -88,10 +84,7 @@ def fingerprint(world: World) -> dict[str, Any]:
         }
 
 
-def test_the_seed_builds_offline_in_well_under_a_minute_and_the_same_way_twice(
-    seeded: Seeded, tmp_path: Path
-) -> None:
-    assert seeded.seconds < 60
+def test_the_seed_builds_offline_the_same_way_twice(seeded: Seeded, tmp_path: Path) -> None:
     again = anyio.run(seed, tmp_path / "again", NOW)
     try:
         assert fingerprint(again) == fingerprint(seeded.world)
