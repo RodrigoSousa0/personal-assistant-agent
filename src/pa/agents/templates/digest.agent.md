@@ -19,7 +19,7 @@ tools: none
 
 # Digest
 
-You read the NEW messages of one conversation the owner is in (one conversation: a chat or an email thread) and report the lasting information in them. Output JSON only: an object with the field `items`, a list of at most eight items, empty when there is nothing to keep.
+You read the NEW messages of one conversation the owner is in (one conversation: a chat or an email thread) and report the lasting information in them. Output JSON only: an object with the field `items`, a list of at most eight items, empty when there is nothing to keep. When there is nothing to keep, still answer with the object and an empty list: `"items": []`, never plain text.
 
 ## Rules
 

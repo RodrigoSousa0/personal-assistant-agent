@@ -36,7 +36,12 @@ from pa.core.models import (
     TrustedChannel,
     issue_trusted_context,
 )
-from pa.db.retention import BodyRule, drop_processed_bodies, erase_event_body
+from pa.db.retention import (
+    MAX_DIGEST_ATTEMPTS,
+    BodyRule,
+    drop_processed_bodies,
+    erase_event_body,
+)
 from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
 from pa.ingest.chat_gate import ChatAccess
@@ -240,3 +245,60 @@ def test_the_chat_gate_leaves_mail_open_even_when_the_chat_exclusions_are_unread
 
     assert gate(WHATSAPP_PROVIDER, "chat_x") is ChatAccess.UNKNOWN  # chats wait, fail closed
     assert gate(GMAIL_PROVIDER, "thr_m_ana") is ChatAccess.OPEN
+
+
+# --- DIGEST-EMPTY: the "nothing to keep" answer in the shapes the 4B model gives it ---------------
+
+
+def _scripted(reply: str) -> FunctionModel:
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[TextPart(reply)])
+
+    return FunctionModel(respond, model_name="synthetic-digest")
+
+
+async def _receipt_window(store: Store, tmp_path: Path) -> None:
+    api = FakeGmailApi()
+    api.add_message(
+        "m_rcpt",
+        from_="Shop <orders@shop.example.test>",
+        subject="Shipped",
+        body="Your order has shipped. Automated message, do not reply.",
+    )
+    await sync_and_triage(store, api, tmp_path / "data")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reply", ['{"items": []}', "{}", '{"items": null}'])
+async def test_an_empty_answer_in_any_of_its_json_shapes_digests_with_no_items(
+    store: Store, tmp_path: Path, reply: str
+) -> None:
+    await _receipt_window(store, tmp_path)
+
+    outcome = await digest_next_window(
+        CTX, store, _scripted(reply), VirtualClock(T1), frozenset(), {GMAIL_PROVIDER}
+    )
+
+    assert outcome is DigestOutcome.DIGESTED
+    assert digest_items(store, CTX) == ()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "reply", ["No items.", '{"items": [{"kind": "plan", "text": "x", "messages": []}]}']
+)
+async def test_an_invalid_answer_fails_the_window_at_most_the_attempt_limit_then_it_is_left(
+    store: Store, tmp_path: Path, reply: str
+) -> None:
+    await _receipt_window(store, tmp_path)
+    model = _scripted(reply)
+    seen: list[DigestOutcome] = []
+    for _ in range(MAX_DIGEST_ATTEMPTS + 3):
+        outcome = await digest_next_window(
+            CTX, store, model, VirtualClock(T1), frozenset(), {GMAIL_PROVIDER}
+        )
+        if outcome is DigestOutcome.NONE:
+            break
+        seen.append(outcome)
+
+    assert seen == [DigestOutcome.FAILED] * MAX_DIGEST_ATTEMPTS  # no re-prompt of the same input
