@@ -197,6 +197,7 @@ export function ChatScreen() {
   const on = features.chat === "on"
   const page = useResource<TurnsPage>(on ? "/chat/turns?limit=20" : null)
   const [earlier, setEarlier] = useState<{ turns: Turn[]; more: boolean } | null>(null)
+  useEffect(() => setEarlier(null), [chat.epoch])
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [earlierFailed, setEarlierFailed] = useState(false)
   const [text, setText] = useState("")

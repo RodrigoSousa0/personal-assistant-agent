@@ -2,6 +2,7 @@ import { MoreHorizontal } from "lucide-react"
 import { useId, useState, type KeyboardEvent } from "react"
 import { toolLine } from "@/api/toolLines"
 import { useI18n } from "@/i18n"
+import { useChat } from "@/state/chat"
 import { btn, HeldCard, ReplyText, ToolForm, useToolLine } from "./tools/parts"
 
 const chipClass = "hy-chip min-h-12 md:min-h-8"
@@ -18,6 +19,7 @@ export function ChatControls({ answering }: { answering: boolean }) {
   const [open, setOpen] = useState(false)
   const [correcting, setCorrecting] = useState(false)
   const menu = useId()
+  const chat = useChat()
   if (line.lan || line.waiting) return null
   const close = () => {
     setOpen(false)
@@ -57,7 +59,18 @@ export function ChatControls({ answering }: { answering: boolean }) {
       {open ? (
         <div id={menu} className="hy-stack gap-2" role="group" aria-label={t("chOptions")}>
           <div className="hy-row gap-2">
-            {direct(t("chNew"), toolLine.newChat())}
+            <button
+              type="button"
+              className={chipClass}
+              disabled={line.off}
+              onClick={() =>
+                void line.send(toolLine.newChat()).then((answer) => {
+                  if (answer?.kind === "command" && answer.executed) chat.startNew()
+                })
+              }
+            >
+              {t("chNew")}
+            </button>
             <button type="button" className={chipClass} aria-pressed={correcting} onClick={() => setCorrecting(!correcting)}>
               {t("chCorrect")}
             </button>

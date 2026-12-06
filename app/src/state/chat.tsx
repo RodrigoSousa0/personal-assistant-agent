@@ -12,6 +12,7 @@ import { ApiError } from "@/api/client"
 import { clientId, isFinal, pollTurn, secretShaped, sendLine } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
 import type { ChatAnswer, Turn } from "@/api/types"
+import { toolLine } from "@/api/toolLines"
 import { refreshAll } from "@/api/useResource"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
@@ -57,6 +58,10 @@ interface ChatValue {
   focusRequested: boolean
   requestFocus: () => void
   clearFocus: () => void
+  /** Bumped when a new conversation starts, so the screen drops the older pages it loaded. */
+  epoch: number
+  /** A new conversation started (the server lists only its turns now): forget the old thread. */
+  startNew: () => void
 }
 
 const Context = createContext<ChatValue | null>(null)
@@ -90,6 +95,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [notice, setNotice] = useState<Notice | null>(null)
   const [sending, setSending] = useState(false)
   const [focusRequested, setFocusRequested] = useState(false)
+  const [epoch, setEpoch] = useState(0)
+  const startNew = useCallback(() => {
+    setKnown({})
+    setLocal([])
+    setEpoch((n) => n + 1)
+    refreshAll()
+  }, [])
   const sources = useRef<Record<string, Source>>({})
   const failed = useRef<{ id: string; text: string; source: Source } | null>(null)
   const busy = useRef(false)
@@ -131,6 +143,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     // is never shown back: the thread keeps a fixed placeholder, not what was typed.
     const hidden =
       answer.kind === "command" && !answer.executed && !answer.repeated && answer.category === "permission_denied"
+    if (answer.kind === "command" && executed && text.trim() === toolLine.newChat()) {
+      startNew()
+      setLocal([{ id, text, reply, executed, heldId: null, at: new Date().toISOString() }])
+      return
+    }
     setLocal((now) => [
       ...now.filter((entry) => entry.id !== id),
       {
@@ -143,7 +160,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       },
     ])
     refreshAll()
-  }, [])
+  }, [startNew])
 
   const attempt = useCallback(
     async (text: string, source: Source, id: string): Promise<boolean> => {
@@ -268,8 +285,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       focusRequested,
       requestFocus: () => setFocusRequested(true),
       clearFocus: () => setFocusRequested(false),
+      epoch,
+      startNew,
     }),
-    [known, local, notice, sending, send, retry, focusRequested],
+    [known, local, notice, sending, send, retry, focusRequested, epoch, startNew],
   )
   return <Context.Provider value={value}>{children}</Context.Provider>
 }

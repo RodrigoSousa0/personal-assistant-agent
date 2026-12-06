@@ -447,6 +447,25 @@ describe("CHAT-FIX", () => {
     expect(screen.queryByText("Confirm it on the card with a code.")).not.toBeInTheDocument()
   })
 
+  test("/new clears the old thread; the server's list then shows only the new conversation", async () => {
+    let fresh = false
+    mockApi({
+      ...withFeatures(["chat", "commands"]),
+      "/chat/turns?limit=20": () => ok(fresh ? { schema: 1, turns: [], more: false } : turnsPage),
+      "POST /chat/messages": () => {
+        fresh = true
+        return ok({ ...answers.command, executed: true, reply: "Started a new conversation." })
+      },
+    })
+    renderApp("#/chat")
+    const old = turnsPage.turns[0]?.question ?? ""
+    expect(await screen.findByText(old)).toBeInTheDocument()
+    await waitFor(() => expect(box()).toBeEnabled())
+    await send("/new")
+    expect(await screen.findByText("Started a new conversation.")).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText(old)).not.toBeInTheDocument())
+  })
+
   test("the fixture server gives each question its own turn and /new its own reply", () => {
     const a = fixtureQuestion("first")
     const b = fixtureQuestion("second")

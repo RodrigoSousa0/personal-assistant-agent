@@ -494,7 +494,7 @@ import {
 } from "./ad38"
 import { DEVICE_KEY, readDevice, writeDevice } from "../device"
 import { buildSeed, type Seed } from "./seed"
-import { fixtureQuestion, fixtureTurn, toolAnswer } from "./tools"
+import { fixtureQuestion, fixtureTurn, freshTurns, newFixtureConversation, toolAnswer } from "./tools"
 import { setupHeld, setupProvider, setupRoute } from "./setup"
 
 export { resetSetupFixtures, setupHeld } from "./setup"
@@ -573,7 +573,10 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
     if (clean === "/me") {
       return ok({ ...me, provider: setupProvider(), origin: phoneMode() ? "lan" : me.origin, features: ["chat", "commands", "confirmations", "approvals"] })
     }
-    if (clean === "/chat/turns") return ok(turnsPage)
+    if (clean === "/chat/turns") {
+      const turns = freshTurns()
+      return ok(turns === null ? turnsPage : { ...turnsPage, turns, more: false })
+    }
     const sent = fixtureTurn(clean.replace("/chat/turns/", ""))
     if (sent) return ok(sent)
     if (/^\/chat\/turns\/turn_216$/.test(clean)) return ok({ ...turnAnswered, turn_id: "turn_216", question: "What is on tomorrow?" })
@@ -609,6 +612,7 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
   if (method === "POST") {
     if (clean === "/chat/messages") {
       const text = (body as { text?: string } | null)?.text ?? ""
+      if (text.trim() === "/new") newFixtureConversation()
       const task = /^\/(done|accept|dismiss|snooze|memory (forget|pin|unpin))/.test(text)
       return ok(toolAnswer(text) ?? (task ? answers.command : text.startsWith("/") ? { ...answers.command, reply: "Done." } : fixtureQuestion(text)))
     }

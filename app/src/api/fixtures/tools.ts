@@ -59,6 +59,19 @@ export function fixtureQuestion(question: string): ChatAnswer {
   return { schema: 1, kind: "question", turn_id, state: "queued", repeated: false, poll_after_ms: 600 }
 }
 
+let fresh = false
+
+/** `/new` on the fixture server: like the real one, the list now shows only the new conversation. */
+export function newFixtureConversation(): void {
+  fresh = true
+  asked.clear()
+}
+
+/** The turns the list shows after a `/new`, or null while the sample history still applies. */
+export function freshTurns(): Turn[] | null {
+  return fresh ? [...asked.keys()].flatMap((id) => fixtureTurn(id) ?? []) : null
+}
+
 /** The turn behind `fixtureQuestion`, answered on first read, or null for any other id. */
 export function fixtureTurn(turnId: string): Turn | null {
   const found = asked.get(turnId)
