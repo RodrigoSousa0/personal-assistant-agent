@@ -22,7 +22,7 @@ export const heldAnswer: ChatAnswer = {
 }
 
 /** A held command, as the router's table decides it (held_commands.py): these ask for a code. */
-const HELD = [/^\/skills enable /, /^\/skills learning on$/, /^\/sites (add|remove|refresh)/, /^\/sources include-sender /]
+const HELD = [/^\/memory forget \S+ confirm$/, /^\/skills enable /, /^\/skills learning on$/, /^\/sites (add|remove|refresh)/, /^\/sources include-sender /]
 
 const lists: Record<string, string> = {
   "/workflows": "Workflows John learned:\nweekly-digest · reads · on\nbook-gym · changes · off",

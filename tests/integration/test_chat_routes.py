@@ -284,7 +284,7 @@ def test_e17_features_lists_chat_when_a_question_would_be_accepted(
     finally:
         unwired.w.store.close()
     features = client.get("/api/v1/me").json()["features"]
-    allowed = ["chat", "commands", "confirmations", "approvals", "activity"]
+    allowed = ["chat", "commands", "confirmations", "approvals"]
     assert features == [f for f in allowed if f in features]  # closed set, in order
     for name in features:  # every listed feature's routes answer neither 404 nor 405
         assert name == "chat"

@@ -59,6 +59,22 @@ describe("More", () => {
     expect(screen.getByText("Suggestions are waiting for you")).toBeInTheDocument()
   })
 
+  test("Status shows how John was tested when evidence is sent, and nothing when it is missing", async () => {
+    mockApi()
+    const first = renderApp("#/more/status")
+    const block = await screen.findByTestId("tested")
+    expect(within(block).getByText("How John was tested")).toBeInTheDocument()
+    expect(within(block).getByText("29 of 30 runs valid")).toBeInTheDocument()
+    expect(within(block).getByText("18 of 20")).toBeInTheDocument()
+    expect(within(block).getByText("n/a")).toBeInTheDocument() // denominator 0 is never 0 percent
+    first.unmount()
+
+    mockApi({ "/status": ok({ ...status, evidence: undefined }) })
+    renderApp("#/more/status")
+    await screen.findByTestId("verdict")
+    expect(screen.queryByTestId("tested")).toBeNull()
+  })
+
   test("a status code the app has no words for is shown as written", async () => {
     const odd = { ...status, problems: [{ area: "brand_new_area", code: "brand_new_code", fix: [] }] }
     mockApi({ "/status": ok(odd) })

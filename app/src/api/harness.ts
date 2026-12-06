@@ -86,7 +86,8 @@ export const command = {
     if (line === "") throw new ApiError(0, "invalid_input", "")
     return `/snooze ${ref(id)} ${line}`
   },
-  memoryForget: (note: string): string => `/memory forget ${ref(note)}`,
+  /** Comes back `held`: without `confirm` the router only previews, and nothing is forgotten. */
+  memoryForget: (note: string): string => `/memory forget ${ref(note)} confirm`,
   memoryPin: (note: string): string => `/memory pin ${ref(note)}`,
   memoryUnpin: (note: string): string => `/memory unpin ${ref(note)}`,
   forgetChat: (): string => "/forget chat",

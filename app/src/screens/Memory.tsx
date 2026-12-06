@@ -5,6 +5,7 @@ import { command } from "@/api/harness"
 import { useResource } from "@/api/useResource"
 import { layoutMemory, MemoryMap, newestNotes, type MapNode } from "@/components/MemoryMap"
 import { MemoryTimeline } from "@/components/MemoryTimeline"
+import { HeldCard } from "@/components/tools/parts"
 import { Waiting } from "@/components/Waiting"
 import { Badge, DataView, EmptyState, SectionTitle, SegmentedControl, Text } from "@/components/ui"
 import { useI18n, type Language, type T } from "@/i18n"
@@ -67,7 +68,21 @@ function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel:
 
 /** Keep or Let John manage as an icon toggle with its tooltip, and Forget behind its question. The same
  * handlers serve a list row and the map's inspector. */
-function NoteActions({ note, labelled = false }: { note: MemoryNote; labelled?: boolean }) {
+function NoteActions(props: { note: MemoryNote; labelled?: boolean }) {
+  const [heldId, setHeldId] = useState<string | null>(null)
+  return (
+    <>
+      <NoteButtons {...props} onHeld={setHeldId} />
+      {heldId === null ? null : (
+        <div className="basis-full">
+          <HeldCard id={heldId} />
+        </div>
+      )}
+    </>
+  )
+}
+
+function NoteButtons({ note, labelled = false, onHeld }: { note: MemoryNote; labelled?: boolean; onHeld: (id: string) => void }) {
   const { t } = useI18n()
   const actions = useActions()
   const [asking, setAsking] = useState(false)
@@ -88,7 +103,9 @@ function NoteActions({ note, labelled = false }: { note: MemoryNote; labelled?: 
         onCancel={cancel}
         onForget={() => {
           setAsking(false)
-          void actions.run(command.memoryForget(note.id))
+          void actions.run(command.memoryForget(note.id)).then((a) => {
+            if (a?.kind === "held") onHeld(a.confirmation_id)
+          })
         }}
       />
     )

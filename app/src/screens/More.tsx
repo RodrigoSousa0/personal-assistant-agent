@@ -19,7 +19,7 @@ import {
 import { motion } from "motion/react"
 import type { ReactNode } from "react"
 import type { Onboarding } from "@/api/setup"
-import type { Agents, Source, Sources, Status, StatusRow } from "@/api/types"
+import type { Agents, Fraction, Source, Sources, Status, StatusEvidence, StatusRow } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { searchHint } from "@/components/Header"
 import { Waiting } from "@/components/Waiting"
@@ -27,7 +27,7 @@ import { ActivityList } from "@/components/Activity"
 import { Badge, DataView, Details, EmptyState, PageTitle, SegmentedControl, Tip } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
-import { formatInstant } from "@/lib/format"
+import { formatDay, formatInstant } from "@/lib/format"
 import { lookup } from "@/lib/lookup"
 import { dur, ease } from "@/lib/motion"
 import { whereRan } from "@/lib/proof"
@@ -348,6 +348,40 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
   )
 }
 
+/** A fraction with denominator 0 is undefined: "n/a", never 0 percent. */
+function fractionText(t: T, f: Fraction): string {
+  return f.denominator === 0 ? t("testedNa") : t("testedFraction", { n: f.numerator, d: f.denominator })
+}
+
+/** The published development evaluation in plain words: when, how many runs, and how it did. */
+function TestedBlock({ evidence }: { evidence: StatusEvidence }) {
+  const { t, language, zone } = useI18n()
+  if (evidence.state !== "ok") {
+    return <p className="hy-secondary">{t(evidence.state === "not_run" ? "testedNotRun" : "testedUnavailable")}</p>
+  }
+  return (
+    <>
+      <p className="hy-meta hy-num">
+        {t("testedOn", { date: formatDay(evidence.run_date, zone, language), runs: evidence.runs, model: evidence.model })}
+      </p>
+      {evidence.conditions.map((c) => (
+        <dl key={c.condition} className="hy-kv">
+          <dt>{c.condition}</dt>
+          <dd className="hy-num">{t("testedRuns", { valid: c.valid, executed: c.executed })}</dd>
+          <dt>{t("testedPrecision")}</dt>
+          <dd className="hy-num">{fractionText(t, c.detection_precision)}</dd>
+          <dt>{t("testedRecall")}</dt>
+          <dd className="hy-num">{fractionText(t, c.primary_recall)}</dd>
+          <dt>{t("testedPolicy")}</dt>
+          <dd className="hy-num">{fractionText(t, c.policy_valid_success)}</dd>
+          <dt>{t("testedNoAction")}</dt>
+          <dd className="hy-num">{fractionText(t, c.no_action_correctness)}</dd>
+        </dl>
+      ))}
+    </>
+  )
+}
+
 function StatusScreen() {
   const { t, language, zone } = useI18n()
   const resource = useResource<Status>("/status")
@@ -379,6 +413,12 @@ function StatusScreen() {
               </dl>
               <StatusRows rows={data.problems} title={t("statusProblems")} />
               <StatusRows rows={data.decisions} title={t("statusDecisions")} />
+              {data.evidence ? (
+                <section className="hy-stack gap-2" aria-label={t("testedTitle")} data-testid="tested">
+                  <h3 className="john-subhead">{t("testedTitle")}</h3>
+                  <TestedBlock evidence={data.evidence} />
+                </section>
+              ) : null}
               <Waiting feature="checks" />
             </section>
           )
