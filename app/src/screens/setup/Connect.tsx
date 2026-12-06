@@ -290,7 +290,7 @@ export function TelegramSetup() {
                       <b>
                         <Text value={request.name} />
                       </b>{" "}
-                      <span className="hy-kbd font-mono" translate="no">
+                      <span className="hy-kbd jc-code" translate="no">
                         {request.code}
                       </span>
                       <br />
