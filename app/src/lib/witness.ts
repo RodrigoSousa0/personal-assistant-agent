@@ -1,11 +1,11 @@
-import { readDevice } from "@/api/device"
+import { readDevice, WITNESS_KEY } from "@/api/device"
 import { fingerprint } from "./proof"
 
 // The phone's own copy of what it approved (SF-d idea 12): the action and the hash that went out
 // with a successful approval, kept in this origin's localStorage. The server's trail says what
 // happened; this says what this phone agreed to, so a change under an action ID shows up.
 
-const KEY = "john_approved"
+const KEY = WITNESS_KEY
 export const WITNESS_CAP = 200
 
 interface Entry {

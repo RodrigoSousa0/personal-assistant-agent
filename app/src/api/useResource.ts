@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { reportRead } from "@/lib/reach"
+import { reportAnswered, reportRead } from "@/lib/reach"
 import { api, ApiError } from "./client"
 
 export const POLL_MS = 5000
@@ -61,6 +61,7 @@ export function useResource<T>(path: string | null): Resource<T> {
       shown.current = null
       const error = caught instanceof ApiError ? caught : new ApiError(0, "source_unavailable", "")
       if (error.status === 0) reportRead(false)
+      else reportAnswered()
       setHeld((now) => ({ path, data: now.path === path ? now.data : null, error }))
     } finally {
       if (inflight.current === mine) inflight.current = null

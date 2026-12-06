@@ -1,13 +1,14 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
-import { writeDevice } from "@/api/device"
+import { forgetDevice, writeDevice } from "@/api/device"
 import { approvalCard, codeAnswer, taskDetails } from "@/api/fixtures"
 import { approve } from "@/api/harness"
 import type { TaskDetail } from "@/api/types"
-import { holdTiming } from "@/components/HoldButton"
+import { HoldButton, holdTiming } from "@/components/HoldButton"
 import { MAX_SPOKEN, spokenToday } from "@/components/ReadAloud"
 import { makeT } from "@/i18n"
 import { resetReach } from "@/lib/reach"
+import { render } from "@testing-library/react"
 import { recordApproval, witnessOf, WITNESS_CAP } from "@/lib/witness"
 import { setViewport } from "@/test/environment"
 import { ALL, failure, mockApi, ok, posts, renderApp, withFeatures } from "@/test/helpers"
@@ -40,6 +41,21 @@ describe("idea 12: the phone's own copy of what it approved", () => {
     await approve(ACT, HASH, "K7Q-4MZ")
     expect(stored()).toHaveLength(1)
     expect(stored()[0]).toMatchObject({ action_id: ACT, payload_hash: HASH })
+  })
+
+  test("a replayed answer records nothing: the server answers a repeat before it checks the hash", async () => {
+    pair()
+    mockApi({ [`POST /approvals/${ACT}`]: ok({ schema: 1, action_id: ACT, state: "ready", repeated: true, reply: null }) })
+    await approve(ACT, HASH, "K7Q-4MZ")
+    expect(window.localStorage.getItem(KEY)).toBeNull()
+  })
+
+  test("forgetting the device forgets what it approved", () => {
+    pair()
+    recordApproval(ACT, HASH)
+    expect(stored()).toHaveLength(1)
+    forgetDevice()
+    expect(window.localStorage.getItem(KEY)).toBeNull()
   })
 
   test("a refused approval records nothing", async () => {
@@ -166,6 +182,19 @@ describe("idea 13: John lives at home", () => {
     expect(screen.queryByTestId("away-banner")).toBeNull()
   })
 
+  test("a server that answers with an error clears 'away', and the last good time stays", async () => {
+    pair()
+    mockApi(withFeatures(ALL, { origin: "lan" }))
+    renderApp("#/today")
+    await screen.findByTestId("counters")
+    down()
+    await poll()
+    await screen.findByTestId("away-banner")
+    mockApi({ ...withFeatures(ALL, { origin: "lan" }), "/today": failure(503, "source_unavailable", "busy"), "/tasks": failure(503, "source_unavailable", "busy") })
+    await poll()
+    await waitFor(() => expect(screen.queryByTestId("away-banner")).toBeNull())
+  })
+
   test("a server that answers with an error is not 'away'", async () => {
     pair()
     mockApi(withFeatures(ALL, { origin: "lan" }))
@@ -180,6 +209,7 @@ describe("idea 13: John lives at home", () => {
 describe("idea 14: read Today aloud", () => {
   class Utterance {
     lang = ""
+    voice: unknown = null
     onend: (() => void) | null = null
     onerror: (() => void) | null = null
     constructor(readonly text: string) {}
@@ -191,7 +221,57 @@ describe("idea 14: read Today aloud", () => {
     speak = vi.fn()
     cancel = vi.fn()
     vi.stubGlobal("SpeechSynthesisUtterance", Utterance)
-    vi.stubGlobal("speechSynthesis", { speak, cancel })
+    stubVoices([{ name: "Local en", lang: "en-GB", localService: true }, { name: "Local pt", lang: "pt-PT", localService: true }])
+  })
+
+  type Voice = { name: string; lang: string; localService: boolean }
+  let loaded: (() => void) | null = null
+  function stubVoices(voices: Voice[]) {
+    loaded = null
+    vi.stubGlobal("speechSynthesis", {
+      speak,
+      cancel,
+      getVoices: () => voices,
+      addEventListener: (_: string, fn: () => void) => (loaded = fn),
+      removeEventListener: () => undefined,
+    })
+  }
+
+  test("it speaks with an on-device voice and never a network one", async () => {
+    stubVoices([{ name: "Cloud en", lang: "en-GB", localService: false }, { name: "Local en", lang: "en-US", localService: true }])
+    mockApi(withFeatures(ALL))
+    renderApp("#/today")
+    fireEvent.click(await screen.findByRole("button", { name: "Read aloud" }))
+    expect((speak.mock.calls[0]?.[0] as Utterance).voice).toMatchObject({ name: "Local en" })
+  })
+
+  test("it is hidden when only network voices exist, or none", async () => {
+    stubVoices([{ name: "Cloud en", lang: "en-GB", localService: false }])
+    mockApi(withFeatures(ALL))
+    renderApp("#/today")
+    await screen.findByTestId("counters")
+    expect(screen.queryByRole("button", { name: "Read aloud" })).toBeNull()
+    stubVoices([])
+    renderApp("#/today")
+    expect(screen.queryByRole("button", { name: "Read aloud" })).toBeNull()
+  })
+
+  test("voices that load late make the control appear", async () => {
+    const voices: Voice[] = []
+    vi.stubGlobal("speechSynthesis", {
+      speak,
+      cancel,
+      getVoices: () => voices,
+      addEventListener: (_: string, fn: () => void) => (loaded = fn),
+      removeEventListener: () => undefined,
+    })
+    mockApi(withFeatures(ALL))
+    renderApp("#/today")
+    await screen.findByTestId("counters")
+    expect(screen.queryByRole("button", { name: "Read aloud" })).toBeNull()
+    voices.push({ name: "Local en", lang: "en-GB", localService: true })
+    act(() => loaded?.())
+    expect(await screen.findByRole("button", { name: "Read aloud" })).toBeInTheDocument()
   })
 
   test("speaks the greeting, the count and the titles, then becomes Stop, and Stop cancels", async () => {
@@ -202,7 +282,7 @@ describe("idea 14: read Today aloud", () => {
     const utterance = speak.mock.calls[0]?.[0] as Utterance
     expect(utterance.text).toMatch(/^Good (morning|afternoon|evening)\. \d+ things? need/)
     expect(utterance.text).toContain("Pay the electricity bill")
-    expect(utterance.lang).toBe("en")
+    expect(utterance.lang).toBe("en-GB")
     const stop = screen.getByRole("button", { name: "Stop" })
     fireEvent.click(stop)
     expect(cancel).toHaveBeenCalled()
@@ -251,6 +331,7 @@ describe("idea 15: hold to approve on a paired phone (AD-41)", () => {
   beforeEach(() => {
     holdTiming.holdMs = 40
     holdTiming.armMs = 120
+    holdTiming.minGapMs = 10
   })
   afterEach(() => Object.assign(holdTiming, saved))
 
@@ -270,7 +351,7 @@ describe("idea 15: hold to approve on a paired phone (AD-41)", () => {
   const sleep = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 
   test("the shipped timings are 1.5 s to hold and 5 s to press again", () => {
-    expect(saved).toEqual({ holdMs: 1500, armMs: 5000 })
+    expect(saved).toEqual({ holdMs: 1500, armMs: 5000, minGapMs: 600 })
   })
 
   test("the card offers the hold control, not the six code boxes", async () => {
@@ -325,9 +406,118 @@ describe("idea 15: hold to approve on a paired phone (AD-41)", () => {
     expect(await screen.findByRole("button", { name: "Press again to approve change c3c3c3" })).toBeInTheDocument()
     expect(screen.getAllByRole("status").some((s) => s.textContent === "Press again to approve change c3c3c3")).toBe(true)
     expect(posts(calls)).toEqual([])
+    await sleep(30)
     fireEvent.click(screen.getByRole("button", { name: /^Press again/ }))
     await screen.findByTestId("approval-decided")
     expect(posts(calls).map((c) => c.path)).toEqual([`/approvals/${ACT}/code`, `/approvals/${ACT}`])
+  })
+
+  test("two back-to-back clicks do not approve: the second press must be a separate one", async () => {
+    pair()
+    holdTiming.minGapMs = 300
+    holdTiming.armMs = 2000
+    const { calls } = mockApi(routes())
+    renderApp("#/today")
+    const hold = await openCard()
+    fireEvent.click(hold)
+    fireEvent.click(await screen.findByRole("button", { name: /^Press again/ }))
+    await sleep(30)
+    expect(posts(calls)).toEqual([])
+    await sleep(320)
+    fireEvent.click(screen.getByRole("button", { name: /^Press again/ }))
+    await screen.findByTestId("approval-decided")
+  })
+
+  test("holding Enter does not approve: repeated keydowns are ignored", async () => {
+    pair()
+    const { calls } = mockApi(routes())
+    renderApp("#/today")
+    const hold = await openCard()
+    expect(fireEvent.keyDown(hold, { key: "Enter" })).toBe(true) // the first press goes through
+    for (let i = 0; i < 5; i += 1) expect(fireEvent.keyDown(hold, { key: "Enter", repeat: true })).toBe(false) // cancelled: no click follows
+    await sleep(30)
+    expect(posts(calls)).toEqual([])
+  })
+
+  test("a screen reader that sends detail 1 and no pointer press still arms and confirms", async () => {
+    pair()
+    const { calls } = mockApi(routes())
+    renderApp("#/today")
+    const hold = await openCard()
+    fireEvent.click(hold, { detail: 1 })
+    await screen.findByRole("button", { name: /^Press again/ })
+    await sleep(30)
+    fireEvent.click(screen.getByRole("button", { name: /^Press again/ }), { detail: 1 })
+    await screen.findByTestId("approval-decided")
+    expect(posts(calls)).toHaveLength(2)
+  })
+
+  test("a click that follows a pointer press is that gesture's, not a keyboard press", async () => {
+    pair()
+    mockApi(routes())
+    renderApp("#/today")
+    const hold = await openCard()
+    fireEvent.pointerDown(hold)
+    fireEvent.pointerUp(hold)
+    fireEvent.click(hold, { detail: 0 })
+    expect(screen.queryByRole("button", { name: /^Press again/ })).toBeNull()
+  })
+
+  test("sliding off and a cancelled touch end the hold", async () => {
+    pair()
+    holdTiming.holdMs = 300
+    const { calls } = mockApi(routes())
+    renderApp("#/today")
+    const hold = await openCard()
+    fireEvent.pointerDown(hold)
+    fireEvent.pointerLeave(hold)
+    fireEvent.pointerDown(hold)
+    fireEvent.pointerCancel(hold)
+    await sleep(400)
+    expect(posts(calls)).toEqual([])
+  })
+
+  test("a right-click does not start a hold", async () => {
+    pair()
+    const { calls } = mockApi(routes())
+    renderApp("#/today")
+    const hold = await openCard()
+    fireEvent.pointerDown(hold, { button: 2 })
+    await sleep(150)
+    expect(posts(calls)).toEqual([])
+    expect(hold).toHaveAttribute("data-holding", "false")
+  })
+
+  test("a completed hold fires once, however long it continues, and not again while busy", async () => {
+    const confirm = vi.fn()
+    const props = { label: "Hold", again: "Again", hint: "h", hintId: "h1", onConfirm: confirm }
+    const view = render(<HoldButton {...props} disabled={false} />)
+    const button = screen.getByRole("button", { name: "Hold" })
+    fireEvent.pointerDown(button)
+    await sleep(150) // well past the hold
+    expect(confirm).toHaveBeenCalledTimes(1)
+    view.rerender(<HoldButton {...props} disabled />)
+    fireEvent.pointerDown(button)
+    await sleep(150)
+    expect(confirm).toHaveBeenCalledTimes(1)
+  })
+
+  test("a hash change during a hold in progress voids it", async () => {
+    pair()
+    holdTiming.holdMs = 400
+    const other = `sha256:${"e5".repeat(32)}`
+    let reads = 0
+    const { calls } = mockApi({
+      ...routes(),
+      [`/approvals/${ACT}`]: () => ok(++reads > 1 ? { ...approvalCard, payload_hash: other } : approvalCard),
+    })
+    renderApp("#/today")
+    const hold = await openCard()
+    fireEvent.pointerDown(hold)
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")) })
+    await screen.findByRole("button", { name: "Hold to approve change e5e5e5" })
+    await sleep(500)
+    expect(posts(calls)).toEqual([])
   })
 
   test("the second press must come in time: after that the button is back to its first state", async () => {
@@ -367,7 +557,9 @@ describe("idea 15: hold to approve on a paired phone (AD-41)", () => {
     renderApp("#/today")
     const hold = await openCard()
     fireEvent.click(hold)
-    fireEvent.click(await screen.findByRole("button", { name: /^Press again/ }))
+    await screen.findByRole("button", { name: /^Press again/ })
+    await sleep(30)
+    fireEvent.click(screen.getByRole("button", { name: /^Press again/ }))
     expect(await screen.findByRole("alert")).toBeInTheDocument()
     expect(window.localStorage.getItem(KEY)).toBeNull()
   })

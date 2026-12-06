@@ -1,6 +1,6 @@
-import { Square, Volume2 } from "lucide-react"
+import { Volume2 } from "lucide-react"
 import { useEffect, useState } from "react"
-import { useI18n, type T } from "@/i18n"
+import { useI18n, type Language, type T } from "@/i18n"
 
 /** At most this many titles are spoken: it is a glance, not the whole list. */
 export const MAX_SPOKEN = 10
@@ -15,19 +15,37 @@ export function spokenToday(t: T, greeting: string, needs: number, titles: strin
   return [greeting + ".", count, ...(shown.length > 0 ? [t("speakDue"), ...shown.map((title) => title + ".")] : [])].join(" ")
 }
 
-/** Reads Today aloud with the device's own voice (nothing is sent anywhere). Not drawn where the
- * browser has no speech synthesis. */
+const supportsSpeech = () => typeof window !== "undefined" && "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined"
+
+/** An on-device voice for the language, or null. A network voice would send the text away, so it
+ * is never used. Voices load late: the list is read again on `voiceschanged`. */
+function useLocalVoice(language: Language): SpeechSynthesisVoice | null {
+  const [voice, setVoice] = useState<SpeechSynthesisVoice | null>(null)
+  useEffect(() => {
+    if (!supportsSpeech()) return
+    const synth = window.speechSynthesis
+    const pick = () =>
+      setVoice(synth.getVoices?.().find((v) => v.localService && v.lang.toLowerCase().startsWith(language)) ?? null)
+    pick()
+    synth.addEventListener?.("voiceschanged", pick)
+    return () => synth.removeEventListener?.("voiceschanged", pick)
+  }, [language])
+  return voice
+}
+
+/** Reads Today aloud with a voice on this device (nothing is sent anywhere). Not drawn where the
+ * browser has no speech synthesis or no on-device voice for the language. */
 export function ReadAloud(props: { text: string }) {
   const { t, language } = useI18n()
   const [speaking, setSpeaking] = useState(false)
-  const supported = typeof window !== "undefined" && "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined"
+  const voice = useLocalVoice(language)
   useEffect(
     () => () => {
-      if (supported) window.speechSynthesis?.cancel() // gone only when a test removed it
+      if (supportsSpeech()) window.speechSynthesis?.cancel() // gone only when a test removed it
     },
-    [supported],
+    [],
   )
-  if (!supported) return null
+  if (!supportsSpeech() || voice === null) return null
 
   const toggle = () => {
     window.speechSynthesis.cancel()
@@ -36,16 +54,16 @@ export function ReadAloud(props: { text: string }) {
       return
     }
     const utterance = new SpeechSynthesisUtterance(props.text)
-    utterance.lang = language === "pt" ? "pt-PT" : "en"
+    utterance.voice = voice
+    utterance.lang = voice.lang
     utterance.onend = () => setSpeaking(false)
     utterance.onerror = () => setSpeaking(false)
     setSpeaking(true)
     window.speechSynthesis.speak(utterance)
   }
-  const Icon = speaking ? Square : Volume2
   return (
-    <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 md:min-h-8" onClick={toggle}>
-      <Icon aria-hidden="true" />
+    <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" onClick={toggle}>
+      <Volume2 aria-hidden="true" />
       {speaking ? t("stopReading") : t("readAloud")}
     </button>
   )

@@ -250,7 +250,9 @@ export async function approve(actionId: string, payloadHash: string, code: strin
     method: "POST",
     json: { payload_hash: payloadHash, code: normaliseCode(code) },
   })
-  recordApproval(actionId, payloadHash) // the phone's own copy (idea 12); a failed call threw above
+  // The phone's own copy (idea 12). A failed call threw above; a replayed answer says nothing about
+  // this hash (the server answers a repeat before it checks the hash), so it is not recorded.
+  if (!answer.repeated) recordApproval(actionId, payloadHash)
   return answer
 }
 

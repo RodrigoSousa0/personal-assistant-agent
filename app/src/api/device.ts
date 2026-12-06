@@ -9,6 +9,8 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 
 const DEVICE_KEY = "john_device"
 const UNPAIRED_KEY = "john_device_unpaired"
+/** What this phone approved (lib/witness.ts); it goes with the device. */
+export const WITNESS_KEY = "john_approved"
 
 export function toBase64url(bytes: Uint8Array): string {
   let text = ""
@@ -75,6 +77,7 @@ export function writeDevice(id: string, key: Uint8Array): void {
 export function forgetDevice(): void {
   try {
     window.localStorage.removeItem(DEVICE_KEY)
+    window.localStorage.removeItem(WITNESS_KEY)
     window.localStorage.setItem(UNPAIRED_KEY, "1")
   } catch {
     // nothing to forget

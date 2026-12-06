@@ -23,6 +23,11 @@ export function reportRead(reached: boolean): void {
   setDown(!reached)
 }
 
+/** A read that got an answer, even an error: the server is reachable. The last good time stays. */
+export function reportAnswered(): void {
+  setDown(false)
+}
+
 export function resetReach(): void {
   lastGood = null
   setDown(false)
