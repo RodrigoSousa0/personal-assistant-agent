@@ -199,7 +199,7 @@ function Story({ detail }: { detail: Detail }) {
             <li key={key} className="jc-story__phase" data-state={state} data-phase={key} style={{ "--i": i } as CSSProperties}>
               <span className="jc-story__station" aria-hidden="true" />
               <div className="jc-story__head">
-                <h4 className="jc-story__name">{t(key)}</h4>
+                <h3 className="jc-story__name">{t(key)}</h3>
                 {at ? (
                   <time className="jc-story__when" dateTime={at}>
                     {formatInstant(at, zone, language)}
@@ -265,7 +265,7 @@ function Story({ detail }: { detail: Detail }) {
         <div className="jc-story__coda">
           <Bell aria-hidden="true" />
           <div className="hy-stack gap-1.5">
-            <h4 className="jc-story__name">{t("remindersTitle")}</h4>
+            <h3 className="jc-story__name">{t("remindersTitle")}</h3>
             <ul className="jc-story__entries">
               {reminders.map((r, n) => (
                 <li key={n} className="jc-story__entry">
@@ -316,9 +316,9 @@ function Body({ detail }: { detail: Detail }) {
       {why.next_step !== "" ? (
         <section className="jc-next" aria-labelledby={`next-${why.id}`}>
           <ArrowRight aria-hidden="true" />
-          <h3 className="john-subhead" id={`next-${why.id}`}>
+          <h2 className="john-subhead" id={`next-${why.id}`}>
             {t("nextStep")}
-          </h3>
+          </h2>
           <p className="col-start-2 text-sm text-ink">
             <Text value={why.next_step} />
           </p>
@@ -350,9 +350,9 @@ function Body({ detail }: { detail: Detail }) {
       ) : null}
 
       <section className="hy-stack gap-3 border-t border-line pt-4" aria-labelledby={`story-${why.id}`}>
-        <h3 className="john-subhead" id={`story-${why.id}`}>
+        <h2 className="john-subhead" id={`story-${why.id}`}>
           {t("storyTitle")}
-        </h3>
+        </h2>
         <Story detail={detail} />
       </section>
     </div>

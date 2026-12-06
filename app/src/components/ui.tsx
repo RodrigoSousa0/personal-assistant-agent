@@ -251,7 +251,7 @@ export function Sheet(props: { label: string; onClose: () => void; children: Rea
           }
           if (event.key !== "Tab") return
           const focusable = Array.from(
-            panel.current?.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex='0']") ?? [],
+            panel.current?.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex='0']") ?? [],
           )
           const first = focusable[0]
           const last = focusable[focusable.length - 1]

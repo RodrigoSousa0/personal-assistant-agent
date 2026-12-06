@@ -63,7 +63,7 @@ function TaskRow({ task, hintId, group }: { task: Task; hintId: string; group: G
         </a>
         <Facts task={task} />
         {task.same_source_as?.[0] ? (
-          <a href={hrefFor("tasks", task.same_source_as[0])} className="hy-meta underline" data-testid="same-source">
+          <a href={hrefFor("tasks", task.same_source_as[0])} className="hy-meta relative z-[1] flex min-h-11 w-fit items-center underline md:min-h-0" data-testid="same-source">
             {t("sameSource")}
           </a>
         ) : null}
