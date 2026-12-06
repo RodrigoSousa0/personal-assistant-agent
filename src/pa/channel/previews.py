@@ -108,12 +108,8 @@ def render_approval_request(
     preview: str,
     expires_at: datetime,
     language: str | None = None,
-    phone_link: str | None = None,
 ) -> Styled:
     """The owner message that carries the one-use nonce. Shown once, never stored.
-
-    `phone_link` (`pa.channel.phone_link`) goes above the expiry line, so the three last lines
-    keep their shape.
 
     The three last lines (`Valid until`, `Approve:` and `Deny:`) keep their shape: the terminal,
     the clipper and the adapter's approval entity read them. The approve line is the exact line
@@ -122,8 +118,6 @@ def render_approval_request(
     builder.add(f"{GLYPHS[Marker.WAITING][0]} ")
     builder.add(label("waiting_approval", language), Mark.STRONG)
     builder.add(f"\n{label('approval_rule', language)}\n\n{preview}\n\n")
-    if phone_link:
-        builder.add(f"{label('on_your_phone', language)}: {phone_link}\n\n")
     builder.add(f"{label('valid_until', language)} ").moment(expires_at)
     builder.add("\nApprove: ")
     builder.add(f"/approve {action_id} {payload_hash} {nonce}", Mark.CODE)

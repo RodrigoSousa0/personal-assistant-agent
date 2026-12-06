@@ -82,7 +82,6 @@ def render_prepared_notice(
     date_known: bool = False,
     flights: Styled | None = None,
     language: str | None = None,
-    phone_link: str | None = None,
 ) -> Styled:
     """The one notice that a next step was prepared (D6.7).
 
@@ -126,7 +125,5 @@ def render_prepared_notice(
     if tail:
         builder.add("\n" if block else "\n\n")
         builder.add("\n".join(tail))
-    if phone_link:  # above `/why`, which stays the last line
-        builder.add(f"\n\n{label('on_your_phone', language)}: {phone_link}")
     builder.add("\n\n").add(f"/why {task_handle(obligation.obligation_id)}", Mark.CODE)
     return builder.build()

@@ -3521,6 +3521,7 @@ class Supervisor:
                     self._clock,
                     REMINDER_WORKER,
                     self._parts.quiet_hours,
+                    data_dir=self._settings.data_dir,
                 )
             )
             await self._parts.blocking(self._reconcile_unknown)
@@ -3529,7 +3530,11 @@ class Supervisor:
             if self._parts.announce_new_tasks:
                 fresh = await self._parts.blocking(
                     lambda: deliver_new_task_notices(
-                        ctx, store, self._notice_adapter(channel), self._clock
+                        ctx,
+                        store,
+                        self._notice_adapter(channel),
+                        self._clock,
+                        data_dir=self._settings.data_dir,
                     )
                 )
             # One notice per refused Google source and failure episode (D3.20b).

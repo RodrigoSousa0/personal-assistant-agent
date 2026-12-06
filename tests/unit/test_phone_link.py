@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import ctypes
 import json
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +13,6 @@ import pytest
 from pa.appserver.devices import devices_file
 from pa.channel import phone_link
 from pa.channel.phone_link import phone_task_link
-from pa.channel.previews import render_approval_request
-from pa.core.ids import ActionId
 
 TASK = "obl_0123456789abcdef0123456789abcdef"
 LAN = "192.168.1.20"
@@ -131,23 +128,3 @@ def test_a_process_check_that_raises_means_no_link(
 def test_an_id_that_is_not_an_id_never_enters_the_url(tmp_path: Path, task: str) -> None:
     setup_record(tmp_path)
     assert phone_task_link(tmp_path, task) is None
-
-
-def test_the_approval_request_keeps_its_three_last_lines_with_the_link_above_them() -> None:
-    """The terminal and the Telegram entity read the end of the text: the link goes above it."""
-    from pa.channel.telegram import approval_entities
-
-    link = f"http://{LAN}:8765/#/tasks/{TASK}"
-    when = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
-    args = {
-        "action_id": ActionId("act_1"),
-        "payload_hash": "sha256:" + "a" * 64,
-        "nonce": "n" * 16,
-        "preview": "Move the dinner",
-        "expires_at": when,
-    }
-    plain = render_approval_request(**args).text
-    linked = render_approval_request(**args, phone_link=link).text
-    assert f"On your phone: {link}\n\nValid until" in linked
-    assert linked.split("Valid until", 1)[1] == plain.split("Valid until", 1)[1]
-    assert approval_entities(linked) is not None
