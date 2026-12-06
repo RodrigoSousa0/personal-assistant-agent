@@ -20,8 +20,9 @@ A job route answers `202 {schema, job_id}`; `GET /api/v1/setup/jobs/{job_id}` an
 | POST `/api/v1/setup/telegram/pairing/{code}` | `{replace: bool}` | confirmed |
 | POST `/api/v1/setup/secrets/{name}` | `{value}` (name: `telegram_token`, `claude_key`, `tavily_key`, `mcp:<server>:<VAR>`) | `{stored: true}` (never the value) |
 | POST `/api/v1/setup/mcp` | `{name, command: [string], env: {NAME: value}, secret_env: [NAME]}` | confirmed (the card shows the exact command) |
-| GET `/api/v1/setup/settings` | — | `{home_airport: string|null, provider: "local"|"anthropic", hosted_disclosure: string}` |
-| POST `/api/v1/setup/settings` | `{home_airport?, provider?}` | `{saved: true}`, or confirmed when switching to `anthropic` |
+| GET `/api/v1/setup/settings` | — | `{home_airport: string|null, provider: "local"|"anthropic", active_provider: "local"|"anthropic", restart_needed: bool, model: string, claude_key_stored: bool, hosted_disclosure: string}` (`provider` is the saved one) |
+| POST `/api/v1/setup/settings` | `{home_airport?, provider?}` | `{saved: true, restart_needed: bool}`, or confirmed when switching to `anthropic` (needs a stored Claude key: `409 claude_key_first`, reason `setup_failed`) |
+| POST `/api/v1/setup/restart` | — | confirmed; `john run` stops gracefully and starts again with the saved settings (added by APP-7b: the provider takes effect at the restart, AD-34) |
 | POST `/api/v1/setup/sources/recheck-mail` | — | job; result `{removed: int}` |
 | POST `/api/v1/setup/sources/{id}/disconnect` | `{remove_google_signin: bool}` | confirmed |
 | GET `/api/v1/setup/service` | — | `{installed: bool, state: string|null}` |
