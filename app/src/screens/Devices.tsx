@@ -6,7 +6,7 @@ import { revokeDevice, startPairing } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
 import type { Devices, Pairing, PairedDevice } from "@/api/types"
 import { useResource } from "@/api/useResource"
-import { DataView, EmptyState, PageTitle, Text } from "@/components/ui"
+import { DataView, Details, EmptyState, PageTitle, Text } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { formatInstant } from "@/lib/format"
 import { formatLeft, useCountdown } from "@/lib/useNow"
@@ -124,7 +124,8 @@ function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevic
  * "Your phone, your network": the pairing model of AD-39 drawn as what it is, this computer and the
  * phone on one home Wi-Fi with nothing in between, and the three facts it rests on. The drawing is
  * decoration (the facts say the same in words); its link moves only while a pairing code is open,
- * in answer to the owner, and not under reduced motion. The plain-HTTP limit stays in full under it.
+ * in answer to the owner, and not under reduced motion. The plain-HTTP limit is one line, in full
+ * under Details. It sits under the list: the screen leads with what the owner came to do.
  */
 function Network({ pairing, phones }: { pairing: boolean; phones: number }) {
   const { t } = useI18n()
@@ -163,10 +164,16 @@ function Network({ pairing, phones }: { pairing: boolean; phones: number }) {
           {t("devicesFactSigned")}
         </li>
       </ul>
-      <p className="jc-net__note">
+      {/* One line says the limit; the full threat model is a tap away. */}
+      <div className="jc-net__note">
         <TriangleAlert aria-hidden="true" />
-        <span>{t("devicesHttp")}</span>
-      </p>
+        <div className="hy-stack gap-1">
+          <span>{t("devicesHttpShort")}</span>
+          <Details>
+            <p>{t("devicesHttp")}</p>
+          </Details>
+        </div>
+      </div>
     </section>
   )
 }
@@ -215,7 +222,6 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
     <>
       {back}
       <PageTitle>{t("moreDevices")}</PageTitle>
-      <Network pairing={pairing !== null} phones={count} />
       {failed ? (
         <p className="hy-banner hy-banner--warning max-w-3xl" role="alert">
           <TriangleAlert aria-hidden="true" />
@@ -248,6 +254,7 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
           </section>
         )}
       </DataView>
+      <Network pairing={pairing !== null} phones={count} />
     </>
   )
 }

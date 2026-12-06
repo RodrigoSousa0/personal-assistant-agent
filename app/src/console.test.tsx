@@ -106,9 +106,11 @@ describe("the memory map", () => {
     expect(leaves).toHaveLength(memory.notes.length + memory.facts.length + memory.skills.length)
   })
 
-  test("is the default on a desktop, every point is a button, and Enter opens it in the inspector", async () => {
+  test("is one press from the list, every point is a button, and Enter opens it in the inspector", async () => {
     mockApi(withFeatures(["chat", "commands"]))
     renderApp("#/memory")
+    // The list is the default; the map is one press away.
+    fireEvent.click(await screen.findByRole("button", { name: "Map" }))
     const map = await screen.findByTestId("memory-map")
     const note = within(map).getByRole("button", { name: "Lives in Kortrijk, You said, Pinned" })
     fireEvent.keyDown(note, { key: "Enter" })
@@ -121,6 +123,7 @@ describe("the memory map", () => {
     const notes = Array.from({ length: 40 }, (_, i) => ({ ...memory.notes[0]!, id: `m${i}`, text: `Note number ${i}` }))
     mockApi({ "/memory": ok({ ...memory, notes }) })
     renderApp("#/memory")
+    fireEvent.click(await screen.findByRole("button", { name: "Map" }))
     const map = await screen.findByTestId("memory-map")
     const leaves = map.querySelectorAll("[data-node-kind=note], [data-node-kind=fact], [data-node-kind=skill]")
     expect(leaves.length).toBeGreaterThan(16)

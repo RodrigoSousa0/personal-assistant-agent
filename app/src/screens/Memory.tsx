@@ -25,10 +25,14 @@ const square = "hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-12 md:size-8"
  * destructive button says what it forgets, Cancel has the focus (the safe default) and Escape is
  * Cancel. The note itself is the row's title right above, so the question never loses its subject.
  */
-function ForgetAsk(props: { onForget: () => void; onCancel: () => void; disabled: boolean }) {
+function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel: () => void; disabled: boolean }) {
   const { t } = useI18n()
   const cancel = useRef<HTMLButtonElement>(null)
   useEffect(() => cancel.current?.focus(), [])
+  // The question names the note, cut short so a long one does not bury the buttons.
+  const note = props.note ?? ""
+  const short = note.length > 60 ? `${note.slice(0, 59).trimEnd()}…` : note
+  const ask = short === "" ? t("forgetAskPlain") : t("forgetAsk", { note: short })
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       event.stopPropagation()
@@ -39,10 +43,10 @@ function ForgetAsk(props: { onForget: () => void; onCancel: () => void; disabled
     <div
       className="hy-stack w-full gap-2 rounded-lg border border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--danger)_6%,var(--surface))] p-3"
       role="group"
-      aria-label={t("forgetAsk")}
+      aria-label={ask}
       onKeyDown={onKey}
     >
-      <p className="hy-label">{t("forgetAsk")}</p>
+      <p className="hy-label">{ask}</p>
       <p className="hy-meta">{t("forgetBody")}</p>
       <div className="hy-row gap-2">
         <button type="button" className={`${small} hy-btn--danger`} disabled={props.disabled} onClick={props.onForget}>
@@ -74,6 +78,7 @@ function NoteActions({ note, labelled = false }: { note: MemoryNote; labelled?: 
   if (asking) {
     return (
       <ForgetAsk
+        note={note.text}
         disabled={disabled}
         onCancel={cancel}
         onForget={() => {
@@ -338,7 +343,8 @@ function MemoryBody({ data }: { data: Memory }) {
   const inspector = useHasInspector()
   const now = useNow(60_000).getTime()
   // The map is the overview on a desktop; a phone starts with the list, which reads better narrow.
-  const [view, setView] = useState<View>(layout === "desktop" ? "map" : "list")
+  // The list answers "what does John know?" fastest; the map is there for browsing connections.
+  const [view, setView] = useState<View>("list")
   const [picked, setPicked] = useState<MapNode | null>(null)
   const [query, setQuery] = useState("")
   const needle = query.trim().toLowerCase()
@@ -376,8 +382,8 @@ function MemoryBody({ data }: { data: Memory }) {
             value={view}
             onChange={setView}
             options={[
-              { value: "map", label: t("memViewMap"), icon: Network },
               { value: "list", label: t("memViewList"), icon: List },
+              { value: "map", label: t("memViewMap"), icon: Network },
               { value: "timeline", label: t("memViewTimeline"), icon: GanttChart },
             ]}
           />
