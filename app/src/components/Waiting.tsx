@@ -33,7 +33,7 @@ export function Waiting(props: { feature: WaitingFeature; handle?: string; comma
       <span>
         {before}
         {props.feature === "commands" || props.feature === "memory" ? (
-          <code className="hy-kbd font-mono" translate="no">
+          <code className="hy-kbd jc-code" translate="no">
             {command}
           </code>
         ) : null}

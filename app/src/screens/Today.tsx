@@ -349,7 +349,7 @@ export function TodayScreen() {
           calendar.length > 0 ? (
             <Section id="calendar-title" title={t("calendar")} icon={CalendarDays} count={calendar.length} more={cut("calendar")}>
               {calendar.map((item, i) => (
-                <Row key={`c-${i}`} lead={<span className="hy-num w-11 shrink-0 font-mono text-xs text-ink-muted">{formatTime(item.at ?? "", zone, language)}</span>}>
+                <Row key={`c-${i}`} lead={<span className="hy-num w-11 shrink-0 jc-mono text-xs text-ink-muted">{formatTime(item.at ?? "", zone, language)}</span>}>
                   <span className="john-row__title">
                     <Text value={item.text} />
                   </span>

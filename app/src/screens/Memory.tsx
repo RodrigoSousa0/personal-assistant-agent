@@ -227,7 +227,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
             {facts.map((f) => (
               <div key={f.label} className="contents">
                 <dt>{f.label}</dt>
-                <dd className="hy-num font-mono">{f.count === 1 ? t("factCountOne") : t("factCount", { n: f.count })}</dd>
+                <dd className="hy-num jc-mono">{f.count === 1 ? t("factCountOne") : t("factCount", { n: f.count })}</dd>
               </div>
             ))}
           </dl>

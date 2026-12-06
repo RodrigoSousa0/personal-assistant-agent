@@ -195,7 +195,7 @@ function StatusBar() {
         </span>
       ) : null}
       <span className="jc-status__item jc-status__end">
-        <span className="hy-kbd text-[11px]">{searchHint()}</span>
+        <span className="hy-kbd text-xs">{searchHint()}</span>
       </span>
     </footer>
   )

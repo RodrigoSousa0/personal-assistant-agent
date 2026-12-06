@@ -65,7 +65,7 @@
   --border: var(--line);
   --input: var(--line-strong);
   --ring: var(--focus);
-  --radius: 14px;
+  --radius: 10px;
 }
 
 html,

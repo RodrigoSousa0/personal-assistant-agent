@@ -105,7 +105,7 @@ function Issued({ issued, onGet, disabled }: { issued: CodeAnswer; onGet: () => 
     <div className="hy-stack gap-1">
       <p className="hy-meta">{t("codeShown")}</p>
       <p
-        className="font-mono text-[32px] leading-tight font-semibold tracking-[0.18em] text-ink select-all md:text-[40px]"
+        className="jc-code text-[32px] leading-tight font-semibold tracking-[0.18em] text-ink select-all md:text-[40px]"
         data-testid="app-code"
         translate="no"
         aria-label={t("codeIs", { code: displayCode(issued.code).split("").join(" ") })}

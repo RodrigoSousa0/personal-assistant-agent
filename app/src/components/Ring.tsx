@@ -30,7 +30,7 @@ export function Ring(props: { fraction: number; label: string; inner: string; re
           strokeDashoffset={C * (1 - fraction)}
         />
       </svg>
-      <span className={`john-ring__label ${props.inner.length <= 5 ? "text-sm" : "text-[11px]"}`} aria-hidden="true">
+      <span className={`john-ring__label ${props.inner.length <= 5 ? "text-sm" : "text-xs"}`} aria-hidden="true">
         {props.inner}
       </span>
     </span>

@@ -138,7 +138,7 @@ function SourcesScreen() {
           <EmptyState icon={Plug} title={t("sourcesEmptyTitle")} body={t("sourcesEmptyBody")}>
             <p className="hy-secondary text-ink">
               {t("sourcesEmptyHow")}{" "}
-              <code className="hy-kbd font-mono" translate="no">
+              <code className="hy-kbd jc-code" translate="no">
                 john connect
               </code>
             </p>
@@ -264,7 +264,7 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
                 {row.fix.map((fix, i) => (
                   <span key={i} className="hy-secondary mt-1.5 flex flex-wrap items-center gap-2 text-ink">
                     {fix.command ? (
-                      <code className="hy-kbd font-mono" translate="no">
+                      <code className="hy-kbd jc-code" translate="no">
                         {fix.command}
                       </code>
                     ) : null}
@@ -343,7 +343,7 @@ function BrowserScreen() {
         <hr className="hy-divider" />
         <p className="hy-secondary">
           {t("browserForget")}{" "}
-          <code className="hy-kbd font-mono" translate="no">
+          <code className="hy-kbd jc-code" translate="no">
             /forget chat
           </code>
         </p>
@@ -454,10 +454,10 @@ function AboutScreen() {
             <dl className="hy-kv">
               <dt>{t("appName")}</dt>
               <dd>
-                {t("version")} <span className="font-mono">{data.app_version}</span>
+                {t("version")} <span className="jc-mono">{data.app_version}</span>
               </dd>
               <dt>{t("build")}</dt>
-              <dd className="font-mono">{data.build}</dd>
+              <dd className="jc-mono">{data.build}</dd>
               <dt>{t("status")}</dt>
               <dd>{data.run_state === "running" ? t("runStateRunning") : t("runStateOther")}</dd>
               <dt>{t("runsOn")}</dt>
