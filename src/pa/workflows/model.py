@@ -585,13 +585,25 @@ def build_leho_item(raw: Mapping[str, str | None]) -> LehoItem:
     due = _instant(raw, "due")
     if not 1970 <= due.year <= 2200:
         raise ValueError("due is outside the supported range")
-    course = (raw.get("course") or "").strip()
     return LehoItem(
         item_id=(raw.get("item_id") or "").strip(),
-        title=" ".join((raw.get("title") or "").split()),
+        title=_visible_text(raw, "title"),
         due=TimeWindow(start=due, end=due, zone=DEADLINE_ZONE, uncertain=False),
-        course=" ".join(course.split()) or None,
+        course=_visible_text(raw, "course") or None,
     )
+
+
+def has_hidden_characters(text: str) -> bool:
+    """Format (bidi overrides, tags, zero-width), private-use or unassigned characters: they can
+    hide text from the owner that the model still reads (audit S2)."""
+    return any(unicodedata.category(char) in {"Cf", "Co", "Cn"} for char in text)
+
+
+def _visible_text(raw: Mapping[str, str | None], name: str) -> str:
+    text = " ".join((raw.get(name) or "").split())
+    if has_hidden_characters(text):
+        raise ValueError(f"{name} has invisible or unassigned characters")
+    return text
 
 
 # --- Run records ------------------------------------------------------------------------------

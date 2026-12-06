@@ -33,6 +33,7 @@ from pa.db.codec import from_text
 from pa.db.jobs import SITE_PROVIDER
 from pa.db.obligations import ObligationRepository
 from pa.obligations.service import derive_reminder_in, is_open, merge_evidence
+from pa.workflows.model import has_hidden_characters
 
 __all__ = ["SITE_PROVIDER", "project_site_event_in", "site_item_body", "site_item_title"]
 
@@ -68,6 +69,8 @@ def project_site_event_in(
         item = LehoItem.model_validate_json(row["body"])
     except ValidationError:
         return "site_unreadable"
+    if has_hidden_characters(site_item_title(item)):
+        return "site_unreadable"  # the replay drops such rows; a stored body does not skip that
     body: str = row["body"]
     evidence = EvidenceRef(
         source_event_id=EventId(row["event_id"]),

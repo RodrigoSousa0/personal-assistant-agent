@@ -15,6 +15,8 @@ open while the browser runs.
 from __future__ import annotations
 
 import json
+import logging
+import re
 import secrets
 import shutil
 import sqlite3
@@ -80,6 +82,12 @@ __all__ = [
 ]
 
 MAX_NAME = 40
+# A sign-in window can hold the browser for up to 600 s, and a wait on a thread lock cannot be
+# cancelled: every wait is bounded so stop and restart never queue behind it (audit R3).
+_LOCK_WAIT_S = 5.0
+BROWSER_BUSY = "browser busy, try again"
+_SITE_ID = re.compile(r"site_[0-9a-f]{16}")  # what `add` creates; the sweep touches nothing else
+_LOG = logging.getLogger(__name__)
 MAX_ASSET_HOSTS = 3
 GONE_PREFIX = "gone:"
 SIGN_IN_AGAIN = "Sign in to {name} again"  # code-rendered notice (the brief's wording)
@@ -178,14 +186,40 @@ class BrowserSites:
         # and event loop) and the chat: a thread lock, taken from a worker thread so no loop
         # blocks. Not cancellable while waiting, so a cancelled wait can never leak the lock.
         self._lock = threading.Lock()
+        self._sweep_orphan_profiles()
+
+    def _take_lock(self) -> None:
+        if not self._lock.acquire(timeout=_LOCK_WAIT_S):
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, BROWSER_BUSY)
 
     @asynccontextmanager
     async def _one_browser(self) -> AsyncIterator[None]:
-        await anyio.to_thread.run_sync(self._lock.acquire)
+        # Busy: a typed failure, and the watch's next period tries again.
+        await anyio.to_thread.run_sync(self._take_lock)
         try:
             yield
         finally:
             self._lock.release()
+
+    def _sweep_orphan_profiles(self) -> None:
+        """Delete profile folders whose site row is gone (a removal that stopped half-way, or one
+        from before removal deleted the folder first). Folders are listed before the rows are
+        read: `add` writes the row before any browser creates the folder, so a site added
+        meanwhile is never swept."""
+        root = self._data_dir / "browser"
+        if not root.is_dir():
+            return
+        found = [p for p in root.iterdir() if p.is_dir() and _SITE_ID.fullmatch(p.name)]
+        if not found:
+            return
+        with self._store.db.reader() as conn:
+            known = {r[0] for r in conn.execute("SELECT site_id FROM browser_sites")}
+        for folder in found:
+            if folder.name not in known:
+                try:
+                    shutil.rmtree(folder)
+                except OSError as exc:  # in use: the next start-up tries again
+                    _LOG.warning("an orphan browser profile stayed (%s)", type(exc).__name__)
 
     def profile(self, site_id: str) -> Path:
         return browser_profile(self._data_dir, site_id)
@@ -335,9 +369,24 @@ class BrowserSites:
         )
 
     def delete(self, ctx: TrustedContext, site_id: str) -> None:
-        """Forget the site: its connection (which erases its events), its row and the profile
-        folder with the site's cookies. The approved workflow stays in the workflow history."""
+        """Forget the site: the profile folder with the site's cookies first, then its connection
+        (which erases its events) and its row. Under the browser lock, so no browser has the
+        profile open; a folder that cannot be deleted keeps the row, so the owner can retry and
+        a signed-in profile is never left behind unlisted (audit S4). The approved workflow stays
+        in the workflow history."""
         site = self.must_get(ctx, site_id)
+        self._take_lock()
+        try:
+            shutil.rmtree(self.profile(site_id))
+        except FileNotFoundError:
+            pass  # never read, or a fixture site: no profile was made
+        except OSError as exc:
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                "the site's browser profile could not be deleted, try again",
+            ) from exc
+        finally:
+            self._lock.release()
         self._store.connections.set_connection_state(
             ctx, site.connection_id, ConnectionState.FORGOTTEN, self._clock.now()
         )
@@ -346,7 +395,6 @@ class BrowserSites:
                 "DELETE FROM browser_sites WHERE owner_id = ? AND site_id = ?",
                 (ctx.owner_id, site_id),
             )
-        shutil.rmtree(self.profile(site_id), ignore_errors=True)
 
     def live_heads(self, ctx: TrustedContext, connection_id: ConnectionId) -> dict[str, str | None]:
         """provider_id -> content hash of the current head, None when the head is a delete."""
