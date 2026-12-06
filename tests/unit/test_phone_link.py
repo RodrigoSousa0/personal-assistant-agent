@@ -3,6 +3,7 @@ phone is paired, and never names a loopback or public address. Synthetic data on
 
 from __future__ import annotations
 
+import ctypes
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -99,6 +100,37 @@ def test_a_damaged_file_means_no_link(tmp_path: Path) -> None:
     setup_record(tmp_path)
     (tmp_path / "app" / "listening.json").write_text("{not json", encoding="utf-8")
     assert phone_task_link(tmp_path, TASK) is None
+
+
+@pytest.mark.parametrize("pid", [2**40, 2**31, 0, -5, True, "4242", 4242.0])
+def test_a_damaged_pid_means_no_link_and_never_reaches_the_process_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pid: object
+) -> None:
+    """On Windows `pid_alive(2**40)` raises `ctypes.ArgumentError`: it must not get there."""
+    called: list[int] = []
+    monkeypatch.setattr(phone_link, "pid_alive", lambda p: called.append(p) or True)
+    setup_record(tmp_path, pid=pid)
+    assert phone_task_link(tmp_path, TASK) is None and called == []
+
+
+@pytest.mark.parametrize("error", [OverflowError, ValueError, ctypes.ArgumentError])
+def test_a_process_check_that_raises_means_no_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    def broken(_pid: int) -> bool:
+        raise error("damaged")
+
+    monkeypatch.setattr(phone_link, "pid_alive", broken)
+    setup_record(tmp_path)
+    assert phone_task_link(tmp_path, TASK) is None
+
+
+@pytest.mark.parametrize(
+    "task", ["", "obl_1/../x", "obl 1", "obl_1#x", "obl_1?x", "obl_é", "x" * 65, "obl_1\n2"]
+)
+def test_an_id_that_is_not_an_id_never_enters_the_url(tmp_path: Path, task: str) -> None:
+    setup_record(tmp_path)
+    assert phone_task_link(tmp_path, task) is None
 
 
 def test_the_approval_request_keeps_its_three_last_lines_with_the_link_above_them() -> None:

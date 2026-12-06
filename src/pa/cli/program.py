@@ -81,7 +81,7 @@ from pa.cli.session import (
     run_line,
     run_session,
 )
-from pa.cli.task_export import render_proof_html
+from pa.cli.task_export import render_proof_html, write_proof
 from pa.cli.theme import Role
 from pa.cli.uiports import Keyboard, MenuPort, PromptRelay
 from pa.cli.views import (
@@ -111,6 +111,7 @@ from pa.db.store import Store, open_store
 from pa.memory.conversation import ensure_local_owner_connection
 from pa.obligations.service import ObligationService
 from pa.obligations.trail import build_trail
+from pa.ops.backup import ensure_outside_repository
 from pa.ops.config import ModelProvider, Settings
 from pa.ops.deletion_manifest import MANIFEST_FILE_NAME, DeletionManifest, open_deletion_manifest
 from pa.ops.doctor import display_url, run_checks, stored_hosted_key
@@ -1291,17 +1292,18 @@ def _task_export(args: argparse.Namespace, world: World, ui: Ui) -> int:
         title=why.title, trail=trail_to_json(trail), exported_at=now, version=__version__
     )
     try:
-        with target.open("w" if args.force else "x", encoding="utf-8", newline="\n") as handle:
-            handle.write(page)
-    except FileExistsError:
+        if not args.force:  # the page holds quotes: not into a git tree, as `john memory export`
+            ensure_outside_repository(target.expanduser().parent)
+        write_proof(target, page, force=bool(args.force))
+    except PaError as exc:
         ui.error(
-            "That file already exists, so nothing was written.",
+            exc.failure.message,
             None,
-            ui.fix_copy("`--force` replaces it, or choose another file with `--out`."),
+            ui.fix_copy(
+                "`--out <file>` names another place; "
+                "`--force` replaces a file or writes inside a repository."
+            ),
         )
-        return 1
-    except OSError:
-        ui.error("The file could not be written.", None, ui.fix_copy("Check `--out`."))
         return 1
     ui.line(f"Wrote {target}")
     return 0

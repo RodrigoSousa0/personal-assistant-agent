@@ -38,7 +38,12 @@ from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import ButtonKind, with_buttons
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
-from pa.channel.notifications import MAX_ATTEMPTS, notice_buttons, notify_owner_payload
+from pa.channel.notifications import (
+    MAX_ATTEMPTS,
+    notice_buttons,
+    notify_owner_payload,
+    resume_stored_notice,
+)
 from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, label
 from pa.channel.phone_link import phone_task_link
 from pa.channel.previews import render_new_task_notice
@@ -248,8 +253,20 @@ def deliver_new_task_notices(
                 return outbox.retry_known_not_sent(ctx, action_id, adapter, now)
             return None  # confirmed, in flight or unresolved: nothing to send from here
         except PaError as exc:
-            if exc.category is ErrorCategory.AMBIGUOUS and plain:
-                return send(plain[0], intent_key, plain[1:])
+            if exc.category is ErrorCategory.AMBIGUOUS:
+                # Another text is stored under this intent (a phone link that appeared, vanished
+                # or changed): resume the stored notice as stored.
+                try:
+                    resumed = resume_stored_notice(
+                        ctx, store, outbox, adapter, now, intent_key=intent_key, payload=payload
+                    )
+                except PaError:
+                    counts["deferred"] += 1
+                    return None
+                if resumed is not None:
+                    return resumed[1]
+                if plain:
+                    return send(plain[0], intent_key, plain[1:])
             if exc.category in {
                 ErrorCategory.SOURCE_UNAVAILABLE,  # the control connection is not active
                 ErrorCategory.KNOWN_NOT_SENT,  # held by recovery: nothing was written
@@ -271,33 +288,30 @@ def deliver_new_task_notices(
             if obligation.state is ObligationState.PROPOSED
             else (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
         )
-        # The notice with the phone link first, then without it (the link can vanish between two
-        # attempts); each in the order buttoned, unbuttoned, unstyled, so a notice stored by an
-        # older build is resumed as it was stored.
-        link = phone_task_link(data_dir, obligation.obligation_id)
-        variants: list[ActionPayload] = []
-        for phone_link in [link, None] if link else [None]:
-            notice = render_new_task_notice(obligation, phone_link=phone_link)
-            payload = notify_owner_payload(
-                ctx.owner_id,
-                target=adapter.chat_id,
-                text=notice.text,
-                template=NEW_TASK_TEMPLATE,
-                obligation_id=obligation.obligation_id,
-                obligation_revision=obligation.revision,
-                format=notice.format(),
-            )
-            bare = notify_owner_payload(
-                ctx.owner_id,
-                target=adapter.chat_id,
-                text=notice.text,
-                template=NEW_TASK_TEMPLATE,
-                obligation_id=obligation.obligation_id,
-                obligation_revision=obligation.revision,
-            )
-            buttoned = with_buttons(payload, notice_buttons(ctx.owner_id, intent_key, kinds))
-            variants += [buttoned, payload, bare]
-        result = send(variants[0], intent_key, tuple(variants[1:]))
+        notice = render_new_task_notice(
+            obligation, phone_link=phone_task_link(data_dir, obligation.obligation_id)
+        )
+        payload = notify_owner_payload(
+            ctx.owner_id,
+            target=adapter.chat_id,
+            text=notice.text,
+            template=NEW_TASK_TEMPLATE,
+            obligation_id=obligation.obligation_id,
+            obligation_revision=obligation.revision,
+            format=notice.format(),
+        )
+        buttoned = with_buttons(payload, notice_buttons(ctx.owner_id, intent_key, kinds))
+        # An older build stored this notice without buttons, or without its style: those come
+        # next, so it is resumed as it was stored.
+        bare = notify_owner_payload(
+            ctx.owner_id,
+            target=adapter.chat_id,
+            text=notice.text,
+            template=NEW_TASK_TEMPLATE,
+            obligation_id=obligation.obligation_id,
+            obligation_revision=obligation.revision,
+        )
+        result = send(buttoned, intent_key, (payload, bare))
         if result is not None:
             tally(result)
     folded = _fold_overflow(store, ctx, adapter, now, cap, send)

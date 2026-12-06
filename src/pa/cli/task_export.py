@@ -9,12 +9,17 @@ but its own inline style.
 
 from __future__ import annotations
 
+import contextlib
+import os
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from html import escape
+from pathlib import Path
 from typing import Any
 
-__all__ = ["HASH_DIGITS", "render_proof_html"]
+from pa.core.results import ErrorCategory, PaError
+
+__all__ = ["HASH_DIGITS", "render_proof_html", "write_proof"]
 
 HASH_DIGITS = 6
 _HIDDEN = "hidden (minimal replies)"
@@ -81,7 +86,7 @@ def render_proof_html(
         "<!doctype html>",
         '<html lang="en"><head><meta charset="utf-8">',
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
-        "style-src 'unsafe-inline'\">",
+        "style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">",
         f"<title>{_e(title or 'Task')}</title><style>{_CSS}</style></head><body>",
         f"<h1>{_e(title) if title else _HIDDEN}</h1>",
         "<dl>",
@@ -126,3 +131,28 @@ def render_proof_html(
     stamp = exported_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
     out.append(f"<footer>Exported {_e(stamp)} by John {_e(version)}.</footer></body></html>\n")
     return "\n".join(out)
+
+
+def write_proof(target: Path, page: str, *, force: bool) -> None:
+    """Write `page` to `target` through a temporary file in the same folder and `Path.replace`, so a
+    crash never leaves half a page. A link is never written through, even with `force`; an
+    existing file is replaced only with `force`. No system error text (it names paths) is kept.
+
+    shortcut: the exists check and the replace are two steps, so a file that appears between them
+    is replaced; this is one owner's command line, not a shared folder."""
+    if target.is_symlink():
+        raise PaError(ErrorCategory.INVALID_INPUT, "that path is a link; choose a file name")
+    if target.exists() and not force:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, "that file already exists, so nothing was written"
+        )
+    temp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(page)
+        temp.replace(target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temp.unlink()
+        raise PaError(ErrorCategory.INVALID_INPUT, "the file could not be written") from None

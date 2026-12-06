@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from pa.cli.task_export import render_proof_html
+from pa.cli.task_export import render_proof_html, write_proof
+from pa.core.results import PaError
 from pa.obligations.service import ObligationService
 from tests.integration.test_command_parity import Rig, build
 from tests.integration.test_john_entry import TITLE, call
@@ -82,6 +83,86 @@ def test_an_existing_file_is_not_replaced_without_force(
     assert target.read_text(encoding="utf-8") == "keep me"
     code, _ = call(rig, monkeypatch, "task", "export", id_of(rig), "--out", str(target), "--force")
     assert code == 0 and TITLE in target.read_text(encoding="utf-8")
+
+
+def test_a_link_is_never_written_through_even_with_force(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = rig.db.parent / "elsewhere.txt"
+    secret.write_text("keep me", encoding="utf-8")
+    link = rig.db.parent / "proof.html"
+    try:
+        link.symlink_to(secret)
+    except OSError:
+        pytest.skip("symlinks need a privilege here")
+    for extra in ((), ("--force",)):
+        code, out = call(rig, monkeypatch, "task", "export", id_of(rig), "--out", str(link), *extra)
+        assert code == 1 and "is a link" in out
+    assert secret.read_text(encoding="utf-8") == "keep me"
+
+
+def test_write_proof_refuses_a_link_where_symlinks_cannot_be_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self.name == "proof.html")
+    with pytest.raises(PaError, match="is a link"):
+        write_proof(tmp_path / "proof.html", "x", force=True)
+    assert not (tmp_path / "proof.html").exists()
+
+
+def test_a_git_working_tree_is_refused_unless_forced(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page holds quotes: the rule of `john memory export`, with `--force` as the way out."""
+    tree = rig.db.parent / "repo"
+    (tree / ".git").mkdir(parents=True)
+    target = tree / "proof.html"
+    code, out = call(rig, monkeypatch, "task", "export", id_of(rig), "--out", str(target))
+    assert code == 1 and "outside the repository" in out and not target.exists()
+    code, _ = call(rig, monkeypatch, "task", "export", id_of(rig), "--out", str(target), "--force")
+    assert code == 0 and target.is_file()
+
+
+def test_a_missing_folder_is_a_clear_error_and_leaves_nothing(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = rig.db.parent / "missing" / "proof.html"
+    code, out = call(rig, monkeypatch, "task", "export", id_of(rig), "--out", str(target))
+    assert code == 1 and "could not be written" in out
+    assert not target.parent.exists()
+
+
+def test_a_forced_write_leaves_no_temporary_file(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = rig.db.parent / "proof.html"
+    target.write_text("old", encoding="utf-8")
+    code, _ = call(rig, monkeypatch, "task", "export", id_of(rig), "--out", str(target), "--force")
+    assert code == 0 and TITLE in target.read_text(encoding="utf-8")
+    assert not list(rig.db.parent.glob(".proof.html.*.tmp"))
+
+
+def test_the_page_forbids_base_and_form_targets(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    code, _ = call(rig, monkeypatch, "task", "export", id_of(rig))
+    page = (rig.db.parent / f"john-task-{id_of(rig).partition('_')[2][:6]}.html").read_text(
+        encoding="utf-8"
+    )
+    assert code == 0 and "base-uri 'none'; form-action 'none'" in page
+
+
+def test_the_cli_shows_closes_when_once_the_trail_carries_awaiting(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Group a adds `awaiting` to `trail_to_json`; until it is merged this adds it by hand, so
+    the same path is proved before and after the merge."""
+    from pa.cli import program
+
+    real = program.trail_to_json
+    monkeypatch.setattr(
+        program, "trail_to_json", lambda trail: real(trail) | {"awaiting": "payment_match"}
+    )
+    out = rig.db.parent / "awaiting.html"
+    code, _ = call(rig, monkeypatch, "task", "export", id_of(rig), "--out", str(out))
+    page = out.read_text(encoding="utf-8")
+    assert code == 0 and page.count("<dt>Closes when</dt><dd>a payment matches</dd>") == 1
 
 
 def test_every_value_is_escaped() -> None:
