@@ -407,10 +407,16 @@ class FixtureBrowser:
             snapshot = await page.locator("body").aria_snapshot(timeout=_STEP_TIMEOUT_MS)
         except Error:
             # No vision model/tool exists here: take a bounded in-memory checkpoint, then stop.
-            screenshot = await page.screenshot(timeout=_STEP_TIMEOUT_MS, animations="disabled")
             reason = "Accessibility snapshot unavailable; screenshot checkpoint requires review."
-            if len(screenshot) > _SCREENSHOT_BYTES:
-                reason = "Accessibility and screenshot checkpoints exceed the read budget."
+            try:
+                screenshot = await page.screenshot(timeout=_STEP_TIMEOUT_MS, animations="disabled")
+            except Error:
+                # A loaded machine can miss the 1 s budget; the read still stops, with this reason,
+                # instead of surfacing as a generic validation failure.
+                reason = "Accessibility snapshot and screenshot checkpoint unavailable."
+            else:
+                if len(screenshot) > _SCREENSHOT_BYTES:
+                    reason = "Accessibility and screenshot checkpoints exceed the read budget."
             return page, self._result(workflow, BrowserStop.LAYOUT_CHANGED, reason)
         if len(snapshot.encode("utf-8")) > _SNAPSHOT_BYTES:
             return page, self._result(
@@ -694,12 +700,14 @@ class LiveBrowser(FixtureBrowser):
         if len(self._hosts) < _MAX_SEEN_HOSTS:
             self._hosts.add(host)
         main = request.is_navigation_request() and request.frame.parent_frame is None
-        approved = plain and host in self._approved_hosts and self._pages <= 1
-        if (
-            main
-            and approved
-            and (request.method != "GET" or self._navigations >= _MAX_SITE_NAVIGATIONS)
-        ):
+        # Read-only for every request: a script subrequest could otherwise write with the profile.
+        approved = (
+            plain
+            and host in self._approved_hosts
+            and self._pages <= 1
+            and request.method in {"GET", "HEAD"}
+        )
+        if main and approved and self._navigations >= _MAX_SITE_NAVIGATIONS:
             approved = False
         if not approved:
             if main and not (plain and host in self._approved_hosts):

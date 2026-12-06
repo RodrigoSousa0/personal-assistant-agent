@@ -119,11 +119,13 @@ def triage_jobs(store: Store) -> None:
         store.jobs.complete(CTX, job.job_id, "triage", JobState.SUCCEEDED, now)
 
 
-async def digest(store: Store, model: Digester, gate: Any = None) -> list[DigestOutcome]:
+async def digest(
+    store: Store, model: Digester, gate: Any = None, owner: frozenset[str] = frozenset()
+) -> list[DigestOutcome]:
     seen: list[DigestOutcome] = []
     for _ in range(20):
         outcome = await digest_next_window(
-            CTX, store, model.model, VirtualClock(T1), frozenset(), {GMAIL_PROVIDER}, chat_gate=gate
+            CTX, store, model.model, VirtualClock(T1), owner, {GMAIL_PROVIDER}, chat_gate=gate
         )
         if outcome is DigestOutcome.NONE:
             break
@@ -159,6 +161,27 @@ async def test_a_mail_thread_is_digested_and_its_line_lists_the_mails_event(
         assert not item.from_owner  # a contact's mail: never the owner's own words
     # Digested once: the next pass makes no call for the same thread.
     assert await digest(store, model) == [] and len(model.prompts) == 1
+
+
+@pytest.mark.anyio
+async def test_a_sent_reply_quoting_a_contact_gives_no_owner_authored_line(
+    store: Store, tmp_path: Path
+) -> None:
+    """SEC-250 F1: SENT means the owner sent it, not that the owner wrote the quoted text."""
+    api = FakeGmailApi()
+    api.add_message(
+        "m_sent",
+        from_=MAILBOX,
+        to=("ana@example.test",),
+        labels=("INBOX", "SENT"),
+        body=f"Thanks! > {ANA_MAIL}",
+    )
+    model = Digester()
+    await sync_and_triage(store, api, tmp_path / "data")
+
+    assert await digest(store, model, owner=frozenset({MAILBOX})) == [DigestOutcome.DIGESTED]
+    items = digest_items(store, CTX)
+    assert items and not any(item.from_owner for item in items)
 
 
 @pytest.mark.anyio

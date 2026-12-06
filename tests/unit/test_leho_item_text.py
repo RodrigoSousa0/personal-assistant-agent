@@ -35,3 +35,17 @@ def test_a_row_with_hidden_characters_is_refused_by_field(field: str, text: str)
 def test_plain_and_accented_text_still_builds() -> None:
     built = build_leho_item(row("Relatório  de laboratório", "Curso Sintético"))
     assert built.title == "Relatório de laboratório" and built.course == "Curso Sintético"
+
+
+@pytest.mark.parametrize(
+    ("field", "text"),
+    [
+        ("item_id", "a1\x1b[2Jb"),  # SEC-250 F3: an ESC sequence in the id (Cc)
+        ("title", "Lab \x1b[31mreport"),  # and in the title (Cc)
+        ("item_id", "a" * 101),  # the id is capped
+    ],
+)
+def test_control_characters_and_a_long_id_are_refused(field: str, text: str) -> None:
+    with pytest.raises(ValueError) as refused:
+        build_leho_item({**row(), field: text})
+    assert _bad_fields(refused.value) == {field}

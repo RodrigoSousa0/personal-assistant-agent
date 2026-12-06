@@ -144,6 +144,31 @@ async def test_accessibility_failure_uses_a_screenshot_checkpoint_then_stops(
 
 
 @pytest.mark.anyio
+async def test_a_failed_screenshot_checkpoint_still_stops_as_a_checkpoint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The screenshot step times out on a loaded machine (1 s budget): same stop and reason, not
+    the generic validation failure that made the test above flaky."""
+    from playwright.async_api import Page
+
+    from pa.browser.driver import FixtureBrowser
+
+    if not EDGE_AVAILABLE:
+        pytest.skip("installed Edge required")
+
+    async def unavailable(*args: object, **kwargs: object) -> str:
+        raise Error("synthetic unavailable")
+
+    monkeypatch.setattr(Locator, "aria_snapshot", unavailable)
+    monkeypatch.setattr(Page, "screenshot", unavailable)
+    async with FixtureBrowser(tmp_path / "profile", VirtualClock(T0)) as browser:
+        result = await browser.read_leho()
+    assert result.stop is BrowserStop.LAYOUT_CHANGED and not result.items
+    assert "screenshot" in result.explanation.lower()
+
+
+@pytest.mark.anyio
 async def test_workflow_time_cap_ends_a_stalled_browser_read(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -160,3 +185,48 @@ async def test_workflow_time_cap_ends_a_stalled_browser_read(
     async with driver.FixtureBrowser(tmp_path / "profile", VirtualClock(T0)) as browser:
         result = await browser.read_leho()
     assert result.stop is BrowserStop.STEP_LIMIT and not result.items
+
+
+class _FakeRequest:
+    def __init__(self, url: str, method: str, *, main: bool = False) -> None:
+        self.url, self.method, self._main = url, method, main
+        self.frame = type("Frame", (), {"parent_frame": None if main else object()})()
+
+    def is_navigation_request(self) -> bool:
+        return self._main
+
+
+class _FakeRoute:
+    def __init__(self, request: _FakeRequest) -> None:
+        self.request = request
+        self.done: str | None = None
+
+    async def continue_(self) -> None:
+        self.done = "continue"
+
+    async def abort(self, _reason: str) -> None:
+        self.done = "abort"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("method", "main", "outcome"),
+    [
+        ("GET", False, "continue"),
+        ("HEAD", False, "continue"),
+        ("POST", False, "abort"),  # SEC-250 F2: a script subrequest may not write either
+        ("PUT", False, "abort"),
+        ("DELETE", False, "abort"),
+        ("POST", True, "abort"),
+    ],
+)
+async def test_live_browser_lets_only_read_requests_through(
+    tmp_path: Path, method: str, main: bool, outcome: str
+) -> None:
+    from pa.browser.driver import LiveBrowser
+
+    browser = LiveBrowser(tmp_path / "p", VirtualClock(T0), site_id="s")
+    browser._approved_hosts = frozenset({"site.example.test"})
+    route = _FakeRoute(_FakeRequest("https://site.example.test/a", method, main=main))
+    await browser._route(route)  # type: ignore[arg-type]  # duck-typed Playwright route
+    assert route.done == outcome

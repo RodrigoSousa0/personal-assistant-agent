@@ -50,7 +50,7 @@ from pa.db.runs import EpisodeRepository, RunRepository
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
 from pa.ingest.chat_gate import ChatAccess, ChatGate
-from pa.ingest.triage import TriageMessage, build_triage_context
+from pa.ingest.triage import TriageMessage, _owner_wrote, build_triage_context
 from pa.ingest.triage_fit import estimate_tokens
 from pa.ingest.triage_job import never_reached_model
 from pa.ingest.triage_prompt import flatten
@@ -192,9 +192,8 @@ def _checked(extraction: DigestExtraction, messages: Sequence[TriageMessage]) ->
             continue
         # Every cited line must be the owner's own words (review B, L1): one contact line among
         # the evidence makes the item third-party, and a forwarded line is not the owner's wording.
-        from_owner = all(
-            messages[n - 1].is_owner and "forwarded" not in messages[n - 1].flags for n in numbers
-        )
+        # Same rule as triage: a sent email quotes the contact, so only typed chat kinds count.
+        from_owner = all(_owner_wrote(messages[n - 1]) for n in numbers)
         if item.kind in {DigestKind.OWNER_FACT, DigestKind.PREFERENCE} and not from_owner:
             continue
         items.append(

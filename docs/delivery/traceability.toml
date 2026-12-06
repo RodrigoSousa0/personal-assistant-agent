@@ -1635,3 +1635,10 @@ status = "fixture_done"
 code = ["src/pa/app.py", "src/pa/agents/templates/digest.agent.md", "src/pa/agents/roles.py"]
 tests = ["tests/integration/test_mail_digest.py", "tests/integration/test_whatsapp_text_e2e.py", "tests/unit/test_digest.py"]
 gap = "MEM-MAIL (slice/mem-mail-digest, owner request 6 Dec): Gmail windows (one per thread) go through the same chat digest. pa.app adds gmail to digest_providers and gives the Gmail BodyRule the digest version, so mail text waits for the digest (or MAX_DIGEST_ATTEMPTS); mail keeps its raw chunks (drop_chunks stays off). digest.agent.md is source-neutral and returns no items for automated mail (new prompt version on the DIGEST card). The /memory provider field per digest entry is on slice/mem-mail-provider (it changes the app's memory-keys.json, so it lands with the app rebuild). Verified offline with a scripted FunctionModel only. Not verified: the real 4B model on mail threads (tests/local/test_digest_local.py, orchestrator), and the first-start backlog: every triaged mail window that still holds text is digested once, one model call each. The app still shows the chat label (app/ owner)."
+
+[tasks."SEC-250"]
+decision = "docs/decisions/AD-31-whatsapp-process-then-forget.md"
+status = "fixture_done"
+code = ["src/pa/ingest/digest.py", "src/pa/browser/driver.py", "src/pa/workflows/model.py", "src/pa/actions/proposals.py"]
+tests = ["tests/integration/test_mail_digest.py", "tests/policy/test_browser_boundaries.py", "tests/unit/test_leho_item_text.py", "tests/contract/test_leho_workflow.py", "tests/integration/test_notice_voice_guard.py"]
+gap = "SEC-250 (slice/sec-250), review of the 2.5.0 candidate: a mail digest line is never owner-authored (same rule as triage); the live browser lets only GET and HEAD through for every request; a deadline row with any control character or an id over 100 characters is refused; numeric-last-label and .localhost/.local/.internal/.lan hosts are refused for owner-typed sites; a notice voice that changes a non-text argument falls back to the code text; a failed screenshot checkpoint still stops with the checkpoint reason (flaky test root cause). Offline only."
