@@ -145,7 +145,7 @@ export const setup = {
   /** AD-41: the server answers with the exact command; it runs only on `remoteConfirm`. */
   remote: (which: "on" | "off") => post<{ confirmation_id: string; command: string }>(`/remote/${which}`, {}),
   remoteConfirm: (id: string) => post<unknown>("/remote/confirm", { confirmation_id: id }),
-  addSite: (body: { name: string; host: string; family: "course_deadlines" }) => post<Held>("/browser/sites", body),
+  addSite: (body: { name: string; host: string; family: "course_deadlines"; asset_hosts?: string[] }) => post<Held>("/browser/sites", body),
   siteSignIn: (id: string) => post<Started>(`/browser/sites/${seg(id)}/sign-in`),
   siteWatch: (id: string, on: boolean) => post<{ watching: boolean }>(`/browser/sites/${seg(id)}/watch`, { on }),
   siteRead: (id: string) => post<Started>(`/browser/sites/${seg(id)}/read`),

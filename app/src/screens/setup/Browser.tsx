@@ -123,6 +123,7 @@ function AddSite() {
   const id = useId()
   const [name, setName] = useState("")
   const [host, setHost] = useState("")
+  const [assets, setAssets] = useState("")
   const [held, setHeld] = useState<{ id: string; host: string } | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
   const ready = name.trim() !== "" && host.trim() !== ""
@@ -133,8 +134,13 @@ function AddSite() {
     setError(null)
     const address = host.trim()
     try {
-      const answer = await setup.addSite({ name: name.trim(), host: address, family: "course_deadlines" })
+      // Extra addresses the page loads its scripts and styles from (at most 3), split on spaces or commas.
+      const assetHosts = assets.split(/[\s,]+/).filter((a) => a !== "").slice(0, 3)
+      const answer = await setup.addSite({ name: name.trim(), host: address, family: "course_deadlines", ...(assetHosts.length > 0 ? { asset_hosts: assetHosts } : {}) })
       setHeld({ id: answer.confirmation_id, host: address })
+      setName("")
+      setHost("")
+      setAssets("")
     } catch (caught) {
       setError(asError(caught))
     }
@@ -166,6 +172,25 @@ function AddSite() {
               onChange={(event) => setHost(event.target.value)}
             />
           </div>
+          <details>
+            <summary className="hy-meta cursor-pointer">{t("browserAssetsMore")}</summary>
+            <div className="hy-field mt-3">
+              <label className="hy-field__label" htmlFor={`${id}-assets`}>
+                {t("browserAssets")}
+              </label>
+              <input
+                id={`${id}-assets`}
+                className="hy-input w-full max-w-sm"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder={t("browserAssetsExample")}
+                value={assets}
+                onChange={(event) => setAssets(event.target.value)}
+              />
+              <p className="hy-meta">{t("browserAssetsHint")}</p>
+            </div>
+          </details>
           <p className="hy-meta">{t("browserKind")}</p>
           <button type="submit" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" disabled={!ready}>
             {t("browserAddGo")}
