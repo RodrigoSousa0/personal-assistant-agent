@@ -80,6 +80,8 @@ def crowded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(briefing, "ObligationRepository", Obligations)
     monkeypatch.setattr(briefing, "_pending_lines", lambda *_a: ())
     monkeypatch.setattr(briefing, "_problem_lines", lambda *_a: ())
+    monkeypatch.setattr(briefing, "_week_score", lambda *_a: None)
+    monkeypatch.setattr(briefing, "_unused_notes", lambda *_a: ((), 0))
 
 
 def test_audit4_14_the_briefing_says_how_many_it_cut(crowded: None) -> None:

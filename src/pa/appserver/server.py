@@ -70,6 +70,8 @@ from pa.appserver.confirm import ConfirmDeps
 from pa.appserver.devices import PAIR_PATH, SIGNED_HEADERS, Devices, device_routes
 from pa.appserver.files import (
     HOST,
+    RFC1918,
+    is_rfc1918,
     listening_file,
     login_file,
     read_listening,
@@ -423,23 +425,6 @@ class _SupervisedServer(uvicorn.Server):
         yield
 
 
-# 192.168/16, 10/8 and 172.16/12, in the order `private_address` prefers them. Written as
-# (first address as a number, prefix) so no text here looks like a wildcard address.
-_RFC1918 = tuple(
-    ipaddress.IPv4Network((first, prefix))
-    for first, prefix in ((0xC0A80000, 16), (0x0A000000, 8), (0xAC100000, 12))
-)
-
-
-def is_rfc1918(address: str) -> bool:
-    """True only for a dotted IPv4 address in 10/8, 172.16/12 or 192.168/16."""
-    try:
-        ip = ipaddress.IPv4Address(address)
-    except ValueError:
-        return False
-    return str(ip) == address and any(ip in net for net in _RFC1918)
-
-
 def private_address(
     route_probe: Callable[[], str | None] | None = None,
     host_addresses: Callable[[], list[str]] | None = None,
@@ -451,7 +436,7 @@ def private_address(
     if probed is not None and is_rfc1918(probed):
         return probed
     found = [a for a in (host_addresses or _host_addresses)() if is_rfc1918(a)]
-    for net in _RFC1918:
+    for net in RFC1918:
         for address in found:
             if ipaddress.IPv4Address(address) in net:
                 return address

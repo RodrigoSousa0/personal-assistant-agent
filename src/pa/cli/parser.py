@@ -62,6 +62,7 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
     ("skin", "[name]", "Choose the colours: ember, harbor, ansi or mono"),
     ("theme", "[dark|light|auto]", "Say whether your terminal background is dark or light"),
     ("logs", "", "Recent activity: what ran and what changed"),
+    ("task", "export <task>", "Save one task's proof page: asked, approved, sent"),
     ("pairing", "list | approve", "Approve the Telegram account that asked"),
     ("sources", "[<action>]", "Which WhatsApp chats are read; show, test, disconnect"),
     ("mcp", "add <name> -- <cmd>", "Add an MCP server (shell only)"),

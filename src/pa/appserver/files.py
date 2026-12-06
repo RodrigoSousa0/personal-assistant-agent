@@ -11,6 +11,7 @@ sign-in and the reverse).
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from collections.abc import Callable
@@ -23,7 +24,9 @@ from pa.ops.run_status import lock_is_held, pid_alive
 
 __all__ = [
     "HOST",
+    "RFC1918",
     "find_running_app",
+    "is_rfc1918",
     "listening_file",
     "login_file",
     "read_listening",
@@ -32,6 +35,22 @@ __all__ = [
 ]
 
 HOST = "127.0.0.1"  # a literal: no setting can name another address (APP-4 adds the LAN listener)
+
+# 192.168/16, 10/8 and 172.16/12, in the order `private_address` prefers them. Written as
+# (first address as a number, prefix) so no text here looks like a wildcard address.
+RFC1918 = tuple(
+    ipaddress.IPv4Network((first, prefix))
+    for first, prefix in ((0xC0A80000, 16), (0x0A000000, 8), (0xAC100000, 12))
+)
+
+
+def is_rfc1918(address: str) -> bool:
+    """True only for a dotted IPv4 address in 10/8, 172.16/12 or 192.168/16."""
+    try:
+        ip = ipaddress.IPv4Address(address)
+    except ValueError:
+        return False
+    return str(ip) == address and any(ip in net for net in RFC1918)
 
 
 class _AppSettings(Protocol):

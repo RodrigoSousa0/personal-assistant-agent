@@ -16,7 +16,7 @@ import json
 import re
 from pathlib import Path
 
-from pa.appserver.files import listening_file
+from pa.appserver.files import is_rfc1918, listening_file
 from pa.ops.run_status import pid_alive
 
 __all__ = ["phone_task_link"]
@@ -63,8 +63,6 @@ def phone_task_link(data_dir: Path | None, obligation_id: str) -> str | None:
         return None
     if not _alive(record.get("pid")):
         return None  # a record left by a run that died, or a damaged pid
-    from pa.appserver.server import is_rfc1918  # lazy: the server module is heavy
-
     if not is_rfc1918(address) or not 0 < port < 65536:
         return None
     return f"http://{address}:{port}/#/tasks/{obligation_id}"

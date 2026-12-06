@@ -25,7 +25,7 @@ HASH_DIGITS = 6
 _HIDDEN = "hidden (minimal replies)"
 _CSS = (
     "body{font:16px/1.5 system-ui,sans-serif;max-width:50rem;margin:2rem auto;padding:0 1rem;"
-    "color:#1b1b1b}h1,h2{line-height:1.2}table{border-collapse:collapse;width:100%}"
+    "color:#222}h1,h2{line-height:1.2}table{border-collapse:collapse;width:100%}"
     "th,td{border:1px solid #bbb;padding:.3rem .5rem;text-align:left;vertical-align:top}"
     "blockquote{margin:.5rem 0;padding-left:.8rem;border-left:4px solid #bbb}"
     "code{font-family:ui-monospace,monospace}footer{margin-top:2rem;color:#555}"
@@ -45,7 +45,7 @@ def _e(value: object) -> str:
 
 
 def _short_hash(value: object) -> str:
-    """The first `HASH_DIGITS` hex digits of a `sha256:<hex>…` value; empty when erased."""
+    """The first `HASH_DIGITS` hex digits of a `sha256:<hex>` value; empty when erased."""
     if not isinstance(value, str) or not value:
         return ""
     return value.partition(":")[2][:HASH_DIGITS]
