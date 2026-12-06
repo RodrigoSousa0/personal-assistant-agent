@@ -31,13 +31,16 @@ class ErrorCategory(StrEnum):
 READ_RETRYABLE = frozenset({ErrorCategory.SOURCE_UNAVAILABLE, ErrorCategory.RATE_LIMITED})
 
 
+MAX_MESSAGE_CHARS = 500
+
+
 class Failure(BaseModel):
     """A persisted failure: category plus a short message that holds no source content."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     category: ErrorCategory
-    message: str = Field(min_length=1, max_length=500)
+    message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
 
     @property
     def read_retryable(self) -> bool:
@@ -57,6 +60,9 @@ class PaError(Exception):
         self, category: ErrorCategory, message: str, *, owner_visible: bool = False
     ) -> None:
         super().__init__(f"{category.value}: {message}")
+        # A long message (many listed entries) must stay a PaError, not a ValidationError.
+        if len(message) > MAX_MESSAGE_CHARS:
+            message = message[: MAX_MESSAGE_CHARS - 1].rstrip() + "…"
         self.failure = Failure(category=category, message=message)
         self.owner_visible = owner_visible
 
