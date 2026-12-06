@@ -4,8 +4,10 @@ What exists, at what level of evidence, as of 25 October 2026. `fixture_only` me
 data, fake adapters and offline or scripted models; it is never a live or personal-data claim.
 The authoritative, dated record is `docs/delivery/status.md`.
 
-The table below is the 25 October ledger and is not rewritten for v1; where it differs, the 9 November
-state in `docs/delivery/status.md` and the v1 limitations in [release-v1.md](release-v1.md) win.
+The table below is the 25 October ledger and is not rewritten for later versions; where it
+differs, the current state in `docs/delivery/status.md` and the limitations in the release notes
+win: [release-v2.md](release-v2.md) ("Known limitations, new in this version"), then
+[release-v1.1.md](release-v1.1.md) and [release-v1.md](release-v1.md).
 
 | Capability (FR) | State | Evidence level | What is missing |
 |---|---|---|---|

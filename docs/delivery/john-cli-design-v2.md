@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Design for D11.9 (owner request, Rodrigo, 8 Nov 2026: "the cli app could use a more detailed design, on the UX/UI part, like hermes, more colours, art, menus, etc."). Nothing is built yet: this is what Rodrigo sees first. The mock-ups are drawn as styled terminal windows in [`john-cli-design-v2-gallery.html`](john-cli-design-v2-gallery.html). |
+| Status | Design for D11.9 (owner request, Rodrigo, 8 Nov 2026: "the cli app could use a more detailed design, on the UX/UI part, like hermes, more colours, art, menus, etc."). Nothing is built yet: this is what Rodrigo sees first. The mock-ups are drawn as styled terminal windows in [`john-cli-design-v2-gallery.html`](archive/john-cli-design-v2-gallery.html). |
 | Extends | [`john-cli-design.md`](john-cli-design.md) ("v1") and [`../slices/D11.7-setup-and-tools.md`](../slices/D11.7-setup-and-tools.md) ("D11.7"). **Everything in v1 and D11.7 still holds unless a section below says it replaces it.** Section 0 lists every replacement. |
 | Scope | Presentation only: banner art, colour skins, glyphs, the interactive `john` session (prompt, completion, history, toolbar, replies, thinking feedback), keyboard menus and pickers, and the restyled screens `status`, `onboard`, `doctor`, `update`, `tools`, the error screen and the help screen. No new behaviour except the small seams of section 8.3. |
 | Stack | Python 3.12, Rich 15.0.0 (already in `uv.lock`) for every screen; **prompt_toolkit 3.0.53 proposed** (section 8.1) for the interactive prompt and the menus. Windows Terminal and the classic console on Windows 11 first, Linux second. |
@@ -1368,7 +1368,7 @@ Decided by Rodrigo on 8 November 2026 (the proposal column is what this design f
   its place on a thin bar and `You can change this later with john onboard <step>`; the headings
   of `/tools` and `/sources` carry counts. The gallery of the real screens is
   `docs/delivery/john-cli-v2-screens.html` (`scripts/render_cli_gallery.py`; the pre-polish copy is
-  `john-cli-v2-screens-before.html`). Not built, because each needs data the screens do not read
+  `archive/john-cli-v2-screens-before.html`). Not built, because each needs data the screens do not read
   today (no new reads were added): the `john status` Today and Learning sections and per-source
   counts, the toolbar's next-event countdown, skill provenance dates, citation lines under a
   reply (`Reply` carries none), and the regrouped `/help` (the groups are shared with Telegram).

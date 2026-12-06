@@ -32,7 +32,7 @@ the ledger. You have **a budget of about €100 of tokens**: follow the cost rul
    1. `AGENTS.md` (binding rules; read every line);
    2. `docs/agents/lessons.md`;
    3. `docs/delivery/status.md`, section "Current standing — 28 October 2026";
-   4. `docs/slices/HANDOFF-2026-10-28.md` (what each in-progress branch already contains);
+   4. `docs/archive/HANDOFF-2026-10-28.md` (what each in-progress branch already contains);
    5. the seven briefs in section 4, **including their "Course corrections" and "Details"
       sections, which are binding and override earlier text in the same brief**;
    6. `docs/agents/orchestrator-kickoff.md` and `docs/slices/TEMPLATE.md`;
@@ -304,7 +304,7 @@ versions are listed for his laptop.
 Update these:
 - **`docs/delivery/status.md`:** a new "Current standing" section with the merged slices,
   evidence and an honest percentage per package;
-- **`docs/slices/HANDOFF-2026-10-28.md`:** what is still open;
+- **`docs/archive/HANDOFF-2026-10-28.md`:** what is still open;
 - **PR #4's description**, through `gh pr edit`.
 
 List for Rodrigo, as exact commands:

@@ -4,7 +4,7 @@
 
 | Field | Value |
 |---|---|
-| Package / tasks | Fixes to D3.7 and D4.17a (new-task notices, owner replies), D4.18 (the model voice of notices), D6.3 (outbox, reconciliation), D6 reminder delivery, D11.3 (Telegram holds). Findings F2, F3, F9 and F10 of [deep-review-2026-11-18.md](../delivery/deep-review-2026-11-18.md); audit items #8, #9 and #21 of [audit-2026-11-09.md](../delivery/audit-2026-11-09.md) |
+| Package / tasks | Fixes to D3.7 and D4.17a (new-task notices, owner replies), D4.18 (the model voice of notices), D6.3 (outbox, reconciliation), D6 reminder delivery, D11.3 (Telegram holds). Findings F2, F3, F9 and F10 of [deep-review-2026-11-18.md](../delivery/deep-review-2026-11-18.md); audit items #8, #9 and #21 of [audit-2026-11-09.md](../delivery/archive/audit-2026-11-09.md) |
 | Human owner / reviewer | Rodrigo; three-layer review (blind, edge, acceptance) plus security review (effects path) |
 | Base commit | `2c8dc9d` (`integration/v1.2-memory`) |
 | Branch | `slice/dr1b-delivery-reliability`, cut from `integration/v1.2-memory` and merged back into it |

@@ -6,7 +6,7 @@ app. Everything below the walk-through is the fallback and the reviewer's offlin
 ## The day before
 
 - **Upgrade the database once.** Start `john run` and let it finish its first start: it backs up
-  the database and upgrades it to migration 045. Do not do this for the first time on stage.
+  the database and upgrades it to migration 046. Do not do this for the first time on stage.
 - **Run the live checks once.** Telegram pairing, a real calendar write through an approval, and the
   app (`john app`) on this laptop. Note anything that misbehaves; the replays below are the fallback.
 - **Rehearse with the real timings.** WhatsApp is read every 60 s (`PA_RUN_WHATSAPP_INTERVAL_S`),
