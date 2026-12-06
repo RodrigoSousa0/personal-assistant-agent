@@ -857,6 +857,7 @@ if TYPE_CHECKING:
     from pa.appserver.confirm import ConfirmDeps
     from pa.appserver.devices import Devices
     from pa.appserver.server import LanListener
+    from pa.appserver.setup import SetupDeps
     from pa.ops.awf_wiring import ChannelRef
 
 
@@ -1741,6 +1742,7 @@ class Supervisor:
             )
         self._lan = (lan, devices)
         return create_app(
+            setup=self._setup_deps(secrets),
             deps=deps,
             logins=LoginCodes(login_file(s.data_dir), self._clock),
             terminal_logins=LoginCodes(terminal_login_file(s.data_dir), self._clock),
@@ -1753,6 +1755,26 @@ class Supervisor:
             devices=devices,
             lan=lan,
         )
+
+    def _setup_deps(self, secrets: SecretStore | None) -> SetupDeps:
+        """The app's desktop-only setup routes (AD-40): the CLI's service functions over this
+        supervisor's store, secret store and confirmation desk."""
+        from pa.appserver.setup import setup_deps
+        from pa.ops.app_setup import AppSetup
+        from pa.ops.paths import default_env_path
+
+        s = self._settings
+        ports = AppSetup(
+            settings=s,
+            store=self.store,
+            ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
+            clock=self._clock,
+            secrets=secrets,
+            env_path=default_env_path(),
+            db_path=self._db_path,
+            desk=self._desk,
+        )
+        return setup_deps(ports, self._clock)
 
     def _lan_report(self, detail: str | None) -> None:
         if detail is None:
