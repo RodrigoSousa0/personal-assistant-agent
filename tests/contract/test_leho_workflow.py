@@ -55,10 +55,11 @@ async def test_the_to_do_list_becomes_typed_deadlines_across_the_dst_night(
     assert report.title == "Synthetic lab report" and report.course == "Synthetic Course A"
     assert report.due.start == datetime(2026, 10, 25, 22, 59, tzinfo=UTC)
     assert report.due.zone == "Europe/Brussels" and report.due.uncertain is False
-    assert report.due.start.astimezone(BRUSSELS).date().isoformat() == "2026-10-25"
+    start = report.due.start
+    assert start is not None and start.astimezone(BRUSSELS).date().isoformat() == "2026-10-25"
     # 02:30 after the clocks went back is +01:00: 01:30 UTC, still the 25th in Brussels.
     quiz = by_id["assignment_102"].due.start
-    assert quiz == datetime(2026, 10, 25, 1, 30, tzinfo=UTC)
+    assert quiz is not None and quiz == datetime(2026, 10, 25, 1, 30, tzinfo=UTC)
     assert quiz.astimezone(BRUSSELS).strftime("%d %H:%M %z") == "25 02:30 +0100"
 
 
