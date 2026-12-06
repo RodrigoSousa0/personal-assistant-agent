@@ -239,8 +239,10 @@ ALLOWED_PA = {
     "pa.memory.conversation",
     "pa.memory.digest",
     "pa.memory.evidence",
+    "pa.memory.facts",  # views.py: `FactService.query` only, the current value of a fact slot
     "pa.memory.note_refs",
     "pa.memory.notes",
+    "pa.memory.source_labels",  # views.py: where a note, fact or digest line came from
     "pa.obligations.service",
     "pa.obligations.trail",
     "pa.ops.config",

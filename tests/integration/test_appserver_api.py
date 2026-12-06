@@ -50,13 +50,17 @@ from pa.cli.views import (
     why_to_json,
 )
 from pa.core.canonical import content_hash
-from pa.core.ids import EventId
+from pa.core.ids import EntityId, EventId
 from pa.core.models import (
     AnchorProvenance,
     Connection,
     ConnectionState,
     EventKind,
     EvidenceRef,
+    FactAuthority,
+    FactDelta,
+    FactOperation,
+    FactReceipt,
     LinkIntent,
     ObligationKind,
     ObligationLinkCommand,
@@ -73,11 +77,14 @@ from pa.core.models import (
     normalise_when,
 )
 from pa.db.codec import to_text
+from pa.memory.digest import DigestFields, DigestItem, DigestKind, Relation, write_digest_items
+from pa.memory.facts import FactService
 from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+from pa.memory.source_labels import GONE
 from pa.obligations.preparations import PreparationService
 from pa.ops.config import Settings
 from pa.ops.run_status import RuntimeView
-from pa.skills.registry import SkillRegistry
+from pa.skills.registry import LearningMode, SkillRegistry
 from tests.integration import d6_support as d6
 from tests.integration.d6_support import FAMILY, OWNER, SOURCE_CONN, T0, World, build_world
 
@@ -96,6 +103,10 @@ NONCE_TAIL = NONCE[-4:]
 ROLES = {"triage-v1.3": "triage", "specialist-v2": "specialist"}
 ROUTES = ("me", "status", "today", "tasks", "inbox", "memory", "agents", "sources")
 BASE = f"http://127.0.0.1:{PORT}"
+# The `/memory` key contract the app's fixtures are checked against too (app/src/memory.test.tsx).
+MEMORY_KEYS: dict[str, list[str]] = json.loads(
+    (Path(__file__).parents[2] / "app/src/api/fixtures/memory-keys.json").read_text("utf-8")
+)
 
 
 def owner_chat() -> Any:
@@ -648,16 +659,17 @@ def test_memory_agents_and_sources_have_the_documented_shape(
     rig: Rig, api_client: TestClient
 ) -> None:
     memory = get_json(api_client, "/api/v1/memory")
-    assert set(memory) == {"schema", "notes", "facts", "skills", "conversation_turns"}
+    assert set(memory) == set(MEMORY_KEYS["top"])
+    assert memory["schema"] == 2
     stated = next(n for n in memory["notes"] if n["text"].startswith(MARK["note"]))
     derived = next(n for n in memory["notes"] if n["text"].startswith(MARK["derived"]))
-    assert set(stated) == {"id", "kind", "text", "source", "pinned", "last_used_at", "created_at"}
-    assert (stated["source"], stated["pinned"], stated["kind"]) == ("owner", True, "profile")
-    assert (derived["source"], derived["pinned"]) == ("derived", False)
+    assert set(stated) == set(MEMORY_KEYS["notes"])
+    assert (stated["source"], stated["kind"]) == ("owner", "profile")
+    assert derived["source"] == "derived"
     assert memory["skills"] == [
         {"name": MARK["skill"], "state": "on", "learned_at": memory["skills"][0]["learned_at"]}
     ]
-    assert memory["conversation_turns"] == 0
+    assert set(memory["skills"][0]) == set(MEMORY_KEYS["skills"])
 
     agents = get_json(api_client, "/api/v1/agents")
     assert set(agents) == {"schema", "runs", "roles"}
@@ -691,6 +703,187 @@ def test_memory_agents_and_sources_have_the_documented_shape(
         and by_name["Google Calendar"]["problem"] is None
     )
     assert {s["state"] for s in sources["sources"]} <= {"ok", "paused", "failing", "off"}
+
+
+# --- MEM-REL: the Memory page shows what is stored, with its stored relations --------------------
+
+PLACE = EntityId("ent_place")
+
+
+def add_place(rig: Rig) -> None:
+    with rig.w.store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO entities (owner_id, entity_id, display_name, created_at)"
+            " VALUES (?, ?, 'zqmsubject', ?)",
+            (OWNER, PLACE, to_text(T0)),
+        )
+
+
+def put_fact(
+    rig: Rig,
+    n: int,
+    predicate: str,
+    value: str | None,
+    *,
+    previous: FactReceipt | None = None,
+    revision: int = 0,
+) -> FactReceipt:
+    """A fact on its own recorded message; with `previous` and no value it retracts that fact."""
+    ref = record_event(rig.w, n, f"zqmfactbody {n}")
+    return FactService(rig.w.store, rig.w.clock).apply(
+        d6.ctx(),
+        FactDelta(
+            mutation_key=f"memrel:{n}",
+            subject_id=PLACE,
+            predicate=predicate,
+            operation=FactOperation.ASSERT if value is not None else FactOperation.RETRACT,
+            value=value,
+            effective=TimeWindow(start=T0 - timedelta(days=1), uncertain=False),
+            observed_at=ref.observed_at,
+            evidence=(ref,),
+            authority=FactAuthority.SOURCE,
+            supersedes=(previous.fact_id,) if previous else (),
+            expected_revision=revision,
+        ),
+    )
+
+
+def put_digest(rig: Rig) -> None:
+    ref = record_event(rig.w, 70, "zqmdigestbody Ana is my sister")
+    write_digest_items(
+        rig.w.store,
+        rig.w.clock,
+        owner_chat(),
+        [
+            DigestItem(
+                DigestFields(DigestKind.PERSON, "zqmdigest Ana is a sister", Relation.FAMILY),
+                (ref.source_event_id,),
+            ),
+            DigestItem(
+                DigestFields(DigestKind.PLAN, "zqmdigest dinner", None, "Friday", "Ana"),
+                (ref.source_event_id,),
+                from_owner=True,
+            ),
+        ],
+        window_id="win_memrel",
+    )
+
+
+def test_a_note_with_derivations_carries_its_source_labels_and_one_without_none(
+    rig: Rig, api_client: TestClient
+) -> None:
+    notes = get_json(api_client, "/api/v1/memory")["notes"]
+    stated = next(n for n in notes if n["text"].startswith(MARK["note"]))
+    derived = next(n for n in notes if n["text"].startswith(MARK["derived"]))
+    assert stated["sources"] == []
+    (source,) = derived["sources"]
+    assert set(source) == set(MEMORY_KEYS["source"])
+    assert source["label"] and source["label"] != GONE
+    assert source["at"] is not None and source["at"].endswith("Z")
+
+
+def test_a_superseded_or_retracted_fact_is_never_current(rig: Rig, api_client: TestClient) -> None:
+    add_place(rig)
+    old = put_fact(rig, 60, "location", "zqmold place")
+    put_fact(rig, 61, "location", "zqmnew place", previous=old, revision=old.revision)
+    gone = put_fact(rig, 62, "destination", "zqmretracted")
+    put_fact(rig, 63, "destination", None, previous=gone, revision=gone.revision)
+
+    memory = get_json(api_client, "/api/v1/memory")
+    facts = memory["facts"]
+    text = json.dumps(facts)
+    assert "zqmold" not in text and "zqmretracted" not in text
+    (fact,) = facts
+    assert set(fact) == set(MEMORY_KEYS["facts"])
+    assert (fact["subject"], fact["predicate"], fact["value"]) == (
+        "zqmsubject",
+        "location",
+        "zqmnew place",
+    )
+    assert fact["superseded_count"] == 1 and fact["status"] == "supported"
+    assert fact["valid_from"].startswith("2026-10-23T17:05")
+    assert fact["valid_to"] is None and fact["observed_at"].endswith("Z")
+    (source,) = fact["sources"]
+    assert source["label"] and source["label"] != GONE
+
+
+def test_an_erased_source_removes_the_note(rig: Rig, api_client: TestClient) -> None:
+    with rig.w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE source_events SET retention = 'erased' WHERE owner_id = ? AND event_id = ?",
+            (OWNER, "evt_1"),
+        )
+    texts = [n["text"] for n in get_json(api_client, "/api/v1/memory")["notes"]]
+    assert not any(t.startswith(MARK["derived"]) for t in texts)
+    assert any(t.startswith(MARK["note"]) for t in texts)
+
+
+def test_digest_lines_are_sent_with_kind_relation_sources_and_the_total(
+    rig: Rig, api_client: TestClient
+) -> None:
+    put_digest(rig)
+    memory = get_json(api_client, "/api/v1/memory")
+    assert memory["digest_total"] == 2 == len(memory["digest"])
+    by_kind = {d["kind"]: d for d in memory["digest"]}
+    person, plan = by_kind["person"], by_kind["plan"]
+    assert set(person) == set(MEMORY_KEYS["digest"])
+    assert (person["relation"], person["from_owner"]) == ("family", False)
+    assert (plan["when"], plan["with_whom"], plan["from_owner"]) == ("Friday", "Ana", True)
+    assert person["sources"][0]["label"] and person["recorded_at"].endswith("Z")
+
+
+def test_minimal_replies_hide_note_fact_and_digest_text_and_every_label(rig: Rig) -> None:
+    add_place(rig)
+    put_fact(rig, 60, "location", "zqmvalue")
+    put_digest(rig)
+    client = rig.sign_in()
+    rig.state["minimal"] = True
+    raw = client.get("/api/v1/memory").text
+    memory = json.loads(raw)
+    for marker in ("zqm", "message"):
+        assert marker not in raw, marker
+    assert all(n["text"] is None for n in memory["notes"])
+    assert all(s["label"] is None for n in memory["notes"] for s in n["sources"])
+    (fact,) = memory["facts"]
+    assert fact["subject"] is None and fact["value"] is None
+    assert fact["predicate"] == "location"  # a stored enum, not text
+    assert all(d["text"] is None and d["when"] is None for d in memory["digest"])
+    assert {d["relation"] for d in memory["digest"]} == {"family", None}
+
+
+@pytest.mark.parametrize(
+    ("mode", "shown"),
+    [
+        (None, "off"),
+        (LearningMode.DEVELOPMENT, "on"),
+        (LearningMode.PAUSED, "paused"),
+        (LearningMode.FROZEN, "frozen"),
+    ],
+)
+def test_learning_reads_the_stored_policy(
+    rig: Rig, api_client: TestClient, mode: LearningMode | None, shown: str
+) -> None:
+    if mode is not None:
+        SkillRegistry(rig.w.store, rig.w.clock).set_learning_policy(
+            owner_chat(), mode, auto_activate_non_effect=False
+        )
+    assert get_json(api_client, "/api/v1/memory")["learning"] == shown
+
+
+def test_last_used_is_null_until_a_note_is_really_used(rig: Rig, api_client: TestClient) -> None:
+    notes = get_json(api_client, "/api/v1/memory")["notes"]
+    assert all(n["last_used_at"] is None for n in notes)
+    stated = next(n for n in notes if n["text"].startswith(MARK["note"]))
+    note_id = next(
+        n.note_id
+        for n in OwnerNotes(rig.w.store, rig.w.clock).list(owner_chat())
+        if n.text.startswith(MARK["note"])
+    )
+    rig.w.clock.advance(timedelta(minutes=5))
+    OwnerNotes(rig.w.store, rig.w.clock).touch(owner_chat(), [note_id])
+    after = get_json(api_client, "/api/v1/memory")["notes"]
+    used = next(n for n in after if n["id"] == stated["id"])
+    assert used["last_used_at"] is not None and used["last_used_at"] > used["created_at"]
 
 
 def test_runs_are_capped_at_100_newest_first_and_roles_count_only_today(

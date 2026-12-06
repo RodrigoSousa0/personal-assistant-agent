@@ -38,7 +38,7 @@ const views: {
     name: "Memory",
     hash: "#/memory",
     path: "/memory",
-    empty: ok({ ...memory, notes: [], skills: [], facts: [] }),
+    empty: ok({ ...memory, notes: [], skills: [], facts: [], digest: [], digest_total: 0 }),
     emptyText: "Things you tell John, and things it learns from your messages, appear here.",
   },
   {

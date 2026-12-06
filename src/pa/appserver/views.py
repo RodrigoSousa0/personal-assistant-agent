@@ -10,10 +10,11 @@ cleaned preview the briefing digest and `john inbox` show.
 
 from __future__ import annotations
 
+import sqlite3
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -41,22 +42,32 @@ from pa.cli.views import (
     why_to_json,
 )
 from pa.core.clock import OWNER_TIMEZONE, Clock
-from pa.core.ids import ObligationId
-from pa.core.models import Obligation, PreparedProposal, TrustedContext
+from pa.core.ids import EntityId, ObligationId
+from pa.core.models import (
+    EntityReference,
+    FactQueryResult,
+    Money,
+    Obligation,
+    PreparedProposal,
+    TimeWindow,
+    TrustedContext,
+)
 from pa.core.results import PaError
 from pa.db.codec import from_text, to_text
 from pa.db.store import Store
 from pa.memory.agenda import AgendaReader
-from pa.memory.digest import digest_items
-from pa.memory.evidence import validate_evidence
+from pa.memory.digest import digest_items, digest_total
+from pa.memory.evidence import entity_in, validate_evidence
+from pa.memory.facts import FactService
 from pa.memory.note_refs import short_id
-from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+from pa.memory.notes import Note, NoteKind, NoteSource, OwnerNotes
+from pa.memory.source_labels import SourceLabel, label_sources
 from pa.obligations.service import ObligationService, is_open
 from pa.obligations.trail import build_trail
 from pa.ops.config import ModelProvider, Settings
 from pa.ops.memory_view import MemoryView
 from pa.ops.run_status import RuntimeView
-from pa.skills.registry import SkillRegistry
+from pa.skills.registry import LearningMode, SkillRegistry
 
 __all__ = [
     "ViewDeps",
@@ -493,43 +504,185 @@ def inbox(d: ViewDeps) -> dict[str, object]:
     return inbox_to_json(view)
 
 
+_LEARNING = {
+    LearningMode.DEVELOPMENT: "on",
+    LearningMode.PAUSED: "paused",
+    LearningMode.FROZEN: "frozen",
+}
+MAX_FACT_SLOTS = 200
+
+
+def _origins(labels: Sequence[SourceLabel], hidden: bool) -> list[dict[str, object]]:
+    """Where an item came from: each source's code-written label and its date. A gone source keeps
+    its fixed phrase and no date. Under minimal replies the label is not sent."""
+    return [
+        {
+            "label": None if hidden else s.phrase,
+            "at": None if s.at is None or not s.live else _utc_text(s.at),
+        }
+        for s in labels
+    ]
+
+
+def _last_used(note: Note) -> str | None:
+    """`last_used_at` is stamped on save and on update, so only a later stamp is a real use."""
+    if note.last_used_at in (note.created_at, note.updated_at):
+        return None
+    return _utc_text(note.last_used_at)
+
+
+def _day_or_instant(moment: datetime | None, day: date | None) -> str | None:
+    if moment is not None:
+        return _utc_text(moment)
+    return None if day is None else day.isoformat()
+
+
+def _fact_value(value: object, names: Mapping[str, str]) -> str | None:
+    """The value as language-neutral text: a name, an amount, a window's label or dates."""
+    if isinstance(value, str):
+        return clean_line(value, MAX_NOTE)
+    if isinstance(value, Money):
+        # shortcut: two decimals for every currency, upgrade when a zero-decimal one is stored.
+        return f"{value.currency} {value.amount_minor // 100}.{value.amount_minor % 100:02d}"
+    if isinstance(value, EntityReference):
+        return names.get(value.entity_id)
+    if isinstance(value, TimeWindow):
+        if value.label:
+            return clean_line(value.label, 80)
+        ends = (
+            _day_or_instant(value.start, value.start_day),
+            _day_or_instant(value.end, value.end_day),
+        )
+        return " / ".join(e for e in ends if e) or None
+    return None
+
+
+def _facts(d: ViewDeps, hidden: bool) -> list[dict[str, object]]:
+    """The facts John holds now: each slot read through `FactService.query` at this instant, so
+    retracted, erased, superseded and out-of-window facts never show as current."""
+    now = d.clock.now()
+    with d.store.db.reader() as conn:
+        slots = conn.execute(
+            "SELECT f.subject_id, f.predicate, e.display_name,"
+            " (SELECT COUNT(DISTINCT s.target_fact_id) FROM fact_supersessions s"
+            "  JOIN fact_changes c ON c.owner_id = s.owner_id AND c.fact_id = s.fact_id"
+            "  WHERE s.owner_id = f.owner_id AND c.subject_id = f.subject_id"
+            "  AND c.predicate = f.predicate) AS superseded"
+            " FROM fact_slots f JOIN entities e ON e.owner_id = f.owner_id"
+            " AND e.entity_id = f.subject_id WHERE f.owner_id = ?"
+            # shortcut: the newest 200 slots only, upgrade with paging when an owner holds more.
+            " ORDER BY f.updated_at DESC, f.predicate LIMIT ?",
+            (d.ctx.owner_id, MAX_FACT_SLOTS),
+        ).fetchall()
+    service = FactService(d.store, d.clock)
+    found: list[tuple[sqlite3.Row, FactQueryResult]] = []
+    for slot in slots:
+        try:
+            result = service.query(
+                d.ctx, EntityId(slot["subject_id"]), slot["predicate"], valid_at=now, known_at=now
+            )
+        except PaError:
+            continue  # a slot over its read budget is left out, never half shown
+        if result.assertions:
+            found.append((slot, result))
+    targets = {
+        a.value.entity_id
+        for _, r in found
+        for a in r.assertions
+        if isinstance(a.value, EntityReference)
+    }
+    names: dict[str, str] = {}
+    if targets:
+        with d.store.db.reader() as conn:
+            for target in targets:
+                entity = entity_in(conn, d.ctx, target)
+                if entity is not None:
+                    names[target] = entity.display_name
+    refs = {
+        f"event:{e.source_event_id}" for _, r in found for a in r.assertions for e in a.evidence
+    }
+    labels = label_sources(d.store, d.ctx, refs)
+    out: list[dict[str, object]] = []
+    for slot, result in found:
+        for a in result.assertions:
+            window = a.effective
+            out.append(
+                {
+                    "id": short_id(a.fact_id),
+                    "subject": _text(slot["display_name"], 100, hidden),
+                    "predicate": a.predicate,
+                    "value": None if hidden else _fact_value(a.value, names),
+                    "valid_from": _day_or_instant(window.start, window.start_day),
+                    "valid_to": _day_or_instant(window.end, window.end_day),
+                    "valid_label": _text(window.label, 80, hidden),
+                    "status": result.status.value,
+                    "authority": a.authority.value,
+                    "observed_at": _utc_text(a.observed_at),
+                    "sources": _origins(
+                        [labels[f"event:{e.source_event_id}"] for e in a.evidence], hidden
+                    ),
+                    "superseded_count": int(slot["superseded"]),
+                }
+            )
+    return out
+
+
 def memory(d: ViewDeps) -> dict[str, object]:
+    """Everything John keeps, as stored: notes with their sources, the current temporal facts,
+    the chat-digest lines and the skills. Kinds, relations and predicates are sent as their
+    stored values; the app words them."""
     hidden = d.minimal()
     notes = [
         {
             "id": short_id(e.note.note_id),
             "kind": e.note.kind.value,
             "text": _text(e.note.text, MAX_NOTE, hidden),
+            # Kept by the owner (never evicted) or managed by John: one stored bit, which pin
+            # and unpin flip.
             "source": "owner" if e.note.source is NoteSource.OWNER_STATED else "derived",
-            "pinned": e.note.source is NoteSource.OWNER_STATED,
-            "last_used_at": _utc_text(e.note.last_used_at),
+            "last_used_at": _last_used(e.note),
             "created_at": _utc_text(e.note.created_at),
+            "updated_at": _utc_text(e.note.updated_at),
+            "sources": _origins(e.sources, hidden),
         }
         for e in MemoryView(d.store, d.clock).entries(d.ctx)
     ]
-    kinds = Counter(i.kind.value for i in digest_items(d.store, d.ctx, limit=500))
-    facts = [
-        {"label": kind.replace("_", " ").capitalize(), "count": count}
-        for kind, count in sorted(kinds.items())
+    items = digest_items(d.store, d.ctx, limit=500)
+    digest_labels = label_sources(
+        d.store, d.ctx, {f"event:{event}" for i in items for event in i.derived_from}
+    )
+    digest = [
+        {
+            "id": short_id(i.note_id),
+            "kind": i.kind.value,
+            "text": _text(i.text, MAX_NOTE, hidden),
+            "relation": None if i.relation is None else i.relation.value,
+            "when": _text(i.when, 60, hidden),
+            "with_whom": _text(i.with_whom, 60, hidden),
+            "from_owner": i.from_owner,
+            "recorded_at": _utc_text(i.recorded_at),
+            "sources": _origins([digest_labels[f"event:{e}"] for e in i.derived_from], hidden),
+        }
+        for i in items
     ]
+    registry = SkillRegistry(d.store, d.clock)
     skills = [
         {
             "name": _text(s.name, 80, hidden),
             "state": "off" if s.disabled_at is not None else "on",
             "learned_at": _utc_text(s.created_at),
         }
-        for s in SkillRegistry(d.store, d.clock).chat_skills(d.ctx)
+        for s in registry.chat_skills(d.ctx)
     ]
-    with d.store.db.reader() as conn:
-        turns = conn.execute(
-            "SELECT COUNT(*) FROM conversation_turns WHERE owner_id = ?", (d.ctx.owner_id,)
-        ).fetchone()[0]
+    policy = registry.learning_policy(d.ctx)
     return {
-        "schema": 1,
+        "schema": 2,
         "notes": notes,
-        "facts": facts,
+        "facts": _facts(d, hidden),
+        "digest": digest,
+        "digest_total": digest_total(d.store, d.ctx),
         "skills": skills,
-        "conversation_turns": int(turns),
+        "learning": "off" if policy is None else _LEARNING[policy.mode],
     }
 
 

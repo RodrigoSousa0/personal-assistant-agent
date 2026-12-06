@@ -2026,21 +2026,32 @@
     stroke-width: 1.5;
   }
 
-  /* Three marks only: filled (you told John), hollow (John noticed: notes, facts and skills alike), pinned. */
+  /* Filled: kept by you. Hollow: John manages it (notes, chat lines, facts and skills alike). */
   .jc-map__node[data-source="derived"] .jc-map__dot,
+  .jc-map__node[data-kind="digest"] .jc-map__dot,
   .jc-map__node[data-kind="skill"] .jc-map__dot,
   .jc-map__node[data-kind="fact"] .jc-map__dot {
     fill: var(--surface);
   }
 
-  .jc-map__hub .jc-map__dot {
-    fill: var(--surface-raised);
-    stroke: var(--line-strong);
+  /* What a stored link points at: a source, a relation or person, a fact's subject. */
+  .jc-map__target .jc-map__dot {
+    fill: color-mix(in srgb, var(--accent) 18%, var(--surface));
+    stroke: var(--accent);
   }
 
-  .jc-map__centre .jc-map__dot {
-    fill: var(--accent);
-    stroke: var(--accent);
+  /* A group is a way of sorting, never a link: a faint dashed arc and a muted name. */
+  .jc-map__group {
+    fill: none;
+    stroke: var(--line-strong);
+    stroke-opacity: 0.5;
+    stroke-dasharray: 3 5;
+    stroke-width: 1.5;
+  }
+
+  .jc-map__group-label {
+    font: 500 12px "Geist Sans", var(--font-text);
+    fill: var(--ink-muted);
   }
 
   /* A halo in the surface colour keeps a label readable where an edge passes under it. */
@@ -2054,21 +2065,9 @@
     stroke-linejoin: round;
   }
 
-  .jc-map__hub .jc-map__label,
-  .jc-map__centre .jc-map__label {
-    font-size: 12px;
+  .jc-map__target .jc-map__label {
     font-weight: 500;
     fill: var(--ink);
-  }
-
-  .jc-map__centre .jc-map__label {
-    fill: var(--on-accent);
-    font-weight: 600;
-    stroke: none;
-  }
-
-  .jc-map__pin {
-    fill: var(--warning);
   }
 
   .jc-map__focus {

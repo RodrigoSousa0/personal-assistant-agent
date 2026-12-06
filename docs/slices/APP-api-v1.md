@@ -215,19 +215,40 @@ waiting, with preview, expiry and whether an approve line exists. Never the line
 
 ### `GET /api/v1/memory`
 
+Schema 2 (MEM-REL). Keys are pinned for both sides by `app/src/api/fixtures/memory-keys.json`.
+
 ```json
-{"schema": 1,
- "notes": [{"id": "n3", "kind": "profile", "text": "Lives in Kortrijk", "source": "owner", "pinned": true, "last_used_at": "2026-11-24T07:58:00Z", "created_at": "2026-11-02T10:11:00Z"}],
- "facts": [{"label": "Travel preferences", "count": 3}],
+{"schema": 2,
+ "notes": [{"id": "n3", "kind": "profile", "text": "Lives in Kortrijk", "source": "owner",
+            "last_used_at": null, "created_at": "2026-11-02T10:11:00Z", "updated_at": "2026-11-02T10:11:00Z",
+            "sources": [{"label": "your message in the app", "at": "2026-11-02T10:10:40Z"}]}],
+ "facts": [{"id": "f1", "subject": "Owner", "predicate": "location", "value": "Ghent",
+            "valid_from": "2026-11-02T10:11:00Z", "valid_to": null, "valid_label": null,
+            "status": "supported", "authority": "owner", "observed_at": "2026-11-02T10:10:40Z",
+            "sources": [{"label": "your WhatsApp message", "at": "2026-11-02T10:10:40Z"}],
+            "superseded_count": 1}],
+ "digest": [{"id": "d1", "kind": "person", "text": "Ana is a sister", "relation": "family",
+             "when": null, "with_whom": null, "from_owner": false, "recorded_at": "2026-11-03T18:00:00Z",
+             "sources": [{"label": "a contact's WhatsApp message", "at": "2026-11-03T17:58:00Z"}]}],
+ "digest_total": 1,
  "skills": [{"name": "trip-preps", "state": "on", "learned_at": "2026-11-12T09:00:00Z"}],
- "conversation_turns": 214}
+ "learning": "on"}
 ```
 
-- The data comes from the D11.12 memory view (`pa.ops.memory_view`): the same entries, the same
-  short IDs and the same rules on what is shown.
-- `source` is `"owner"` when the owner stated the note and `"derived"` when John wrote it from a
-  message.
-- `facts` are counts by a code label. Fact values are not listed in version 1.
+- The notes come from the D11.12 memory view (`pa.ops.memory_view`): the same entries, the same
+  short IDs, the same source labels (`pa.memory.source_labels`) and the same rules on what is shown.
+- `source` is the one stored bit that pin and unpin flip: `"owner"` (kept, never evicted) or
+  `"derived"` (John manages it). There is no separate `pinned`.
+- `last_used_at` is `null` until the note was used after it was saved or last changed.
+- `facts` are the current temporal facts: each fact slot read through `FactService.query` at the
+  request's instant, so a retracted, erased, superseded or out-of-window fact is never current.
+  `valid_from` and `valid_to` are an instant or a date (`YYYY-MM-DD`). `superseded_count` counts the
+  earlier values of the slot that were replaced or retracted. At most 200 slots, newest first.
+- `digest` holds at most 500 chat-digest lines, newest first; `digest_total` says how many are
+  stored. `kind` (`person`, `preference`, `plan`, `owner_fact`) and `relation` (a closed set) are
+  stored values; the app words them.
+- `learning` is the skill-learning policy: `off` (no policy, fail closed), `on`, `paused` or `frozen`.
+- Under minimal replies every text, label, subject and value is `null`; enums and dates stay.
 
 ### `GET /api/v1/agents`
 

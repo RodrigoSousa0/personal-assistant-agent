@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
 import { answers, memory } from "@/api/fixtures"
+import keys from "@/api/fixtures/memory-keys.json"
 import { ALL, mockApi, ok, posts, renderApp, showMemoryList, withFeatures } from "@/test/helpers"
 
 // Acceptance 16: Memory with Forget, Pin and Unpin through the router, and no export.
@@ -28,7 +29,7 @@ describe("Memory", () => {
     fireEvent.click(button)
     expect(button).toHaveAttribute("aria-expanded", "true")
     const items = within(screen.getByRole("menu")).getAllByRole("menuitem")
-    expect(items.map((i) => i.textContent)).toEqual(["Unpin", "Forget…"]) // pinned note: Unpin
+    expect(items.map((i) => i.textContent)).toEqual(["Let John manage", "Forget…"]) // a kept note
     expect(items[0]).toHaveFocus()
   })
 
@@ -41,7 +42,7 @@ describe("Memory", () => {
     fireEvent.keyDown(button, { key: "ArrowDown" })
     const menu = screen.getByRole("menu")
     const [first, second] = within(menu).getAllByRole("menuitem")
-    expect(first).toHaveTextContent("Pin")
+    expect(first).toHaveTextContent("Keep")
     await waitFor(() => expect(first).toHaveFocus())
     fireEvent.keyDown(menu, { key: "ArrowDown" })
     expect(second).toHaveFocus()
@@ -88,15 +89,15 @@ describe("Memory", () => {
     expect(menuButton("Lives in Kortrijk")).toBeInTheDocument()
   })
 
-  test("Pin and Unpin send their commands", async () => {
+  test("Keep and Let John manage send pin and unpin", async () => {
     const { calls } = mockApi(COMMANDS)
     renderApp("#/memory")
     await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
-    pick("Lives in Kortrijk", "Unpin")
+    pick("Lives in Kortrijk", "Let John manage")
     await waitFor(() => expect(posts(calls)).toHaveLength(1))
     await waitFor(() => expect(menuButton("Prefers morning flights")).toBeEnabled())
-    pick("Prefers morning flights", "Pin")
+    pick("Prefers morning flights", "Keep")
     await waitFor(() => expect(posts(calls)).toHaveLength(2))
     expect(posts(calls).map((c) => (c.body as { text: string }).text)).toEqual([
       "/memory unpin n3",
@@ -146,17 +147,79 @@ describe("Memory", () => {
     expect(screen.getByText("Do this on the computer.")).toBeInTheDocument()
   })
 
-  test("shows sections, provenance, pin marks and the message count", async () => {
+  test("Where this came from opens each item's sources, dates, window and earlier values", async () => {
     mockApi()
     renderApp("#/memory")
     await showMemoryList()
-    const headings = (await screen.findAllByRole("heading", { level: 2 })).map((h) => h.textContent)
-    expect(headings).toEqual(["About you", "Things to remember", "Skills John learned", "Also remembered"])
-    expect(screen.getAllByText("You said").length).toBe(2)
-    expect(screen.getAllByText("John noted").length).toBe(2)
-    expect(screen.getByText("Pinned")).toBeInTheDocument()
-    expect(screen.queryByText(/messages in this chat/)).toBeNull()
-    expect(memory.notes.length).toBeGreaterThan(0)
+    // A note with two sources, one of them gone.
+    const note = cardOf("Mum's birthday is on 3 January")
+    const open = within(note).getByRole("button", { name: "Where this came from" })
+    expect(open).toHaveAttribute("aria-expanded", "false")
+    expect(within(note).queryByTestId("item-origin")).toBeNull()
+    fireEvent.click(open)
+    expect(open).toHaveAttribute("aria-expanded", "true")
+    const origin = within(note).getByTestId("item-origin")
+    expect(origin.id).toBe(open.getAttribute("aria-controls"))
+    const lines = within(origin).getAllByRole("listitem").map((li) => li.textContent)
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toMatch(/^your WhatsApp message, /)
+    expect(lines[1]).toBe("a source that is gone")
+    expect(within(origin).getByText("Not used yet")).toBeInTheDocument()
+    // A note the owner said directly has no source, and says so.
+    const stated = cardOf("Lives in Kortrijk")
+    fireEvent.click(within(stated).getByRole("button", { name: "Where this came from" }))
+    expect(within(stated).getByText(/No source message is kept/)).toBeInTheDocument()
+    // A fact: its window and how many values it replaced.
+    const fact = screen.getByText("Location: Kortrijk").closest("[data-testid=fact]") as HTMLElement
+    fireEvent.click(within(fact).getByRole("button", { name: "Where this came from" }))
+    expect(within(fact).getByText(/^from /)).toBeInTheDocument()
+    expect(within(fact).getByText("Replaced 1 earlier value")).toBeInTheDocument()
+    expect(within(fact).getByText(/^your message in the app, /)).toBeInTheDocument()
+    // A chat line: its kind, relation, and whose message it came from.
+    const line = screen.getByText("Lotte is a colleague from the lab").closest("[data-testid=digest]") as HTMLElement
+    expect(within(line).getByText("Person")).toBeInTheDocument()
+    expect(within(line).getByText("Colleague")).toBeInTheDocument()
+    fireEvent.click(within(line).getByRole("button", { name: "Where this came from" }))
+    expect(within(line).getByText("From a chat")).toBeInTheDocument()
+  })
+
+  test("the summary counts each note once: kept plus managed is the note count", async () => {
+    mockApi()
+    renderApp("#/memory")
+    await showMemoryList()
+    const panel = await screen.findByTestId("memory-summary")
+    const value = (term: string) => within(panel).getByText(term).nextElementSibling?.textContent
+    const kept = memory.notes.filter((n) => n.source === "owner").length
+    expect(value("Notes")).toBe(String(memory.notes.length))
+    expect(value("Kept by you")).toBe(String(kept))
+    expect(value("John manages")).toBe(String(memory.notes.length - kept))
+    expect(Number(value("Kept by you")) + Number(value("John manages"))).toBe(memory.notes.length)
+    expect(value("Lines from chats")).toBe(String(memory.digest_total))
+    expect(panel.textContent).not.toMatch(/Pinned|messages John read|noticed/)
+  })
+
+  test("a capped digest says how many lines are stored", async () => {
+    mockApi({ "/memory": ok({ ...memory, digest_total: 640 }) })
+    renderApp("#/memory")
+    await showMemoryList()
+    expect(await screen.findByText(`Showing the newest ${memory.digest.length} of 640.`)).toBeInTheDocument()
+  })
+
+  test("the fixture has exactly the keys the server sends (memory-keys.json, pinned by pytest too)", () => {
+    const sorted = (o: object) => Object.keys(o).sort()
+    expect(sorted(memory)).toEqual([...keys.top].sort())
+    const sets: [object[], string[]][] = [
+      [memory.notes, keys.notes],
+      [memory.facts, keys.facts],
+      [memory.digest, keys.digest],
+      [memory.skills, keys.skills],
+      [[...memory.notes, ...memory.facts, ...memory.digest].flatMap((i) => i.sources), keys.source],
+    ]
+    for (const [items, want] of sets) {
+      expect(items.length).toBeGreaterThan(0)
+      for (const item of items) expect(sorted(item)).toEqual([...want].sort())
+    }
+    expect(memory.schema).toBe(2)
   })
 
   test("search filters on the client and offers to clear", async () => {
@@ -173,5 +236,22 @@ describe("Memory", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }))
     expect(screen.getByText("Prefers morning flights")).toBeInTheDocument()
     expect(calls.filter((c) => c.path === "/memory").length).toBe(before)
+  })
+
+  test("the timeline has a row per note, chat line, fact and skill, and a used tick only where a note was used", async () => {
+    mockApi()
+    renderApp("#/memory")
+    const group = await screen.findByRole("group", { name: "View" })
+    fireEvent.click(within(group).getByRole("button", { name: "Timeline" }))
+    const tl = await screen.findByTestId("memory-timeline")
+    const rows = [...tl.querySelectorAll("[data-row]")].map((r) => r.getAttribute("data-row"))
+    expect(rows).toHaveLength(memory.notes.length + memory.digest.length + memory.facts.length + memory.skills.length)
+    expect(rows.filter((r) => r?.startsWith("d-"))).toHaveLength(memory.digest.length)
+    expect(rows.filter((r) => r?.startsWith("f-"))).toHaveLength(memory.facts.length)
+    const used = memory.notes.filter((n) => n.last_used_at !== null).map((n) => `n-${n.id}`)
+    const ticked = [...tl.querySelectorAll("[data-row]")].filter((r) => r.querySelector("[data-used]")).map((r) => r.getAttribute("data-row"))
+    expect(ticked.sort()).toEqual(used.sort())
+    // Facts with a dated window draw it.
+    expect(tl.querySelectorAll("[data-row^='f-'] [data-valid]")).toHaveLength(memory.facts.filter((f) => f.valid_from !== null).length)
   })
 })

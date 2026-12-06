@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
-import { answers, confirmations, me } from "@/api/fixtures"
+import { answers, confirmations, me, memory } from "@/api/fixtures"
 import { connectionChoices, toolLine, tryLine } from "@/api/toolLines"
 import { ALL, mockApi, ok, posts, renderApp, withFeatures, type Overrides } from "@/test/helpers"
 
@@ -98,6 +98,22 @@ describe("the Tools screen", () => {
     expect(text(calls)).toEqual(["/skills disable trip-preps", "/skills enable bill-reminders"])
     // The switch is the server's state: a click asks, it never flips before /memory says so.
     expect(trip).toHaveAttribute("aria-checked", "true")
+  })
+
+  test.each([
+    ["off", "false", false],
+    ["paused", "false", false],
+    ["frozen", "false", true],
+    ["on", "true", false],
+  ] as const)("the learning switch reads the stored policy from /memory: %s", async (learning, checked, disabled) => {
+    api({ "/memory": ok({ ...memory, learning }) })
+    await tools()
+    const sw = within(section("Things John learned to do")).getByRole("switch", { name: "Learn new routines" })
+    expect(sw).toHaveAttribute("aria-checked", checked)
+    if (disabled) {
+      expect(sw).toBeDisabled()
+      expect(sw).toHaveAccessibleDescription(/Learning is frozen/)
+    } else expect(sw).toBeEnabled()
   })
 
   test("learning is one switch: it starts on, turning it off runs and moves it, turning it on again is held", async () => {
