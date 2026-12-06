@@ -26,6 +26,9 @@ from pa.workflows.model import (
     GotoStep,
     Locator,
     LocatorKind,
+    Postcondition,
+    PostconditionKind,
+    WaitForStep,
     Workflow,
     WorkflowState,
 )
@@ -33,9 +36,12 @@ from pa.workflows.store import StoredWorkflow, WorkflowStore
 
 __all__ = [
     "BUNDLED_FLIGHTS_ID",
+    "COURSE_DEADLINES",
     "approve_bundled_flights",
     "bundled_flights_workflow",
+    "bundled_leho_workflow",
     "is_bundled",
+    "seed_and_approve",
     "seed_bundled_flights",
 ]
 
@@ -139,3 +145,81 @@ def approve_bundled_flights(workflows: WorkflowStore, ctx: TrustedContext) -> bo
         expected_hash=stored.payload_hash,
     )
     return True
+
+
+# --- course deadlines (AD-42) -----------------------------------------------------------------
+
+COURSE_DEADLINES = "course_deadlines"
+LEHO_START_PATH = "/"
+
+
+def _role(role: str, name: str) -> Locator:
+    return Locator(kind=LocatorKind.ROLE, value=role, name=name)
+
+
+def _text(value: str) -> Locator:
+    return Locator(kind=LocatorKind.TEXT, value=value)
+
+
+def bundled_leho_workflow(
+    workflow_id: str, host: str, asset_hosts: tuple[str, ...] = ()
+) -> Workflow:
+    """The course-deadline read for a Canvas-style site such as Leho, on the host the owner types.
+
+    The start page's "To Do" list is the source. Locators go roles and text first, then test ids
+    and CSS written for Canvas's sidebar list, so a cosmetic change still finds the list and a
+    real change stops the read as `layout_changed` instead of guessing. The due is read from the
+    element's `datetime` attribute only; text such as "Due Friday" is never turned into a date.
+    No typed value leaves the machine and no step types, picks or submits (read-only)."""
+    heading = (
+        _role("heading", "To Do"),
+        _testid("todo-list-header"),
+        _text("To Do"),
+        _css(".todo-list-header"),
+    )
+    fields = (
+        _bind("item_id", attribute="data-item-id", on_container=True),
+        _bind("title", _testid("todo-title"), _css(".todo-details__title")),
+        _bind("due", _testid("todo-due"), _css("time"), attribute="datetime"),
+        _bind("course", _testid("todo-course"), _css(".todo-details__context")),
+    )
+    return Workflow(
+        workflow_id=workflow_id,
+        version=1,
+        task_family=COURSE_DEADLINES,
+        site_key=workflow_id,
+        approved_hosts=(host, *asset_hosts),
+        approved_path_templates=(LEHO_START_PATH,),
+        output_record="LehoItem",
+        steps=(
+            GotoStep(host=host, path_template=LEHO_START_PATH),
+            WaitForStep(
+                postcondition=Postcondition(kind=PostconditionKind.VISIBLE, locators=heading)
+            ),
+            ExtractListStep(
+                container_locators=(_testid("planner-item"), _css("ul.to-do-list > li")),
+                fields=fields,
+                record_type="LehoItem",
+            ),
+        ),
+    )
+
+
+def seed_and_approve(
+    workflows: WorkflowStore, ctx: TrustedContext, definition: Workflow
+) -> StoredWorkflow:
+    """Store `definition` as a candidate and approve exactly it, under the owner's own channel.
+
+    Called only after the owner confirmed the site (the app's card, or fixture mode's stand-in
+    for it). An already approved identical version is returned as it is; any other stored
+    version under the same id is a different procedure and is refused."""
+    stored = workflows.get(ctx, definition.workflow_id, definition.version)
+    if stored is None:
+        stored = workflows.save_candidate(ctx, definition)
+    if stored.payload_hash != payload_hash(definition):
+        raise PaError(ErrorCategory.STALE_REVISION, "another workflow already has that id")
+    if stored.state is WorkflowState.APPROVED:
+        return stored
+    return workflows.approve(
+        ctx, definition.workflow_id, definition.version, expected_hash=stored.payload_hash
+    )
