@@ -1772,6 +1772,33 @@
     height: calc(100dvh - 108px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
 
+  /* A phone on its side is ~410px tall, and the page header sits inside the chat column: a
+     fixed height left the thread 0px and the composer under the tab bar (real-phone test,
+     landscape). There the page scrolls instead, and the thread keeps a readable height. */
+  @media (max-height: 500px) {
+    [data-layout="phone"] .john-chat-main {
+      min-height: 0;
+      height: auto;
+    }
+
+    /* !important: the thread's `flex-1 min-h-0` utilities sit in a later layer than this one. */
+    [data-layout="phone"] .john-chat [role="log"] {
+      flex: none !important;
+      height: 45dvh;
+    }
+
+    [data-layout="phone"] .john-chat {
+      flex: none;
+    }
+  }
+
+  /* "Enter sends · Shift Enter adds a line" means nothing on a touch keyboard. */
+  @media (hover: none) {
+    .jc-composer__bar .hy-meta {
+      display: none;
+    }
+  }
+
   .john-chat {
     flex: 1 1 0;
     min-height: 0;

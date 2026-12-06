@@ -370,6 +370,11 @@ export function ChatScreen() {
                 disabled={!on || chat.sending || text.trim() === ""}
                 aria-describedby={on ? undefined : note}
                 aria-label={t("send")}
+                // Keep focus in the box on a touch press: a blur closes the phone keyboard, the
+                // page grows, the button moves away from the finger and the tap is lost.
+                onPointerDown={(event) => {
+                  if (event.pointerType !== "mouse") event.preventDefault()
+                }}
               >
                 <ArrowUp aria-hidden="true" />
               </button>
