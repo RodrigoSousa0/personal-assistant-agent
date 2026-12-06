@@ -598,6 +598,8 @@ describe("the contract's fields", () => {
     expect(notes[0]).toHaveTextContent("Same message as another task")
     const hrefs = notes.map((n) => n.getAttribute("href")).sort()
     expect(hrefs).toEqual(["#/tasks/obl_den01", "#/tasks/obl_grp01"])
+    // The title's ::after covers the whole row; only a positioned link stays above it and clickable.
+    for (const note of notes) expect(note).toHaveClass("relative")
   })
 
   test("a server without the field shows no note", async () => {
