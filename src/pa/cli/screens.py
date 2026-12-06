@@ -391,6 +391,23 @@ def _state_cell(state: str) -> Text:
     return t((word, Role.WARN)) if state in voice.TASK_STATE_WARN else t(word)
 
 
+def _duplicate_hints(ui: Ui, items: Sequence[TaskItem], ids: Sequence[str]) -> None:
+    """After a list, one line per task that cites a message another open task cites. The only
+    action offered is the existing `/dismiss`, on the newest task of the group."""
+    for item in items:
+        if item.newest_duplicate is None:
+            continue
+        taken = [*ids, *item.same_source_as]
+        others = ", ".join(short_id(o, taken) for o in item.same_source_as)
+        ui.line(
+            ui.copy_line(
+                f"{short_id(item.obligation_id, taken)}: Same message as {others}:"
+                f" if it is a duplicate, `/dismiss {short_id(item.newest_duplicate, taken)}`"
+            ),
+            indent=2,
+        )
+
+
 def draw_tasks(ui: Ui, view: TasksView) -> None:
     now = view.now
     ids = [task.obligation_id for task in (*view.open, *view.proposed)]
@@ -404,6 +421,7 @@ def draw_tasks(ui: Ui, view: TasksView) -> None:
         _task_list(ui, view.open, shown, now, with_state=True, hidden=title)
         if view.more_open:
             ui.line(ui.copy_line(_more_line(view.more_open, explain=True)), indent=2)
+        _duplicate_hints(ui, view.open, ids)
     else:
         ui.line("No open tasks yet.")
     if view.proposed:
@@ -416,6 +434,7 @@ def draw_tasks(ui: Ui, view: TasksView) -> None:
                 ui.copy_line(_more_line(view.more_proposed, explain=not view.more_open)),
                 indent=2,
             )
+        _duplicate_hints(ui, view.proposed, ids)
         first = shown[view.proposed[0].obligation_id]
         ui.blank()
         ui.action_line("Keep it", f"`/accept {first}`", label_width=10)
@@ -496,6 +515,15 @@ def _task_list(
     ui.table(columns, rows)
 
 
+_CLOSES_WHEN = {
+    "booking_confirmation": "a booking confirmation arrives",
+    "payment_match": "a payment matches",
+    "calendar_readback": "the calendar shows it",
+    "submission_receipt": "a submission receipt arrives",
+    "owner_verified": "you say it is done",
+}
+
+
 def draw_why(ui: Ui, view: WhyView, now: datetime) -> None:
     ui.line(
         t(
@@ -535,6 +563,8 @@ def draw_why(ui: Ui, view: WhyView, now: datetime) -> None:
     ]
     if view.steps_total:
         rows.insert(3, ("Steps", t(f"{view.steps_done}/{view.steps_total}")))
+    if view.awaiting is not None:  # code's words for the closure predicate, never source text
+        rows.insert(0, ("Closes when", t(_CLOSES_WHEN.get(view.awaiting, view.awaiting))))
     column = max(len(label) for label, _ in rows) + 1
     for label, value in rows:
         ui.line(t((label.ljust(column), Role.MUTED), " ", value), indent=2, hang=2 + column + 1)

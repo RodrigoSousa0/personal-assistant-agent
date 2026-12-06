@@ -336,6 +336,7 @@ def tasks(d: ViewDeps) -> dict[str, object]:
                 "due_uncertain": item.uncertain,
                 "prepared": (found.obligation_id, found.revision) in prepared,
                 "updated_at": _utc_text(found.updated_at),
+                "same_source_as": list(item.same_source_as),
             }
         )
     return {"schema": 1, "tasks": entries, "counts": counts}
