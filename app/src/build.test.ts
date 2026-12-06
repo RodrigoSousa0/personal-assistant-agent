@@ -90,11 +90,11 @@ describe("the built app", () => {
     }
   })
 
-  test("POST and DELETE appear only in api/client.ts and api/harness.ts, and only to paths the contract lists", () => {
+  test("POST and DELETE appear only in api/client.ts, api/harness.ts and api/setup.ts, and only to paths the contract lists", () => {
     const sources = appSources()
     const writes = /method:\s*"(POST|DELETE|PUT|PATCH)"/
     const writers = sources.filter((f) => writes.test(readFileSync(f, "utf8")))
-    expect(writers.map(shortName).sort()).toEqual(["api/client.ts", "api/harness.ts"])
+    expect(writers.map(shortName).sort()).toEqual(["api/client.ts", "api/harness.ts", "api/setup.ts"])
     // The path of each write, with every id written as {id}.
     const found = new Set<string>()
     const call = /api<[^>]*>\(\s*([`"])([^`"]*)\1\s*,\s*\{\s*method:\s*"(POST|DELETE)"/g
@@ -119,6 +119,35 @@ describe("the built app", () => {
         "POST /approvals/{id}/deny",
         "POST /confirmations/{id}",
         "POST /confirmations/{id}/code",
+        // api/setup.ts's one `post()` helper; the setup paths behind it are listed below.
+        "POST /setup{id}",
+      ].sort(),
+    )
+    // APP-7 (docs/slices/APP-7-setup-contract.md, plus the restart Rodrigo asked for): every setup
+    // write goes through `post()` in api/setup.ts, to one of these paths.
+    const setupFile = writers.find((f) => shortName(f) === "api/setup.ts") ?? ""
+    const setupPaths = new Set<string>()
+    for (const match of readFileSync(setupFile, "utf8").matchAll(/post<[^>]*>\(\s*([`"])([^`"]*)\1/g)) {
+      setupPaths.add((match[2] ?? "").replace(/\$\{[^}]*\}\)?\}?/g, "{id}"))
+    }
+    expect([...setupPaths].sort()).toEqual(
+      [
+        "/doctor",
+        "/google/client",
+        "/google/consent",
+        "/whatsapp/pair",
+        "/whatsapp/chats/{id}",
+        "/telegram/pairing/{id}",
+        "/secrets/{id}",
+        "/mcp",
+        "/settings",
+        "/restart",
+        "/sources/recheck-mail",
+        "/sources/{id}/disconnect",
+        "/service/{id}",
+        "/backup",
+        "/backup/verify",
+        "/update",
       ].sort(),
     )
   })

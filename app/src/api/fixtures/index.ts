@@ -366,6 +366,9 @@ import {
   turnsPage,
 } from "./ad38"
 import { buildSeed, type Seed } from "./seed"
+import { setupHeld, setupProvider, setupRoute } from "./setup"
+
+export { resetSetupFixtures, setupHeld } from "./setup"
 
 // The chat, confirmation and approval routes answer 404 here, like a server that has only the
 // AD-38 contract (H0): every control that needs one shows its waiting state. Tests override them.
@@ -418,11 +421,11 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
   const clean = path.split("?")[0] ?? path
   const ok = (data: unknown): Routed => ({ status: 200, body: live(data) })
   if (method === "GET") {
-    if (clean === "/me") return ok({ ...me, features: ["chat", "commands", "confirmations", "approvals"] })
+    if (clean === "/me") return ok({ ...me, provider: setupProvider(), features: ["chat", "commands", "confirmations", "approvals"] })
     if (clean === "/chat/turns") return ok(turnsPage)
     if (/^\/chat\/turns\/turn_216$/.test(clean)) return ok({ ...turnAnswered, turn_id: "turn_216", question: "What is on tomorrow?" })
     const seed = seeded()
-    if (clean === "/confirmations") return { status: 200, body: seed.confirmations }
+    if (clean === "/confirmations") return { status: 200, body: { ...seed.confirmations, items: [...seed.confirmations.items, ...setupHeld] } }
     const card = /^\/approvals\/([^/]+)$/.exec(clean)
     if (card) {
       const found = seed.approvalCards[decodeURIComponent(card[1] ?? "")]
@@ -463,6 +466,9 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
 /** The same answers the server gives, for tests and the dev-only `?fixtures` switch. */
 export function fixtureRoute(method: string, path: string, payload?: unknown): Routed {
   if (path === "/session") return { status: 204, body: null }
+  // APP-7: the setup routes answer in both modes, so their screens work against the plain fixtures.
+  const setup = setupRoute(method, path, payload)
+  if (setup) return setup
   if (liveMode()) {
     const routed = liveRoute(method, path, payload)
     if (routed) return routed
@@ -475,7 +481,7 @@ export function fixtureRoute(method: string, path: string, payload?: unknown): R
     return found ? { status: 200, body: found } : notFound
   }
   const table: Record<string, unknown> = {
-    "/me": me,
+    "/me": { ...me, provider: setupProvider() },
     "/today": today,
     "/tasks": tasks,
     "/memory": memory,

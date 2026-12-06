@@ -21,6 +21,7 @@ describe("More", () => {
       "What John did",
       "Devices",
       "Settings",
+      "Setup",
       "This browser",
       "About",
     ])
