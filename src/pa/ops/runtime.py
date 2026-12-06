@@ -62,6 +62,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import anyio
+import anyio.from_thread
+import anyio.lowlevel
 from anyio.abc import TaskGroup
 from pydantic_ai.models import Model
 
@@ -851,12 +853,16 @@ class _IdleBackoff:
 if TYPE_CHECKING:
     # Not imported at run time: the app's views pull in the terminal's view models, and a
     # module-level import would make a cycle through `pa.cli`.
+    from anyio.lowlevel import EventLoopToken
+
     from pa.action_workflows.commands_service import WorkflowCommands
     from pa.appserver.approve import ApprovalDeps
+    from pa.appserver.auth import Sessions
     from pa.appserver.chat import ChatDeps, InterfaceConnection
     from pa.appserver.confirm import ConfirmDeps
     from pa.appserver.devices import Devices
     from pa.appserver.server import LanListener
+    from pa.appserver.setup import SetupDeps
     from pa.ops.awf_wiring import ChannelRef
 
 
@@ -943,8 +949,13 @@ class Supervisor:
         owner: OwnerId,
         db_path: Path | None = None,
         announce: Callable[[str], None] | None = None,
+        app_sessions: Sessions | None = None,
     ) -> None:
         self._announce = announce
+        # The app's signed-in browsers, kept across an app-asked restart so the app stays in.
+        self.app_sessions = app_sessions
+        self.restart_requested = False
+        self._loop: EventLoopToken | None = None
         self._settings = settings
         self._parts = parts
         self._clock = parts.clock
@@ -1099,9 +1110,19 @@ class Supervisor:
         """Ask for a graceful stop. Call it from the event loop's thread."""
         self._stop.set()
 
+    def request_restart(self) -> None:
+        """Ask for a graceful stop after which `john run` starts again with the saved settings
+        (the app's restart, AD-40). Call it from a worker thread of this loop, as a confirmed
+        setup change runs."""
+        if self._loop is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "john run is not running")
+        self.restart_requested = True
+        anyio.from_thread.run_sync(self.request_stop, token=self._loop)
+
     async def run(self) -> None:
         """Start, serve until a stop is requested, shut down and release the lock. A refused
         start (`PaError`) raises before any loop runs and leaves nothing held."""
+        self._loop = anyio.lowlevel.current_token()
         with ExitStack() as stack:
             self._start(stack)
             try:
@@ -1740,11 +1761,14 @@ class Supervisor:
                 report=self._lan_report,
             )
         self._lan = (lan, devices)
+        if self.app_sessions is None:
+            self.app_sessions = Sessions(self._clock)
         return create_app(
+            setup=self._setup_deps(secrets),
             deps=deps,
             logins=LoginCodes(login_file(s.data_dir), self._clock),
             terminal_logins=LoginCodes(terminal_login_file(s.data_dir), self._clock),
-            sessions=Sessions(self._clock),
+            sessions=self.app_sessions,
             port=s.app_port,
             ready=lambda: not self._stopping,
             chat=chat,
@@ -1753,6 +1777,27 @@ class Supervisor:
             devices=devices,
             lan=lan,
         )
+
+    def _setup_deps(self, secrets: SecretStore | None) -> SetupDeps:
+        """The app's desktop-only setup routes (AD-40): the CLI's service functions over this
+        supervisor's store, secret store and confirmation desk."""
+        from pa.appserver.setup import setup_deps
+        from pa.ops.app_setup import AppSetup
+        from pa.ops.paths import default_env_path
+
+        s = self._settings
+        ports = AppSetup(
+            settings=s,
+            store=self.store,
+            ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
+            clock=self._clock,
+            secrets=secrets,
+            env_path=default_env_path(),
+            db_path=self._db_path,
+            desk=self._desk,
+            restarter=self.request_restart,
+        )
+        return setup_deps(ports, self._clock)
 
     def _lan_report(self, detail: str | None) -> None:
         if detail is None:

@@ -76,6 +76,7 @@ from pa.appserver.files import (
     terminal_login_file,
     write_listening,
 )
+from pa.appserver.setup import SETUP_PREFIX, SetupDeps
 from pa.appserver.views import ViewDeps
 from pa.core.clock import Clock
 from pa.core.models import OwnerInterface
@@ -282,6 +283,10 @@ class _Guard:
         if not self.ready():
             return error_response(503, "starting")
         if lan is not None:
+            # AD-40: setup is the computer's, whatever the request carries. Decided here, on the
+            # listener, so a signed phone write (which stands as loopback) never reaches it.
+            if path == SETUP_PREFIX or path.startswith(SETUP_PREFIX + "/"):
+                return error_response(403, "desktop_only")
             # The network listener: pairing without a token; sign-in and device management never
             # (they stay on loopback); everything else needs a device token, checked by the caller.
             local_only = path == SESSION_PATH or path.startswith("/api/v1/devices")
@@ -357,9 +362,11 @@ def create_app(
     terminal_logins: LoginCodes | None = None,
     devices: Devices | None = None,
     lan: LanListener | None = None,
+    setup: SetupDeps | None = None,
 ) -> Starlette:
     """The app. `deps` holds every read handle; `logins` and `sessions` the sign-in state;
-    `devices` and `lan` the paired phones and their listener (None: no phone can pair)."""
+    `devices` and `lan` the paired phones and their listener (None: no phone can pair); `setup`
+    the desktop-only setup routes (None: none are served)."""
 
     async def static(request: Request) -> Response:
         path: str = request.scope["path"]
@@ -386,6 +393,7 @@ def create_app(
         confirm=confirm,
         approve=approve,
         terminal_logins=terminal_logins,
+        setup=setup,
     )
     routes += device_routes(
         devices=devices, lan=lan, sessions=sessions, blocking=blocking, port=port

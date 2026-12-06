@@ -465,9 +465,8 @@ class MemoryView:
     def export(self, ctx: TrustedContext, out: Path) -> str:
         """Write the memory as Markdown to `out` (terminal only). Refused inside a git working
         tree and over an existing file. The file is a personal copy outside erasure."""
-        require_owner_channel(ctx)
         target = ensure_outside_repository(out.expanduser().parent) / out.name
-        text = self._markdown(ctx)
+        text = self.markdown(ctx)
         # Created owner-only and exclusively (never over a file that appeared meanwhile); mode is
         # a no-op on Windows, where the folder's ACL applies. A failed write leaves no part of
         # the file behind, and no error text from the system (it names paths) reaches the owner.
@@ -488,7 +487,10 @@ class MemoryView:
             raise PaError(ErrorCategory.INVALID_INPUT, _EXPORT_FAILED) from None
         return f"Exported {len(self._entries(ctx))} memories to {target}"
 
-    def _markdown(self, ctx: TrustedContext) -> str:
+    def markdown(self, ctx: TrustedContext) -> str:
+        """The export's Markdown, for a file (`export`) or the app's download (AD-40). The text is a
+        personal copy outside erasure, and says so in its header."""
+        require_owner_channel(ctx)
         entries = self._entries(ctx)
         out = [
             "# John AI memory export",

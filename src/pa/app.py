@@ -151,6 +151,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.agents.chat_web import capability_gaps, skills_view
     from pa.agents.llm import build_agent_model
     from pa.agents.shipped_skills import shipped_skills
+    from pa.appserver.auth import Sessions
     from pa.channel.held_changes import ConfirmationDesk
     from pa.channel.skill_confirm import SkillUndos
     from pa.connectors.calendar_write import LiveCalendarAdapter
@@ -1216,36 +1217,60 @@ def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
     if not owner:
         print(f"{owner_command('run')}: set PA_RUN_OWNER or pass --owner")
         return 1
-    try:
-        parts, close = _runtime_parts(settings, OwnerId(owner))
-    except PaError as exc:  # no Credential Manager on this platform
-        print(f"{exc.category.value}: {exc.failure.message}")
-        return 1
-
-    async def serve() -> None:
-        # `announce` prints the one line that says why Telegram is off, right after "started".
-        supervisor = Supervisor(
-            settings, parts, owner=OwnerId(owner), db_path=args.db, announce=print
-        )
-        restore = install_stop_signals(supervisor)
-        logging_handle = configure_logging(settings.data_dir)  # `john logs` reads this file
+    # The app's restart (AD-40) stops the supervisor gracefully, then this loop starts a new one
+    # from the settings saved meanwhile (a model provider switch), keeping the app signed in.
+    sessions: Sessions | None = None
+    while True:
         try:
-            print(f"{owner_command('run')} started; Ctrl-C or SIGTERM stops it")
-            await supervisor.run()
-        finally:
-            restore()
-            await close()
-            logging_handle.stop()
-
-    try:
-        anyio.run(serve)
-    except PaError as exc:
-        print(f"{exc.category.value}: {exc.failure.message}")
-        return 1
-    except KeyboardInterrupt:
-        pass  # Ctrl-C cancelled the main task after the supervisor drained and released the lock
+            parts, close = _runtime_parts(settings, OwnerId(owner))
+        except PaError as exc:  # no Credential Manager on this platform
+            print(f"{exc.category.value}: {exc.failure.message}")
+            return 1
+        try:
+            restart, sessions = anyio.run(
+                _serve_runtime, args, settings, OwnerId(owner), parts, close, sessions
+            )
+        except PaError as exc:
+            print(f"{exc.category.value}: {exc.failure.message}")
+            return 1
+        except KeyboardInterrupt:
+            break  # Ctrl-C cancelled the main task after the supervisor drained and released it
+        if not restart:
+            break
+        print(f"{owner_command('run')} restarting with the saved settings")
+        settings = Settings(_env_file=env_search_paths())  # pyright: ignore[reportCallIssue]
     print(f"{owner_command('run')} stopped")
     return 0
+
+
+async def _serve_runtime(
+    args: argparse.Namespace,
+    settings: Settings,
+    owner: OwnerId,
+    parts: RuntimeParts,
+    close: Callable[[], Awaitable[None]],
+    sessions: Sessions | None,
+) -> tuple[bool, Sessions | None]:
+    """One supervisor until it stops; whether it asked to start again, and the app's sessions."""
+    # `announce` prints the one line that says why Telegram is off, right after "started".
+    supervisor = Supervisor(
+        settings,
+        parts,
+        owner=owner,
+        db_path=args.db,
+        announce=print,
+        app_sessions=sessions,
+    )
+    restore = install_stop_signals(supervisor)
+    logging_handle = configure_logging(settings.data_dir)  # `john logs` reads this file
+    try:
+        print(f"{owner_command('run')} started; Ctrl-C or SIGTERM stops it")
+        await supervisor.run()
+    finally:
+        restore()
+        await close()
+        logging_handle.stop()
+    return supervisor.restart_requested, supervisor.app_sessions
 
 
 def _run_sync_now(args: argparse.Namespace, settings: Settings) -> int:
