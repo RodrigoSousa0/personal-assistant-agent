@@ -1,5 +1,5 @@
 import { CalendarClock, CircleCheck, Lightbulb, ShieldCheck, TriangleAlert } from "lucide-react"
-import { useReducedMotion } from "motion/react"
+import { useReducedMotionConfig } from "motion/react"
 import type { CSSProperties } from "react"
 import { AnswerBy, FollowThrough, Text } from "@/components/ui"
 import { phaseKeys, rowPhases } from "@/lib/phases"
@@ -46,7 +46,7 @@ export function FocusCard(props: {
   const { t, language, zone } = useI18n()
   const { lan } = useApp()
   const { features } = useFeatures()
-  const reduced = useReducedMotion()
+  const reduced = useReducedMotionConfig()
   const { focus } = props
   // Only for the beam: it turns while the approval is still open.
   const left = useCountdown(focus?.kind === "approval" ? focus.approval.expires_at : "")

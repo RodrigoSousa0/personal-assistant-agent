@@ -16,6 +16,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react"
+import { motion } from "motion/react"
 import type { ReactNode } from "react"
 import type { Agents, Source, Sources, Status, StatusRow } from "@/api/types"
 import { useResource } from "@/api/useResource"
@@ -27,6 +28,7 @@ import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
 import { lookup } from "@/lib/lookup"
+import { dur, ease } from "@/lib/motion"
 import { whereRan } from "@/lib/proof"
 import { hrefFor, type MoreSub } from "@/lib/route"
 import { useToasts } from "@/state/toasts"
@@ -91,6 +93,43 @@ const sourceKeys = {
   failing: "sourceFailing",
   off: "sourceOff",
 } as const
+
+const stateOrder = ["ok", "paused", "failing", "off"] as const
+
+// Health segments adapted from ObsidianUI's status-bars block (MIT): its day strip became a source strip.
+/** One segment per source, grouped by state, and the counts in words. A source that changes state
+ * grows its segment back in, so the change is seen; the words carry the meaning, the bar pictures them. */
+function SourceHealth({ sources }: { sources: Source[] }) {
+  const { t } = useI18n()
+  const sorted = [...sources].sort((a, b) => stateOrder.indexOf(a.state) - stateOrder.indexOf(b.state))
+  return (
+    <div className="jc-health" data-testid="source-health">
+      <div className="jc-health__bar" aria-hidden="true">
+        {sorted.map((s, i) => (
+          <motion.span
+            key={`${s.name}:${s.state}`}
+            className="jc-health__seg"
+            data-state={s.state}
+            initial={{ opacity: 0, scaleY: 0.4 }}
+            animate={{ opacity: 1, scaleY: 1 }}
+            transition={{ duration: dur.base, ease: ease.out, delay: Math.min(i, 6) * dur.stagger }}
+          />
+        ))}
+      </div>
+      <ul className="jc-health__legend">
+        {stateOrder.map((state) => {
+          const n = sources.filter((s) => s.state === state).length
+          return n === 0 ? null : (
+            <li key={state} data-state={state}>
+              <span className="jc-health__dot" aria-hidden="true" />
+              {`${t(sourceKeys[state])} · ${n}`}
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
 
 function SourceRow({ source }: { source: Source }) {
   const { t, language, zone } = useI18n()
@@ -159,6 +198,7 @@ function SourcesScreen() {
               <div className="jc-panel-head border-b border-line">
                 <p className="hy-title">{t("sourcesSummary", { ok, total: data.sources.length })}</p>
               </div>
+              <SourceHealth sources={data.sources} />
               {failing > 0 ? (
                 <p className="hy-banner hy-banner--warning m-3 w-auto" role="status">
                   <TriangleAlert aria-hidden="true" />

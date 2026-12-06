@@ -770,6 +770,100 @@
     position: relative;
   }
 
+  /* The active place's highlight is one element that slides between places (Shell's Pill, adapted
+     from ObsidianUI's dashboard-shell block), so the item itself drops its own background. */
+  .hy-sidebar__item,
+  .hy-nav__item {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .hy-sidebar__item[aria-current="page"],
+  .hy-nav__item[aria-current="page"],
+  .hy-tabbar__item[aria-current="page"] svg {
+    background: none;
+    box-shadow: none;
+  }
+
+  .jc-nav-pill,
+  .jc-tab-pill {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+  }
+
+  .jc-nav-pill {
+    border-radius: 6px;
+    background: var(--glass-control-hover);
+  }
+
+  .jc-tab-icon {
+    position: relative;
+    isolation: isolate;
+    display: inline-grid;
+  }
+
+  .jc-tab-pill {
+    border-radius: 6px;
+    background: var(--accent-soft);
+  }
+
+  /* More -> Sources: one segment per source, grouped by state, over a legend that carries the
+     counts in words (the bar is decoration). Adapted from ObsidianUI's status-bars block. */
+  .jc-health {
+    display: grid;
+    gap: 8px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .jc-health__bar {
+    display: flex;
+    gap: 3px;
+    height: 8px;
+  }
+
+  .jc-health__seg {
+    flex: 1;
+    min-width: 0;
+    border-radius: 2px;
+    transform-origin: bottom;
+  }
+
+  .jc-health__legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  .jc-health__legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .jc-health__dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+
+  .jc-health [data-state="ok"] { --jc-health: var(--positive); }
+  .jc-health [data-state="failing"] { --jc-health: var(--warning); }
+  .jc-health [data-state="paused"] { --jc-health: var(--ink-muted); }
+  .jc-health [data-state="off"] { --jc-health: color-mix(in srgb, var(--ink-muted) 40%, transparent); }
+
+  .jc-health__seg,
+  .jc-health__dot {
+    background: var(--jc-health);
+  }
+
   /* The "needs you" count on the phone's Today tab, the sidebar count's twin. */
   .jc-tab-count {
     position: absolute;

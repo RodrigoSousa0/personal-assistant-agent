@@ -1,16 +1,23 @@
 import { Brain, Ellipsis, House, ListChecks, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, type LucideIcon } from "lucide-react"
-import { motion, useReducedMotion } from "motion/react"
-import { useState, type ReactNode } from "react"
+import { motion, MotionConfigContext, useReducedMotionConfig } from "motion/react"
+import { useContext, useState, type ReactNode } from "react"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { InspectorContext } from "@/lib/inspector"
 import { useLayout, useWide } from "@/lib/layout"
-import { materialise } from "@/lib/motion"
+import { materialise, spring } from "@/lib/motion"
 import { hrefFor, navigate, useRoute, type Place } from "@/lib/route"
 import { useChat } from "@/state/chat"
 import { AwayBanner } from "./AwayBanner"
 import { Header } from "./Header"
 import { Tip } from "./ui"
+
+// The sliding active-place indicator is adapted from ObsidianUI's dashboard-shell block (MIT).
+/** The active place's highlight. One per nav (`id`), so a change of place slides it across instead
+ * of blinking; under reduced motion or "Simpler look" it moves at once. */
+function Pill({ id, className }: { id: string; className: string }) {
+  return <motion.span layoutId={id} className={className} transition={spring.settle} aria-hidden="true" />
+}
 
 const places: { place: Place; label: Key; icon: LucideIcon }[] = [
   { place: "today", label: "today", icon: House },
@@ -88,6 +95,7 @@ function Sidebar({ rail }: { rail: boolean }) {
               className="hy-sidebar__item"
               aria-current={route.place === place ? "page" : undefined}
             >
+              {route.place === place ? <Pill id="jc-pill-side" className="jc-nav-pill" /> : null}
               <Icon aria-hidden="true" />
               {rail ? <span className="sr-only">{t(label)}</span> : t(label)}
               {place === "today" && attention > 0 ? <span className="hy-sidebar__count">{attention}</span> : null}
@@ -131,7 +139,8 @@ export function Shell({ children }: { children: ReactNode }) {
   const layout = useLayout()
   const wide = useWide()
   const route = useRoute()
-  const reduced = useReducedMotion()
+  const reduced = useReducedMotionConfig()
+  const { reducedMotion } = useContext(MotionConfigContext)
   const { t } = useI18n()
   const { rail, needs } = useApp()
   const attention = needs ?? 0
@@ -161,7 +170,7 @@ export function Shell({ children }: { children: ReactNode }) {
     <div
       data-testid="shell"
       data-layout={layout}
-      data-motion="user"
+      data-motion={reducedMotion}
       data-reduced-motion={String(Boolean(reduced))}
       className="jc-shell min-h-dvh w-full max-w-full overflow-x-hidden text-ink"
     >
@@ -181,6 +190,7 @@ export function Shell({ children }: { children: ReactNode }) {
               <nav className="hy-glass hy-nav mb-5 w-fit max-w-full" aria-label={t("main")}>
                 {places.map(({ place, label, icon: Icon }) => (
                   <a key={place} href={hrefFor(place)} className="hy-nav__item" aria-current={route.place === place ? "page" : undefined}>
+                    {route.place === place ? <Pill id="jc-pill-nav" className="jc-nav-pill" /> : null}
                     <Icon aria-hidden="true" />
                     {t(label)}
                   </a>
@@ -195,7 +205,10 @@ export function Shell({ children }: { children: ReactNode }) {
         <nav className="hy-tabbar fixed right-3 bottom-[max(12px,env(safe-area-inset-bottom))] left-3 z-30" aria-label={t("main")}>
           {places.map(({ place, label, icon: Icon }) => (
             <a key={place} href={hrefFor(place)} className="hy-tabbar__item min-h-12" aria-current={route.place === place ? "page" : undefined}>
-              <Icon aria-hidden="true" />
+              <span className="jc-tab-icon">
+                {route.place === place ? <Pill id="jc-pill-tab" className="jc-tab-pill" /> : null}
+                <Icon aria-hidden="true" />
+              </span>
               {t(label)}
               {place === "today" && attention > 0 ? <span className="jc-tab-count" data-testid="tab-count"><span className="sr-only">, </span>{attention}</span> : null}
             </a>
