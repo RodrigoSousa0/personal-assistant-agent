@@ -318,9 +318,9 @@ john backup restore <backup>.db --db <pa.db>
   data folder's inherited ACL applies.
 - **`Outbox.reconcile` during recovery is allowed on purpose.** It only asks the provider whether a
   dispatch that ended `unknown` really happened; it never sends, so no hold needs to gate it.
-- Not yet wired: only `john backup` passes the manifest to `open_store`. The runtime supervisor
-  (D3.7) must open its store the same way, and `Store` callers that omit it leave erasure with no
-  external record.
+- **Who opens the store with the manifest.** `john backup` and the runtime supervisor (`john run`,
+  `pa.ops.runtime`) both open the store with the deletion manifest; a `Store` caller that omits it
+  leaves erasure with no external record.
 - **An upgrade of the schema is one-way.** The first start of a newer version applies its
   migrations, and an older version then refuses the database ("schema version is newer than
   this code supports"). Migration 035, the first after v1.0.0, adds indexes only (no table,
@@ -3222,3 +3222,22 @@ process, so it reads the same store; it calls no model and writes nothing except
   (the Edge command line) for at most two minutes and works once. The Edge app window uses your
   default Edge profile. A complete request head larger than 16 KiB sent in one packet is not
   refused by the parser; only an unfinished one is.
+
+## Watched sites: the live browser (AD-42, BROWSER-1/2, AUDIT-SEC)
+
+Owner steps are in `docs/setup.md` 7.6. What the code guarantees (`pa.browser.driver`,
+`pa.browser.sites`):
+
+- **Edge runs sandboxed.** Every launch of the installed Edge (the watched read and the headed
+  sign-in window) passes `chromium_sandbox=True`, because Playwright otherwise adds
+  `--no-sandbox`. A launch that fails, a refused sandbox included, is `source_unavailable` and is
+  never retried without the sandbox (`tests/policy/test_browser_sandbox.py`).
+- **One browser job at a time, with a bounded wait.** The watch, the app's setup jobs and the chat
+  share one lock; a wait gives up after 5 s with `source_unavailable` "browser busy, try again", so
+  a sign-in window (up to 600 s) cannot hold up stop or restart. The watch tries again next period.
+- **Site text is quoted.** `site_read` wraps each title and course in `untrusted()`, and a site item
+  whose title or course holds format, private-use or unassigned characters (Cf, Co, Cn) is refused
+  (`site_unreadable`) instead of becoming a task title.
+- **Removal deletes the profile first.** Removing a site takes the browser lock and deletes its
+  profile folder before its connection and row; a folder that cannot be deleted keeps the row, so
+  the removal can be retried. At start-up, profile folders whose site row is gone are swept.
