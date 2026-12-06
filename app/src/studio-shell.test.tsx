@@ -117,7 +117,7 @@ describe("shell and header", () => {
     setViewport(375)
     mockApi()
     renderApp("#/tasks/obl_trip01")
-    await screen.findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })
+    await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1)
     expect(screen.getByRole("button", { name: "Search" })).toBeInTheDocument()
   })

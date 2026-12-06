@@ -35,6 +35,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
   const [done, setDone] = useState<{ text: string; yes: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const hintId = useId()
+  const previewId = useId()
   const byCode = item.confirm_with === "code"
   // A code is bound to the digest it was asked for. If the held change was replaced, it is void.
   const live = issued !== null && issued.digest === item.digest ? issued.answer : null
@@ -92,7 +93,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
   const needsCode = byCode && (live === null || typed.length < 6)
   const style = { "--hy-p": left.fraction } as CSSProperties
   return (
-    <article className="jc-decision" data-kind="held" data-testid="confirmation-card" aria-label={t("confirmFor")}>
+    <article className="jc-decision" data-kind="held" data-testid="confirmation-card" aria-labelledby={previewId}>
       <div className="jc-decision__head">
         <span className="hy-list__icon text-[var(--accent-text)]" aria-hidden="true">
           <ShieldQuestion />
@@ -112,7 +113,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
           {left.expired ? t("expired") : formatLeft(left.remainingMs, t)}
         </span>
       </div>
-      <PreviewParts parts={item.preview} />
+      <PreviewParts parts={item.preview} id={previewId} />
       {problem ? (
         <p className="hy-banner hy-banner--warning" role="alert">
           <span className="hy-banner__body">{problem}</span>
@@ -134,13 +135,13 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
               type="button"
               className="hy-btn hy-btn--sm min-h-12 min-w-16 md:min-h-8"
               disabled={busy || needsCode}
-              aria-describedby={byCode && live !== null && needsCode ? hintId : undefined}
+              aria-describedby={byCode && live !== null && needsCode ? `${previewId} ${hintId}` : previewId}
               onClick={() => void reply("yes")}
             >
               <Check aria-hidden="true" />
               {t("yes")}
             </button>
-            <button type="button" className="hy-btn hy-btn--sm min-h-12 min-w-16 md:min-h-8" disabled={busy} onClick={() => void reply("no")}>
+            <button type="button" className="hy-btn hy-btn--sm min-h-12 min-w-16 md:min-h-8" disabled={busy} aria-describedby={previewId} onClick={() => void reply("no")}>
               {t("no")}
             </button>
           </div>

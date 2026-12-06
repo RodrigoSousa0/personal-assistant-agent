@@ -106,7 +106,7 @@ describe("the detail", () => {
     setViewport(375)
     mockApi()
     renderApp("#/tasks/obl_trip01")
-    expect(await screen.findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
     expect(screen.queryByRole("complementary")).toBeNull()
     expect(screen.queryByText("Pay the electricity bill")).toBeNull()
     expect(within(document.getElementById("main") as HTMLElement).getByRole("link", { name: "Tasks" })).toHaveAttribute("href", "#/tasks")
@@ -117,7 +117,7 @@ describe("the detail", () => {
     const detail = { ...taskDetails.obl_bill01!, why: { ...taskDetails.obl_bill01!.why, state: "closed" as const } }
     mockApi({ "/tasks/obl_bill01": ok(detail) })
     renderApp("#/tasks/obl_bill01")
-    await screen.findByRole("heading", { level: 2, name: "Pay the electricity bill" })
+    await screen.findByRole("heading", { level: 1, name: "Pay the electricity bill" })
     expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull()
   })
 })

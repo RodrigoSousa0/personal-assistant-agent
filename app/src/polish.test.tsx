@@ -1,6 +1,12 @@
+import { render, screen, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
-import { agents, confirmations, fixtureRoute, inbox, approvalCard, taskDetails, today, turnAnswered, turnsPage } from "@/api/fixtures"
+import { agents, confirmations, fixtureRoute, inbox, approvalCard, memory, taskDetails, today, turnAnswered, turnsPage } from "@/api/fixtures"
 import type { Today } from "@/api/types"
+import { MemoryTimeline } from "@/components/MemoryTimeline"
+import { I18nProvider } from "@/i18n"
+import { skillName } from "@/lib/labels"
+import { setViewport } from "@/test/environment"
+import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
 
 // APP-5: the sample data tells one story, on one clock.
 
@@ -56,5 +62,58 @@ describe("the sample data", () => {
     // The day's runs are today's runs.
     const runs = fixtureRoute("GET", "/agents").body as typeof agents
     expect(runs.runs.filter((r) => r.started_at.startsWith(new Date(now).toISOString().slice(0, 10)))).toHaveLength(3)
+  })
+})
+
+describe("plain words and the phone", () => {
+  test("a skill slug reads as words", () => {
+    expect(skillName("trip-preps")).toBe("Trip preps")
+    expect(skillName("bill_reminders")).toBe("Bill reminders")
+    expect(skillName("--")).toBe("--")
+  })
+
+  test("the phone's Today tab carries the needs-you count", async () => {
+    setViewport(390)
+    mockApi()
+    renderApp("#/chat")
+    const tabs = await screen.findByRole("navigation", { name: "Main places" })
+    expect(await within(tabs).findByTestId("tab-count")).toHaveTextContent("3")
+    expect(within(tabs).getByRole("link", { name: /^Today, ?3$/ })).toBeInTheDocument()
+  })
+
+  test("on a phone the task detail's heading is the task's title", async () => {
+    setViewport(390)
+    mockApi()
+    renderApp("#/tasks/obl_trip01")
+    expect(await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: "Task" })).toBeNull()
+  })
+
+  test("the memory timeline fits a phone and fades notes by their last use", () => {
+    const now = new Date("2026-11-24T08:00:00Z").getTime()
+    const { container } = render(
+      <I18nProvider language="en" zone="Europe/Brussels">
+        <MemoryTimeline data={memory} now={now} needle="" narrow />
+      </I18nProvider>,
+    )
+    expect(container.querySelector("svg")?.getAttribute("viewBox")).toMatch(/^0 0 360 /)
+    const glows = [...container.querySelectorAll("g[data-glow]")].map((g) => Number(g.getAttribute("data-glow")))
+    // Used today (bright), used 3 days ago (bright), never used (faded): not all one strength.
+    expect(new Set(glows).size).toBeGreaterThan(1)
+    expect(Math.min(...glows)).toBeLessThan(1)
+  })
+})
+
+describe("accessibility of held changes", () => {
+  test("each held-change card is named after its change, and Yes and No are described by it", async () => {
+    mockApi({ ...withFeatures(ALL), "/confirmations": ok(confirmations) })
+    renderApp("#/today")
+    const card = await screen.findByRole("article", { name: "Move the reminder to tomorrow at 09:00" })
+    const preview = within(card).getByTestId("preview")
+    for (const name of ["Yes", "No"]) {
+      expect(within(card).getByRole("button", { name }).getAttribute("aria-describedby")?.split(" ")).toContain(preview.id)
+    }
+    // The card waiting for an answer says so in plain words.
+    expect(within(card).getByText("Waiting for your yes")).toBeInTheDocument()
   })
 })

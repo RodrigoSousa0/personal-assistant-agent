@@ -158,8 +158,10 @@ describe("More", () => {
     ]) {
       expect(screen.getAllByText(name).length).toBeGreaterThan(0)
     }
-    expect(screen.getByText(/3 of 8 steps · 14 s · on this computer/)).toBeInTheDocument()
-    expect(screen.getByText(/8 of 8 steps · 120 s · on Claude/)).toBeInTheDocument()
+    // Steps and seconds are said once, by their meters, not again in the line above them.
+    expect(screen.getAllByRole("meter", { name: "steps: 3 of 8" }).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/3 of 8 steps/)).toBeNull()
+    expect(screen.getAllByText(/on Claude/).length).toBeGreaterThan(0)
     expect(screen.getByText("Ran out of steps")).toBeInTheDocument()
     expect(screen.getAllByText("Finished").length).toBeGreaterThan(0)
     const link = screen.getByRole("link", { name: "Open the task" })

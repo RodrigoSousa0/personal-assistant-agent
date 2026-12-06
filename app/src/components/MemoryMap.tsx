@@ -40,7 +40,8 @@ const R1 = 112
 const R2 = 222
 const DAY = 86_400_000
 
-function recency(lastUsed: string | null, now: number): number {
+/** How bright a note is by its last use: recent ones bright, old and unused ones faded. */
+export function recency(lastUsed: string | null, now: number): number {
   if (lastUsed === null) return 0.4
   const age = now - new Date(lastUsed).getTime()
   if (Number.isNaN(age)) return 0.4

@@ -313,7 +313,6 @@ export const en = {
   codeExpired: "The code expired. Get a new one.",
   codeNeedAll: "Type all six characters of the code first.",
   confirmTitle: "Make this change?",
-  confirmFor: "A change waiting for your answer",
   askedTelegram: "Asked in Telegram",
   askedTerminal: "Asked in the terminal",
   askedApp: "Asked in the app",

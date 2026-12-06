@@ -1,4 +1,4 @@
-import { Cpu, ExternalLink } from "lucide-react"
+import { Cpu } from "lucide-react"
 import type { AgentRun, Agents } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { useI18n, type Key, type T } from "@/i18n"
@@ -45,11 +45,11 @@ function outcomeTone(outcome: string | null): "positive" | "warning" | "danger" 
  */
 function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
   const { t, language, zone } = useI18n()
+  // A number with its meter is said once, by the meter; the line keeps only what has no meter.
+  const callsMeter = run.calls_used !== null && run.calls_cap !== null
+  const timeMeter = run.seconds !== null && run.seconds_cap !== null
   const parts: string[] = []
-  if (run.calls_used !== null && run.calls_cap !== null) {
-    parts.push(t("steps", { used: run.calls_used, cap: run.calls_cap }))
-  }
-  if (run.seconds !== null) parts.push(t("seconds", { n: Math.round(run.seconds) }))
+  if (run.seconds !== null && !timeMeter) parts.push(t("seconds", { n: Math.round(run.seconds) }))
   const outcome =
     run.outcome === null
       ? null
@@ -76,12 +76,10 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
             .filter(Boolean)
             .join(" · ")}
         </p>
-        {(run.calls_used !== null && run.calls_cap !== null) || (run.seconds !== null && run.seconds_cap !== null) ? (
+        {callsMeter || timeMeter ? (
           <div className="hy-stack mt-0.5 max-w-xs gap-1">
-            {run.calls_used !== null && run.calls_cap !== null ? <Meter name={t("meterCalls")} used={run.calls_used} cap={run.calls_cap} /> : null}
-            {run.seconds !== null && run.seconds_cap !== null ? (
-              <Meter name={t("meterTime")} used={Math.round(run.seconds)} cap={run.seconds_cap} unit="s" />
-            ) : null}
+            {callsMeter ? <Meter name={t("meterCalls")} used={run.calls_used ?? 0} cap={run.calls_cap ?? 0} /> : null}
+            {timeMeter ? <Meter name={t("meterTime")} used={Math.round(run.seconds ?? 0)} cap={run.seconds_cap ?? 0} unit="s" /> : null}
           </div>
         ) : null}
         {run.task_id ? (
@@ -90,7 +88,6 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
             className="hy-secondary inline-flex min-h-11 w-fit items-center gap-1.5 text-ink underline decoration-[color-mix(in_srgb,currentColor_35%,transparent)] underline-offset-4 md:min-h-0"
           >
             {t("openTask")}
-            <ExternalLink aria-hidden="true" className="size-3.5 text-ink-muted" />
           </a>
         ) : null}
       </div>

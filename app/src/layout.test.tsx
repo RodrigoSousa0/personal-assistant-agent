@@ -69,7 +69,7 @@ describe("shell layout", () => {
     setViewport(375)
     mockApi()
     renderApp("#/tasks/obl_trip01")
-    expect(await screen.findByRole("heading", { level: 2, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
     const back = within(document.getElementById("main") as HTMLElement).getByRole("link", { name: "Tasks" })
     expect(back).toHaveAttribute("href", "#/tasks")
     // Only the detail is on screen; the list is not.

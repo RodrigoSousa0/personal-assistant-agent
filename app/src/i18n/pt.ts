@@ -301,7 +301,6 @@ export const pt: Strings = {
   codeExpired: "O código expirou. Obtém um novo.",
   codeNeedAll: "Escreve primeiro os seis carateres do código.",
   confirmTitle: "Fazer esta alteração?",
-  confirmFor: "Uma alteração à espera da tua resposta",
   askedTelegram: "Pedido no Telegram",
   askedTerminal: "Pedido no terminal",
   askedApp: "Pedido na app",

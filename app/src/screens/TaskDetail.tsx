@@ -78,7 +78,7 @@ function Section(props: { id: string; title: string; children: ReactNode }) {
   )
 }
 
-function Body({ detail }: { detail: Detail }) {
+function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
   const { t, language, zone } = useI18n()
   const { why } = detail
   const { lan } = useApp()
@@ -90,9 +90,16 @@ function Body({ detail }: { detail: Detail }) {
           <Badge>{kindLabel(t, detail.kind)}</Badge>
           {detail.preparation ? <Badge tone="info">{t("prepared")}</Badge> : null}
         </div>
-        <h2 className="john-detail-title">
-          <Text value={why.title} />
-        </h2>
+        {/* On a phone the pushed screen's heading is the task itself, not the word "Task". */}
+        {onPhone ? (
+          <h1 className="john-detail-title">
+            <Text value={why.title} />
+          </h1>
+        ) : (
+          <h2 className="john-detail-title">
+            <Text value={why.title} />
+          </h2>
+        )}
         <p className="jc-facts">
           {why.due ? <span className="jc-mono">{why.due}</span> : null}
           <span>{stateLabel(t, why.state)}</span>
@@ -217,12 +224,11 @@ export function TaskDetail({ id, onPhone }: { id: string; onPhone: boolean }) {
             <ArrowLeft aria-hidden="true" />
             {t("tasks")}
           </a>
-          <h1 className="hy-display-sm">{t("task")}</h1>
         </>
       ) : null}
       <div className={onPhone ? "hy-glass hy-glass--card p-4" : undefined}>
         <DataView resource={resource} skeletonRows={2}>
-          {(detail) => <Body detail={detail} />}
+          {(detail) => <Body detail={detail} onPhone={onPhone} />}
         </DataView>
       </div>
     </div>

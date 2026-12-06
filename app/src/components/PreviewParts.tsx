@@ -56,10 +56,10 @@ function Quoted({ part }: { part: PreviewPart }) {
  * it is set apart with where it came from. The server never cuts a quoted part, so a long one is
  * folded here and always offers "Show full". Text nodes only.
  */
-export function PreviewParts({ parts }: { parts: PreviewPart[] }) {
+export function PreviewParts({ parts, id }: { parts: PreviewPart[]; id?: string }) {
   const { t } = useI18n()
   return (
-    <p className="text-base leading-relaxed break-words text-ink" data-testid="preview">
+    <p id={id} className="text-base leading-relaxed break-words text-ink" data-testid="preview">
       {parts.map((part, index) =>
         part.t === "quoted" ? (
           <Quoted key={index} part={part} />

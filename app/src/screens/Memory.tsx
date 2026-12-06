@@ -442,7 +442,7 @@ function MemoryBody({ data }: { data: Memory }) {
           {inspector ? <InspectorSlot>{detail}</InspectorSlot> : <div className="hy-glass hy-glass--card">{detail}</div>}
         </div>
       ) : null}
-      {view === "timeline" ? <MemoryTimeline data={data} now={now} needle={needle} /> : null}
+      {view === "timeline" ? <MemoryTimeline data={data} now={now} needle={needle} narrow={layout === "phone"} /> : null}
       {view !== "map" && inspector ? (
         <InspectorSlot>
           <MemorySummary data={data} />

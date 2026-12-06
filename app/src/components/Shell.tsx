@@ -251,7 +251,8 @@ export function Shell({ children }: { children: ReactNode }) {
   const route = useRoute()
   const reduced = useReducedMotion()
   const { t } = useI18n()
-  const { rail } = useApp()
+  const { rail, needs } = useApp()
+  const attention = needs ?? 0
   const [target, setTarget] = useState<HTMLElement | null>(null)
   // A pushed screen (a More page, a task on a phone) has its own heading and a way back.
   const hideTitle = route.sub !== null && (route.place === "more" || (route.place === "tasks" && layout !== "desktop"))
@@ -293,7 +294,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <StatusBar />
           </div>
         ) : (
-          <div className={`jc-page px-4 pt-3 md:px-6 md:pt-4 ${chat ? (layout === "phone" ? "pb-24" : "pb-6") : "pb-32"}`}>
+          <div className={`jc-page px-4 pt-[max(0.75rem,env(safe-area-inset-top))] md:px-6 md:pt-[max(1rem,env(safe-area-inset-top))] ${chat ? (layout === "phone" ? "pb-24" : "pb-6") : "pb-32"}`}>
             {layout === "tablet" ? (
               <nav className="hy-glass hy-nav mb-5 w-fit max-w-full" aria-label={t("main")}>
                 {places.map(({ place, label, icon: Icon }) => (
@@ -314,6 +315,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <a key={place} href={hrefFor(place)} className="hy-tabbar__item min-h-12" aria-current={route.place === place ? "page" : undefined}>
               <Icon aria-hidden="true" />
               {t(label)}
+              {place === "today" && attention > 0 ? <span className="jc-tab-count" data-testid="tab-count"><span className="sr-only">, </span>{attention}</span> : null}
             </a>
           ))}
         </nav>
