@@ -73,7 +73,7 @@
 <p>Our flagship case: a WhatsApp chat about Christmas becomes a travel task. John checks the calendar and preferences, finds flight options and tells the owner. The booking stays with the owner. Four things make this hard:</p>
 <ul>
   <li><strong>Noisy sources.</strong> Most messages are not promises, the same message can arrive twice, and newsletters look like requests.</li>
-  <li><strong>Dates.</strong> “Amanhã” or “next Friday” depend on when the message was sent and in which time zone, and plans change.</li>
+  <li><strong>Dates.</strong> “Tomorrow” or “next Friday” depend on when the message was sent and in which time zone, and plans change.</li>
   <li><strong>A small model.</strong> To keep personal data on the PC we run a 4-billion-parameter model with an 8,192-token context on a laptop GPU. It is weak at long reasoning and, as we measured, fails silently past its limits.</li>
   <li><strong>Acting for someone.</strong> Text from other people reaches the model. A message that says “approved”, or hides instructions, must never cause an action, and an action with an unknown outcome must not be repeated blindly.</li>
 </ul>
@@ -124,7 +124,7 @@
 <div class="shotrow">
   <img src="images/app-flight-options.png" alt="The travel task page listing three typed flight options and the line Nothing is booked">
   <div>
-    <p><strong>The flagship flow.</strong> A chosen WhatsApp chat says “vens a Lisboa no Natal?” (are you coming to Lisbon for Christmas?). Triage proposes a travel task. Once the owner accepts it, the planner names the steps (check calendar, research, decide, book), and the specialist reads the calendar and preferences before a typed flight search. The task page lists up to five options, cheapest first: route, Brussels times, duration, stops, price in whole cents, provider and baggage, with a badge when availability is not confirmed. It ends with “Nothing is booked”.</p>
+    <p><strong>The flagship flow.</strong> A chosen WhatsApp chat asks “are you coming to Lisbon for Christmas?”. Triage proposes a travel task. Once the owner accepts it, the planner names the steps (check calendar, research, decide, book), and the specialist reads the calendar and preferences before a typed flight search. The task page lists up to five options, cheapest first: route, Brussels times, duration, stops, price in whole cents, provider and baggage, with a badge when availability is not confirmed. It ends with “Nothing is booked”.</p>
     <p class="cap">Figure 2. The trip task in the app’s demo mode (synthetic data). Flight offers come only from synthetic travel sites in the repository.</p>
   </div>
 </div>
