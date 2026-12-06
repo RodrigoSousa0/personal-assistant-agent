@@ -832,6 +832,25 @@ def test_digest_lines_are_sent_with_kind_relation_sources_and_the_total(
     assert person["sources"][0]["label"] and person["recorded_at"].endswith("Z")
 
 
+def test_a_digest_line_names_the_provider_of_its_sources_so_mail_and_chat_differ(
+    rig: Rig, api_client: TestClient
+) -> None:
+    """MEM-MAIL: the app labels a line "from an email" or "from a chat" from this code-known key,
+    never from text. A provider the code does not know is sent as null."""
+    put_digest(rig)
+    assert {d["provider"] for d in get_json(api_client, "/api/v1/memory")["digest"]} == {
+        "chat_fixture"
+    }
+    for stored, sent in (("gmail", "gmail"), ("unknown_thing", None)):
+        with rig.w.store.writer.transaction() as conn:
+            conn.execute(
+                "UPDATE connections SET provider = ? WHERE owner_id = ? AND connection_id = ?",
+                (stored, OWNER, SOURCE_CONN),
+            )
+        digest = get_json(api_client, "/api/v1/memory")["digest"]
+        assert {d["provider"] for d in digest} == {sent}
+
+
 def test_minimal_replies_hide_note_fact_and_digest_text_and_every_label(rig: Rig) -> None:
     add_place(rig)
     put_fact(rig, 60, "location", "zqmvalue")

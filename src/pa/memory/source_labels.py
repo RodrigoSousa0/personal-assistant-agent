@@ -115,6 +115,8 @@ class SourceLabel:
     chat: str | None = None
     text_kept: bool = True
     live: bool = False  # the source exists, is not retracted and is the owner's
+    # A provider key of `SOURCE_NAMES` (live sources only), so the app can tell mail from chat.
+    provider: str | None = None
 
     @property
     def gone(self) -> bool:
@@ -186,6 +188,7 @@ def label_sources(
                     f"{event.connection_id}/{event.resource_id}",
                     bool(row["has_text"]),
                     True,
+                    row["conn_provider"] if row["conn_provider"] in SOURCE_NAMES else None,
                 )
     return out
 
