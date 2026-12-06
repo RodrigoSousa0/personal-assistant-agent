@@ -44,6 +44,7 @@ from pa.ops.tailscale import (
     read_status,
     serve_off_args,
     serve_on_args,
+    serve_safe,
     turn_off,
     turn_on,
 )
@@ -112,8 +113,8 @@ class RemoteControl:
         if not self.wanted():
             return False
         status = read_status(self.run)
-        if not status.ready:
-            return False
+        if not status.ready or not serve_safe(self.run, self.listener.port):
+            return False  # a Funnel or a foreign handler on 443: stay closed
         self.listener.name = status.name
         self.listener.open()
         return True
@@ -141,7 +142,7 @@ class RemoteControl:
     def prepare(self, on: bool) -> tuple[str, Callable[[], str]] | None:
         """The exact command and the function that runs it, or None when the PC is not ready to
         turn on. Nothing runs here: the function runs once the owner's code was spent."""
-        if on and not read_status(self.run).ready:
+        if on and not (read_status(self.run).ready and serve_safe(self.run, self.listener.port)):
             return None
         args = serve_on_args(self.listener.port) if on else serve_off_args()
         return command_text(args), self._turn_on if on else self._turn_off
@@ -163,7 +164,7 @@ class RemoteControl:
         self.listener.name = None
         self._seen = None
         log_activity("app", "remote_off")
-        if not turn_off(self.run):
+        if not turn_off(self.run, self.listener.port):
             raise RuntimeError("the Tailscale forward was not removed")
         return "Remote access is off."
 

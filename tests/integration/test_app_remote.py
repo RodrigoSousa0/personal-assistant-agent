@@ -40,6 +40,7 @@ from pa.ops.tailscale import (
     read_status,
     serve_off_args,
     serve_on_args,
+    serve_safe,
     turn_off,
     turn_on,
 )
@@ -80,6 +81,7 @@ class FakeTailscale:
     status: dict[str, object] | None = field(default_factory=lambda: dict(READY))
     installed: bool = True
     serve_code: int = 0
+    serve: dict[str, Any] = field(default_factory=dict)  # `tailscale serve status --json`
     calls: list[tuple[str, ...]] = field(default_factory=list)
 
     def __call__(self, args: tuple[str, ...]) -> Ran:
@@ -88,7 +90,19 @@ class FakeTailscale:
             return Ran(127, "")
         if args == ("status", "--json"):
             return Ran(0, json.dumps(self.status))
+        if args == ("serve", "status", "--json"):
+            return Ran(0, json.dumps(self.serve))
+        if self.serve_code == 0:  # a forward that worked is what the next status shows
+            self.serve = ours(RPORT) if args[:2] == ("serve", "--bg") else {}
         return Ran(self.serve_code, "")
+
+
+def ours(port: int) -> dict[str, Any]:
+    """`tailscale serve status --json` of exactly this app's forward."""
+    return {
+        "TCP": {"443": {"HTTPS": True}},
+        "Web": {f"{NAME}:443": {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{port}"}}}},
+    }
 
 
 # --- status and commands -----------------------------------------------------------------------
@@ -120,8 +134,8 @@ def test_a_damaged_or_hostile_status_is_not_ready() -> None:
 
 def test_on_and_off_run_only_the_fixed_commands() -> None:
     ran = FakeTailscale()
-    assert turn_on(ran, RPORT) and turn_off(ran)
-    assert ran.calls == [
+    assert turn_on(ran, RPORT) and turn_off(ran, RPORT)
+    assert [c for c in ran.calls if c[:2] != ("serve", "status")] == [
         ("serve", "--bg", "--https=443", f"http://127.0.0.1:{RPORT}"),
         ("serve", "--https=443", "off"),
     ]
@@ -267,6 +281,56 @@ def test_the_confirm_route_is_gone(rrig: RRig) -> None:
     desk = rrig.prig.desk()
     assert desk.post("/api/v1/setup/remote/confirm", json={}).status_code in {404, 405}
     assert serve_on_args(RPORT) not in rrig.ran.calls
+
+
+def test_a_funnel_or_a_foreign_443_handler_refuses_turning_on(rrig: RRig) -> None:
+    desk = rrig.prig.desk()
+    funnel = {**ours(RPORT), "AllowFunnel": {f"{NAME}:443": True}}
+    foreign = {"Web": {f"{NAME}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}}}
+    extra = ours(RPORT)
+    extra["Web"][f"{NAME}:443"]["Handlers"]["/other"] = {"Path": "C:/private"}
+    for state in (funnel, foreign, extra):
+        rrig.ran.serve = state
+        assert desk.post("/api/v1/setup/remote/on").status_code == 409
+    assert not any(c[:2] == ("serve", "--bg") for c in rrig.ran.calls)
+    assert desk.get("/api/v1/confirmations").json()["items"] == []
+    rrig.ran.serve = {**ours(RPORT), "AllowFunnel": {f"{NAME}:443": False}}  # off is not a funnel
+    assert desk.post("/api/v1/setup/remote/on").status_code == 202
+
+
+def test_a_funnel_that_appears_after_the_hold_stops_the_run(rrig: RRig) -> None:
+    desk = rrig.prig.desk()
+    key = desk.post("/api/v1/setup/remote/on").json()["confirmation_id"]
+    rrig.ran.serve = {"AllowFunnel": {f"{NAME}:443": True}}
+    assert decide(desk, key).status_code == 409
+    assert not any(c[:2] == ("serve", "--bg") for c in rrig.ran.calls)
+    assert not rrig.control.listener.active
+
+
+def test_a_damaged_serve_status_is_not_safe(rrig: RRig) -> None:
+    assert not serve_safe(
+        lambda a: Ran(0, "not json") if a[:2] == ("serve", "status") else Ran(0, ""), RPORT
+    )
+    assert not serve_safe(lambda _a: Ran(1, ""), RPORT)
+    assert serve_safe(lambda _a: Ran(0, "{}"), RPORT)
+
+
+def test_turning_off_runs_only_when_the_443_handler_is_ours(rrig: RRig) -> None:
+    foreign = {"Web": {f"{NAME}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}}}
+    rrig.ran.serve = foreign
+    assert turn_off(rrig.ran, RPORT)  # nothing of ours to remove: done, and nothing was run
+    assert serve_off_args() not in rrig.ran.calls
+    rrig.ran.serve = ours(RPORT)
+    assert turn_off(rrig.ran, RPORT)
+    assert serve_off_args() in rrig.ran.calls
+
+
+def test_a_remote_flag_is_not_restored_over_a_funnel(rrig: RRig) -> None:
+    rrig.turn_on()
+    rrig.control.listener.close()
+    rrig.ran.serve = {**ours(RPORT), "AllowFunnel": {f"{NAME}:443": True}}
+    assert not rrig.control.restore()
+    assert not rrig.control.listener.active
 
 
 def test_the_status_route_runs_the_program_at_most_once_in_ten_seconds(rrig: RRig) -> None:
