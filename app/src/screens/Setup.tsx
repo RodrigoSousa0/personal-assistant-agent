@@ -1,3 +1,4 @@
+import { RemoteCard } from "@/components/RemoteCard"
 import {
   ArchiveRestore,
   ArrowLeft,
@@ -233,6 +234,7 @@ function Advanced({ data }: { data: Onboarding | null }) {
               </a>
             ))}
           </nav>
+          <RemoteCard />
           {data ? <AllSteps data={data} /> : null}
         </div>
       ) : null}

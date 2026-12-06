@@ -121,6 +121,9 @@ export const setup = {
   backup: () => post<Started>("/backup"),
   verifyBackup: (path: string) => post<Started>("/backup/verify", { path }),
   update: () => post<Held>("/update"),
+  /** AD-41: the server answers with the exact command; it runs only on `remoteConfirm`. */
+  remote: (which: "on" | "off") => post<{ confirmation_id: string; command: string }>(`/remote/${which}`, {}),
+  remoteConfirm: (id: string) => post<unknown>("/remote/confirm", { confirmation_id: id }),
 }
 
 export const job = <R>(id: string): Promise<Job<R>> => api<Job<R>>(`/setup/jobs/${seg(id)}`)

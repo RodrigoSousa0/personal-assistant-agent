@@ -157,6 +157,8 @@ export function setupRoute(method: string, path: string, body: unknown): Routed 
   if (method === "GET") {
     const jobId = /^\/jobs\/([^/]+)$/.exec(route)
     if (jobId) return jobAnswer(decodeURIComponent(jobId[1] ?? ""))
+    // AD-41: a PC with Tailscale ready and away-from-home access off.
+    if (route === "/remote") return ok({ installed: true, signed_in: true, https_enabled: true, name: "desk.example.ts.net", on: false })
     if (route === "/onboarding") {
       return ok({
         sections: [

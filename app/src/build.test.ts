@@ -148,6 +148,8 @@ describe("the built app", () => {
         "/backup",
         "/backup/verify",
         "/update",
+        "/remote/{id}",
+        "/remote/confirm",
       ].sort(),
     )
   })

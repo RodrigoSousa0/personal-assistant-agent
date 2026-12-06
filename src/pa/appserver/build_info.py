@@ -2,10 +2,10 @@
 
 # A SHA-256 of the app sources, not a credential (the secret scan would read it as one).
 SOURCE_SHA256 = (
-    "5cda19b29f8af488b284db4e22c38da51d48d4f3d87c3ecf6657d0a032f24f3b"  # pragma: allowlist secret
+    "aaf12714be4e4da8066f26be796b149ef30f8701e4b2997ba2d88694500c474e"  # pragma: allowlist secret
 )
-SOURCE_FILES = 130
+SOURCE_FILES = 132
 OUTPUT_SHA256 = (
-    "2bc3e9c7cc1d9d88dd6feefeecc2b34ce114f7bfff645b22c93062025d2fbcd0"  # pragma: allowlist secret
+    "e66a2edd054d47f06997c86fcd80b32f2b70ab49394d8b40fa01da8753781ece"  # pragma: allowlist secret
 )
 OUTPUT_FILES = 20

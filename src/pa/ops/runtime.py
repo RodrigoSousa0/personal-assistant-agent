@@ -199,6 +199,7 @@ from pa.ops.run_status import MODEL_STATES, STATUS_FILE_SUFFIX, read_run_status
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
+from pa.ops.tailscale import system_runner
 from pa.skills.background import BackgroundState, ensure_learning_policy, run_background_pass
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesService
@@ -856,6 +857,7 @@ if TYPE_CHECKING:
     from pa.appserver.chat import ChatDeps, InterfaceConnection
     from pa.appserver.confirm import ConfirmDeps
     from pa.appserver.devices import Devices
+    from pa.appserver.remote import RemoteControl
     from pa.appserver.server import LanListener
     from pa.ops.awf_wiring import ChannelRef
 
@@ -995,6 +997,7 @@ class Supervisor:
         self._command_runner: CommandRunner | None = None
         # The phone listener and the paired devices, set when the app is built (AD-39).
         self._lan: tuple[LanListener | None, Devices | None] = (None, None)
+        self._remote: RemoteControl | None = None
         self._web: WebServices | None = None
         # One chat agent per (control connection, chat) a turn carries: the Telegram chat, the
         # app's resource, the terminal's. All are built from the one `ChatParts` (AD-38 R1) and
@@ -1547,6 +1550,10 @@ class Supervisor:
                     if len(devices) > 0:
                         lan.open()  # a phone is paired: listen for it from the start (AD-39)
                     tg.start_soon(lan.run, app, self._stop)
+                remote = self._remote
+                if remote is not None:
+                    tg.start_soon(remote.listener.run, app, self._stop)
+                    await anyio.to_thread.run_sync(remote.restore)  # left on: listen again
                 await serve_app(
                     app,
                     port=s.app_port,
@@ -1701,7 +1708,8 @@ class Supervisor:
         from pa.appserver.auth import LoginCodes, Sessions
         from pa.appserver.devices import Devices, MemorySecrets, devices_file
         from pa.appserver.files import login_file, terminal_login_file
-        from pa.appserver.server import LanListener, create_app
+        from pa.appserver.remote import RemoteControl, remote_state_file
+        from pa.appserver.server import LanListener, RemoteListener, create_app
         from pa.appserver.views import ViewDeps
         from pa.ops.run_status import read_run_view
 
@@ -1740,6 +1748,16 @@ class Supervisor:
                 report=self._lan_report,
             )
         self._lan = (lan, devices)
+        remote_port = s.app_remote_port or s.app_port + 1
+        if devices is not None and remote_port != s.app_port and remote_port <= 65535:
+            self._remote = RemoteControl(
+                listener=RemoteListener(
+                    port=remote_port, clock=self._clock, shutdown_grace_s=s.run_shutdown_grace_s
+                ),
+                clock=self._clock,
+                state_file=remote_state_file(s.data_dir),
+                run=system_runner,
+            )
         return create_app(
             deps=deps,
             logins=LoginCodes(login_file(s.data_dir), self._clock),
@@ -1752,6 +1770,7 @@ class Supervisor:
             approve=self.approval_deps(confirm),
             devices=devices,
             lan=lan,
+            remote=self._remote,
         )
 
     def _lan_report(self, detail: str | None) -> None:
