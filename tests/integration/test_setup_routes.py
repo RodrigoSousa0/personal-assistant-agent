@@ -57,7 +57,8 @@ class FakePorts:
     bound_other: bool = False
     available: str | None = "b2c3d4e"
     desk_item: tuple[str, str] = ("cnf_x", "disconnect:gmail")
-    provider: str = "ollama"  # the saved one; the running one stays `ollama`
+    provider: str = "ollama"  # the saved one
+    active: str = "ollama"  # the running one
     claude_key: bool = True
 
     def _note(self, name: str, *args: Any) -> None:
@@ -157,7 +158,7 @@ class FakePorts:
         return {
             "home_airport": "BRU",
             "provider": self.provider,
-            "active_provider": "ollama",
+            "active_provider": self.active,
             "model": "pa-qwen3.5-4b:8k",
             "claude_key_stored": self.claude_key,
         }
@@ -169,7 +170,7 @@ class FakePorts:
     def set_provider(self, provider: str) -> bool:
         self._note("set_provider", provider)
         self.provider = provider
-        return provider != "ollama"
+        return provider != self.active
 
     def restart(self) -> None:
         self._note("restart")
@@ -605,10 +606,18 @@ def test_settings_read_save_and_the_hosted_switch_with_its_disclosure(srig: SRig
         True,
     )
     back = client.post(f"{S}/settings", json={"provider": "local"})
-    assert back.json() == {"schema": 1, "saved": True, "restart_needed": False}
+    assert back.json() == {"schema": 1, "saved": True}  # back to what runs: no restart
     assert srig.ports.called("set_provider") == [("anthropic",), ("ollama",)]
     assert client.post(f"{S}/settings", json={"provider": "ollama"}).status_code == 400
     assert client.post(f"{S}/settings", json={}).status_code == 400
+
+
+def test_back_to_local_while_the_claude_api_runs_says_a_restart_is_needed(srig: SRig) -> None:
+    srig.ports.active = srig.ports.provider = "anthropic"
+    client = srig.client()
+    back = client.post(f"{S}/settings", json={"provider": "local"})
+    assert back.json() == {"schema": 1, "saved": True, "restart_needed": True}
+    assert client.get(f"{S}/settings").json()["restart_needed"] is True
 
 
 def test_the_hosted_switch_without_a_stored_claude_key_is_refused_and_not_held(
@@ -760,12 +769,17 @@ def test_the_update_is_confirmed_and_then_a_job(srig: SRig) -> None:
     assert checked == {"schema": 1, "current": "a1b2c3d", "available": "b2c3d4e"}
     response = client.post(f"{S}/update")
     assert response.status_code == 202
-    assert set(response.json()) == {"schema", "confirmation_id", "job_id"}
-    item_id, job_id = response.json()["confirmation_id"], response.json()["job_id"]
-    assert client.get(f"{S}/jobs/{job_id}").json()["state"] == "held"
+    assert set(response.json()) == {"schema", "confirmation_id"}  # the app re-reads the check
+    item_id = response.json()["confirmation_id"]
     assert srig.ports.called("update_apply") == []
     assert decide(client, item_id).json()["outcome"] == "done"
-    assert final(client, job_id)["state"] == "done"
+    again = None
+    for _ in range(100):  # the update runs as a job after the card; once it ends, a new one holds
+        again = client.post(f"{S}/update")
+        if again.status_code == 202:
+            break
+        time.sleep(0.05)
+    assert again is not None and again.status_code == 202
     assert len(srig.ports.called("update_apply")) == 1
 
 
@@ -773,10 +787,10 @@ def test_a_declined_expired_or_needless_update_never_runs(srig: SRig) -> None:
     client = srig.client()
     first = client.post(f"{S}/update").json()
     decide(client, first["confirmation_id"], "no", code=False)
-    assert client.get(f"{S}/jobs/{first['job_id']}").json()["state"] == "declined"
-    second = client.post(f"{S}/update").json()
-    srig.base.clock.advance(timedelta(minutes=11))
-    assert client.get(f"{S}/jobs/{second['job_id']}").json()["state"] == "expired"
+    second = client.post(f"{S}/update")  # the declined one no longer holds the update's place
+    assert second.status_code == 202
+    srig.base.clock.advance(timedelta(minutes=11))  # its card expires unanswered
+    assert client.post(f"{S}/update").status_code == 202  # the expired one neither
     srig.ports.available = None
     assert reason(client.post(f"{S}/update")) == (409, "setup_failed")
     assert srig.ports.called("update_apply") == []

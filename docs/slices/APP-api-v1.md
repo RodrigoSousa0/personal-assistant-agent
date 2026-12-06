@@ -1168,15 +1168,16 @@ The routes under `/api/v1/setup/` are pinned in
 - **`GET /api/v1/setup/settings`** also answers `active_provider` (what runs now; `/me` shows it),
   `restart_needed` (`provider` is the saved one and differs), `model` (the active model's name)
   and `claude_key_stored` (a boolean, never the key).
-- **`POST /api/v1/setup/settings`** answers `{saved: true, restart_needed: bool}`. Switching to
+- **`POST /api/v1/setup/settings`** answers `{saved: true}`, or `{saved: true, restart_needed:
+  true}` when the saved provider differs from the running one. Switching to
   `anthropic` needs a stored Claude key (`409`, reason `setup_failed`, "Add your Claude key
   first.") and is confirmed with the hosted-model disclosure on the card. The provider is saved to
   `.env` and takes effect at the next start: no live swap, no fallback (AD-34).
 - **`POST /api/v1/setup/restart`** (confirmed): `john run` stops gracefully and starts again from
   the saved settings in the same process; app sessions are kept.
 - **Jobs** are visible only to the session that started it (another gets `404 job_not_found`); one
-  job of a kind runs at a time (`409 job_running`). `state` may also be `held` (a confirmed update
-  waiting for its code), `declined` or `expired`.
+  job of a kind runs at a time (`409 job_running`). A confirmed update answers only
+  `{schema, confirmation_id}`; its job starts once confirmed and the app reads `GET update` again.
 - **New error kinds:** `desktop_only` (403), `job_not_found` (404), `setup_failed` (409; a port's
   typed refusal, fixed text), `claude_key_first` (409, reason `setup_failed`), `use_setup_route`
   (409), `job_running` (409), `pairing_replace` (409: replacing the paired Telegram owner stays in

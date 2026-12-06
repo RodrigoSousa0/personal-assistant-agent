@@ -648,13 +648,10 @@ def secret_name_ok(name: str) -> bool:
     )
 
 
-def _confirmation(item_id: str, job: str | None = None) -> Response:
-    """`202 {confirmation_id}`: the app opens the existing card for it (and polls `job_id`, for an
-    update, once it is confirmed)."""
-    body: dict[str, object] = {"schema": 1, "confirmation_id": item_id}
-    if job is not None:
-        body["job_id"] = job
-    return json_response(202, json_document(body))
+def _confirmation(item_id: str) -> Response:
+    """`202 {confirmation_id}`: the app opens the existing card for it. A confirmed update's job
+    is not named: the app reads `GET update` again after the card."""
+    return json_response(202, json_document({"schema": 1, "confirmation_id": item_id}))
 
 
 def _job(job_id: str) -> Response:
@@ -751,7 +748,7 @@ def setup_routes(
         job: str | None = None,
     ) -> Response:
         item_id, _ = d.holds.hold(kind, arguments, preview, apply, job)
-        return _confirmation(item_id, job)
+        return _confirmation(item_id)
 
     # --- onboarding, doctor, jobs ---
 
@@ -1038,7 +1035,8 @@ def setup_routes(
                 return done
             restart = bool(done)
         if provider != HOSTED_PROVIDER:
-            return _ok({"saved": True, "restart_needed": restart})
+            # `restart_needed` only when the saved provider waits for a restart (APP-7c).
+            return _ok({"saved": True, "restart_needed": True} if restart else {"saved": True})
         current = await call(ports.settings_view)
         if isinstance(current, Response):
             return current
