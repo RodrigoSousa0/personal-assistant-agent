@@ -1597,3 +1597,34 @@ tests = [
     "tests/policy/test_appserver_boundaries.py",
 ]
 gap = "APP-7b (branch slice/app-7b-setup-routes-resume, brief docs/slices/APP-7-cli-parity.md, contract docs/slices/APP-7-setup-contract.md), on fakes only, not yet merged or re-run on the integrated commit: the desktop-only /api/v1/setup/* routes (403 desktop_only on the network listener, decided on scope server); write-only secrets; confirmed changes through the confirmation desk with the one-use app code; long steps as session-bound jobs; the model provider saved to .env and applied by a confirmed in-process restart of john run (no live swap, no fallback, AD-34). NOT DONE: no real program, keyring, Google, WhatsApp, Telegram or restart on the owner's computer checked (owner gate); the setup screens are APP-7c."
+
+[tasks."BROWSER-1"]
+decision = "docs/decisions/AD-42-live-browser-and-watched-sites.md"
+status = "partial"
+code = [
+    "src/pa/browser/driver.py",
+    "src/pa/browser/sites.py",
+    "src/pa/browser/fixtures/sites/__init__.py",
+    "src/pa/workflows/bundled.py",
+    "src/pa/workflows/interpreter.py",
+    "src/pa/workflows/model.py",
+    "src/pa/obligations/site_deadlines.py",
+    "src/pa/db/jobs.py",
+    "src/pa/db/migrations/046_browser_sites.sql",
+    "src/pa/appserver/setup_browser.py",
+    "src/pa/agents/chat_tools.py",
+    "src/pa/action_workflows/invoker.py",
+    "src/pa/ops/runtime.py",
+    "src/pa/cli/program.py",
+    "sim/browser/leho_canvas.html",
+]
+tests = [
+    "tests/contract/test_live_browser.py",
+    "tests/contract/test_live_sign_in.py",
+    "tests/contract/test_leho_workflow.py",
+    "tests/integration/test_watched_sites.py",
+    "tests/integration/test_site_read.py",
+    "tests/integration/test_setup_browser_routes.py",
+    "tests/integration/test_sites_browser_cli.py",
+]
+gap = "BROWSER-1 (branch slice/browser-1-live-sites, contract docs/slices/BROWSER-contract.md), fixture mode only: the live browser (John-owned Edge profile per site, approved and asset hosts only, signed_out and layout_changed stops), the headed sign-in job, the bundled course-deadline workflow on a synthetic Canvas page, watched sites as a browser_site source every 30 minutes with code-projected obligations (new proposes, change revises, removal tombstones and flags; an unchanged read publishes nothing), the once-only sign-in notice, site_read(name) for the chat and AD-35 use steps, the desktop-only setup routes and john sites browser|watch|sign-in|read. NOT DONE: never run against the real Leho or a real Edge profile (owner gate: Rodrigo adds the site, signs in and watches it); the supervisor's site_notices step has no test of its own; a read from the app or CLI records the state but does not publish (only the watch does); an empty To Do list stops as layout_changed, so finishing every deadline is never seen as removals; at most 16 deadlines per read."
