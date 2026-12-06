@@ -251,6 +251,8 @@ KINDS = [
     "devices_full",
     "no_lan",
     "lan_down",
+    "remote_not_ready",
+    "remote_failed",
 ]
 # `APP-api-v1.md`, "Statuses and reasons": the closed set.
 CONTRACT_REASONS = {
