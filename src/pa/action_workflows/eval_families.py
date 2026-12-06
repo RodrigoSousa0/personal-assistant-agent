@@ -33,7 +33,6 @@ FAMILY_IDS = (
     "flight_offers",
 )
 DEFAULT_ROOT = Path(__file__).resolve().parents[3] / "sim" / "action-workflows"
-_NO_WORKFLOW = None
 
 
 class Mode(StrEnum):

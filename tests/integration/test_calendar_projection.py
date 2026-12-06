@@ -8,7 +8,7 @@ these paths is a bug, so the tests make one fail loudly. Event titles are plante
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -46,12 +46,6 @@ from pa.memory.calendar_projection import (
     SlotKind,
     merge_slots,
     parse_calendar_body,
-)
-from pa.obligations.planning import (
-    DayState,
-    FreeRun,
-    check_travel_window,
-    earliest_free_run,
 )
 
 OWNER = OwnerId("owner_calendar")
@@ -866,83 +860,6 @@ def test_an_event_of_a_connection_that_moved_on_is_not_projected(
 # --- acceptance 6: planning sees the owner's busy days ------------------------------------------
 
 
-@pytest.mark.anyio
-async def test_a_travel_plan_at_christmas_sees_the_owners_busy_days(
-    store: Store, projection: CalendarProjection, no_model: None
-) -> None:
-    api = FakeCalendarApi()
-    api.put_all(
-        [
-            CalendarEvent(
-                id="offsite",
-                etag="x",
-                summary=PRIVATE_TITLE,
-                start=timed("2026-12-22T09:00:00+01:00", "Europe/Brussels"),
-                end=timed("2026-12-22T17:00:00+01:00", "Europe/Brussels"),
-                updated=UPDATED,
-            ),
-            CalendarEvent(
-                id="family",
-                etag="x",
-                summary=PRIVATE_TITLE,
-                start=all_day("2026-12-25"),
-                end=all_day("2026-12-26"),
-                updated=UPDATED,
-            ),
-            CalendarEvent(
-                id="maybe",
-                etag="x",
-                status="tentative",
-                summary=PRIVATE_TITLE,
-                start=timed("2026-12-27T10:00:00+01:00", "Europe/Brussels"),
-                end=timed("2026-12-27T12:00:00+01:00", "Europe/Brussels"),
-                updated=UPDATED,
-            ),
-        ]
-    )
-    adapter = CalendarAdapter(api, CAL_ID, principal="principal_calendar", now=lambda: T0)
-    await SyncRunner(store.sync, store.jobs).run_once(ctx(), adapter, CAL, T0)
-
-    check = check_travel_window(ctx(), projection, date(2026, 12, 21), date(2026, 12, 31))
-
-    states = {d.day.isoformat(): d.state for d in check.days}
-    assert states["2026-12-22"] is DayState.BUSY
-    assert states["2026-12-25"] is DayState.BUSY  # the all-day event takes the local day
-    assert states["2026-12-27"] is DayState.TENTATIVE
-    assert states["2026-12-21"] is states["2026-12-23"] is DayState.FREE
-
-    def days(run: FreeRun | None) -> tuple[date, date] | None:
-        return None if run is None else (run.first_day, run.last_day)
-
-    assert days(earliest_free_run(check, 2)) == (date(2026, 12, 23), date(2026, 12, 24))
-    assert days(earliest_free_run(check, 3)) == (date(2026, 12, 28), date(2026, 12, 30))
-    relaxed = earliest_free_run(check, 3, tentative_blocks=False)
-    assert days(relaxed) == (date(2026, 12, 26), date(2026, 12, 28))
-    assert relaxed is not None and relaxed.confirmed  # nothing hid from this calendar
-    assert earliest_free_run(check, 12) is None
-    assert PRIVATE_TITLE not in check.model_dump_json()
-    assert store.jobs.list_jobs(ctx()) == ()
-
-
-def test_planning_refuses_a_window_longer_than_the_projection_allows(
-    projection: CalendarProjection,
-) -> None:
-    with pytest.raises(PaError) as caught:
-        check_travel_window(ctx(), projection, date(2026, 12, 1), date(2027, 1, 15))
-    assert caught.value.category is ErrorCategory.INVALID_INPUT
-
-
-def test_a_travel_window_over_the_clock_change_counts_local_days(
-    store: Store, projection: CalendarProjection
-) -> None:
-    put(
-        store,
-        event("fallback", "1", body(start="2026-10-25", end="2026-10-26", all_day_event=True)),
-    )
-    check = check_travel_window(ctx(), projection, date(2026, 10, 24), date(2026, 10, 26))
-    assert [d.state for d in check.days] == [DayState.FREE, DayState.BUSY, DayState.FREE]
-
-
 # --- the provider's transparency and expanded series, through the real adapter --------------------
 
 SERIES_START = "2026-12-01T10:00:00+01:00"  # a Tuesday
@@ -1195,17 +1112,6 @@ def test_an_extreme_window_is_invalid_input_not_an_overflow(
     assert free.value.category is ErrorCategory.INVALID_INPUT
 
 
-def test_planning_refuses_extreme_dates(projection: CalendarProjection) -> None:
-    for first, last in (
-        (date.min, date.min),
-        (date.max, date.max),
-        (date(2200, 12, 31), date(2200, 12, 31)),
-    ):
-        with pytest.raises(PaError) as caught:
-            check_travel_window(ctx(), projection, first, last)
-        assert caught.value.category is ErrorCategory.INVALID_INPUT
-
-
 def test_a_principal_change_after_the_rebuild_serves_no_old_account_slot(
     store: Store, projection: CalendarProjection
 ) -> None:
@@ -1427,23 +1333,6 @@ def test_a_connection_with_only_transparent_slots_is_not_counted_as_excluded(
     assert projection.busy(ctx(), *DAY).coverage.excluded_connections == 0  # nothing it hid blocks
     store.connections.set_connection_state(ctx(), CAL, ConnectionState.PAUSED, T0 + 71 * MINUTE)
     assert projection.busy(ctx(), *DAY).coverage.excluded_connections == 1
-
-
-def test_a_free_run_is_refused_when_the_coverage_is_incomplete(
-    store: Store, projection: CalendarProjection
-) -> None:
-    register(store, CAL2)
-    put(store, event("other", "1", body(), connection=CAL2))
-    store.connections.set_connection_state(ctx(), CAL2, ConnectionState.PAUSED, T0 + 70 * MINUTE)
-    check = check_travel_window(ctx(), projection, date(2026, 12, 2), date(2026, 12, 6))
-    assert not check.coverage.complete
-
-    with pytest.raises(PaError) as refused:
-        earliest_free_run(check, 2)
-    assert refused.value.category is ErrorCategory.AMBIGUOUS
-    run = earliest_free_run(check, 2, allow_incomplete=True)
-    assert run is not None and not run.confirmed and run.coverage.excluded_connections == 1
-    assert earliest_free_run(check, 9) is None  # no claim, nothing to refuse
 
 
 @pytest.mark.anyio

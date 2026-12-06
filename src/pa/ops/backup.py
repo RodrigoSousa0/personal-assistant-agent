@@ -38,7 +38,6 @@ import os
 import re
 import shutil
 import sqlite3
-import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -66,13 +65,9 @@ from pa.ops.deletion_manifest import (
     reapply_deletions,
     reconcile_manifest,
 )
+from pa.ops.file_lock import try_lock
 from pa.ops.recovery import RecoveryReason, instance_file
 from pa.ops.secrets import SecretStore, open_windows_secret_store
-
-if sys.platform == "win32":
-    import msvcrt
-else:
-    import fcntl
 
 if TYPE_CHECKING:
     import argparse
@@ -229,14 +224,7 @@ def instance_lock(db_path: Path) -> Iterator[Path]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_name(path.name + LOCK_SUFFIX).open("a+b") as stream:
         try:
-            if sys.platform == "win32":
-                if stream.seek(0, os.SEEK_END) == 0:
-                    stream.write(b"\0")
-                    stream.flush()
-                stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try_lock(stream)
         except OSError:
             raise PaError(
                 ErrorCategory.SOURCE_UNAVAILABLE,
