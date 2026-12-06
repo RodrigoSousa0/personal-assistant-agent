@@ -856,6 +856,18 @@ same Wi-Fi could read what the phone is shown. Revoke a phone in Devices; when t
 revoked, John AI stops listening on the network. The first time, Windows may ask whether Python may
 use the network: allow it on private networks only.
 
+**Setup from the app (on this computer only).** The setup steps of `john onboard` and the admin
+commands (doctor, Google sign-in, WhatsApp pairing and chats, Telegram pairing, keys, MCP servers,
+home airport and model provider, the Windows autostart, backups, update, memory export) also run
+from the app on this computer. A paired phone never reaches them, whatever it signs. Keys you type
+are stored in the keyring and never shown again. A change the terminal asks you to confirm shows a
+card with the exact change and needs its one-use code. Switching the model provider is saved to
+your `.env` and takes effect when John AI restarts; the app's Restart (confirmed) stops John AI
+gracefully and starts it again with the saved settings, and the app stays signed in. Switching to
+the Claude API needs your Claude key stored first and shows what leaves this computer. If
+`PA_MODEL_PROVIDER` is set in the environment rather than in `.env`, the app refuses to save over
+it. Replacing a paired Telegram owner or bot token stays in the terminal, with `john run` stopped.
+
 | Setting | Default | What it does |
 |---|---|---|
 | `PA_APP_ENABLED` | `true` | `false` opens no port at all and `john app` says the app is off. |

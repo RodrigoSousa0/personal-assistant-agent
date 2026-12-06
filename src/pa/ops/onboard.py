@@ -2939,6 +2939,32 @@ def _next_check_from(statuses: Sequence[SectionStatus]) -> SectionStatus:
     return SectionStatus("next", False, f"{pending.name} is not done", pending.next_action)
 
 
+def _quiet_context(settings: Settings, env_path: Path) -> OnboardContext:
+    seams = OnboardSeams(env_path=env_path, settings_factory=lambda _path: settings)
+    return OnboardContext(_SilentConsole(), seams, interactive=False)
+
+
+def claude_disclosure(settings: Settings, env_path: Path = Path(".env")) -> tuple[str, ...]:
+    """What leaves this computer with the Claude API (AD-34 section 6), for a front end that shows
+    it without a console: the app's setup asks the same question with these words (AD-40)."""
+    return _claude_disclosure(_quiet_context(settings, env_path))
+
+
+def home_airport(settings: Settings) -> str | None:
+    """The departure airport the owner stated, or None (a read-only look at the database)."""
+    return _departure_set(_quiet_context(settings, Path(".env")))
+
+
+def section_titles() -> dict[str, str]:
+    """The short title of each section, as a front end shows it."""
+    return dict(_TITLES)
+
+
+def plausible_key(text: str) -> bool:
+    """Does `text` look like an API key (the shape check of the Claude and Tavily prompts)?"""
+    return _plausible_key(text)
+
+
 # --- first-run detection ----------------------------------------------------------------------
 
 NOT_SET_UP = f"John AI isn't set up yet. Run: {ONBOARD}"

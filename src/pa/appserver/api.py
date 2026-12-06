@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from pa.appserver.approve import ApprovalDeps
     from pa.appserver.chat import ChatDeps
     from pa.appserver.confirm import ConfirmDeps
+    from pa.appserver.setup import SetupDeps
 
 _LOG = logging.getLogger(__name__)
 
@@ -108,12 +110,19 @@ def api_routes(
     confirm: ConfirmDeps | None = None,
     approve: ApprovalDeps | None = None,
     terminal_logins: LoginCodes | None = None,
+    setup: SetupDeps | None = None,
 ) -> list[Route]:
-    # Imported here: `chat`, `confirm` and `approve` import this module's helpers.
+    # Imported here: `chat`, `confirm`, `approve` and `setup` import this module's helpers.
     from pa.appserver.approve import approval_routes
-    from pa.appserver.chat import InterfaceState, chat_routes
+    from pa.appserver.chat import InterfaceState, SessionRates, chat_routes
     from pa.appserver.codes import session_key
     from pa.appserver.confirm import confirm_routes
+    from pa.appserver.setup import SetupDesk, setup_routes
+
+    if setup is not None and confirm is not None:
+        # AD-40 rule 4: a held setup change is listed and decided by the confirmation routes,
+        # with their code store, beside the desk's own items.
+        confirm = replace(confirm, desk=SetupDesk(setup.holds, confirm.desk))
 
     def features() -> list[str]:
         """What this server serves now, from the closed list (a store read: worker thread)."""
@@ -221,6 +230,14 @@ def api_routes(
     routes += chat_routes(deps=chat, sessions=sessions, blocking=blocking)
     routes += confirm_routes(deps=confirm, sessions=sessions, blocking=blocking)
     routes += approval_routes(deps=approve, sessions=sessions, blocking=blocking)
+    rates = confirm.rates if confirm is not None else chat.rates if chat is not None else None
+    routes += setup_routes(
+        deps=setup,
+        sessions=sessions,
+        blocking=blocking,
+        rates=rates if rates is not None else SessionRates(),
+        confirmable=confirm is not None,
+    )
     return routes
 
 

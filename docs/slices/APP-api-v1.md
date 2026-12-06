@@ -1153,6 +1153,38 @@ activity line and the answer. There is never a second model user: `beside_run` i
 - **APP-4.** The home-network listener opens device-token sessions with origin `lan`; it never
   opens a `loopback` one.
 
+## Setup (APP-7b, AD-40): desktop only
+
+The routes under `/api/v1/setup/` are pinned in
+[`APP-7-setup-contract.md`](APP-7-setup-contract.md), with these additions:
+
+- **Who.** A loopback `app` session only. The network listener answers every setup path with
+  `403 desktop_only` before any route runs, decided on the socket the request arrived on
+  (`scope["server"]`), never a header, so a signed phone write is refused too. A `terminal` or
+  `lan` session on loopback gets `403 desktop_only`; no session gets `401 signin`.
+- **`POST /api/v1/setup/onboarding/{section}`** runs `doctor`, `model` or `skills` as a job;
+  another known section answers `409 use_setup_route` (each `GET onboarding` row carries `run` and
+  `route`, the setup route that does its work).
+- **`GET /api/v1/setup/settings`** also answers `active_provider` (what runs now; `/me` shows it),
+  `restart_needed` (`provider` is the saved one and differs), `model` (the active model's name)
+  and `claude_key_stored` (a boolean, never the key).
+- **`POST /api/v1/setup/settings`** answers `{saved: true}`, or `{saved: true, restart_needed:
+  true}` when the saved provider differs from the running one. Switching to
+  `anthropic` needs a stored Claude key (`409`, reason `setup_failed`, "Add your Claude key
+  first.") and is confirmed with the hosted-model disclosure on the card. The provider is saved to
+  `.env` and takes effect at the next start: no live swap, no fallback (AD-34).
+- **`POST /api/v1/setup/restart`** (confirmed): `john run` stops gracefully and starts again from
+  the saved settings in the same process; app sessions are kept.
+- **Jobs** are visible only to the session that started it (another gets `404 job_not_found`); one
+  job of a kind runs at a time (`409 job_running`). A confirmed update answers only
+  `{schema, confirmation_id}`; its job starts once confirmed and the app reads `GET update` again.
+- **New error kinds:** `desktop_only` (403), `job_not_found` (404), `setup_failed` (409; a port's
+  typed refusal, fixed text), `claude_key_first` (409, reason `setup_failed`), `use_setup_route`
+  (409), `job_running` (409), `pairing_replace` (409: replacing the paired Telegram owner stays in
+  the terminal).
+- **Secrets** (`POST secrets/{name}`) answer only `{stored: true}`; the value is never logged,
+  echoed, put in a job, an activity line or an error.
+
 ## Actions (APP-3) and devices (APP-4)
 
 Chat and approvals are in the [AD-38 additions](#ad-38-additions-chat-confirmations-approvals-the-terminal-session)

@@ -267,7 +267,9 @@ def test_the_switch_is_for_the_desktop_session_only(rrig: RRig) -> None:
     anonymous = TestClient(rrig.prig.app, base_url=BASE, raise_server_exceptions=False)
     assert anonymous.get("/api/v1/setup/remote").status_code == 401
     rrig.prig.lan.address = LAN  # the home listener is open
-    assert rrig.prig.lan_client().post("/api/v1/setup/remote/on").status_code == 404
+    assert (
+        rrig.prig.lan_client().post("/api/v1/setup/remote/on").status_code == 403
+    )  # AD-40: setup is desktop_only
 
 
 def test_a_remote_flag_left_on_listens_again_at_start(rrig: RRig) -> None:

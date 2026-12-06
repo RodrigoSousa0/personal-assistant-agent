@@ -253,6 +253,14 @@ KINDS = [
     "lan_down",
     "remote_not_ready",
     "remote_failed",
+    # APP-7b (AD-40): the desktop-only setup routes
+    "desktop_only",
+    "job_not_found",
+    "setup_failed",
+    "claude_key_first",
+    "use_setup_route",
+    "job_running",
+    "pairing_replace",
 ]
 # `APP-api-v1.md`, "Statuses and reasons": the closed set.
 CONTRACT_REASONS = {
@@ -270,6 +278,13 @@ CONTRACT_REASONS = {
     "recovery_hold",
     "tap_item",
     "device_signature",
+    # APP-7b: `APP-7-setup-contract.md` and the setup section of `APP-api-v1.md`
+    "desktop_only",
+    "job_not_found",
+    "setup_failed",
+    "use_setup_route",
+    "job_running",
+    "pairing_replace",
 }
 
 
@@ -300,6 +315,7 @@ def test_a4_the_reasons_the_cap_and_secret_kinds_carry() -> None:
     assert reason("session_rate") == "session_rate"
     assert reason("recovery") == "recovery_hold"
     assert reason("signature") == "device_signature"  # AD-39: the phone keeps its key on this one
+    assert reason("claude_key_first") == "setup_failed"  # APP-7c keys on the contract reason
     assert reason("signin") is None and reason("slow") is None
     assert "reason" not in json.loads(auth.error_body("signin"))["error"]
 

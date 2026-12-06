@@ -26,9 +26,9 @@ from pa.connectors.neonize_bridge import whatsapp_dir
 from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatNames
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
-from pa.core.models import TrustedChannel, issue_trusted_context
+from pa.core.models import TrustedChannel, TrustedContext, issue_trusted_context
 from pa.core.results import ErrorCategory, PaError
-from pa.db.store import open_store
+from pa.db.store import Store, open_store
 from pa.memory.conversation import CLI_CHAT_ID
 from pa.ops.backup import instance_lock
 from pa.ops.config import Settings
@@ -256,15 +256,7 @@ def _exclude_and_forget(
                 ErrorCategory.PERMISSION_DENIED, "john run is running; stop it first"
             ) from None
         store = stack.enter_context(open_store(db))
-        refs = [
-            ChatRef(c.connection_id, chat.ref)
-            for c in store.connections.list_connections(ctx)
-            if c.provider == WHATSAPP_PROVIDER
-        ]
-        # An over-long report line refuses here, before the exclusion or any row changes.
-        check_report_strings(
-            ScopeKind.CHAT_OF_SOURCE, CONFIRM_EXCLUDE_FORGET, AGAIN_EXCLUDE_FORGET, ALSO_REMOVED
-        )
+        refs = chat_refs(store, ctx, chat)
         for ref in refs:
             preview = preview_erase_chat(store, ctx, ref, confirm=CONFIRM_EXCLUDE_FORGET)
             emit(render_preview(preview, CONFIRM_EXCLUDE_FORGET, also_removed=ALSO_REMOVED))
@@ -282,39 +274,69 @@ def _exclude_and_forget(
         if not answer:
             emit("Nothing was changed.")
             return 0
-        outcomes: list[ForgetOutcome] = []
-        problems: list[str] = []
-        removed: set[NotReached] = set()
-        shown_name = chat.short
-        # Every failure after the yes is collected and reported with the way to finish; the
-        # report of what did happen is always printed.
-        try:
-            shown_name = set_chat_excluded(settings.data_dir, chat.ref, True).short
-            removed.add(NotReached.BRIDGE_LOG)
-        except (PaError, OSError, sqlite3.Error) as exc:
-            problems.append(_problem_text(exc, "The exclusion could not be written completely."))
-        if not problems:
-            for ref in refs:
-                try:
-                    outcomes.append(
-                        erase_chat_checked(
-                            store,
-                            ctx,
-                            ref,
-                            confirm=CONFIRM_EXCLUDE_FORGET,
-                            again=AGAIN_EXCLUDE_FORGET,
-                        )
-                    )
-                except (PaError, OSError, sqlite3.Error) as exc:
-                    problems.append(_problem_text(exc, "An erasure could not finish."))
-        # The chat's name goes with what was read from the chat, but only after every erasure
-        # succeeded, and its own failure can never hide the report.
-        if not problems and all(o.complete for o in outcomes):
+        finished = exclude_and_erase(store, ctx, settings.data_dir, chat, refs, emit)
+    return 0 if finished else 1
+
+
+def chat_refs(store: Store, ctx: TrustedContext, chat: ChatRow) -> list[ChatRef]:
+    """The chat in every WhatsApp connection of the owner. An over-long report line refuses here,
+    before the exclusion or any row changes."""
+    refs = [
+        ChatRef(c.connection_id, chat.ref)
+        for c in store.connections.list_connections(ctx)
+        if c.provider == WHATSAPP_PROVIDER
+    ]
+    check_report_strings(
+        ScopeKind.CHAT_OF_SOURCE, CONFIRM_EXCLUDE_FORGET, AGAIN_EXCLUDE_FORGET, ALSO_REMOVED
+    )
+    return refs
+
+
+def exclude_and_erase(
+    store: Store,
+    ctx: TrustedContext,
+    data_dir: Path,
+    chat: ChatRow,
+    refs: list[ChatRef],
+    emit: Callable[[str], None],
+) -> bool:
+    """After the owner's yes: exclude the chat, then erase what was read from it in every
+    connection, then its saved name. The caller holds the store's only writer (the instance lock
+    in the terminal, `john run` itself in the app). True when everything finished; the report of
+    what did happen is always emitted."""
+    outcomes: list[ForgetOutcome] = []
+    problems: list[str] = []
+    removed: set[NotReached] = set()
+    shown_name = chat.short
+    # Every failure after the yes is collected and reported with the way to finish; the
+    # report of what did happen is always printed.
+    try:
+        shown_name = set_chat_excluded(data_dir, chat.ref, True).short
+        removed.add(NotReached.BRIDGE_LOG)
+    except (PaError, OSError, sqlite3.Error) as exc:
+        problems.append(_problem_text(exc, "The exclusion could not be written completely."))
+    if not problems:
+        for ref in refs:
             try:
-                ChatNames(whatsapp_dir(settings.data_dir)).forget(chat.ref, SystemClock().now())
-                removed.add(NotReached.CHAT_NAMES)
-            except (PaError, OSError, sqlite3.Error):
-                problems.append("The chat's saved name could not be removed.")
+                outcomes.append(
+                    erase_chat_checked(
+                        store,
+                        ctx,
+                        ref,
+                        confirm=CONFIRM_EXCLUDE_FORGET,
+                        again=AGAIN_EXCLUDE_FORGET,
+                    )
+                )
+            except (PaError, OSError, sqlite3.Error) as exc:
+                problems.append(_problem_text(exc, "An erasure could not finish."))
+    # The chat's name goes with what was read from the chat, but only after every erasure
+    # succeeded, and its own failure can never hide the report.
+    if not problems and all(o.complete for o in outcomes):
+        try:
+            ChatNames(whatsapp_dir(data_dir)).forget(chat.ref, SystemClock().now())
+            removed.add(NotReached.CHAT_NAMES)
+        except (PaError, OSError, sqlite3.Error):
+            problems.append("The chat's saved name could not be removed.")
     if NotReached.BRIDGE_LOG in removed:
         emit(f"{shown_name}: never read from now on")
     for outcome in outcomes:
@@ -324,7 +346,7 @@ def _exclude_and_forget(
     finished = not problems and all(o.complete for o in outcomes)
     if not finished:
         emit(AGAIN_EXCLUDE_FORGET)  # once, after every report
-    return 0 if finished else 1
+    return finished
 
 
 def _problem_text(exc: BaseException, fallback: str) -> str:

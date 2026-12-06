@@ -137,6 +137,7 @@ CLASSIFIED: dict[str, tuple[int, str]] = {
     "connectors/google_auth.py": (1, f"{HIDDEN} (by provider)"),
     "db/repositories.py": (6, REPOSITORY),
     "memory/conversation.py": (1, KEYED),
+    "ops/app_setup.py": (1, f"{HIDDEN} (provider gmail)"),
     "ops/doctor.py": (1, DOCTOR),
     "ops/mail_filter.py": (3, f"{HIDDEN} (by provider); {KEYED}"),
     "ops/move_planner.py": (1, HIDDEN),
