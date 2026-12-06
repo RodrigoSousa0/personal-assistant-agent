@@ -128,8 +128,6 @@ export const en = {
   pinned: "Pinned",
   pin: "Pin",
   forget: "Forget",
-  turnsRead: "John has read {n} messages in this chat",
-  turnsReadOne: "John has read 1 message in this chat",
   skillOn: "On",
   skillOff: "Off",
   learned: "learned {when}",

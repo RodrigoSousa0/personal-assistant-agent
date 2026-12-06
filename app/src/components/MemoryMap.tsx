@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react"
 import type { Memory, MemoryNote } from "@/api/types"
 import { useI18n, type T } from "@/i18n"
+import { skillName } from "@/lib/labels"
 
 // The memory map: a deterministic radial layout in SVG, built only from what `/memory` returns.
 // "You" in the centre, four hubs on the first ring, every note, fact group and skill a leaf on the
@@ -72,7 +73,7 @@ export function layoutMemory(data: Memory, t: T, now: number): { nodes: MapNode[
       leaves: data.skills.map((skill) => ({
         id: `skill-${skill.name}`,
         kind: "skill" as const,
-        label: skill.name,
+        label: skillName(skill.name),
         on: skill.state === "on",
         learnedAt: skill.learned_at,
         glow: skill.state === "on" ? 1 : 0.55,

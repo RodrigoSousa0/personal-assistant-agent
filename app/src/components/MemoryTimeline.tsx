@@ -1,5 +1,6 @@
 import type { Memory } from "@/api/types"
 import { useI18n } from "@/i18n"
+import { skillName } from "@/lib/labels"
 
 // The memory timeline: one row per note and per skill, a dot on the day John learned it (filled for
 // "You said", outlined for "John noted"), and for a note a tick at its last use joined by a thin line.
@@ -43,7 +44,7 @@ export function MemoryTimeline({ data, now, needle }: { data: Memory; now: numbe
     ...data.skills.map((skill) => ({
       key: `s-${skill.name}`,
       lane: "skill" as const,
-      label: skill.name,
+      label: skillName(skill.name),
       at: time(skill.learned_at),
       used: null,
       filled: skill.state === "on",

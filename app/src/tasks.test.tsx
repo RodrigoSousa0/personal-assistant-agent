@@ -56,7 +56,7 @@ describe("Tasks groups", () => {
     expect(within(rowOf("Group meeting, time not fixed")).getByText("Waiting on others")).toHaveClass("hy-badge")
     expect(within(rowOf("Renew the library card")).getByText("Blocked")).toHaveClass("hy-badge")
     expect(within(rowOf("Pay the electricity bill")).queryByText("To do")).toBeNull()
-    expect(within(rowOf("Christmas trip to Lisbon")).getByText("#3f2a9c")).toHaveClass("font-mono")
+    expect(within(rowOf("Christmas trip to Lisbon")).queryByText("#3f2a9c")).toBeNull()
     expect(within(rowOf("Christmas trip to Lisbon")).getByText("Prepared")).toBeInTheDocument()
     expect(document.body.textContent).not.toMatch(/obl_|act_/)
   })

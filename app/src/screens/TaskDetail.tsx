@@ -88,9 +88,6 @@ function Body({ detail }: { detail: Detail }) {
       <header className="hy-stack gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge>{kindLabel(t, detail.kind)}</Badge>
-          <span className="hy-kbd font-mono" translate="no">
-            {detail.handle}
-          </span>
           {detail.preparation ? <Badge tone="info">{t("prepared")}</Badge> : null}
         </div>
         <h2 className="john-detail-title">

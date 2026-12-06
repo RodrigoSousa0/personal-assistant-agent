@@ -9,6 +9,7 @@ import { Waiting } from "@/components/Waiting"
 import { Badge, DataView, EmptyState, SectionTitle, SegmentedControl, Switch, Text, Tip } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { formatInstant } from "@/lib/format"
+import { skillName } from "@/lib/labels"
 import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
 import { hrefFor, navigate } from "@/lib/route"
@@ -178,7 +179,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
   const { data, match } = props
   const about = data.notes.filter((n) => n.kind === "profile" && match(n.text))
   const remember = data.notes.filter((n) => n.kind !== "profile" && match(n.text))
-  const skills = data.skills.filter((s) => match(s.name))
+  const skills = data.skills.filter((s) => match(s.name) || match(skillName(s.name)))
   const facts = data.facts.filter((f) => match(f.label))
   return (
     <>
@@ -206,8 +207,8 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
             {skills.map((s) => (
               <li key={s.name} className="hy-list__row items-center">
                 <div className="hy-list__body">
-                  <p className="font-mono text-sm text-ink" translate="no" id={`skill-${s.name}`}>
-                    {s.name}
+                  <p className="text-sm text-ink" id={`skill-${s.name}`}>
+                    {skillName(s.name)}
                   </p>
                   <p className="hy-meta jc-mono">
                     {s.learned_at ? t("learned", { when: formatInstant(s.learned_at, zone, language) }) : null}
@@ -226,7 +227,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
             {facts.map((f) => (
               <div key={f.label} className="contents">
                 <dt>{f.label}</dt>
-                <dd className="hy-num font-mono">{f.count}</dd>
+                <dd className="hy-num font-mono">{f.count === 1 ? t("factCountOne") : t("factCount", { n: f.count })}</dd>
               </div>
             ))}
           </dl>
@@ -349,7 +350,6 @@ function MemoryBody({ data }: { data: Memory }) {
   const note = "memory-actions-note"
   const actions = useActions()
   const chat = useChat()
-  const turns = data.conversation_turns === 1 ? t("turnsReadOne") : t("turnsRead", { n: data.conversation_turns })
   const detail = <NodeDetail node={picked} data={data} hintId={note} />
 
   return (
@@ -384,8 +384,7 @@ function MemoryBody({ data }: { data: Memory }) {
             ]}
           />
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <p className="hy-meta jc-mono">{turns}</p>
+        <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
           <button
             type="button"
             className="hy-btn hy-btn--sm min-h-12 md:min-h-8"

@@ -26,8 +26,8 @@ describe("Task detail", () => {
     expect(screen.getByText("Not sent")).toBeInTheDocument()
     expect(screen.getByText("Unknown — check it yourself")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /retry|try again|resend/i })).toBeNull()
-    // The handle is the only identifier on screen.
-    expect(screen.getAllByText("#3f2a9c").length).toBeGreaterThan(0)
+    // No identifier on screen: the hash handle is shown only inside a command line.
+    expect(screen.queryByText("#3f2a9c")).toBeNull()
     expect(document.body.textContent).not.toMatch(/obl_|act_/)
   })
 
@@ -105,7 +105,10 @@ describe("Memory", () => {
     expect(screen.getAllByText("John noted").length).toBe(2)
     expect(screen.getByText("Pinned")).toBeInTheDocument()
     expect(screen.getAllByText("Not used yet", { selector: "span" }).length).toBe(2)
-    expect(screen.getByText("John has read 214 messages in this chat")).toBeInTheDocument()
+    // The "read N messages in this chat" line belongs where a chat is in view, not here.
+    expect(screen.queryByText(/messages in this chat/)).toBeNull()
+    expect(screen.getByText("Trip preps")).toBeInTheDocument()
+    expect(screen.getByText("3 facts")).toBeInTheDocument()
   })
 
   test("search filters on the client and offers to clear", async () => {

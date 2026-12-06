@@ -122,8 +122,6 @@ export const pt: Strings = {
   pinned: "Fixado",
   pin: "Fixar",
   forget: "Esquecer",
-  turnsRead: "O John leu {n} mensagens nesta conversa",
-  turnsReadOne: "O John leu 1 mensagem nesta conversa",
   skillOn: "Ligada",
   skillOff: "Desligada",
   learned: "aprendida {when}",
