@@ -141,6 +141,24 @@ def test_a_leftover_partial_file_is_removed_when_the_store_opens(tmp_path: Path)
     assert not leftover.exists()
 
 
+def test_the_writers_temporary_file_is_the_partial_name_the_cleanups_look_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+    real_fsync = os.fsync
+
+    def spy(fd: int) -> None:
+        seen.extend(p.name for p in whatsapp_dir(tmp_path).iterdir())
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", spy)
+    store = names_at(whatsapp_dir(tmp_path))
+    store.record("chat_a", "A", NOW)
+    store.flush(NOW, force=True)
+    assert CHAT_NAMES_FILE_NAME + ".partial" in seen
+    assert [p.name for p in whatsapp_dir(tmp_path).iterdir() if "partial" in p.name] == []
+
+
 @pytest.mark.anyio
 async def test_an_identity_only_reconnect_writes_no_row_and_shows_no_qr(tmp_path: Path) -> None:
     # A text-mode log that already holds rows: the reconnect opens it as it is and adds nothing.

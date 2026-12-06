@@ -78,7 +78,6 @@ _LOG = logging.getLogger(__name__)
 DIGEST_TEMPLATE_FILE = "digest.agent.md"
 MAX_ITEMS = 8
 MAX_MESSAGES_CITED = 20
-MAX_WINDOWS_PER_PASS = 50
 
 
 class DigestItemOut(BaseModel):

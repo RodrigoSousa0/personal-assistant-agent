@@ -327,10 +327,9 @@ class PosixAccessProbe:
 
 def default_access_probe() -> AccessProbe:
     if sys.platform == "win32":
-        user = os.environ.get("USERNAME")
-        domain = os.environ.get("USERDOMAIN")
-        current = f"{domain}\\{user}" if user and domain else None
-        return IcaclsAccessProbe(current_user=current)
+        from pa.ops.service import current_account  # process token, not spoofable env vars
+
+        return IcaclsAccessProbe(current_user=current_account())
     return PosixAccessProbe()
 
 

@@ -44,6 +44,7 @@ from pa.core.canonical import content_hash, payload_hash
 from pa.core.clock import UtcDatetime, ZoneKey
 from pa.core.ids import BatchId, EventId, new_id
 from pa.core.models import (
+    SYNC_BATCH_MAX_BYTES,
     SYNC_BATCH_MAX_ITEMS,
     SYNC_PAGE_MAX_ITEMS,
     AnchorProvenance,
@@ -60,7 +61,7 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.db.sync import DELETE_REJECT_PREFIX, with_coverage_gap
+from pa.db.sync import DELETE_REJECT_PREFIX, staged_size, with_coverage_gap
 
 CALENDAR_PROVIDER = "google_calendar"
 DESCRIPTION_MAX_BYTES = 16 * 1024
@@ -267,10 +268,14 @@ class CalendarAdapter:
         principal: str,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         batch_max_items: int = SYNC_BATCH_MAX_ITEMS,
+        batch_max_bytes: int = SYNC_BATCH_MAX_BYTES,
     ) -> None:
         if batch_max_items < 1:
             raise ValueError("batch_max_items must be at least 1")
+        if batch_max_bytes < 1:
+            raise ValueError("batch_max_bytes must be at least 1")
         self.batch_max_items = batch_max_items
+        self.batch_max_bytes = batch_max_bytes
         if not calendar_id:
             raise ValueError("calendar_id is required")
         if not principal:
@@ -340,15 +345,27 @@ class CalendarAdapter:
                         rejected_event(event.id, event.etag, deleted=event.status == "cancelled")
                     )
             flagged = tuple(rejected)
-            room = max(self.batch_max_items - batch.staged_items, 0)
-            if token is None and len(items) > room:
-                # A rebuild over the batch cap is abandoned and repeats every run, because only an
-                # incremental batch hands over to a rebuild. The sync token comes with the last
-                # page, so listing goes on; what does not fit is left out and one coverage-gap row
-                # records it. shortcut: listing order, not newest first (the API has no order
+            if token is None:
+                # A rebuild over the item or byte cap is abandoned and repeats every run, because
+                # only an incremental batch hands over to a rebuild. The sync token comes with the
+                # last page, so listing goes on; what does not fit is left out and one coverage-gap
+                # row records it. shortcut: listing order, not newest first (the API has no order
                 # without a `timeMax` the HTTP client does not send), upgrade with that parameter.
+                room = max(self.batch_max_items - batch.staged_items, 0)
+                capped = len(items) > room
                 items = items[:room]
-                flagged = with_coverage_gap(flagged)
+                used = batch.staged_bytes
+                kept: list[StagedEvent] = []
+                for item in items:
+                    size = staged_size(item.body, item.event)
+                    if used + size > self.batch_max_bytes:
+                        capped = True
+                        break
+                    used += size
+                    kept.append(item)
+                items = kept
+                if capped:
+                    flagged = with_coverage_gap(flagged)
             return ProviderPage(
                 items=tuple(items),
                 next_page=response.next_page_token,

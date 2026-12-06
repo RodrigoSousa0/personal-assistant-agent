@@ -27,7 +27,6 @@ from pa.core.results import ErrorCategory, PaError
 MAX_BUTTONS = (
     6  # the `/tools` hub has one button per page (D11.7a); every other notice has 3 or fewer
 )
-MAX_TOKEN_CHARS = 40
 # Letters, digits, underscore and dash. No ":" and no "." means no "sha256:..." form can pass.
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{1,40}")
 BUTTONS_ARGUMENT = "buttons"

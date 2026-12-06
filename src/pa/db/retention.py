@@ -331,32 +331,6 @@ def drop_processed_bodies(
     due: dict[str, set[str]] = {}  # content hash -> due event IDs
     chunk_drop: set[str] = set()  # due events whose raw-text chunks go with the body
     with store.writer.transaction() as conn:
-        for provider, rule in rules.items():
-            cutoff = to_text(now - timedelta(days=rule.days))
-            triaged = _triage_finished(rule.digest_version)
-            rows = conn.execute(
-                "SELECT e.event_id, e.content_hash FROM source_events e"  # noqa: S608 - code-owned fragments, bound values
-                " JOIN connections k ON k.owner_id = e.owner_id"
-                " AND k.connection_id = e.connection_id"
-                " JOIN source_bodies b ON b.owner_id = e.owner_id"
-                " AND b.content_hash = e.content_hash"
-                " WHERE e.owner_id = ? AND k.provider = ? AND e.retention = ?"
-                " AND e.body_ref IS NOT 'dropped'"  # a dropped text is not due again
-                f" AND {skip_staged} AND e.observed_at <= ?"
-                f" AND {triaged} AND {chunked}"
-                " ORDER BY e.seq",
-                (
-                    ctx.owner_id,
-                    provider,
-                    RetentionState.RETAINED.value,
-                    *_STAGED_PREFIXES,
-                    cutoff,
-                ),
-            ).fetchall()
-            for row in rows:
-                due.setdefault(row["content_hash"], set()).add(row["event_id"])
-                if rule.drop_chunks:
-                    chunk_drop.add(row["event_id"])
         excluded_events: set[str] = set()
         for provider, chats in (excluded or {}).items():
             if provider not in rules or not chats:
@@ -385,6 +359,8 @@ def drop_processed_bodies(
                     due.setdefault(row["content_hash"], set()).add(row["event_id"])
                     excluded_events.add(row["event_id"])
                     chunk_drop.add(row["event_id"])
+        # An excluded chat is released at once, whatever `limit` is: the owner's exclusion must
+        # not wait behind a backlog, and its text is gone from the chunks and the event now.
         for event_id in excluded_events:
             conn.execute(
                 "DELETE FROM retrieval_chunks WHERE owner_id = ? AND event_id = ?"
@@ -392,6 +368,32 @@ def drop_processed_bodies(
                 (ctx.owner_id, event_id),
             )
             _release_text(conn, ctx, event_id)
+        for provider, rule in rules.items():
+            cutoff = to_text(now - timedelta(days=rule.days))
+            triaged = _triage_finished(rule.digest_version)
+            rows = conn.execute(
+                "SELECT e.event_id, e.content_hash FROM source_events e"  # noqa: S608 - code-owned fragments, bound values
+                " JOIN connections k ON k.owner_id = e.owner_id"
+                " AND k.connection_id = e.connection_id"
+                " JOIN source_bodies b ON b.owner_id = e.owner_id"
+                " AND b.content_hash = e.content_hash"
+                " WHERE e.owner_id = ? AND k.provider = ? AND e.retention = ?"
+                " AND e.body_ref IS NOT 'dropped'"  # a dropped text is not due again
+                f" AND {skip_staged} AND e.observed_at <= ?"
+                f" AND {triaged} AND {chunked}"
+                " ORDER BY e.seq",
+                (
+                    ctx.owner_id,
+                    provider,
+                    RetentionState.RETAINED.value,
+                    *_STAGED_PREFIXES,
+                    cutoff,
+                ),
+            ).fetchall()
+            for row in rows:
+                due.setdefault(row["content_hash"], set()).add(row["event_id"])
+                if rule.drop_chunks:
+                    chunk_drop.add(row["event_id"])
         events = bodies = 0
         for digest, ready in due.items():
             if events >= limit:

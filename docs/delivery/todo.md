@@ -19,13 +19,12 @@ digest). Out of scope for D6.8 (the noise rule is its own slice). TODO: one per-
 per-local-day budget in the outbox/notification layer that every non-urgent template asks, with an
 explicit exemption for approval requests and urgent reminders.
 
-## The chat agent cannot show the stored options yet (D6.8 review finding 8, deferred)
+## The chat agent cannot show the stored options yet (D6.8 review finding 8, done)
 
-The offers live in one prepared notice and in the stored `SpecialistPublication`; `/why` shows the
-trigger events only, and `search` hides `pa_research:` events. After D4.17 merges: a read-only
-`offers(task)` tool over the stored publication, `flight_search` in the chat agent's tools, and the
-prepared result in the context pack's work section. Not touched by D6.8 (it is in
-`channel/chat_tools.py`, which D4.17c removes).
+Resolved: `offers(task)` and `flight_search` are implemented in `src/pa/agents/chat_flights.py`
+and wired into `src/pa/agents/chat.py` through the skill-gated `chat_flights.skill_tools`. The
+context pack only carries the line "Prepared results ready: N (...)" naming the tasks; the
+options themselves are read with `offers(task)`.
 
 ## Triage slots need the owner's entity; round trips are not searched (D6.8)
 

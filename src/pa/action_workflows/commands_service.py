@@ -315,7 +315,7 @@ class WorkflowCommands:
                 parts.append("needs your confirmation")
             lines.append("  " + " · ".join(parts))
         if not visible:
-            lines.append("  none yet: John AI learns one when you do the same thing twice")
+            lines.append("  none yet: John AI learns one from a clean request you make")
         if len(visible) > len(shown):
             lines.append(f"  and {len(visible) - len(shown)} more; /workflows <name> shows one")
         if hidden:

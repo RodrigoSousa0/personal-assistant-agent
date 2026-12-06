@@ -421,12 +421,13 @@ class McpRegistry:
                         ),
                     )
                     continue
-                if not result.allowed and row["state"] in {"on", "off"}:
+                if not result.allowed and row["state"] in {"on", "off", "changed"}:
                     # Unchanged text, but the gate now refuses it (a second tool took its name):
-                    # it must not stay callable. A hash match is not a pass.
+                    # it must not stay callable or reviewable. A hash match is not a pass.
                     conn.execute(
                         "UPDATE mcp_tools SET state='refused', refusal=?, refusal_token=?,"
-                        " enabled_at=NULL WHERE owner_id=? AND server=? AND name=?",
+                        " enabled_at=NULL, pending_hash=NULL, pending_json=NULL"
+                        " WHERE owner_id=? AND server=? AND name=?",
                         (result.refusal, result.token, ctx.owner_id, name, key),
                     )
                     continue
@@ -496,7 +497,19 @@ class McpRegistry:
             if row is None or row["state"] != "changed" or row["pending_json"] is None:
                 raise PaError(ErrorCategory.INVALID_INPUT, "that tool has nothing to review")
             pending = json.loads(row["pending_json"])
-            result = gate_descriptor(pending)
+            siblings = [
+                r["name"]
+                for r in conn.execute(
+                    "SELECT name FROM mcp_tools WHERE owner_id=? AND server=? AND state<>'gone'",
+                    (ctx.owner_id, server),
+                )
+            ]
+            if sum(1 for s in siblings if s.casefold() == tool.casefold()) > 1:
+                result = gate_descriptor(pending)
+                if result.allowed:
+                    result = GateResult(refusal="duplicate_name", hint_missing=result.hint_missing)
+            else:
+                result = gate_descriptor(pending)
             state = "off" if result.allowed else "refused"
             stored = _stored_descriptor(pending, result)
             use = accept and result.allowed

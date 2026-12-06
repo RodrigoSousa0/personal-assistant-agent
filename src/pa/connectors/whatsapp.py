@@ -66,6 +66,7 @@ from pa.core.clock import Clock, SystemClock, check_zone, ensure_utc
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
     OWNER_COMMAND_PROVIDER_PREFIX,
+    SYNC_BATCH_MAX_BYTES,
     SYNC_BATCH_MAX_ITEMS,
     SYNC_PAGE_MAX_ITEMS,
     AnchorProvenance,
@@ -82,7 +83,7 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.db.sync import DELETE_REJECT_PREFIX, with_coverage_gap
+from pa.db.sync import DELETE_REJECT_PREFIX, staged_size, with_coverage_gap
 
 WHATSAPP_PROVIDER = "whatsapp"
 WHATSAPP_BODY_MAX_BYTES = 64 * 1024
@@ -252,9 +253,8 @@ class ChatExclusions:
         if len(payload.encode("utf-8")) > MAX_EXCLUSIONS_BYTES:
             raise PaError(ErrorCategory.INVALID_INPUT, "too many excluded chats to store")
         self.folder.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + ".partial")
-        temporary.write_text(payload, encoding="utf-8")
-        temporary.replace(self.path)
+        # The fixed `.partial` name is the one the startup and erase cleanups look for.
+        write_private(self.path, payload)
         self._stamp = None  # the next read checks the file it just wrote
 
 
@@ -292,14 +292,20 @@ def _stamp_text(moment: datetime) -> str:
 def write_private(path: Path, text: str) -> None:
     """Write `text` to `path` atomically, the partial file created owner-only (0600) so the
     content is never readable by others, not even briefly. Windows ignores the mode bits and
-    relies on the user-private `%LOCALAPPDATA%` ACL of the data folder."""
+    relies on the user-private `%LOCALAPPDATA%` ACL of the data folder. The fixed `.partial` name
+    is the one the startup, erase and source-removal cleanups look for."""
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(path.name + ".partial")
     partial.unlink(missing_ok=True)  # a leftover from a crash
-    descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        stream.write(text)
-    partial.replace(path)
+    try:
+        descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 class ChatNames:
@@ -641,10 +647,12 @@ class WhatsAppAdapter:
         sent_messages: SentMessageLookup,
         clock: Clock | None = None,
         batch_max_items: int = SYNC_BATCH_MAX_ITEMS,
+        batch_max_bytes: int = SYNC_BATCH_MAX_BYTES,
     ) -> None:
-        if batch_max_items < 1:
+        if batch_max_items < 1 or batch_max_bytes < 1:
             raise PaError(ErrorCategory.INVALID_INPUT, "the batch cap must be at least 1")
         self.batch_max_items = batch_max_items
+        self.batch_max_bytes = batch_max_bytes
         if selected_chats is not None and not selected_chats:
             raise PaError(ErrorCategory.INVALID_INPUT, "a WhatsApp adapter needs selected chats")
         self._selected = (
@@ -672,7 +680,9 @@ class WhatsAppAdapter:
             # A resumed page token is the sequence the previous page reached; it replaces the
             # cursor token as the place to read after.
             after = _parse_seq(page if page is not None else token, "sequence token")
-            return await self._read_page(batch, after, rebuild_start=token is None and page is None)
+            return await self._read_page(
+                batch, after, rebuilding=token is None, rebuild_start=token is None and page is None
+            )
         except BridgeHistoryGone:
             return CursorExpired(provider_status=410)
         except BridgeLoggedOut:
@@ -692,7 +702,7 @@ class WhatsAppAdapter:
             ) from None
 
     async def _read_page(
-        self, batch: SyncBatch, after: int | None, *, rebuild_start: bool
+        self, batch: SyncBatch, after: int | None, *, rebuilding: bool, rebuild_start: bool
     ) -> ProviderPage | CursorExpired:
         result = await self._bridge.read(after, SYNC_PAGE_MAX_ITEMS)
         head = _check_seq(result.last_seq, "last sequence")
@@ -730,12 +740,36 @@ class WhatsAppAdapter:
 
         staged: list[StagedEvent] = []
         rejected: list[RejectedItem] = []
+        used_bytes = batch.staged_bytes
+        last_seq = start
         for event in events:
             item = self._staged(batch, event)
             if isinstance(item, RejectedItem):
                 rejected.append(item)
-            elif item is not None:
+                last_seq = event.seq
+            elif item is None:
+                last_seq = event.seq
+            else:
+                item_bytes = staged_size(item.body, item.event)
+                if rebuilding and (
+                    batch.staged_items + len(staged) >= self.batch_max_items
+                    or used_bytes + item_bytes > self.batch_max_bytes
+                ):
+                    if batch.staged_items + len(staged) > 0:
+                        # A live arrival during a multi-page rebuild, or large messages, would
+                        # otherwise push the batch over its cap and abandon it in a loop. Finish
+                        # this rebuild at the last sequence already staged; the next incremental
+                        # sync picks up from here with nothing lost.
+                        flagged = with_coverage_gap(tuple(rejected)) if capped else tuple(rejected)
+                        return ProviderPage(
+                            items=tuple(staged), final_token=str(last_seq), rejected=flagged
+                        )
+                    capped = True
+                    last_seq = event.seq
+                    continue
                 staged.append(item)
+                used_bytes += item_bytes
+                last_seq = event.seq
         # The gap row rides the first page, so it is recorded even if a later page fails to stage.
         flagged = with_coverage_gap(tuple(rejected)) if capped else tuple(rejected)
         if more:
@@ -751,6 +785,7 @@ class WhatsAppAdapter:
         ):
             return None
         try:
+            chat_id = _check_id(event.chat_id, "chat id")
             kind = BridgeEventKind(event.kind)
             if event.withheld is True:
                 # Metadata only (an excluded chat, media, text already handed over): nothing to
@@ -762,9 +797,7 @@ class WhatsAppAdapter:
             # `from_me` on that send is still suppressed). A contact who reuses a sent message ID
             # has neither and is kept.
             from_owner_account = event.from_me is True or event.sender_handle == self._principal
-            if from_owner_account and self._sent.find(
-                self._connection_id, event.chat_id, message_id
-            ):
+            if from_owner_account and self._sent.find(self._connection_id, chat_id, message_id):
                 return None
             return self._normalized(batch, event, kind, message_id)
         except PaError as exc:
@@ -780,16 +813,17 @@ class WhatsAppAdapter:
 
     @staticmethod
     def _rejected(event: BridgeEvent) -> RejectedItem:
-        """Identifiers and a reason only. The message ID names the row when it is usable; an
+        """Identifiers and a reason only. The chat and message IDs name the row when usable; an
         unusable one cannot name anything, so the log sequence does (`#` is outside the ID
         alphabet, so no real message collides). The revision is the sequence too: the same
         event read again is the same row."""
+        chat = event.chat_id if _is_safe_id(event.chat_id) else f"#chat{event.seq}"
         ident = event.message_id if _is_safe_id(event.message_id) else f"#{event.seq}"
         # A revoke that could not be read is a delete that was not applied: its own revision
         # prefix lets the status say so (the message it targets may still be in use).
         prefix = DELETE_REJECT_PREFIX if event.kind == BridgeEventKind.REVOKE else "rejected:"
         return RejectedItem(
-            provider_id=f"{event.chat_id}{PROVIDER_ID_SEPARATOR}{ident}",
+            provider_id=f"{chat}{PROVIDER_ID_SEPARATOR}{ident}",
             revision=f"{prefix}{event.seq}",
             reason=QuarantineReason.INVALID_ITEM,
         )
