@@ -134,7 +134,9 @@ function Story({ detail }: { detail: Detail }) {
                 ) : null}
               </div>
               <div className="jc-story__body">
-                {entries.length === 0 ? <p className="jc-story__hint">{t(hints[i] ?? "phaseNone")}</p> : null}
+                {/* Only an unproven phase says what would prove it: Noticed can be proven by the
+                    first-seen time alone, after its message text was erased. */}
+                {state === "off" ? <p className="jc-story__hint">{t(hints[i] ?? "phaseNone")}</p> : null}
                 {i === 0 ? entries.map((e, n) => (e.kind === "noticed" ? <Evidence key={n} entry={e} /> : null)) : null}
                 {i === 1 && entries.length > 0 ? (
                   <ul className="jc-story__entries">

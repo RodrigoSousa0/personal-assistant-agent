@@ -159,7 +159,8 @@ export function buildSeed(now: number, base: SeedBase): Seed {
         id: t.id,
         state: t.state,
         title: t.title,
-        due: t.due === null ? null : `${t.due_is} ${t.due.slice(0, 10)}`,
+        // The server sends this as display text ("by 24 Dec"), so the sample does too.
+        due: t.due === null ? null : `${t.due_is} ${new Date(t.due).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Europe/Brussels" })}`,
         evidence_count: evidence.length,
         first_seen: seen,
         next_step: s.next ?? (s.state === "closed" || s.state === "cancelled" ? "" : "Waiting for you to look at it."),
