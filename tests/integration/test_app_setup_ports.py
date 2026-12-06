@@ -117,6 +117,27 @@ def test_the_provider_line_is_replaced_or_added_and_other_lines_kept_byte_for_by
     assert other.read_bytes() == b"PA_RUN_OWNER=owner\nPA_MODEL_PROVIDER=ollama\n"
 
 
+def test_a_settings_line_is_written_atomically_and_never_with_a_line_break(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tmp_path / ".env"
+    env.write_bytes(b"PA_RUN_OWNER=owner\n")
+    for key, value in (("PA_X", "a\nPA_EVIL=1"), ("PA_X", "a\rb"), ("PA_X\n", "a")):
+        with pytest.raises(PaError) as refused:
+            write_env_value(env, key, value)
+        assert refused.value.category is ErrorCategory.INVALID_INPUT
+    assert env.read_bytes() == b"PA_RUN_OWNER=owner\n"
+
+    def broken(self: Path, target: object) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", broken)
+    with pytest.raises(PaError):
+        write_env_value(env, "PA_MODEL_PROVIDER", "ollama")
+    assert env.read_bytes() == b"PA_RUN_OWNER=owner\n"  # the old file is whole
+    assert [p.name for p in tmp_path.iterdir()] == [".env"]  # and no temp file is left behind
+
+
 def test_set_provider_writes_the_settings_file_and_says_a_restart_is_needed(
     prig: PRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:

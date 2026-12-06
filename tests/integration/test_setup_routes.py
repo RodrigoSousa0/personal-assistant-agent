@@ -465,6 +465,7 @@ def test_a_secret_is_stored_and_never_appears_in_a_response_a_log_or_an_activity
     srig: SRig, caplog: pytest.LogCaptureFixture, name: str
 ) -> None:
     caplog.set_level(logging.DEBUG)
+    srig.ports.claude_key = False  # a first key is stored at once; replacing one is held
     client = srig.client()
     response = client.post(f"{S}/secrets/{name}", json={"value": f"  {SECRET}  "})
     assert response.status_code == 200
@@ -479,8 +480,28 @@ def test_a_secret_is_stored_and_never_appears_in_a_response_a_log_or_an_activity
     assert any("code=secret_stored" in line for line in logged)
 
 
+def test_replacing_a_stored_claude_key_is_held_and_the_value_stays_out_of_the_card(
+    srig: SRig, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    client = srig.client()
+    held = client.post(f"{S}/secrets/claude_key", json={"value": SECRET})
+    assert held.status_code == 202 and SECRET not in held.text
+    item_id = held.json()["confirmation_id"]
+    assert srig.ports.called("store_secret") == [] and srig.ports.secrets == {}
+    shown = client.get("/api/v1/confirmations")
+    assert SECRET not in shown.text and item_id in shown.text
+    assert decide(client, item_id, "no", code=False).json()["outcome"] == "declined"
+    assert srig.ports.secrets == {}  # a No stores nothing
+    again = client.post(f"{S}/secrets/claude_key", json={"value": SECRET}).json()
+    assert decide(client, again["confirmation_id"]).json()["outcome"] == "done"
+    assert srig.ports.secrets == {"claude_key": SECRET}
+    assert not any(SECRET in r.getMessage() for r in caplog.records)
+
+
 def test_a_refused_secret_echoes_nothing(srig: SRig, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
+    srig.ports.claude_key = False
     srig.ports.fail["store_secret"] = PaError(ErrorCategory.INVALID_INPUT, "that is not a key")
     response = srig.client().post(f"{S}/secrets/claude_key", json={"value": SECRET})
     assert reason(response) == (409, "setup_failed")
@@ -715,7 +736,7 @@ def test_without_a_desk_a_confirmed_route_says_so_and_holds_nothing(tmp_path: Pa
         sessions=base.sessions,
         port=PORT,
         chat=base.cdeps,
-        setup=setup_deps(FakePorts(), base.clock),
+        setup=setup_deps(FakePorts(claude_key=False), base.clock),
     )
     client = TestClient(app, base_url=BASE, raise_server_exceptions=False)
     client.headers["Authorization"] = f"Bearer {base.sessions.open()}"
@@ -857,6 +878,16 @@ def test_google_client_answers_only_stored(srig: SRig) -> None:
     response = srig.client().post(f"{S}/google/client", json={"path": "C:/Downloads/client.json"})
     assert response.json() == {"schema": 1, "stored": True}
     assert srig.ports.called("google_client") == [("C:/Downloads/client.json",)]
+
+
+@pytest.mark.parametrize("route", ["google/client", "backup/verify"])
+@pytest.mark.parametrize("path", ["\\\\host\\share\\x.json", "//host/share/x.json"])
+def test_a_network_share_path_is_refused_before_any_port_call(
+    srig: SRig, route: str, path: str
+) -> None:
+    response = srig.client().post(f"{S}/{route}", json={"path": path})
+    assert response.status_code == 400
+    assert srig.ports.calls == []
 
 
 def test_service_and_pairing_reads(srig: SRig) -> None:

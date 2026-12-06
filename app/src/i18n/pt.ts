@@ -815,6 +815,7 @@ export const pt: Strings = {
   setupWhatServiceInstall: "O John vai arrancar sozinho sempre que entrares neste computador.",
   setupWhatServiceUninstall: "O John deixa de arrancar sozinho; passas a ser tu a iniciá-lo.",
   setupWhatUpdate: "O John descarrega a nova versão e reinicia com ela.",
+  setupKeyReplaceWhat: "Já existe uma chave guardada. Sim substitui-a pela que acabou de escrever.",
   remoteTitle: "Usar a app fora de casa",
   remoteIntro: "Chega ao John a partir do telemóvel em qualquer lado, em privado, pela tua própria rede Tailscale. Nada fica aberto à internet.",
   remoteStepInstall: "Instala o Tailscale neste computador e no telemóvel.",

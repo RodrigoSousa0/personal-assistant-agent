@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import subprocess
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,7 +79,11 @@ class _LineConsole:
 
 def write_env_value(env_path: Path, key: str, value: str) -> None:
     """Set `key=value` in a `.env`: every line of that key is replaced by one, or the line is
-    appended. Other lines (comments, a BOM, CRLF line ends, secrets) are kept byte for byte."""
+    appended. Other lines (comments, a BOM, CRLF line ends, secrets) are kept byte for byte. The
+    file is replaced whole (a temp file beside it, then `os.replace`), so a crash leaves the old
+    one. A line break in the key or value would add a setting of its own: refused."""
+    if any(c in text for text in (key, value) for c in "\r\n"):
+        raise PaError(ErrorCategory.INVALID_INPUT, "a settings line cannot hold a line break")
     try:
         old = env_path.read_bytes() if env_path.is_file() else b""
     except OSError:
@@ -101,9 +106,15 @@ def write_env_value(env_path: Path, key: str, value: str) -> None:
         if kept and not kept[-1].endswith(b"\n"):
             kept.append(newline)
         kept.append(line + newline)
+    temp = ""
     try:
-        env_path.write_bytes(b"".join(kept))
+        handle, temp = tempfile.mkstemp(dir=env_path.parent, prefix=".env-", suffix=".tmp")
+        with os.fdopen(handle, "wb") as out:
+            out.write(b"".join(kept))
+        Path(temp).replace(env_path)
     except OSError:
+        if temp:
+            Path(temp).unlink(missing_ok=True)
         raise PaError(
             ErrorCategory.SOURCE_UNAVAILABLE, "the settings file could not be written"
         ) from None

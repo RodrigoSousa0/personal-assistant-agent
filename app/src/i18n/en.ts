@@ -832,6 +832,7 @@ export const en = {
   setupWhatServiceInstall: "John will start by itself each time you sign in to this computer.",
   setupWhatServiceUninstall: "John will no longer start by itself; you start it yourself.",
   setupWhatUpdate: "John downloads the new version and restarts with it.",
+  setupKeyReplaceWhat: "A key is already stored. Yes replaces it with the one you just typed.",
   remoteTitle: "Use the app away from home",
   remoteIntro: "Reach John from your phone anywhere, privately, through your own Tailscale network. Nothing is opened to the internet.",
   remoteStepInstall: "Install Tailscale on this computer and on your phone.",

@@ -130,7 +130,8 @@ export const setup = {
     post<{ excluded: boolean } | Held>(`/whatsapp/chats/${seg(id)}`, { excluded, forget }),
   telegramApprove: (code: string, replace: boolean) => post<Held>(`/telegram/pairing/${seg(code)}`, { replace }),
   /** The value goes in this one body and nowhere else; the answer never carries it back. */
-  storeSecret: (name: SecretName, value: string) => post<{ stored: true }>(`/secrets/${seg(name)}`, { value }),
+  // Replacing a stored Claude key is held: the answer is then a confirmation id, not `stored`.
+  storeSecret: (name: SecretName, value: string) => post<{ stored: true } | Held>(`/secrets/${seg(name)}`, { value }),
   mcpAdd: (body: McpAdd) => post<Held>("/mcp", body),
   saveSettings: (body: { home_airport?: string; provider?: "local" | "anthropic" }) =>
     post<Saved | Held>("/settings", body),

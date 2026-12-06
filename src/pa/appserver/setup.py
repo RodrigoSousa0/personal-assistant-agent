@@ -666,6 +666,12 @@ def secret_name_ok(name: str) -> bool:
     )
 
 
+def _is_share(path: str) -> bool:
+    """A network share (`\\\\host\\x`, `//host/x`): opening it would send the PC's credentials to
+    a host the owner never named here."""
+    return path.startswith(("\\\\", "//"))
+
+
 def _confirmation(item_id: str) -> Response:
     """`202 {confirmation_id}`: the app opens the existing card for it. A confirmed update's job
     is not named: the app reads `GET update` again after the card."""
@@ -841,7 +847,7 @@ def setup_routes(
         if isinstance(started, Response):
             return started
         path = _text(started[1]["path"], MAX_PATH_CHARS)
-        if path is None:
+        if path is None or _is_share(path):
             return error_response(400, "bad_body")
         tail = await call(lambda: ports.google_client(path))
         if isinstance(tail, Response):
@@ -953,6 +959,21 @@ def setup_routes(
 
     # --- secrets and MCP ---
 
+    def replace_claude_key(owner: str, value: str) -> Response:
+        """Replacing a key that bills the owner is a held change. The new value lives only in this
+        closure (never in the card, the digest or a log) until it is stored; then it is dropped."""
+        cell = [value]
+
+        def apply() -> str:
+            try:
+                ports.store_secret("claude_key", cell[0])
+            finally:
+                cell.clear()
+            return "The Claude key was replaced."
+
+        preview = [fixed_part("Replace the stored Claude key with the one you just typed.")]
+        return hold(owner, "claude_key_replace", {}, preview, apply)
+
     async def store_secret(request: Request) -> Response:
         name: str = request.path_params["name"]
         started = await posted(request, frozenset({"value"}))
@@ -964,6 +985,14 @@ def setup_routes(
         if not isinstance(value, str) or not 0 < len(value.strip()) <= MAX_SECRET_CHARS:
             return error_response(400, "bad_body")
         clean = value.strip()
+        if name == "claude_key":
+            current = await call(ports.settings_view)
+            if isinstance(current, Response):
+                return current
+            if current.get("claude_key_stored") is True:
+                if not confirmable:
+                    return error_response(503, "no_confirmations")
+                return replace_claude_key(started[0], clean)
         stored = await call(lambda: ports.store_secret(name, clean))
         if isinstance(stored, Response):
             return stored
@@ -1192,7 +1221,7 @@ def setup_routes(
         if isinstance(started, Response):
             return started
         path = _text(started[1]["path"], MAX_PATH_CHARS)
-        if path is None:
+        if path is None or _is_share(path):
             return error_response(400, "bad_body")
         return start_job(
             started[0], "backup_verify", lambda out: ports.backup_verify(path, out.line)
