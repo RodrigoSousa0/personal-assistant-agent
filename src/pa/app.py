@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 import httpx
+from pydantic import ValidationError
 
 from pa import __version__
 from pa.browser.sites import BrowserSites, fixture_browsers
@@ -1258,7 +1259,11 @@ def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
         if not restart:
             break
         print(f"{owner_command('run')} restarting with the saved settings")
-        settings = Settings(_env_file=env_search_paths())  # pyright: ignore[reportCallIssue]
+        try:
+            settings = Settings(_env_file=env_search_paths())  # pyright: ignore[reportCallIssue]
+        except ValidationError:  # an edited settings file: one typed line, never a traceback
+            print(f"{owner_command('run')}: invalid_input: the saved settings no longer load")
+            return 1
     print(f"{owner_command('run')} stopped")
     return 0
 

@@ -1122,7 +1122,14 @@ class Supervisor:
         )
 
     def request_stop(self) -> None:
-        """Ask for a graceful stop. Call it from the event loop's thread."""
+        """Ask for a graceful stop. Call it from the event loop's thread. A stop that arrives
+        during a restart's grace period wins: the owner pressed Ctrl-C, so nothing starts again."""
+        self.restart_requested = False
+        self._stop.set()
+
+    def _stop_for_restart(self) -> None:
+        if not self._stop.is_set():  # a stop already asked for stays a stop
+            self.restart_requested = True
         self._stop.set()
 
     def request_restart(self) -> None:
@@ -1131,8 +1138,7 @@ class Supervisor:
         setup change runs."""
         if self._loop is None:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "john run is not running")
-        self.restart_requested = True
-        anyio.from_thread.run_sync(self.request_stop, token=self._loop)
+        anyio.from_thread.run_sync(self._stop_for_restart, token=self._loop)
 
     async def run(self) -> None:
         """Start, serve until a stop is requested, shut down and release the lock. A refused

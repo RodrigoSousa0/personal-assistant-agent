@@ -196,6 +196,7 @@ def browser_routes(deps: SetupDeps, gate: SetupGate, *, confirmable: bool) -> li
             return "The site was added."
 
         item_id, _ = deps.holds.hold(
+            posted[0],  # bound to the asking session: no other session can decide it
             "browser_site_add",
             {"name": name, "host": host, "assets": list(asset_hosts)},
             preview,
@@ -269,7 +270,9 @@ def browser_routes(deps: SetupDeps, gate: SetupGate, *, confirmable: bool) -> li
             sites.delete(ctx, site.site_id)
             return "The site was removed."
 
-        item_id, _ = deps.holds.hold("browser_site_delete", {"site": site.site_id}, preview, apply)
+        item_id, _ = deps.holds.hold(
+            found, "browser_site_delete", {"site": site.site_id}, preview, apply
+        )
         return _accepted("confirmation_id", item_id)
 
     p = f"{SETUP_PREFIX}/browser"

@@ -130,7 +130,8 @@ export const setup = {
     post<{ excluded: boolean } | Held>(`/whatsapp/chats/${seg(id)}`, { excluded, forget }),
   telegramApprove: (code: string, replace: boolean) => post<Held>(`/telegram/pairing/${seg(code)}`, { replace }),
   /** The value goes in this one body and nowhere else; the answer never carries it back. */
-  storeSecret: (name: SecretName, value: string) => post<{ stored: true }>(`/secrets/${seg(name)}`, { value }),
+  // Replacing a stored Claude key is held: the answer is then a confirmation id, not `stored`.
+  storeSecret: (name: SecretName, value: string) => post<{ stored: true } | Held>(`/secrets/${seg(name)}`, { value }),
   mcpAdd: (body: McpAdd) => post<Held>("/mcp", body),
   saveSettings: (body: { home_airport?: string; provider?: "local" | "anthropic" }) =>
     post<Saved | Held>("/settings", body),
@@ -142,9 +143,8 @@ export const setup = {
   backup: () => post<Started>("/backup"),
   verifyBackup: (path: string) => post<Started>("/backup/verify", { path }),
   update: () => post<Held>("/update"),
-  /** AD-41: the server answers with the exact command; it runs only on `remoteConfirm`. */
-  remote: (which: "on" | "off") => post<{ confirmation_id: string; command: string }>(`/remote/${which}`, {}),
-  remoteConfirm: (id: string) => post<unknown>("/remote/confirm", { confirmation_id: id }),
+  /** AD-41: a held change; the card shows the exact command and runs it on the one-use code. */
+  remote: (which: "on" | "off") => post<Held>(`/remote/${which}`, {}),
   addSite: (body: { name: string; host: string; family: "course_deadlines"; asset_hosts?: string[] }) => post<Held>("/browser/sites", body),
   siteSignIn: (id: string) => post<Started>(`/browser/sites/${seg(id)}/sign-in`),
   siteWatch: (id: string, on: boolean) => post<{ watching: boolean }>(`/browser/sites/${seg(id)}/watch`, { on }),

@@ -30,6 +30,7 @@ from pa.appserver.devices import (
 )
 from pa.appserver.remote import RemoteControl
 from pa.appserver.server import LanListener, RemoteListener, create_app
+from pa.appserver.setup import setup_deps
 from pa.ops.runtime import RuntimeParts, Supervisor
 from pa.ops.secrets import SecretStore
 from pa.ops.sources import SourceRegistry
@@ -39,6 +40,7 @@ from pa.ops.tailscale import (
     read_status,
     serve_off_args,
     serve_on_args,
+    serve_safe,
     turn_off,
     turn_on,
 )
@@ -57,6 +59,7 @@ from tests.integration.test_app_pairing import (
 from tests.integration.test_approval_routes import ARig, wire
 from tests.integration.test_appserver_api import settings_for
 from tests.integration.test_confirmation_routes import BASE, PORT, make
+from tests.integration.test_setup_routes import FakePorts, card, decide
 
 RPORT = PORT + 1
 NAME = "desk-pc.tail1a2b3c.ts.net"
@@ -78,6 +81,7 @@ class FakeTailscale:
     status: dict[str, object] | None = field(default_factory=lambda: dict(READY))
     installed: bool = True
     serve_code: int = 0
+    serve: dict[str, Any] = field(default_factory=dict)  # `tailscale serve status --json`
     calls: list[tuple[str, ...]] = field(default_factory=list)
 
     def __call__(self, args: tuple[str, ...]) -> Ran:
@@ -86,7 +90,19 @@ class FakeTailscale:
             return Ran(127, "")
         if args == ("status", "--json"):
             return Ran(0, json.dumps(self.status))
+        if args == ("serve", "status", "--json"):
+            return Ran(0, json.dumps(self.serve))
+        if self.serve_code == 0:  # a forward that worked is what the next status shows
+            self.serve = ours(RPORT) if args[:2] == ("serve", "--bg") else {}
         return Ran(self.serve_code, "")
+
+
+def ours(port: int) -> dict[str, Any]:
+    """`tailscale serve status --json` of exactly this app's forward."""
+    return {
+        "TCP": {"443": {"HTTPS": True}},
+        "Web": {f"{NAME}:443": {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{port}"}}}},
+    }
 
 
 # --- status and commands -----------------------------------------------------------------------
@@ -118,8 +134,8 @@ def test_a_damaged_or_hostile_status_is_not_ready() -> None:
 
 def test_on_and_off_run_only_the_fixed_commands() -> None:
     ran = FakeTailscale()
-    assert turn_on(ran, RPORT) and turn_off(ran)
-    assert ran.calls == [
+    assert turn_on(ran, RPORT) and turn_off(ran, RPORT)
+    assert [c for c in ran.calls if c[:2] != ("serve", "status")] == [
         ("serve", "--bg", "--https=443", f"http://127.0.0.1:{RPORT}"),
         ("serve", "--https=443", "off"),
     ]
@@ -153,10 +169,8 @@ class RRig:
         desk = self.prig.desk()
         held = desk.post("/api/v1/setup/remote/on")
         assert held.status_code == 202, held.text
-        done = desk.post(
-            "/api/v1/setup/remote/confirm", json={"confirmation_id": held.json()["confirmation_id"]}
-        )
-        assert done.status_code == 200 and done.json()["on"] is True, done.text
+        done = decide(desk, held.json()["confirmation_id"])
+        assert done.status_code == 200 and done.json()["outcome"] == "done", done.text
         self.control.listener.started_at = self.prig.clock.now() - timedelta(minutes=1)
 
     def pair(self) -> Phone:
@@ -198,6 +212,7 @@ def rrig(tmp_path: Path) -> Iterator[RRig]:
         devices=devices,
         lan=lan,
         remote=control,
+        setup=setup_deps(FakePorts(), base.clock),
     )
     prig = PRig(ARig(base, approve), devices, lan, MemoryBackend(), app)
     yield RRig(prig, ran, control)
@@ -212,13 +227,16 @@ def test_turning_on_shows_the_exact_command_and_runs_it_once_on_confirmation(rri
     assert desk.get("/api/v1/setup/remote").json()["on"] is False
     held = desk.post("/api/v1/setup/remote/on")
     assert held.status_code == 202
-    assert held.json()["command"] == f"tailscale serve --bg --https=443 http://127.0.0.1:{RPORT}"
-    assert serve_on_args(RPORT) not in rrig.ran.calls  # nothing ran before the confirmation
     key = held.json()["confirmation_id"]
-    assert (
-        desk.post("/api/v1/setup/remote/confirm", json={"confirmation_id": key}).status_code == 200
-    )
-    again = desk.post("/api/v1/setup/remote/confirm", json={"confirmation_id": key})
+    shown = card(desk, key)  # in the confirmations list, with the fixed command as its preview
+    assert shown["kind"] == "command" and shown["confirm_with"] == "code"
+    command = f"tailscale serve --bg --https=443 http://127.0.0.1:{RPORT}"
+    assert [p["text"] for p in shown["preview"]][-1] == command
+    assert serve_on_args(RPORT) not in rrig.ran.calls  # nothing ran before the confirmation
+    assert decide(desk, key, code=False).status_code == 400  # a Yes needs the one-use code
+    assert serve_on_args(RPORT) not in rrig.ran.calls
+    assert decide(desk, key).json()["outcome"] == "done"
+    again = decide_again(desk, key, shown["digest"])
     assert again.status_code == 409  # one use
     assert rrig.ran.calls.count(serve_on_args(RPORT)) == 1
     status = desk.get("/api/v1/setup/remote").json()
@@ -226,23 +244,28 @@ def test_turning_on_shows_the_exact_command_and_runs_it_once_on_confirmation(rri
     assert rrig.control.wanted()
 
 
+def decide_again(desk: TestClient, key: str, digest: str) -> Any:
+    return desk.post(f"/api/v1/confirmations/{key}", json={"answer": "no", "digest": digest})
+
+
 def test_turning_off_closes_the_listener_and_removes_the_forward(rrig: RRig) -> None:
     rrig.turn_on()
     desk = rrig.prig.desk()
     held = desk.post("/api/v1/setup/remote/off")
-    assert held.json()["command"] == "tailscale serve --https=443 off"
-    done = desk.post(
-        "/api/v1/setup/remote/confirm", json={"confirmation_id": held.json()["confirmation_id"]}
-    )
-    assert done.json()["on"] is False
+    shown = card(desk, held.json()["confirmation_id"])
+    assert [p["text"] for p in shown["preview"]][-1] == "tailscale serve --https=443 off"
+    done = decide(desk, held.json()["confirmation_id"])
+    assert done.json()["outcome"] == "done"
     assert serve_off_args() in rrig.ran.calls
     assert not rrig.control.listener.active and not rrig.control.wanted()
 
 
 def test_turning_on_is_refused_while_the_pc_is_not_ready(rrig: RRig) -> None:
     rrig.ran.status = {**READY, "BackendState": "NeedsLogin"}
-    refused = rrig.prig.desk().post("/api/v1/setup/remote/on")
+    desk = rrig.prig.desk()
+    refused = desk.post("/api/v1/setup/remote/on")
     assert refused.status_code == 409
+    assert desk.get("/api/v1/confirmations").json()["items"] == []
     assert all(call == ("status", "--json") for call in rrig.ran.calls)
 
 
@@ -250,17 +273,74 @@ def test_a_failed_command_leaves_remote_access_off(rrig: RRig) -> None:
     rrig.ran.serve_code = 1
     desk = rrig.prig.desk()
     key = desk.post("/api/v1/setup/remote/on").json()["confirmation_id"]
-    assert (
-        desk.post("/api/v1/setup/remote/confirm", json={"confirmation_id": key}).status_code == 409
-    )
+    assert decide(desk, key).status_code == 409  # not_applied, never a Yes
     assert not rrig.control.listener.active and not rrig.control.wanted()
 
 
-def test_an_unknown_or_malformed_confirmation_runs_nothing(rrig: RRig) -> None:
+def test_the_confirm_route_is_gone(rrig: RRig) -> None:
     desk = rrig.prig.desk()
-    for body in ({"confirmation_id": "nope"}, {"confirmation_id": 5}, {}):
-        assert desk.post("/api/v1/setup/remote/confirm", json=body).status_code == 409
+    assert desk.post("/api/v1/setup/remote/confirm", json={}).status_code in {404, 405}
     assert serve_on_args(RPORT) not in rrig.ran.calls
+
+
+def test_a_funnel_or_a_foreign_443_handler_refuses_turning_on(rrig: RRig) -> None:
+    desk = rrig.prig.desk()
+    funnel = {**ours(RPORT), "AllowFunnel": {f"{NAME}:443": True}}
+    foreign = {"Web": {f"{NAME}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}}}
+    extra = ours(RPORT)
+    extra["Web"][f"{NAME}:443"]["Handlers"]["/other"] = {"Path": "C:/private"}
+    for state in (funnel, foreign, extra):
+        rrig.ran.serve = state
+        assert desk.post("/api/v1/setup/remote/on").status_code == 409
+    assert not any(c[:2] == ("serve", "--bg") for c in rrig.ran.calls)
+    assert desk.get("/api/v1/confirmations").json()["items"] == []
+    rrig.ran.serve = {**ours(RPORT), "AllowFunnel": {f"{NAME}:443": False}}  # off is not a funnel
+    assert desk.post("/api/v1/setup/remote/on").status_code == 202
+
+
+def test_a_funnel_that_appears_after_the_hold_stops_the_run(rrig: RRig) -> None:
+    desk = rrig.prig.desk()
+    key = desk.post("/api/v1/setup/remote/on").json()["confirmation_id"]
+    rrig.ran.serve = {"AllowFunnel": {f"{NAME}:443": True}}
+    assert decide(desk, key).status_code == 409
+    assert not any(c[:2] == ("serve", "--bg") for c in rrig.ran.calls)
+    assert not rrig.control.listener.active
+
+
+def test_a_damaged_serve_status_is_not_safe(rrig: RRig) -> None:
+    assert not serve_safe(
+        lambda a: Ran(0, "not json") if a[:2] == ("serve", "status") else Ran(0, ""), RPORT
+    )
+    assert not serve_safe(lambda _a: Ran(1, ""), RPORT)
+    assert serve_safe(lambda _a: Ran(0, "{}"), RPORT)
+
+
+def test_turning_off_runs_only_when_the_443_handler_is_ours(rrig: RRig) -> None:
+    foreign = {"Web": {f"{NAME}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}}}
+    rrig.ran.serve = foreign
+    assert turn_off(rrig.ran, RPORT)  # nothing of ours to remove: done, and nothing was run
+    assert serve_off_args() not in rrig.ran.calls
+    rrig.ran.serve = ours(RPORT)
+    assert turn_off(rrig.ran, RPORT)
+    assert serve_off_args() in rrig.ran.calls
+
+
+def test_a_remote_flag_is_not_restored_over_a_funnel(rrig: RRig) -> None:
+    rrig.turn_on()
+    rrig.control.listener.close()
+    rrig.ran.serve = {**ours(RPORT), "AllowFunnel": {f"{NAME}:443": True}}
+    assert not rrig.control.restore()
+    assert not rrig.control.listener.active
+
+
+def test_the_status_route_runs_the_program_at_most_once_in_ten_seconds(rrig: RRig) -> None:
+    desk = rrig.prig.desk()
+    for _ in range(5):
+        assert desk.get("/api/v1/setup/remote").status_code == 200
+    assert rrig.ran.calls.count(("status", "--json")) == 1
+    rrig.prig.clock.advance(timedelta(seconds=11))
+    desk.get("/api/v1/setup/remote")
+    assert rrig.ran.calls.count(("status", "--json")) == 2
 
 
 def test_the_switch_is_for_the_desktop_session_only(rrig: RRig) -> None:
@@ -303,6 +383,27 @@ def test_a_phone_paired_over_the_tailnet_reads_and_signs_writes(rrig: RRig) -> N
     assert written.status_code == 200, written.text
 
 
+def test_a_phone_over_the_tailnet_can_neither_see_nor_code_nor_decide_a_setup_hold(
+    rrig: RRig,
+) -> None:
+    rrig.turn_on()
+    phone = rrig.pair()
+    desk = rrig.prig.desk()
+    item_id = desk.post("/api/v1/setup/restart").json()["confirmation_id"]
+    digest = next(
+        i["digest"] for i in desk.get("/api/v1/confirmations").json()["items"] if i["id"] == item_id
+    )
+    listed = phone.client.get("/api/v1/confirmations")
+    assert listed.status_code == 200
+    assert item_id not in [i["id"] for i in listed.json()["items"]]
+    path = f"/api/v1/confirmations/{item_id}"
+    assert signed(rrig.prig, phone, f"{path}/code", {"digest": digest}).status_code == 404
+    no = signed(rrig.prig, phone, path, {"answer": "no", "digest": digest})
+    assert no.status_code == 404
+    live = [i["id"] for i in desk.get("/api/v1/confirmations").json()["items"]]
+    assert item_id in live  # still waiting for the desktop
+
+
 def test_the_remote_listener_refuses_unsigned_writes(rrig: RRig) -> None:
     rrig.turn_on()
     phone = rrig.pair()
@@ -317,7 +418,6 @@ def test_the_remote_listener_never_serves_setup_devices_or_sign_in(rrig: RRig) -
     for method, path in (
         ("GET", "/api/v1/setup/remote"),
         ("POST", "/api/v1/setup/remote/on"),
-        ("POST", "/api/v1/setup/remote/confirm"),
         ("GET", "/api/v1/devices"),
         ("POST", "/api/v1/devices/pairing"),
         ("DELETE", f"/api/v1/devices/{phone.device_id}"),

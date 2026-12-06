@@ -28,7 +28,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TypeGuard
+from typing import Any, TypeGuard
 
 from starlette.requests import Request
 from starlette.responses import Response
@@ -167,6 +167,14 @@ def confirm_routes(
         return _unwired_routes()
     d = deps
 
+    def desk_for(key: str) -> Any:
+        """A held setup change belongs to the session that asked for it."""
+        from pa.appserver.setup import (
+            SetupDesk,
+        )  # imported here: setup imports this family's helpers
+
+        return d.desk.for_session(key) if isinstance(d.desk, SetupDesk) else d.desk
+
     def session_of(request: Request) -> tuple[str, SessionInfo] | Response:
         return codes.session_of(sessions, request)
 
@@ -177,9 +185,10 @@ def confirm_routes(
         found = session_of(request)
         if isinstance(found, Response):
             return found
+        desk = desk_for(session_key(found[0]))
 
         def read() -> dict[str, object]:
-            rows = d.desk.items(d.ctx, d.clock.now())
+            rows = desk.items(d.ctx, d.clock.now())
             return {"schema": 1, "items": [_row_json(row) for row in rows]}
 
         try:
@@ -207,7 +216,7 @@ def confirm_routes(
             return error_response(400, "bad_body")
         now = d.clock.now()
         key = session_key(token)
-        look = await blocking(lambda: d.desk.for_code(d.ctx, subject, digest, now))
+        look = await blocking(lambda: desk_for(key).for_code(d.ctx, subject, digest, now))
         if isinstance(look, Refusal):
             if look is Refusal.ALREADY_DECIDED:
                 d.codes.purge(key, subject)
@@ -301,7 +310,7 @@ def confirm_routes(
         def failed(status: int, kind: str) -> tuple[Response, Settled]:
             return error_response(status, kind), Settled(status=status, kind=kind)
 
-        look = await blocking(lambda: d.desk.lookup(ctx, subject, now))
+        look = await blocking(lambda: desk_for(key).lookup(ctx, subject, now))
         match look.state:
             case LookupState.UNKNOWN:
                 return failed(404, "not_found")
@@ -337,7 +346,7 @@ def confirm_routes(
         try:  # rows 9 and 10: the desk removes, then applies
             try:
                 result = await blocking(
-                    lambda: d.desk.answer(
+                    lambda: desk_for(key).answer(
                         ctx,
                         subject,
                         digest=digest,

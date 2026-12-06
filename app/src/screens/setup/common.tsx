@@ -2,7 +2,7 @@ import { ArrowLeft, Check, TriangleAlert } from "lucide-react"
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { ApiError } from "@/api/client"
 import { refusalText } from "@/api/refusals"
-import { job, setup, setupTiming, type Job, type SecretName, type Started } from "@/api/setup"
+import { isHeld, job, setup, setupTiming, type Job, type SecretName, type Started } from "@/api/setup"
 import type { ConfirmationItem, Confirmations } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
@@ -162,6 +162,7 @@ export function SecretField(props: { name: SecretName; label: string; hint?: str
   const hintId = useId()
   const field = useRef<HTMLInputElement>(null)
   const [stored, setStored] = useState(false)
+  const [held, setHeld] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ApiError | null>(null)
 
@@ -174,9 +175,12 @@ export function SecretField(props: { name: SecretName; label: string; hint?: str
     setBusy(true)
     setError(null)
     try {
-      await setup.storeSecret(props.name, value)
-      setStored(true)
-      props.onStored?.()
+      const answer = await setup.storeSecret(props.name, value)
+      if (isHeld(answer)) setHeld(answer.confirmation_id)
+      else {
+        setStored(true)
+        props.onStored?.()
+      }
     } catch (caught) {
       setError(asError(caught))
     } finally {
@@ -211,6 +215,7 @@ export function SecretField(props: { name: SecretName; label: string; hint?: str
       </div>
       {stored ? <Done>{t("setupStored")}</Done> : null}
       <Problem error={error} />
+      {held !== null ? <HeldCard id={held} what={t("setupKeyReplaceWhat")} /> : null}
     </form>
   )
 }

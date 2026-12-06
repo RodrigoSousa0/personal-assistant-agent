@@ -151,7 +151,6 @@ describe("the built app", () => {
         "/backup/verify",
         "/update",
         "/remote/{id}",
-        "/remote/confirm",
         "/browser/sites",
         "/browser/sites/{id}/sign-in",
         "/browser/sites/{id}/watch",

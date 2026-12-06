@@ -102,6 +102,33 @@ describe("keys are write-only", () => {
     expect(window.location.href).not.toContain(KEY)
   })
 
+  test("replacing a stored Claude key opens the confirmation card, not Saved, and the value is not shown", async () => {
+    const item = {
+      id: "set_key1",
+      kind: "command",
+      confirm_with: "code",
+      asked_in: "app",
+      turn_id: null,
+      task_id: null,
+      preview: [{ t: "fixed", origin: null, text: "Replace the stored Claude key with the one you just typed.", altered: false }],
+      digest: `sha256:${"d4".repeat(32)}`,
+      expires_at: "2099-01-01T00:00:00Z",
+    }
+    mockApi({
+      "POST /setup/secrets/claude_key": { status: 202, body: { schema: 1, confirmation_id: "set_key1" } },
+      "GET /confirmations": ok({ schema: 1, items: [item] }),
+    })
+    renderApp("#/more/setup/keys")
+    const field = await screen.findByLabelText(/Claude/)
+    fireEvent.change(field, { target: { value: KEY } })
+    await act(async () => {
+      fireEvent.click(within(screen.getByTestId("secret-claude_key")).getByRole("button", { name: "Save" }))
+    })
+    expect(await screen.findByTestId("held-card")).toBeInTheDocument()
+    expect(screen.queryByText("Saved")).toBeNull()
+    expect(document.body.innerHTML).not.toContain(KEY)
+  })
+
   test("an empty field sends nothing", async () => {
     const { calls } = mockApi()
     renderApp("#/more/setup/keys")
