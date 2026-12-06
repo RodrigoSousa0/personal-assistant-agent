@@ -61,3 +61,6 @@ desktop.ini
 docs/probes/gmail-*.json
 docs/probes/calendar-*.json
 docs/probes/whatsapp-*.json
+
+# Browser-tool screenshots from local testing
+.playwright-mcp/
