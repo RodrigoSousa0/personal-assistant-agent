@@ -186,6 +186,16 @@ describe("Memory", () => {
     expect(within(line).getByText("Someone in a chat")).toBeInTheDocument()
   })
 
+  test("a line from someone's email says so, not 'in a chat' (MEM-MAIL)", async () => {
+    const mail = { ...memory.digest[0], id: "dm", text: "The landlord checks the boiler on Tuesday", provider: "gmail" }
+    mockApi({ "/memory": ok({ ...memory, digest: [...memory.digest, mail], digest_total: memory.digest_total + 1 }) })
+    renderApp("#/memory")
+    await showMemoryList()
+    const line = screen.getByText("The landlord checks the boiler on Tuesday").closest("[data-testid=digest]") as HTMLElement
+    fireEvent.click(within(line).getByRole("button", { name: "Where this came from" }))
+    expect(within(line).getByText("Someone by email")).toBeInTheDocument()
+  })
+
   test("only the owner's kept note says 'you told John directly'; any other item without a source says none is kept (D14)", async () => {
     const lone = { ...memory.notes[0]!, id: "x1", text: "A note John made", source: "derived" as const, sources: [] }
     mockApi({ "/memory": ok({ ...memory, notes: [...memory.notes, lone] }) })

@@ -185,7 +185,7 @@ export interface MemoryFact {
 export type DigestKind = "person" | "preference" | "plan" | "owner_fact"
 export type Relation = "family" | "partner" | "friend" | "colleague" | "client" | "neighbour" | "other"
 
-/** A line John wrote from the owner's chats (the chat digest). */
+/** A line John wrote from the owner's chats and emails (the digest). */
 export interface MemoryDigest {
   id: string
   kind: DigestKind
@@ -194,6 +194,8 @@ export interface MemoryDigest {
   when: string | null
   with_whom: string | null
   from_owner: boolean
+  /** The provider of the line's sources (`gmail`, `whatsapp`, ...); null when they mix or are gone. */
+  provider: string | null
   recorded_at: string
   sources: MemorySource[]
 }

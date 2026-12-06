@@ -17,6 +17,9 @@ import { useNow } from "@/lib/useNow"
 import { useActions } from "@/state/actions"
 import { useChat } from "@/state/chat"
 
+// The mail providers a digest line can come from (`fake_mail` and `mail_fixture` in demo mode).
+const MAIL_PROVIDERS: ReadonlySet<string> = new Set(["gmail", "fake_mail", "mail_fixture"])
+
 const small = "hy-btn hy-btn--sm min-h-12 min-w-12 md:min-h-8 md:min-w-0"
 const square = "hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-12 md:size-8"
 
@@ -277,7 +280,7 @@ function ItemFacts({ item }: { item: Item }) {
         <dt>{t("tlLearned")}</dt>
         <dd className="hy-num">{when(line.recorded_at)}</dd>
         <dt>{t("saidBy")}</dt>
-        <dd>{line.from_owner ? t("digestFromYou") : t("digestFromChat")}</dd>
+        <dd>{line.from_owner ? t("digestFromYou") : MAIL_PROVIDERS.has(line.provider ?? "") ? t("digestFromMail") : t("digestFromChat")}</dd>
       </dl>
     )
   }

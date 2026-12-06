@@ -327,6 +327,7 @@ export function buildSeed(now: number, base: SeedBase): Seed {
     when: null,
     with_whom: null,
     from_owner: source.label === MY_WA,
+    provider: source.label === THEIR_MAIL ? "gmail" : "whatsapp",
     recorded_at: at(-days, 21, 0),
     sources: [source],
     ...more,
@@ -374,8 +375,9 @@ export function buildSeed(now: number, base: SeedBase): Seed {
       line("d9", "plan", "Weekend in Porto with Inês", 4, from(MY_WA, 4), { when: "Christmas", with_whom: "Inês" }),
       line("d10", "owner_fact", "Works three evenings a week at the bike shop", 16, from(MY_WA, 16)),
       line("d11", "preference", "Prefers voice notes to long messages", 7, from(THEIR_WA, 7)),
+      line("d12", "plan", "Landlord visits the flat to check the boiler", 3, from(THEIR_MAIL, 3), { when: "Tuesday 10:00", with_whom: "the landlord" }),
     ],
-    digest_total: base.memory.digest.length + 8,
+    digest_total: base.memory.digest.length + 9,
     skills: [
       ...base.memory.skills,
       { name: "weekly-review", state: "on", learned_at: at(-9, 20, 0) },
