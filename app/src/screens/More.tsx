@@ -9,6 +9,7 @@ import {
   Moon,
   Plug,
   Sun,
+  Wrench,
   Settings as SettingsIcon,
   Smartphone,
   TriangleAlert,
@@ -28,11 +29,14 @@ import { lookup } from "@/lib/lookup"
 import { whereRan } from "@/lib/proof"
 import { hrefFor, type MoreSub } from "@/lib/route"
 import { useToasts } from "@/state/toasts"
+import { SourceControls } from "@/components/SourceControls"
 import { DevicesScreen } from "./Devices"
+import { ToolsScreen } from "./Tools"
 
 const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
   { sub: "status", title: "moreStatus", hint: "moreStatusHint", icon: ActivityIcon },
   { sub: "sources", title: "moreSources", hint: "moreSourcesHint", icon: Plug },
+  { sub: "tools", title: "moreTools", hint: "moreToolsHint", icon: Wrench },
   { sub: "agents", title: "moreAgents", hint: "moreAgentsHint", icon: Cpu },
   { sub: "devices", title: "moreDevices", hint: "moreDevicesHint", icon: Smartphone },
   { sub: "settings", title: "moreSettings", hint: "moreSettingsHint", icon: SettingsIcon },
@@ -145,6 +149,7 @@ function SourcesScreen() {
           const ok = data.sources.filter((s) => s.state === "ok").length
           const failing = data.sources.filter((s) => s.state === "failing").length
           return (
+            <>
             <section className="hy-glass hy-glass--card max-w-3xl overflow-clip" aria-label={t("moreSources")}>
               <div className="jc-panel-head border-b border-line">
                 <p className="hy-title">{t("sourcesSummary", { ok, total: data.sources.length })}</p>
@@ -163,6 +168,8 @@ function SourcesScreen() {
                 ))}
               </ul>
             </section>
+            <SourceControls sources={data.sources} />
+            </>
           )
         }}
       </DataView>
@@ -459,6 +466,7 @@ function AboutScreen() {
               <dd>{data.zone}</dd>
             </dl>
             <p className="hy-meta mt-3">{t("shortcutHint", { keys: searchHint() })}</p>
+            <p className="hy-meta mt-3">{t("chHistoryNote")}</p>
             {data.minimal_replies ? (
               <p className="hy-meta mt-3">
                 {t("hiddenNote")}
@@ -477,6 +485,7 @@ export function MoreScreen({ sub }: { sub: MoreSub | null }) {
   if (sub === "status") return <StatusScreen />
   if (sub === "browser") return <BrowserScreen />
   if (sub === "sources") return <SourcesScreen />
+  if (sub === "tools") return <ToolsScreen back={<Back />} />
   if (sub === "agents") return <AgentsScreen />
   if (sub === "settings") return <SettingsScreen />
   if (sub === "about") return <AboutScreen />
