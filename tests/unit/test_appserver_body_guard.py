@@ -267,6 +267,7 @@ CONTRACT_REASONS = {
     "superseded_or_decided",
     "recovery_hold",
     "tap_item",
+    "device_signature",
 }
 
 
@@ -296,6 +297,7 @@ def test_a4_the_reasons_the_cap_and_secret_kinds_carry() -> None:
     assert reason("queue_full") == "queue_full"
     assert reason("session_rate") == "session_rate"
     assert reason("recovery") == "recovery_hold"
+    assert reason("signature") == "device_signature"  # AD-39: the phone keeps its key on this one
     assert reason("signin") is None and reason("slow") is None
     assert "reason" not in json.loads(auth.error_body("signin"))["error"]
 

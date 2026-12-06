@@ -101,9 +101,6 @@ async function send(path: string, init: Init): Promise<Answer> {
   return { status: response.status, body }
 }
 
-// The server's `signin` 401 body (auth.py `_ERRORS`): its message is the only field that tells it
-// from the `signature` 401, which has the same category and no reason.
-const SIGN_IN_MESSAGE = "Sign in with john app."
 
 function errorFrom(answer: Answer): ApiError {
   const error = (
@@ -139,7 +136,7 @@ export async function api<T>(path: string, init: Init = {}): Promise<T> {
     // A paired phone forgets its key and token only when the token is refused (unknown or revoked).
     // A refused signature (a clock more than 120 s off, or a request someone else sent) keeps both:
     // forgetting would let anyone on the Wi-Fi unpair the phone with one forged write.
-    if (readDevice() !== null && error.message !== SIGN_IN_MESSAGE) {
+    if (readDevice() !== null && error.reason === "device_signature") {
       throw new ApiError(401, error.category, error.message, "signature")
     }
     if (readDevice() !== null) forgetDevice()

@@ -188,7 +188,7 @@ describe("the signing client", () => {
   test("a signature 401 on a paired phone keeps the key and the token, and says to check the clock", async () => {
     writeDevice("dev_phone01", deviceKey(SECRET))
     window.localStorage.setItem("john_session_token", "tok_fixture")
-    mockApi({ ...withFeatures(ALL), "POST /chat/messages": failure(401, "permission_denied", "This phone is not paired. Pair it again.") })
+    mockApi({ ...withFeatures(ALL), "POST /chat/messages": failure(401, "permission_denied", "This phone is not paired. Pair it again.", "device_signature") })
     renderApp("#/chat")
     const box = await screen.findByRole("textbox", { name: "Message John" })
     fireEvent.change(box, { target: { value: "hello" } })

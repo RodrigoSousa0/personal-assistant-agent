@@ -336,7 +336,8 @@ AD-36 section 4's "Chat" and "Approve" (AD-38 section 4).
   alone does not say what to do, the error carries `error.reason`, one of a closed set:
   `lan_read_only`, `secret_shaped`, `hourly_cap`, `interface_cap`, `queue_full`, `session_rate`,
   `code_rate`, `too_many_codes`, `already_decided`, `hash_mismatch`, `superseded_or_decided`,
-  `recovery_hold`, `tap_item`. The app branches on `error.category` and `error.reason`, never on the
+  `recovery_hold`, `tap_item`, `device_signature` (AD-39: a paired phone's write whose signature
+  was refused; the phone keeps its key). The app branches on `error.category` and `error.reason`, never on the
   status or the message.
 
   ```json

@@ -169,7 +169,11 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
         "superseded_or_decided",
     ),
     # APP-4 (AD-39): paired phones.
-    "signature": ("permission_denied", "This phone is not paired. Pair it again.", None),
+    "signature": (
+        "permission_denied",
+        "This phone is not paired. Pair it again.",
+        "device_signature",
+    ),
     "pair_failed": ("permission_denied", "That pairing did not work. Scan a new code.", None),
     "devices_full": ("invalid_input", "Too many devices are paired: revoke one first.", None),
     "no_lan": ("source_unavailable", "This computer has no home-network address.", None),

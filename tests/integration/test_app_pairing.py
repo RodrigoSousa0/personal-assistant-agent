@@ -349,6 +349,7 @@ def test_an_unsigned_lan_post_gets_the_fixed_401_and_stores_nothing(prig: PRig) 
         assert response.json()["error"] == {
             "category": "permission_denied",
             "message": "This phone is not paired. Pair it again.",
+            "reason": "device_signature",
         }, path
     assert phone.client.delete(f"/api/v1/devices/{phone.device_id}").status_code == 404
     assert turn_count(prig) == turns
@@ -394,6 +395,7 @@ def test_bad_signatures_get_the_fixed_401(prig: PRig) -> None:
             "error": {
                 "category": "permission_denied",
                 "message": "This phone is not paired. Pair it again.",
+                "reason": "device_signature",
             },
         }, name
 
