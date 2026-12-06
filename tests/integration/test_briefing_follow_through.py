@@ -13,6 +13,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from pa.channel import briefing
 from pa.channel.briefing import (
+    MAX_MESSAGE_CHARS,
     MAX_TASKS,
     BriefingKind,
     WeekScore,
@@ -28,7 +29,15 @@ from pa.core.models import TimeWindow
 from pa.db.codec import to_text
 from pa.memory.feedback import FeedbackService
 from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
-from tests.integration.d6_support import CONTROL_CONN, OWNER, World, build_world
+from tests.integration.d6_support import (
+    CONTROL_CONN,
+    OTHER,
+    OTHER_CONN,
+    OWNER,
+    World,
+    build_world,
+    ctx,
+)
 
 # Sunday 25 Oct 2026, 18:30 CET: the evening of the 25-hour day (03:00 CEST becomes 02:00 CET).
 SUNDAY = datetime(2026, 10, 25, 17, 30, tzinfo=UTC)
@@ -58,21 +67,27 @@ def make_task(
     ended: datetime | None = None,
     due: TimeWindow | None = None,
     title: str = "Synthetic task",
+    owner: str = OWNER,
+    connection: str = "conn_family_chat",
+    first_state: str = "active",
+    history: tuple[tuple[str, datetime], ...] = (),
 ) -> None:
-    """One obligation with a first event at `created` and, when `ended` is given, one that moves
-    it to `state` (closed or cancelled) at `ended`. Rows are written directly: the score reads
-    nothing but these two tables."""
+    """One obligation with a first event at `created`, then the `history` events, then, when
+    `ended` is given, one that moves it to `state` (closed or cancelled) at `ended`. Rows are
+    written directly: the score reads nothing but these two tables."""
     due_json = (due or TimeWindow(label="sometime", uncertain=True)).model_dump_json()
     with w.store.writer.transaction() as conn:
         conn.execute(
             "INSERT INTO obligations (obligation_id, owner_id, creation_key, connection_id,"
             " resource_id, kind, title, state, tentative, due_json, evidence_json, revision,"
             " next_action, closure, receipt_id, created_at, updated_at)"
-            " SELECT ?, owner_id, 'sha256:' || ?, connection_id, resource_id, kind, ?, ?,"
+            " SELECT ?, ?, 'sha256:' || ?, ?, resource_id, kind, ?, ?,"
             " tentative, ?, evidence_json, 1, NULL, ?, ?, ?, ? FROM obligations LIMIT 1",
             (
                 oid,
+                owner,
                 oid,
+                connection,
                 title,
                 state,
                 due_json,
@@ -85,15 +100,16 @@ def make_task(
         conn.execute(
             "INSERT INTO obligation_events (owner_id, obligation_id, revision, from_state,"
             " to_state, reason, window_id, evidence_json, recorded_at)"
-            " VALUES (?, ?, 1, NULL, 'active', 'noticed', NULL, '[]', ?)",
-            (OWNER, oid, to_text(created)),
+            " VALUES (?, ?, 1, NULL, ?, 'noticed', NULL, '[]', ?)",
+            (owner, oid, first_state, to_text(created)),
         )
-        if ended is not None:
+        later = [*history, *([(state, ended)] if ended is not None else [])]
+        for revision, (to_state, at) in enumerate(later, start=2):
             conn.execute(
                 "INSERT INTO obligation_events (owner_id, obligation_id, revision, from_state,"
                 " to_state, reason, window_id, evidence_json, recorded_at)"
-                " VALUES (?, ?, 2, 'active', ?, 'ended', NULL, '[]', ?)",
-                (OWNER, oid, state, to_text(ended)),
+                " VALUES (?, ?, ?, 'active', ?, 'moved', NULL, '[]', ?)",
+                (owner, oid, revision, to_state, to_text(at)),
             )
 
 
@@ -188,29 +204,49 @@ def waiting(w: World, oid: str, *, due: datetime | None, title: str = "Awaiting 
     )
 
 
-@pytest.mark.parametrize("kind", [BriefingKind.DAILY, BriefingKind.WEEKLY])
-def test_waiting_tasks_have_their_own_section_late_ones_first(w: World, kind: BriefingKind) -> None:
+def seed_waiting(w: World) -> None:
     waiting(w, "obl_future", due=SUNDAY + timedelta(days=2))
     waiting(w, "obl_nodate", due=None)
+    waiting(w, "obl_today", due=SUNDAY + timedelta(hours=1))
     waiting(w, "obl_late", due=SUNDAY - timedelta(days=1))
     waiting(w, "obl_later", due=SUNDAY - timedelta(days=3))
 
-    digest = build_digest(w.store, w.ctx, w.clock.now(), kind)
+
+def test_the_weekly_lists_every_waiting_task_late_ones_first(w: World) -> None:
+    seed_waiting(w)
+
+    digest = weekly(w)
 
     assert [t.obligation_id for t in digest.waiting] == [
         "obl_later",
         "obl_late",
+        "obl_today",
         "obl_future",
         "obl_nodate",
     ]
-    assert [t.late for t in digest.waiting] == [True, True, False, False]
+    assert [t.late for t in digest.waiting] == [True, True, False, False, False]
     # Shown once, in its own section: never also as overdue, due or stale.
     assert not (digest.overdue or digest.due or digest.stale)
     lines = text_of(digest).splitlines()
     heading = lines.index("Waiting on others")
-    shown = lines[heading + 1 : heading + 5]
-    assert [("late" in line) for line in shown] == [True, True, False, False]
+    shown = lines[heading + 1 : heading + 6]
+    assert [("late" in line) for line in shown] == [True, True, False, False, False]
     assert task_handle("obl_later") in shown[0]
+
+
+def test_the_daily_lists_only_waiting_tasks_that_are_late_or_due_today(w: World) -> None:
+    seed_waiting(w)
+    digest = build_digest(w.store, w.ctx, w.clock.now(), BriefingKind.DAILY)
+    assert [t.obligation_id for t in digest.waiting] == ["obl_later", "obl_late", "obl_today"]
+    assert not (digest.overdue or digest.due or digest.stale)
+
+
+def test_a_daily_with_only_undated_or_future_waiting_tasks_is_empty(w: World) -> None:
+    waiting(w, "obl_future", due=SUNDAY + timedelta(days=2))
+    waiting(w, "obl_nodate", due=None)
+    daily = build_digest(w.store, w.ctx, w.clock.now(), BriefingKind.DAILY)
+    assert daily.waiting == () and daily.is_empty
+    assert not weekly(w).is_empty  # the weekly still lists them
 
 
 def test_the_waiting_section_is_capped_with_a_count(w: World) -> None:
@@ -248,16 +284,16 @@ def test_the_model_is_given_the_waiting_section_too(w: World) -> None:
 # --- idea 7: the weekly privacy count ----------------------------------------------------------
 
 
-def add_run(w: World, n: int, model_id: str, at: datetime) -> None:
+def add_run(w: World, n: int, model_id: str, at: datetime, *, owner: str = OWNER) -> None:
     with w.store.writer.transaction() as conn:
         conn.execute(
             "INSERT INTO episodes VALUES (?, ?, 8, 120000, 2, 0, 0, 0, 0, ?, ?)",
-            (f"ep_{n}", OWNER, to_text(at), to_text(at)),
+            (f"ep_{n}", owner, to_text(at), to_text(at)),
         )
         conn.execute(
             "INSERT INTO runs (run_id, owner_id, episode_id, status, model_id, prompt_version,"
             " model_calls, started_at, ended_at) VALUES (?, ?, ?, 'completed', ?, 'v1', 1, ?, ?)",
-            (f"run_{n}", OWNER, f"ep_{n}", model_id, to_text(at), to_text(at)),
+            (f"run_{n}", owner, f"ep_{n}", model_id, to_text(at), to_text(at)),
         )
 
 
@@ -372,3 +408,133 @@ async def test_the_models_weekly_text_still_ends_with_the_code_written_score(w: 
     )
     assert used_model and text.text.startswith("A quiet week")
     assert "2 noticed" in text.text and "median 1 h" in text.text
+
+
+# --- the footer survives a busy week -----------------------------------------------------------
+
+
+def busy_week(w: World) -> briefing.BriefingDigest:
+    """Full due, overdue and waiting sections, a score and unused notes."""
+    day = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
+    for n in range(MAX_TASKS):
+        make_task(
+            w,
+            f"obl_due{n:02d}",
+            created=day,
+            due=TimeWindow(start=SUNDAY + timedelta(days=1), uncertain=False),
+        )
+        make_task(w, f"obl_old{n:02d}", created=day, due=TimeWindow(start=day, uncertain=False))
+        waiting(w, f"obl_wai{n:02d}", due=SUNDAY - timedelta(days=1))
+    make_task(w, "obl_done", created=day, state="closed", ended=day + timedelta(hours=3))
+    for n in range(3):
+        save_note(w, n, idle_days=90 + n)
+    return weekly(w)
+
+
+def test_the_footer_is_whole_when_the_code_list_is_cut(w: World) -> None:
+    digest = busy_week(w)
+    footer = briefing._footer(digest, "en").text
+    assert "Follow-through" in footer and "/memory forget #" in footer
+
+    text = render_digest(digest, "en").text
+
+    assert len(text) <= MAX_MESSAGE_CHARS and text.endswith(footer)
+    assert "\u2026" in text  # the body was the part that was cut
+
+
+@pytest.mark.anyio
+async def test_the_footer_is_whole_when_the_models_text_is_clipped(w: World) -> None:
+    digest = busy_week(w)
+    footer = briefing._footer(digest, "en").text
+    # Every handle first (so a clip keeps the digest's IDs), then filler up to the limit.
+    handles = " ".join(briefing._handles(digest).values())
+    reply = handles + " " + "x" * (MAX_MESSAGE_CHARS - len(handles) - 1)
+    model = FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart(reply)]))
+
+    text, used_model = await briefing.compose(w.ctx, w.store, w.clock, model, digest, "k")
+
+    assert used_model and len(text.text) <= MAX_MESSAGE_CHARS and text.text.endswith(footer)
+
+
+# --- the score's named cases -------------------------------------------------------------------
+
+
+def test_closed_reopened_and_closed_again_counts_once(w: World) -> None:
+    first = datetime(2026, 10, 21, 10, 0, tzinfo=UTC)
+    make_task(
+        w,
+        "obl_a",
+        created=first - timedelta(hours=2),
+        state="closed",
+        history=(("closed", first), ("active", first + timedelta(hours=1))),
+        ended=first + timedelta(hours=4),
+    )
+    # One closing, timed from the one that stands: 6 hours after noticed.
+    assert weekly(w).score == WeekScore(1, 1, 0, 0, 6.0)
+
+
+def test_a_task_closed_and_then_reopened_is_not_counted_as_closed(w: World) -> None:
+    """The rule: the end state decides, so a closing that was undone this week does not count."""
+    first = datetime(2026, 10, 21, 10, 0, tzinfo=UTC)
+    make_task(
+        w,
+        "obl_a",
+        created=first - timedelta(hours=2),
+        state="active",
+        history=(("closed", first), ("active", first + timedelta(hours=1))),
+    )
+    assert weekly(w).score == WeekScore(1, 0, 0, 0, None)
+
+
+def test_a_dismissed_proposal_counts_as_noticed_and_cancelled(w: World) -> None:
+    at = datetime(2026, 10, 22, 10, 0, tzinfo=UTC)
+    make_task(
+        w,
+        "obl_a",
+        created=at,
+        first_state="proposed",
+        state="cancelled",
+        ended=at + timedelta(hours=1),
+    )
+    assert weekly(w).score == WeekScore(1, 0, 0, 1, None)
+
+
+def test_another_owners_events_notes_and_runs_are_not_counted(w: World) -> None:
+    at = datetime(2026, 10, 22, 10, 0, tzinfo=UTC)
+    make_task(
+        w,
+        "obl_theirs",
+        created=at,
+        state="closed",
+        ended=at + timedelta(hours=1),
+        owner=OTHER,
+        connection=OTHER_CONN,
+    )
+    assert weekly(w).score is None
+
+    theirs = OwnerNotes(w.store, w.clock).save(
+        ctx(OTHER),
+        kind=NoteKind.NOTE,
+        text="Their note",
+        source=NoteSource.OWNER_STATED,
+        turn_id="turn_x",
+    )
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE owner_notes SET source = 'model_from_message', last_used_at = ?"
+            " WHERE note_id = ?",
+            (to_text(SUNDAY - timedelta(days=200)), theirs.note.note_id),
+        )
+    assert weekly(w).unused_notes_total == 0
+
+    add_run(w, 1, HOSTED, at, owner=OTHER)
+    assert model_runs_week(w.store, w.ctx, SUNDAY, HOSTED) == (0, 0)
+
+
+def test_the_footer_is_in_portuguese_when_the_owner_reads_portuguese(w: World) -> None:
+    created = datetime(2026, 10, 25, 8, 0, tzinfo=UTC)
+    make_task(w, "obl_a", created=created, state="closed", ended=created + timedelta(hours=1))
+    save_note(w, 1, idle_days=90)
+    text = render_digest(weekly(w), "pt").text
+    assert "Acompanhamento, últimos 7 dias" in text and "fechadas com comprovativo" in text
+    assert "Notas sem uso há 60 dias" in text and "mediana 1 h" in text

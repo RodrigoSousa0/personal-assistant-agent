@@ -514,6 +514,37 @@ def test_today_has_every_section_in_order_with_cleaned_items(
     assert by_kind["sources"] and by_kind["sources"][0]["text"].startswith("Gmail")
 
 
+def test_today_still_shows_a_waiting_on_others_task_where_it_belongs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = build_rig(tmp_path, monkeypatch)
+    try:
+        late = add_task(
+            rig.w,
+            200,
+            "Plumber is late",
+            state="waiting_external",
+            due=TimeWindow(end_day=date(2026, 10, 20), uncertain=False),
+        )
+        due = add_task(
+            rig.w,
+            201,
+            "Plumber comes today",
+            state="waiting_external",
+            due=TimeWindow(end_day=date(2026, 10, 25), uncertain=False),
+        )
+        add_task(rig.w, 202, "Plumber, no date", state="waiting_external")
+        by_kind = {
+            s["kind"]: [i["task_id"] for i in s["items"]]
+            for s in get_json(rig.sign_in(), "/api/v1/today")["sections"]
+        }
+
+        assert late in by_kind["overdue"] and due in by_kind["due_today"]
+        assert not {late, due} & set(by_kind["stale"])
+    finally:
+        rig.w.store.close()
+
+
 def test_tasks_lists_every_open_and_proposed_task_with_the_documented_fields(
     rig: Rig, api_client: TestClient
 ) -> None:

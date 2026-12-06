@@ -150,6 +150,7 @@ class TaskLine:
     title: str
     due: str | None  # the local due day, ISO, when the due is certain
     late: bool = False  # waiting on others and the due day has passed
+    stale: bool = False  # waiting on others and untouched (the weekly's stale rule)
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,7 +370,11 @@ def _problem_lines(store: Store, ctx: TrustedContext, now: datetime) -> tuple[Pr
 
 
 def _week_score(store: Store, ctx: TrustedContext, now: datetime) -> WeekScore | None:
-    """Tasks noticed, closed and cancelled in the owner's last seven days, from the events."""
+    """Tasks noticed, closed and cancelled in the owner's last seven days, from the events.
+
+    The rule: a task counts as closed (or cancelled) only if it is in that state now, so a task
+    closed and reopened is not counted and one closed, reopened and closed again counts once,
+    timed from the closing that stands (the latest in the week)."""
     start, end = to_text(week_start(now)), to_text(now)
     with store.db.reader() as conn:
         noticed = conn.execute(
@@ -378,12 +383,13 @@ def _week_score(store: Store, ctx: TrustedContext, now: datetime) -> WeekScore |
             (ctx.owner_id, start, end),
         ).fetchone()[0]
         ended = conn.execute(
-            "SELECT e.to_state, o.closure, MIN(e.recorded_at) AS at, (SELECT f.recorded_at"
+            "SELECT e.to_state, o.closure, MAX(e.recorded_at) AS at, (SELECT f.recorded_at"
             " FROM obligation_events f WHERE f.obligation_id = e.obligation_id"
             " AND f.revision = 1) AS first FROM obligation_events e JOIN obligations o"
             " ON o.owner_id = e.owner_id AND o.obligation_id = e.obligation_id"
-            " WHERE e.owner_id = ? AND e.to_state IN ('closed', 'cancelled')"
-            " AND e.recorded_at >= ? AND e.recorded_at <= ? GROUP BY e.obligation_id, e.to_state",
+            " AND o.state = e.to_state WHERE e.owner_id = ?"
+            " AND e.to_state IN ('closed', 'cancelled') AND e.recorded_at >= ?"
+            " AND e.recorded_at <= ? GROUP BY e.obligation_id, e.to_state",
             (ctx.owner_id, start, end),
         ).fetchall()
     closed = [r for r in ended if r["to_state"] == "closed"]
@@ -453,14 +459,24 @@ def build_digest(
     overdue: list[TaskLine] = []
     stale: list[TaskLine] = []
     waiting: list[TaskLine] = []
+    weekly_view = kind is BriefingKind.WEEKLY
     for obligation in ObligationRepository(store.db).list_obligations(ctx):
         if obligation.state not in _OPEN_TASK_STATES or not is_open(obligation.state):
             continue
         day = _local_day(obligation.due, tz)
         if obligation.state is ObligationState.WAITING_EXTERNAL:
-            # Its own section: what others owe the owner is not the owner's overdue or stale.
-            line = _task_line(obligation, day)
-            waiting.append(replace(line, late=day is not None and day < today))
+            # Its own section: what others owe the owner is not the owner's overdue or stale. The
+            # daily lists only what needs a nudge today (late, or due today); the weekly all.
+            late = day is not None and day < today
+            if weekly_view or late or day == today:
+                # The weekly's stale rule, kept so the app's Today can still place the task.
+                idle = (
+                    weekly_view
+                    and not late
+                    and not (day is not None and day <= horizon)
+                    and now - obligation.updated_at > STALE_AFTER
+                )
+                waiting.append(replace(_task_line(obligation, day), late=late, stale=idle))
         elif day is not None and day < today:
             overdue.append(_task_line(obligation, day))
         elif day is not None and (day == today if kind is BriefingKind.DAILY else day <= horizon):
@@ -470,7 +486,6 @@ def build_digest(
     key = lambda line: (line.due or "", line.obligation_id)  # noqa: E731 - a sort key
     # Late first, then dated before undated.
     waiting_key = lambda t: (not t.late, t.due is None, t.due or "", t.obligation_id)  # noqa: E731
-    weekly_view = kind is BriefingKind.WEEKLY
     unused, unused_total = _unused_notes(store, ctx, now) if weekly_view else ((), 0)
     return BriefingDigest(
         kind=kind,
@@ -629,13 +644,16 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
         section(label("briefing_sources", language))
         for problem in digest.problems:
             builder.add(f"\n{GLYPHS[Marker.UNKNOWN][0]} {problem.source}: {problem.detail}")
-    _footer(builder, digest, language)
-    return _truncate(builder.build(), MAX_MESSAGE_CHARS)
+    footer = _footer(digest, language)
+    room = MAX_MESSAGE_CHARS - len(footer.text)
+    return StyledBuilder().append(_truncate(builder.build(), room)).append(footer).build()
 
 
-def _footer(builder: StyledBuilder, digest: BriefingDigest, language: str | None) -> None:
-    """The weekly facts code owns: the score and the unused notes. The model never words them,
-    so a number cannot be misquoted; they follow the model's text as they follow the list."""
+def _footer(digest: BriefingDigest, language: str | None) -> Styled:
+    """The weekly facts code owns: the score and the unused notes ('' when there are none). The
+    model never words them, so a number cannot be misquoted. They are added whole after the
+    body, which is cut to leave room for them, never the other way round."""
+    builder = StyledBuilder()
     score = digest.score
     if score is not None:
         parts = [
@@ -656,6 +674,7 @@ def _footer(builder: StyledBuilder, digest: BriefingDigest, language: str | None
         for note in digest.unused_notes:
             builder.add(f"\n{note.text} \u00b7 ")
             builder.add(f"/memory forget #{note_short_id(note.note_id)}", Mark.CODE)
+    return builder.build()
 
 
 # Structure the briefer's text may not contain, whatever the digest says (review B, M5): a link,
@@ -765,9 +784,15 @@ async def compose(
         usable = None
     if usable is None:
         return fallback, False
-    builder = StyledBuilder().add(usable)
-    _footer(builder, digest, primary_language(language))
-    return builder.build(), True
+    footer = _footer(digest, primary_language(language))
+    room = MAX_MESSAGE_CHARS - len(footer.text)
+    if len(usable) > room:
+        # Clip the model's text, never the footer; a clip that loses an ID or a time the digest
+        # holds is not used (the code list is).
+        usable = usable[: room - 1].rstrip() + "\u2026"
+        if not _grounded(usable, digest):
+            return fallback, False
+    return StyledBuilder().add(usable).append(footer).build(), True
 
 
 async def _call(

@@ -260,11 +260,15 @@ def today(d: ViewDeps) -> dict[str, object]:
                 hidden=hidden,
             )
         )
+    # Tasks waiting on others have their own digest section; Today keeps showing them where it
+    # did: late under overdue, due today under due, untouched under stale.
     sections["due_today"] = [
-        _item(t.title, task_id=t.obligation_id, hidden=hidden) for t in daily.due
+        _item(t.title, task_id=t.obligation_id, hidden=hidden)
+        for t in (*daily.due, *(w for w in daily.waiting if not w.late))
     ]
     sections["overdue"] = [
-        _item(t.title, task_id=t.obligation_id, hidden=hidden) for t in daily.overdue
+        _item(t.title, task_id=t.obligation_id, hidden=hidden)
+        for t in (*daily.overdue, *(w for w in daily.waiting if w.late))
     ]
     sections["calendar"] = [
         _item(notice_title(e.title) or "(untitled)", at=e.start, hidden=hidden)
@@ -273,12 +277,13 @@ def today(d: ViewDeps) -> dict[str, object]:
     # What each capped section dropped, so a client can say "+N more" instead of cutting silently.
     more = {
         "due_today": daily.due_more,
-        "overdue": daily.overdue_more,
+        "overdue": daily.overdue_more + daily.waiting_more,
         "calendar": max(0, len(report.events) - 12),
         "stale": weekly.stale_more,
     }
     sections["stale"] = [
-        _item(t.title, task_id=t.obligation_id, hidden=hidden) for t in weekly.stale
+        _item(t.title, task_id=t.obligation_id, hidden=hidden)
+        for t in (*weekly.stale, *(w for w in weekly.waiting if w.stale))
     ]
     sections["sources"] = [
         _item(f"{voice.source_name(p.source)}: {p.detail}", hidden=hidden) for p in daily.problems
