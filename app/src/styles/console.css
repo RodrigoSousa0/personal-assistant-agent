@@ -384,6 +384,13 @@
     inset: -10px -4px;
   }
 
+  /* A read-only switch must not look like it can be flipped. */
+  .hy-switch:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    filter: saturate(0);
+  }
+
   .hy-cmd {
     border-radius: 14px;
   }
@@ -817,6 +824,27 @@
     padding: 4px 16px;
   }
 
+  .hy-tabbar__item {
+    position: relative;
+  }
+
+  /* The "needs you" count on the phone's Today tab, the sidebar count's twin. */
+  .jc-tab-count {
+    position: absolute;
+    top: 4px;
+    left: calc(50% + 10px);
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    display: inline-grid;
+    place-items: center;
+    border-radius: 9px;
+    font: 600 11px/1 "Geist Mono", var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--on-accent);
+    background: var(--warning);
+  }
+
   .hy-nav {
     border-radius: 12px;
     padding: 4px;
@@ -1199,9 +1227,19 @@
     color: var(--accent-text);
   }
 
+  /* A phone names all five phases too: smaller, and a long word may take a second line. */
   @media (max-width: 479.98px) {
-    .jc-ft-names li:not(.is-now) {
-      visibility: hidden;
+    .jc-ft-names {
+      gap: 6px;
+      font-size: 10px;
+      line-height: 1.2;
+    }
+
+    .jc-ft-names li {
+      overflow: visible;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      hyphens: auto;
     }
   }
 
@@ -1418,7 +1456,8 @@
   }
 
   [data-layout="phone"] .john-chat-main {
-    height: calc(100dvh - 104px - env(safe-area-inset-bottom));
+    /* One scroll area on a phone: the thread scrolls, the page does not (the top inset included). */
+    height: calc(100dvh - 108px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
 
   .john-chat {
@@ -1905,7 +1944,6 @@
 
   .jc-tl svg {
     display: block;
-    min-width: 560px;
     width: 100%;
     height: auto;
   }

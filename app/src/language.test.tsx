@@ -33,7 +33,7 @@ describe("language", () => {
   test("server text is shown as it comes, whatever the language", async () => {
     mockApi({ "/me": ok({ ...me, language: "pt" }) })
     renderApp("#/today")
-    expect(await screen.findByText("Gmail: sign-in expired")).toBeInTheDocument()
+    expect(await screen.findByText("Renew the library card")).toBeInTheDocument()
   })
 
   test("both tables have the same keys", () => {

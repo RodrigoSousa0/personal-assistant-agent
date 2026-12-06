@@ -18,8 +18,8 @@ const HASH = approvalCard.payload_hash
 const CARD = { "/approvals/act_demo01": ok(approvalCard) }
 
 async function openCard() {
-  const row = await screen.findByTestId("need-approval")
-  fireEvent.click(within(row).getByRole("button", { name: "Review" }))
+  const focus = await screen.findByTestId("focus-card")
+  fireEvent.click(await within(focus).findByRole("button", { name: /^Open the approval/ }))
   return screen.findByTestId("approval-card")
 }
 
@@ -37,9 +37,9 @@ describe("approval cards", () => {
   test("while the route is waiting: the approval line, and no code button", async () => {
     mockApi()
     renderApp("#/today")
-    const row = await screen.findByTestId("need-approval")
+    const row = await screen.findByTestId("focus-card")
     expect(within(row).getByText("Approve it in Telegram, or with john inbox in the terminal.")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /Get a code|Review/ })).toBeNull()
+    expect(screen.queryByRole("button", { name: /Get a code|Open the approval/ })).toBeNull()
   })
 
   test("renders the preview parts, quoted parts boxed with their origin", async () => {
@@ -48,7 +48,7 @@ describe("approval cards", () => {
     const card = await openCard()
     expect(within(card).getByText("Move a calendar event")).toBeInTheDocument()
     const preview = within(card).getByTestId("preview")
-    expect(preview).toHaveTextContent(/^Move .*Team sync.* from Tue 24 Nov 14:00 to 15:00$/)
+    expect(preview).toHaveTextContent(/^Move .*Team sync.* from today 14:00 to 15:00$/)
     const quoted = preview.querySelector("[data-part=quoted]") as HTMLElement
     expect(quoted).toHaveAttribute("data-origin", "third_party")
     expect(quoted).toHaveTextContent("From someone else")
@@ -183,14 +183,12 @@ describe("approval cards", () => {
     }
   })
 
-  test("an expired window says so and offers no code", async () => {
-    vi.setSystemTime(new Date("2026-11-24T08:30:00Z"))
+  test("an open card whose window ends says so and offers no code", async () => {
     mockApi({ ...withFeatures(ALL), ...CARD })
     renderApp("#/today")
-    const row = await screen.findByTestId("need-approval")
-    fireEvent.click(within(row).getByRole("button", { name: "Review" }))
-    const card = await screen.findByTestId("approval-card")
-    expect(within(card).getByText("This approval has expired. Nothing was changed.")).toBeInTheDocument()
+    const card = await openCard()
+    vi.setSystemTime(new Date("2026-11-24T08:30:00Z"))
+    expect(await within(card).findByText("This approval has expired. Nothing was changed.", {}, { timeout: 3000 })).toBeInTheDocument()
     expect(within(card).queryByRole("button", { name: "Get a code" })).toBeNull()
   })
 })
@@ -286,9 +284,9 @@ describe("in a lan session", () => {
       ...CARD,
     })
     renderApp("#/today")
-    const row = await screen.findByTestId("need-approval")
+    const row = await screen.findByTestId("focus-card")
     expect(within(row).getByText("Approve on the computer.")).toBeInTheDocument()
-    for (const name of [/Get a code/, /Approve/, /Deny/, /^Yes$/, /^No$/, /Review/]) {
+    for (const name of [/Get a code/, /Approve/, /Deny/, /^Yes$/, /^No$/, /Open the approval/]) {
       expect(screen.queryByRole("button", { name })).toBeNull()
     }
     expect((await screen.findAllByText("Do this on the computer.")).length).toBeGreaterThan(0)

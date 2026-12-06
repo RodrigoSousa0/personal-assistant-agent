@@ -1,5 +1,7 @@
 import type { Memory } from "@/api/types"
 import { useI18n } from "@/i18n"
+import { skillName } from "@/lib/labels"
+import { recency } from "./MemoryMap"
 
 // The memory timeline: one row per note and per skill, a dot on the day John learned it (filled for
 // "You said", outlined for "John noted"), and for a note a tick at its last use joined by a thin line.
@@ -12,10 +14,13 @@ interface Row {
   at: number | null
   used: number | null
   filled: boolean
+  /** Faded by last use, like the map; skills keep full strength. */
+  glow: number
 }
 
-const W = 760
-const LEFT = 210
+// A phone draws a narrower picture at its own size, so labels stay 12px and nothing scrolls sideways.
+const WIDE = { W: 760, LEFT: 210, LABEL: 30 }
+const NARROW = { W: 360, LEFT: 128, LABEL: 15 }
 const RIGHT = 24
 const ROW = 26
 const TOP = 34
@@ -26,8 +31,9 @@ const time = (value: string | null) => {
   return Number.isNaN(ms) ? null : ms
 }
 
-export function MemoryTimeline({ data, now, needle }: { data: Memory; now: number; needle: string }) {
+export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Memory; now: number; needle: string; narrow?: boolean }) {
   const { t, language, zone } = useI18n()
+  const { W, LEFT, LABEL } = narrow ? NARROW : WIDE
   const match = (text: string) => needle === "" || text.toLowerCase().includes(needle)
   const rows: Row[] = [
     ...[...data.notes]
@@ -39,14 +45,16 @@ export function MemoryTimeline({ data, now, needle }: { data: Memory; now: numbe
         at: time(note.created_at),
         used: time(note.last_used_at),
         filled: note.source === "owner",
+        glow: recency(note.last_used_at, now),
       })),
     ...data.skills.map((skill) => ({
       key: `s-${skill.name}`,
       lane: "skill" as const,
-      label: skill.name,
+      label: skillName(skill.name),
       at: time(skill.learned_at),
       used: null,
       filled: skill.state === "on",
+      glow: 1,
     })),
   ]
   const stamps = rows.flatMap((r) => [r.at, r.used]).filter((v): v is number => v !== null)
@@ -55,10 +63,11 @@ export function MemoryTimeline({ data, now, needle }: { data: Memory; now: numbe
   const span = Math.max(last - first, 86_400_000)
   const x = (ms: number) => LEFT + ((ms - first) / span) * (W - LEFT - RIGHT)
   const fmt = new Intl.DateTimeFormat(language === "pt" ? "pt-PT" : "en-GB", { day: "numeric", month: "short", timeZone: zone })
-  const ticks = Array.from({ length: 5 }, (_, i) => first + (span * i) / 4)
+  const tickCount = narrow ? 3 : 5
+  const ticks = Array.from({ length: tickCount }, (_, i) => first + (span * i) / (tickCount - 1))
   const notesCount = rows.filter((r) => r.lane === "note").length
   const height = TOP + rows.length * ROW + (rows.length > notesCount && notesCount > 0 ? 18 : 0) + 12
-  const short = (text: string) => (text.length > 30 ? `${text.slice(0, 29).trimEnd()}…` : text)
+  const short = (text: string) => (text.length > LABEL ? `${text.slice(0, LABEL - 1).trimEnd()}…` : text)
 
   let y = TOP
   return (
@@ -67,7 +76,7 @@ export function MemoryTimeline({ data, now, needle }: { data: Memory; now: numbe
         {ticks.map((tick, i) => (
           <g key={i} aria-hidden="true">
             <line x1={x(tick)} x2={x(tick)} y1={TOP - 12} y2={height - 8} className="jc-tl__axis" strokeDasharray="2 4" />
-            <text x={x(tick)} y={14} textAnchor={i === 0 ? "start" : i === 4 ? "end" : "middle"} className="jc-tl__tick">
+            <text x={x(tick)} y={14} textAnchor={i === 0 ? "start" : i === tickCount - 1 ? "end" : "middle"} className="jc-tl__tick">
               {fmt.format(new Date(tick)).replace(/\./g, "")}
             </text>
           </g>
@@ -79,7 +88,7 @@ export function MemoryTimeline({ data, now, needle }: { data: Memory; now: numbe
           y += ROW
           const dim = !match(row.label)
           return (
-            <g key={row.key} opacity={dim ? 0.25 : 1} aria-hidden="true">
+            <g key={row.key} opacity={dim ? 0.25 : row.glow} data-glow={row.glow} aria-hidden="true">
               {i === 0 || i === notesCount ? (
                 <text x={0} y={cy - ROW / 2 - 4} className="jc-tl__lane">
                   {(row.lane === "note" ? t("tlNotes") : t("tlSkills")).toUpperCase()}

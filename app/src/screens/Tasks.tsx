@@ -35,17 +35,14 @@ const filters: { id: Filter; label: Key; groups: GroupName[] | null }[] = [
 
 const badged = new Set(["waiting_user", "waiting_external", "blocked"])
 
-/** The line under a title: due, handle, kind, a state badge for the three tasks-v2 states, and
- * "Prepared". The handle is the only identifier shown. */
+/** The line under a title: due, kind, a state badge for the three tasks-v2 states, and "Prepared".
+ * The hash handle is shown only where a command needs it (the commands line). */
 function Facts({ task }: { task: Task }) {
   const { t, language, zone } = useI18n()
   return (
     <span className="jc-facts">
       <FollowThrough on={rowPhases(task)} />
       <span className="jc-mono">{formatDue(task, zone, language, t)}</span>
-      <span className="font-mono" translate="no">
-        {task.handle}
-      </span>
       <span>{kindLabel(t, task.kind)}</span>
       {badged.has(task.state) ? <Badge tone={task.state === "blocked" ? "danger" : "warning"}>{stateLabel(t, task.state)}</Badge> : null}
       {task.prepared ? <Badge tone="info">{t("prepared")}</Badge> : null}
@@ -165,7 +162,7 @@ function Body(props: { selected: string | null }) {
                         <Text value={approval.preview} />
                       </span>
                       <a href={hrefFor("today")} className="hy-btn hy-btn--sm john-row__actions min-h-12 md:min-h-8">
-                        {t("review")}
+                        {t("openInToday")}
                       </a>
                     </li>
                   ))}

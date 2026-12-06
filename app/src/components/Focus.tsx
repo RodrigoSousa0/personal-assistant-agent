@@ -9,6 +9,7 @@ import { focusDeadline, type Focus } from "@/lib/today"
 import { hrefFor } from "@/lib/route"
 import { formatLeft, useCountdown } from "@/lib/useNow"
 import { useFeatures } from "@/state/features"
+import { ApprovalCard } from "./ApprovalCard"
 import { Ring } from "./Ring"
 import { TaskActions } from "./TaskActions"
 import { Waiting } from "./Waiting"
@@ -116,14 +117,20 @@ export function FocusCard(props: {
             lan ? (
               <Waiting feature="lanApproval" />
             ) : features.approvals === "on" ? (
-              <div className="hy-row gap-2">
-                <button
-                  type="button"
-                  className={`hy-btn min-h-12 md:min-h-9${open && props.reviewing !== focus.approval.id ? " hy-btn--primary" : ""}`}
-                  onClick={() => props.onReview(focus.approval.id)}
-                >
-                  {t("review")}
-                </button>
+              <div className="hy-stack gap-3">
+                <div className="hy-row gap-2">
+                  <button
+                    type="button"
+                    className={`hy-btn min-h-12 md:min-h-9${open && props.reviewing !== focus.approval.id ? " hy-btn--primary" : ""}`}
+                    aria-expanded={props.reviewing === focus.approval.id}
+                    aria-label={props.reviewing === focus.approval.id ? undefined : t("openApprovalFor", { what: focus.approval.preview ?? t("hidden") })}
+                    onClick={() => props.onReview(focus.approval.id)}
+                  >
+                    {props.reviewing === focus.approval.id ? t("hideCard") : t("openApproval")}
+                  </button>
+                </div>
+                {/* The card opens here, under the words it decides on, not in a second row below. */}
+                {props.reviewing === focus.approval.id ? <ApprovalCard actionId={focus.approval.id} /> : null}
               </div>
             ) : (
               <Waiting feature="approvals" />

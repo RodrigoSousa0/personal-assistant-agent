@@ -71,7 +71,7 @@ export const today: Today = {
     {
       kind: "calendar",
       items: [
-        { text: "Team sync", task_id: null, action_id: null, at: "2026-11-24T14:00:00Z" },
+        { text: "Team sync", task_id: null, action_id: null, at: "2026-11-24T13:00:00Z" },
         { text: "Dentist", task_id: null, action_id: null, at: "2026-11-24T16:30:00Z" },
       ],
     },
@@ -297,9 +297,9 @@ export const memory: Memory = {
 export const agents: Agents = {
   schema: 1,
   runs: [
-    ["ep_01", "specialist", "obl_trip01", "2026-11-21T08:02:51Z", 3, 14.2, "completed", "local"],
-    ["ep_02", "triage", null, "2026-11-21T08:00:10Z", 1, 1.1, "completed", "local"],
-    ["ep_03", "digest", null, "2026-11-21T07:58:00Z", 2, 6.8, "completed", "local"],
+    ["ep_01", "specialist", "obl_trip01", "2026-11-24T07:42:51Z", 3, 14.2, "completed", "local"],
+    ["ep_02", "triage", null, "2026-11-24T07:40:10Z", 1, 1.1, "completed", "local"],
+    ["ep_03", "digest", null, "2026-11-24T07:38:00Z", 2, 6.8, "completed", "local"],
     ["ep_04", "chat", null, "2026-11-20T21:20:00Z", 8, 120, "budget_exhausted", "anthropic"],
     ["ep_05", "briefer", null, "2026-11-20T07:00:00Z", 2, 9.4, "completed", "local"],
     ["ep_06", "owner_facts", null, "2026-11-19T18:00:00Z", 1, 2.2, "completed", "local"],
@@ -316,9 +316,11 @@ export const agents: Agents = {
     outcome: outcome as string,
     provider: provider as "local" | "anthropic",
   })),
+  // The day's counts are the runs above that started on 24 Nov, the fixtures' today.
   roles: [
-    { role: "triage", runs_today: 12 },
     { role: "specialist", runs_today: 1 },
+    { role: "triage", runs_today: 1 },
+    { role: "digest", runs_today: 1 },
   ],
 }
 
@@ -388,8 +390,12 @@ function live<T>(value: T): T {
   const now = Date.now()
   const day = new Date(now).toISOString().slice(0, 10)
   const soon = (minutes: number) => new Date(now + minutes * 60_000).toISOString().replace(/\.\d+Z$/, "Z")
+  // One clock: the digest's "now" (the status bar's "updated") and John's last tick are the real
+  // now, like the greeting and the countdowns.
   return JSON.parse(
     JSON.stringify(value)
+      .replaceAll("2026-11-24T08:00:00Z", soon(0))
+      .replaceAll("2026-11-24T07:59:30Z", soon(-0.5))
       .replaceAll("2026-11-24T08:14:52Z", soon(14))
       .replaceAll("2026-11-24T08:24:00Z", soon(22))
       .replaceAll("2026-11-24T08:30:00Z", soon(28))
@@ -434,7 +440,7 @@ export function fixtureRoute(method: string, path: string, payload?: unknown): R
     if (method === "GET") {
       const clean = path.split("?")[0] ?? path
       const detail = taskDetails[decodeURIComponent(clean.split("/")[2] ?? "")]
-      const table: Record<string, unknown> = { "/today": today, "/tasks": tasks, "/inbox": inbox }
+      const table: Record<string, unknown> = { "/today": today, "/tasks": tasks, "/inbox": inbox, "/agents": agents, "/status": status, "/sources": sources, "/memory": memory }
       if (clean.startsWith("/tasks/") && detail) return { status: 200, body: live(detail) }
       if (table[clean] !== undefined) return { status: 200, body: live(table[clean]) }
     }

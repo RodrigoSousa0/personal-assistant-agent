@@ -99,7 +99,7 @@ describe("Memory", () => {
     expect(screen.getAllByText("You said").length).toBe(2)
     expect(screen.getAllByText("John noted").length).toBe(2)
     expect(screen.getByText("Pinned")).toBeInTheDocument()
-    expect(screen.getByText("John has read 214 messages in this chat")).toBeInTheDocument()
+    expect(screen.queryByText(/messages in this chat/)).toBeNull()
     expect(memory.notes.length).toBeGreaterThan(0)
   })
 

@@ -7,6 +7,7 @@ import type { ApprovalCardData, CodeAnswer } from "@/api/types"
 import { refreshAll, useResource } from "@/api/useResource"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
+import { fingerprint } from "@/lib/proof"
 import { formatLeft, useCountdown } from "@/lib/useNow"
 import { CodeStep } from "./CodeStep"
 import { PreviewParts } from "./PreviewParts"
@@ -156,6 +157,10 @@ export function ApprovalCard({ actionId }: { actionId: string }) {
           <p className="jc-decision__kicker">{t("decisionApproval")}</p>
           <p className="hy-title">{data.label}</p>
           <p className="hy-meta">{t("approvalOnce")}</p>
+          {/* The payload hash's first six: what is approved here is the change that runs. */}
+          <p className="hy-meta jc-mono" data-testid="fingerprint">
+            {t("fingerprint", { code: fingerprint(data.payload_hash) })}
+          </p>
         </div>
         <Expiry at={data.expires_at} />
       </div>

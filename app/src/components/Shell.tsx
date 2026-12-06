@@ -1,7 +1,8 @@
 import { Brain, Ellipsis, House, ListChecks, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, type LucideIcon } from "lucide-react"
 import { motion, useReducedMotion } from "motion/react"
 import { useEffect, useState, type ReactNode } from "react"
-import type { Task } from "@/api/types"
+import type { Agents, Task } from "@/api/types"
+import { useResource } from "@/api/useResource"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatTime } from "@/lib/format"
@@ -9,6 +10,8 @@ import { InspectorContext } from "@/lib/inspector"
 import { useLayout, useWide } from "@/lib/layout"
 import { materialise } from "@/lib/motion"
 import { rowPhases } from "@/lib/phases"
+import { runsToday } from "@/lib/proof"
+import { useNow } from "@/lib/useNow"
 import { hrefFor, navigate, useRoute, type Place } from "@/lib/route"
 import { useChat } from "@/state/chat"
 import { ActivityPanel } from "./Activity"
@@ -168,6 +171,11 @@ function StatusBar() {
   const { t, language, zone } = useI18n()
   const { me, today } = useApp()
   const chat = useChat()
+  const route = useRoute()
+  // Under More (like the inspector) the runs are on screen in full, so the line steps aside.
+  const agents = useResource<Agents>(route.place === "more" ? null : "/agents")
+  const now = useNow(60_000)
+  const day = agents.data && route.place !== "more" ? runsToday(agents.data.runs, now, zone) : null
   const running = me.data?.run_state === "running"
   const queued = chat.turns.filter((turn) => turn.state === "queued").length
   const updated = today.data?.now ? formatTime(today.data.now, zone, language) : null
@@ -181,6 +189,11 @@ function StatusBar() {
       <span className="jc-status__item">{t("barInterface")}</span>
       {queued > 0 ? <span className="jc-status__item">{t("barQueued", { n: queued })}</span> : null}
       {updated ? <span className="jc-status__item">{t("barUpdated", { time: updated })}</span> : null}
+      {day ? (
+        <span className="jc-status__item" data-testid="privacy-line">
+          {day.runs === 1 ? t("privacyLineOne", { hosted: day.hosted }) : t("privacyLine", { n: day.runs, hosted: day.hosted })}
+        </span>
+      ) : null}
       <span className="jc-status__item jc-status__end">
         <span className="hy-kbd text-[11px]">{searchHint()}</span>
       </span>
@@ -251,7 +264,8 @@ export function Shell({ children }: { children: ReactNode }) {
   const route = useRoute()
   const reduced = useReducedMotion()
   const { t } = useI18n()
-  const { rail } = useApp()
+  const { rail, needs } = useApp()
+  const attention = needs ?? 0
   const [target, setTarget] = useState<HTMLElement | null>(null)
   // A pushed screen (a More page, a task on a phone) has its own heading and a way back.
   const hideTitle = route.sub !== null && (route.place === "more" || (route.place === "tasks" && layout !== "desktop"))
@@ -293,7 +307,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <StatusBar />
           </div>
         ) : (
-          <div className={`jc-page px-4 pt-3 md:px-6 md:pt-4 ${chat ? (layout === "phone" ? "pb-24" : "pb-6") : "pb-32"}`}>
+          <div className={`jc-page px-4 pt-[max(0.75rem,env(safe-area-inset-top))] md:px-6 md:pt-[max(1rem,env(safe-area-inset-top))] ${chat ? (layout === "phone" ? "pb-24" : "pb-6") : "pb-32"}`}>
             {layout === "tablet" ? (
               <nav className="hy-glass hy-nav mb-5 w-fit max-w-full" aria-label={t("main")}>
                 {places.map(({ place, label, icon: Icon }) => (
@@ -314,6 +328,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <a key={place} href={hrefFor(place)} className="hy-tabbar__item min-h-12" aria-current={route.place === place ? "page" : undefined}>
               <Icon aria-hidden="true" />
               {t(label)}
+              {place === "today" && attention > 0 ? <span className="jc-tab-count" data-testid="tab-count"><span className="sr-only">, </span>{attention}</span> : null}
             </a>
           ))}
         </nav>

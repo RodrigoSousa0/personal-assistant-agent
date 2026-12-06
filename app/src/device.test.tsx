@@ -174,15 +174,29 @@ describe("the signing client", () => {
     expect(Object.keys(headersOf(fetchMock.mock.calls[0]?.[1])).filter((h) => h.startsWith("X-John"))).toEqual([])
   })
 
-  test("a 401 on a paired phone shows 'no longer paired' with how to pair again, and forgets the device", async () => {
+  test("a sign-in 401 on a paired phone shows 'no longer paired' with how to pair again, and forgets the device", async () => {
     writeDevice("dev_phone01", deviceKey(SECRET))
     window.localStorage.setItem("john_session_token", "tok_fixture")
-    mockApi({ "/me": failure(401, "permission_denied", "") })
+    mockApi({ "/me": failure(401, "permission_denied", "Sign in with john app.") })
     renderApp("#/today")
     expect(await screen.findByRole("heading", { name: "This phone is no longer paired" })).toBeInTheDocument()
     expect(screen.getByText(/choose Pair a phone and scan the code/)).toBeInTheDocument()
     expect(readDevice()).toBeNull()
     expect(window.localStorage.getItem("john_session_token")).toBeNull()
+  })
+
+  test("a signature 401 on a paired phone keeps the key and the token, and says to check the clock", async () => {
+    writeDevice("dev_phone01", deviceKey(SECRET))
+    window.localStorage.setItem("john_session_token", "tok_fixture")
+    mockApi({ ...withFeatures(ALL), "POST /chat/messages": failure(401, "permission_denied", "This phone is not paired. Pair it again.") })
+    renderApp("#/chat")
+    const box = await screen.findByRole("textbox", { name: "Message John" })
+    fireEvent.change(box, { target: { value: "hello" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send" }))
+    expect(await screen.findByText(/Check that this phone sets its clock automatically/)).toBeInTheDocument()
+    expect(readDevice()).not.toBeNull()
+    expect(window.localStorage.getItem("john_session_token")).toBe("tok_fixture")
+    expect(screen.queryByRole("heading", { name: "This phone is no longer paired" })).toBeNull()
   })
 
   test("a 401 on the computer is still the sign-in screen", async () => {

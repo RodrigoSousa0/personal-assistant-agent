@@ -21,6 +21,12 @@ const kindKeys: Record<TaskKind, Key> = {
   other: "kindOther",
 }
 
+/** A skill's slug in words ("trip-preps" reads "Trip preps"): the server sends only the slug. */
+export function skillName(slug: string): string {
+  const words = slug.replace(/[-_]+/g, " ").trim()
+  return words === "" ? slug : words.charAt(0).toLocaleUpperCase() + words.slice(1)
+}
+
 export function stateLabel(t: T, state: string): string {
   const key = stateKeys[state as TaskState]
   return key ? t(key) : state.replaceAll("_", " ")

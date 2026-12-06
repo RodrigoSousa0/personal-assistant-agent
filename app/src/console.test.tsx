@@ -155,7 +155,7 @@ describe("the shell", () => {
     mockApi()
     renderApp("#/today")
     fireEvent.click(await screen.findByRole("tab", { name: "Activity" }))
-    expect(await screen.findAllByRole("meter", { name: /^calls: \d+ of 8$/ })).not.toHaveLength(0)
+    expect(await screen.findAllByRole("meter", { name: /^steps: \d+ of 8$/ })).not.toHaveLength(0)
   })
 
   test("a run with unknown calls still shows its time meter", async () => {
@@ -163,7 +163,7 @@ describe("the shell", () => {
     mockApi({ "/agents": ok({ ...agents, runs: [run] }) })
     renderApp("#/more/agents")
     expect(await screen.findByRole("meter", { name: "time: 14s of 120s" })).toBeInTheDocument()
-    expect(screen.queryByRole("meter", { name: /^calls:/ })).toBeNull()
+    expect(screen.queryByRole("meter", { name: /^steps:/ })).toBeNull()
   })
 
   test("between 1024 and 1279px a task opens in a sheet that Escape closes", async () => {

@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react"
 import type { Memory, MemoryNote } from "@/api/types"
 import { useI18n, type T } from "@/i18n"
+import { skillName } from "@/lib/labels"
 
 // The memory map: a deterministic radial layout in SVG, built only from what `/memory` returns.
 // "You" in the centre, four hubs on the first ring, every note, fact group and skill a leaf on the
@@ -39,7 +40,8 @@ const R1 = 112
 const R2 = 222
 const DAY = 86_400_000
 
-function recency(lastUsed: string | null, now: number): number {
+/** How bright a note is by its last use: recent ones bright, old and unused ones faded. */
+export function recency(lastUsed: string | null, now: number): number {
   if (lastUsed === null) return 0.4
   const age = now - new Date(lastUsed).getTime()
   if (Number.isNaN(age)) return 0.4
@@ -72,7 +74,7 @@ export function layoutMemory(data: Memory, t: T, now: number): { nodes: MapNode[
       leaves: data.skills.map((skill) => ({
         id: `skill-${skill.name}`,
         kind: "skill" as const,
-        label: skill.name,
+        label: skillName(skill.name),
         on: skill.state === "on",
         learnedAt: skill.learned_at,
         glow: skill.state === "on" ? 1 : 0.55,

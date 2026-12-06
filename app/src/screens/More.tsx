@@ -134,7 +134,7 @@ function SourcesScreen() {
             <p className="hy-secondary text-ink">
               {t("sourcesEmptyHow")}{" "}
               <code className="hy-kbd font-mono" translate="no">
-                john onboard
+                john connect
               </code>
             </p>
           </EmptyState>

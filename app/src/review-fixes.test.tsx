@@ -190,7 +190,7 @@ describe("untrusted inline text is isolated for bidirectional text", () => {
     const preview = [{ t: "quoted" as const, origin: null, text: "mystery", altered: false }]
     mockApi({ ...withFeatures(ALL), "/approvals/act_demo01": ok({ ...approvalCard, preview }) })
     renderApp("#/today")
-    fireEvent.click((await screen.findAllByRole("button", { name: "Review" }))[0] as HTMLElement)
+    fireEvent.click((await screen.findAllByRole("button", { name: /^Open the approval/ }))[0] as HTMLElement)
     const card = await screen.findByTestId("approval-card")
     expect(within(card).getByText("Unknown source")).toBeInTheDocument()
     expect(within(card).getByText("mystery").tagName).toBe("BDI")
@@ -217,7 +217,7 @@ describe("lookups keyed by a server string find only the table's own keys", () =
     const preview = [{ t: "quoted" as const, origin: "constructor" as never, text: "x", altered: false }]
     mockApi({ ...withFeatures(ALL), "/approvals/act_demo01": ok({ ...approvalCard, preview }) })
     renderApp("#/today")
-    fireEvent.click((await screen.findAllByRole("button", { name: "Review" }))[0] as HTMLElement)
+    fireEvent.click((await screen.findAllByRole("button", { name: /^Open the approval/ }))[0] as HTMLElement)
     expect(await screen.findByText("Unknown source")).toBeInTheDocument()
   })
 })
@@ -243,11 +243,12 @@ describe("one count for the header, the badge, the tab title and Needs you", () 
       tasks: Array.from({ length: n }, (_, i) => ({ ...tasks.tasks[0]!, id: `obl_p${i}`, handle: `#p${i}0000`, title: `Suggested ${i}` })),
     })
 
-  async function check(overrides: Record<string, ReturnType<typeof ok>>, expected: number) {
+  // `rows` is what the list shows: an approval in the focus card is counted but not repeated below.
+  async function check(overrides: Record<string, ReturnType<typeof ok>>, expected: number, rows = expected) {
     mockApi({ ...withFeatures(ALL, { needs_attention: 99 }), "/confirmations": ok({ ...confirmations, items: [] }), ...empty, ...overrides })
     renderApp("#/today")
     const list = (await screen.findByRole("heading", { name: /^Needs you/ })).closest("section") as HTMLElement
-    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(expected))
+    await waitFor(() => expect(within(list).queryAllByRole("listitem")).toHaveLength(rows))
     const title =
       expected === 1 ? "One thing needs you" : expected === 0 ? "You are all caught up" : `${expected} things need you`
     expect(await screen.findByRole("heading", { level: 1, name: title })).toBeInTheDocument()
@@ -258,7 +259,7 @@ describe("one count for the header, the badge, the tab title and Needs you", () 
   }
 
   test("approvals", async () => {
-    await check({ "/inbox": ok(inbox) }, 1)
+    await check({ "/inbox": ok(inbox) }, 1, 0)
   })
 
   test("held confirmations: the focus card never says 'Nothing needs you'", async () => {
@@ -286,6 +287,7 @@ describe("one count for the header, the badge, the tab title and Needs you", () 
         "/sources": ok(sources),
       },
       5,
+      4,
     )
   })
 

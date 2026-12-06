@@ -101,6 +101,10 @@ async function send(path: string, init: Init): Promise<Answer> {
   return { status: response.status, body }
 }
 
+// The server's `signin` 401 body (auth.py `_ERRORS`): its message is the only field that tells it
+// from the `signature` 401, which has the same category and no reason.
+const SIGN_IN_MESSAGE = "Sign in with john app."
+
 function errorFrom(answer: Answer): ApiError {
   const error = (
     answer.body as { error?: { category?: unknown; message?: unknown; reason?: unknown } } | null
@@ -132,7 +136,12 @@ export async function api<T>(path: string, init: Init = {}): Promise<T> {
   // A refused login link is not a sign-out: a token the owner already holds may still be valid
   // (the link was old, or used in another tab). Any other 401 means the token itself is refused.
   if (answer.status === 401 && !isSignIn(path, init)) {
-    // On a paired phone a 401 means the device was revoked or its signature refused.
+    // A paired phone forgets its key and token only when the token is refused (unknown or revoked).
+    // A refused signature (a clock more than 120 s off, or a request someone else sent) keeps both:
+    // forgetting would let anyone on the Wi-Fi unpair the phone with one forged write.
+    if (readDevice() !== null && error.message !== SIGN_IN_MESSAGE) {
+      throw new ApiError(401, error.category, error.message, "signature")
+    }
     if (readDevice() !== null) forgetDevice()
     clearToken()
     onUnauthorized?.()

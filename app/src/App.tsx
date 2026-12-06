@@ -12,8 +12,9 @@ import { SignedOut } from "@/components/SignedOut"
 import { I18nProvider } from "@/i18n"
 import { AppContext, type AppContextValue } from "@/lib/app-context"
 import { useRoute, type MoreSub } from "@/lib/route"
-import { failingSources, needsYou } from "@/lib/today"
+import { failingSources, needsYou, nextExpiry } from "@/lib/today"
 import { clearPreferences, useAppearance, writePlace } from "@/lib/theme"
+import { useNow } from "@/lib/useNow"
 import { ChatProvider } from "@/state/chat"
 import { FeaturesProvider, useFeatures } from "@/state/features"
 import { ToastProvider } from "@/state/toasts"
@@ -79,9 +80,11 @@ function Workspace({ me, appearance, signOut }: WorkspaceProps) {
 
   // The tab title carries the count, so it is visible without opening the app.
   // One count, from the list the Today screen shows. Until the lists have loaded, the server's.
+  // Re-read while an approval is open, so one that expires leaves the count without a refresh.
+  const now = useNow(15_000, nextExpiry(inbox.data)).getTime()
   const listed =
     inbox.data !== null && tasks.data !== null
-      ? needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data)).length
+      ? needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data), now).length
       : null
   const needs = listed ?? me.data?.needs_attention ?? null
   const waiting = needs ?? 0

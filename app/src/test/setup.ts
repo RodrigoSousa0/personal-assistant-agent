@@ -7,12 +7,17 @@ configure({ asyncUtilTimeout: 4000 })
 import { resetEnvironment, installMatchMedia } from "./environment"
 
 beforeEach(() => {
+  // The fixtures' morning (approvals still open), moving with real time; a test that needs its own
+  // clock calls useFakeTimers again.
+  vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true })
+  vi.setSystemTime(new Date("2026-11-24T08:00:00Z"))
   installMatchMedia()
   window.localStorage.clear()
   window.history.replaceState(null, "", "/")
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   resetEnvironment()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()

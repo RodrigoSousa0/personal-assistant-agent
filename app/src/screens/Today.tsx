@@ -1,5 +1,5 @@
 import { ArrowUp, CalendarDays, ChevronRight, Clock, Eye, Lightbulb, TriangleAlert, type LucideIcon } from "lucide-react"
-import { useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type Ref } from "react"
+import { useState, type CSSProperties, type FormEvent, type ReactNode } from "react"
 import type { InboxItem, Task, TodayItem } from "@/api/types"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
 import { ApprovalCard } from "@/components/ApprovalCard"
@@ -16,17 +16,17 @@ import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
 import { hrefFor } from "@/lib/route"
-import { failingSources, needsYou, pickFocus, taskFor } from "@/lib/today"
-import { formatLeft, useCountdown } from "@/lib/useNow"
+import { failingSources, needsYou, nextExpiry, pickFocus, taskFor } from "@/lib/today"
+import { formatLeft, useCountdown, useNow } from "@/lib/useNow"
 import { MAX_LINE, useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
 
 const SHOWN = 4
 
 /** A glass panel with a heading and its rows: the one section pattern of Today and Tasks. */
-function Panel(props: { id: string; title: string; icon: LucideIcon; count: number; children: ReactNode; sectionRef?: Ref<HTMLElement> }) {
+function Panel(props: { id: string; title: string; icon: LucideIcon; count: number; children: ReactNode }) {
   return (
-    <section ref={props.sectionRef} className="hy-glass hy-glass--card john-panel" aria-labelledby={props.id}>
+    <section className="hy-glass hy-glass--card john-panel" aria-labelledby={props.id}>
       <div className="jc-panel-head">
         <SectionTitle id={props.id} icon={props.icon} count={props.count}>
           {props.title}
@@ -97,8 +97,14 @@ function ApprovalNeed(props: { approval: InboxItem; open: boolean; onToggle: () 
         </p>
       </div>
       {features.approvals === "on" && !lan ? (
-        <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" aria-expanded={props.open} onClick={props.onToggle}>
-          {props.open ? t("hideCard") : t("review")}
+        <button
+          type="button"
+          className="hy-btn hy-btn--sm min-h-12 md:min-h-8"
+          aria-expanded={props.open}
+          aria-label={props.open ? undefined : t("openApprovalFor", { what: props.approval.preview ?? t("hidden") })}
+          onClick={props.onToggle}
+        >
+          {props.open ? t("hideCard") : t("openApproval")}
         </button>
       ) : null}
       {props.open ? (
@@ -231,10 +237,12 @@ export function TodayScreen() {
   const layout = useLayout()
   const inspector = useHasInspector()
   const [openApproval, setOpenApproval] = useState<string | null>(null)
-  const needsRef = useRef<HTMLElement>(null)
 
-  const needs = needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data))
-  const focus = pickFocus(inbox.data, tasks.data, today.data)
+  const now = useNow(15_000, nextExpiry(inbox.data)).getTime()
+  const needs = needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data), now)
+  const focus = pickFocus(inbox.data, tasks.data, today.data, now)
+  // The approval in the focus card is said there once, not again as the first row below it.
+  const listed = needs.filter((n) => !(focus?.kind === "approval" && n.kind === "approval" && n.approval.id === focus.approval.id))
 
   return (
     <DataView resource={today} skeletonRows={3}>
@@ -245,23 +253,19 @@ export function TodayScreen() {
         const dueToday = section("due_today")
         const calendar = section("calendar").filter((i) => i.at !== null)
         const stale = section("stale")
-        const blind = section("sources")
         const hintId = "today-commands-line"
         const first = tasks.data?.tasks.find((x) => x.state !== "proposed")
-        const review = (id: string) => {
-          setOpenApproval(id)
-          needsRef.current?.scrollIntoView?.({ block: "start" })
-        }
+        const review = (id: string) => setOpenApproval(openApproval === id ? null : id)
 
         const partial = tasks.status === "error" || inbox.status === "error" ? <PartialNote /> : null
         const quick = <QuickAdd />
         const focusCard = <FocusCard focus={focus} waiting={needs.length} onReview={review} reviewing={openApproval} />
-        const glance = <Timeline date={data.date} zone={zone} marks={dayMarks(data, tasks.data?.tasks ?? [], inbox.data)} />
+        const glance = <Timeline date={data.date} zone={zone} marks={dayMarks(data, tasks.data?.tasks ?? [], inbox.data, now)} />
         const needsPanel = (
-          <Panel id="needs-title" title={t("needsYou")} icon={TriangleAlert} count={needs.length} sectionRef={needsRef}>
-            {needs.length === 0 ? <p className="hy-secondary px-4 pb-4 text-ink-muted">{t("needsNothing")}</p> : null}
+          <Panel id="needs-title" title={t("needsYou")} icon={TriangleAlert} count={listed.length}>
+            {listed.length === 0 ? <p className="hy-secondary px-4 pb-4 text-ink-muted">{t(needs.length > 0 ? "needsNothingElse" : "needsNothing")}</p> : null}
             <ul className="hy-list">
-              {needs.map((need) =>
+              {listed.map((need) =>
                 need.kind === "approval" ? (
                   <ApprovalNeed
                     key={need.key}
@@ -363,23 +367,6 @@ export function TodayScreen() {
               ))}
             </Section>
           ) : null
-        const blindPanel =
-          blind.length > 0 ? (
-            <Section id="blind-title" title={t("cannotSee")} icon={TriangleAlert} count={blind.length} all>
-              {blind.map((item, i) => (
-                <li key={`b-${i}`} className="hy-list__row john-row jc-stripe items-center" data-stripe="source">
-                  <div className="hy-list__body min-w-0">
-                    <a href={hrefFor("more", "sources")} className="john-row__title">
-                      <Text value={item.text} />
-                    </a>
-                    <p className="hy-meta">{t("blindSpot")}</p>
-                  </div>
-                  {opens}
-                </li>
-              ))}
-            </Section>
-          ) : null
-
         const counters = (
           <ul className="jc-counters" aria-label={t("countersLabel")} data-testid="counters">
             <li className="jc-counter" style={{ "--jc-tone": "var(--warning)" } as CSSProperties}>
@@ -401,7 +388,6 @@ export function TodayScreen() {
             {glance}
             {calendarPanel}
             {stalePanel}
-            {blindPanel}
           </>
         )
 
@@ -445,7 +431,6 @@ export function TodayScreen() {
             {commandsLine}
             {calendarPanel}
             {stalePanel}
-            {blindPanel}
           </>
         )
       }}

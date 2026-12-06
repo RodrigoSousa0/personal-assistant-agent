@@ -31,7 +31,7 @@ const views: {
     hash: "#/tasks",
     path: "/tasks",
     empty: ok({ ...tasks, tasks: [] }),
-    emptyText: "When John notices something you need to do, it appears here.",
+    emptyText: "Tell John something you need to do. Tasks John notices in your connected sources appear here too.",
     also: { "/inbox": ok({ ...inbox, items: [] }) },
   },
   {

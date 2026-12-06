@@ -20,21 +20,23 @@ describe("Task detail", () => {
     // History as a timeline, reminders, John's preparation.
     expect(screen.getByText("John noticed it")).toBeInTheDocument()
     expect(screen.getByText("More evidence added")).toBeInTheDocument()
-    expect(screen.getByText("Planned")).toBeInTheDocument()
+    // One story, oldest first, with the reminder in it.
+    expect(within(screen.getByTestId("task-story")).getByText("Reminder: Planned")).toBeInTheDocument()
     expect(screen.getByText("Three flights found; the cheapest leaves 23 Dec 18:40.")).toBeInTheDocument()
     // Outcomes in words, and no retry control anywhere.
-    expect(screen.getByText("Not sent")).toBeInTheDocument()
-    expect(screen.getByText("Unknown — check it yourself")).toBeInTheDocument()
+    expect(screen.getAllByText("Not sent").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("Unknown — check it yourself").length).toBeGreaterThan(0)
     expect(screen.queryByRole("button", { name: /retry|try again|resend/i })).toBeNull()
-    // The handle is the only identifier on screen.
-    expect(screen.getAllByText("#3f2a9c").length).toBeGreaterThan(0)
+    // No identifier on screen: the hash handle is shown only inside a command line.
+    expect(screen.queryByText("#3f2a9c")).toBeNull()
     expect(document.body.textContent).not.toMatch(/obl_|act_/)
   })
 
   test("a confirmed receipt reads 'Done and checked' with its read-back", async () => {
     mockApi()
     renderApp("#/tasks/obl_rep01")
-    expect(await screen.findByText("Done and checked")).toBeInTheDocument()
+    // In the receipt and again as the story's last step.
+    expect((await screen.findAllByText("Done and checked")).length).toBeGreaterThan(0)
     expect(screen.getByText("read back from Google Calendar")).toBeInTheDocument()
   })
 
@@ -58,9 +60,9 @@ describe("Task detail", () => {
   test("the phase strip lights only phases John has data for", async () => {
     mockApi()
     const first = renderApp("#/tasks/obl_trip01")
-    // Unknown counts as acted (it may have gone out); not sent does not; nothing is confirmed.
+    // Only a confirmed action is acted: the unknown and the not-sent ones prove nothing went out.
     const trip = await screen.findByRole("img", { name: /^Progress:/ })
-    expect(trip.getAttribute("aria-label")).toBe("Progress: Noticed, Remembered, Prepared, Acted")
+    expect(trip.getAttribute("aria-label")).toBe("Progress: Noticed, Remembered, Prepared")
     first.unmount()
 
     mockApi()
@@ -105,7 +107,10 @@ describe("Memory", () => {
     expect(screen.getAllByText("John noted").length).toBe(2)
     expect(screen.getByText("Pinned")).toBeInTheDocument()
     expect(screen.getAllByText("Not used yet", { selector: "span" }).length).toBe(2)
-    expect(screen.getByText("John has read 214 messages in this chat")).toBeInTheDocument()
+    // The "read N messages in this chat" line belongs where a chat is in view, not here.
+    expect(screen.queryByText(/messages in this chat/)).toBeNull()
+    expect(screen.getByText("Trip preps")).toBeInTheDocument()
+    expect(screen.getByText("3 facts")).toBeInTheDocument()
   })
 
   test("search filters on the client and offers to clear", async () => {
@@ -155,8 +160,10 @@ describe("More", () => {
     ]) {
       expect(screen.getAllByText(name).length).toBeGreaterThan(0)
     }
-    expect(screen.getByText(/3 of 8 steps · 14 s · on this computer/)).toBeInTheDocument()
-    expect(screen.getByText(/8 of 8 steps · 120 s · on Claude/)).toBeInTheDocument()
+    // Steps and seconds are said once, by their meters, not again in the line above them.
+    expect(screen.getAllByRole("meter", { name: "steps: 3 of 8" }).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/3 of 8 steps/)).toBeNull()
+    expect(screen.getAllByText(/on Claude/).length).toBeGreaterThan(0)
     expect(screen.getByText("Ran out of steps")).toBeInTheDocument()
     expect(screen.getAllByText("Finished").length).toBeGreaterThan(0)
     const link = screen.getByRole("link", { name: "Open the task" })
