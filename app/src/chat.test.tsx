@@ -12,6 +12,7 @@ import {
   turnRefused,
   turnsPage,
 } from "@/api/fixtures"
+import { fixtureQuestion, fixtureTurn, toolAnswer } from "@/api/fixtures/tools"
 import type { Turn } from "@/api/types"
 import { failure, isUuidV4, mockApi, ok, posts, renderApp, withFeatures } from "@/test/helpers"
 
@@ -410,5 +411,49 @@ describe("the thread follows the newest message (M1)", () => {
     await send("What is on tomorrow?")
     expect(await screen.findByText("What is on tomorrow?")).toBeInTheDocument()
     await waitFor(() => expect(thread().scrollTop).toBe(1000))
+  })
+})
+
+describe("CHAT-FIX", () => {
+  test("a command sent before a question stays above it in the thread", async () => {
+    mockApi({
+      ...withFeatures(["chat", "commands"]),
+      ...EMPTY,
+      "POST /chat/messages": (call) => ok((call.body as { text: string }).text.startsWith("/") ? answers.command : answers.question),
+      "/chat/turns/turn_216": ok(turnQueued),
+    })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    await send("/done obl_bill01")
+    await screen.findByText("Done: Pay the electricity bill.")
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await send("What is on tomorrow?")
+    await screen.findByRole("status", { name: "John is writing" })
+    const order = screen.getAllByTestId(/^(turn|local-entry)$/).map((el) => el.getAttribute("data-testid"))
+    expect(order).toEqual(["local-entry", "turn"])
+  })
+
+  test("a held line whose card is gone says it was decided, not an empty prompt", async () => {
+    mockApi({
+      ...withFeatures(["chat", "commands", "confirmations"]),
+      ...EMPTY,
+      "/confirmations": ok({ ...confirmations, items: [] }),
+      "POST /chat/messages": ok(answers.held),
+    })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    await send("/forget chat confirm")
+    expect(await screen.findByText("This was already decided, here or somewhere else.")).toBeInTheDocument()
+    expect(screen.queryByText("Confirm it on the card with a code.")).not.toBeInTheDocument()
+  })
+
+  test("the fixture server gives each question its own turn and /new its own reply", () => {
+    const a = fixtureQuestion("first")
+    const b = fixtureQuestion("second")
+    expect(a.kind === "question" && b.kind === "question" && a.turn_id !== b.turn_id).toBe(true)
+    expect(fixtureTurn(b.kind === "question" ? b.turn_id : "")?.question).toBe("second")
+    const reply = toolAnswer("/new")
+    expect(reply?.kind === "command" && reply.reply).toMatch(/new conversation/)
+    expect(JSON.stringify(reply)).not.toMatch(/electricity/)
   })
 })

@@ -31,6 +31,8 @@ export interface LocalEntry {
   executed: boolean
   /** The confirmation a `held` command made, shown inline as a card. */
   heldId: string | null
+  /** When the owner sent it (ISO), so the thread puts it among the turns, not after them. */
+  at: string
 }
 
 export interface Notice {
@@ -137,6 +139,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         reply,
         executed,
         heldId: answer.kind === "held" ? answer.confirmation_id : null,
+        at: new Date().toISOString(),
       },
     ])
     refreshAll()
