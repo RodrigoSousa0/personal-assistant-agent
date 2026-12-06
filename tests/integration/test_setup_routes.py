@@ -641,6 +641,27 @@ def test_the_restart_is_held_and_runs_once_with_the_code(srig: SRig) -> None:
     assert srig.ports.called("restart") == [()]
 
 
+def test_a_signed_phone_can_neither_see_nor_code_nor_decide_a_setup_hold(srig: SRig) -> None:
+    """A signed phone write stands as a loopback app session; only the session that asked for the
+    change may see or decide it."""
+    desktop = srig.client()
+    phone = srig.phone()
+    item_id = desktop.post(f"{S}/restart").json()["confirmation_id"]
+    digest = card(desktop, item_id)["digest"]
+    listed = phone.client.get("/api/v1/confirmations").json()["items"]
+    assert item_id not in [i["id"] for i in listed]
+    path = f"/api/v1/confirmations/{item_id}"
+    asked = signed(srig, phone, f"{path}/code", {"digest": digest})  # type: ignore[arg-type]  # duck-typed rig
+    assert asked.status_code == 404
+    no = signed(srig, phone, path, {"answer": "no", "digest": digest})  # type: ignore[arg-type]  # duck-typed rig
+    assert no.status_code == 404
+    yes = signed(srig, phone, path, {"answer": "yes", "digest": digest, "code": "ABCDEF"})  # type: ignore[arg-type]  # duck-typed rig
+    assert yes.status_code != 200
+    assert srig.ports.called("restart") == []
+    assert decide(desktop, item_id).json()["outcome"] == "done"  # the desktop still can
+    assert srig.ports.called("restart") == [()]
+
+
 def test_a_telegram_replacement_is_refused_and_not_held(srig: SRig) -> None:
     client = srig.client()
     refused = client.post(f"{S}/telegram/pairing/ABC234", json={"replace": True})

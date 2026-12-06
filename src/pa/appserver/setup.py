@@ -361,6 +361,7 @@ class _Hold:
     preview: tuple[Part, ...]
     expires_at: datetime
     apply: Callable[[], str]
+    owner: str  # the session key that asked: a signed phone write is a session of its own
     job: str | None = None
 
 
@@ -383,6 +384,7 @@ class SetupHolds:
 
     def hold(
         self,
+        owner: str,
         kind: str,
         arguments: Mapping[str, object],
         preview: Sequence[Part],
@@ -403,19 +405,22 @@ class SetupHolds:
                     self._jobs.settle(dropped.job, "declined")
             item_id = HOLD_PREFIX + secrets.token_hex(8)
             self._items[item_id] = _Hold(
-                item_id, digest, tuple(preview), now + HOLD_TTL, apply, job
+                item_id, digest, tuple(preview), now + HOLD_TTL, apply, owner, job
             )
         log_activity("setup", "held", source=kind)
         return item_id, digest
 
-    def _find(self, item_id: str) -> _Hold | None:
-        return next((h for k, h in self._items.items() if _same(k, item_id)), None)
+    def _find(self, item_id: str, owner: str) -> _Hold | None:
+        return next(
+            (h for k, h in self._items.items() if _same(k, item_id) and _same(h.owner, owner)),
+            None,
+        )
 
-    def lookup(self, item_id: str, now: datetime) -> Lookup:
+    def lookup(self, item_id: str, now: datetime, owner: str) -> Lookup:
         with self._lock:
-            if any(_same(k, item_id) for k in self._decided):
+            found = self._find(item_id, owner)
+            if found is None and any(_same(k, item_id) for k in self._decided):
                 return Lookup(LookupState.DECIDED, ConfirmationKind.COMMAND)
-            found = self._find(item_id)
         if found is None:
             return Lookup(LookupState.UNKNOWN)
         if found.expires_at <= now:
@@ -430,9 +435,9 @@ class SetupHolds:
             found.expires_at,
         )
 
-    def items(self, now: datetime) -> tuple[HeldRow, ...]:
+    def items(self, now: datetime, owner: str) -> tuple[HeldRow, ...]:
         with self._lock:
-            live = [h for h in self._items.values() if h.expires_at > now]
+            live = [h for h in self._items.values() if h.expires_at > now and _same(h.owner, owner)]
         return tuple(
             HeldRow(
                 id=h.item_id,
@@ -457,11 +462,12 @@ class SetupHolds:
         interface: OwnerInterface,
         proof: _Proof | None,
         now: datetime,
+        owner: str,
     ) -> Answered | Refusal:
         """Decide one held change: a Yes needs the proof of a spent app code for this item, this
         digest and this interface. A change that fails after it was taken is `not_applied`, never
         a success."""
-        found = self.lookup(item_id, now)
+        found = self.lookup(item_id, now, owner)
         match found.state:
             case LookupState.UNKNOWN:
                 return Refusal.UNKNOWN
@@ -482,7 +488,7 @@ class SetupHolds:
         ):
             return Refusal.NEEDS_CODE
         with self._lock:
-            taken = self._find(item_id)
+            taken = self._find(item_id, owner)
             if taken is None or not _same(taken.digest, digest):
                 return Refusal.ALREADY_DECIDED
             del self._items[taken.item_id]
@@ -528,16 +534,22 @@ class SetupDesk:
     confirmation routes list and decide. A setup item ID (`set_...`) goes to `SetupHolds`; every
     other ID to the desk, unchanged."""
 
-    def __init__(self, holds: SetupHolds, desk: _Desk) -> None:
+    def __init__(self, holds: SetupHolds, desk: _Desk, session: str = "") -> None:
         self._holds = holds
         self._desk = desk
+        self._session = session
+
+    def for_session(self, key: str) -> SetupDesk:
+        """The desk as one session sees it: a held setup change is visible to, and decided by,
+        only the session that asked for it (a paired phone's signed write is never that one)."""
+        return SetupDesk(self._holds, self._desk, key)
 
     def items(self, ctx: TrustedContext, now: datetime) -> tuple[HeldRow, ...]:
-        return (*self._desk.items(ctx, now), *self._holds.items(now))
+        return (*self._desk.items(ctx, now), *self._holds.items(now, self._session))
 
     def lookup(self, ctx: TrustedContext, item_id: str, now: datetime) -> Lookup:
         if item_id.startswith(HOLD_PREFIX):
-            return self._holds.lookup(item_id, now)
+            return self._holds.lookup(item_id, now, self._session)
         return self._desk.lookup(ctx, item_id, now)
 
     def for_code(
@@ -545,7 +557,7 @@ class SetupDesk:
     ) -> Lookup | Refusal:
         if not item_id.startswith(HOLD_PREFIX):
             return self._desk.for_code(ctx, item_id, digest, now)
-        found = self._holds.lookup(item_id, now)
+        found = self._holds.lookup(item_id, now, self._session)
         match found.state:
             case LookupState.UNKNOWN:
                 return Refusal.UNKNOWN
@@ -570,7 +582,13 @@ class SetupDesk:
     ) -> Answered | Refusal:
         if item_id.startswith(HOLD_PREFIX):
             return self._holds.answer(
-                item_id, digest=digest, approve=approve, interface=interface, proof=proof, now=now
+                item_id,
+                digest=digest,
+                approve=approve,
+                interface=interface,
+                proof=proof,
+                now=now,
+                owner=self._session,
             )
         return self._desk.answer(
             ctx, item_id, digest=digest, approve=approve, interface=interface, proof=proof, now=now
@@ -741,13 +759,14 @@ def setup_routes(
         return _job(started)
 
     def hold(
+        owner: str,
         kind: str,
         arguments: Mapping[str, object],
         preview: Sequence[Part],
         apply: Callable[[], str],
         job: str | None = None,
     ) -> Response:
-        item_id, _ = d.holds.hold(kind, arguments, preview, apply, job)
+        item_id, _ = d.holds.hold(owner, kind, arguments, preview, apply, job)
         return _confirmation(item_id)
 
     # --- onboarding, doctor, jobs ---
@@ -887,7 +906,9 @@ def setup_routes(
             quoted_part(shown, Origin.THIRD_PARTY),
         ]
         ref = str(row.get("id", chat))
-        return hold("whatsapp_erase", {"chat": ref}, preview, lambda: ports.whatsapp_erase(ref))
+        return hold(
+            started[0], "whatsapp_erase", {"chat": ref}, preview, lambda: ports.whatsapp_erase(ref)
+        )
 
     # --- Telegram ---
 
@@ -923,7 +944,11 @@ def setup_routes(
             fixed_part(" through " + str(found.get("bot") or "your bot")),
         ]
         return hold(
-            "telegram_approve", {"code": code}, preview, lambda: ports.telegram_approve(code)
+            started[0],
+            "telegram_approve",
+            {"code": code},
+            preview,
+            lambda: ports.telegram_approve(code),
         )
 
     # --- secrets and MCP ---
@@ -978,7 +1003,11 @@ def setup_routes(
         preview.append(fixed_part(". It runs with your Windows account's rights."))
         arguments = {"name": name, "command": argv, "env": env, "secret_env": secret_env}
         return hold(
-            "mcp_add", arguments, preview, lambda: ports.mcp_add(name, argv, env, secret_env)
+            started[0],
+            "mcp_add",
+            arguments,
+            preview,
+            lambda: ports.mcp_add(name, argv, env, secret_env),
         )
 
     # --- settings ---
@@ -1054,7 +1083,7 @@ def setup_routes(
                 return "Saved. Restart John AI to use the Claude API."
             return "Saved. John AI already uses the Claude API."
 
-        return hold("model_provider", {"provider": HOSTED_PROVIDER}, preview, switch)
+        return hold(started[0], "model_provider", {"provider": HOSTED_PROVIDER}, preview, switch)
 
     async def restart(request: Request) -> Response:
         started = await posted(request)
@@ -1073,7 +1102,7 @@ def setup_routes(
             ports.restart()
             return "John AI is restarting."
 
-        return hold("restart", {}, preview, apply)
+        return hold(started[0], "restart", {}, preview, apply)
 
     # --- sources ---
 
@@ -1108,6 +1137,7 @@ def setup_routes(
             ),
         ]
         return hold(
+            started[0],
             "disconnect_signin",
             {"source": source},
             preview,
@@ -1134,7 +1164,7 @@ def setup_routes(
             return error_response(503, "no_confirmations")
         if action == "uninstall":
             preview = [fixed_part("Stop starting John AI when you sign in to Windows.")]
-            return hold("service_uninstall", {}, preview, ports.service_uninstall)
+            return hold(started[0], "service_uninstall", {}, preview, ports.service_uninstall)
         command = await call(ports.service_plan)
         if isinstance(command, Response):
             return command
@@ -1145,7 +1175,9 @@ def setup_routes(
             ),
             quoted_part(command, Origin.OWNER),
         ]
-        return hold("service_install", {"command": command}, preview, ports.service_install)
+        return hold(
+            started[0], "service_install", {"command": command}, preview, ports.service_install
+        )
 
     # --- backups, update, memory ---
 
@@ -1204,7 +1236,9 @@ def setup_routes(
                 raise PaError(ErrorCategory.STALE_REVISION, "the update job is gone")
             return "The update has started."
 
-        return hold("update", {"available": plan.get("available")}, preview, apply, job_id)
+        return hold(
+            started[0], "update", {"available": plan.get("available")}, preview, apply, job_id
+        )
 
     async def memory_export(request: Request) -> Response:
         found = desktop(request)

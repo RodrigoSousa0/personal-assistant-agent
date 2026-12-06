@@ -30,6 +30,7 @@ from pa.appserver.devices import (
 )
 from pa.appserver.remote import RemoteControl
 from pa.appserver.server import LanListener, RemoteListener, create_app
+from pa.appserver.setup import setup_deps
 from pa.ops.runtime import RuntimeParts, Supervisor
 from pa.ops.secrets import SecretStore
 from pa.ops.sources import SourceRegistry
@@ -57,6 +58,7 @@ from tests.integration.test_app_pairing import (
 from tests.integration.test_approval_routes import ARig, wire
 from tests.integration.test_appserver_api import settings_for
 from tests.integration.test_confirmation_routes import BASE, PORT, make
+from tests.integration.test_setup_routes import FakePorts
 
 RPORT = PORT + 1
 NAME = "desk-pc.tail1a2b3c.ts.net"
@@ -198,6 +200,7 @@ def rrig(tmp_path: Path) -> Iterator[RRig]:
         devices=devices,
         lan=lan,
         remote=control,
+        setup=setup_deps(FakePorts(), base.clock),
     )
     prig = PRig(ARig(base, approve), devices, lan, MemoryBackend(), app)
     yield RRig(prig, ran, control)
@@ -303,6 +306,27 @@ def test_a_phone_paired_over_the_tailnet_reads_and_signs_writes(rrig: RRig) -> N
     assert written.status_code == 200, written.text
 
 
+def test_a_phone_over_the_tailnet_can_neither_see_nor_code_nor_decide_a_setup_hold(
+    rrig: RRig,
+) -> None:
+    rrig.turn_on()
+    phone = rrig.pair()
+    desk = rrig.prig.desk()
+    item_id = desk.post("/api/v1/setup/restart").json()["confirmation_id"]
+    digest = next(
+        i["digest"] for i in desk.get("/api/v1/confirmations").json()["items"] if i["id"] == item_id
+    )
+    listed = phone.client.get("/api/v1/confirmations")
+    assert listed.status_code == 200
+    assert item_id not in [i["id"] for i in listed.json()["items"]]
+    path = f"/api/v1/confirmations/{item_id}"
+    assert signed(rrig.prig, phone, f"{path}/code", {"digest": digest}).status_code == 404
+    no = signed(rrig.prig, phone, path, {"answer": "no", "digest": digest})
+    assert no.status_code == 404
+    live = [i["id"] for i in desk.get("/api/v1/confirmations").json()["items"]]
+    assert item_id in live  # still waiting for the desktop
+
+
 def test_the_remote_listener_refuses_unsigned_writes(rrig: RRig) -> None:
     rrig.turn_on()
     phone = rrig.pair()
@@ -324,9 +348,11 @@ def test_the_remote_listener_never_serves_setup_devices_or_sign_in(rrig: RRig) -
         ("POST", "/api/v1/session"),
     ):
         response = phone.client.request(method, path, json={})
-        assert response.status_code == 404, (method, path)
+        # Setup answers `desktop_only` from the guard; the rest are not served here at all.
+        expected = 403 if path.startswith("/api/v1/setup") else 404
+        assert response.status_code == expected, (method, path)
     # A signed write does not lift that either.
-    assert signed(rrig.prig, phone, "/api/v1/setup/remote/on", {}).status_code == 404
+    assert signed(rrig.prig, phone, "/api/v1/setup/remote/on", {}).status_code == 403
     assert rrig.ran.calls.count(serve_on_args(RPORT)) == 1  # only the desktop's own turn-on
 
 
