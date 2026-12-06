@@ -48,17 +48,15 @@ describe("Memory", () => {
     ])
   })
 
-  test("while commands are waiting the buttons are disabled and the line says where to do it", async () => {
+  test("while commands are waiting Pin and Forget are not drawn and one line says so", async () => {
     const { calls } = mockApi()
     renderApp("#/memory")
     await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
-    for (const button of screen.getAllByRole("button", { name: /^(Pin|Unpin|Forget)$/ })) {
-      expect(button).toBeDisabled()
-    }
-    expect(screen.getByText(/Pin and Forget arrive with the next John update/)).toBeInTheDocument()
-    expect(screen.getByText("/memory forget n3")).toBeInTheDocument()
-    fireEvent.click(within(cardOf("Lives in Kortrijk")).getByRole("button", { name: "Forget" }))
+    expect(screen.queryAllByRole("button", { name: /^(Pin|Unpin|Forget)$/ })).toEqual([])
+    expect(screen.getByText(/Pin and Forget are coming in the next update/)).toBeInTheDocument()
+    // The Telegram command is literal data, kept under Details.
+    expect(screen.getByText("/memory forget n3").closest("details")).not.toBeNull()
     expect(posts(calls)).toEqual([])
   })
 

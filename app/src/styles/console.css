@@ -1891,36 +1891,20 @@
     background: var(--jc-tone, var(--ink-muted));
   }
 
-  /* Quiet "not available yet" note: an inline badge, never a dashed box. */
+  /* Quiet "not available yet" note: one muted sentence, no badge, never a dashed box. */
   .jc-soon {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 22px;
-    padding: 2px 8px;
-    border-radius: 6px;
-    font-size: 12px;
-    line-height: 1.35;
-    color: var(--ink-muted);
-    background: var(--glass-control);
-    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     max-width: 100%;
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--ink-muted);
   }
 
   .jc-soon svg {
-    width: 13px;
-    height: 13px;
-    flex: none;
-  }
-
-  .jc-soon__tag {
-    font: 500 12px/1 var(--font-text);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    padding: 2px 5px;
-    border-radius: 6px;
-    color: var(--info);
-    background: color-mix(in srgb, var(--info) 12%, transparent);
+    width: 16px;
+    height: 16px;
     flex: none;
   }
 

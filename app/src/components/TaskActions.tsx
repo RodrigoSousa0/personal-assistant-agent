@@ -94,7 +94,7 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
 /**
  * The buttons that follow a task's state: a suggestion gets Accept and Dismiss, every other open
  * state Mark done and Snooze. They send the router's command through the harness. While the
- * commands route is waiting they are disabled and point at the line that says so; in a `lan`
+ * commands route is waiting they are not drawn and the detail says so once; in a `lan`
  * session they are not drawn at all (the screen says "Do this on the computer." once).
  *
  * `variant="focus"` is the screen's one job (the focus card, the task detail): its first button is
@@ -113,6 +113,8 @@ export function TaskActions(props: {
   const { t } = useI18n()
   const own = useId()
   if (actions.lan) return null
+  // A dead control is not drawn: until the route answers, the detail says so once in words.
+  if (actions.waiting) return props.hint ? <Waiting feature="commands" handle={props.task.handle} id={own} /> : null
   const hintId = props.describedBy ?? (props.hint ? own : undefined)
   const disabled = !actions.enabled || actions.busy
   const send = (text: string) => void actions.run(text)
@@ -139,7 +141,6 @@ export function TaskActions(props: {
           </>
         )}
       </div>
-      {props.hint && actions.waiting ? <Waiting feature="commands" handle={props.task.handle} id={own} /> : null}
     </div>
   )
 }

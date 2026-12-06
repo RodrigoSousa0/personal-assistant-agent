@@ -9,23 +9,17 @@ const COMMANDS = withFeatures(["chat", "commands"])
 const rowOf = (title: string) => screen.getByText(title, { selector: "a bdi" }).closest("li") as HTMLElement
 
 describe("with the commands route waiting", () => {
-  test("Done, Snooze, Accept and Dismiss are disabled, show the commands line, and send nothing", async () => {
+  test("Done, Snooze, Accept and Dismiss are not drawn; one quiet line says so, the command under Details", async () => {
     const { calls } = mockApi()
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
-    const line = screen.getByText(/arrive with the next John update/, { selector: "span" })
-    expect(line.closest("p")).toHaveTextContent("In Telegram or the terminal: /done #a81d40.")
-    expect(within(line.closest("p") as HTMLElement).getByText("/done #a81d40").tagName).toBe("CODE")
-    const bill = rowOf("Pay the electricity bill")
-    for (const name of ["Mark done", "Snooze"]) {
-      const button = within(bill).getByRole("button", { name })
-      expect(button).toBeDisabled()
-      expect(button).toHaveAccessibleDescription(/arrive with the next John update/)
-    }
-    for (const name of ["Accept", "Dismiss"]) {
-      expect(within(rowOf("Christmas trip to Lisbon")).getByRole("button", { name })).toBeDisabled()
-    }
-    fireEvent.click(within(bill).getByRole("button", { name: "Mark done" }))
+    const line = screen.getByText("Some buttons are coming in the next update.")
+    expect(line.closest("[role=status]")).not.toHaveTextContent(/Soon/)
+    const details = line.closest("[role=status]")!.querySelector("details") as HTMLElement
+    expect(within(details).getByText("/done #a81d40").tagName).toBe("CODE")
+    expect(details).not.toHaveAttribute("open")
+    for (const name of ["Mark done", "Snooze"]) expect(within(rowOf("Pay the electricity bill")).queryByRole("button", { name })).toBeNull()
+    for (const name of ["Accept", "Dismiss"]) expect(within(rowOf("Christmas trip to Lisbon")).queryByRole("button", { name })).toBeNull()
     expect(posts(calls)).toEqual([])
   })
 

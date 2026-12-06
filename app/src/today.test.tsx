@@ -231,7 +231,7 @@ describe("Needs you", () => {
     mockApi()
     renderApp("#/today")
     const row = await screen.findByTestId("focus-card")
-    expect(within(row).getByText("Approve it in Telegram, or with john inbox in the terminal.")).toBeInTheDocument()
+    expect(within(row).getByText("Approving in the app is coming in the next update. Until then, approve it in Telegram.")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Get a code" })).toBeNull()
   })
 

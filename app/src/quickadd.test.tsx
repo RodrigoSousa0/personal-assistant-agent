@@ -13,7 +13,7 @@ describe("quick add", () => {
     renderApp("#/today")
     await screen.findByTestId("focus-card")
     expect(field()).toBeDisabled()
-    expect(field()).toHaveAccessibleDescription(/Chat in the app arrives with the next John update/)
+    expect(field()).toHaveAccessibleDescription(/Chat in the app is coming in the next update/)
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled()
     expect(posts(calls)).toEqual([])
   })

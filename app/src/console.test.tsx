@@ -8,7 +8,7 @@ import { makeT } from "@/i18n"
 import { rowPhases } from "@/lib/phases"
 import { navigate, useRoute } from "@/lib/route"
 import { setViewport } from "@/test/environment"
-import { mockApi, ok, renderApp } from "@/test/helpers"
+import { mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
 
 // APP-7: the agent console. What these tests pin is behaviour the redesign added: the production
 // bundle has no demo switch, the memory map invents no link, a task row never claims more than the
@@ -107,7 +107,7 @@ describe("the memory map", () => {
   })
 
   test("is the default on a desktop, every point is a button, and Enter opens it in the inspector", async () => {
-    mockApi()
+    mockApi(withFeatures(["chat", "commands"]))
     renderApp("#/memory")
     const map = await screen.findByTestId("memory-map")
     const note = within(map).getByRole("button", { name: "Lives in Kortrijk, You said, Pinned" })

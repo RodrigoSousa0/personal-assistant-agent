@@ -46,7 +46,7 @@ const views: {
     hash: "#/more/sources",
     path: "/sources",
     empty: ok({ ...sources, sources: [] }),
-    emptyText: "Sources are connected from the terminal.",
+    emptyText: "Sources are connected on the computer.",
   },
   {
     name: "What John did",

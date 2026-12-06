@@ -21,7 +21,7 @@ import { useResource } from "@/api/useResource"
 import { searchHint } from "@/components/Header"
 import { Waiting } from "@/components/Waiting"
 import { ActivityList } from "@/components/Activity"
-import { Badge, DataView, EmptyState, PageTitle, SegmentedControl, Tip } from "@/components/ui"
+import { Badge, DataView, Details, EmptyState, PageTitle, SegmentedControl, Tip } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
@@ -112,10 +112,13 @@ function SourceRow({ source }: { source: Source }) {
             <span>{source.problem}</span>
           </>
         ) : null}
+        {/* The server's fix names a command, so the daily line says where; the steps are Details. */}
         {source.fix ? (
           <>
-            <br />
-            <span className="hy-secondary">{source.fix}</span>
+            <span className="hy-secondary block">{t("fixOnComputer")}</span>
+            <Details>
+              <p className="jc-code">{source.fix}</p>
+            </Details>
           </>
         ) : null}
       </div>
@@ -136,12 +139,11 @@ function SourcesScreen() {
         isEmpty={(d) => d.sources.length === 0}
         empty={
           <EmptyState icon={Plug} title={t("sourcesEmptyTitle")} body={t("sourcesEmptyBody")}>
-            <p className="hy-secondary text-ink">
-              {t("sourcesEmptyHow")}{" "}
+            <Details>
               <code className="hy-kbd jc-code" translate="no">
                 john connect
               </code>
-            </p>
+            </Details>
           </EmptyState>
         }
       >
@@ -261,17 +263,25 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
                 <b>{area ? t(area) : row.area}</b>
                 <br />
                 <span>{code ? t(code) : row.code}</span>
-                {row.fix.map((fix, i) => (
-                  <span key={i} className="hy-secondary mt-1.5 flex flex-wrap items-center gap-2 text-ink">
-                    {fix.command ? (
-                      <code className="hy-kbd jc-code" translate="no">
-                        {fix.command}
-                      </code>
-                    ) : null}
-                    {fix.command ? <CopyButton text={fix.command} /> : null}
-                    {fix.note ? <span>{fix.note}</span> : null}
-                  </span>
-                ))}
+                {row.fix.length > 0 ? (
+                  <>
+                    <span className="hy-secondary mt-1 block">{t("fixOnComputer")}</span>
+                    {/* Commands are literal data: under Details, never on the daily line. */}
+                    <Details>
+                      {row.fix.map((fix, i) => (
+                        <span key={i} className="mt-1.5 flex flex-wrap items-center gap-2 text-ink">
+                          {fix.command ? (
+                            <code className="hy-kbd jc-code" translate="no">
+                              {fix.command}
+                            </code>
+                          ) : null}
+                          {fix.command ? <CopyButton text={fix.command} /> : null}
+                          {fix.note ? <span>{fix.note}</span> : null}
+                        </span>
+                      ))}
+                    </Details>
+                  </>
+                ) : null}
               </div>
             </li>
           )
