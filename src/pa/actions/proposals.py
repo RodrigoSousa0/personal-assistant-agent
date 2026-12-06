@@ -805,6 +805,8 @@ class ActionService:
             self._check_payload(ctx, spoken)
         except (ValueError, PaError):
             return payload
+        if _without_text(spoken) != _without_text(payload):
+            return payload  # the voice may change the wording only (SEC-250 F5)
         return spoken
 
     @staticmethod

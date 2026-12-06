@@ -407,7 +407,7 @@ def validate_workflow(workflow: Workflow) -> Workflow:
     for host in workflow.approved_hosts:
         if host.endswith(ALLOWED_HOST_SUFFIXES):
             continue
-        if not read_only or host.rsplit(".", 1)[-1].isdigit():
+        if not read_only or _numeric_or_local_host(host):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "approved host is outside fixture mode")
     outbound = set(workflow.outbound_fields)
     if not outbound <= INPUT_FIELDS:
@@ -586,21 +586,33 @@ def build_leho_item(raw: Mapping[str, str | None]) -> LehoItem:
     if not 1970 <= due.year <= 2200:
         raise ValueError("due is outside the supported range")
     return LehoItem(
-        item_id=(raw.get("item_id") or "").strip(),
+        item_id=_visible_text(raw, "item_id", 100),
         title=_visible_text(raw, "title"),
         due=TimeWindow(start=due, end=due, zone=DEADLINE_ZONE, uncertain=False),
         course=_visible_text(raw, "course") or None,
     )
 
 
+_LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan")
+
+
+def _numeric_or_local_host(host: str) -> bool:
+    """An IP-like host (a last label starting with a digit, so also `0x7f`) or a name that
+    resolves on the owner's own network is never an approved site (SEC-250 F4)."""
+    return host.rsplit(".", 1)[-1][:1].isdigit() or host.endswith(_LOCAL_SUFFIXES)
+
+
 def has_hidden_characters(text: str) -> bool:
-    """Format (bidi overrides, tags, zero-width), private-use or unassigned characters: they can
-    hide text from the owner that the model still reads (audit S2)."""
-    return any(unicodedata.category(char) in {"Cf", "Co", "Cn"} for char in text)
+    """Control, format (bidi overrides, tags, zero-width), surrogate, private-use or unassigned
+    characters: they can hide text from the owner that the model still reads (audit S2, SEC-250
+    F3). Ordinary whitespace is removed by `split()` before this check."""
+    return any(unicodedata.category(char).startswith("C") for char in text)
 
 
-def _visible_text(raw: Mapping[str, str | None], name: str) -> str:
+def _visible_text(raw: Mapping[str, str | None], name: str, limit: int | None = None) -> str:
     text = " ".join((raw.get(name) or "").split())
+    if limit is not None and len(text) > limit:
+        raise ValueError(f"{name} is too long")
     if has_hidden_characters(text):
         raise ValueError(f"{name} has invisible or unassigned characters")
     return text

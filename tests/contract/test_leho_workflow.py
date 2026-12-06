@@ -90,3 +90,14 @@ async def test_a_deadline_without_a_machine_date_is_dropped_not_guessed(tmp_path
     assert result.stop is WorkflowStop.COMPLETED
     assert {i.item_id for i in result.items} == {"assignment_101", "assignment_102"}
     assert result.records_dropped == 1 and result.dropped_fields == ("due",)
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["0x7f.0x1", "127.1", "1.2.3.4", "router.local", "printer.lan", "db.internal", "a.localhost"],
+)
+def test_a_read_only_deadline_workflow_refuses_numeric_and_local_hosts(host: str) -> None:
+    """SEC-250 F4: an owner-typed host that is an IP form or resolves on the local network."""
+    with pytest.raises(PaError) as caught:
+        validate_workflow(bundled_leho_workflow("course_deadlines_h1", host))
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
