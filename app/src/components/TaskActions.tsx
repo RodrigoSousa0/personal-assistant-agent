@@ -40,7 +40,7 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
   }
 
   return (
-    <span className="relative inline-flex flex-col gap-2" onKeyDown={onKey}>
+    <span className="relative inline-flex" onKeyDown={onKey}>
       <button
         type="button"
         id={`${menuId}-toggle`}
@@ -53,39 +53,42 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
       >
         {t("snooze")}
       </button>
+      {/* A popover over the rows below, so opening it never pushes the list around. */}
       {open ? (
-        <span id={menuId} role="group" aria-label={t("snoozeFor")} className="hy-row gap-2">
-          <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "3h"))}>
-            {t("snooze3h")}
-          </button>
-          <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "tomorrow"))}>
-            {t("snoozeTomorrow")}
-          </button>
-          <button type="button" className="hy-chip min-h-12 md:min-h-8" aria-pressed={other} onClick={() => setOther(!other)}>
-            {t("snoozeOther")}
-          </button>
-        </span>
-      ) : null}
-      {open && other ? (
-        <form className="hy-stack gap-1" onSubmit={submit}>
-          <label className="hy-meta" htmlFor={wordsId}>
-            {t("snoozeWords")}
-          </label>
-          <span className="hy-row flex-nowrap gap-2">
-            <input
-              id={wordsId}
-              className="hy-input h-12 min-w-0 md:h-10"
-              placeholder={t("snoozeWordsHint")}
-              maxLength={120}
-              autoComplete="off"
-              value={words}
-              onChange={(event) => setWords(event.target.value)}
-            />
-            <button type="submit" className={button} disabled={words.trim() === ""}>
-              {t("snooze")}
+        <span className="jc-popover hy-stack gap-2">
+          <span id={menuId} role="group" aria-label={t("snoozeFor")} className="hy-row gap-2">
+            <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "3h"))}>
+              {t("snooze3h")}
+            </button>
+            <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "tomorrow"))}>
+              {t("snoozeTomorrow")}
+            </button>
+            <button type="button" className="hy-chip min-h-12 md:min-h-8" aria-pressed={other} onClick={() => setOther(!other)}>
+              {t("snoozeOther")}
             </button>
           </span>
-        </form>
+        {other ? (
+          <form className="hy-stack gap-1" onSubmit={submit}>
+            <label className="hy-meta" htmlFor={wordsId}>
+              {t("snoozeWords")}
+            </label>
+            <span className="hy-row flex-nowrap gap-2">
+              <input
+                id={wordsId}
+                className="hy-input h-12 min-w-0 md:h-10"
+                placeholder={t("snoozeWordsHint")}
+                maxLength={120}
+                autoComplete="off"
+                value={words}
+                onChange={(event) => setWords(event.target.value)}
+              />
+              <button type="submit" className={button} disabled={words.trim() === ""}>
+                {t("snooze")}
+              </button>
+            </span>
+          </form>
+        ) : null}
+        </span>
       ) : null}
     </span>
   )

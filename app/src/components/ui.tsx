@@ -145,6 +145,9 @@ export function Switch(props: { id?: string; checked: boolean; labelledBy: strin
  * task row; `full` is the larger one that heads a task, with the current phase named under it. The
  * same marks head each phase of the task's story, so the motif reads the same from Today to a task.
  */
+// The full thread's caption: where the task stands, as one sentence, not a phase name and "3 of 5".
+const phaseSays = ["phaseSaysNoticed", "phaseSaysRemembered", "phaseSaysPrepared", "phaseSaysActed", "phaseSaysVerified"] as const
+
 export function FollowThrough({ on, full = false }: { on: boolean[]; full?: boolean }) {
   const { t } = useI18n()
   const last = on.lastIndexOf(true)
@@ -160,12 +163,12 @@ export function FollowThrough({ on, full = false }: { on: boolean[]; full?: bool
     </div>
   )
   if (!full) return line
-  const now = phaseKeys[last]
+
   return (
     <div className="flex items-center gap-3" data-testid="follow-through">
       {line}
       <p className="jc-ft__caption" aria-hidden="true">
-        {now ? t("phaseStep", { name: t(now), n: last + 1 }) : t("phaseNone")}
+        {t(phaseSays[last] ?? "phaseNone")}
       </p>
     </div>
   )

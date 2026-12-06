@@ -21,11 +21,11 @@ describe("Task detail", () => {
     expect(screen.getByText("John noticed it")).toBeInTheDocument()
     expect(screen.getByText("More evidence added")).toBeInTheDocument()
     // One story, oldest first, with the reminder in it.
-    expect(within(screen.getByTestId("task-story")).getByText("Reminder: Planned")).toBeInTheDocument()
+    expect(within(screen.getByTestId("task-story")).getByText(/^Reminder on /)).toBeInTheDocument()
     expect(screen.getByText("Three flights found; the cheapest leaves 23 Dec 18:40.")).toBeInTheDocument()
     // Outcomes in words, and no retry control anywhere.
     expect(screen.getAllByText("Not sent").length).toBeGreaterThan(0)
-    expect(screen.getAllByText("Unknown — check it yourself").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("John couldn't confirm this went through. Check your calendar.").length).toBeGreaterThan(0)
     expect(screen.queryByRole("button", { name: /retry|try again|resend/i })).toBeNull()
     // No identifier on screen: the hash handle is shown only inside a command line.
     expect(screen.queryByText("#3f2a9c")).toBeNull()

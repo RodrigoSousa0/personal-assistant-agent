@@ -1048,8 +1048,9 @@
     outline-offset: -2px;
   }
 
+  /* The whole row opens the task (the title's ::after covers it), so the whole row says so. */
   @media (hover: hover) {
-    .john-row:has(a.john-row__title:hover) {
+    .john-row:has(a.john-row__title):hover:not(:has(.john-row__actions:hover)) {
       background: var(--jc-hover);
     }
   }
@@ -1057,6 +1058,21 @@
   .john-row__actions {
     position: relative;
     z-index: 1;
+  }
+
+  /* Snooze choices float over the rows below instead of growing the row. */
+  .jc-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 20;
+    width: max-content;
+    max-width: min(22rem, calc(100vw - 2rem));
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface-overlay);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
   }
 
   /* A row with actions keeps at least 14rem for its words: on a phone the buttons drop to their own

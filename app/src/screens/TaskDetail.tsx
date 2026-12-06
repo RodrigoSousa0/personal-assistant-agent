@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Bell, Check, CircleHelp, Clock, X } from "lucide-react"
+import { ArrowLeft, ArrowRight, Bell } from "lucide-react"
 import type { CSSProperties } from "react"
 import type { TaskAction, TaskDetail as Detail } from "@/api/types"
 import { useResource } from "@/api/useResource"
@@ -8,7 +8,7 @@ import { Badge, DataView, FollowThrough, Text } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
-import { kindLabel, stateLabel } from "@/lib/labels"
+import { stateLabel } from "@/lib/labels"
 import { phaseKeys, phasesOn } from "@/lib/phases"
 import { reminderKeys, taskStory, type StoryEntry } from "@/lib/proof"
 import { hrefFor } from "@/lib/route"
@@ -42,10 +42,7 @@ function Evidence({ entry }: { entry: Noticed }) {
     <blockquote className="hy-evidence">
       <p>
         {entry.dropped ? (
-          <span className="inline-flex flex-wrap items-center gap-2 text-ink-muted">
-            <Badge>{t("textRemovedBadge")}</Badge>
-            {t("textRemoved")}
-          </span>
+          <span className="text-ink-muted">{t("textRemoved")}</span>
         ) : (
           <>
             “<Text value={entry.quote} />”
@@ -63,7 +60,6 @@ function Evidence({ entry }: { entry: Noticed }) {
 function ActionCard({ entry }: { entry: Action }) {
   const { t, language, zone } = useI18n()
   const outcome = outcomeOf(entry, t)
-  const Icon = entry.outcome === "confirmed" ? Check : entry.outcome === "known_not_sent" ? X : entry.outcome === "unknown" ? CircleHelp : Clock
   return (
     <li className="jc-story__act">
       <div className="jc-story__act-head">
@@ -73,10 +69,8 @@ function ActionCard({ entry }: { entry: Action }) {
         </time>
       </div>
       <span className="w-fit max-w-full whitespace-normal">
-        <Badge tone={outcome.tone}>
-          <Icon aria-hidden="true" className="size-3" />
-          {outcome.text}
-        </Badge>
+        {/* One mark per badge: its colour and its words, no icon on top. */}
+        <Badge tone={outcome.tone}>{outcome.text}</Badge>
       </span>
     </li>
   )
@@ -190,8 +184,14 @@ function Story({ detail }: { detail: Detail }) {
             <ul className="jc-story__entries">
               {reminders.map((r, n) => (
                 <li key={n} className="jc-story__entry">
-                  <span>{t("storyReminder", { state: t(reminderKeys[r.state]) })}</span>
-                  <time dateTime={r.at}>{formatInstant(r.at, zone, language)}</time>
+                  {r.state === "pending" ? (
+                    <span>{t("storyReminderOn", { when: formatInstant(r.at, zone, language) })}</span>
+                  ) : (
+                    <>
+                      <span>{t("storyReminder", { state: t(reminderKeys[r.state]) })}</span>
+                      <time dateTime={r.at}>{formatInstant(r.at, zone, language)}</time>
+                    </>
+                  )}
                 </li>
               ))}
             </ul>
@@ -210,10 +210,6 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
   return (
     <div className="hy-stack gap-5">
       <header className="hy-stack gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge>{kindLabel(t, detail.kind)}</Badge>
-          {detail.preparation ? <Badge tone="info">{t("prepared")}</Badge> : null}
-        </div>
         {/* On a phone the pushed screen's heading is the task itself, not the word "Task". */}
         {onPhone ? (
           <h1 className="john-detail-title">
@@ -224,11 +220,8 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
             <Text value={why.title} />
           </h2>
         )}
-        <p className="jc-facts">
-          {why.due ? <span className="hy-num">{why.due}</span> : null}
-          <span>{stateLabel(t, why.state)}</span>
-        </p>
-        {/* The signature: how far John has followed this task through, from the data alone. */}
+        {why.due ? <p className="hy-secondary hy-num">{why.due}</p> : null}
+        {/* The signature: how far John has followed this task through, in one sentence and five dots. */}
         <FollowThrough on={phasesOn(detail)} full />
       </header>
 

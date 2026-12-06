@@ -19,7 +19,7 @@ describe("the task's story down the thread", () => {
     const verified = story.querySelector<HTMLElement>('[data-phase="phaseVerified"]')!
     expect(within(verified).getByText("read back from Google Calendar")).toBeInTheDocument()
     // The header thread names the phase in words beside the stations.
-    expect(screen.getByTestId("follow-through")).toHaveTextContent("Verified · 5 of 5")
+    expect(screen.getByTestId("follow-through")).toHaveTextContent("Done and checked")
   })
 
   test("a phase nothing proves says what would, instead of an empty heading", async () => {
