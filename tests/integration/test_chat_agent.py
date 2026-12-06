@@ -28,6 +28,7 @@ from tests.integration.chat_support import (
     owner_ctx,
     rig_over,
 )
+from tests.integration.conversation_rows import record_exchange
 from tests.integration.d6_support import CONTROL_CONN
 
 pytestmark = pytest.mark.anyio
@@ -328,7 +329,8 @@ async def test_an_alias_from_a_live_reply_of_the_session_may_be_used_next_turn(
     )
     ref = f"event:{event}"
     ctx = owner_ctx()
-    first, reply = rig.log.record_exchange(
+    first, reply = record_exchange(
+        rig.log,
         ctx,
         connection_id=CONTROL_CONN,
         chat_id="chat_owner_control",

@@ -3,6 +3,7 @@ import type { CSSProperties } from "react"
 import type { TaskAction, TaskDetail as Detail } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { TaskActions } from "@/components/TaskActions"
+import { TaskChange } from "@/components/TaskChange"
 import { Waiting } from "@/components/Waiting"
 import { Badge, DataView, FollowThrough, Text } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
@@ -241,7 +242,10 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
       {lan ? (
         <Waiting feature="lan" />
       ) : open ? (
-        <TaskActions task={{ id: why.id, handle: detail.handle, state: why.state }} hint variant="focus" />
+        <>
+          <TaskActions task={{ id: why.id, handle: detail.handle, state: why.state }} hint variant="focus" />
+          <TaskChange task={{ id: why.id, state: why.state }} />
+        </>
       ) : null}
 
       <section className="hy-stack gap-3 border-t border-line pt-4" aria-labelledby={`story-${why.id}`}>

@@ -188,12 +188,6 @@ class ReferenceReader:
         self._chunks = chunks
         self._limit = limit
 
-    def has_sites(self, ctx: TrustedContext) -> bool:
-        try:
-            return self._registry.count(ctx) > 0
-        except (PaError, sqlite3.Error):
-            return False
-
     def reference_items(
         self, ctx: TrustedContext, question: str, *, now: datetime
     ) -> list[EvidenceItem]:

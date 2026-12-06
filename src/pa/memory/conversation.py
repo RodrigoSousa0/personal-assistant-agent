@@ -355,67 +355,6 @@ class ConversationLog:
                 conn, ctx, event, text, provider_message_id, session_id, at
             )
 
-    def record_exchange(
-        self,
-        ctx: TrustedContext,
-        *,
-        connection_id: str,
-        chat_id: str,
-        provider_message_id: str,
-        text: str,
-        reply: str,
-        sent_at: datetime | None = None,
-        cited: tuple[str, ...] = (),
-        plan: dict[str, object] | None = None,
-    ) -> tuple[Turn, Turn]:
-        """Store the owner's message and John's reply to it in ONE writer transaction.
-
-        For a question that was answered before it was stored (the John AI CLI composes first):
-        no reader, and in particular no running `pa run`, can see the question without its
-        reply, so nothing is ever left unanswered. Both rows exist or neither does. Refuses what
-        `record_owner_message` and `record_reply` refuse; an already stored message ID returns
-        its turn and raises, because a reply to a stored message is not this method's to add."""
-        if not reply.strip() or "\x00" in reply:
-            raise PaError(ErrorCategory.INVALID_INPUT, "a reply has text")
-        check_cited(cited)
-        reply, cited, plan = _storable(reply, cited, plan)
-        event, at = self._owner_event(
-            ctx,
-            connection_id=connection_id,
-            chat_id=chat_id,
-            provider_message_id=provider_message_id,
-            text=text,
-            session_id=None,
-            sent_at=sent_at,
-        )
-        with self._store.writer.transaction() as conn:
-            existing = conn.execute(
-                "SELECT 1 FROM conversation_turns WHERE owner_id = ? AND event_id = ?",
-                (ctx.owner_id, event.event_id),
-            ).fetchone()
-            if existing is not None:
-                raise PaError(ErrorCategory.AMBIGUOUS, "this message was already stored")
-            owner_turn = self._insert_owner_turn(
-                conn, ctx, event, text, provider_message_id, None, at
-            )
-            cursor = conn.execute(
-                "INSERT INTO conversation_turns (owner_id, session_id, role, text, reply_to_seq,"
-                " cited_json, plan_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?)",
-                (
-                    ctx.owner_id,
-                    owner_turn.session_id,
-                    reply[:MAX_TURN_CHARS],
-                    owner_turn.seq,
-                    json.dumps(list(cited)),
-                    None if plan is None else json.dumps(plan, sort_keys=True),
-                    to_text(self._clock.now()),
-                ),
-            )
-            row = conn.execute(
-                "SELECT * FROM conversation_turns WHERE seq = ?", (cursor.lastrowid,)
-            ).fetchone()
-        return owner_turn, _turn(row)
-
     def _owner_event(
         self,
         ctx: TrustedContext,

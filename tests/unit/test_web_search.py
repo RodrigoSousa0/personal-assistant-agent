@@ -218,3 +218,10 @@ def test_an_unreadable_keyring_is_not_set_up_not_a_crash() -> None:
             raise OSError("locked")
 
     assert web_search_state(True, SecretStore(Broken())) is WebSearchState.NO_KEY
+
+
+def test_a_fullwidth_at_sign_does_not_hide_an_email_address() -> None:
+    clean = scrub_query("mail jan" + chr(0xFF20) + "gmail.com about trains")
+    assert "jan" not in clean
+    assert "gmail" not in clean
+    assert "trains" in clean

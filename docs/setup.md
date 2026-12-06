@@ -947,6 +947,8 @@ Windows Credential Manager, service `personal-assistant-agent`: `google_client_i
 search (section 7.4), `tavily_api_key`, and, if you opt in to the Claude API (section 4.1),
 `anthropic_api_key`.
 
+A demo or fixture instance keeps its secrets apart from the personal install (its own Credential Manager namespace per data folder), so trying John out never reads or overwrites your personal tokens.
+
 By default the local model runs on this machine through Ollama on `127.0.0.1` and no hosted
 model is used. **If you opt in to the Claude API (section 4.1), that changes:** every prompt, with
 text from your chats, mail, calendar and notes in it, is sent to `api.anthropic.com`, and what

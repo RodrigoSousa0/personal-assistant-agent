@@ -14,7 +14,7 @@ import { useToasts } from "@/state/toasts"
 
 /** The QR code, drawn here from the address the server returned (an SVG path: the CSP allows no
  * `data:` image). Dark modules on a white tile with the four-module quiet zone, in both themes. */
-function Qr({ text, label }: { text: string; label: string }) {
+export function Qr({ text, label }: { text: string; label: string }) {
   const { size, path } = useMemo(() => {
     const qr = qrcode(0, "M")
     qr.addData(text)

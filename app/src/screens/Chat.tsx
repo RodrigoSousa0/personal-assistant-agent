@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { history, isFinal } from "@/api/harness"
 import type { Activity, Turn, TurnsPage } from "@/api/types"
 import { useResource } from "@/api/useResource"
+import { ChatControls } from "@/components/ChatControls"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
 import { Waiting } from "@/components/Waiting"
 import { Details, InterfaceBadge, Text, Tip } from "@/components/ui"
@@ -282,6 +283,7 @@ export function ChatScreen() {
         </div>
       </div>
       <div className="hy-stack mx-auto w-full max-w-3xl gap-2 pt-2">
+        <ChatControls answering={turns.some((turn) => !isFinal(turn.state))} />
         <div className="jc-suggest" role="group" aria-label={t("chatSuggestions")}>
           {chips.map((key) => (
             <button

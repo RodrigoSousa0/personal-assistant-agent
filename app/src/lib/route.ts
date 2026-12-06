@@ -3,22 +3,25 @@ import { readPlace } from "./theme"
 
 // Hash routes: the server only has to serve index.html, and `#login=` never collides with them.
 export type Place = "today" | "chat" | "tasks" | "memory" | "more"
-export type MoreSub = "status" | "sources" | "tools" | "agents" | "devices" | "settings" | "browser" | "about"
+export type MoreSub = "status" | "sources" | "tools" | "agents" | "devices" | "settings" | "browser" | "about" | "setup"
 
 export interface Route {
   place: Place
   /** A task id under tasks, a `MoreSub` under more. */
   sub: string | null
+  /** The screen under More → Setup (APP-7), e.g. `whatsapp` in `#/more/setup/whatsapp`. */
+  part?: string | null
 }
 
 const places: Place[] = ["today", "chat", "tasks", "memory", "more"]
-const moreSubs: MoreSub[] = ["status", "sources", "tools", "agents", "devices", "settings", "browser", "about"]
+const moreSubs: MoreSub[] = ["status", "sources", "tools", "agents", "devices", "settings", "browser", "about", "setup"]
 
 export function parseRoute(hash: string): Route {
-  const [, first, second] = hash.replace(/^#/, "").split("/")
+  const [, first, second, third] = hash.replace(/^#/, "").split("/")
   const place = places.find((p) => p === first) ?? "today"
   if (place === "more") {
-    return { place, sub: moreSubs.find((s) => s === second) ?? null }
+    const sub = moreSubs.find((s) => s === second) ?? null
+    return sub === "setup" && third ? { place, sub, part: third } : { place, sub }
   }
   if (place === "tasks" && second) {
     try {

@@ -203,6 +203,14 @@ class Settings(BaseSettings):
         description="Loopback port of the John AI app. Fixed, so the app's origin stays the same "
         "between runs; the app listens on 127.0.0.1 only.",
     )
+    app_remote_port: int | None = Field(
+        default=None,
+        ge=1024,
+        le=65535,
+        description="Loopback port the tailnet's HTTPS is forwarded to when the app is used away "
+        "from home (AD-41, Advanced). Default: the app port + 1. Nothing listens on it unless the "
+        "owner turned remote access on.",
+    )
     chat_body_days: NonNegativeInt = Field(
         default=7,
         le=3650,

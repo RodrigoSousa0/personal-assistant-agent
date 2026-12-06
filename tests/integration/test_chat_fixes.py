@@ -21,6 +21,7 @@ from pa.core.results import PaError
 from pa.memory.notes import NoteKind, NoteSource
 from tests.integration.ask_support import add_task
 from tests.integration.chat_support import Call, ChatRig, Script, make_rig, owner_ctx
+from tests.integration.conversation_rows import record_exchange
 from tests.integration.d6_support import CONTROL_CONN, move_payload
 
 pytestmark = pytest.mark.anyio
@@ -420,7 +421,8 @@ async def test_an_alias_of_a_reply_the_pack_did_not_show_is_refused(rig: ChatRig
         plan: dict[str, object] = {"outcome": "answered"}
         if n == 0:
             plan["aliases"] = {"E7": [f"event:{event}", "2027-01-05 10:00 Old plan"]}
-        first, reply = rig.log.record_exchange(
+        first, reply = record_exchange(
+            rig.log,
             ctx,
             connection_id=CONTROL_CONN,
             chat_id="chat_owner_control",

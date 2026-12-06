@@ -27,6 +27,7 @@ from tests.integration.test_flight_preparation import (
     research_setup,
     running,
 )
+from tests.integration.travel_pref_rows import set_max_price, set_max_stops
 
 pytestmark = pytest.mark.anyio
 
@@ -78,8 +79,8 @@ async def test_a_price_limit_and_a_stops_limit_narrow_the_search_itself(tmp_path
             store, flight.rig.vt.clock, control_connection_id=CONTROL_CONN,
             control_chat_id=CONTROL_CHAT,
         )  # fmt: skip
-        prefs.set_max_price(chat_ctx(), 12050, "EUR")  # the stand-in offers 120.00, 121.00, 122.00
-        prefs.set_max_stops(chat_ctx(), 0)
+        set_max_price(prefs, chat_ctx(), 12050, "EUR")  # the stand-in offers 120.00, 121.00, 122.00
+        set_max_stops(prefs, chat_ctx(), 0)
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
@@ -99,10 +100,13 @@ async def test_the_specialist_reads_the_preferences_from_the_control_chat(tmp_pa
     flight = await flight_world(tmp_path)
     flight.add_task()
     with open_store(flight.rig.db) as store:
-        TravelPreferences(
-            store, flight.rig.vt.clock, control_connection_id=CONTROL_CONN,
+        prefs = TravelPreferences(
+            store,
+            flight.rig.vt.clock,
+            control_connection_id=CONTROL_CONN,
             control_chat_id=CONTROL_CHAT,
-        ).set_max_stops(chat_ctx(), 1)  # fmt: skip
+        )
+        set_max_stops(prefs, chat_ctx(), 1)  # fmt: skip
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     seen = flight.model.prompts[-1]

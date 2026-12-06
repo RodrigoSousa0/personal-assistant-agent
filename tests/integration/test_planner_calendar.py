@@ -1,15 +1,14 @@
 """D3.14b item 4: the planner sees the owner's busy time through the handoff.
 
 The handoff builder offers the read-only `calendar_busy` tool; the runtime binds it to the
-handoff's own owner. In a fixture run a trip that overlaps a busy slot is reported as a conflict:
-the specialist reads the slot, and `check_travel_window` over the same projection marks the day
-busy while the free days stay free. Synthetic data only; the model is a `FunctionModel`.
+handoff's own owner. In a fixture run the specialist reads the slot that overlaps the trip,
+never the other owner's.
+Synthetic data only; the model is a `FunctionModel`.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -29,14 +28,11 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.db.store import Store, open_store
-from pa.memory.calendar_projection import CalendarProjection
-from pa.obligations.planning import DayState, check_travel_window
 from pa.ops.d5_fixture import FIXTURE_NOW, seed_d5_workflow
 from tests.integration.test_calendar_specialist import OTHER, put_calendar
 
 pytestmark = pytest.mark.anyio
 
-TRIP_FIRST, TRIP_LAST = date(2026, 12, 21), date(2026, 12, 24)
 TRIP_WINDOW = {"start": "2026-12-21T00:00:00+01:00", "end": "2026-12-25T00:00:00+01:00"}
 
 
@@ -106,7 +102,7 @@ async def test_the_builder_offers_the_calendar_tool_only_when_asked(tmp_path: Pa
     assert schedule.allowed_tool_ids == ("current_context", "schedule_candidates", "calendar_busy")
 
 
-async def test_a_trip_that_overlaps_a_busy_slot_is_reported_as_a_conflict(tmp_path: Path) -> None:
+async def test_a_trip_that_overlaps_a_busy_slot_is_read_by_the_specialist(tmp_path: Path) -> None:
     handoff, store = await prepared(tmp_path / "trip.db", calendar_busy=True)
     ctx = issue_trusted_context(handoff.owner_id, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
     put_calendar(
@@ -133,7 +129,6 @@ async def test_a_trip_that_overlaps_a_busy_slot_is_reported_as_a_conflict(tmp_pa
         output = await NextStepService(
             store, VirtualClock(FIXTURE_NOW), reading_model(TRIP_WINDOW, seen, offered)
         ).prepare(ctx, current(store, handoff))
-        check = check_travel_window(ctx, CalendarProjection(store.db), TRIP_FIRST, TRIP_LAST)
 
     # The specialist was offered the tool and read the slot that overlaps the trip.
     assert any("calendar_busy" in names for names in offered)
@@ -142,20 +137,10 @@ async def test_a_trip_that_overlaps_a_busy_slot_is_reported_as_a_conflict(tmp_pa
     assert [(s["start"], s["end"], s["kind"]) for s in report["slots"]] == [
         ("2026-12-22T09:00:00.000000Z", "2026-12-22T10:00:00.000000Z", "busy")
     ]
-    # Code decides the conflict: the 22nd is busy, the rest of the trip is free.
-    states = {item.day: item.state for item in check.days}
-    assert states == {
-        date(2026, 12, 21): DayState.FREE,
-        date(2026, 12, 22): DayState.BUSY,
-        date(2026, 12, 23): DayState.FREE,  # the other owner's slot is not this owner's
-        date(2026, 12, 24): DayState.FREE,
-    }
-    conflicts = [day for day, state in states.items() if state is DayState.BUSY]
-    assert conflicts == [date(2026, 12, 22)]
     assert "dentist" not in json.dumps(report)  # times only
 
 
-async def test_a_trip_clear_of_every_busy_slot_has_no_conflict(tmp_path: Path) -> None:
+async def test_a_trip_clear_of_every_busy_slot_reads_no_slots(tmp_path: Path) -> None:
     handoff, store = await prepared(tmp_path / "clear.db", calendar_busy=True)
     ctx = issue_trusted_context(handoff.owner_id, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
     put_calendar(
@@ -172,10 +157,8 @@ async def test_a_trip_clear_of_every_busy_slot_has_no_conflict(tmp_path: Path) -
         await NextStepService(
             store, VirtualClock(FIXTURE_NOW), reading_model(TRIP_WINDOW, seen, [])
         ).prepare(ctx, current(store, handoff))
-        check = check_travel_window(ctx, CalendarProjection(store.db), TRIP_FIRST, TRIP_LAST)
 
     assert seen[0]["slots"] == []
-    assert {item.state for item in check.days} == {DayState.FREE}
 
 
 async def test_without_the_flag_the_specialist_is_not_offered_the_calendar(

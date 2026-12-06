@@ -65,7 +65,6 @@ from pa.skills.registry import (
     version_from_row,
 )
 
-TASK_SLOT_FAMILY = LEARNING_FAMILY
 PROMPT_VERSION = "skill-learning-v1"
 MAX_OPEN_REVIEWS = 32
 LEASE_FOR = timedelta(minutes=2)

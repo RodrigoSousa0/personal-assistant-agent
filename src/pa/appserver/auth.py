@@ -176,6 +176,12 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
     ),
     "pair_failed": ("permission_denied", "That pairing did not work. Scan a new code.", None),
     "devices_full": ("invalid_input", "Too many devices are paired: revoke one first.", None),
+    "remote_not_ready": (
+        "source_unavailable",
+        "Tailscale is not ready on this computer. Install it, sign in and enable HTTPS first.",
+        None,
+    ),
+    "remote_failed": ("source_unavailable", "Away-from-home access could not be changed.", None),
     "no_lan": ("source_unavailable", "This computer has no home-network address.", None),
     "lan_down": ("source_unavailable", "John could not listen on the home network.", None),
 }
