@@ -171,3 +171,46 @@ under `.playwright-mcp/sf-d/` (not committed).
 The triage change that would extract what others owe the owner from the owner's own messages (it
 must be measured on the 16 development families and the Christmas fixture on the local model
 first: integration owner's GPU queue); push notifications; anything needing a migration.
+
+## Outcome (6 Dec 2026)
+
+Integrated on `integration/short-features`: SF-0 `ac91826`, SF-a `8a8d4da`, SF-b `4e750b0`, SF-c
+`2cc0cb8`, SF-d `c36bac5`, plus orchestrator commits (listening file `6377875`, wiring `3c534c7`,
+AD-41 limit `67a27d7`). Every group had a slice-reviewer pass; c and d also a security review.
+
+Review fixes folded in before merge:
+
+- **SF-b:** the code-written footer (score, unused notes) is never cut by the 1,200-character
+  limit; the daily digest lists waiting tasks only when late or due today (so a quiet day stays
+  quiet); the app's Today keeps waiting tasks where it showed them; a task counts as closed only
+  if it is closed now.
+- **SF-c:** a damaged `listening.json` (huge pid) gives no link instead of stopping the reminder
+  pass; a stored notice whose link changed is resumed as stored (the outbox sends the stored
+  payload; `unknown` is never re-sent); the export forbids base and form targets, refuses a
+  symlink, writes through a temp file, and refuses a git working tree without `--force`; the task
+  ID is checked before it enters a URL.
+- **SF-d:** the hold button fits a 390px card; held Enter or two quick presses cannot approve
+  (600 ms gap, repeats ignored); screen readers arm and confirm with two presses whatever
+  `click.detail` says; sliding the finger off cancels; the witness skips replayed answers and is
+  cleared on unpair; read aloud uses on-device voices only and hides otherwise; an answering
+  server clears "away".
+
+Orchestrator decisions:
+
+- The phone link goes on reminders and new-task notices only, which resume a stored notice when
+  the link changed. Approval requests and prepared notices keep no link (their send path has no
+  resume, so a changed link could strand an approval request).
+- `listening.json` carries `lan_address` only while the phone listener serves.
+
+Left out, named follow-ups:
+
+- The Telegram `/status` has no 7-day privacy line (`OwnerCommandServices` carries no settings);
+  the terminal, toolbar and app status have it.
+- The privacy split uses the current `claude_model` setting; a provider column on `runs` (a
+  migration) would make it exact.
+- The triage change for what others owe the owner (needs the local-model measurement).
+- Real-device checks: hold to approve with TalkBack and VoiceOver, touch slide-off, the away
+  banner on a phone leaving the Wi-Fi, a local voice for read aloud, the phone link opening the
+  paired browser (an iOS home-screen app keeps separate storage from Safari).
+- `tests/integration/test_quiet_briefing_runtime.py::test_a_hosted_wait_sends_the_briefing_by_code_without_asking_the_model`
+  hangs (seen on the branch and reported on base `9cc0fe9`); deselected in the integrated run.
