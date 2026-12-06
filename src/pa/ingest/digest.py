@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from anyio import fail_after
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
@@ -96,7 +96,14 @@ class DigestExtraction(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    items: list[DigestItemOut] = Field(max_length=MAX_ITEMS)
+    # "Nothing to keep" arrives as `{}` or `{"items": null}` from the 4B model as often as `[]`
+    # (DIGEST-EMPTY); all three mean no items. Non-empty items stay strictly validated.
+    items: list[DigestItemOut] = Field(default_factory=list, max_length=MAX_ITEMS)
+
+    @field_validator("items", mode="before")
+    @classmethod
+    def _null_is_empty(cls, value: object) -> object:
+        return [] if value is None else value
 
 
 class DigestOutcome(StrEnum):
