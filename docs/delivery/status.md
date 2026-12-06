@@ -22,7 +22,7 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D8 | Data, harness, gold custody | Andrei | in_progress | fixture_only | **Implemented for Andrei's review (code only):** manifest/gold schemas, split validator, freeze, gold custody, reveal clock, harness, verifiers; four synthetic development cases. Independent review: changes required → fixed (`e3acb04`) → approve with 9 minor follow-ups; merged `a5518b0`, CI 40235468886. No hidden gold. [Slice](../slices/D8-D9-evaluation-harness.md) | Andrei: review, gold custody root, promotion/pilot/final authoring outside the repo, label review, 9 minor review follow-ups (slice report) |
 | D9 | Experiment and analysis | Andrei (method review: Rodrigo) | in_progress | fixture_only | **Implemented for Andrei's review (code only):** plan 15.2 metrics with explicit denominators, paired contrasts, descriptive report; merged `a5518b0`, CI 40235468886. No pilot or final run. [Slice](../slices/D8-D9-evaluation-harness.md) | G3 readiness, pilot (G4), frozen protocol, final runs |
 | D10 | Training route probe | Rodrigo | in_progress | fixture_only | Separate `finetune/` project (not in the runtime lock): deterministic 20/8 synthetic dataset, leakage and label-permutation tests, train/export/evaluate scripts, stage-report template (all `not_run`). `f483046`, `8097b66`; CI 40232829217. [Slice](../slices/D10-finetune-route.md) | Rodrigo's GPU: lock, train, export, Ollama import, post-restart checks; Andrei: label review |
-| D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below. v1.0.0 notes: [release-v1.md](../release-v1.md) | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
+| D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below. v1.0.0 notes: [release-v1.md](../archive/release-v1.md) | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
 
 ## Delivery 2.5.0 — 6 December 2026 (evening merges on `main`, up to `b2b8c2b`)
 
@@ -460,7 +460,7 @@ the local llm" and "Everything should work perfectly with the api like it does w
 llm"; 16 Nov "improve the cli's design" and "Review everything, solve all issues and merge
 everything in main for a new checkpoint, version 1.1.0". Offline only: no call to the real Claude
 API, no real-model or GPU run, no live account. No Status or Mode in the package table changes.
-Release notes: [../release-v1.1.md](../release-v1.1.md).
+Release notes: [../archive/release-v1.1.md](../archive/release-v1.1.md).
 
 - **What it contains.** `main` as it stood on 10 November (v1.0.0, the no-outdated-tasks and
   short-handle slices of 9 November, the audit of 10 November), merged into the branch as
@@ -589,8 +589,8 @@ table changes.
 ## v1.0.0 standing — 9 November 2026
 
 Owner instruction (Rodrigo, 9 Nov): a complete version 1, docs updated, ready for Andrei to
-deploy. Release notes: [../release-v1.md](../release-v1.md). Handoff:
-[../agents/HANDOFF-2026-11-09.md](../agents/HANDOFF-2026-11-09.md).
+deploy. Release notes: [../archive/release-v1.md](../archive/release-v1.md). Handoff:
+[../archive/HANDOFF-2026-11-09.md](../archive/HANDOFF-2026-11-09.md).
 
 - **Commit.** Integration `c048922` plus the documentation commit that sets `version = "1.0.0"`
   and adds the release notes, the handoff and the setup, README, operations and `.env.example`
@@ -614,7 +614,7 @@ deploy. Release notes: [../release-v1.md](../release-v1.md). Handoff:
 
 Rodrigo asked to finish the foundation (D1–D4) before D10, review the plan, improve RAG, skills
 and agents, and make the code easy to change. The review and decisions are in
-[plan-review-2026-10-26.md](plan-review-2026-10-26.md); learned workflows are decision
+[plan-review-2026-10-26.md](archive/plan-review-2026-10-26.md); learned workflows are decision
 [AD-25](../decisions/AD-25-learned-workflows.md) (adopted, built after D4).
 
 ### Integrated on `main` (each slice: implementer, then blind, edge or acceptance, and security review)
@@ -667,7 +667,7 @@ Open on the laptop: the 30-minute `john run` sync (D3.1/D3.3), WhatsApp pairing,
 Integration head `3a305e2`, pushed. Every merge below passed the full gate (ruff, format, pyright on
 Linux and Windows, unit, policy, contract, recovery, integration) before its push; hosted CI was
 green on `0b58952` and `d12e0cd`. The 2 November work is in
-[HANDOFF-2026-11-02.md](../agents/HANDOFF-2026-11-02.md).
+[HANDOFF-2026-11-02.md](../archive/HANDOFF-2026-11-02.md).
 
 | Commit | What | Review |
 |---|---|---|
@@ -1017,7 +1017,7 @@ Remaining Codex worktrees (`d4-4b-review` on `slice/d4-completion`, four `.codex
 on patch-equivalent slice branches) are clean or hold the committed closeout; they belong to
 Codex chats and were left in place.
 
-**Cloud continuation:** `docs/agents/cloud-orchestrator-prompt.md`. **Scope decision, 25 October:** Rodrigo set `SCOPE = WHOLE_PROJECT` — "implement offline fixture code for Andrei's packages too, for his review." This supersedes the earlier "Focus only on my part" instruction for that continuation. Andrei stays the accountable owner and reviewer of D3/D6/D8/D9; such slices are marked "implemented for Andrei's review". Hidden evaluation gold, live accounts, personal data and GPU runs remain excluded.
+**Cloud continuation:** `docs/archive/cloud-orchestrator-prompt.md`. **Scope decision, 25 October:** Rodrigo set `SCOPE = WHOLE_PROJECT` — "implement offline fixture code for Andrei's packages too, for his review." This supersedes the earlier "Focus only on my part" instruction for that continuation. Andrei stays the accountable owner and reviewer of D3/D6/D8/D9; such slices are marked "implemented for Andrei's review". Hidden evaluation gold, live accounts, personal data and GPU runs remain excluded.
 
 ## Current session — 25 October 2026
 

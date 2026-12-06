@@ -12,8 +12,8 @@ text from your sources, are sent to api.anthropic.com instead.
 **Status: v2.5.0 (6 December 2026).** Complete and runnable, not perfect. What is new since
 v2.0.0 (the paired phone, the app doing what the command line does, hold to approve, and the
 delivery-day fixes) is in [docs/delivery/release-2.5.0.md](docs/delivery/release-2.5.0.md);
-older notes are in [docs/release-v2.md](docs/release-v2.md), [docs/release-v1.1.md](docs/release-v1.1.md)
-and [docs/release-v1.md](docs/release-v1.md); the dated evidence is in
+older notes are in [docs/release-v2.md](docs/release-v2.md), [docs/archive/release-v1.1.md](docs/archive/release-v1.1.md)
+and [docs/archive/release-v1.md](docs/archive/release-v1.md); the dated evidence is in
 [docs/delivery/status.md](docs/delivery/status.md).
 
 ## The app
@@ -76,7 +76,7 @@ of you**, and around the guarantees that job needs:
 - **Learning that cannot escalate.** Workflows are learned from turns you confirmed, by code, never
   written by the model, and a workflow that changes things switches on only with your code.
 
-A longer comparison is in [docs/delivery/hermes-openclaw-comparison.md](docs/delivery/hermes-openclaw-comparison.md).
+A longer comparison is in [docs/delivery/archive/hermes-openclaw-comparison.md](docs/delivery/archive/hermes-openclaw-comparison.md).
 
 <!-- developer:start -->
 ## For a reviewer: the project in ten minutes

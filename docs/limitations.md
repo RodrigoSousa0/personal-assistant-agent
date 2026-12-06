@@ -8,7 +8,7 @@ The table below is the 25 October ledger and is not rewritten for later versions
 differs, the current state in `docs/delivery/status.md` and the limitations in the release notes
 win: [delivery/release-2.5.0.md](delivery/release-2.5.0.md) ("Known limits"), then
 [release-v2.md](release-v2.md) ("Known limitations, new in this version"), then
-[release-v1.1.md](release-v1.1.md) and [release-v1.md](release-v1.md).
+[release-v1.1.md](archive/release-v1.1.md) and [release-v1.md](archive/release-v1.md).
 
 | Capability (FR) | State | Evidence level | What is missing |
 |---|---|---|---|

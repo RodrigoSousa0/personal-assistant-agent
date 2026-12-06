@@ -4,7 +4,7 @@
 
 | Field | Value |
 |---|---|
-| Package / tasks | Fixes to D4.14 (candidate facts from triage, publication) and D4.4 (context builder), with the memory search of D4.13. Finding F22 of [deep-review-2026-11-18.md](../delivery/deep-review-2026-11-18.md) (new; not in the 9 November audit) |
+| Package / tasks | Fixes to D4.14 (candidate facts from triage, publication) and D4.4 (context builder), with the memory search of D4.13. Finding F22 of [deep-review-2026-11-18.md](../delivery/archive/deep-review-2026-11-18.md) (new; not in the 9 November audit) |
 | Human owner / reviewer | Rodrigo; three-layer review (blind, edge, acceptance) plus security review (retrieval) |
 | Base commit | `2c8dc9d` (`integration/v1.2-memory`) |
 | Branch | `slice/dr1d-fact-growth`, cut from `integration/v1.2-memory` and merged back into it |

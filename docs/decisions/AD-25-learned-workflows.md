@@ -11,7 +11,7 @@
   host, outbound field or effect step needs owner approval*. H-4 is unchanged at run time: the
   model chooses no URLs. Open search exists only in discovery that the owner starts, with
   queries built from typed fields.
-- **Context:** [plan review, sections 9–10](../delivery/plan-review-2026-10-26.md). The idea is
+- **Context:** [plan review, sections 9–10](../delivery/archive/plan-review-2026-10-26.md). The idea is
   close to Hermes Agent's skills learned from experience, adapted to this project's trust model.
 
 **AD-30 / AD-31 note (2 November 2026).** Nothing above changes. Two things around it do. Chat

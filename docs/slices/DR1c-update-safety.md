@@ -4,7 +4,7 @@
 
 | Field | Value |
 |---|---|
-| Package / tasks | Fixes to D2.3 (single writer, migrations) and D11.6 (`john update`), with the D11 backup and restore drill. Finding F8 of [deep-review-2026-11-18.md](../delivery/deep-review-2026-11-18.md); audit item #3 and the "migrations run with no backup first" part of #30 in [audit-2026-11-09.md](../delivery/archive/audit-2026-11-09.md) |
+| Package / tasks | Fixes to D2.3 (single writer, migrations) and D11.6 (`john update`), with the D11 backup and restore drill. Finding F8 of [deep-review-2026-11-18.md](../delivery/archive/deep-review-2026-11-18.md); audit item #3 and the "migrations run with no backup first" part of #30 in [audit-2026-11-09.md](../delivery/archive/audit-2026-11-09.md) |
 | Human owner / reviewer | Rodrigo; three-layer review (blind, edge, acceptance) |
 | Base commit | `2c8dc9d` (`integration/v1.2-memory`) |
 | Branch | `slice/dr1c-update-safety`, cut from `integration/v1.2-memory` and merged back into it |

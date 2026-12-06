@@ -5,8 +5,8 @@ instructions (Rodrigo): the teacher-feedback wave of AD-38 (one harness, three i
 "Everything needs to be built before the 6th of december", "finish ad-35 today", "I want a
 version 2 of the app in the main checkout with all the teacher improvements and workflows ready
 before friday", and after the audit of the first v2 merge, "fix everything". What works, the steps
-only the owner can run and the older limits stay in [release-v1.md](release-v1.md) and
-[release-v1.1.md](release-v1.1.md); the dated evidence is in
+only the owner can run and the older limits stay in [release-v1.md](archive/release-v1.md) and
+[release-v1.1.md](archive/release-v1.1.md); the dated evidence is in
 [delivery/status.md](delivery/status.md).
 
 ## What is new since v1.1.0

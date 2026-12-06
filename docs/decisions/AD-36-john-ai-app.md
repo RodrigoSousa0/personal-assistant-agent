@@ -11,8 +11,8 @@
   2. Stack: **React 19 + Tailwind + KokonutUI** (the full Hyaline stack).
   3. Approvals: **in the app, with a one-use code**.
 - **Background:** the teachers asked for "a better interface that shows more info like the stored
-  memory, tasks etc. like a dashboard" ([deep review](../delivery/deep-review-2026-11-18.md),
-  [proposals](../delivery/teacher-feedback-proposals-2026-11-18.md) section 1). Hyaline v4 (Rodrigo's
+  memory, tasks etc. like a dashboard" ([deep review](../delivery/archive/deep-review-2026-11-18.md),
+  [proposals](../delivery/archive/teacher-feedback-proposals-2026-11-18.md) section 1). Hyaline v4 (Rodrigo's
   design system, BigBrain `60-reference/hyaline-design-system.md`) has an Assistant group drawn from
   this project's notes.
 - **Amends:**

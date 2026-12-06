@@ -1,6 +1,6 @@
 # Learned workflows for every action: Hermes and the research (18 November 2026)
 
-Research behind [AD-35](../decisions/AD-35-learned-workflows-for-every-action.md). Rodrigo asked on
+Research behind [AD-35](../../decisions/AD-35-learned-workflows-for-every-action.md). Rodrigo asked on
 18 November 2026 for learned workflows that cover every kind of action, not only websites, and
 for a comparison with Hermes Agent. This note says what Hermes does, what the papers measured, and
 what John takes from each.

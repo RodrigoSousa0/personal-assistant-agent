@@ -11,7 +11,7 @@
 
 | Field | Value |
 |---|---|
-| Package / tasks | Fixes to D4.3 and D3.5 (obligation service, owner decisions), D4.1 and D4.14 (triage link commands), D4.12 owner tasks, D4.20 held chat edits; erasure under FR-32. Findings F1, F5 and F6 of [deep-review-2026-11-18.md](../delivery/deep-review-2026-11-18.md); audit items #4 and #16 of [audit-2026-11-09.md](../delivery/archive/audit-2026-11-09.md) |
+| Package / tasks | Fixes to D4.3 and D3.5 (obligation service, owner decisions), D4.1 and D4.14 (triage link commands), D4.12 owner tasks, D4.20 held chat edits; erasure under FR-32. Findings F1, F5 and F6 of [deep-review-2026-11-18.md](../delivery/archive/deep-review-2026-11-18.md); audit items #4 and #16 of [audit-2026-11-09.md](../delivery/archive/audit-2026-11-09.md) |
 | Human owner / reviewer | Rodrigo; three-layer review (blind, edge, acceptance) plus security review (erasure triggers) |
 | Base commit | `2c8dc9d` (`integration/v1.2-memory`), plus the orchestrator commit below |
 | Branch | `slice/dr1a-ledger-integrity`, cut from `integration/v1.2-memory` and merged back into it |
@@ -201,7 +201,7 @@ before/after rows (title, state, reminder job state, action state and `redacted`
   that the task text then outlives the erased chat? This brief assumes yes, following the docstring
   at `service.py:614-616`.
 - F4: one revision counter for evidence and material change. It needs Rodrigo's decision 1 in
-  [teacher-feedback-proposals-2026-11-18.md](../delivery/teacher-feedback-proposals-2026-11-18.md),
+  [teacher-feedback-proposals-2026-11-18.md](../delivery/archive/teacher-feedback-proposals-2026-11-18.md),
   section 8.
 - Audit #5: undated tasks share one creation key, so with sticky closure an undated new commitment
   with an old key stays unchanged. The title fingerprint is a separate fix.

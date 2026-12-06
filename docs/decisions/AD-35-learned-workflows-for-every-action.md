@@ -24,7 +24,7 @@
   - The AGENTS.md rule "skills never add tools", reworded in section 10.
   - H-3 keeps its wording: still no jobs and no schedules.
 - **Evidence:**
-  - [Research note, 18 Nov 2026](../delivery/learned-workflows-research-2026-11-18.md): Hermes
+  - [Research note, 18 Nov 2026](../delivery/archive/learned-workflows-research-2026-11-18.md): Hermes
     Agent v0.23.2 and the papers on learned procedures.
   - The plan review of the same day, summarised in section 8.
 

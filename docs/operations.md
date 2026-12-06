@@ -800,7 +800,7 @@ john run --owner <owner>
   of the paired account (`WhatsAppBridgeSupplier`, `src/pa/app.py`), and the bridge has a text
   mode (`BridgeMode.TEXT`) behind the storage gate. The slot reports `not ready` until
   `john whatsapp pair` has written a session. A first live sync on a paired account is still an
-  owner-run step that has not been done ([release-v1.md](release-v1.md)).
+  owner-run step that has not been done ([release-v1.md](archive/release-v1.md)).
 - **`/status` runtime line.** The reply has a `Runtime:` line after the header. It reads
   `<database>.run-status.json` and probes the instance lock: `Runtime: running` (with `, N
   failing` and up to two `! <component>: ...` health lines, the rest counted) while the lock is held,
@@ -2322,7 +2322,7 @@ Each item below names the finding it fixes and the test that proves it.
 - **Limits.** Triage slots need the owner's entity (`john setup`); a bridge that stores no message
   text (the live WhatsApp bridge today) still feeds nothing (finding 3, a separate slice). Round
   trips are not searched. The place table is small. Notes ride along only when the 3 KB read has
-  room. Two follow-ups are recorded in `docs/delivery/todo.md`: the one-non-urgent-notice-per-day
+  room. Two follow-ups are recorded in `docs/delivery/archive/todo.md`: the one-non-urgent-notice-per-day
   rule across templates, and the chat offers tool (finding 8).
 
 ## Telegram transport hardening (D11.3a)
