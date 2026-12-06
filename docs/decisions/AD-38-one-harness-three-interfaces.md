@@ -211,7 +211,8 @@ owner).** Each is written out in the contract's "AD-38 additions"; one line each
 **Re-check of the security fixes (25 Nov 2026, accepted by the integration owner).** One line
 each; written out in the contract:
 
-- **N1.** A turn asked from a `lan` session records its origin and runs with every write tool
+- **N1.** (Amended by AD-39: a write signed by a paired device acts as a loopback write, and an
+  unsigned network write is refused before any route.) A turn asked from a `lan` session records its origin and runs with every write tool
   answering "unavailable here", whatever its taint (clean owner turns otherwise write the calendar
   directly, AD-30 5.2, and edit tasks and notes without a hold, D4.20). The owner-facts pass and
   the skill learner skip `lan` turns. A chat-route row and H1a test items cover it.

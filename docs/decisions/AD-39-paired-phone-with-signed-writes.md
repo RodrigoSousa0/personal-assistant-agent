@@ -26,8 +26,10 @@ can be proved to come from the paired device even on plain HTTP.
 1. **Pairing (loopback only).** In the desktop app, "Pair a phone" starts the network listener on
    the PC's private address (RFC 1918 only, never a public one) and shows a QR code for
    `http://<lan-address>:<port>/pair#c=<code>&s=<secret>`. `code` (one-use, five minutes) and
-   `secret` (32 random bytes) are made by the server; five failed attempts lock pairing for an
-   hour.
+   `secret` (32 random bytes) are made by the server. Five misses against a live code burn that
+   code; misses with no live code count for nothing, and there is no longer lock: guessing cannot
+   succeed without the secret, and an hour's lock would only let anyone on the Wi-Fi keep the
+   owner from pairing (security review, 5 Dec).
 2. **The key never crosses the network.** Browsers do not send the fragment after `#`. The phone
    reads `c` and `s` from it, derives `key = HMAC-SHA256(s, "john-device-key-v1")`, and sends
    only `{code, label, proof}` where `proof = HMAC-SHA256(key, "pair:" + code)`. The server, which
@@ -60,6 +62,13 @@ can be proved to come from the paired device even on plain HTTP.
 
 ## Known limits
 
+- `POST /api/v1/pair` is the one unsigned write that reaches a route: it needs the QR secret's
+  proof instead of a signature.
+- The QR link holds the secret the key is derived from: a screenshot or a scanner's history of it,
+  together with the device token, can sign. Keep the five-minute window, and revoke the phone if
+  the link was shared.
+- An attacker who can tamper with the home network (not only listen) could serve the phone a
+  changed app over plain HTTP and so learn the key; the app says to pair only on a trusted network.
 - Plain HTTP: reads on the home network can be read by anyone on the same Wi-Fi; writes cannot be
   forged or replayed. A pinned certificate is a later step.
 - A phone that is lost or whose storage is copied can sign until it is revoked from the Devices

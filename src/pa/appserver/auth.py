@@ -171,7 +171,7 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
     # APP-4 (AD-39): paired phones.
     "signature": ("permission_denied", "This phone is not paired. Pair it again.", None),
     "pair_failed": ("permission_denied", "That pairing did not work. Scan a new code.", None),
-    "pair_locked": ("rate_limited", "Pairing is locked for an hour after five tries.", None),
+    "devices_full": ("invalid_input", "Too many devices are paired: revoke one first.", None),
     "no_lan": ("source_unavailable", "This computer has no home-network address.", None),
     "lan_down": ("source_unavailable", "John could not listen on the home network.", None),
 }

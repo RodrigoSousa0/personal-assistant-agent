@@ -248,7 +248,7 @@ KINDS = [
     # APP-4 (AD-39): paired phones.
     "signature",
     "pair_failed",
-    "pair_locked",
+    "devices_full",
     "no_lan",
     "lan_down",
 ]

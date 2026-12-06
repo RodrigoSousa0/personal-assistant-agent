@@ -241,15 +241,20 @@ def test_a_spent_or_expired_code_does_not_pair_over_http(prig: PRig) -> None:
     assert len(prig.devices) == 1
 
 
-def test_five_failed_pairings_lock_pairing_over_http(prig: PRig) -> None:
-    code, _ = prig.start()
+def test_five_misses_burn_the_live_code_and_never_lock_the_owner_out(prig: PRig) -> None:
+    """Guessing cannot succeed without the QR secret, so misses only burn the live code: someone
+    on the Wi-Fi cannot keep the owner from pairing (security review, 5 Dec)."""
+    prig.pair()  # a paired phone keeps the network listener open
     lan = prig.lan_client()
-    answers = [
-        lan.post("/api/v1/pair", json={"code": code, "label": "X", "proof": "A" * 43}).status_code
-        for _ in range(5)
-    ]
-    assert answers == [401, 401, 401, 401, 429]
-    assert error_reason(prig.desk().post("/api/v1/devices/pairing")) == (429, "rate_limited")
+    miss = {"code": "ZZZ999", "label": "X", "proof": "A" * 43}
+    for _ in range(7):  # misses with no live code count for nothing
+        assert lan.post("/api/v1/pair", json=miss).status_code == 401
+    code, _ = prig.start()
+    miss["code"] = code
+    answers = [lan.post("/api/v1/pair", json=miss).status_code for _ in range(5)]
+    assert answers == [401] * 5
+    assert prig.desk().post("/api/v1/devices/pairing").status_code == 200  # a new code at once
+    prig.pair()
 
 
 def test_pairing_refuses_when_this_pc_has_no_private_address(prig: PRig) -> None:

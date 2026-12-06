@@ -60,7 +60,6 @@ _LOG = logging.getLogger(__name__)
 KEY_LABEL = b"john-device-key-v1"
 PAIR_TTL = timedelta(minutes=5)
 PAIR_LOCK_AFTER = 5
-PAIR_LOCK_FOR = timedelta(hours=1)
 SIGN_SKEW = timedelta(seconds=120)
 NONCE_TTL = timedelta(minutes=10)
 # 20 POSTs a minute per session (S8) for ten minutes is 200: a full set is refused, never evicted.
@@ -190,7 +189,6 @@ class Devices:
     _nonces: dict[str, dict[str, datetime]] = field(default_factory=dict)
     _pairing: _Pairing | None = None
     _failures: int = 0
-    _locked_until: datetime | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def __post_init__(self) -> None:
@@ -258,28 +256,27 @@ class Devices:
     def revoke(self, device_id: str) -> bool:
         """Forget the device at once: its token hash, key and nonces. False when unknown."""
         with self._lock:
-            if self._devices.pop(device_id, None) is None:
+            if device_id not in self._devices:
                 return False
-            self._keys.pop(device_id, None)
-            self._nonces.pop(device_id, None)
-            self._save()  # the token hash is gone first: the device can no longer sign in
+            # The key goes first: if the save below fails, the device may still read after a
+            # restart, but it can never sign again.
             try:
                 self.secrets.delete(KEY_PREFIX + device_id)
             except PaError:
                 _LOG.warning("a revoked device's key could not be deleted from the keyring")
+            self._keys.pop(device_id, None)
+            self._nonces.pop(device_id, None)
+            del self._devices[device_id]
+            self._save()
             return True
 
     # --- pairing ---
 
-    def locked(self) -> bool:
-        now = self.clock.now()
-        return self._locked_until is not None and now < self._locked_until
-
     def start_pairing(self) -> tuple[str, str, datetime] | None:
-        """A new code and secret (base64url), replacing any live one; None while locked or when
-        the list is full."""
+        """A new code and secret (base64url), replacing any live one; None when the list is
+        full."""
         with self._lock:
-            if self.locked() or len(self._devices) >= MAX_DEVICES:
+            if len(self._devices) >= MAX_DEVICES:
                 return None
             pairing = _Pairing(new_code(), secrets.token_bytes(32), self.clock.now() + PAIR_TTL)
             self._pairing = pairing
@@ -291,11 +288,9 @@ class Devices:
 
     def pair(self, code: object, label: object, proof: object) -> tuple[str, str] | None:
         """`(device ID, token)` for the live code and a proof made with its secret; None for
-        anything else, which counts toward the lock."""
+        anything else, which counts against the live code (five misses burn it)."""
         with self._lock:
             now = self.clock.now()
-            if self.locked():
-                return None
             pairing = self._pairing
             given = b64url_bytes(proof, 32)
             good = (
@@ -309,12 +304,15 @@ class Devices:
                 and len(self._devices) < MAX_DEVICES
             )
             if not good or pairing is None or not isinstance(label, str):
-                self._failures += 1
-                if self._failures >= PAIR_LOCK_AFTER:
-                    self._locked_until = now + PAIR_LOCK_FOR
-                    self._failures = 0
-                    self._pairing = None
-                    log_activity("app", "pairing_locked")
+                # Misses count only against a live code, and the limit burns that code alone:
+                # guessing cannot succeed without the QR secret, so a longer lock would only let
+                # anyone on the Wi-Fi keep the owner from pairing.
+                if pairing is not None and now < pairing.expires:
+                    self._failures += 1
+                    if self._failures >= PAIR_LOCK_AFTER:
+                        self._failures = 0
+                        self._pairing = None
+                        log_activity("app", "pairing_code_burned")
                 return None
             self._pairing = None  # one use, and the secret is forgotten
             self._failures = 0
@@ -451,7 +449,7 @@ def device_routes(
             return error_response(403, "lan_read_only")
         started = await blocking(devices.start_pairing)
         if started is None:
-            return error_response(429, "pair_locked")
+            return error_response(409, "devices_full")
         address = lan.open()
         if address is None:
             return error_response(503, "no_lan")
@@ -489,8 +487,7 @@ def device_routes(
             lambda: devices.pair(document.get("code"), document.get("label"), document.get("proof"))
         )
         if paired is None:
-            kind = "pair_locked" if devices.locked() else "pair_failed"
-            return error_response(429 if kind == "pair_locked" else 401, kind)
+            return error_response(401, "pair_failed")
         device_id, token = paired
         # The token leaves the server here, once; only its hash is kept.
         body = {"schema": 1, "device_id": device_id, "token": token}

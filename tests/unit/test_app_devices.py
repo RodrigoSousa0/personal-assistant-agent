@@ -237,22 +237,33 @@ def test_a_label_too_long_or_with_control_characters_is_refused(tmp_path: Path, 
     assert devices.pair(code, label, proof_for(secret, code)) is None
 
 
-def test_five_failures_lock_pairing_for_an_hour(tmp_path: Path) -> None:
-    devices, clock, _ = make(tmp_path)
+def test_five_misses_burn_the_live_code_only(tmp_path: Path) -> None:
+    devices, _, _ = make(tmp_path)
+    for _ in range(PAIR_LOCK_AFTER * 2):  # no live code: misses are not counted
+        assert devices.pair("ZZZ999", "Phone", "A" * 43) is None
     started = devices.start_pairing()
     assert started is not None
     code, secret, _ = started
     for _ in range(PAIR_LOCK_AFTER):
         assert devices.pair(code, "Phone", "A" * 43) is None
-    assert devices.locked()
-    # The live code went with the lock, and the right proof does not get past it.
+    # The burned code no longer pairs, even with the right proof; a new code works at once.
     assert devices.pair(code, "Phone", proof_for(secret, code)) is None
-    assert devices.start_pairing() is None
-    clock.advance(timedelta(minutes=59))
-    assert devices.start_pairing() is None
-    clock.advance(timedelta(minutes=1))
-    assert not devices.locked()
+    assert not devices.pairing_live()
     pair(devices)
+
+
+def test_revoke_deletes_the_key_before_the_list_is_saved(tmp_path: Path) -> None:
+    """A failed save may leave the device listed after a restart, but never able to sign."""
+    devices, _, backend = make(tmp_path)
+    device_id, _, _ = pair(devices)
+
+    def fail() -> None:
+        raise OSError("disk full")
+
+    devices._save = fail  # pyright: ignore[reportPrivateUsage]  # the fault seam
+    with pytest.raises(OSError):
+        devices.revoke(device_id)
+    assert ("personal-assistant-agent", KEY_PREFIX + device_id) not in backend.values
 
 
 def test_revoke_forgets_the_token_hash_and_the_key_at_once(tmp_path: Path) -> None:
