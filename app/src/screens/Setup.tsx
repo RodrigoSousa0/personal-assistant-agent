@@ -284,22 +284,31 @@ function Hub() {
   )
 }
 
+/** A More page that opens on the computer only (Setup, Devices): off it, the way back and where to
+ * do it. */
+export function ComputerOnly({ title }: { title: string }) {
+  const { t } = useI18n()
+  return (
+    <>
+      <a href={hrefFor("more")} className="hy-btn hy-btn--ghost -ml-2 min-h-12 w-fit px-2 md:min-h-10">
+        <ArrowLeft aria-hidden="true" />
+        {t("more")}
+      </a>
+      <PageTitle>{title}</PageTitle>
+      <p className="hy-banner max-w-3xl" role="status">
+        <Wrench aria-hidden="true" />
+        <span className="hy-banner__body">{t("setupDesktopOnly")}</span>
+      </p>
+    </>
+  )
+}
+
 /** More → Setup and its screens. Off the computer it only says where to do it. */
 export function SetupScreen() {
   const { t } = useI18n()
   const { part } = useRoute()
   const loopback = useApp().me.data?.origin === "loopback"
-  if (!loopback) {
-    return (
-      <>
-        <PageTitle>{t("setupTitle")}</PageTitle>
-        <p className="hy-banner max-w-3xl" role="status">
-          <Wrench aria-hidden="true" />
-          <span className="hy-banner__body">{t("setupDesktopOnly")}</span>
-        </p>
-      </>
-    )
-  }
+  if (!loopback) return <ComputerOnly title={t("setupTitle")} />
   const Part = part && Object.hasOwn(screens, part) ? screens[part as Part] : null
   return Part ? <Part /> : <Hub />
 }

@@ -340,7 +340,7 @@ export function buildSeed(now: number, base: SeedBase): Seed {
       note("n12", "profile", "Allergic to penicillin", "owner", 40, null),
       note("n13", "note", "Lotte lent the drill on the 2nd", "derived", 12, 5, [from(MY_WA, 12), from(THEIR_WA, 12, 16)]),
       note("n14", "note", "Football training is on Wednesdays at 19:30", "owner", 26, 0, [from(TG, 26)], 8),
-      note("n15", "note", "The landlord prefers calls after 17:00", "derived", 21, 21, [from(THEIR_MAIL, 21)]),
+      note("n15", "note", "The landlord prefers calls after 17:00", "derived", 21, 20, [from(THEIR_MAIL, 21)]),
       note("n16", "note", "Bike lock code is kept in the password manager, not here", "owner", 19, 9),
       note("n17", "profile", "Prefers the window seat on trains", "derived", 15, 3, [from(TG, 15)]),
       note("n18", "note", "Noor lives near Amsterdam Centraal", "derived", 3, null, [from(THEIR_WA, 3)]),
@@ -367,7 +367,7 @@ export function buildSeed(now: number, base: SeedBase): Seed {
     digest: [
       ...base.memory.digest,
       line("d4", "person", "Noor is a friend from the reading group", 9, from(THEIR_WA, 9), { relation: "friend" }),
-      line("d5", "person", "Lotte is the neighbour on the second floor", 12, from(MY_WA, 12), { relation: "neighbour" }),
+      line("d5", "person", "Sam is the neighbour on the second floor", 12, from(MY_WA, 12), { relation: "neighbour" }),
       line("d6", "person", "Jonas is the flatmate", 29, from(MY_WA, 29), { relation: "friend" }),
       line("d7", "person", "Inês is a cousin in Porto", 30, from(THEIR_WA, 30), { relation: "family" }),
       line("d8", "plan", "Reading group meets at the library", 2, from(THEIR_WA, 2), { when: "Thursday 19:00", with_whom: "Noor" }),

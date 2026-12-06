@@ -18,6 +18,7 @@ export function CodeInput(props: {
    * the code is gone and focus would otherwise fall back to the page. */
   focusKey?: string
   describedBy?: string
+  invalid?: boolean
 }) {
   const id = useId()
   const ref = useRef<HTMLInputElement | null>(null)
@@ -39,6 +40,7 @@ export function CodeInput(props: {
         autoCorrect="off"
         spellCheck={false}
         aria-describedby={props.describedBy}
+        aria-invalid={props.invalid || undefined}
         className="jc-code-field jc-code"
         onChange={(event) => props.onChange(event.target.value.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, LENGTH))}
       />
@@ -85,6 +87,7 @@ export function CodeStep(props: {
   disabled: boolean
   busy: boolean
   describedBy?: string
+  invalid?: boolean
 }) {
   const { t } = useI18n()
   return (
@@ -102,6 +105,7 @@ export function CodeStep(props: {
             onChange={props.onTyped}
             label={t("codeTypeIt")}
             describedBy={props.describedBy}
+            invalid={props.invalid}
             focusKey={`${props.issued.code}|${props.issued.expires_at}`}
           />
         </>

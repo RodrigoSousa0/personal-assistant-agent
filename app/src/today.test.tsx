@@ -325,13 +325,13 @@ describe("sections the server cut", () => {
 })
 
 describe("one vocabulary and one list of the day (UX-A)", () => {
-  test("a suggestion says Yes / Not needed and an overdue task Done / Later, with the old words gone", async () => {
+  test("a suggestion says Track this / Not needed and an overdue task Done / Later, with the old words gone", async () => {
     const overdueItem = { text: "Renew the passport", task_id: "obl_card01", action_id: null, at: null }
     mockApi({ ...withFeatures(["commands"]), "/inbox": ok(none), "/today": ok(sectionsOf({ overdue: [overdueItem] })) })
     renderApp("#/today")
     const card = await screen.findByTestId("focus-card")
     expect(card).toHaveAttribute("data-focus", "proposal")
-    expect(within(card).getByRole("button", { name: "Yes" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Track this" })).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Not needed" })).toBeInTheDocument()
     const overdue = (await screen.findByRole("heading", { name: /^Overdue/ })).closest("section") as HTMLElement
     expect(within(overdue).getByRole("button", { name: "Done" })).toBeInTheDocument()

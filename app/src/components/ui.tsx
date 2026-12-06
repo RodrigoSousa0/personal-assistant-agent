@@ -4,7 +4,7 @@ import type { ApiError } from "@/api/client"
 import type { Interface } from "@/api/types"
 import type { Resource } from "@/api/useResource"
 import { phaseKeys } from "@/lib/phases"
-import { useAwayFrom } from "@/lib/reach"
+import { unreachableKey, useAwayFrom } from "@/lib/reach"
 import { useI18n } from "@/i18n"
 import { formatTime } from "@/lib/format"
 import { useCountdown } from "@/lib/useNow"
@@ -222,8 +222,14 @@ export function Sheet(props: { label: string; onClose: () => void; children: Rea
   useEffect(() => {
     const opener = document.activeElement
     panel.current?.focus()
+    // The page behind a modal sheet does not scroll (a phone would scroll it under the finger).
+    const overflow = document.body.style.overflow
+    document.body.style.overflow = "hidden"
     return () => {
+      document.body.style.overflow = overflow
+      // The row that opened it may have left with the decision: focus then goes to the page.
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
+      else document.getElementById("main")?.focus()
     }
   }, [])
   return (
@@ -261,7 +267,7 @@ export function Sheet(props: { label: string; onClose: () => void; children: Rea
       >
         <div className="jc-sheet__head">
           <p className="hy-label">{props.label}</p>
-          <IconButton label={t("closeSheet")} icon={X} onClick={onClose} shortcut="Esc" align="end" />
+          <IconButton label={t("closeSheet")} icon={X} onClick={onClose} shortcut="Esc" align="end" size="size-11 md:size-9" />
         </div>
         <div className="jc-sheet__body">{props.children}</div>
       </aside>
@@ -328,7 +334,7 @@ export function ErrorState({ error, retry }: { error: ApiError | null; retry: ()
       </span>
       <div className="hy-stack max-w-[60ch] gap-1">
         <h2 className="hy-title">{missing ? t("notFoundTitle") : t("errorTitle")}</h2>
-        <p className="hy-secondary">{missing ? t("notFoundBody") : t("errorBody")}</p>
+        <p className="hy-secondary">{missing ? t("notFoundBody") : t(unreachableKey(error))}</p>
       </div>
       {missing ? null : (
         <div className="hy-row">

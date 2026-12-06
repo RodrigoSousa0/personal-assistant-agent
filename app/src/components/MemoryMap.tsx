@@ -1,14 +1,15 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import type { Memory, MemoryDigest, MemoryFact, MemoryNote } from "@/api/types"
 import { useI18n, type T } from "@/i18n"
-import { digestKindLabel, predicateLabel, relationLabel, skillName } from "@/lib/labels"
+import { digestKindLabel, factTitle, relationLabel, skillName, sourceLabel } from "@/lib/labels"
 
 // The memory map: a deterministic radial layout in SVG, built only from what `/memory` returns.
 // Every item John keeps is a point on the outer ring, in five groups (about you, things to remember,
 // people and plans, facts, skills). A group is a dashed arc with its name: it is a way of sorting,
 // not a stored link, so it draws no line. Lines are only the relations the store holds: a note to
 // the sources it came from (grouped by their label), a chat line to the relation or person it
-// names, a fact to its subject. Those targets sit on the inner ring, near what links to them.
+// names, a fact to its subject. Those targets sit on the inner ring, near what links to them. A
+// person is one target whether a chat line names them or a fact is about them.
 
 export type MapNodeKind = "note" | "digest" | "fact" | "skill" | "target"
 
@@ -69,7 +70,8 @@ type Leaf = Omit<MapNode, "x" | "y"> & { links: { id: string; label: string }[] 
 /** What a leaf links to, from the stored relation only. */
 function noteLeaf(note: MemoryNote, t: T): Leaf {
   const text = note.text ?? t("hidden")
-  const labels = [...new Set(note.sources.map((s) => s.label ?? t("hidden")))]
+  // A source that is gone has no date and one shared phrase: it is not a place to link notes to.
+  const labels = [...new Set(note.sources.filter((s) => s.at !== null).map((s) => (s.label === null ? t("hidden") : sourceLabel(t, s.label))))]
   return {
     id: `note-${note.id}`,
     kind: "note",
@@ -85,23 +87,24 @@ function digestLeaf(line: MemoryDigest, t: T): Leaf {
   const text = line.text ?? t("hidden")
   const links: Leaf["links"] = []
   if (line.relation) links.push({ id: `rel:${line.relation}`, label: relationLabel(t, line.relation) })
-  if (line.with_whom) links.push({ id: `who:${line.with_whom}`, label: line.with_whom })
+  if (line.with_whom) links.push({ id: `ent:${line.with_whom}`, label: line.with_whom })
   return { id: `digest-${line.id}`, kind: "digest", label: text, digest: line, text: `${text} ${line.with_whom ?? ""}`, links }
 }
 
-function factLeaf(fact: MemoryFact, t: T): Leaf {
-  const label = `${predicateLabel(t, fact.predicate)}: ${fact.value ?? t("hidden")}`
+function factLeaf(fact: MemoryFact, t: T, day: (value: string) => string): Leaf {
+  const label = factTitle(t, fact, day)
   const subject = fact.subject ?? t("hidden")
-  return { id: `fact-${fact.id}`, kind: "fact", label, fact, text: `${label} ${subject}`, links: [{ id: `subj:${subject}`, label: subject }] }
+  return { id: `fact-${fact.id}`, kind: "fact", label, fact, text: `${label} ${subject}`, links: [{ id: `ent:${subject}`, label: subject }] }
 }
 
-/** The layout, as plain data so a test can pin it: same input, same picture. */
-export function layoutMemory(data: Memory, t: T): { nodes: MapNode[]; edges: MapEdge[]; groups: MapGroup[] } {
+/** The layout, as plain data so a test can pin it: same input, same picture. `day` says a
+ * date-only fact value in words. */
+export function layoutMemory(data: Memory, t: T, day: (value: string) => string = (v) => v): { nodes: MapNode[]; edges: MapEdge[]; groups: MapGroup[] } {
   const sets: { id: string; label: string; leaves: Leaf[] }[] = [
     { id: "about", label: t("aboutYou"), leaves: data.notes.filter((n) => n.kind === "profile").map((n) => noteLeaf(n, t)) },
     { id: "remember", label: t("thingsToRemember"), leaves: data.notes.filter((n) => n.kind !== "profile").map((n) => noteLeaf(n, t)) },
     { id: "digest", label: t("mapDigest"), leaves: data.digest.map((d) => digestLeaf(d, t)) },
-    { id: "facts", label: t("sumFacts"), leaves: data.facts.map((f) => factLeaf(f, t)) },
+    { id: "facts", label: t("sumFacts"), leaves: data.facts.map((f) => factLeaf(f, t, day)) },
     {
       id: "skills",
       label: t("sumSkills"),
@@ -185,19 +188,19 @@ function arc(start: number, end: number, r: number, reverse = false): string {
  * ring order, the arrow keys move along it and Enter or Space selects. Nothing animates but the
  * opacity of links and nodes, which reduced motion turns instant.
  */
-export function MemoryMap(props: { data: Memory; needle: string; selected: string | null; onSelect: (node: MapNode) => void }) {
+export function MemoryMap(props: { data: Memory; needle: string; selected: string | null; onSelect: (node: MapNode) => void; day?: (value: string) => string }) {
   const { t } = useI18n()
-  const { nodes, edges, groups } = useMemo(() => layoutMemory(props.data, t), [props.data, t])
+  const { day } = props
+  const { nodes, edges, groups } = useMemo(() => layoutMemory(props.data, t, day), [props.data, t, day])
   const uid = useId()
   const newest = useMemo(() => new Set(newestNotes(props.data.notes).map((n) => `note-${n.id}`)), [props.data.notes])
   const [hot, setHot] = useState<string | null>(null)
   const refs = useRef(new Map<string, SVGGElement>())
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const lit = hot ?? props.selected
-  // Beyond 16 leaves the outer ring is too dense to label every point: the five newest notes keep
+  // Beyond 12 leaves the outer ring is too dense to label every point: the five newest notes keep
   // their label, and any other leaf shows it when hovered, focused, selected or matched by the search.
   const leafCount = nodes.filter((n) => n.kind !== "target").length
-  const targetCount = nodes.length - leafCount
   const matches = (node: MapNode) => props.needle === "" || node.text.toLowerCase().includes(props.needle)
   const order = nodes.map((n) => n.id)
 
@@ -261,9 +264,10 @@ export function MemoryMap(props: { data: Memory; needle: string; selected: strin
           const anchor = target ? (right ? "end" : "start") : right ? "start" : "end"
           const turn = target ? `rotate(${(angle * 180) / Math.PI + (right ? 0 : 180)} ${lx} ${ly})` : undefined
           const selected = props.selected === node.id
-          // A very crowded inner ring names only the targets that several items share.
+          // The inner ring names the people and relations several items share; a source's long
+          // phrase and the rest show on demand, so neighbouring labels never run into each other.
           const labelled =
-            (target ? targetCount <= 24 || (node.count ?? 0) > 1 : leafCount <= 16 || newest.has(node.id)) ||
+            (target ? (node.count ?? 0) > 1 && !node.id.startsWith("src:") : leafCount <= 12 || newest.has(node.id)) ||
             selected ||
             hot === node.id ||
             (props.needle !== "" && matches(node))

@@ -338,6 +338,13 @@
     font-size: 14px;
   }
 
+  /* iOS zooms into any field under 16px; a phone gets 16px. */
+  @media (max-width: 719px) {
+    .hy-input {
+      font-size: 16px;
+    }
+  }
+
   .hy-input:hover {
     border-color: color-mix(in srgb, var(--ink) 22%, transparent);
   }
@@ -367,6 +374,13 @@
     border: 1px solid var(--line);
     color: var(--ink);
     white-space: nowrap;
+  }
+
+  /* No keyboard shortcuts on a touch screen; a command to type (.jc-code) stays. */
+  @media (hover: none) {
+    .hy-kbd:not(.jc-code) {
+      display: none;
+    }
   }
 
   .hy-badge {
@@ -764,6 +778,20 @@
 
   .jc-clear-tabbar--chat {
     --jc-tabbar-clear: calc(64px + max(12px, env(safe-area-inset-bottom)) + 12px);
+  }
+
+  /* While the owner types in the chat on a phone the keyboard is up: the tab bar steps aside and
+     the thread gets its room. */
+  [data-layout="phone"]:has(.jc-composer textarea:focus) .jc-tabbar {
+    display: none;
+  }
+
+  [data-layout="phone"]:has(.jc-composer textarea:focus) .jc-clear-tabbar--chat {
+    --jc-tabbar-clear: 12px;
+  }
+
+  [data-layout="phone"]:has(.jc-composer textarea:focus) .john-chat-main {
+    height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
 
   .hy-tabbar__item {
@@ -1219,6 +1247,13 @@
     background: var(--jc-stripe, transparent);
   }
 
+  /* Inside a card the stripe stands clear of the card's edge, so a row never reads as running past
+     the border (phone audit). */
+  .john-panel .jc-stripe::before {
+    left: 4px;
+    border-radius: 3px;
+  }
+
   .jc-stripe[data-stripe="approval"] {
     --jc-stripe: var(--warning);
   }
@@ -1470,6 +1505,12 @@
     border-radius: 10px;
     border: 1px solid var(--line);
     background: var(--surface-raised);
+  }
+
+  /* "Could not confirm" and its kin wrap on a phone instead of running out of the card. */
+  .jc-story__act .hy-badge {
+    white-space: normal;
+    height: auto;
   }
 
   .jc-story__act-head {
@@ -1850,8 +1891,16 @@
 
   .jc-decision__head {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     gap: 10px;
+  }
+
+  /* On a phone "Answer by" takes its own line under the title, so the title keeps its width. */
+  @media (max-width: 719.98px) {
+    .jc-decision__head > [data-testid="answer-by"] {
+      flex-basis: 100%;
+    }
   }
 
   .jc-decision__kicker {
@@ -2160,7 +2209,9 @@
     right: 0;
     bottom: 0;
     z-index: calc(var(--z-overlay) + 1);
-    width: min(480px, 100vw);
+    width: min(480px, 100%);
+    /* Under a phone's notch and above its home bar. */
+    padding-top: env(safe-area-inset-top);
     display: flex;
     flex-direction: column;
     background: var(--surface);
@@ -2185,7 +2236,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 18px 20px 28px;
+    padding: 18px 20px calc(28px + env(safe-area-inset-bottom));
   }
 
   @keyframes jc-fade {
