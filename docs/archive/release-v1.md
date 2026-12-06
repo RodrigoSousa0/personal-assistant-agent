@@ -2,7 +2,7 @@
 
 Release notes for the first complete version, 9 November 2026. It is the state of integration
 commit `c048922` plus the documentation commit that adds this page. Dated evidence is in
-[delivery/status.md](delivery/status.md); this page summarises it and never adds to it.
+[delivery/status.md](../delivery/status.md); this page summarises it and never adds to it.
 
 ## What v1 is
 
@@ -13,7 +13,7 @@ local GPU through Ollama; nothing personal leaves the machine except calls to Go
 the linked-device connection. A consequential action waits for your exact approval; there is no
 payment capability and no booking.
 
-Set it up with [setup.md](setup.md) (one-command installer, then `john onboard`). It is complete
+Set it up with [setup.md](../setup.md) (one-command installer, then `john onboard`). It is complete
 and runnable, not perfect: see the limitations below.
 
 ## What works, and on what evidence
@@ -50,7 +50,7 @@ These need an account, a phone or a decision only the owner can give. None of th
 
 ## Known limitations
 
-The long-standing ones are in [limitations.md](limitations.md). New for v1:
+The long-standing ones are in [limitations.md](../limitations.md). New for v1:
 
 - GitHub CI minutes are exhausted for November, so the local gate is the evidence.
 - Ollama 0.40.15 gives intermittent fast `model_unavailable` errors; restarting Ollama clears it.

@@ -3,7 +3,7 @@
 - **Status:** adopted by Rodrigo on 26 October 2026 ("research how to implement the RAG with the
   learned workflows the best, update the plan and start"). It refines
   [AD-25](AD-25-learned-workflows.md) and the RAG proposal in the
-  [plan review](../delivery/plan-review-2026-10-26.md), sections 2–4 and 9–10.
+  [plan review](../delivery/archive/plan-review-2026-10-26.md), sections 2–4 and 9–10.
 - **Implements:** backlog items D4.8, D4.9, D5.6a–c and D5.7 (decision-sourced entries in
   `docs/delivery/traceability.toml`).
 

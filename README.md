@@ -12,8 +12,8 @@ text from your sources, are sent to api.anthropic.com instead.
 **Status: v2.5.0 (6 December 2026).** Complete and runnable, not perfect. What is new since
 v2.0.0 (the paired phone, the app doing what the command line does, hold to approve, and the
 delivery-day fixes) is in [docs/delivery/release-2.5.0.md](docs/delivery/release-2.5.0.md);
-older notes are in [docs/release-v2.md](docs/release-v2.md), [docs/release-v1.1.md](docs/release-v1.1.md)
-and [docs/release-v1.md](docs/release-v1.md); the dated evidence is in
+older notes are in [docs/release-v2.md](docs/release-v2.md), [docs/archive/release-v1.1.md](docs/archive/release-v1.1.md)
+and [docs/archive/release-v1.md](docs/archive/release-v1.md); the dated evidence is in
 [docs/delivery/status.md](docs/delivery/status.md).
 
 ## The app
@@ -36,7 +36,7 @@ with the same checks.
 daily commands have buttons, and setup, secrets and sources are set up from the app on this
 computer. A few things stay in the CLI on purpose: `uninstall`, `backup restore`, `recovery
 release`, `run`, `sync --now` and the developer tools (`probe`, `eval`, `fixture`). The app's About
-screen names them. This is being built; the CLI remains complete on its own.
+screen names them. The CLI remains complete on its own.
 
 **Your phone** ([AD-39](docs/decisions/AD-39-paired-phone-with-signed-writes.md)). Pair a phone by
 QR code on your home Wi-Fi from More, then Devices. The network listener runs only while a phone is
@@ -76,7 +76,7 @@ of you**, and around the guarantees that job needs:
 - **Learning that cannot escalate.** Workflows are learned from turns you confirmed, by code, never
   written by the model, and a workflow that changes things switches on only with your code.
 
-A longer comparison is in [docs/delivery/hermes-openclaw-comparison.md](docs/delivery/hermes-openclaw-comparison.md).
+A longer comparison is in [docs/delivery/archive/hermes-openclaw-comparison.md](docs/delivery/archive/hermes-openclaw-comparison.md).
 
 <!-- developer:start -->
 ## For a reviewer: the project in ten minutes
@@ -140,14 +140,15 @@ the study deadline stays honestly open. The walk-through is in [docs/demo.md](do
   0 errors, p95 2.6 s, fully on the GPU.
 - Real-model chat cases on the laptop (8 November): 20 of 21 in each of three runs.
 - The offline suite collects 17,325 tests (6 December; the 46 real-model tests and the 5,000-seed
-  `slow` simulation are left out by default), the app has 502 more (vitest). The offline suite
+  `slow` simulation are left out by default), the app has 573 more (vitest). The offline suite
   takes about an hour on the laptop; the fast part
   (`tests/unit tests/policy tests/contract tests/recovery`) takes about seven minutes.
 
 **What is not claimed.** Fixture replays are not live evidence. The controlled experiment
 (harness, verifiers, metrics) exists as code with development cases only: no pilot or final run.
-The steps only an owner can run (WhatsApp pairing, a live calendar write, live web search) are
-listed as open in [docs/release-v1.md](docs/release-v1.md).
+The steps only an owner can run on real accounts (WhatsApp pairing, a live calendar write, the
+flagship on real sources) are listed in [docs/delivery/release-2.5.0.md](docs/delivery/release-2.5.0.md)
+and checked by [docs/delivery/final-acceptance.md](docs/delivery/final-acceptance.md).
 
 **Decisions worth asking about:**
 

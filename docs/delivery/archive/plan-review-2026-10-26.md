@@ -291,7 +291,7 @@ provider (option A), not general web RAG.
 
 Rodrigo adopted option D, alongside B, and asked for it to be improved and made more efficient.
 It is written up as decision **AD-25** in
-[`docs/decisions/AD-25-learned-workflows.md`](../decisions/AD-25-learned-workflows.md) and as
+[`docs/decisions/AD-25-learned-workflows.md`](../../decisions/AD-25-learned-workflows.md) and as
 backlog item **D5.6**, to be built after the foundation and the D4 RAG upgrade.
 
 Each change below improves on the first version of D:

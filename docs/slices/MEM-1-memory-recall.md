@@ -4,7 +4,7 @@
 
 | Field | Value |
 |---|---|
-| Package / tasks | Teacher notes "the project is too simple" and "show the stored memory". Deep review 18 Nov ([deep-review-2026-11-18.md](../delivery/deep-review-2026-11-18.md)) section 4.4: F27 (memory lanes off in the default profile), F25 (a failed or empty search reported as "none matched (complete)"), and the digest part of F28 (least recently used). F26 and the `search(history)` scope are follow-ups. Rules: [AD-30](../decisions/AD-30-john-ai-chat-agent.md) sections 4 and 11.1, [AD-31](../decisions/AD-31-whatsapp-process-then-forget.md) section 4. Builds on D4.11 (conversation log), D3.21 (chat digest) and D4.19a (note touch) |
+| Package / tasks | Teacher notes "the project is too simple" and "show the stored memory". Deep review 18 Nov ([deep-review-2026-11-18.md](../delivery/archive/deep-review-2026-11-18.md)) section 4.4: F27 (memory lanes off in the default profile), F25 (a failed or empty search reported as "none matched (complete)"), and the digest part of F28 (least recently used). F26 and the `search(history)` scope are follow-ups. Rules: [AD-30](../decisions/AD-30-john-ai-chat-agent.md) sections 4 and 11.1, [AD-31](../decisions/AD-31-whatsapp-process-then-forget.md) section 4. Builds on D4.11 (conversation log), D3.21 (chat digest) and D4.19a (note touch) |
 | Human owner / reviewer | Rodrigo; three-layer review (blind, edge, acceptance) plus security review (retrieval, taint, erasure, prompt) |
 | Base commit | Effective base `1d6a961` (`integration/teacher-improvements`, which contains DR1a and DR1c). This brief branch merged that tip before the readiness amendments |
 | Branch | `slice/mem1-memory-recall` |

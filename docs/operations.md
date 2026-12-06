@@ -800,7 +800,7 @@ john run --owner <owner>
   of the paired account (`WhatsAppBridgeSupplier`, `src/pa/app.py`), and the bridge has a text
   mode (`BridgeMode.TEXT`) behind the storage gate. The slot reports `not ready` until
   `john whatsapp pair` has written a session. A first live sync on a paired account is still an
-  owner-run step that has not been done ([release-v1.md](release-v1.md)).
+  owner-run step that has not been done ([release-v1.md](archive/release-v1.md)).
 - **`/status` runtime line.** The reply has a `Runtime:` line after the header. It reads
   `<database>.run-status.json` and probes the instance lock: `Runtime: running` (with `, N
   failing` and up to two `! <component>: ...` health lines, the rest counted) while the lock is held,
@@ -2322,7 +2322,7 @@ Each item below names the finding it fixes and the test that proves it.
 - **Limits.** Triage slots need the owner's entity (`john setup`); a bridge that stores no message
   text (the live WhatsApp bridge today) still feeds nothing (finding 3, a separate slice). Round
   trips are not searched. The place table is small. Notes ride along only when the 3 KB read has
-  room. Two follow-ups are recorded in `docs/delivery/todo.md`: the one-non-urgent-notice-per-day
+  room. Two follow-ups are recorded in `docs/delivery/archive/todo.md`: the one-non-urgent-notice-per-day
   rule across templates, and the chat offers tool (finding 8).
 
 ## Telegram transport hardening (D11.3a)
@@ -3190,7 +3190,10 @@ The few problems an owner meets first, each with its one next step. Longer table
 read-only JSON API under `/api/v1` (contract: `docs/slices/APP-api-v1.md`). It runs in the supervisor's
 process, so it reads the same store; it calls no model and writes nothing except its own session.
 
-- **The port.** Loopback only: another device on the Wi-Fi is refused by the bind itself. If the port
+- **The port.** Loopback only: another device on the Wi-Fi is refused by the bind itself. The one
+  exception is a paired phone (AD-39): while a phone is paired or a pairing code is waiting, John AI
+  also listens on the computer's private home-network address, and every change from the phone is
+  signed (owner steps in `docs/setup.md`, "Your phone, on your home Wi-Fi"). If the port
   is taken, `john status` shows `app: port 8765 in use` and the other loops keep running; pick another
   port with `PA_APP_PORT` and restart. A stop (Ctrl-C, SIGTERM, Ctrl-Break) closes it within the
   shutdown grace.

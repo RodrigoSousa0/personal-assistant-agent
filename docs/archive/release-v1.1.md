@@ -2,9 +2,9 @@
 
 Release notes for the second checkpoint, 16 November 2026. It is everything on `main` after
 v1.0.0 (9 November) plus the work of 15 and 16 November. Dated evidence is in
-[delivery/status.md](delivery/status.md); this page summarises it and never adds to it. What v1 is,
+[delivery/status.md](../delivery/status.md); this page summarises it and never adds to it. What v1 is,
 and its long-standing limitations, are in [release-v1.md](release-v1.md) and
-[limitations.md](limitations.md).
+[limitations.md](../limitations.md).
 
 ## What is new since v1.0.0
 
@@ -14,8 +14,8 @@ and its long-standing limitations, are in [release-v1.md](release-v1.md) and
   `claude-haiku-5-5`. The prompts, which hold text from your sources, then go to
   `api.anthropic.com`; setup shows exactly what is sent before it asks. There is no fallback in
   either direction. Decision and limits:
-  [decisions/AD-34-opt-in-hosted-inference.md](decisions/AD-34-opt-in-hosted-inference.md);
-  guide: [setup.md](setup.md), section 4.1.
+  [decisions/AD-34-opt-in-hosted-inference.md](../decisions/AD-34-opt-in-hosted-inference.md);
+  guide: [setup.md](../setup.md), section 4.1.
   - One endpoint, checked on the final request; redirects, proxies, streaming, thinking and
     retries off; text only. The key lives in the Windows Credential Manager and nowhere else.
   - The same 6,144-token input cap and episode budget as the local model, a daily call cap and
@@ -46,7 +46,7 @@ and its long-standing limitations, are in [release-v1.md](release-v1.md) and
 ## What works, and on what evidence
 
 - **Offline evidence.** The gate on the release commit is in
-  [delivery/status.md](delivery/status.md), section "v1.1.0". It ran on Rodrigo's Windows
+  [delivery/status.md](../delivery/status.md), section "v1.1.0". It ran on Rodrigo's Windows
   laptop; hosted CI was not available.
 - **Not run on a real model.** Nothing new in this version was run against the local GPU model or
   against the real Claude API. The hosted provider is proven on a scripted transport only: the
@@ -76,4 +76,4 @@ and, new:
 - A new API key is picked up without a restart only when none was stored; a replaced key needs
   `john run` to be restarted.
 - The upgrade from v1.0.0 is one-way (migration 035): back up first
-  ([operations.md](operations.md), "Backup, restore and the deletion manifest").
+  ([operations.md](../operations.md), "Backup, restore and the deletion manifest").

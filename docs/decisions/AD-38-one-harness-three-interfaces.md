@@ -17,7 +17,7 @@
      important that this project has something that separates it from hermes and other agentic
      frameworks and it should have something better than hermes."
 - **Background:** the Hermes comparison of 18 November
-  ([hermes-comparison-2026-11-18.md](../delivery/hermes-comparison-2026-11-18.md), sections 3.8,
+  ([hermes-comparison-2026-11-18.md](../delivery/archive/hermes-comparison-2026-11-18.md), sections 3.8,
   3.9 and 5), the proposals of the same day (sections 1.4 and 4), AD-36 (the app) and its handoff
   note `docs/slices/APP-handoff.md` on `integration/john-app`.
 - **Amends:** AD-36 section 4 (chat and approvals), the APP-handoff "Chat in the app" and

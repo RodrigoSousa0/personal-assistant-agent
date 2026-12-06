@@ -151,7 +151,7 @@ Let `owned(r)` be 037's predicate over a row's `evidence_json`: non-empty, and e
 - Renaming `pa.memory.flags.is_owner_authored` to remove the homonym.
 - Removing the per-erasure JSON scans that remain elsewhere (the "cites the erased event" clauses).
 - Restoring over a live database that is behind the code (DR1c's deferred item).
-- F4 (one revision counter, decision 1 in [teacher-feedback-proposals-2026-11-18.md](../delivery/teacher-feedback-proposals-2026-11-18.md) §8) and the FR-32 intent question recorded in DR1a.
+- F4 (one revision counter, decision 1 in [teacher-feedback-proposals-2026-11-18.md](../delivery/archive/teacher-feedback-proposals-2026-11-18.md) §8) and the FR-32 intent question recorded in DR1a.
 
 ## Implementer report
 

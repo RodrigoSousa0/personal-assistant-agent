@@ -109,8 +109,8 @@ uv run ruff check . ; uv run ruff format --check . ; uv run pyright
 uv run pytest tests/unit tests/policy tests/contract tests/recovery   # the fast suites
 ```
 
-The whole offline suite (`uv run pytest`) has about 16,700 tests and takes about two hours on the
-laptop without parallel workers. Run it before a session, not during one.
+The whole offline suite (`uv run pytest`) has about 17,300 tests and takes about an hour on the
+laptop. Run it before a session, not during one.
 
 | Command | Shows | Report line |
 |---|---|---|

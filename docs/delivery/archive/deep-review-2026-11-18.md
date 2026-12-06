@@ -221,7 +221,7 @@ Every audit item named here was re-checked on `main` and is still open.
 no owner-first lock, F33; 7 catch-up: digest and "was due" done, backoff schedule not), item 11
 superseded by AD-30, item 15 done without raising the 1,500-character cap.
 
-**9 November audit** ([audit-2026-11-09.md](archive/audit-2026-11-09.md), 41 items): the 10 November round
+**9 November audit** ([audit-2026-11-09.md](audit-2026-11-09.md), 41 items): the 10 November round
 fixed findings 1 and 2 and others outside that list (performance, hermeticity, the agenda taint
 rule). Re-checked and still open on `main`: #3 (F8), #4 (F5), #5, #6, #7 (F21), #8 (F3), #9 (F2),
 #11, #13, #14, #15 (F17, F26), #16 (F6), #17, #18, #19, #20, #21 (F9), #27, #28, #29, #30, #31 (F29),

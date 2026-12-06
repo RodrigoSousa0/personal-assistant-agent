@@ -4,7 +4,7 @@
 
 | Field | Value |
 |---|---|
-| Package / tasks | Fixes to D3.7 and D4.17a (new-task notices, owner replies), D4.18 (the model voice of notices), D6.3 (outbox, reconciliation), D6 reminder delivery, D11.3 (Telegram holds). Findings F2, F3, F9 and F10 of [deep-review-2026-11-18.md](../delivery/deep-review-2026-11-18.md); audit items #8, #9 and #21 of [audit-2026-11-09.md](../delivery/archive/audit-2026-11-09.md) |
+| Package / tasks | Fixes to D3.7 and D4.17a (new-task notices, owner replies), D4.18 (the model voice of notices), D6.3 (outbox, reconciliation), D6 reminder delivery, D11.3 (Telegram holds). Findings F2, F3, F9 and F10 of [deep-review-2026-11-18.md](../delivery/archive/deep-review-2026-11-18.md); audit items #8, #9 and #21 of [audit-2026-11-09.md](../delivery/archive/audit-2026-11-09.md) |
 | Human owner / reviewer | Rodrigo; three-layer review (blind, edge, acceptance) plus security review (effects path) |
 | Base commit | `2c8dc9d` (`integration/v1.2-memory`) |
 | Branch | `slice/dr1b-delivery-reliability`, cut from `integration/v1.2-memory` and merged back into it |
@@ -268,7 +268,7 @@ connection drop was not tested, only a fake.
   5. `/status` wording: the existing line now says "being checked" and a second line says "check by hand". `john status` (views.py) still counts all unknown actions as "sent but never confirmed".
   6. Held answers and held command replies have a maximum age of 60 minutes (review fix B4, replacing the 24 h `ASK_HOLD_MAX`): an older reply is cancelled and redacted, an older answer is dropped and its stored action cancelled and redacted, and the health line names the drop. The queue is in memory only, lost on restart, and holds only the stored action's ID (B3).
   7. The held-reply scan covers `owner_reply` only (not the sites proposal template, which carries a one-use code) and ignores replies touched in the last 10 s so it does not race the poller thread that just proposed them.
-  8. `docs/delivery/deep-review-2026-11-18.md` does not exist on this branch; the brief was self-contained, so F2, F3, F9 and F10 were taken from it.
+  8. `docs/delivery/deep-review-2026-11-18.md` (now in `docs/delivery/archive/`) did not exist on this branch; the brief was self-contained, so F2, F3, F9 and F10 were taken from it.
 
 - **Review fixes** (after the first review, same branch):
   - B1: Offline and Stopped are released only by an answered `getMe` probe (`TelegramOwnerChannel.probe_if_due`, single-flight, run in a worker thread; `hold_reason` does no I/O; the caller is `Supervisor._probe_step`, see round 3) or a good poll. A failed probe doubles the window and spends no attempt.

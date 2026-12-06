@@ -3,7 +3,7 @@
 Written by the local orchestrator for a Claude Code **cloud** session started on this
 repository. Paste everything below the line as the first message (orchestrator: Opus;
 implementers and reviewers: Sonnet; lookups: Haiku). This file supersedes
-`docs/agents/cloud-orchestrator-prompt.md` (25 October) for this session.
+`docs/archive/cloud-orchestrator-prompt.md` (25 October) for this session.
 
 ---
 
@@ -147,7 +147,7 @@ orchestrator picks the items that pay off within budget, and implementers port t
 - Each adopted item is its own small change, with a test and attribution.
 - Any new Bot API method (for example `setMyCommands`) is an integration-owner decision: record
   it in the brief and update the pinned-method test.
-- Write the comparison to `docs/delivery/hermes-openclaw-comparison.md`.
+- Write the comparison to `docs/delivery/archive/hermes-openclaw-comparison.md`.
 
 Also, as one small orchestrator slice after #3 merges: the **dense lane in model-facing
 search**. `NextStepService` and `output_gate` use the hybrid `ContextBuilder` when
