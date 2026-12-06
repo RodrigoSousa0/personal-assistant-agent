@@ -49,7 +49,7 @@ describe("untrusted text", () => {
       ...taskDetails.obl_trip01!,
       why: { ...taskDetails.obl_trip01!.why, title: hostile, next_step: quote },
       evidence: [{ source: "WhatsApp, <i>Family</i>", quote, read_at: "2026-11-20T21:14:03Z", dropped: false }],
-      preparation: { at: "2026-11-21T08:03:00Z", text: quote },
+      preparation: { at: "2026-11-21T08:03:00Z", text: quote, options: [] },
     }
     mockApi({ "/tasks/obl_trip01": ok(detail) })
     const { container } = renderApp("#/tasks/obl_trip01")
@@ -86,7 +86,7 @@ describe("minimal replies", () => {
       ...taskDetails.obl_trip01!,
       why: { ...taskDetails.obl_trip01!.why, title: null, next_step: null },
       evidence: taskDetails.obl_trip01!.evidence.map((e) => ({ ...e, quote: null, dropped: false })),
-      preparation: { at: "2026-11-21T08:03:00Z", text: null },
+      preparation: { at: "2026-11-21T08:03:00Z", text: null, options: [] },
     }
     mockApi({ "/tasks": ok(hiddenTasks), "/tasks/obl_trip01": ok(hiddenDetail), "/me": ok({ ...me, minimal_replies: true }) })
 

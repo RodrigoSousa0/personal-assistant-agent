@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowRight, Bell } from "lucide-react"
 import { useEffect, type CSSProperties } from "react"
-import type { Closure, TaskAction, TaskDetail as Detail, TaskTrail } from "@/api/types"
+import type { Closure, FlightOption, TaskAction, TaskDetail as Detail, TaskTrail } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { TaskActions } from "@/components/TaskActions"
 import { TaskChange } from "@/components/TaskChange"
@@ -8,7 +8,7 @@ import { Waiting } from "@/components/Waiting"
 import { Badge, DataView, Details, FollowThrough, Text } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
-import { formatInstant } from "@/lib/format"
+import { formatDay, formatDuration, formatInstant, formatMoney, formatTime } from "@/lib/format"
 import { stateLabel } from "@/lib/labels"
 import { phaseKeys, phasesOn } from "@/lib/phases"
 import { fingerprint, reminderKeys, taskStory, type StoryEntry } from "@/lib/proof"
@@ -108,6 +108,55 @@ function ActionCard({ entry }: { entry: Action }) {
   )
 }
 
+/**
+ * The typed flight options John read, cheapest first, as a list whose rows wrap on a phone. The
+ * values are observed web data: shown as text, never as a link, and nothing here books anything.
+ */
+export function FlightOptions({ options }: { options: FlightOption[] }) {
+  const { t, language, zone } = useI18n()
+  if (options.length === 0) return null
+  return (
+    <div className="hy-stack mt-2 gap-2" data-testid="flight-options">
+      <ul className="divide-y divide-line" aria-label={t("flightOptions")}>
+        {options.map((o, n) => {
+          const sameDay = formatDay(o.arrival_at, zone, language) === formatDay(o.departure_at, zone, language)
+          return (
+            <li key={n} className="hy-stack gap-1 py-2 first:pt-0" data-testid="flight-option">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <p className="john-row__title">
+                  {o.from} <span aria-hidden="true">→</span>
+                  <span className="sr-only"> {t("flightTo")} </span> {o.to}
+                </p>
+                <p className="hy-num text-sm font-semibold text-ink">{formatMoney(o.price.minor, o.price.currency, language)}</p>
+              </div>
+              <p className="hy-meta hy-num">
+                <time dateTime={o.departure_at}>{formatInstant(o.departure_at, zone, language)}</time>
+                {" – "}
+                <time dateTime={o.arrival_at}>
+                  {sameDay ? formatTime(o.arrival_at, zone, language) : formatInstant(o.arrival_at, zone, language)}
+                </time>
+                {" · "}
+                {formatDuration(o.duration_minutes)}
+                {" · "}
+                {o.stops === 0 ? t("flightDirect") : o.stops === 1 ? t("flightOneStop") : t("flightStops", { n: o.stops })}
+              </p>
+              <p className="hy-meta">
+                <Text value={o.provider} /> · <Text value={o.baggage} />
+              </p>
+              {o.availability_uncertain ? (
+                <span className="w-fit max-w-full whitespace-normal">
+                  <Badge tone="warning">{t("flightUncertain")}</Badge>
+                </span>
+              ) : null}
+            </li>
+          )
+        })}
+      </ul>
+      <p className="hy-meta">{t("nothingBooked")}</p>
+    </div>
+  )
+}
+
 /** What a phase's station says when nothing proves it yet: what would. */
 const hints: Key[] = ["phaseHintNoticed", "phaseHintRemembered", "phaseHintPrepared", "phaseHintActed", "phaseHintVerified"]
 
@@ -181,9 +230,13 @@ function Story({ detail }: { detail: Detail }) {
                 ) : null}
                 {i === 2 && detail.preparation ? (
                   <div className="jc-story__act">
-                    <p className="whitespace-pre-line text-sm text-ink">
-                      <Text value={detail.preparation.text} />
-                    </p>
+                    {detail.preparation.text !== null || detail.preparation.options.length === 0 ? (
+                      <p className="whitespace-pre-line text-sm text-ink">
+                        <Text value={detail.preparation.text} />
+                      </p>
+                    ) : null}
+                    {/* Without a next step the options have no other place on the page. */}
+                    {detail.why.next_step === "" ? <FlightOptions options={detail.preparation.options} /> : null}
                   </div>
                 ) : null}
                 {i === 3 && entries.length > 0 ? (
@@ -274,9 +327,13 @@ function Body({ detail }: { detail: Detail }) {
           {detail.preparation ? (
             <div className="col-start-2 hy-stack mt-2 gap-1" data-testid="next-prepared">
               <p className="hy-meta">{t("preparedFound")}</p>
-              <p className="whitespace-pre-line text-sm text-ink">
-                <Text value={detail.preparation.text} />
-              </p>
+              {/* Options alone come with no text: there is nothing hidden to mark then. */}
+              {detail.preparation.text !== null || detail.preparation.options.length === 0 ? (
+                <p className="whitespace-pre-line text-sm text-ink">
+                  <Text value={detail.preparation.text} />
+                </p>
+              ) : null}
+              <FlightOptions options={detail.preparation.options} />
             </div>
           ) : null}
         </section>

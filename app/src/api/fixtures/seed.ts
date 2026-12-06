@@ -174,7 +174,7 @@ export function buildSeed(now: number, base: SeedBase): Seed {
       evidence,
       history,
       reminders: (s.reminders ?? []).map(([days, state]) => ({ at: at(days, 9, 0), state })),
-      preparation: s.prep ? { at: at(-Math.max(0, s.quote[2] - 1), 8, 3), text: s.prep } : null,
+      preparation: s.prep ? { at: at(-Math.max(0, s.quote[2] - 1), 8, 3), text: s.prep, options: [] } : null,
       actions,
     }
   }

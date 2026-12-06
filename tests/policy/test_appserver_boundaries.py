@@ -175,6 +175,7 @@ FORBIDDEN_IMPORTS = (
 ALLOWED = {
     "pa.connectors.whatsapp": "auth.py: `write_private`, the data folder's private-file helper",
     "pa.agents.fact_keys": "views.py: the name of the saved-language key, no model code",
+    "pa.agents.prepared_offers": "views.py: `stored_offers`, a read of stored options, no model",
     "socket": "server.py: binds the one loopback listening socket",
 }
 
@@ -222,6 +223,7 @@ def test_the_package_imports_no_model_provider_shell_browser_or_secret_code() ->
 ALLOWED_PA = {
     "pa.actions.approvals",  # codes.py: the proof types; approve.py: `ApprovalService` only
     "pa.agents.fact_keys",
+    "pa.agents.prepared_offers",  # views.py: `stored_offers`, a read of the stored flight options
     "pa.channel.api_lines",
     "pa.channel.briefing",
     "pa.channel.card_parts",  # setup.py: the fixed and quoted parts of a held setup change's card

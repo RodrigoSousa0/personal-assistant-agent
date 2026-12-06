@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from pa import __version__
 from pa.agents.fact_keys import FactKey
+from pa.agents.prepared_offers import stored_offers
 from pa.appserver.build_info import SOURCE_SHA256
 from pa.channel.briefing import BriefingKind, build_digest, local_midnight
 from pa.channel.commands import clean_line
@@ -46,6 +47,7 @@ from pa.core.ids import EntityId, ObligationId
 from pa.core.models import (
     EntityReference,
     FactQueryResult,
+    FlightOption,
     Money,
     Obligation,
     PreparedProposal,
@@ -85,6 +87,7 @@ MAX_RUNS = 100
 MAX_TITLE = 200
 MAX_QUOTE = 300
 MAX_NOTE = 300
+MAX_OPTIONS = 5  # flight options on a task page, cheapest first
 TASK_STATES = ("proposed", "active", "waiting_user", "waiting_external", "blocked")
 SECTIONS = ("waiting", "due_today", "overdue", "calendar", "stale", "sources")
 # What an action is called in the app: the capability's name never reaches a screen.
@@ -393,7 +396,48 @@ def _evidence(d: ViewDeps, obligation: Obligation, hidden: bool) -> list[dict[st
     return out
 
 
+def _option(o: FlightOption, hidden: bool) -> dict[str, object]:
+    # Observed web data: strings are cleaned, free text is hidden under minimal replies, and the
+    # page URL is never sent (nothing is booked, so no link may look like a booking path).
+    return {
+        "provider": _text(o.provider, 100, hidden),
+        "from": o.departure_airport,
+        "to": o.arrival_airport,
+        "departure_at": _utc_text(o.departure_at),
+        "arrival_at": _utc_text(o.arrival_at),
+        "price": {"minor": o.price.amount_minor, "currency": o.price.currency},
+        "stops": o.stops,
+        "duration_minutes": o.duration_minutes,
+        "baggage": _text(o.baggage, 200, hidden),
+        "fare_conditions": _text(o.fare_conditions, 400, hidden),
+        "observed_at": _utc_text(o.observed_at),
+        "availability_uncertain": o.availability_uncertain,
+    }
+
+
 def _preparation(d: ViewDeps, obligation: Obligation, hidden: bool) -> dict[str, object] | None:
+    """The stored preparation text and typed flight options of exactly this revision. Either may
+    be missing; the options alone are enough to show a preparation."""
+    offers = sorted(
+        stored_offers(d.store, d.ctx, obligation) or (),
+        key=lambda o: (o.price.amount_minor, o.departure_at),
+    )[:MAX_OPTIONS]
+    options = [_option(o, hidden) for o in offers]
+    proposal = _prepared_proposal(d, obligation)
+    if proposal is None:
+        if not offers:
+            return None
+        # Options alone: dated by when they were read.
+        at = max(o.observed_at for o in offers)
+        return {"at": _utc_text(at), "text": None, "options": options}
+    return {
+        "at": _utc_text(proposal.created_at),
+        "text": _text(proposal.request.content, MAX_NOTE * 4, hidden),
+        "options": options,
+    }
+
+
+def _prepared_proposal(d: ViewDeps, obligation: Obligation) -> PreparedProposal | None:
     with d.store.db.reader() as conn:
         row = conn.execute(
             "SELECT payload_json FROM preparations WHERE owner_id = ? AND obligation_id = ?"
@@ -404,13 +448,9 @@ def _preparation(d: ViewDeps, obligation: Obligation, hidden: bool) -> dict[str,
     if row is None:
         return None
     try:
-        proposal = PreparedProposal.model_validate_json(row["payload_json"])
+        return PreparedProposal.model_validate_json(row["payload_json"])
     except ValueError:
         return None
-    return {
-        "at": _utc_text(proposal.created_at),
-        "text": _text(proposal.request.content, MAX_NOTE * 4, hidden),
-    }
 
 
 def _reminders(d: ViewDeps, obligation_id: str) -> list[dict[str, object]]:

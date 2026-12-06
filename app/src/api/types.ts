@@ -142,8 +142,25 @@ export interface TaskDetail {
   evidence: Evidence[]
   history: HistoryEntry[]
   reminders: Reminder[]
-  preparation: { at: string; text: string | null } | null
+  preparation: { at: string; text: string | null; options: FlightOption[] } | null
   actions: TaskAction[]
+}
+
+/** A typed flight option John read (observed web data, cheapest first, at most five). The free
+ * text is null under minimal replies; there is no link, because nothing is booked. */
+export interface FlightOption {
+  provider: string | null
+  from: string
+  to: string
+  departure_at: string
+  arrival_at: string
+  price: { minor: number; currency: string }
+  stops: number
+  duration_minutes: number
+  baggage: string | null
+  fare_conditions: string | null
+  observed_at: string
+  availability_uncertain: boolean
 }
 
 /** Where a memory item came from: the server's code-written label (null under minimal replies)

@@ -44,6 +44,19 @@ export function formatInstant(value: string, zone: string, language: Language): 
   return `${formatDay(value, zone, language)}, ${formatTime(value, zone, language)}`
 }
 
+/** "€112.00" from integer minor units; the currency's own scale decides the divisor (JPY has none). */
+export function formatMoney(minor: number, currency: string, language: Language): string {
+  const format = new Intl.NumberFormat(locale(language), { style: "currency", currency })
+  return format.format(minor / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2))
+}
+
+/** "2 h 50 min", the same in both languages. */
+export function formatDuration(minutes: number): string {
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  return h === 0 ? `${m} min` : m === 0 ? `${h} h` : `${h} h ${m} min`
+}
+
 /** The due line of a task card: "by Thu 24 Dec", "at 14:00", or "date not certain". */
 export function formatDue(
   task: Pick<Task, "due" | "due_is" | "due_uncertain">,
