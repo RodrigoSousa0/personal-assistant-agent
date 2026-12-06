@@ -225,7 +225,7 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
           </h2>
         )}
         <p className="jc-facts">
-          {why.due ? <span className="jc-mono">{why.due}</span> : null}
+          {why.due ? <span className="hy-num">{why.due}</span> : null}
           <span>{stateLabel(t, why.state)}</span>
         </p>
         {/* The signature: how far John has followed this task through, from the data alone. */}

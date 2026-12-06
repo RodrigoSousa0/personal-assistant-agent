@@ -71,7 +71,7 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
           <span className="text-sm font-medium text-ink">{roleName(t, run.role)}</span>
           {outcome ? <Badge tone={tone}>{outcome}</Badge> : null}
         </div>
-        <p className="hy-meta jc-mono">
+        <p className="hy-meta hy-num">
           {[
             ...parts,
             run.provider === null ? null : whereRan(t, run.provider, lan),
@@ -116,7 +116,7 @@ export function ActivityList({ data, compact = false }: { data: Agents; compact?
             {data.roles.map((r) => (
               <li key={r.role} className="contents">
                 <span>{roleName(t, r.role)}</span>
-                <span className="jc-mono text-ink-muted">{r.runs_today}</span>
+                <span className="hy-num text-ink-muted">{r.runs_today}</span>
               </li>
             ))}
           </ul>

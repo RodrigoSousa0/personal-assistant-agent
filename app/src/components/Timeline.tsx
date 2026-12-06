@@ -66,7 +66,7 @@ export function Timeline(props: { date: string; zone: string; marks: Mark[] }) {
           return (
             <span key={hour} className="absolute top-[13px] flex -translate-x-1/2 flex-col items-center" style={{ left: `${place(at) ?? 0}%` }} aria-hidden="true">
               <span className="h-1.5 w-px bg-[var(--line-strong)]" />
-              <span className="hy-meta mt-1 jc-mono">{String(hour).padStart(2, "0")}</span>
+              <span className="hy-meta mt-1 hy-num">{String(hour).padStart(2, "0")}</span>
             </span>
           )
         })}
@@ -96,7 +96,7 @@ export function Timeline(props: { date: string; zone: string; marks: Mark[] }) {
         <ul className="hy-stack gap-2 border-t border-line pt-3" aria-label={t("glance")}>
           {todays.map((mark) => (
             <li key={mark.key} className="flex items-baseline gap-3 text-sm text-ink">
-              <span className="hy-num w-11 shrink-0 jc-mono text-ink-muted">{formatTime(mark.at.toISOString(), props.zone, language)}</span>
+              <span className="hy-num w-11 shrink-0  text-ink-muted">{formatTime(mark.at.toISOString(), props.zone, language)}</span>
               <span className="min-w-0 flex-1 break-words">{mark.label ?? t("hidden")}</span>
               <span className="hy-meta shrink-0">{t(kindKeys[mark.kind])}</span>
             </li>

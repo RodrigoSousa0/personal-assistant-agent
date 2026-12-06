@@ -91,7 +91,7 @@ function ApprovalNeed(props: { approval: InboxItem; open: boolean; onToggle: () 
         <p className="john-row__title">
           <Text value={props.approval.preview} />
         </p>
-        <p className={`hy-meta jc-mono ${left.expired ? "" : left.remainingMs < 120_000 ? "text-warning" : ""}`}>
+        <p className={`hy-meta hy-num ${left.expired ? "" : left.remainingMs < 120_000 ? "text-warning" : ""}`}>
           {left.expired ? t("expired") : t("expiresIn", { left: formatLeft(left.remainingMs, t) })}
         </p>
       </div>
@@ -210,7 +210,7 @@ function TaskRow(props: { item: TodayItem; task: Task | null; hintId: string; st
         {task ? (
           <div className="mt-1 flex items-center gap-3">
             <FollowThrough on={rowPhases(task)} />
-            <p className="hy-meta jc-mono">{formatDue(task, zone, language, t)}</p>
+            <p className="hy-meta hy-num">{formatDue(task, zone, language, t)}</p>
           </div>
         ) : null}
       </div>
@@ -348,7 +348,7 @@ export function TodayScreen() {
           calendar.length > 0 ? (
             <Section id="calendar-title" title={t("calendar")} icon={CalendarDays} count={calendar.length} more={cut("calendar")}>
               {calendar.map((item, i) => (
-                <Row key={`c-${i}`} lead={<span className="hy-num w-11 shrink-0 jc-mono text-xs text-ink-muted">{formatTime(item.at ?? "", zone, language)}</span>}>
+                <Row key={`c-${i}`} lead={<span className="hy-num w-11 shrink-0  text-xs text-ink-muted">{formatTime(item.at ?? "", zone, language)}</span>}>
                   <span className="john-row__title">
                     <Text value={item.text} />
                   </span>

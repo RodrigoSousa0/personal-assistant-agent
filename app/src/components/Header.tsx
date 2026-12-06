@@ -30,8 +30,8 @@ export function searchHint(): string {
 }
 
 /**
- * The compact header of a place (APP-7): a mono eyebrow and the three tools on one line, then a 26px
- * title, then the date and John's state in mono. `hideTitle` is for a pushed screen that brings its
+ * The compact header of a place (APP-7): an eyebrow and the tools on one line, then a 26px
+ * title, then the date and John's state. `hideTitle` is for a pushed screen that brings its
  * own heading and a way back.
  */
 export function Header(props: { place: Place; hideTitle: boolean }) {

@@ -85,7 +85,7 @@ function Reply({ turn }: { turn: Turn }) {
             <i />
           </span>
           {turn.activity ? (
-            <p className="hy-meta jc-mono" data-testid="activity">
+            <p className="hy-meta hy-num" data-testid="activity">
               {activityLine(t, turn.activity)}
             </p>
           ) : null}
@@ -128,7 +128,7 @@ function Reply({ turn }: { turn: Turn }) {
           </ul>
         ) : null}
         {turn.state === "answered" && turn.activity ? (
-          <p className="hy-meta jc-mono" data-testid="budget-line">
+          <p className="hy-meta hy-num" data-testid="budget-line">
             {/* shortcut: a turn carries no provider, so this is the provider John runs now; upgrade when the API returns one per turn. */}
             {budgetLine(t, turn.activity, me.data?.provider, me.data?.origin === "lan")}
           </p>
@@ -227,7 +227,7 @@ export function ChatScreen() {
             </div>
           ) : (
             <>
-              <p className="hy-meta jc-mono text-center">{t("chatReady")}</p>
+              <p className="hy-meta hy-num text-center">{t("chatReady")}</p>
               {more ? (
                 <div className="flex justify-center">
                   <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" disabled={loadingEarlier} onClick={() => void showEarlier()}>

@@ -302,11 +302,11 @@ function StatusScreen() {
                 <dt>{t("status")}</dt>
                 <dd>{data.runtime.state === "running" ? t("runStateRunning") : t("runStateOther")}</dd>
                 <dt>{t("lastActive")}</dt>
-                <dd className="jc-mono">{data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone, language) : t("neverActive")}</dd>
+                <dd className="hy-num">{data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone, language) : t("neverActive")}</dd>
                 {Object.entries(data.tasks).map(([name, count]) => (
                   <div key={name} className="contents">
                     <dt>{t(lookup(taskCountKeys, name) ?? "countOther")}</dt>
-                    <dd className="hy-num jc-mono">{count}</dd>
+                    <dd className="hy-num">{count}</dd>
                   </div>
                 ))}
               </dl>
@@ -454,10 +454,10 @@ function AboutScreen() {
             <dl className="hy-kv">
               <dt>{t("appName")}</dt>
               <dd>
-                {t("version")} <span className="jc-mono">{data.app_version}</span>
+                {t("version")} <span className="hy-num">{data.app_version}</span>
               </dd>
               <dt>{t("build")}</dt>
-              <dd className="jc-mono">{data.build}</dd>
+              <dd className="hy-num">{data.build}</dd>
               <dt>{t("status")}</dt>
               <dd>{data.run_state === "running" ? t("runStateRunning") : t("runStateOther")}</dd>
               <dt>{t("runsOn")}</dt>

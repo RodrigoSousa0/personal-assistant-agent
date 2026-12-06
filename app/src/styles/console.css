@@ -8,8 +8,8 @@
  *
  * APP-9 design rules, inherited by every screen: type scale 16 body, 14 secondary, 12 meta (never
  * smaller, no half sizes), 20 and 26 for titles. Three radii: 6 controls, 10 cards, 999 chips.
- * Monospace only for the approval code and literal data under "Details" (`.jc-code`); `.jc-mono` and
- * `.font-mono` keep tabular figures in the text face. Motion: 120 to 180 ms, opacity and transforms.
+ * Monospace only for the approval code and literal data under "Details" (`.jc-code`); times and
+ * counts use tabular figures in the text face (`.hy-num`). Motion: 120 to 180 ms, opacity, transforms.
  */
 @layer components {
   /* ---------------------------------------------------------------- tokens */
@@ -137,12 +137,6 @@
     html {
       scroll-padding-bottom: calc(64px + max(12px, env(safe-area-inset-bottom)) + 16px);
     }
-  }
-
-  .font-mono,
-  .jc-mono {
-    font-family: var(--font-text);
-    font-variant-numeric: tabular-nums;
   }
 
   .jc-code {
@@ -2198,7 +2192,6 @@
   .jc-tl__lane {
     font: 500 12px var(--font-text);
     fill: var(--ink-muted);
-    letter-spacing: 0.04em;
   }
 
   .jc-tl__used {

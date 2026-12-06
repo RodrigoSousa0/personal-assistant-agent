@@ -42,7 +42,7 @@ function Facts({ task }: { task: Task }) {
   return (
     <span className="jc-facts">
       <FollowThrough on={rowPhases(task)} />
-      <span className="jc-mono">{formatDue(task, zone, language, t)}</span>
+      <span className="hy-num">{formatDue(task, zone, language, t)}</span>
       <span>{kindLabel(t, task.kind)}</span>
       {badged.has(task.state) ? <Badge tone={task.state === "blocked" ? "danger" : "warning"}>{stateLabel(t, task.state)}</Badge> : null}
       {task.prepared ? <Badge tone="info">{t("prepared")}</Badge> : null}

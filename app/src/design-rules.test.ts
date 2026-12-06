@@ -30,7 +30,7 @@ describe("design rules", () => {
   })
 
   test("components set no tiny type and no monospace outside the code face", () => {
-    const offenders = sources(join(__dirname)).filter((file) => /text-\[(?:[0-9]|1[01])px\]|\bfont-mono\b/.test(readFileSync(file, "utf8")))
+    const offenders = sources(join(__dirname)).filter((file) => /text-\[(?:[0-9]|1[01])px\]|\b(?:font|jc)-mono\b/.test(readFileSync(file, "utf8")))
     expect(offenders).toEqual([])
   })
 })

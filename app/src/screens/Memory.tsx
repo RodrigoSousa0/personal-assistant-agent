@@ -143,7 +143,7 @@ function NoteRow({ note, hintId }: { note: MemoryNote; hintId: string }) {
         </p>
         <p className="jc-facts">
           <Provenance note={note} />
-          <span className="jc-mono">
+          <span className="hy-num">
             {note.last_used_at ? t("lastUsed", { when: formatInstant(note.last_used_at, zone, language) }) : t("neverUsed")}
           </span>
           {note.pinned ? (
@@ -210,7 +210,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
                   <p className="text-sm text-ink" id={`skill-${s.name}`}>
                     {skillName(s.name)}
                   </p>
-                  <p className="hy-meta jc-mono">
+                  <p className="hy-meta hy-num">
                     {s.learned_at ? t("learned", { when: formatInstant(s.learned_at, zone, language) }) : null}
                   </p>
                 </div>
@@ -227,7 +227,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
             {facts.map((f) => (
               <div key={f.label} className="contents">
                 <dt>{f.label}</dt>
-                <dd className="hy-num jc-mono">{f.count === 1 ? t("factCountOne") : t("factCount", { n: f.count })}</dd>
+                <dd className="hy-num">{f.count === 1 ? t("factCountOne") : t("factCount", { n: f.count })}</dd>
               </div>
             ))}
           </dl>
@@ -278,9 +278,9 @@ function NodeDetail({ node, data, hintId }: { node: MapNode | null; data: Memory
           </div>
           <dl className="hy-kv">
             <dt>{t("tlLearned")}</dt>
-            <dd className="jc-mono">{formatInstant(note.created_at, zone, language)}</dd>
+            <dd className="hy-num">{formatInstant(note.created_at, zone, language)}</dd>
             <dt>{t("tlUsed")}</dt>
-            <dd className="jc-mono">{note.last_used_at ? formatInstant(note.last_used_at, zone, language) : t("neverUsed")}</dd>
+            <dd className="hy-num">{note.last_used_at ? formatInstant(note.last_used_at, zone, language) : t("neverUsed")}</dd>
           </dl>
           <NoteActions note={note} hintId={hintId} labelled />
         </>
@@ -289,14 +289,14 @@ function NodeDetail({ node, data, hintId }: { node: MapNode | null; data: Memory
           <dt>{t("status")}</dt>
           <dd>{node.on ? t("skillOn") : t("skillOff")}</dd>
           <dt>{t("tlLearned")}</dt>
-          <dd className="jc-mono">{node.learnedAt ? formatInstant(node.learnedAt, zone, language) : "—"}</dd>
+          <dd className="hy-num">{node.learnedAt ? formatInstant(node.learnedAt, zone, language) : "—"}</dd>
         </dl>
       ) : node.kind === "fact" ? (
         <p className="hy-secondary">{t("mapFactCount", { n: node.count ?? 0 })}</p>
       ) : node.id === "origin-derived" ? (
         <p className="hy-secondary">{t("mapNoticedCount", { n: node.count ?? 0 })}</p>
       ) : node.count !== undefined ? (
-        <p className="hy-secondary jc-mono">{node.count}</p>
+        <p className="hy-secondary hy-num">{node.count}</p>
       ) : (
         <p className="hy-secondary">{t("mapSummary", { notes: data.notes.length, facts: data.facts.length, skills: data.skills.length })}</p>
       )}
@@ -313,17 +313,17 @@ function MemorySummary({ data }: { data: Memory }) {
       <p className="john-subhead">{t("sumTitle")}</p>
       <dl className="hy-kv">
         <dt>{t("sumNotes")}</dt>
-        <dd className="jc-mono">{data.notes.length}</dd>
+        <dd className="hy-num">{data.notes.length}</dd>
         <dt>{t("sumFromYou")}</dt>
-        <dd className="jc-mono">{owned}</dd>
+        <dd className="hy-num">{owned}</dd>
         <dt>{t("sumNoticed")}</dt>
-        <dd className="jc-mono">{data.notes.length - owned}</dd>
+        <dd className="hy-num">{data.notes.length - owned}</dd>
         <dt>{t("sumPinned")}</dt>
-        <dd className="jc-mono">{data.notes.filter((n) => n.pinned).length}</dd>
+        <dd className="hy-num">{data.notes.filter((n) => n.pinned).length}</dd>
         <dt>{t("sumFacts")}</dt>
-        <dd className="jc-mono">{data.facts.reduce((sum, f) => sum + f.count, 0)}</dd>
+        <dd className="hy-num">{data.facts.reduce((sum, f) => sum + f.count, 0)}</dd>
         <dt>{t("sumSkills")}</dt>
-        <dd className="jc-mono">
+        <dd className="hy-num">
           {data.skills.filter((s) => s.state === "on").length}/{data.skills.length}
         </dd>
       </dl>
