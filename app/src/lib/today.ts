@@ -30,11 +30,12 @@ export function needsYou(
   tasks: Tasks | null,
   confirmations: Confirmations | null,
   failing: (string | null)[] = [],
+  now: number = Date.now(),
 ): NeedItem[] {
-  const approvals = [...(Array.isArray(inbox?.items) ? inbox.items : [])]
+  const approvals = openApprovals(inbox, now)
     .sort((a, b) => a.expires_at.localeCompare(b.expires_at))
     .map((approval): NeedItem => ({ kind: "approval", key: `approval-${approval.id}`, approval }))
-  const held = (Array.isArray(confirmations?.items) ? confirmations.items : []).map(
+  const held = (Array.isArray(confirmations?.items) ? confirmations.items : []).filter((item) => !ended(item.expires_at, now)).map(
     (item): NeedItem => ({ kind: "held", key: `held-${item.id}`, item }),
   )
   const proposals = (Array.isArray(tasks?.tasks) ? tasks.tasks : [])
@@ -42,6 +43,21 @@ export function needsYou(
     .map((task): NeedItem => ({ kind: "proposal", key: `proposal-${task.id}`, task }))
   const sources = failing.map((name, index): NeedItem => ({ kind: "source", key: `source-${index}`, name }))
   return [...approvals, ...held, ...proposals, ...sources]
+}
+
+/** True once an instant has passed: an expired approval or held change no longer needs the owner. */
+function ended(at: string, now: number): boolean {
+  return new Date(at).getTime() <= now
+}
+
+function openApprovals(inbox: Inbox | null, now: number): InboxItem[] {
+  return (Array.isArray(inbox?.items) ? inbox.items : []).filter((item) => !ended(item.expires_at, now))
+}
+
+/** The last approval expiry, in epoch ms, or null when none is waiting: a clock re-reads until then. */
+export function nextExpiry(inbox: Inbox | null): number | null {
+  const times = (Array.isArray(inbox?.items) ? inbox.items : []).map((item) => new Date(item.expires_at).getTime()).filter((ms) => !Number.isNaN(ms))
+  return times.length ? Math.max(...times) : null
 }
 
 export type Focus =
@@ -55,8 +71,8 @@ function section(today: Today | null, kind: "overdue" | "due_today"): TodayItem[
 
 /** The one thing the focus card shows: the approval that expires soonest; else the proposal due
  * soonest; else the first overdue task; else the first due today; else nothing. */
-export function pickFocus(inbox: Inbox | null, tasks: Tasks | null, today: Today | null): Focus | null {
-  const approval = [...(inbox?.items ?? [])].sort((a, b) => a.expires_at.localeCompare(b.expires_at))[0]
+export function pickFocus(inbox: Inbox | null, tasks: Tasks | null, today: Today | null, now: number = Date.now()): Focus | null {
+  const approval = openApprovals(inbox, now).sort((a, b) => a.expires_at.localeCompare(b.expires_at))[0]
   if (approval) return { kind: "approval", approval }
   const proposal = (tasks?.tasks ?? [])
     .filter((task) => task.state === "proposed")
@@ -98,7 +114,7 @@ const ORDER: GroupName[] = ["approval", "proposed", "overdue", "due_today", "lat
  * else No date. Overdue and due today are the digest's own lists, never recomputed here, so the app
  * and the briefing cannot disagree.
  */
-export function groupTasks(tasks: Task[], today: Today | null, inbox: Inbox | null): TaskGroup[] {
+export function groupTasks(tasks: Task[], today: Today | null, inbox: Inbox | null, now: number = Date.now()): TaskGroup[] {
   const overdue = new Set(section(today, "overdue").map((i) => i.task_id))
   const dueToday = new Set(section(today, "due_today").map((i) => i.task_id))
   const groupOf = (task: Task): GroupName =>
@@ -114,7 +130,7 @@ export function groupTasks(tasks: Task[], today: Today | null, inbox: Inbox | nu
   return ORDER.map((name) => ({
     name,
     tasks: name === "approval" ? [] : tasks.filter((task) => groupOf(task) === name),
-    approvals: name === "approval" ? (inbox?.items ?? []) : [],
+    approvals: name === "approval" ? openApprovals(inbox, now) : [],
   })).filter((group) => group.tasks.length + group.approvals.length > 0)
 }
 

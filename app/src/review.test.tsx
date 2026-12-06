@@ -5,6 +5,7 @@ import { startSession } from "@/api/session"
 import { taskDetails, tasks } from "@/api/fixtures"
 import { ErrorBoundary } from "@/components/ErrorBoundary"
 import { parseRoute } from "@/lib/route"
+import { rowPhases } from "@/lib/phases"
 import { phasesOn } from "@/screens/TaskDetail"
 import { mockApi, ok, renderApp } from "@/test/helpers"
 
@@ -86,15 +87,21 @@ describe("broken addresses and crashes", () => {
 describe("phase strip", () => {
   const base = taskDetails.obl_rep01!
 
-  test("not sent is not acted; unknown is; verified needs confirmed", () => {
-    const withAction = (outcome: "confirmed" | "known_not_sent" | "unknown" | null) => ({
+  test("only confirmed is acted (unknown is not); verified needs its receipt", () => {
+    const withAction = (outcome: "confirmed" | "known_not_sent" | "unknown" | null, receipt: string | null = "read back") => ({
       ...base,
-      actions: [{ ...base.actions[0]!, outcome }],
+      actions: [{ ...base.actions[0]!, outcome, receipt }],
     })
     expect(phasesOn(withAction("known_not_sent"))).toEqual([true, true, true, false, false])
-    expect(phasesOn(withAction("unknown"))).toEqual([true, true, true, true, false])
+    expect(phasesOn(withAction("unknown"))).toEqual([true, true, true, false, false])
+    expect(phasesOn(withAction("confirmed", null))).toEqual([true, true, true, true, false])
     expect(phasesOn(withAction("confirmed"))).toEqual([true, true, true, true, true])
     expect(phasesOn(withAction(null))).toEqual([true, true, true, false, false])
+  })
+
+  test("a task shows one progress level in its row and in its detail", () => {
+    const trip = tasks.tasks.find((t) => t.id === "obl_trip01")!
+    expect(rowPhases(trip)).toEqual(phasesOn(taskDetails.obl_trip01!))
   })
 
   test("is contiguous: a later phase is not lit when an earlier one is empty", () => {

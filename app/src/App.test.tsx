@@ -58,9 +58,9 @@ describe("Task detail", () => {
   test("the phase strip lights only phases John has data for", async () => {
     mockApi()
     const first = renderApp("#/tasks/obl_trip01")
-    // Unknown counts as acted (it may have gone out); not sent does not; nothing is confirmed.
+    // Only a confirmed action is acted: the unknown and the not-sent ones prove nothing went out.
     const trip = await screen.findByRole("img", { name: /^Progress:/ })
-    expect(trip.getAttribute("aria-label")).toBe("Progress: Noticed, Remembered, Prepared, Acted")
+    expect(trip.getAttribute("aria-label")).toBe("Progress: Noticed, Remembered, Prepared")
     first.unmount()
 
     mockApi()

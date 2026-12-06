@@ -102,8 +102,8 @@ describe("storage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }))
     await screen.findByText("Your flight leaves on 23 December at 18:40.", {}, { timeout: 4000 })
     window.location.hash = "#/today"
-    const row = await screen.findByTestId("need-approval")
-    fireEvent.click(within(row).getByRole("button", { name: "Review" }))
+    const focus = await screen.findByTestId("focus-card")
+    fireEvent.click(within(focus).getByRole("button", { name: /^Open the approval/ }))
     const card = await screen.findByTestId("approval-card")
     fireEvent.click(within(card).getByRole("button", { name: "Get a code" }))
     await within(card).findByTestId("app-code")

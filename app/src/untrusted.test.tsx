@@ -160,7 +160,7 @@ describe("untrusted text in the AD-38 screens", () => {
       "/confirmations": ok({ ...confirmations, items: [{ ...confirmations.items[0]!, preview }] }),
     })
     const { container } = renderApp("#/today")
-    fireEvent.click((await screen.findAllByRole("button", { name: "Review" }))[0] as HTMLElement)
+    fireEvent.click((await screen.findAllByRole("button", { name: /^Open the approval/ }))[0] as HTMLElement)
     await screen.findByTestId("approval-card")
     expect((await screen.findAllByText(hostile)).length).toBeGreaterThanOrEqual(2)
     noMarkup(container)

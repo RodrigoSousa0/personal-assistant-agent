@@ -15,14 +15,15 @@ function contiguous(raw: boolean[]): boolean[] {
  * no data stays empty, never guessed.
  */
 export function phasesOn(detail: TaskDetail): boolean[] {
-  // "Not sent" means nothing went out, so it is not "Acted"; "unknown" may have, so it is.
-  const acted = detail.actions.filter((a) => a.outcome === "confirmed" || a.outcome === "unknown")
+  // One rule with the row: only a confirmed outcome is "Acted" ("not sent" sent nothing, and
+  // "unknown" proves nothing), and "Verified" needs the receipt that checked it.
+  const acted = detail.actions.filter((a) => a.outcome === "confirmed")
   return contiguous([
     detail.evidence.length > 0 || detail.why.first_seen !== null,
     detail.history.length > 0,
     detail.preparation !== null,
     acted.length > 0,
-    acted.some((a) => a.outcome === "confirmed"),
+    acted.some((a) => a.receipt !== null),
   ])
 }
 

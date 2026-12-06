@@ -165,7 +165,7 @@ function Body(props: { selected: string | null }) {
                         <Text value={approval.preview} />
                       </span>
                       <a href={hrefFor("today")} className="hy-btn hy-btn--sm john-row__actions min-h-12 md:min-h-8">
-                        {t("review")}
+                        {t("openInToday")}
                       </a>
                     </li>
                   ))}

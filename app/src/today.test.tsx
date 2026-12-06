@@ -146,16 +146,42 @@ describe("Needs you", () => {
   test("is built from the inbox and the tasks, so a proposal in both places appears once", async () => {
     mockApi()
     renderApp("#/today")
-    await screen.findByTestId("focus-card")
+    const card = await screen.findByTestId("focus-card")
     const section = needs()
     expect(within(section).getAllByText("Christmas trip to Lisbon")).toHaveLength(1)
-    expect(within(section).getAllByText("Approve moving 'Team sync' to 15:00")).toHaveLength(1)
-    // Approvals first, then the suggestion.
+    // The approval in the focus card is said there once, not again as the first row below it.
+    expect(within(card).getByText("Approve moving 'Team sync' to 15:00")).toBeInTheDocument()
+    expect(within(section).queryByText("Approve moving 'Team sync' to 15:00")).toBeNull()
     expect(within(section).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      expect.stringContaining("Approve moving"),
       expect.stringContaining("Christmas trip"),
       expect.stringContaining("Gmail needs fixing"),
     ])
+    // The count still has all three: the focus card's approval, the suggestion and the source.
+    expect(screen.getByTestId("counters")).toHaveTextContent("3 needs you")
+  })
+
+  test("a second approval stays a row, while the first is in the focus card", async () => {
+    const later = { id: "act_later", preview: "Approve the later one", expires_at: "2026-11-24T08:40:00Z", line_available: true }
+    mockApi({ ...withFeatures(ALL), "/inbox": ok({ ...inbox, items: [...inbox.items, later] }) })
+    renderApp("#/today")
+    await screen.findByTestId("focus-card")
+    const row = within(needs()).getByTestId("need-approval")
+    expect(row).toHaveTextContent("Approve the later one")
+    // No two buttons share one name: each is named after the approval it opens.
+    expect(within(row).getByRole("button", { name: "Open the approval: Approve the later one" })).toBeInTheDocument()
+    expect(within(screen.getByTestId("focus-card")).getByRole("button", { name: "Open the approval: Approve moving 'Team sync' to 15:00" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Review" })).toBeNull()
+  })
+
+  test("an expired approval is not counted and not shown as expiring", async () => {
+    const gone = { id: "act_gone", preview: "Approve the old one", expires_at: "2026-11-24T07:50:00Z", line_available: true }
+    mockApi({ "/inbox": ok({ ...inbox, items: [gone] }), "/tasks": ok(noProposals(tasks.tasks)), "/sources": ok(healthy) })
+    renderApp("#/today")
+    const card = await screen.findByTestId("focus-card")
+    expect(screen.queryByText("Approve the old one")).toBeNull()
+    expect(card).not.toHaveAttribute("data-focus", "approval")
+    expect(screen.getByTestId("counters")).toHaveTextContent("0 needs you")
+    expect(document.title).toBe("John AI")
   })
 
   test("nine proposals and one approval show all ten", async () => {
@@ -168,15 +194,17 @@ describe("Needs you", () => {
     mockApi({ "/tasks": ok({ ...tasks, tasks: proposals }), "/sources": ok(healthy) })
     renderApp("#/today")
     await screen.findByTestId("focus-card")
-    expect(within(needs()).getAllByRole("listitem")).toHaveLength(10)
+    // The approval is in the focus card; the nine suggestions are the rows; the count has all ten.
+    expect(within(needs()).getAllByRole("listitem")).toHaveLength(9)
+    expect(screen.getByTestId("counters")).toHaveTextContent("10 needs you")
   })
 
   test("an approval is never dropped by a long list of proposals in the digest", async () => {
     const many = Array.from({ length: 12 }, (_, i) => ({ text: `Suggested ${i}`, task_id: `obl_p${i}`, action_id: null, at: null }))
     mockApi({ "/today": ok(sectionsOf({ waiting: many })) })
     renderApp("#/today")
-    await screen.findByTestId("focus-card")
-    expect(within(needs()).getByText("Approve moving 'Team sync' to 15:00")).toBeInTheDocument()
+    const card = await screen.findByTestId("focus-card")
+    expect(within(card).getByText("Approve moving 'Team sync' to 15:00")).toBeInTheDocument()
   })
 
   test("says plainly when nothing needs the owner", async () => {
@@ -194,15 +222,15 @@ describe("Needs you", () => {
     expect(line).toHaveTextContent("Gmail needs fixing")
     expect(within(line).getByRole("link")).toHaveAttribute("href", "#/more/sources")
     expect(line).not.toHaveTextContent("sign-in expired")
-    expect(screen.getByRole("heading", { name: /^John cannot see/ })).toBeInTheDocument()
-    expect(screen.getByText("Gmail: sign-in expired")).toBeInTheDocument()
+    // A source problem shows in one place: no second "John cannot see" panel.
+    expect(screen.queryByRole("heading", { name: /^John cannot see/ })).toBeNull()
+    expect(screen.queryByText("Gmail: sign-in expired")).toBeNull()
   })
 
   test("while approvals wait, the row says where to approve and has no code button", async () => {
     mockApi()
     renderApp("#/today")
-    await screen.findByTestId("focus-card")
-    const row = within(needs()).getByTestId("need-approval")
+    const row = await screen.findByTestId("focus-card")
     expect(within(row).getByText("Approve it in Telegram, or with john inbox in the terminal.")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Get a code" })).toBeNull()
   })
@@ -211,7 +239,7 @@ describe("Needs you", () => {
     const items = Array.from({ length: 6 }, (_, i) => ({ text: `Quiet item ${i}`, task_id: null, action_id: null, at: null }))
     mockApi({ "/today": ok(sectionsOf({ stale: items })) })
     renderApp("#/today")
-    const heading = await screen.findByRole("heading", { name: /^Quiet for a while/ })
+    const heading = await screen.findByRole("heading", { name: /^Not touched for a while/ })
     const section = heading.closest("section") as HTMLElement
     expect(within(section).getAllByRole("listitem")).toHaveLength(4)
     fireEvent.click(within(section).getByRole("button", { name: "Show 2 more" }))
@@ -220,12 +248,12 @@ describe("Needs you", () => {
     expect(within(section).getAllByRole("listitem")).toHaveLength(4)
   })
 
-  test("with approvals on, Review opens the card in the row", async () => {
+  test("with approvals on, Open the approval opens the card inside the focus card", async () => {
     mockApi({ ...withFeatures(ALL), "/approvals/act_demo01": ok(approvalCard) })
     renderApp("#/today")
-    await screen.findByTestId("focus-card")
-    fireEvent.click(within(needs()).getByRole("button", { name: "Review" }))
-    expect(await screen.findByTestId("approval-card")).toBeInTheDocument()
+    const card = await screen.findByTestId("focus-card")
+    fireEvent.click(within(card).getByRole("button", { name: /^Open the approval/ }))
+    expect(await within(card).findByTestId("approval-card")).toBeInTheDocument()
   })
 })
 

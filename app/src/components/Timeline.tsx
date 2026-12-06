@@ -22,7 +22,7 @@ const shapes = {
 
 /** The marks of one day: calendar starts, task dues that are instants, approval expiries. A
  * date-only due has no hour, so it has no mark. */
-export function dayMarks(today: Today | null, tasks: Task[], inbox: Inbox | null): Mark[] {
+export function dayMarks(today: Today | null, tasks: Task[], inbox: Inbox | null, now: number = Date.now()): Mark[] {
   const marks: Mark[] = []
   for (const [index, item] of (today?.sections.find((s) => s.kind === "calendar")?.items ?? []).entries()) {
     if (item.at !== null) marks.push({ key: `cal-${index}`, at: new Date(item.at), kind: "calendar", label: item.text })
@@ -32,7 +32,8 @@ export function dayMarks(today: Today | null, tasks: Task[], inbox: Inbox | null
       marks.push({ key: `task-${task.id}`, at: new Date(task.due), kind: "task", label: task.title })
     }
   }
-  for (const approval of inbox?.items ?? []) {
+  // An approval that already expired is no longer "expiring": it has no mark.
+  for (const approval of (inbox?.items ?? []).filter((a) => new Date(a.expires_at).getTime() > now)) {
     marks.push({ key: `approval-${approval.id}`, at: new Date(approval.expires_at), kind: "approval", label: approval.preview })
   }
   return marks.filter((m) => !Number.isNaN(m.at.getTime())).sort((a, b) => a.at.getTime() - b.at.getTime())
