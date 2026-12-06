@@ -768,16 +768,6 @@
     background: var(--surface);
   }
 
-  .jc-inspector__tabs {
-    display: flex;
-    gap: 2px;
-    align-items: center;
-    height: 44px;
-    padding: 0 12px;
-    border-bottom: 1px solid var(--line);
-    flex: none;
-  }
-
   .jc-inspector__body {
     flex: 1 1 0;
     min-height: 0;
@@ -785,27 +775,6 @@
     overscroll-behavior: contain;
   }
 
-  .jc-tab {
-    height: 30px;
-    padding: 0 10px;
-    border-radius: 6px;
-    font-size: 14px;
-    font-weight: 500;
-    color: var(--ink-muted);
-    background: transparent;
-    border: 0;
-    cursor: pointer;
-  }
-
-  .jc-tab:hover {
-    color: var(--ink);
-    background: var(--jc-hover);
-  }
-
-  .jc-tab[aria-selected="true"] {
-    color: var(--ink);
-    background: var(--glass-control-hover);
-  }
 
   .jc-pane {
     padding: 18px 20px 28px;

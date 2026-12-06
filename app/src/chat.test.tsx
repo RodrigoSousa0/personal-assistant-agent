@@ -185,10 +185,11 @@ describe("polling", () => {
     expect(screen.getByTestId("budget-line")).toHaveTextContent("2 of 8 steps · 4 s · on this computer")
   })
 
-  test("writes the activity line from its fields", async () => {
+  test("writes what John is doing from the activity fields, without steps", async () => {
     await startQuestion(async () => ok(turnQueued))
     await flush(1000)
-    expect(screen.getByTestId("activity")).toHaveTextContent("Reading your calendar · 2 of 8 steps · 4 s")
+    // While John works the line says what he is doing; steps and seconds wait for Details.
+    expect(screen.getByTestId("activity")).toHaveTextContent(/^Reading your calendar$/)
   })
 
   test("pauses while the tab is hidden and goes on when it is shown", async () => {

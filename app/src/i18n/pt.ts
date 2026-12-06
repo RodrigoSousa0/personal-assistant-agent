@@ -333,7 +333,6 @@ export const pt: Strings = {
   forgetBody: "O John deixa de a usar. Não é possível desfazer.",
   forgetNote: "Esquecer nota",
 
-  chatReady: "O John responde a uma pergunta de cada vez",
   chatThread: "Conversa",
   chatSuggestions: "Sugestões",
   chipToday: "O que precisa de mim hoje?",
@@ -432,10 +431,7 @@ export const pt: Strings = {
   barLocal: "local",
   barClaude: "API Claude",
   soon: "Em breve",
-  inspector: "Inspetor",
   inspectorDetails: "Detalhes",
-  inspectorActivity: "Atividade",
-  activityTitle: "Atividade",
   activityHint: "O que os agentes do John correram, e quanto usaram de cada limite.",
   meterCalls: "passos",
   meterTime: "tempo",

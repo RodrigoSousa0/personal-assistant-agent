@@ -151,11 +151,14 @@ describe("the shell", () => {
     expect(screen.getByRole("button", { name: "Expand sidebar" })).toHaveAttribute("aria-expanded", "false")
   })
 
-  test("the inspector's Activity tab reads the agents' runs with their budget meters", async () => {
+  test("the agents' runs and budget meters are under Advanced, not beside the daily screens", async () => {
     setViewport(1440)
     mockApi()
     renderApp("#/today")
-    fireEvent.click(await screen.findByRole("tab", { name: "Activity" }))
+    await screen.findByTestId("inspector")
+    expect(screen.queryByRole("tab", { name: "Activity" })).toBeNull()
+    expect(screen.queryByRole("meter")).toBeNull()
+    window.location.hash = "#/more/agents"
     expect(await screen.findAllByRole("meter", { name: /^steps: \d+ of 8$/ })).not.toHaveLength(0)
   })
 

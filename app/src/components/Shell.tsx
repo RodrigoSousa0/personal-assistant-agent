@@ -1,6 +1,6 @@
 import { Brain, Ellipsis, House, ListChecks, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, type LucideIcon } from "lucide-react"
 import { motion, useReducedMotion } from "motion/react"
-import { useEffect, useState, type ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import type { Task } from "@/api/types"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
@@ -10,7 +10,6 @@ import { materialise } from "@/lib/motion"
 import { rowPhases } from "@/lib/phases"
 import { hrefFor, navigate, useRoute, type Place } from "@/lib/route"
 import { useChat } from "@/state/chat"
-import { ActivityPanel } from "./Activity"
 import { Header } from "./Header"
 import { stateLabel } from "@/lib/labels"
 import { FollowThrough, Tip } from "./ui"
@@ -162,53 +161,15 @@ function Sidebar({ rail }: { rail: boolean }) {
   )
 }
 
-// The places whose selected item the inspector shows; the others show the agents' activity.
+// The places with a selection to show beside the list. The agents' activity lives under Advanced.
 const detailed = new Set<Place>(["today", "tasks", "memory"])
 
-/** The right inspector (1280px and wider): the place's selection under Details, and Activity. */
-function Inspector({ place, onTarget }: { place: Place; onTarget: (node: HTMLElement | null) => void }) {
+/** The right pane (1280px and wider): the place's selected item, nothing else. */
+function Inspector({ onTarget }: { onTarget: (node: HTMLElement | null) => void }) {
   const { t } = useI18n()
-  const hasDetails = detailed.has(place)
-  const [tab, setTab] = useState<"details" | "activity">("details")
-  useEffect(() => setTab("details"), [place])
-  const showing = hasDetails ? tab : "activity"
   return (
     <div className="jc-inspector" data-testid="inspector">
-      <div className="jc-inspector__tabs" role="tablist" aria-label={t("inspector")}>
-        {hasDetails ? (
-          <button
-            type="button"
-            role="tab"
-            id="insp-tab-details"
-            className="jc-tab"
-            aria-selected={showing === "details"}
-            aria-controls="insp-details"
-            onClick={() => setTab("details")}
-          >
-            {t("inspectorDetails")}
-          </button>
-        ) : null}
-        <button
-          type="button"
-          role="tab"
-          id="insp-tab-activity"
-          className="jc-tab"
-          aria-selected={showing === "activity"}
-          aria-controls="insp-activity"
-          onClick={() => setTab("activity")}
-        >
-          {t("inspectorActivity")}
-        </button>
-      </div>
-      <div className="jc-inspector__body">
-        {/* The Details target stays mounted while Activity shows, so a screen's portal never breaks. */}
-        <div id="insp-details" role="tabpanel" aria-labelledby="insp-tab-details" ref={onTarget} hidden={showing !== "details"} />
-        {showing === "activity" ? (
-          <div id="insp-activity" role="tabpanel" aria-labelledby="insp-tab-activity">
-            <ActivityPanel />
-          </div>
-        ) : null}
-      </div>
+      <div className="jc-inspector__body" role="region" aria-label={t("inspectorDetails")} ref={onTarget} />
     </div>
   )
 }
@@ -232,7 +193,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const hideTitle = route.sub !== null && (route.place === "more" || (route.place === "tasks" && layout !== "desktop"))
   const chat = route.place === "chat"
   const desktop = layout === "desktop"
-  const inspector = desktop && wide && route.place !== "more"
+  const inspector = desktop && wide && detailed.has(route.place)
 
   const content = (
     <motion.main
@@ -264,7 +225,7 @@ export function Shell({ children }: { children: ReactNode }) {
           <div className="jc-desk" data-wide={inspector ? "true" : undefined} data-rail={rail ? "true" : undefined}>
             <Sidebar rail={rail} />
             <div className="jc-center">{content}</div>
-            {inspector ? <Inspector place={route.place} onTarget={setTarget} /> : null}
+            {inspector ? <Inspector onTarget={setTarget} /> : null}
           </div>
         ) : (
           <div className={`jc-page px-4 pt-[max(0.75rem,env(safe-area-inset-top))] md:px-6 md:pt-[max(1rem,env(safe-area-inset-top))] ${layout === "phone" ? (chat ? "jc-clear-tabbar jc-clear-tabbar--chat" : "jc-clear-tabbar") : chat ? "pb-6" : "pb-32"}`}>

@@ -1,13 +1,12 @@
 import { Cpu } from "lucide-react"
 import type { AgentRun, Agents } from "@/api/types"
-import { useResource } from "@/api/useResource"
 import { useI18n, type Key, type T } from "@/i18n"
 import { formatInstant } from "@/lib/format"
 import { useApp } from "@/lib/app-context"
 import { runsToday, whereRan } from "@/lib/proof"
 import { useNow } from "@/lib/useNow"
 import { hrefFor } from "@/lib/route"
-import { Badge, DataView, EmptyState, Meter } from "./ui"
+import { Badge, Meter } from "./ui"
 
 const roleKeys: Record<string, Key> = {
   triage: "roleTriage",
@@ -128,24 +127,5 @@ export function ActivityList({ data, compact = false }: { data: Agents; compact?
         ))}
       </ul>
     </div>
-  )
-}
-
-/** The inspector's Activity tab: the same route, read only while the tab is open. */
-export function ActivityPanel() {
-  const { t } = useI18n()
-  const resource = useResource<Agents>("/agents")
-  return (
-    <section aria-label={t("activityTitle")}>
-      <p className="hy-meta px-4 pt-4 pb-3">{t("activityHint")}</p>
-      <DataView
-        resource={resource}
-        skeletonRows={2}
-        isEmpty={(d) => d.runs.length === 0}
-        empty={<EmptyState icon={Cpu} title={t("agentsEmptyTitle")} body={t("agentsEmptyBody")} />}
-      >
-        {(data) => <ActivityList data={data} compact />}
-      </DataView>
-    </section>
   )
 }

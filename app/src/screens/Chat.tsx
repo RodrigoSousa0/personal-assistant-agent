@@ -5,7 +5,7 @@ import type { Activity, Turn, TurnsPage } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
 import { Waiting } from "@/components/Waiting"
-import { InterfaceBadge, Text, Tip } from "@/components/ui"
+import { Details, InterfaceBadge, Text, Tip } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
@@ -86,7 +86,8 @@ function Reply({ turn }: { turn: Turn }) {
           </span>
           {turn.activity ? (
             <p className="hy-meta hy-num" data-testid="activity">
-              {activityLine(t, turn.activity)}
+              {/* What John is doing, in words; steps and seconds are under Details once it answers. */}
+              {activityLine(t, { ...turn.activity, calls_used: null, calls_cap: null, seconds: null })}
             </p>
           ) : null}
         </div>
@@ -128,10 +129,12 @@ function Reply({ turn }: { turn: Turn }) {
           </ul>
         ) : null}
         {turn.state === "answered" && turn.activity ? (
-          <p className="hy-meta hy-num" data-testid="budget-line">
-            {/* shortcut: a turn carries no provider, so this is the provider John runs now; upgrade when the API returns one per turn. */}
-            {budgetLine(t, turn.activity, me.data?.provider, me.data?.origin === "lan")}
-          </p>
+          <Details>
+            <p className="hy-num" data-testid="budget-line">
+              {/* shortcut: a turn carries no provider, so this is the provider John runs now; upgrade when the API returns one per turn. */}
+              {budgetLine(t, turn.activity, me.data?.provider, me.data?.origin === "lan")}
+            </p>
+          </Details>
         ) : null}
       </div>
     </div>
@@ -227,7 +230,6 @@ export function ChatScreen() {
             </div>
           ) : (
             <>
-              <p className="hy-meta hy-num text-center">{t("chatReady")}</p>
               {more ? (
                 <div className="flex justify-center">
                   <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" disabled={loadingEarlier} onClick={() => void showEarlier()}>

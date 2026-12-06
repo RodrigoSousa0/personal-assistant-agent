@@ -348,7 +348,6 @@ export const en = {
   forgetNote: "Forget note",
 
   // chat
-  chatReady: "John answers one question at a time",
   chatThread: "Conversation",
   chatSuggestions: "Suggestions",
   chipToday: "What needs me today?",
@@ -448,10 +447,7 @@ export const en = {
   barLocal: "local",
   barClaude: "Claude API",
   soon: "Soon",
-  inspector: "Inspector",
   inspectorDetails: "Details",
-  inspectorActivity: "Activity",
-  activityTitle: "Activity",
   activityHint: "What John's agents ran, and how much of each budget they used.",
   meterCalls: "steps",
   meterTime: "time",
