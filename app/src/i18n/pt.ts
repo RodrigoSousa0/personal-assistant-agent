@@ -552,6 +552,7 @@ export const pt: Strings = {
   moreDevicesHint: "Emparelhar um telemóvel e ver os emparelhados",
   devicesPair: "Emparelhar um telemóvel",
   devicesScan: "Leia este código com a câmara do telemóvel. O telemóvel tem de estar na mesma rede Wi-Fi que este computador.",
+  devicesDemoQr: "Só demonstração: este código de exemplo não abre no telemóvel. Inicie o John com john app para emparelhar um telemóvel real.",
   devicesQr: "Código de emparelhamento para o telemóvel",
   devicesLeft: "Funciona uma vez, durante {left}",
   devicesExpired: "Este código expirou.",

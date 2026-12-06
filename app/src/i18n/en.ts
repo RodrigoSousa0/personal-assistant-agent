@@ -569,6 +569,7 @@ export const en = {
   moreDevicesHint: "Pair a phone, and see the phones paired",
   devicesPair: "Pair a phone",
   devicesScan: "Scan this code with your phone's camera. The phone must be on the same Wi-Fi as this computer.",
+  devicesDemoQr: "Demo only: this sample code does not open on a phone. Start John with john app to pair a real phone.",
   devicesQr: "Pairing code for your phone",
   devicesLeft: "Works once, for {left}",
   devicesExpired: "This code has expired.",

@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "motion/react"
 import qrcode from "qrcode-generator"
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
 import { ApiError } from "@/api/client"
+import { hasFixtureFlag } from "@/api/fixtureFlag"
 import { revokeDevice, startPairing } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
 import type { Devices, Pairing, PairedDevice } from "@/api/types"
@@ -48,6 +49,9 @@ function PairingPanel(props: { pairing: Pairing; renew: () => void; close: () =>
         ) : (
           <>
             <p className="hy-secondary text-ink">{t("devicesScan")}</p>
+            {/* The demo's address is a sample: say so, or a scan ends on "site can't be reached". Inline, so
+                the production build folds it to false and drops it. */}
+            {import.meta.env.MODE === "demo" || (import.meta.env.DEV && hasFixtureFlag(window.location.search)) ? <p className="hy-meta text-warning">{t("devicesDemoQr")}</p> : null}
             <p className="hy-meta" role="timer" aria-live="off">
               {t("devicesLeft", { left: formatLeft(left.remainingMs, t) })}
             </p>

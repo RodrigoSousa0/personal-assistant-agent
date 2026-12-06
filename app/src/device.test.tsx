@@ -231,7 +231,23 @@ describe("More → Devices", () => {
       expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/devices/pairing"])
       // The address (and its secret) is in the code, never printed as text.
       expect(document.body.textContent).not.toContain("AQEBAQEB")
+      expect(within(panel).queryByText(/Demo only/)).toBeNull()
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test("the demo's sample code says it does not open on a phone", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-11-24T08:00:00Z"))
+    window.history.replaceState(null, "", "/?fixtures=all")
+    try {
+      renderApp("#/more/devices")
+      fireEvent.click(await screen.findByRole("button", { name: "Pair a phone" }))
+      const panel = await screen.findByTestId("pairing")
+      expect(within(panel).getByText(/Demo only: this sample code does not open on a phone/)).toBeInTheDocument()
+    } finally {
+      window.history.replaceState(null, "", "/")
       vi.useRealTimers()
     }
   })
