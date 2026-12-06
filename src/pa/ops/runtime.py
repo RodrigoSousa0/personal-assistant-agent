@@ -995,6 +995,8 @@ class Supervisor:
         self._command_runner: CommandRunner | None = None
         # The phone listener and the paired devices, set when the app is built (AD-39).
         self._lan: tuple[LanListener | None, Devices | None] = (None, None)
+        # Its bound address while it serves, recorded in `listening.json` for the phone link.
+        self._lan_address: str | None = None
         self._web: WebServices | None = None
         # One chat agent per (control connection, chat) a turn carries: the Telegram chat, the
         # app's resource, the terminal's. All are built from the one `ChatParts` (AD-38 R1) and
@@ -1524,9 +1526,23 @@ class Supervisor:
         from pa.appserver.server import write_listening
 
         try:
-            write_listening(self._settings.data_dir, self._settings.app_port, self._clock.now())
+            write_listening(
+                self._settings.data_dir,
+                self._settings.app_port,
+                self._clock.now(),
+                lan_address=self._lan_address,
+            )
         except OSError:
             _LOG.warning("the app's listening file could not be written")
+
+    def _lan_address_changed(self, address: str | None) -> None:
+        """Rewrite `listening.json` with the phone listener's address, only once the app itself
+        has written it (bound) and never after it was removed at stop."""
+        from pa.appserver.server import listening_file
+
+        self._lan_address = address
+        if listening_file(self._settings.data_dir).exists():
+            self._record_listening()
 
     async def _app_server(self) -> None:
         from pa.appserver.server import listening_file, serve_app
@@ -1738,6 +1754,7 @@ class Supervisor:
                 clock=self._clock,
                 shutdown_grace_s=s.run_shutdown_grace_s,
                 report=self._lan_report,
+                stopped=lambda: self._lan_address_changed(None),
             )
         self._lan = (lan, devices)
         return create_app(
@@ -1755,6 +1772,8 @@ class Supervisor:
         )
 
     def _lan_report(self, detail: str | None) -> None:
+        lan = self._lan[0]
+        self._lan_address_changed(lan.address if detail is None and lan is not None else None)
         if detail is None:
             self.health.clear("app_lan")
         else:

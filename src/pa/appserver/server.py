@@ -610,6 +610,7 @@ class LanListener:
         shutdown_grace_s: float,
         pick: Callable[[], str | None] | None = None,
         report: Callable[[str | None], None] = lambda _detail: None,
+        stopped: Callable[[], None] = lambda: None,
     ) -> None:
         self.port = port
         self.address: str | None = None
@@ -618,6 +619,7 @@ class LanListener:
         self._grace = shutdown_grace_s
         self._pick = pick if pick is not None else private_address
         self._report = report
+        self._stopped = stopped
         self._wanted = False
         self._close_at: tuple[datetime, Devices] | None = None
         self._changed: anyio.Event | None = None
@@ -714,6 +716,7 @@ class LanListener:
             self.address = None
             self.started_at = None
             self._close_at = None
+            self._stopped()
 
 
 __all__ = [

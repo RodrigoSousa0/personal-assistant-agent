@@ -51,8 +51,18 @@ def listening_file(data_dir: Path) -> Path:
     return data_dir / "app" / "listening.json"
 
 
-def write_listening(data_dir: Path, port: int, now: datetime) -> None:
-    document = {"port": port, "pid": os.getpid(), "bound_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+def write_listening(
+    data_dir: Path, port: int, now: datetime, lan_address: str | None = None
+) -> None:
+    """`lan_address` is the phone listener's bound private address, present only while it serves:
+    what a notice's "On your phone" link is built from (SF-c, `pa.channel.phone_link`)."""
+    document: dict[str, object] = {
+        "port": port,
+        "pid": os.getpid(),
+        "bound_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if lan_address is not None:
+        document["lan_address"] = lan_address
     write_private(listening_file(data_dir), json.dumps(document))
 
 

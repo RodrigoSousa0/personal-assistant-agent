@@ -527,6 +527,69 @@ async def test_john_run_opens_the_listener_at_start_when_a_phone_is_paired(
         rig.arig.store.close()
 
 
+@pytest.mark.anyio
+async def test_the_listening_file_names_the_phone_address_only_while_the_listener_serves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """SF-c's "On your phone" link is built from `lan_address` in `listening.json`: present while
+    the phone listener serves, gone once it closes, never written after the file was removed."""
+    import json
+
+    from pa.appserver.files import listening_file
+
+    async def fake_serve(app: Any, *, stop: anyio.Event, report: Any, host: str = "127.0.0.1",
+                         **_: Any) -> None:  # fmt: skip
+        report(None)
+        await stop.wait()
+
+    monkeypatch.setattr(server_module, "serve_app", fake_serve)
+    monkeypatch.setattr(server_module, "private_address", lambda: LAN)
+    rig = make_phone_rig(tmp_path / "rig")
+    try:
+        settings = settings_for(tmp_path)
+        store = SecretStore(MemoryBackend())
+        paired = Devices(devices_file(settings.data_dir), store, rig.clock)
+        started = paired.start_pairing()
+        assert started is not None
+        raw = b64url_bytes(started[1], 32)
+        assert raw is not None
+        assert paired.pair(started[0], "Phone", b64url(pair_proof(device_key(raw), started[0])))
+        parts = RuntimeParts(registry=SourceRegistry(settings), clock=rig.clock, secrets=store)
+        sup = Supervisor(settings, parts, owner=OWNER, db_path=tmp_path / "pa.db")
+        sup._store = rig.arig.store  # pyright: ignore[reportPrivateUsage]  # what `_start` does
+        marker = listening_file(settings.data_dir)
+
+        def recorded() -> dict[str, Any] | None:
+            try:
+                return json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(sup._app_server)  # pyright: ignore[reportPrivateUsage]
+            for _ in range(100):
+                if (recorded() or {}).get("lan_address") == LAN:
+                    break
+                await anyio.sleep(0.02)
+            assert (recorded() or {}).get("lan_address") == LAN
+            lan = sup._lan[0]  # pyright: ignore[reportPrivateUsage]
+            assert lan is not None
+            lan.close()
+            for _ in range(100):
+                found = recorded()
+                if found is not None and "lan_address" not in found:
+                    break
+                await anyio.sleep(0.02)
+            found = recorded()
+            assert found is not None and "lan_address" not in found
+            sup._stop.set()  # pyright: ignore[reportPrivateUsage]
+        assert not marker.exists()
+        sup._lan_address_changed(LAN)  # pyright: ignore[reportPrivateUsage]  # a late report
+        assert not marker.exists()
+    finally:
+        rig.arig.store.close()
+
+
 def test_fixture_mode_keeps_device_keys_in_memory_not_the_credential_manager(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
