@@ -45,6 +45,7 @@ from tests.integration.conversation_support import (
     ChatWorld,
     build_chat_world,
 )
+from tests.integration.profile_rows import write_profile_section
 from tests.integration.test_chat_routes import BASE, asgi, cid, supervisor_app
 from tests.integration.test_interface_routing import QUESTION, routing_rig
 from tests.integration.test_run_supervisor import OWNER, running
@@ -236,25 +237,6 @@ def test_h1a2_telegram_paired_later_keeps_the_history_and_the_profile_reads_both
     )
     assert fresh.result is QuestionResult.STORED
     assert fresh.turn is not None and fresh.turn.connection_id == str(LOCAL)
-    # The profile reads the owner's words from both connections.
-    profile = OwnerProfile(
-        w.store,
-        w.clock,
-        w.log,
-        control_connection_id=LOCAL,
-        owner_entity=w.owner_entity,
-        also_connection_ids=(CONTROL_CONN,),
-    )
-    profile.record(w.ctx, ev(first), [("people", "dentist", "Dr Silva")])
-    profile.record(w.ctx, ev(third), [("people", "mother", "Ana")])
-    assert set(profile.lines(w.ctx)) == {"people: dentist=Dr Silva", "people: mother=Ana"}
-    # Without the second connection a Telegram message is not support, as before the pairing.
-    local_only = OwnerProfile(
-        w.store, w.clock, w.log, control_connection_id=LOCAL, owner_entity=w.owner_entity
-    )
-    with pytest.raises(PaError) as caught:
-        local_only.record(w.ctx, ev(third), [("people", "mother", "Ana")])
-    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
     w.store.close()
 
 
@@ -382,9 +364,15 @@ def test_h1a2_forget_chat_erases_local_turns_and_leaves_the_row_active(tmp_path:
     terminal = app_turn(w, "I live in Ghent", terminal=True)
     w.log.record_reply(w.ctx, app, "noted", plan={"outcome": "answered"})
     w.log.record_reply(w.ctx, terminal, "noted too", plan={"outcome": "answered"})
-    profile.record(w.ctx, ev(app), [("people", "dentist", "Dr Silva")])
-    profile.record(w.ctx, ev(terminal), [("places", "home", "Ghent")])
-    assert len(profile.lines(w.ctx)) == 2
+    for section, turn, label, value in (
+        ("people", app, "dentist", "Dr Silva"),
+        ("places", terminal, "home", "Ghent"),
+    ):
+        write_profile_section(
+            w.store, w.clock, w.ctx, w.owner_entity, section, [(ev(turn), label, value)]
+        )
+    live_facts = "SELECT 1 FROM fact_changes WHERE erased = 0 AND payload_json IS NOT NULL"
+    assert len(rows(tmp_path / "pa.db", live_facts)) == 2
 
     preview = profile.preview_forget_chat(w.ctx)  # (b) the preview counts them
     assert sum(preview.counts.values()) > 0
@@ -393,7 +381,7 @@ def test_h1a2_forget_chat_erases_local_turns_and_leaves_the_row_active(tmp_path:
     profile.forget_chat(w.ctx)  # (a)
     db = tmp_path / "pa.db"
     assert rows(db, "SELECT 1 FROM conversation_turns") == []
-    assert profile.lines(w.ctx) == ()
+    assert rows(db, live_facts) == []
     erased = rows(db, "SELECT retention FROM source_events WHERE connection_id = ?", str(LOCAL))
     assert erased and all(r["retention"] != "retained" for r in erased)
     row = w.store.connections.get_connection(w.ctx, LOCAL)

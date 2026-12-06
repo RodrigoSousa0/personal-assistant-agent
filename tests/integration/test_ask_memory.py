@@ -17,7 +17,6 @@ from pa.agents.ask_memory import AskRetrieval
 from pa.agents.evidence import EvidenceKind
 from pa.db.retention import erase_event_body
 from pa.memory.chunk_index import HybridEvidenceRetriever
-from pa.memory.owner_profile import OwnerProfile
 from tests.integration.memory_support import (
     CONTROL_CONN,
     SRC,
@@ -25,6 +24,7 @@ from tests.integration.memory_support import (
     MemWorld,
     build_mem_world,
 )
+from tests.integration.profile_rows import write_profile_section
 
 SENT_AT = datetime(2026, 10, 28, 11, 30, tzinfo=UTC)  # Wednesday, 12:30 in Brussels
 INGESTED = datetime(2026, 10, 25, 8, 0, tzinfo=UTC)  # one backfill for every old message
@@ -52,16 +52,6 @@ def memory_for(w: MemWorld, question: str):  # type: ignore[no-untyped-def]  # t
     return provider(w).memory_items(w.ctx, question, sent_at=SENT_AT, connection_ids=w.scope)
 
 
-def profile_of(w: MemWorld) -> OwnerProfile:
-    return OwnerProfile(
-        w.store,
-        w.chat.clock,
-        w.chat.log,
-        control_connection_id=CONTROL_CONN,
-        owner_entity=w.chat.owner_entity,
-    )
-
-
 # --- typed memory -------------------------------------------------------------------------------
 
 
@@ -76,7 +66,14 @@ def test_a_fact_an_obligation_and_a_profile_line_arrive_as_typed_evidence(w: Mem
     flights = w.message("Family: please book flights home for Christmas", key="xmas")
     obligation = w.obligation("Book flights home for Christmas", flights, key="xmas")
     turn = w.chat.say("my dentist is Dr Costa")
-    profile_of(w).record(w.ctx, turn.event_id, [("people", "dentist", "Dr Costa")])  # type: ignore[arg-type]
+    write_profile_section(
+        w.store,
+        w.chat.clock,
+        w.ctx,
+        w.chat.owner_entity,
+        "people",
+        [(turn.event_id, "dentist", "Dr Costa")],
+    )
     w.memory.sync(w.ctx)
 
     by_ref = {i.ref: i for i in memory_for(w, "dentist")}
