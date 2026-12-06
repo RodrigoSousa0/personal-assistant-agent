@@ -174,6 +174,17 @@ describe("polling", () => {
     expect(turnReads(calls)).toHaveLength(done) // polling stopped at the final state
   })
 
+  test("a finished reply keeps its budget line: steps of the cap, seconds and where it ran", async () => {
+    let reads = 0
+    await startQuestion(async () => {
+      reads += 1
+      return reads < 2 ? ok(turnQueued) : ok({ ...turnAnswered, turn_id: "turn_216", question: "What is on tomorrow?", activity: null })
+    })
+    await flush(1000)
+    await flush(5000)
+    expect(screen.getByTestId("budget-line")).toHaveTextContent("2 of 8 steps · 4 s · on this computer")
+  })
+
   test("writes the activity line from its fields", async () => {
     await startQuestion(async () => ok(turnQueued))
     await flush(1000)

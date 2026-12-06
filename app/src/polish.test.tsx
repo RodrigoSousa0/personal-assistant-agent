@@ -5,6 +5,8 @@ import type { Today } from "@/api/types"
 import { MemoryTimeline } from "@/components/MemoryTimeline"
 import { I18nProvider } from "@/i18n"
 import { skillName } from "@/lib/labels"
+import { budgetLine, fingerprint, runsToday, taskStory } from "@/lib/proof"
+import { makeT } from "@/i18n"
 import { setViewport } from "@/test/environment"
 import { ALL, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
 
@@ -115,5 +117,69 @@ describe("accessibility of held changes", () => {
     }
     // The card waiting for an answer says so in plain words.
     expect(within(card).getByText("Waiting for your yes")).toBeInTheDocument()
+  })
+})
+
+describe("the visible proof", () => {
+  test("a fingerprint is the first six of the hash, with or without its algorithm", () => {
+    expect(fingerprint(`sha256:${"ab12cd".padEnd(64, "0")}`)).toBe("ab12cd")
+    expect(fingerprint("ab12cdef")).toBe("ab12cd")
+  })
+
+  test("every approval and held-change card shows its fingerprint", async () => {
+    mockApi({ ...withFeatures(ALL), "/confirmations": ok(confirmations), "/approvals/act_demo01": ok(approvalCard) })
+    renderApp("#/today")
+    const focus = await screen.findByTestId("focus-card")
+    within(focus).getByRole("button", { name: /^Open the approval/ }).click()
+    const card = await screen.findByTestId("approval-card")
+    expect(within(card).getByTestId("fingerprint")).toHaveTextContent("Change c3c3c3")
+    const held = await screen.findAllByTestId("confirmation-card")
+    expect(held.map((c) => within(c).getByTestId("fingerprint").textContent)).toEqual(["Change a1a1a1", "Change b2b2b2"])
+  })
+
+  test("the budget line says the steps, the seconds and where the reply ran", () => {
+    const t = makeT("en")
+    const activity = { stage: "writing" as const, tool: null, calls_used: 3, calls_cap: 8, seconds: 13.6, since: null }
+    expect(budgetLine(t, activity, "local")).toBe("3 of 8 steps · 14 s · on this computer")
+    expect(budgetLine(t, activity, "anthropic")).toBe("3 of 8 steps · 14 s · on Claude")
+    expect(budgetLine(t, { ...activity, calls_used: null }, undefined)).toBe("14 s")
+  })
+
+  test("one story per task, oldest first, from noticed to verified", () => {
+    const story = taskStory(taskDetails.obl_rep01!)
+    expect(story.map((e) => e.kind)).toEqual(["noticed", "history", "prepared", "action"])
+    const trip = taskStory(taskDetails.obl_trip01!)
+    const times = trip.map((e) => new Date(e.at).getTime())
+    expect(times).toEqual([...times].sort((a, b) => a - b))
+    expect(trip[0]).toMatchObject({ kind: "noticed", source: "Gmail", dropped: true })
+    expect(trip.at(-1)).toMatchObject({ kind: "reminder", state: "pending" })
+    expect(trip).toHaveLength(2 + 2 + 1 + 2 + 1)
+  })
+
+  test("the task story renders as one dated list, and dropped text carries a badge", async () => {
+    mockApi()
+    renderApp("#/tasks/obl_trip01")
+    const story = await screen.findByTestId("task-story")
+    const items = within(story).getAllByRole("listitem")
+    expect(items[0]).toHaveTextContent("Noticed in Gmail")
+    expect(within(items[0]!).getByText("text removed")).toBeInTheDocument()
+    expect(items.at(-1)).toHaveTextContent("Reminder: Planned")
+    expect(screen.getAllByText("text removed").length).toBe(2) // in the evidence and in the story
+  })
+
+  test("today's runs are counted in the owner's zone, with the hosted ones", () => {
+    const now = new Date("2026-11-24T08:00:00Z")
+    expect(runsToday(agents.runs, now, "Europe/Brussels")).toEqual({ runs: 3, hosted: 0 })
+    const hosted = agents.runs.map((r) => (r.id === "ep_02" ? { ...r, provider: "anthropic" as const } : r))
+    expect(runsToday(hosted, now, "Europe/Brussels")).toEqual({ runs: 3, hosted: 1 })
+    // 23:30 UTC on the 23rd is already the 24th in Brussels.
+    const late = [{ ...agents.runs[0]!, started_at: "2026-11-23T23:30:00Z" }]
+    expect(runsToday(late, now, "Europe/Brussels").runs).toBe(1)
+  })
+
+  test("the status bar says how many runs ran today and that none left this computer", async () => {
+    mockApi()
+    renderApp("#/today")
+    expect(await screen.findByTestId("privacy-line")).toHaveTextContent("Today: 3 runs, 0 left this computer")
   })
 })

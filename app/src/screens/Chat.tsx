@@ -11,6 +11,7 @@ import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
 import { lookup } from "@/lib/lookup"
+import { budgetLine } from "@/lib/proof"
 import { hrefFor } from "@/lib/route"
 import { MAX_LINE, refusedLine, useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
@@ -71,6 +72,7 @@ export function merge(lists: Turn[][]): Turn[] {
 
 function Reply({ turn }: { turn: Turn }) {
   const { t } = useI18n()
+  const { me } = useApp()
   if (turn.state === "queued") {
     return (
       <div className="jc-answer" data-testid="turn-queued">
@@ -125,6 +127,11 @@ function Reply({ turn }: { turn: Turn }) {
               </li>
             ))}
           </ul>
+        ) : null}
+        {turn.state === "answered" && turn.activity ? (
+          <p className="hy-meta jc-mono" data-testid="budget-line">
+            {budgetLine(t, turn.activity, me.data?.provider)}
+          </p>
         ) : null}
       </div>
     </div>

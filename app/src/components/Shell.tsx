@@ -1,7 +1,8 @@
 import { Brain, Ellipsis, House, ListChecks, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, type LucideIcon } from "lucide-react"
 import { motion, useReducedMotion } from "motion/react"
 import { useEffect, useState, type ReactNode } from "react"
-import type { Task } from "@/api/types"
+import type { Agents, Task } from "@/api/types"
+import { useResource } from "@/api/useResource"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatTime } from "@/lib/format"
@@ -9,6 +10,8 @@ import { InspectorContext } from "@/lib/inspector"
 import { useLayout, useWide } from "@/lib/layout"
 import { materialise } from "@/lib/motion"
 import { rowPhases } from "@/lib/phases"
+import { runsToday } from "@/lib/proof"
+import { useNow } from "@/lib/useNow"
 import { hrefFor, navigate, useRoute, type Place } from "@/lib/route"
 import { useChat } from "@/state/chat"
 import { ActivityPanel } from "./Activity"
@@ -168,6 +171,11 @@ function StatusBar() {
   const { t, language, zone } = useI18n()
   const { me, today } = useApp()
   const chat = useChat()
+  const route = useRoute()
+  // Under More (like the inspector) the runs are on screen in full, so the line steps aside.
+  const agents = useResource<Agents>(route.place === "more" ? null : "/agents")
+  const now = useNow(60_000)
+  const day = agents.data && route.place !== "more" ? runsToday(agents.data.runs, now, zone) : null
   const running = me.data?.run_state === "running"
   const queued = chat.turns.filter((turn) => turn.state === "queued").length
   const updated = today.data?.now ? formatTime(today.data.now, zone, language) : null
@@ -181,6 +189,11 @@ function StatusBar() {
       <span className="jc-status__item">{t("barInterface")}</span>
       {queued > 0 ? <span className="jc-status__item">{t("barQueued", { n: queued })}</span> : null}
       {updated ? <span className="jc-status__item">{t("barUpdated", { time: updated })}</span> : null}
+      {day ? (
+        <span className="jc-status__item" data-testid="privacy-line">
+          {day.runs === 1 ? t("privacyLineOne", { hosted: day.hosted }) : t("privacyLine", { n: day.runs, hosted: day.hosted })}
+        </span>
+      ) : null}
       <span className="jc-status__item jc-status__end">
         <span className="hy-kbd text-[11px]">{searchHint()}</span>
       </span>

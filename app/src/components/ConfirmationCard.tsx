@@ -7,6 +7,7 @@ import type { CodeAnswer, ConfirmationItem } from "@/api/types"
 import { refreshAll } from "@/api/useResource"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
+import { fingerprint } from "@/lib/proof"
 import { formatLeft, useCountdown } from "@/lib/useNow"
 import { useToasts } from "@/state/toasts"
 import { InterfaceBadge } from "./ui"
@@ -101,6 +102,9 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
         <div className="hy-stack min-w-0 flex-1 gap-1">
           <p className="jc-decision__kicker">{t("decisionHeld")}</p>
           <p className="hy-title">{t("confirmTitle")}</p>
+          <p className="hy-meta jc-mono" data-testid="fingerprint">
+            {t("fingerprint", { code: fingerprint(item.digest) })}
+          </p>
           <p className="hy-meta flex flex-wrap items-center gap-1.5">
             <span className="sr-only">{t(asked[item.asked_in])}</span>
             <span aria-hidden="true">{t("askedIn")}</span>

@@ -221,7 +221,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     void pollTurn(oldest, knownRef.current[oldest]?.poll_after_ms ?? null, {
       signal: controller.signal,
       onTurn: (turn) => {
-        setKnown((now) => ({ ...now, [turn.turn_id]: turn }))
+        // The server drops the activity line once a turn is final; keep the last one polling saw,
+        // so the reply can say what it cost.
+        setKnown((now) => ({
+          ...now,
+          [turn.turn_id]: isFinal(turn.state) && !turn.activity ? { ...turn, activity: now[turn.turn_id]?.activity ?? null } : turn,
+        }))
         if (!isFinal(turn.state)) return
         // A final answer may have made a held change or an approval: read everything again.
         refreshAll()

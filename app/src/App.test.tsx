@@ -20,11 +20,12 @@ describe("Task detail", () => {
     // History as a timeline, reminders, John's preparation.
     expect(screen.getByText("John noticed it")).toBeInTheDocument()
     expect(screen.getByText("More evidence added")).toBeInTheDocument()
-    expect(screen.getByText("Planned")).toBeInTheDocument()
+    // One story, oldest first, with the reminder in it.
+    expect(within(screen.getByTestId("task-story")).getByText("Reminder: Planned")).toBeInTheDocument()
     expect(screen.getByText("Three flights found; the cheapest leaves 23 Dec 18:40.")).toBeInTheDocument()
     // Outcomes in words, and no retry control anywhere.
-    expect(screen.getByText("Not sent")).toBeInTheDocument()
-    expect(screen.getByText("Unknown — check it yourself")).toBeInTheDocument()
+    expect(screen.getAllByText("Not sent").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("Unknown — check it yourself").length).toBeGreaterThan(0)
     expect(screen.queryByRole("button", { name: /retry|try again|resend/i })).toBeNull()
     // No identifier on screen: the hash handle is shown only inside a command line.
     expect(screen.queryByText("#3f2a9c")).toBeNull()
@@ -34,7 +35,8 @@ describe("Task detail", () => {
   test("a confirmed receipt reads 'Done and checked' with its read-back", async () => {
     mockApi()
     renderApp("#/tasks/obl_rep01")
-    expect(await screen.findByText("Done and checked")).toBeInTheDocument()
+    // In the receipt and again as the story's last step.
+    expect((await screen.findAllByText("Done and checked")).length).toBeGreaterThan(0)
     expect(screen.getByText("read back from Google Calendar")).toBeInTheDocument()
   })
 

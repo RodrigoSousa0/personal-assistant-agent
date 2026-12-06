@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, CircleHelp, Clock, X } from "lucide-react"
+import { ArrowLeft, Bell, Check, CircleHelp, Clock, Eye, Lightbulb, X, type LucideIcon } from "lucide-react"
 import type { ReactNode } from "react"
 import type { TaskAction, TaskDetail as Detail } from "@/api/types"
 import { useResource } from "@/api/useResource"
@@ -10,6 +10,7 @@ import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
 import { kindLabel, stateLabel } from "@/lib/labels"
 import { phasesOn } from "@/lib/phases"
+import { reminderKeys, taskStory, type StoryEntry } from "@/lib/proof"
 import { hrefFor } from "@/lib/route"
 
 const reasonKeys: Record<string, Key> = {
@@ -18,13 +19,6 @@ const reasonKeys: Record<string, Key> = {
   owner_done: "reasonOwnerDone",
   snoozed: "reasonSnoozed",
 }
-
-const reminderKeys = {
-  pending: "reminderPending",
-  done: "reminderDone",
-  cancelled: "reminderCancelled",
-  held: "reminderHeld",
-} as const
 
 // Shared with the sidebar and the lists; re-exported so existing imports keep working.
 export { kindLabel, stateLabel } from "@/lib/labels"
@@ -67,6 +61,58 @@ function Receipt({ action }: { action: TaskAction }) {
   )
 }
 
+/** One line of the task's story: its words, its mark and, for an action, how it ended. */
+function StoryLine({ entry }: { entry: StoryEntry }) {
+  const { t, language, zone } = useI18n()
+  let Icon: LucideIcon = Check
+  let title: ReactNode
+  let meta: ReactNode = null
+  if (entry.kind === "noticed") {
+    Icon = Eye
+    const marker = "\u0000"
+    const [before = "", after = ""] = t("storyNoticed", { source: marker }).split(marker)
+    title = (
+      <>
+        {before}
+        <bdi>{entry.source}</bdi>
+        {after}
+      </>
+    )
+    meta = entry.dropped ? <Badge>{t("textRemovedBadge")}</Badge> : null
+  } else if (entry.kind === "history") {
+    const key = reasonKeys[entry.reason]
+    title = key ? t(key) : entry.reason.replaceAll("_", " ")
+    meta = stateLabel(t, entry.state)
+  } else if (entry.kind === "prepared") {
+    Icon = Lightbulb
+    title = t("storyPrepared")
+  } else if (entry.kind === "action") {
+    const outcome = outcomeOf({ id: "", label: entry.label, state: entry.state, outcome: entry.outcome, at: entry.at, receipt: null }, t)
+    Icon = entry.outcome === "confirmed" ? Check : entry.outcome === "known_not_sent" ? X : entry.outcome === "unknown" ? CircleHelp : Clock
+    title = entry.label
+    meta = <Badge tone={outcome.tone}>{outcome.text}</Badge>
+  } else {
+    Icon = Bell
+    title = t("storyReminder", { state: t(reminderKeys[entry.state]) })
+  }
+  return (
+    <li className="hy-timeline__item" data-story={entry.kind}>
+      <span className="hy-list__icon" aria-hidden="true">
+        <Icon />
+      </span>
+      <div className="hy-timeline__body">
+        <p>
+          <b>{title}</b>
+        </p>
+        {meta ? <div className="hy-meta">{meta}</div> : null}
+      </div>
+      <time className="hy-list__meta jc-mono text-xs text-ink-muted" dateTime={entry.at}>
+        {formatInstant(entry.at, zone, language)}
+      </time>
+    </li>
+  )
+}
+
 function Section(props: { id: string; title: string; children: ReactNode }) {
   return (
     <section className="hy-stack gap-2.5 border-t border-line pt-4" aria-labelledby={props.id}>
@@ -83,6 +129,7 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
   const { why } = detail
   const { lan } = useApp()
   const open = why.state !== "closed" && why.state !== "cancelled"
+  const story = taskStory(detail)
   return (
     <div className="hy-stack gap-5">
       <header className="hy-stack gap-2.5">
@@ -127,7 +174,10 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
           <blockquote key={index} className="hy-evidence">
             <p>
               {item.dropped ? (
-                <span className="text-ink-muted">{t("textRemoved")}</span>
+                <span className="inline-flex flex-wrap items-center gap-2 text-ink-muted">
+                  <Badge>{t("textRemovedBadge")}</Badge>
+                  {t("textRemoved")}
+                </span>
               ) : (
                 <>
                   “<Text value={item.quote} />”
@@ -160,19 +210,6 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
         </Section>
       ) : null}
 
-      {detail.reminders.length > 0 ? (
-        <Section id={`rem-${why.id}`} title={t("remindersTitle")}>
-          <ul className="hy-stack gap-1">
-            {detail.reminders.map((r, i) => (
-              <li key={i} className="flex justify-between gap-3 text-sm text-ink">
-                <span className="jc-mono">{formatInstant(r.at, zone, language)}</span>
-                <span className="text-ink-muted">{t(reminderKeys[r.state])}</span>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      ) : null}
-
       {detail.actions.length > 0 ? (
         <Section id={`act-${why.id}`} title={t("actionsTitle")}>
           <ul className="hy-list overflow-clip rounded-lg border border-line">
@@ -183,28 +220,13 @@ function Body({ detail, onPhone }: { detail: Detail; onPhone: boolean }) {
         </Section>
       ) : null}
 
-      {detail.history.length > 0 ? (
-        <Section id={`hist-${why.id}`} title={t("historyTitle")}>
-          <ol className="hy-timeline">
-            {detail.history.map((entry, i) => {
-              const key = reasonKeys[entry.reason]
-              return (
-                <li key={i} className="hy-timeline__item">
-                  <span className="hy-list__icon" aria-hidden="true">
-                    <Check />
-                  </span>
-                  <div className="hy-timeline__body">
-                    <p>
-                      <b>{key ? t(key) : entry.reason.replaceAll("_", " ")}</b>
-                    </p>
-                    <p className="hy-meta">{stateLabel(t, entry.state)}</p>
-                  </div>
-                  <time className="hy-list__meta jc-mono text-xs text-ink-muted" dateTime={entry.at}>
-                    {formatInstant(entry.at, zone, language)}
-                  </time>
-                </li>
-              )
-            })}
+      {/* One story, oldest first: noticed, remembered, prepared, acted, checked, reminded. */}
+      {story.length > 0 ? (
+        <Section id={`story-${why.id}`} title={t("storyTitle")}>
+          <ol className="hy-timeline" data-testid="task-story">
+            {story.map((entry, i) => (
+              <StoryLine key={i} entry={entry} />
+            ))}
           </ol>
         </Section>
       ) : null}
