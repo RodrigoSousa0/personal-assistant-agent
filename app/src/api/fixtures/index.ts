@@ -42,6 +42,8 @@ export const me: Me = {
   minimal_replies: false,
   provider: "local",
   run_state: "running",
+  model: "resident",
+  mode: "personal",
   approvals_waiting: 1,
   needs_attention: 3,
   interface: "app",

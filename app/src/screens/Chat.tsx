@@ -32,10 +32,10 @@ const toolKeys: Record<string, Key> = {
 
 /** The sentence for the activity fields, written here in the app's language: "Reading your
  * calendar · 2 of 8 steps · 4 s". Nothing from a model or a tool is in it. */
-export function activityLine(t: T, activity: Activity): string {
+export function activityLine(t: T, activity: Activity, earlierAhead = true): string {
   const stage =
     activity.stage === "waiting"
-      ? t("actWaiting")
+      ? t(earlierAhead ? "actWaiting" : "actStarting")
       : activity.stage === "model"
         ? t("actModel")
         : activity.stage === "writing"
@@ -71,7 +71,7 @@ export function merge(lists: Turn[][]): Turn[] {
   return [...byId.values()].sort(byTime)
 }
 
-function Reply({ turn }: { turn: Turn }) {
+function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
   const { t } = useI18n()
   const { me } = useApp()
   if (turn.state === "queued") {
@@ -89,7 +89,13 @@ function Reply({ turn }: { turn: Turn }) {
           {turn.activity ? (
             <p className="hy-meta hy-num" data-testid="activity">
               {/* What John is doing, in words; steps and seconds are under Details once it answers. */}
-              {activityLine(t, { ...turn.activity, calls_used: null, calls_cap: null, seconds: null })}
+              {activityLine(t, { ...turn.activity, calls_used: null, calls_cap: null, seconds: null }, earlierAhead)}
+            </p>
+          ) : null}
+          {/* Only the first turn in line can be waiting for the model itself. */}
+          {!earlierAhead && turn.activity?.stage === "waiting" && me.data?.model && me.data.model !== "resident" ? (
+            <p className="hy-meta" role="status" data-testid="model-state" data-model={me.data.model}>
+              {t(me.data.model === "unavailable" ? "modelDown" : "modelLoading")}
             </p>
           ) : null}
         </div>
@@ -310,11 +316,11 @@ export function ChatScreen() {
               {turns.length === 0 && page.status === "ready" && chat.local.length === 0 ? (
                 <p className="hy-secondary text-center">{t("chatEmpty")}</p>
               ) : null}
-              {thread.map((item) =>
+              {thread.map((item, index) =>
                 "turn_id" in item ? (
                   <div key={item.turn_id} className="hy-stack gap-3" data-testid="turn" data-turn={item.turn_id}>
                     <Asked turn={item} />
-                    <Reply turn={item} />
+                    <Reply turn={item} earlierAhead={thread.slice(0, index).some((x) => "turn_id" in x && !isFinal(x.state))} />
                   </div>
                 ) : (
                   <LocalReply key={item.id} entry={item} />

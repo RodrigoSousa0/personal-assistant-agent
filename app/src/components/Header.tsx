@@ -96,10 +96,10 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
     <p className="jc-header__meta">
       <span>{formatDay(date, zone, language)}</span>
       {me.data ? (
-        <span className="john-status" data-tone={me.data.run_state === "running" ? "positive" : "warning"} data-testid="run-state">
+        <span className="john-status" data-tone={me.data.run_state === "running" && me.data.model !== "unavailable" ? "positive" : "warning"} data-testid="run-state">
           {me.data.run_state === "running" ? t("runStateRunning") : t("runStateOther")}
           {" · "}
-          {whereRan(t, me.data.provider, me.data.origin === "lan")}
+          {me.data.run_state === "running" && me.data.model === "unavailable" ? t("runModelDown") : whereRan(t, me.data.provider, me.data.origin === "lan")}
         </span>
       ) : null}
     </p>

@@ -448,6 +448,8 @@ ME_KEYS = {
     "minimal_replies",
     "provider",
     "run_state",
+    "model",
+    "mode",
     "approvals_waiting",
     "needs_attention",
     "features",
@@ -489,6 +491,8 @@ def test_me_has_exactly_the_documented_keys(rig: Rig, api_client: TestClient) ->
     assert me["provider"] == "local" and me["run_state"] == "running"
     assert me["minimal_replies"] is False and me["language"] is None
     assert me["features"] == []  # this rig wires no ask path: nothing is advertised
+    # No model record in this rig's status file; the setting's mode is named for the app.
+    assert me["model"] is None and me["mode"] == "fixture"
     assert re_hex12(me["build"])
     assert me["approvals_waiting"] == 1
     # one approval, one proposed task and one failing source

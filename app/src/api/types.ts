@@ -21,6 +21,10 @@ export interface Me {
   minimal_replies: boolean
   provider: "local" | "anthropic"
   run_state: string
+  /** What the supervisor last found of the local model; absent before this field existed. */
+  model?: "resident" | "loading" | "unavailable" | null
+  /** `fixture`: synthetic data and no Google; `personal`: the owner's own accounts. */
+  mode?: "fixture" | "personal"
   approvals_waiting: number
   needs_attention: number
   /** From H2a: the calling session's interface and origin. Absent on a server before H2a. */

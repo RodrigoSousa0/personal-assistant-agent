@@ -255,7 +255,10 @@ describe("Needs you", () => {
     mockApi({ "/inbox": ok(none), "/tasks": ok(noProposals(tasks.tasks)), "/today": ok(sectionsOf({})), "/sources": ok(healthy) })
     renderApp("#/today")
     await screen.findByTestId("focus-card")
-    expect(within(needs()).getByText("Nothing needs you right now.")).toBeInTheDocument()
+    // Said once, in the focus card; the "Needs you" panel does not repeat the sentence.
+    expect(screen.getAllByText("Nothing needs you right now.")).toHaveLength(1)
+    expect(within(needs()).queryByText("Nothing needs you right now.")).toBeNull()
+    expect(within(needs()).getByText("Nothing to decide.")).toBeInTheDocument()
   })
 
   test("names the blind spot in Needs you, one line per source that needs fixing, with no source text", async () => {

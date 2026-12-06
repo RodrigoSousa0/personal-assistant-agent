@@ -70,7 +70,7 @@ function MoreIndex() {
   const loopback = useLoopback()
   // While an essential is still to do, Setup leads the list with its count (the same count as the
   // Setup hub and Today's banner); once all is done it goes back to its place.
-  const left = essentialsLeft(useResource<Onboarding>(loopback ? "/setup/onboarding" : null).data)
+  const left = essentialsLeft(useResource<Onboarding>(loopback ? "/setup/onboarding" : null).data, useApp().me.data?.mode)
   const shown = entries.filter((e) => loopback || (e.sub !== "devices" && e.sub !== "setup"))
   const ordered = left > 0 ? [...shown.filter((e) => e.sub === "setup"), ...shown.filter((e) => e.sub !== "setup")] : shown
   return (
