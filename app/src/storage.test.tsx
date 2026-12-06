@@ -45,8 +45,8 @@ const forbidden = [
   "Lives in Kortrijk",
   "Prefers morning flights",
   "Pay the electricity bill",
-  "When is my flight to Lisbon?",
-  "Your flight leaves on 23 December at 18:40.",
+  "Did you find flights to Lisbon?",
+  "I found three flights for the Christmas trip; the cheapest leaves 23 December at 18:40. Nothing has been booked yet: pick one on the task.",
   "Team sync",
   "docs.example.org",
   "vamos a Lisboa",
@@ -98,9 +98,9 @@ describe("storage", () => {
     window.location.hash = "#/chat"
     const box = await screen.findByRole("textbox", { name: "Message John" })
     await waitFor(() => expect(box).toBeEnabled())
-    fireEvent.change(box, { target: { value: "When is my flight to Lisbon?" } })
+    fireEvent.change(box, { target: { value: "Did you find flights to Lisbon?" } })
     fireEvent.click(screen.getByRole("button", { name: "Send" }))
-    await screen.findByText("Your flight leaves on 23 December at 18:40.", {}, { timeout: 4000 })
+    await screen.findByText("I found three flights for the Christmas trip; the cheapest leaves 23 December at 18:40. Nothing has been booked yet: pick one on the task.", {}, { timeout: 4000 })
     window.location.hash = "#/today"
     const focus = await screen.findByTestId("focus-card")
     fireEvent.click(within(focus).getByRole("button", { name: /^Open the approval/ }))

@@ -48,7 +48,7 @@ describe("approval cards", () => {
     const card = await openCard()
     expect(within(card).getByText("Move a calendar event")).toBeInTheDocument()
     const preview = within(card).getByTestId("preview")
-    expect(preview).toHaveTextContent(/^Move .*Team sync.* from Tue 24 Nov 14:00 to 15:00$/)
+    expect(preview).toHaveTextContent(/^Move .*Team sync.* from today 14:00 to 15:00$/)
     const quoted = preview.querySelector("[data-part=quoted]") as HTMLElement
     expect(quoted).toHaveAttribute("data-origin", "third_party")
     expect(quoted).toHaveTextContent("From someone else")

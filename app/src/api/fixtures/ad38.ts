@@ -47,12 +47,12 @@ export const turnAnswered: Turn = {
   turn_id: "turn_215",
   interface: "app",
   asked_at: "2026-11-24T07:14:02Z",
-  question: "When is my flight to Lisbon?",
+  question: "Did you find flights to Lisbon?",
   state: "answered",
   category: null,
   reply: {
     at: "2026-11-24T07:14:09Z",
-    text: "Your flight leaves on 23 December at 18:40.",
+    text: "I found three flights for the Christmas trip; the cheapest leaves 23 December at 18:40. Nothing has been booked yet: pick one on the task.",
     citations: [
       { kind: "task", label: "Christmas trip to Lisbon", task_id: "obl_trip01" },
       { kind: "note", label: "Prefers morning flights", task_id: null },
@@ -167,7 +167,7 @@ export const confirmations: Confirmations = {
       asked_in: "telegram",
       turn_id: "turn_212",
       task_id: "obl_bill01",
-      preview: [{ t: "fixed", origin: null, text: "Move the reminder to Fri 27 Nov 09:00", altered: false }],
+      preview: [{ t: "fixed", origin: null, text: "Move the reminder to tomorrow at 09:00", altered: false }],
       digest: `sha256:${"a1".repeat(32)}`,
       expires_at: "2026-11-24T08:24:00Z",
     },
@@ -196,7 +196,7 @@ export const approvalCard: ApprovalCardData = {
   preview: [
     { t: "fixed", origin: null, text: "Move ", altered: false },
     { t: "quoted", origin: "third_party", text: "Team sync", altered: false },
-    { t: "fixed", origin: null, text: " from Tue 24 Nov 14:00 to 15:00", altered: false },
+    { t: "fixed", origin: null, text: " from today 14:00 to 15:00", altered: false },
   ],
   payload_hash: `sha256:${"c3".repeat(32)}`,
   expires_at: "2026-11-24T08:14:52Z",
