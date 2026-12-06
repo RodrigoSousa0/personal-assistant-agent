@@ -3,6 +3,8 @@ import { describe, expect, test } from "vitest"
 import { answers, memory } from "@/api/fixtures"
 import keys from "@/api/fixtures/memory-keys.json"
 import { ALL, mockApi, ok, posts, renderApp, showMemoryList, withFeatures } from "@/test/helpers"
+import { makeT } from "@/i18n"
+import { sourceLabel } from "@/lib/labels"
 
 // Acceptance 16: Memory with Forget, Pin and Unpin through the router, and no export.
 
@@ -29,7 +31,7 @@ describe("Memory", () => {
     fireEvent.click(button)
     expect(button).toHaveAttribute("aria-expanded", "true")
     const items = within(screen.getByRole("menu")).getAllByRole("menuitem")
-    expect(items.map((i) => i.textContent)).toEqual(["Let John manage", "Forget…"]) // a kept note
+    expect(items.map((i) => i.textContent)).toEqual(["Let John forget it", "Forget…"]) // a kept note
     expect(items[0]).toHaveFocus()
   })
 
@@ -94,7 +96,7 @@ describe("Memory", () => {
     renderApp("#/memory")
     await showMemoryList()
     await screen.findByText("Lives in Kortrijk")
-    pick("Lives in Kortrijk", "Let John manage")
+    pick("Lives in Kortrijk", "Let John forget it")
     await waitFor(() => expect(posts(calls)).toHaveLength(1))
     await waitFor(() => expect(menuButton("Prefers morning flights")).toBeEnabled())
     pick("Prefers morning flights", "Keep")
@@ -180,7 +182,40 @@ describe("Memory", () => {
     expect(within(line).getByText("Person")).toBeInTheDocument()
     expect(within(line).getByText("Colleague")).toBeInTheDocument()
     fireEvent.click(within(line).getByRole("button", { name: "Where this came from" }))
-    expect(within(line).getByText("From a chat")).toBeInTheDocument()
+    expect(within(line).getByText("Said by")).toBeInTheDocument()
+    expect(within(line).getByText("Someone in a chat")).toBeInTheDocument()
+  })
+
+  test("only the owner's kept note says 'you told John directly'; any other item without a source says none is kept (D14)", async () => {
+    const lone = { ...memory.notes[0]!, id: "x1", text: "A note John made", source: "derived" as const, sources: [] }
+    mockApi({ "/memory": ok({ ...memory, notes: [...memory.notes, lone] }) })
+    renderApp("#/memory")
+    await showMemoryList()
+    const card = cardOf("A note John made")
+    fireEvent.click(within(card).getByRole("button", { name: "Where this came from" }))
+    expect(within(card).getByText("No source kept")).toBeInTheDocument()
+    expect(within(card).queryByText(/you told John directly/)).toBeNull()
+  })
+
+  test("calendar facts stay on Today, and skills are read-only words without a dead switch (D11)", async () => {
+    const meeting = { ...memory.facts[0]!, id: "c1", predicate: "calendar.event", value: "Dentist", subject: "Calendar" }
+    mockApi({ "/memory": ok({ ...memory, facts: [...memory.facts, meeting] }) })
+    renderApp("#/memory")
+    await showMemoryList()
+    await screen.findByText("Location: Kortrijk")
+    expect(screen.queryByText(/Dentist/)).toBeNull()
+    const skills = (await screen.findByRole("heading", { level: 2, name: /^Skills John learned/ })).closest("section") as HTMLElement
+    expect(within(skills).queryByRole("switch")).toBeNull()
+    expect(within(skills).getByText("Change these in More › Advanced")).toBeInTheDocument()
+  })
+
+  test("the server's source phrases are said in Portuguese, an unknown one as sent", () => {
+    const pt = makeT("pt")
+    expect(sourceLabel(pt, "your message in the app")).toBe("a tua mensagem na app")
+    expect(sourceLabel(pt, "a contact's WhatsApp message")).toBe("uma mensagem de um contacto no WhatsApp")
+    expect(sourceLabel(pt, "your Gmail message")).toBe("a tua mensagem do Gmail")
+    expect(sourceLabel(pt, "a source that is gone")).toBe("uma fonte que já não existe")
+    expect(sourceLabel(pt, "something new")).toBe("something new")
   })
 
   test("the summary counts each note once: kept plus managed is the note count", async () => {
@@ -192,8 +227,8 @@ describe("Memory", () => {
     const kept = memory.notes.filter((n) => n.source === "owner").length
     expect(value("Notes")).toBe(String(memory.notes.length))
     expect(value("Kept by you")).toBe(String(kept))
-    expect(value("John manages")).toBe(String(memory.notes.length - kept))
-    expect(Number(value("Kept by you")) + Number(value("John manages"))).toBe(memory.notes.length)
+    expect(value("John may forget this")).toBe(String(memory.notes.length - kept))
+    expect(Number(value("Kept by you")) + Number(value("John may forget this"))).toBe(memory.notes.length)
     expect(value("Lines from chats")).toBe(String(memory.digest_total))
     expect(panel.textContent).not.toMatch(/Pinned|messages John read|noticed/)
   })

@@ -36,7 +36,7 @@ import { useToasts } from "@/state/toasts"
 import { SourceControls } from "@/components/SourceControls"
 import { DevicesScreen } from "./Devices"
 import { ToolsScreen } from "./Tools"
-import { essentialsLeft, SetupScreen } from "./Setup"
+import { ComputerOnly, essentialsLeft, SetupScreen } from "./Setup"
 
 const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
   { sub: "status", title: "moreStatus", hint: "moreStatusHint", icon: ActivityIcon },
@@ -217,7 +217,7 @@ function SourcesScreen() {
                 <p className="hy-banner hy-banner--warning m-3 w-auto" role="status">
                   <TriangleAlert aria-hidden="true" />
                   <span className="hy-banner__body">
-                    {t(failing === 1 ? "sourcesProblem" : "sourcesProblems", { n: failing })}. {t("blindSpot")}
+                    {t(failing === 1 ? "sourcesProblem" : "sourcesProblems", { n: failing })}. {t(failing === 1 ? "blindSpot" : "blindSpotMany")}
                   </span>
                 </p>
               ) : null}
@@ -547,8 +547,9 @@ function AboutScreen() {
 }
 
 export function MoreScreen({ sub }: { sub: MoreSub | null }) {
+  const { t } = useI18n()
   const loopback = useLoopback()
-  if (sub === "devices" && loopback) return <DevicesScreen back={<Back />} />
+  if (sub === "devices") return loopback ? <DevicesScreen back={<Back />} /> : <ComputerOnly title={t("moreDevices")} />
   if (sub === "setup") return <SetupScreen />
   if (sub === "status") return <StatusScreen />
   if (sub === "browser") return <BrowserScreen />

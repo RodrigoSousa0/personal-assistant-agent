@@ -356,3 +356,59 @@ describe("chat refusals", () => {
     expect(me.origin).toBe("loopback") // the default fixture is not a lan session
   })
 })
+
+describe("the thread follows the newest message (M1)", () => {
+  // jsdom has no layout: give every element a tall content box and a scrollTop that sticks.
+  const tops = new WeakMap<Element, number>()
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => 1000 })
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 300 })
+    Object.defineProperty(HTMLElement.prototype, "scrollTop", {
+      configurable: true,
+      get(this: Element) {
+        return tops.get(this) ?? 0
+      },
+      set(this: Element, value: number) {
+        tops.set(this, value)
+      },
+    })
+  })
+  afterEach(() => {
+    for (const key of ["scrollHeight", "clientHeight", "scrollTop"]) Reflect.deleteProperty(HTMLElement.prototype, key)
+  })
+  const thread = () => screen.getByRole("log", { name: "Conversation" })
+
+  test("opens at the newest message", async () => {
+    mockApi({ ...CHAT, "/chat/turns?limit=20": ok(turnsPage) })
+    renderApp("#/chat")
+    await screen.findByText("Move my reminder to Friday")
+    await waitFor(() => expect(thread().scrollTop).toBe(1000))
+  })
+
+  test("scrolled up to read, it stays put when more turns arrive", async () => {
+    const older: Turn = { ...turnTelegram(), turn_id: "turn_100", asked_at: "2026-11-01T10:00:00Z", question: "An old question" }
+    mockApi({
+      ...CHAT,
+      "/chat/turns?limit=20": ok(turnsPage),
+      "/chat/turns?before=turn_212&limit=20": ok({ schema: 1, turns: [older], more: false }),
+    })
+    renderApp("#/chat")
+    await screen.findByText("Move my reminder to Friday")
+    thread().scrollTop = 0
+    fireEvent.scroll(thread())
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier" }))
+    expect(await screen.findByText("An old question")).toBeInTheDocument()
+    expect(thread().scrollTop).toBe(0)
+  })
+
+  test("after the owner sends, it goes to the bottom even when scrolled up", async () => {
+    mockApi({ ...CHAT, "/chat/turns?limit=20": ok(turnsPage), "POST /chat/messages": ok(answers.question), "/chat/turns/turn_216": ok(turnQueued) })
+    renderApp("#/chat")
+    await screen.findByText("Move my reminder to Friday")
+    thread().scrollTop = 0
+    fireEvent.scroll(thread())
+    await send("What is on tomorrow?")
+    expect(await screen.findByText("What is on tomorrow?")).toBeInTheDocument()
+    await waitFor(() => expect(thread().scrollTop).toBe(1000))
+  })
+})

@@ -5,7 +5,7 @@ import { useResource } from "@/api/useResource"
 import { TaskActions } from "@/components/TaskActions"
 import { TaskChange } from "@/components/TaskChange"
 import { Waiting } from "@/components/Waiting"
-import { Badge, DataView, FollowThrough, Text } from "@/components/ui"
+import { Badge, DataView, Details, FollowThrough, Text } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
@@ -84,9 +84,12 @@ function ActionCard({ entry }: { entry: Action }) {
         <Badge tone={outcome.tone}>{outcome.text}</Badge>
       </span>
       {entry.hash ? (
-        <p className="jc-code" data-testid="action-fingerprint">
-          {t("fingerprint", { code: fingerprint(entry.hash) })}
-        </p>
+        // The fingerprint is for matching against the approval card, so it sits in Details there too.
+        <Details>
+          <p className="jc-code" data-testid="action-fingerprint">
+            {t("fingerprint", { code: fingerprint(entry.hash) })}
+          </p>
+        </Details>
       ) : null}
       {witness ? (
         <span className="w-fit max-w-full whitespace-normal" data-testid="witness">
@@ -178,7 +181,7 @@ function Story({ detail }: { detail: Detail }) {
                 ) : null}
                 {i === 2 && detail.preparation ? (
                   <div className="jc-story__act">
-                    <p className="text-sm text-ink">
+                    <p className="whitespace-pre-line text-sm text-ink">
                       <Text value={detail.preparation.text} />
                     </p>
                   </div>
@@ -266,6 +269,16 @@ function Body({ detail }: { detail: Detail }) {
           <p className="col-start-2 text-sm text-ink">
             <Text value={why.next_step} />
           </p>
+          {/* The next step often points at what John prepared ("choose one of the flights"): it is
+              shown right here, not only further down the story. The server sends it as one text. */}
+          {detail.preparation ? (
+            <div className="col-start-2 hy-stack mt-2 gap-1" data-testid="next-prepared">
+              <p className="hy-meta">{t("preparedFound")}</p>
+              <p className="whitespace-pre-line text-sm text-ink">
+                <Text value={detail.preparation.text} />
+              </p>
+            </div>
+          ) : null}
         </section>
       ) : null}
 

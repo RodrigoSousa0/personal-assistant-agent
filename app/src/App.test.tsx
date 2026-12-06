@@ -22,7 +22,9 @@ describe("Task detail", () => {
     expect(screen.getByText("More evidence added")).toBeInTheDocument()
     // One story, oldest first, with the reminder in it.
     expect(within(screen.getByTestId("task-story")).getByText(/^Reminder on /)).toBeInTheDocument()
-    expect(screen.getByText("Three flights found; the cheapest leaves 23 Dec 18:40.")).toBeInTheDocument()
+    // What John prepared is shown beside the next step that points at it (D17), and in the story.
+    expect(within(screen.getByTestId("next-prepared")).getByText(/1\. Brussels to Lisbon, 23 Dec 18:40/)).toBeInTheDocument()
+    expect(within(screen.getByTestId("task-story")).getByText(/Three flights found, nothing booked/)).toBeInTheDocument()
     // Outcomes in words, and no retry control anywhere.
     expect(screen.getAllByText("Not sent").length).toBeGreaterThan(0)
     expect(screen.getAllByText("John couldn't confirm this went through. Check your calendar.").length).toBeGreaterThan(0)
@@ -45,11 +47,11 @@ describe("Task detail", () => {
     mockApi()
     const first = renderApp("#/tasks/obl_trip01")
     expect((await screen.findAllByText("Some buttons are coming in the next update.")).length).toBeGreaterThan(0)
-    for (const name of ["Yes", "Not needed", "Done"]) expect(screen.queryByRole("button", { name })).toBeNull()
+    for (const name of ["Track this", "Not needed", "Done"]) expect(screen.queryByRole("button", { name })).toBeNull()
     first.unmount()
     mockApi(withFeatures(["chat", "commands"]))
     const second = renderApp("#/tasks/obl_trip01")
-    for (const name of ["Yes", "Not needed"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
+    for (const name of ["Track this", "Not needed"]) expect(await screen.findByRole("button", { name })).toBeEnabled()
     expect(screen.queryByRole("button", { name: "Done" })).toBeNull()
     second.unmount()
     mockApi(withFeatures(["chat", "commands"]))
@@ -105,7 +107,7 @@ describe("Memory", () => {
     expect(headings).toEqual(["About you", "Things to remember", "People and plans", "Facts John keeps", "Skills John learned"])
     expect(screen.getByText("Lives in Kortrijk")).toBeInTheDocument()
     expect(screen.getAllByText("Kept by you", { selector: ".hy-badge" }).length).toBe(2)
-    expect(screen.getAllByText("John noted", { selector: ".hy-badge" }).length).toBe(2)
+    expect(screen.getAllByText("John may forget this", { selector: ".hy-badge" }).length).toBe(2)
     expect(screen.queryByText("Pinned")).toBeNull()
     expect(screen.getAllByText("Not used yet", { selector: "span" }).length).toBe(2)
     // The "read N messages in this chat" line belongs where a chat is in view, not here.

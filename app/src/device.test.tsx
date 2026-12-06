@@ -289,9 +289,17 @@ describe("More → Devices", () => {
     expect(screen.getByRole("button", { name: "Pair a phone" })).toBeInTheDocument()
   })
 
-  test("a lan session never shows Devices, nor reads them", async () => {
+  test("a lan session at More → Devices is told to use the computer, with the way back (M12)", async () => {
     const { calls } = mockApi({ "/me": ok({ ...me, origin: "lan" }) })
     renderApp("#/more/devices")
+    expect(await screen.findByText("Do this on the computer. Setup only opens there.")).toBeInTheDocument()
+    expect(within(screen.getByRole("main")).getByRole("link", { name: "More" })).toHaveAttribute("href", "#/more")
+    expect(calls.some((c) => c.path === "/devices")).toBe(false)
+  })
+
+  test("a lan session never shows Devices, nor reads them", async () => {
+    const { calls } = mockApi({ "/me": ok({ ...me, origin: "lan" }) })
+    renderApp("#/more")
     const nav = await screen.findByRole("navigation", { name: "More" })
     await waitFor(() => expect(calls.some((c) => c.path === "/me")).toBe(true))
     await act(async () => new Promise((resolve) => window.setTimeout(resolve, 50))) // /me applied

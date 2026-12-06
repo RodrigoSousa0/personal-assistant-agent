@@ -99,7 +99,7 @@ describe("with the commands route on", () => {
     await screen.findByText("Pay the electricity bill")
     const trip = rowOf("Christmas trip to Lisbon")
     expect(within(trip).queryByRole("button", { name: "Done" })).toBeNull()
-    fireEvent.click(within(trip).getByRole("button", { name: "Yes" }))
+    fireEvent.click(within(trip).getByRole("button", { name: "Track this" }))
     await waitFor(() => expect(posts(calls)).toHaveLength(1))
     fireEvent.click(within(rowOf("Christmas trip to Lisbon")).getByRole("button", { name: "Not needed" }))
     await waitFor(() => expect(posts(calls)).toHaveLength(2))

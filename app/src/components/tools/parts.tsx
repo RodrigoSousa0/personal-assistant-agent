@@ -53,7 +53,7 @@ export function Unavailable({ lan, waiting }: { lan: boolean; waiting: boolean }
   return waiting ? <Waiting feature="commands" command="/tools" /> : null
 }
 
-export const btn = "hy-btn hy-btn--sm min-h-12 md:min-h-8"
+export const btn = "hy-btn hy-btn--sm min-h-12 min-w-12 md:min-h-8 md:min-w-0"
 
 export interface ToolField {
   label: string

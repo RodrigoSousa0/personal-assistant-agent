@@ -167,7 +167,7 @@ const tripDetail: TaskDetail = {
   reminders: [{ at: "2026-12-23T07:00:00Z", state: "pending" }],
   preparation: {
     at: "2026-11-21T08:03:00Z",
-    text: "Three flights found; the cheapest leaves 23 Dec 18:40.",
+    text: "Three flights found, nothing booked:\n1. Brussels to Lisbon, 23 Dec 18:40, direct, EUR 112\n2. Brussels to Lisbon, 23 Dec 07:15, direct, EUR 128\n3. Brussels to Lisbon, 22 Dec 21:05, one stop, EUR 96",
   },
   actions: [
     {
@@ -305,7 +305,7 @@ export const memory: Memory = {
       subject: "Alex",
       predicate: "location",
       value: "Kortrijk",
-      valid_from: "2026-09-01T00:00:00Z",
+      valid_from: "2026-09-01",
       valid_to: null,
       valid_label: null,
       status: "supported",
@@ -457,6 +457,7 @@ import {
   turnAnswered,
   turnsPage,
 } from "./ad38"
+import { DEVICE_KEY, readDevice, writeDevice } from "../device"
 import { buildSeed, type Seed } from "./seed"
 import { toolAnswer } from "./tools"
 import { setupHeld, setupProvider, setupRoute } from "./setup"
@@ -517,11 +518,26 @@ function trailBody(detail: TaskDetail): unknown {
   return { schema: 1, id: detail.why.id, state: detail.why.state, kind: detail.kind, awaiting }
 }
 
+// `?fixtures=all&phone` (dev only): the app as a paired phone sees it, a `lan` origin with a
+// device kept, so the phone screens can be checked in a narrow browser window.
+const FIXTURE_PHONE = "dev_fixture_phone"
+
+function phoneMode(): boolean {
+  if (typeof window === "undefined" || import.meta.env.MODE === "demo") return false
+  const on = new URLSearchParams(window.location.search).has("phone")
+  if (on && readDevice() === null) writeDevice(FIXTURE_PHONE, new Uint8Array(32).fill(7))
+  // Leaving phone mode drops the fixture device, never a real one.
+  if (!on && readDevice()?.id === FIXTURE_PHONE) window.localStorage.removeItem(DEVICE_KEY)
+  return on
+}
+
 function liveRoute(method: string, path: string, body: unknown): Routed | null {
   const clean = path.split("?")[0] ?? path
   const ok = (data: unknown): Routed => ({ status: 200, body: live(data) })
   if (method === "GET") {
-    if (clean === "/me") return ok({ ...me, provider: setupProvider(), features: ["chat", "commands", "confirmations", "approvals"] })
+    if (clean === "/me") {
+      return ok({ ...me, provider: setupProvider(), origin: phoneMode() ? "lan" : me.origin, features: ["chat", "commands", "confirmations", "approvals"] })
+    }
     if (clean === "/chat/turns") return ok(turnsPage)
     if (/^\/chat\/turns\/turn_216$/.test(clean)) return ok({ ...turnAnswered, turn_id: "turn_216", question: "What is on tomorrow?" })
     const seed = seeded()

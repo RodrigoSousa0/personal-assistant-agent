@@ -1,12 +1,13 @@
 import type { Memory } from "@/api/types"
 import { useI18n, type Key } from "@/i18n"
-import { predicateLabel, skillName } from "@/lib/labels"
+import { valueText } from "@/lib/format"
+import { factTitle, skillName } from "@/lib/labels"
 import { recency } from "./MemoryMap"
 
 // The memory timeline: one row per note, chat line, fact and skill, a dot on the day John learned
 // it (filled for "Kept by you", outlined otherwise). A note gets a tick at its last use, joined by a
 // thin line, only when it was used. A fact's dot is when its source was seen, and a faint band
-// shows the window it is valid in when that window has dates.
+// shows the window it is valid in when that window has a date (only an end: from the left edge).
 
 type Lane = "note" | "digest" | "fact" | "skill"
 
@@ -16,8 +17,8 @@ interface Row {
   label: string
   at: number | null
   used: number | null
-  /** A fact's valid window: start and end (open-ended reads to the right edge). */
-  valid: [number, number | null] | null
+  /** A fact's valid window: start and end (an open end reads to the edge of the axis). */
+  valid: [number | null, number | null] | null
   filled: boolean
   /** Faded by last use, like the map; the other lanes keep full strength. */
   glow: number
@@ -72,13 +73,14 @@ export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Me
     })),
     ...data.facts.map((fact) => {
       const from = time(fact.valid_from)
+      const to = time(fact.valid_to)
       return {
         key: `f-${fact.id}`,
         lane: "fact" as const,
-        label: `${predicateLabel(t, fact.predicate)}: ${fact.value ?? t("hidden")}`,
+        label: factTitle(t, fact, (v) => valueText(v, zone, language)),
         at: time(fact.observed_at),
         used: null,
-        valid: from === null ? null : ([from, time(fact.valid_to)] as [number, number | null]),
+        valid: from === null && to === null ? null : ([from, to] as [number | null, number | null]),
         filled: false,
         glow: 1,
       }
@@ -99,8 +101,11 @@ export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Me
     rows: all.filter((r) => r.lane === lane).sort((a, b) => (a.at ?? 0) - (b.at ?? 0)),
   })).filter((l) => l.rows.length > 0)
   const rows = lanes.flatMap((l) => l.rows)
-  // The window's start can be long before John learned it; only the learned and used dates set the axis.
-  const stamps = rows.flatMap((r) => [r.at, r.used]).filter((v): v is number => v !== null)
+  // The window's start can be long before John learned it, so it does not set the axis; its end
+  // does, up to a year ahead, so a window that ends soon is drawn to its end and one that ends in
+  // 2100 does not squash every other row to the left edge.
+  const ahead = now + 365 * 86_400_000
+  const stamps = rows.flatMap((r) => [r.at, r.used, r.valid?.[1] === undefined || r.valid[1] === null ? null : Math.min(r.valid[1], ahead)]).filter((v): v is number => v !== null)
   const first = stamps.length ? Math.min(...stamps) : now - 30 * 86_400_000
   const last = Math.max(now, ...stamps)
   const span = Math.max(last - first, 86_400_000)
@@ -134,7 +139,7 @@ export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Me
                 const dim = !match(row.label)
                 const skill = row.lane === "skill"
                 return (
-                  <g key={row.key} opacity={dim ? 0.25 : row.glow} data-glow={row.glow} data-row={row.key} aria-hidden="true">
+                  <g key={row.key} opacity={dim ? 0.25 : undefined} data-glow={row.glow} data-row={row.key} aria-hidden="true">
                     {i === 0 ? (
                       <text x={0} y={cy - ROW / 2 - 4} className="jc-tl__lane">
                         {t(lane.key).toUpperCase()}
@@ -144,12 +149,14 @@ export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Me
                       {short(row.label)}
                     </text>
                     <line x1={LEFT} x2={W - RIGHT} y1={cy} y2={cy} stroke="var(--line)" />
+                    {/* Last use fades the marks only: the label stays readable. */}
+                    <g opacity={row.glow === 1 ? undefined : row.glow} data-marks>
                     {row.valid ? (
                       <rect
                         data-valid
-                        x={x(row.valid[0])}
+                        x={x(row.valid[0] ?? first)}
                         y={cy - 4}
-                        width={Math.max(2, x(row.valid[1] ?? last) - x(row.valid[0]))}
+                        width={Math.max(2, x(row.valid[1] ?? last) - x(row.valid[0] ?? first))}
                         height={8}
                         rx={4}
                         fill="var(--accent)"
@@ -168,6 +175,7 @@ export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Me
                         strokeWidth={1.5}
                       />
                     ) : null}
+                    </g>
                   </g>
                 )
               })}
@@ -182,7 +190,7 @@ export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Me
         </span>
         <span>
           <i aria-hidden="true" />
-          {t("johnNoted")}
+          {t("notKept")}
         </span>
         <span>
           <i style={{ borderColor: "var(--positive)", background: "var(--positive)" }} aria-hidden="true" />

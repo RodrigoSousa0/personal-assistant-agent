@@ -1,15 +1,15 @@
 import { Brain, ChevronRight, Ellipsis, GanttChart, List, MessageCircle, Network, Search } from "lucide-react"
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
 import type { Memory, MemoryDigest, MemoryFact, MemoryNote, MemorySource } from "@/api/types"
 import { command } from "@/api/harness"
 import { useResource } from "@/api/useResource"
 import { layoutMemory, MemoryMap, newestNotes, type MapNode } from "@/components/MemoryMap"
 import { MemoryTimeline } from "@/components/MemoryTimeline"
 import { Waiting } from "@/components/Waiting"
-import { Badge, DataView, EmptyState, SectionTitle, SegmentedControl, Switch, Text } from "@/components/ui"
+import { Badge, DataView, EmptyState, SectionTitle, SegmentedControl, Text } from "@/components/ui"
 import { useI18n, type Language, type T } from "@/i18n"
-import { formatInstant } from "@/lib/format"
-import { digestKindLabel, predicateLabel, relationLabel, skillName } from "@/lib/labels"
+import { formatInstant, valueText } from "@/lib/format"
+import { digestKindLabel, factTitle, predicateLabel, relationLabel, skillName, sourceLabel } from "@/lib/labels"
 import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
 import { hrefFor, navigate } from "@/lib/route"
@@ -220,17 +220,21 @@ function Provenance({ note }: { note: MemoryNote }) {
   return <Badge tone={note.source === "owner" ? "accent" : "info"}>{note.source === "owner" ? t("kept") : t("johnNoted")}</Badge>
 }
 
-/** Each source as its label and date, or the plain sentence for an item with none. */
-function Origins({ sources }: { sources: MemorySource[] }) {
+/** Each source as its label and date, or the plain sentence for an item with none: "you told John
+ * directly" only for a note the owner keeps, since only that is known to come from the owner. */
+function Origins({ sources, owner }: { sources: MemorySource[]; owner: boolean }) {
   const { t, language, zone } = useI18n()
-  if (sources.length === 0) return <p className="hy-meta">{t("noSource")}</p>
+  if (sources.length === 0) return <p className="hy-meta">{owner ? t("noSource") : t("noSourceKept")}</p>
   return (
     <ul className="hy-stack gap-1" data-testid="origins">
-      {sources.map((s, i) => (
-        <li key={i} className="text-sm text-ink">
-          {s.at ? t("sourceDate", { label: s.label ?? t("hidden"), when: formatInstant(s.at, zone, language) }) : (s.label ?? t("hidden"))}
-        </li>
-      ))}
+      {sources.map((s, i) => {
+        const label = s.label === null ? t("hidden") : sourceLabel(t, s.label)
+        return (
+          <li key={i} className="text-sm text-ink">
+            {s.at ? t("sourceDate", { label, when: formatInstant(s.at, zone, language) }) : label}
+          </li>
+        )
+      })}
     </ul>
   )
 }
@@ -272,7 +276,7 @@ function ItemFacts({ item }: { item: Item }) {
       <dl className="hy-kv">
         <dt>{t("tlLearned")}</dt>
         <dd className="hy-num">{when(line.recorded_at)}</dd>
-        <dt>{t("whereFrom")}</dt>
+        <dt>{t("saidBy")}</dt>
         <dd>{line.from_owner ? t("digestFromYou") : t("digestFromChat")}</dd>
       </dl>
     )
@@ -296,15 +300,23 @@ function ItemFacts({ item }: { item: Item }) {
 type Item = { kind: "note"; note: MemoryNote } | { kind: "digest"; line: MemoryDigest } | { kind: "fact"; fact: MemoryFact }
 
 const sourcesOf = (item: Item) => (item.kind === "note" ? item.note.sources : item.kind === "digest" ? item.line.sources : item.fact.sources)
+const ownerSaid = (item: Item) => item.kind === "note" && item.note.source === "owner"
 
 /** The row's title and its one meta line, the same for the list and the map's inspector. */
-function itemTitle(item: Item, t: T): string | null {
+function itemTitle(item: Item, t: T, day: (value: string) => string): string | null {
   if (item.kind === "note") return item.note.text
   if (item.kind === "digest") return item.line.text
-  return `${predicateLabel(t, item.fact.predicate)}: ${item.fact.value ?? t("hidden")}`
+  return factTitle(t, item.fact, day)
 }
 
-function ItemMeta({ item }: { item: Item }) {
+/** The day formatter for date-only values, stable per zone and language (the map memoises on it). */
+function useDay(): (value: string) => string {
+  const { language, zone } = useI18n()
+  return useCallback((value: string) => valueText(value, zone, language), [zone, language])
+}
+
+/** The meta line; `children` ends it (the list puts "Where this came from" there). */
+function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
   const { t, language, zone } = useI18n()
   if (item.kind === "note") {
     const note = item.note
@@ -312,6 +324,7 @@ function ItemMeta({ item }: { item: Item }) {
       <p className="jc-facts">
         <Provenance note={note} />
         <span className="hy-num">{note.last_used_at ? t("lastUsed", { when: formatInstant(note.last_used_at, zone, language) }) : t("neverUsed")}</span>
+        {children}
       </p>
     )
   }
@@ -331,6 +344,7 @@ function ItemMeta({ item }: { item: Item }) {
             {t("digestWith")} <Text value={line.with_whom} />
           </span>
         ) : null}
+        {children}
       </p>
     )
   }
@@ -342,6 +356,7 @@ function ItemMeta({ item }: { item: Item }) {
       </span>
       {fact.status === "uncertain" ? <Badge tone="warning">{t("factUncertain")}</Badge> : null}
       {fact.status === "conflict" ? <Badge tone="danger">{t("factConflict")}</Badge> : null}
+      {children}
     </p>
   )
 }
@@ -349,28 +364,30 @@ function ItemMeta({ item }: { item: Item }) {
 /** One item of the list: its title and meta, the note menu, and "Where this came from" to open. */
 function ItemRow({ item }: { item: Item }) {
   const { t } = useI18n()
+  const day = useDay()
   const [open, setOpen] = useState(false)
   const panel = useId()
   return (
     <li className="hy-list__row flex-wrap items-start gap-x-3 gap-y-2" data-testid={item.kind}>
       <div className="hy-stack min-w-[11rem] flex-1 basis-0 gap-1.5">
         <p className="john-row__title">
-          <Text value={itemTitle(item, t)} />
+          <Text value={itemTitle(item, t, day)} />
         </p>
-        <ItemMeta item={item} />
-        <button
-          type="button"
-          className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 self-start px-1 text-xs font-normal text-ink-muted md:min-h-8"
-          aria-expanded={open}
-          aria-controls={panel}
-          onClick={() => setOpen(!open)}
-        >
-          <ChevronRight aria-hidden="true" className={`size-4 ${open ? "rotate-90" : ""}`} />
-          {t("whereFrom")}
-        </button>
+        <ItemMeta item={item}>
+          <button
+            type="button"
+            className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 px-1 text-xs font-normal text-ink-muted md:min-h-6"
+            aria-expanded={open}
+            aria-controls={panel}
+            onClick={() => setOpen(!open)}
+          >
+            <ChevronRight aria-hidden="true" className={`size-4 ${open ? "rotate-90" : ""}`} />
+            {t("whereFrom")}
+          </button>
+        </ItemMeta>
         {open ? (
           <div id={panel} className="hy-stack gap-2 border-l-2 border-line pl-3" data-testid="item-origin">
-            <Origins sources={sourcesOf(item)} />
+            <Origins sources={sourcesOf(item)} owner={ownerSaid(item)} />
             <ItemFacts item={item} />
           </div>
         ) : null}
@@ -466,8 +483,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
                     {s.learned_at ? t("learned", { when: formatInstant(s.learned_at, zone, language) }) : null}
                   </p>
                 </div>
-                <span className="hy-meta w-8 text-right">{s.state === "on" ? t("skillOn") : s.state === "off" ? t("skillOff") : s.state}</span>
-                <Switch checked={s.state === "on"} labelledBy={`skill-${s.name}`} disabled />
+                <span className="hy-meta min-w-8 whitespace-nowrap text-right">{s.state === "on" ? t("skillOn") : s.state === "off" ? t("skillOff") : s.state}</span>
               </li>
             ))}
           </ul>
@@ -481,8 +497,9 @@ const itemOf = (node: MapNode): Item | null =>
   node.note ? { kind: "note", note: node.note } : node.digest ? { kind: "digest", line: node.digest } : node.fact ? { kind: "fact", fact: node.fact } : null
 
 /** What the map's selected point is: its sources, its dates and, for a note, Keep and Forget. */
-function NodeDetail({ node, data, onPick }: { node: MapNode | null; data: Memory; onPick: (id: string) => void }) {
+function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data: Memory; linked: MapNode[]; onPick: (id: string) => void }) {
   const { t, language, zone } = useI18n()
+  const day = useDay()
   // Nothing picked yet: the panel is never empty, it shows the counts and the newest notes.
   if (node === null) return <MemorySummary data={data} onPick={onPick} />
   const found = itemOf(node)
@@ -505,7 +522,7 @@ function NodeDetail({ node, data, onPick }: { node: MapNode | null; data: Memory
       <div className="hy-stack gap-2">
         {group ? <p className="john-subhead">{group}</p> : null}
         <p className="john-detail-title">
-          <Text value={item ? itemTitle(item, t) : node.label} />
+          <Text value={item ? itemTitle(item, t, day) : node.label} />
         </p>
       </div>
       {item ? (
@@ -513,7 +530,7 @@ function NodeDetail({ node, data, onPick }: { node: MapNode | null; data: Memory
           <ItemMeta item={item} />
           <div className="hy-stack gap-2">
             <p className="john-subhead">{t("whereFrom")}</p>
-            <Origins sources={sourcesOf(item)} />
+            <Origins sources={sourcesOf(item)} owner={ownerSaid(item)} />
           </div>
           <ItemFacts item={item} />
           {item.kind === "note" ? <NoteActions note={item.note} labelled /> : null}
@@ -526,7 +543,20 @@ function NodeDetail({ node, data, onPick }: { node: MapNode | null; data: Memory
           <dd className="hy-num">{node.learnedAt ? formatInstant(node.learnedAt, zone, language) : "—"}</dd>
         </dl>
       ) : (
-        <p className="hy-secondary">{t("mapTargetNode", { label: node.label, n: node.count ?? 0 })}</p>
+        <div className="hy-stack gap-2">
+          <p className="hy-secondary">{t("mapTargetNode", { label: node.label, n: node.count ?? 0 })}</p>
+          <ul className="hy-stack gap-1" data-testid="node-links">
+            {linked.map((n) => (
+              <li key={n.id}>
+                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal md:min-h-9" onClick={() => onPick(n.id)}>
+                  <span className="truncate">
+                    <Text value={n.label} />
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </section>
   )
@@ -581,16 +611,20 @@ function MemorySummary({ data, onPick }: { data: Memory; onPick?: (id: string) =
 
 type View = "map" | "list" | "timeline"
 
-function MemoryBody({ data }: { data: Memory }) {
+function MemoryBody({ data: all }: { data: Memory }) {
   const { t } = useI18n()
+  // Calendar facts are Today's: here they would flood "Facts John keeps".
+  const data = useMemo(() => ({ ...all, facts: all.facts.filter((f) => !f.predicate.startsWith("calendar.")) }), [all])
+  const day = useDay()
   const layout = useLayout()
   const inspector = useHasInspector()
   const now = useNow(60_000).getTime()
   // The list answers "what does John know?" fastest; the map is there for browsing the links.
   const [view, setView] = useState<View>("list")
   const [picked, setPicked] = useState<string | null>(null)
-  const nodes = useMemo(() => layoutMemory(data, t).nodes, [data, t])
+  const { nodes, edges } = useMemo(() => layoutMemory(data, t, day), [data, t, day])
   const pickedNode = nodes.find((n) => n.id === picked) ?? null
+  const linked = edges.filter((e) => e.to === picked).flatMap((e) => nodes.filter((n) => n.id === e.from))
   const [query, setQuery] = useState("")
   const needle = query.trim().toLowerCase()
   const match = (text: string | null) => needle === "" || (text ?? "").toLowerCase().includes(needle)
@@ -598,9 +632,11 @@ function MemoryBody({ data }: { data: Memory }) {
   const note = "memory-actions-note"
   const actions = useActions()
   const chat = useChat()
-  const detail = <NodeDetail node={pickedNode} data={data} onPick={setPicked} />
-  // A phone is too narrow for the ring: the map falls back to the list, and says so.
+  const detail = <NodeDetail node={pickedNode} data={data} linked={linked} onPick={setPicked} />
+  // A phone is too narrow for the ring: there is no Map there, and a map picked on a wider window
+  // shows the list once the window narrows.
   const mapFits = layout !== "phone"
+  const shown: View = view === "map" && !mapFits ? "list" : view
 
   return (
     <>
@@ -625,12 +661,12 @@ function MemoryBody({ data }: { data: Memory }) {
           </div>
           <SegmentedControl
             label={t("memView")}
-            value={view}
             onChange={setView}
+            value={shown}
             options={[
-              { value: "list", label: t("memViewList"), icon: List },
-              { value: "map", label: t("memViewMap"), icon: Network },
-              { value: "timeline", label: t("memViewTimeline"), icon: GanttChart },
+              { value: "list" as const, label: t("memViewList"), icon: List },
+              ...(mapFits ? [{ value: "map" as const, label: t("memViewMap"), icon: Network }] : []),
+              { value: "timeline" as const, label: t("memViewTimeline"), icon: GanttChart },
             ]}
           />
         </div>
@@ -662,18 +698,10 @@ function MemoryBody({ data }: { data: Memory }) {
         </EmptyState>
       ) : null}
 
-      {view === "list" ? <ListView data={data} match={match} /> : null}
-      {view === "map" && !mapFits ? (
-        <>
-          <p className="hy-meta" data-testid="map-narrow">
-            {t("mapNarrow")}
-          </p>
-          <ListView data={data} match={match} />
-        </>
-      ) : null}
-      {view === "map" && mapFits ? (
+      {shown === "list" ? <ListView data={data} match={match} /> : null}
+      {shown === "map" ? (
         <div className="hy-stack gap-2">
-          <MemoryMap data={data} needle={needle} selected={picked} onSelect={(node) => setPicked(node.id)} />
+          <MemoryMap data={data} needle={needle} selected={picked} onSelect={(node) => setPicked(node.id)} day={day} />
           <div className="jc-map-legend">
             <span>
               <i style={{ background: "var(--ink)" }} aria-hidden="true" />
@@ -681,7 +709,7 @@ function MemoryBody({ data }: { data: Memory }) {
             </span>
             <span>
               <i aria-hidden="true" />
-              {t("johnNoted")}
+              {t("notKept")}
             </span>
             <span>
               <span className="inline-block h-px w-5 bg-[var(--line-strong)]" aria-hidden="true" />
@@ -695,8 +723,8 @@ function MemoryBody({ data }: { data: Memory }) {
           {inspector ? <InspectorSlot>{detail}</InspectorSlot> : <div className="hy-glass hy-glass--card">{detail}</div>}
         </div>
       ) : null}
-      {view === "timeline" ? <MemoryTimeline data={data} now={now} needle={needle} narrow={layout === "phone"} /> : null}
-      {view !== "map" && inspector ? (
+      {shown === "timeline" ? <MemoryTimeline data={data} now={now} needle={needle} narrow={layout === "phone"} /> : null}
+      {shown !== "map" && inspector ? (
         <InspectorSlot>
           <MemorySummary data={data} />
         </InspectorSlot>

@@ -37,6 +37,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
   const [busy, setBusy] = useState(false)
   const [nudge, setNudge] = useState(false)
   const hintId = useId()
+  const problemId = useId()
   const previewId = useId()
   const byCode = item.confirm_with === "code"
   // A code is bound to the digest it was asked for. If the held change was replaced, it is void.
@@ -117,7 +118,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
         </p>
       </Details>
       {problem ? (
-        <p className="hy-banner hy-banner--warning" role="alert">
+        <p className="hy-banner hy-banner--warning" role="alert" id={problemId}>
           <span className="hy-banner__body">{problem}</span>
         </p>
       ) : null}
@@ -136,11 +137,13 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
               onTyped={(value) => {
                 setTyped(value)
                 setNudge(false)
+                setProblem(null)
               }}
               onGet={() => void getCode()}
               disabled={false}
               busy={busy}
-              describedBy={nudge && missing ? hintId : undefined}
+              describedBy={[nudge && missing ? hintId : "", problem ? problemId : ""].join(" ").trim() || undefined}
+              invalid={problem !== null}
             />
           ) : null}
           <div className="hy-row gap-2">

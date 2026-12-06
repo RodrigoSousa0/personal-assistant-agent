@@ -1,4 +1,4 @@
-import type { DigestKind, Relation, TaskKind, TaskState } from "@/api/types"
+import type { DigestKind, MemoryFact, Relation, TaskKind, TaskState } from "@/api/types"
 import type { Key, T } from "@/i18n"
 
 // Task states and kinds in the owner's words, shared by the sidebar, the lists and the detail.
@@ -86,4 +86,29 @@ export function predicateLabel(t: T, predicate: string): string {
   if (/^obligation\.[a-z]+\.when$/.test(predicate)) return t("predTaskWhen")
   if (predicate.startsWith("calendar.")) return t("predCalendar")
   return skillName(predicate.split(".").at(-1) ?? predicate)
+}
+
+/** A fact as one line: "Trip destination: Lisbon". `day` turns a date-only value into words. */
+export function factTitle(t: T, fact: MemoryFact, day: (value: string) => string = (v) => v): string {
+  return `${predicateLabel(t, fact.predicate)}: ${fact.value === null ? t("hidden") : day(fact.value)}`
+}
+
+// The server's source labels are fixed English phrases built by code (pa/memory/source_labels.py),
+// never source text: each known shape is said in the app's language, anything else as sent.
+const turnKeys: Record<string, Key> = {
+  "the app": "srcLabelTurnApp",
+  "the terminal": "srcLabelTurnTerminal",
+  Telegram: "srcLabelTurnTelegram",
+}
+
+export function sourceLabel(t: T, label: string): string {
+  if (label === "a source that is gone") return t("srcLabelGone")
+  const turn = /^your message in (.+)$/.exec(label)
+  const key = turn ? turnKeys[turn[1] ?? ""] : undefined
+  if (key) return t(key)
+  const yours = /^your (.+) message$/.exec(label)
+  if (yours) return t("srcLabelYours", { name: yours[1] ?? "" })
+  const contact = /^a contact's (.+) message$/.exec(label)
+  if (contact) return t("srcLabelContact", { name: contact[1] ?? "" })
+  return label
 }

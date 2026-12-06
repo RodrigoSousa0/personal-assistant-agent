@@ -7,7 +7,7 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 // secret in the QR fragment, the proof, the nonce and the signature are base64url without padding;
 // the body digest inside the signed text is lowercase hex.
 
-const DEVICE_KEY = "john_device"
+export const DEVICE_KEY = "john_device"
 const UNPAIRED_KEY = "john_device_unpaired"
 /** What this phone approved (lib/witness.ts); it goes with the device. */
 export const WITNESS_KEY = "john_approved"
