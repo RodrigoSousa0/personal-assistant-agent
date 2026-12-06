@@ -2408,6 +2408,24 @@
     color: var(--warning);
   }
 
+  /* A 390px phone leaves the link about 140px: the nodes narrow so the network's name fits on it. */
+  @media (max-width: 479.98px) {
+    .jc-net__map {
+      gap: 8px;
+      padding: 16px 12px;
+    }
+
+    .jc-net__node {
+      min-width: 68px;
+    }
+
+    .jc-net__wifi {
+      gap: 4px;
+      padding: 3px 7px;
+      font-size: 11.5px;
+    }
+  }
+
   @media (min-width: 720px) {
     .jc-net__facts {
       grid-template-columns: repeat(3, minmax(0, 1fr));
