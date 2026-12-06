@@ -1,3 +1,4 @@
+import { recordApproval } from "@/lib/witness"
 import { api, ApiError } from "./client"
 import type {
   ApprovalAnswer,
@@ -244,11 +245,16 @@ export const approvalCode = async (actionId: string, payloadHash: string): Promi
   })
 
 /** The body is exactly `{payload_hash, code}`. The code is what the owner typed from the card. */
-export const approve = async (actionId: string, payloadHash: string, code: string): Promise<ApprovalAnswer> =>
-  api<ApprovalAnswer>(`/approvals/${path(actionId)}`, {
+export async function approve(actionId: string, payloadHash: string, code: string): Promise<ApprovalAnswer> {
+  const answer = await api<ApprovalAnswer>(`/approvals/${path(actionId)}`, {
     method: "POST",
     json: { payload_hash: payloadHash, code: normaliseCode(code) },
   })
+  // The phone's own copy (idea 12). A failed call threw above; a replayed answer says nothing about
+  // this hash (the server answers a repeat before it checks the hash), so it is not recorded.
+  if (!answer.repeated) recordApproval(actionId, payloadHash)
+  return answer
+}
 
 export const deny = async (actionId: string, payloadHash: string): Promise<ApprovalAnswer> =>
   api<ApprovalAnswer>(`/approvals/${path(actionId)}/deny`, {

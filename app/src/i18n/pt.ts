@@ -558,4 +558,25 @@ export const pt: Strings = {
   textRemovedBadge: "texto removido",
   privacyLine: "Hoje: {n} execuções, {hosted} saíram deste computador",
   privacyLineOne: "Hoje: 1 execução, {hosted} saíram deste computador",
+
+  // SF-d: o telemóvel (ideias 12 a 15) e os novos campos do contrato
+  approvedFromPhone: "Aprovada neste telemóvel · alteração {code}",
+  differsFromApproved: "Difere do que este telemóvel aprovou ({code})",
+  awayBanner:
+    "Não consigo falar com o teu computador. Podes estar fora do Wi-Fi de casa, ou o computador está em suspensão. O John continua a trabalhar lá; este telemóvel atualiza quando voltar. A mostrar o que viu às {time}.",
+  readAloud: "Ler em voz alta",
+  stopReading: "Parar",
+  speakNone: "Nada precisa de ti neste momento.",
+  speakOne: "Uma coisa precisa de ti.",
+  speakMany: "{n} coisas precisam de ti.",
+  speakDue: "Na tua lista:",
+  holdToApprove: "Mantém premido para aprovar a alteração {code}",
+  pressAgainToApprove: "Prime outra vez para aprovar a alteração {code}",
+  holdHint: "Mantém premido durante um segundo e meio. Com teclado ou leitor de ecrã, prime duas vezes.",
+  closesBooking: "Fecha quando chegar uma confirmação de reserva",
+  closesPayment: "Fecha quando um pagamento corresponder",
+  closesCalendar: "Fecha quando o calendário o mostrar",
+  closesSubmission: "Fecha quando chegar um comprovativo de submissão",
+  closesOwner: "Fecha quando disseres que está feito",
+  sameSource: "Mesma mensagem que outra tarefa",
 }

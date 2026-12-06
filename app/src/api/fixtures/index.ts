@@ -120,11 +120,14 @@ export const tasks: Tasks = {
     task("obl_rep01", "#52c7e1", "active", "deadline", "Hand in the project report", "2026-12-06", {
       prepared: true,
     }),
+    // The dentist and the group meeting came from one message, so each points at the other (SF-c).
     task("obl_den01", "#0b9e77", "waiting_user", "meeting", "Confirm the dentist time", "2026-11-24T16:30:00Z", {
       due_is: "at",
+      same_source_as: ["obl_grp01"],
     }),
     task("obl_grp01", "#7d3cf2", "waiting_external", "meeting", "Group meeting, time not fixed", "2026-12-02", {
       due_uncertain: true,
+      same_source_as: ["obl_den01"],
     }),
     task("obl_card01", "#c44b19", "blocked", "other", "Renew the library card", null),
   ],
@@ -174,6 +177,7 @@ const tripDetail: TaskDetail = {
       outcome: "unknown",
       at: "2026-11-22T10:05:00Z",
       receipt: null,
+      payload_hash: `sha256:${"a1".repeat(32)}`,
     },
     {
       id: "act_demo04",
@@ -182,6 +186,7 @@ const tripDetail: TaskDetail = {
       outcome: "known_not_sent",
       at: "2026-11-22T10:09:00Z",
       receipt: null,
+      payload_hash: `sha256:${"b2".repeat(32)}`,
     },
   ],
 }
@@ -232,6 +237,7 @@ const reportDetail: TaskDetail = {
       outcome: "confirmed",
       at: "2026-11-22T10:00:00Z",
       receipt: "read back from Google Calendar",
+      payload_hash: `sha256:${"d4".repeat(32)}`,
     },
   ],
 }
@@ -414,6 +420,13 @@ function seeded(): Seed {
   )
 }
 
+/** The trail's one field the app reads (SF-a): what an open task waits for, `null` once it ended. */
+function trailBody(detail: TaskDetail): unknown {
+  const open = detail.why.state !== "closed" && detail.why.state !== "cancelled"
+  const awaiting = !open ? null : detail.kind === "travel" ? "booking_confirmation" : "owner_verified"
+  return { schema: 1, id: detail.why.id, state: detail.why.state, kind: detail.kind, awaiting }
+}
+
 function liveRoute(method: string, path: string, body: unknown): Routed | null {
   const clean = path.split("?")[0] ?? path
   const ok = (data: unknown): Routed => ({ status: 200, body: live(data) })
@@ -432,6 +445,11 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
     if (detail) {
       const found = seed.taskDetails[decodeURIComponent(detail[1] ?? "")]
       return found ? { status: 200, body: found } : notFound
+    }
+    const trail = /^\/tasks\/([^/]+)\/trail$/.exec(clean)
+    if (trail) {
+      const found = seed.taskDetails[decodeURIComponent(trail[1] ?? "")]
+      return found ? { status: 200, body: trailBody(found) } : notFound
     }
     const table: Record<string, unknown> = {
       "/today": seed.today,
@@ -473,6 +491,11 @@ export function fixtureRoute(method: string, path: string, payload?: unknown): R
   if (detail) {
     const found = taskDetails[decodeURIComponent(detail[1] ?? "")]
     return found ? { status: 200, body: found } : notFound
+  }
+  const trail = /^\/tasks\/([^/]+)\/trail$/.exec(clean)
+  if (trail) {
+    const found = taskDetails[decodeURIComponent(trail[1] ?? "")]
+    return found ? { status: 200, body: trailBody(found) } : notFound
   }
   const table: Record<string, unknown> = {
     "/me": me,

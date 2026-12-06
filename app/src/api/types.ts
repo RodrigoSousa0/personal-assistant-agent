@@ -68,6 +68,8 @@ export interface Task {
   due_uncertain: boolean
   prepared: boolean
   updated_at: string
+  /** SF-c: the other open or proposed tasks that cite the same message. Absent on an older server. */
+  same_source_as?: string[]
 }
 
 export interface Tasks {
@@ -116,6 +118,20 @@ export interface TaskAction {
   outcome: "confirmed" | "known_not_sent" | "unknown" | null
   at: string
   receipt: string | null
+  /** SF-d: the hash of the change, the one the approval card shows. Absent on an older server. */
+  payload_hash?: string
+}
+
+/** What `GET /tasks/{id}/trail` carries that the app reads: the closure the task waits for (SF-a). */
+export type Closure =
+  | "booking_confirmation"
+  | "payment_match"
+  | "calendar_readback"
+  | "submission_receipt"
+  | "owner_verified"
+
+export interface TaskTrail {
+  awaiting?: Closure | null
 }
 
 export interface TaskDetail {

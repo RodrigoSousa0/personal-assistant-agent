@@ -15,6 +15,7 @@ import { useNow } from "@/lib/useNow"
 import { hrefFor, navigate, useRoute, type Place } from "@/lib/route"
 import { useChat } from "@/state/chat"
 import { ActivityPanel } from "./Activity"
+import { AwayBanner } from "./AwayBanner"
 import { Header, searchHint } from "./Header"
 import { stateLabel } from "@/lib/labels"
 import { FollowThrough, Tip } from "./ui"
@@ -283,6 +284,7 @@ export function Shell({ children }: { children: ReactNode }) {
       {...materialise}
     >
       <Header place={route.place} hideTitle={hideTitle} />
+      <AwayBanner />
       {children}
     </motion.main>
   )

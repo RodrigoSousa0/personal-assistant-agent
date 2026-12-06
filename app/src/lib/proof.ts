@@ -42,7 +42,7 @@ export type StoryEntry =
   | { kind: "noticed"; at: string; source: string; dropped: boolean; quote: string | null }
   | { kind: "history"; at: string; reason: string; state: string }
   | { kind: "prepared"; at: string }
-  | { kind: "action"; at: string; label: string; outcome: "confirmed" | "known_not_sent" | "unknown" | null; state: string; receipt: string | null }
+  | { kind: "action"; at: string; id: string; label: string; outcome: "confirmed" | "known_not_sent" | "unknown" | null; state: string; receipt: string | null; hash?: string }
   | { kind: "reminder"; at: string; state: "pending" | "done" | "cancelled" | "held" }
 
 const ORDER: Record<StoryEntry["kind"], number> = { noticed: 0, history: 1, prepared: 2, action: 3, reminder: 4 }
@@ -57,7 +57,7 @@ export function taskStory(detail: TaskDetail): StoryEntry[] {
     ...detail.evidence.map((e): StoryEntry => ({ kind: "noticed", at: e.read_at, source: e.source, dropped: e.dropped, quote: e.quote })),
     ...detail.history.map((h): StoryEntry => ({ kind: "history", at: h.at, reason: h.reason, state: h.state })),
     ...(detail.preparation ? [{ kind: "prepared", at: detail.preparation.at } as StoryEntry] : []),
-    ...detail.actions.map((a): StoryEntry => ({ kind: "action", at: a.at, label: a.label, outcome: a.outcome, state: a.state, receipt: a.receipt })),
+    ...detail.actions.map((a): StoryEntry => ({ kind: "action", at: a.at, id: a.id, label: a.label, outcome: a.outcome, state: a.state, receipt: a.receipt, hash: a.payload_hash })),
     ...detail.reminders.map((r): StoryEntry => ({ kind: "reminder", at: r.at, state: r.state })),
   ]
   const time = (at: string) => {

@@ -5,12 +5,14 @@ import { ConfirmationCard } from "@/components/ConfirmationCard"
 import { ApprovalCard } from "@/components/ApprovalCard"
 import { FocusCard } from "@/components/Focus"
 import { ModelChip } from "@/components/ModelChip"
+import { ReadAloud, spokenToday } from "@/components/ReadAloud"
 import { dayMarks, Timeline } from "@/components/Timeline"
 import { TaskActions } from "@/components/TaskActions"
 import { Waiting } from "@/components/Waiting"
 import { DataView, FollowThrough, PartialNote, SectionTitle, Text, Tip } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
+import { greetingKey, localHour } from "@/lib/dayTime"
 import { formatDue, formatTime } from "@/lib/format"
 import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
@@ -367,21 +369,30 @@ export function TodayScreen() {
               ))}
             </Section>
           ) : null
+        // What is read aloud is the text on this screen: what needs the owner, then what is due today.
+        const titles = [
+          ...needs.flatMap((n) => (n.kind === "approval" ? [n.approval.preview] : n.kind === "proposal" ? [n.task.title] : [])),
+          ...dueToday.map((item) => taskFor(tasks.data, item)?.title ?? item.text),
+        ].filter((title): title is string => title !== null && title !== "")
+        const aloud = spokenToday(t, t(greetingKey(localHour(new Date(now), zone))), needs.length, titles)
         const counters = (
-          <ul className="jc-counters" aria-label={t("countersLabel")} data-testid="counters">
-            <li className="jc-counter" style={{ "--jc-tone": "var(--warning)" } as CSSProperties}>
-              <i aria-hidden="true" />
-              <b>{needs.length}</b> {t("countNeedsYou")}
-            </li>
-            <li className="jc-counter" style={{ "--jc-tone": "var(--info)" } as CSSProperties}>
-              <i aria-hidden="true" />
-              <b>{overdue.length + dueToday.length}</b> {t("countDueToday")}
-            </li>
-            <li className="jc-counter">
-              <i aria-hidden="true" />
-              <b>{calendar.length}</b> {t("countCalendar")}
-            </li>
-          </ul>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <ul className="jc-counters" aria-label={t("countersLabel")} data-testid="counters">
+              <li className="jc-counter" style={{ "--jc-tone": "var(--warning)" } as CSSProperties}>
+                <i aria-hidden="true" />
+                <b>{needs.length}</b> {t("countNeedsYou")}
+              </li>
+              <li className="jc-counter" style={{ "--jc-tone": "var(--info)" } as CSSProperties}>
+                <i aria-hidden="true" />
+                <b>{overdue.length + dueToday.length}</b> {t("countDueToday")}
+              </li>
+              <li className="jc-counter">
+                <i aria-hidden="true" />
+                <b>{calendar.length}</b> {t("countCalendar")}
+              </li>
+            </ul>
+            <ReadAloud text={aloud} />
+          </div>
         )
         const day = (
           <>

@@ -497,7 +497,8 @@ def test_the_app_never_selects_an_approvals_payload_preview_or_nonce() -> None:
     for name in MODULES:
         for node in ast.walk(parse(name)):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                sql = node.value.lower()
+                # The payload hash is the card's fingerprint (SF-d), not the payload.
+                sql = node.value.lower().replace("payload_hash", "")
                 if "from actions" in sql or "join actions" in sql:
                     for word in ("payload", "preview", "nonce", "evidence_json", "select *"):
                         assert word not in sql, f"{name}: a query on `actions` selects `{word}`"

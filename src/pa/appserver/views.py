@@ -415,9 +415,11 @@ def _reminders(d: ViewDeps, obligation_id: str) -> list[dict[str, object]]:
 
 def _actions(d: ViewDeps, obligation_id: str) -> list[dict[str, object]]:
     # No payload, preview or nonce hash is selected: an approval's secrets never leave the table.
+    # The payload hash is not one: the approval card already shows it as the change's fingerprint,
+    # and the phone compares it with the one it approved.
     with d.store.db.reader() as conn:
         rows = conn.execute(
-            "SELECT action_id, capability, state, updated_at FROM actions"
+            "SELECT action_id, capability, state, payload_hash, updated_at FROM actions"
             " WHERE owner_id = ? AND obligation_id = ? ORDER BY created_at, action_id",
             (d.ctx.owner_id, obligation_id),
         ).fetchall()
@@ -432,6 +434,7 @@ def _actions(d: ViewDeps, obligation_id: str) -> list[dict[str, object]]:
                 "outcome": outcome,
                 "at": _utc_text(from_text(r["updated_at"])),
                 "receipt": None if outcome is None else _RECEIPTS[outcome],
+                "payload_hash": r["payload_hash"],
             }
         )
     return out

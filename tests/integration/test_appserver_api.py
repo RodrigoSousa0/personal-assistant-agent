@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import sqlite3
@@ -595,7 +596,17 @@ def test_the_task_page_has_evidence_history_reminders_preparation_and_actions(
     world_task = get_json(api_client, f"/api/v1/tasks/{rig.w.obligation_id}")
     assert world_task["reminders"] and set(world_task["reminders"][0]) == {"at", "state"}
     assert world_task["reminders"][0]["state"] == "pending"
-    assert set(world_task["actions"][0]) == {"id", "label", "state", "outcome", "at", "receipt"}
+    assert set(world_task["actions"][0]) == {
+        "id",
+        "label",
+        "state",
+        "outcome",
+        "at",
+        "receipt",
+        "payload_hash",
+    }
+    # The same hash the approval card shows: a fingerprint, not a secret (SF-d).
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", world_task["actions"][0]["payload_hash"])
     assert world_task["actions"][0]["label"] == "Move a calendar event"
     assert (
         world_task["actions"][0]["outcome"] is None and world_task["actions"][0]["receipt"] is None

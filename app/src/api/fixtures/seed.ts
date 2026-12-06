@@ -151,6 +151,7 @@ export function buildSeed(now: number, base: SeedBase): Seed {
       outcome,
       at: at(-Math.max(0, s.quote[2] - 2), 11, 5 + i * 4),
       receipt: outcome === "confirmed" ? (receipt ?? null) : null,
+      payload_hash: `sha256:${handleOf(`${s.id}${i}`).slice(1).repeat(11).slice(0, 64)}`,
     }))
     return {
       schema: 1,
