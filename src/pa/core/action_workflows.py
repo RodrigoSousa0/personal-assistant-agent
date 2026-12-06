@@ -101,6 +101,7 @@ class AliasKind(StrEnum):
 
 class UseTarget(StrEnum):
     FLIGHT_OFFERS = "flight_offers"
+    SITE_READ = "site_read"  # an approved watched site, by its name (AD-42)
 
 
 class StopKind(StrEnum):
@@ -347,7 +348,8 @@ USE_ARGS: Mapping[UseTarget, Mapping[str, ArgSpec]] = MappingProxyType(
     {
         UseTarget.FLIGHT_OFFERS: MappingProxyType(
             {"task": _arg(_T.ALIAS, required=True, alias=AliasKind.OBLIGATION)}
-        )
+        ),
+        UseTarget.SITE_READ: MappingProxyType({"name": _arg(_T.TEXT, required=True)}),
     }
 )
 # The arguments that take an `E#` or `T#` alias: they bind only to `PickedRef`, so an ID the model

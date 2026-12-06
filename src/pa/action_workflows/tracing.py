@@ -49,11 +49,13 @@ if TYPE_CHECKING:
 # arguments under (the three owner-facing ones are in `GUARDED_ARG_NAMES`).
 FLIGHT_SEARCH = "flight_search"
 OFFERS = "offers"
+SITE_READ = "site_read"  # a watched site read by name (AD-42): a `use` step, not a step tool
 SKILL = "skill"
 WORKFLOW = "workflow"
 EXTRA_ARG_NAMES: Mapping[str, Mapping[str, str]] = {
     FLIGHT_SEARCH: {"d": "destination", "t": "date", "r": "return_date"},
     OFFERS: {"t": "task"},
+    SITE_READ: {"name": "name"},
     SKILL: {"a": "action", "n": "name"},
 }
 # The arguments that take an `E#`, `T#` alias (`offers` is not a step tool).

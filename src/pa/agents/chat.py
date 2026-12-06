@@ -67,6 +67,7 @@ from pa.agents.chat_tools import (
     ChatEnv,
     ToolDeps,
     core_tools,
+    site_tools,
     touch_notes,
 )
 from pa.agents.chat_web import WEB_READ_TOOLS, WEB_SKILL_OF, WEB_TOOL_NAMES, web_tools
@@ -446,6 +447,7 @@ def build_agent(
         *skill_tools(edits=edits),
         *web_tools(),
         *action_hooks.workflow_tools(edits=edits),
+        *site_tools(),
         *extra_tools,
     ]
     by_name = {tool.name: tool for tool in tools}

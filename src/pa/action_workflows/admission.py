@@ -12,7 +12,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from pa.action_workflows.tracing import CHANGES, FLIGHT_SEARCH, OFFERS, SKILL, WORKFLOW
+from pa.action_workflows.tracing import (
+    CHANGES,
+    FLIGHT_SEARCH,
+    OFFERS,
+    SITE_READ,
+    SKILL,
+    WORKFLOW,
+)
 from pa.core.action_workflows import (
     ActionTrace,
     ReceiptOutcome,
@@ -24,7 +31,7 @@ from pa.core.action_workflows import (
 
 # How long a trace waits for the owner to undo or decline what it did (AD-35 section 3.2).
 CORRECTION_WAIT = timedelta(minutes=10)
-_LEARNABLE = frozenset({*(t.value for t in StepTool), SKILL, OFFERS, FLIGHT_SEARCH})
+_LEARNABLE = frozenset({*(t.value for t in StepTool), SKILL, OFFERS, FLIGHT_SEARCH, SITE_READ})
 _ERROR = "error:"
 
 
