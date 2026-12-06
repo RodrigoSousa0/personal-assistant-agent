@@ -65,7 +65,7 @@
   <div class="meta">Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu · repository <code>personal-assistant-agent</code>, release <code>v2.5.0</code> · technical companion: <code>docs/john-ai-implementation-v2.5.0.pdf</code></div>
 </header>
 
-<p class="lead">John AI reads your chats, mail and calendar on your own PC. It notices when you promise something, keeps it as a task with the right date, prepares the next step and asks before it does anything for you. It runs a small local model, and code, not the model, decides everything that matters.</p>
+<p class="lead">John AI reads your chats, mail and calendar on your own PC. It notices when you promise something, keeps it as a task with the right date, prepares the next step and asks before it does anything for you. You talk to it through three interfaces: the <code>john</code> command line, Telegram and a desktop and phone app. It runs a small local model, and code, not the model, decides everything that matters.</p>
 <div class="tags"><span><b>Agents</b> · Pydantic AI</span><span><b>Retrieval</b> · SQLite FTS5</span><span><b>MCP</b> · FastMCP</span><span><b>Local LLM</b> · Qwen 3.5 4B on Ollama</span></div>
 
 <h2>1. Problem</h2>
@@ -116,7 +116,7 @@
     <tr><td class="k">Sources (read only)</td><td>Gmail every 5 min, Google Calendar every 10 min, WhatsApp through a linked device that cannot send (every minute), and chosen websites in a sandboxed Edge with its own profile (for example Leho course deadlines).</td></tr>
     <tr><td class="k">Tasks and memory</td><td>Tasks with steps, due dates and owner edits; facts from the owner’s own words; a digest of lasting points from chats and, new in 2.5.0, Gmail threads. Automated mail adds nothing, and erasing the email removes the line.</td></tr>
     <tr><td class="k">Chat agent</td><td>Answers in the owner’s language, with read tools (calendar, search) and writes the owner confirms (calendar, tasks, memory).</td></tr>
-    <tr><td class="k">Three ways in</td><td>Telegram, the <code>john</code> terminal and the app share one chat and one approval gate. A phone pairs by scanning a one-use QR code and signs every write; on the phone you approve an action by holding a button tied to that exact action.</td></tr>
+    <tr><td class="k">Three interfaces</td><td>The <code>john</code> command line, Telegram and the app (desktop and phone) share one chat and one approval gate. A phone pairs by scanning a one-use QR code and signs every write; on the phone you approve an action by holding a button tied to that exact action.</td></tr>
     <tr><td class="k">Actions</td><td>Only notices to the owner and calendar create, move and delete exist. There is no payment or booking.</td></tr>
     <tr><td class="k">Trail and erasure</td><td><code>/why</code> shows every step from the first message to the receipt. Forget shows what it will remove, asks for a one-use confirmation, and checks afterwards.</td></tr>
   </tbody>
