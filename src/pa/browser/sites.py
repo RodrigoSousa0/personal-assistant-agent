@@ -18,7 +18,9 @@ import json
 import secrets
 import shutil
 import sqlite3
-from collections.abc import Awaitable, Callable, Mapping
+import threading
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -26,7 +28,7 @@ from pathlib import Path
 
 import anyio
 
-from pa.browser.driver import FixtureBrowser, LiveBrowser, SiteResponder
+from pa.browser.driver import FixtureBrowser, LiveBrowser, SiteResponder, sign_in
 from pa.core.canonical import content_hash, payload_hash
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EventId, new_id
@@ -51,12 +53,18 @@ from pa.db.codec import from_text, to_text
 from pa.db.jobs import SITE_PROVIDER
 from pa.db.store import Store
 from pa.obligations.site_deadlines import site_item_body
-from pa.workflows.bundled import COURSE_DEADLINES, bundled_leho_workflow, seed_and_approve
+from pa.workflows.bundled import (
+    COURSE_DEADLINES,
+    LEHO_START_PATH,
+    bundled_leho_workflow,
+    seed_and_approve,
+)
 from pa.workflows.interpreter import WorkflowInterpreter
 from pa.workflows.model import (
     DEADLINE_ZONE,
     SiteStop,
     WorkflowRunResult,
+    WorkflowState,
     WorkflowStop,
     validate_workflow,
 )
@@ -164,12 +172,20 @@ class BrowserSites:
         self._workflows = WorkflowStore(store, clock)
         self._interpreter = WorkflowInterpreter(self._workflows, clock)
         self._executable = executable_path
+        self._fixture = browsers is not None
         self._browsers = browsers or self._live_browser
-        self._lock = anyio.Lock()  # one browser job at a time, across watch, read and sign-in
+        # One browser job at a time across the watch task, the app's jobs (each in its own thread
+        # and event loop) and the chat: a thread lock, taken from a worker thread so no loop
+        # blocks. Not cancellable while waiting, so a cancelled wait can never leak the lock.
+        self._lock = threading.Lock()
 
-    @property
-    def lock(self) -> anyio.Lock:
-        return self._lock
+    @asynccontextmanager
+    async def _one_browser(self) -> AsyncIterator[None]:
+        await anyio.to_thread.run_sync(self._lock.acquire)
+        try:
+            yield
+        finally:
+            self._lock.release()
 
     def profile(self, site_id: str) -> Path:
         return browser_profile(self._data_dir, site_id)
@@ -355,12 +371,34 @@ class BrowserSites:
         the owner must now be told to sign in again. No model, no publication."""
         site = await anyio.to_thread.run_sync(lambda: self.must_get(ctx, site_id))
         browser, responder = self._browsers(site)
-        async with self._lock, browser:
+        async with self._one_browser(), browser:
             result = await self._interpreter.run(
                 ctx, site.workflow_id, _NO_SEARCH, browser=browser, site=responder
             )
         tell = await anyio.to_thread.run_sync(lambda: self.record_read(ctx, site_id, result))
         return result, tell
+
+    async def sign_in(self, ctx: TrustedContext, site_id: str, timeout_s: float = 600) -> bool:
+        """Open the site's start page in a visible window on John's own profile, for the owner to
+        sign in. John never reads or types the credentials; the window ends when the owner closes
+        it, the start page loads signed in, or the timeout passes. Fixture mode's synthetic page
+        has no sign-in."""
+        site = await anyio.to_thread.run_sync(lambda: self.must_get(ctx, site_id))
+        if self._fixture:
+            return True
+        async with self._one_browser():
+            return await sign_in(
+                self.profile(site.site_id),
+                site.site_id,
+                f"https://{site.host}{LEHO_START_PATH}",
+                executable_path=self._executable,
+                sign_in_paths=site.sign_in_paths,
+                timeout_s=timeout_s,
+            )
+
+    def approved(self, ctx: TrustedContext, site: BrowserSite) -> bool:
+        stored = self._workflows.get(ctx, site.workflow_id, 1)
+        return stored is not None and stored.state is WorkflowState.APPROVED
 
     def adapter(self, ctx: TrustedContext, connection: Connection) -> SiteAdapter | None:
         """The source factory's adapter for a `browser_site` connection (None: no such site)."""

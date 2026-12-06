@@ -1838,14 +1838,16 @@ class Supervisor:
         """The app's desktop-only setup routes (AD-40): the CLI's service functions over this
         supervisor's store, secret store and confirmation desk."""
         from pa.appserver.setup import setup_deps
+        from pa.appserver.setup_browser import BrowserSetup
         from pa.ops.app_setup import AppSetup
         from pa.ops.paths import default_env_path
 
         s = self._settings
+        ctx = issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode)
         ports = AppSetup(
             settings=s,
             store=self.store,
-            ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
+            ctx=ctx,
             clock=self._clock,
             secrets=secrets,
             env_path=default_env_path(),
@@ -1853,7 +1855,9 @@ class Supervisor:
             desk=self._desk,
             restarter=self.request_restart,
         )
-        return setup_deps(ports, self._clock)
+        watched = self.browser_sites
+        browser = None if watched is None else BrowserSetup(watched, ctx)
+        return setup_deps(ports, self._clock, browser)
 
     def _lan_report(self, detail: str | None) -> None:
         if detail is None:
