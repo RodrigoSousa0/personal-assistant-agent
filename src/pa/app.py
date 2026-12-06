@@ -1151,9 +1151,13 @@ def _runtime_parts(
                     digest_version=digest_prompt_version(),
                     drop_chunks=True,
                 ),
-                GMAIL_PROVIDER: BodyRule(settings.mail_body_days),
+                # Mail is digested like a chat (MEM-MAIL), so its text waits for the digest too.
+                # Its raw chunks stay: a mail thread stays searchable after its text goes.
+                GMAIL_PROVIDER: BodyRule(
+                    settings.mail_body_days, digest_version=digest_prompt_version()
+                ),
             },
-            digest_providers=frozenset({WHATSAPP_PROVIDER}),
+            digest_providers=frozenset({WHATSAPP_PROVIDER, GMAIL_PROVIDER}),
             scrub_log=None if live_whatsapp is None else live_whatsapp.live.scrub_through,
             excluded=excluded_chats,
         )

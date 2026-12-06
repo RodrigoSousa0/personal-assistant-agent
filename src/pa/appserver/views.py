@@ -524,6 +524,13 @@ def _origins(labels: Sequence[SourceLabel], hidden: bool) -> list[dict[str, obje
     ]
 
 
+def _one_provider(labels: Sequence[SourceLabel]) -> str | None:
+    """The provider key of a digest line's live sources when they share one (a line merged from
+    a chat and a mail has none), so the app can say "from an email" or "from a chat"."""
+    found = {s.provider for s in labels if s.live}
+    return found.pop() if len(found) == 1 else None
+
+
 def _last_used(note: Note) -> str | None:
     """`last_used_at` is stamped on save and on update, so only a later stamp is a real use."""
     if note.last_used_at in (note.created_at, note.updated_at):
@@ -662,6 +669,7 @@ def memory(d: ViewDeps) -> dict[str, object]:
             "from_owner": i.from_owner,
             "recorded_at": _utc_text(i.recorded_at),
             "sources": _origins([digest_labels[f"event:{e}"] for e in i.derived_from], hidden),
+            "provider": _one_provider([digest_labels[f"event:{e}"] for e in i.derived_from]),
         }
         for i in items
     ]
