@@ -42,6 +42,7 @@ from tests.integration.test_end_to_end import (
 from tests.integration.test_flight_preparation import Replay, research_setup
 from tests.integration.test_run_prepares import SPECIALIST_CALLS, Model
 from tests.integration.test_run_supervisor import running
+from tests.integration.travel_pref_rows import set_max_price, set_max_stops
 
 pytestmark = pytest.mark.anyio
 
@@ -117,8 +118,8 @@ def flagship_world(
                 control_chat_id=str(USER_ID),
             )
             writer.set_departure_airport(owner, "BRU")
-            writer.set_max_stops(owner, 0)
-            writer.set_max_price(owner, 12050, "EUR")
+            set_max_stops(writer, owner, 0)
+            set_max_price(writer, owner, 12050, "EUR")
     return world, replay, model
 
 

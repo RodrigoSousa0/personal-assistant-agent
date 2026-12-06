@@ -23,6 +23,7 @@ from pa.core.models import ConnectionState, ObligationState, TimeWindow
 from pa.memory.notes import NoteKind, NoteSource
 from tests.integration.ask_support import add_task
 from tests.integration.chat_support import Call, ChatRig, Script, make_rig, owner_ctx
+from tests.integration.conversation_rows import record_exchange
 from tests.integration.d6_support import CALENDAR_CONN, CONTROL_CONN
 
 pytestmark = pytest.mark.anyio
@@ -155,7 +156,8 @@ def test_a_long_reply_is_clipped_but_its_record_lines_are_kept(rig: ChatRig) -> 
     """A8: the model's words are clipped, what the code did is not."""
     ctx = owner_ctx()
     record = "\u2705 Added: Dentist \u00b7 2026-11-06 15:00"
-    first, _ = rig.log.record_exchange(
+    first, _ = record_exchange(
+        rig.log,
         ctx,
         connection_id=CONTROL_CONN,
         chat_id="chat_owner_control",
@@ -216,7 +218,8 @@ def test_the_whole_pack_stays_inside_its_budget_with_a_rich_store(rig: ChatRig) 
 
 def test_an_earlier_reply_is_replayed_with_the_turn_it_answered(rig: ChatRig) -> None:
     ctx = owner_ctx()
-    first, _ = rig.log.record_exchange(
+    first, _ = record_exchange(
+        rig.log,
         ctx,
         connection_id=CONTROL_CONN,
         chat_id="chat_owner_control",
@@ -241,7 +244,8 @@ def test_an_earlier_reply_from_a_tainted_turn_taints_the_turn_that_replays_it(
     rig: ChatRig,
 ) -> None:
     ctx = owner_ctx()
-    first, _ = rig.log.record_exchange(
+    first, _ = record_exchange(
+        rig.log,
         ctx,
         connection_id=CONTROL_CONN,
         chat_id="chat_owner_control",

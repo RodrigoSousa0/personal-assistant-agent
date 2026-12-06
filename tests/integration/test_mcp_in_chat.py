@@ -40,6 +40,7 @@ from pa.mcp_client.runner import CallResult, Discovery, LaunchSpec, McpRunner
 from pa.mcp_client.service import McpService
 from pa.memory.notes import NoteKind, NoteSource
 from tests.integration.chat_support import Call, ChatRig, Script, make_rig, owner_ctx
+from tests.integration.conversation_rows import record_exchange
 from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN
 
 pytestmark = pytest.mark.anyio
@@ -516,7 +517,8 @@ async def test_the_reply_ends_with_the_footer_and_cites_the_call_and_forget_eras
     assert f"mcp_call:weather:{call_id}" in result.cited
 
     ctx = rig.chat.ctx
-    _, reply = rig.chat.log.record_exchange(
+    _, reply = record_exchange(
+        rig.chat.log,
         ctx,
         connection_id=str(rig.chat.env.control_connection_id),
         chat_id=rig.chat.env.control_chat_id,

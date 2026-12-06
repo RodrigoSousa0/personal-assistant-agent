@@ -75,8 +75,6 @@ MAX_PRICE_PREDICATE = "preference.travel.max_price"
 MAX_STOPS_PREDICATE = "preference.travel.max_stops"
 PREFERENCE_PREDICATES = (DEPARTURE_PREDICATE, MAX_PRICE_PREDICATE, MAX_STOPS_PREDICATE)
 SUBJECT_NAME = "Travel preferences"
-CURRENCIES = ("EUR", "USD", "GBP")  # what a flight search can be made in
-MAX_PRICE_MINOR = 10_000_000  # 100,000.00: far above any ticket, below any overflow
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,30 +190,6 @@ class TravelPreferences:
                 "the departure airport must be one of: " + ", ".join(supported_departure_codes()),
             )
         return self._write(ctx, DEPARTURE_PREDICATE, code, code)
-
-    def set_max_price(self, ctx: TrustedContext, amount_minor: int, currency: str) -> FactReceipt:
-        if (
-            isinstance(amount_minor, bool)
-            or not isinstance(amount_minor, int)
-            or not 0 < amount_minor <= MAX_PRICE_MINOR
-            or currency not in CURRENCIES
-        ):
-            raise PaError(
-                ErrorCategory.INVALID_INPUT,
-                "a price limit is a positive whole number of minor units in "
-                + ", ".join(CURRENCIES),
-            )
-        return self._write(
-            ctx,
-            MAX_PRICE_PREDICATE,
-            Money(amount_minor=amount_minor, currency=currency),
-            f"{amount_minor} {currency}",
-        )
-
-    def set_max_stops(self, ctx: TrustedContext, stops: int) -> FactReceipt:
-        if isinstance(stops, bool) or not isinstance(stops, int) or not 0 <= stops <= 3:
-            raise PaError(ErrorCategory.INVALID_INPUT, "the most stops is 0 to 3")
-        return self._write(ctx, MAX_STOPS_PREDICATE, str(stops), str(stops))
 
     # --- one fact -----------------------------------------------------------------------
 
