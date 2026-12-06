@@ -4,6 +4,7 @@
 import type {
   Agents,
   Devices,
+  FlightOption,
   Me,
   Memory,
   Pairing,
@@ -134,6 +135,31 @@ export const tasks: Tasks = {
   counts: { proposed: 1, active: 2, waiting_user: 1, waiting_external: 1, blocked: 1 },
 }
 
+function flight(
+  departure_at: string,
+  arrival_at: string,
+  minor: number,
+  stops: number,
+  provider: string,
+  baggage: string,
+  availability_uncertain: boolean,
+): FlightOption {
+  return {
+    provider,
+    from: "BRU",
+    to: "LIS",
+    departure_at,
+    arrival_at,
+    price: { minor, currency: "EUR" },
+    stops,
+    duration_minutes: (Date.parse(arrival_at) - Date.parse(departure_at)) / 60000,
+    baggage,
+    fare_conditions: "Changes for a fee, no refund",
+    observed_at: "2026-11-21T08:02:00Z",
+    availability_uncertain,
+  }
+}
+
 const tripDetail: TaskDetail = {
   schema: 1,
   why: {
@@ -168,6 +194,12 @@ const tripDetail: TaskDetail = {
   preparation: {
     at: "2026-11-21T08:03:00Z",
     text: "Three flights found, nothing booked:\n1. Brussels to Lisbon, 23 Dec 18:40, direct, EUR 112\n2. Brussels to Lisbon, 23 Dec 07:15, direct, EUR 128\n3. Brussels to Lisbon, 22 Dec 21:05, one stop, EUR 96",
+    // The typed options in the server's shape: cheapest first, no link (nothing is booked).
+    options: [
+      flight("2026-12-22T20:05:00Z", "2026-12-23T01:35:00Z", 9600, 1, "Synthetic Air", "Personal item only", false),
+      flight("2026-12-23T17:40:00Z", "2026-12-23T20:30:00Z", 11200, 0, "Demo Wings", "Cabin bag 10 kg", true),
+      flight("2026-12-23T06:15:00Z", "2026-12-23T09:05:00Z", 12800, 0, "Demo Wings", "Cabin bag 10 kg", true),
+    ],
   },
   actions: [
     {
@@ -228,7 +260,7 @@ function plainDetail(t: Task, reason: string): TaskDetail {
 const reportTask = tasks.tasks.find((t) => t.id === "obl_rep01") as Task
 const reportDetail: TaskDetail = {
   ...plainDetail(reportTask, "created"),
-  preparation: { at: "2026-11-21T08:03:00Z", text: "Two work blocks are booked before the due date." },
+  preparation: { at: "2026-11-21T08:03:00Z", text: "Two work blocks are booked before the due date.", options: [] },
   actions: [
     {
       id: "act_demo02",

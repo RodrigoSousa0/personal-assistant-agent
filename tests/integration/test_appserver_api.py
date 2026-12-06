@@ -35,6 +35,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
+from pa.agents.handoff import request_key
 from pa.appserver import server, views
 from pa.appserver.auth import CSP, LOGIN_TTL, LoginCodes, Sessions
 from pa.appserver.server import STATIC_DIR, create_app, serve_app
@@ -50,25 +51,33 @@ from pa.cli.views import (
     why_to_json,
 )
 from pa.core.canonical import content_hash
-from pa.core.ids import EntityId, EventId
+from pa.core.ids import EntityId, EpisodeId, EventId
 from pa.core.models import (
     AnchorProvenance,
     Connection,
     ConnectionState,
+    EpisodeBudget,
     EventKind,
     EvidenceRef,
     FactAuthority,
     FactDelta,
     FactOperation,
     FactReceipt,
+    FlightOption,
     LinkIntent,
+    Money,
     ObligationKind,
     ObligationLinkCommand,
     ObligationState,
     PreparationRequest,
+    PreparedProposal,
     RevisionAuthority,
     RuntimeMode,
     SourceEvent,
+    SpecialistDomain,
+    SpecialistPublication,
+    SpecialistResult,
+    SpecialistTrace,
     TemporalAnchor,
     TemporalPrecision,
     TimeWindow,
@@ -82,6 +91,7 @@ from pa.memory.facts import FactService
 from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.memory.source_labels import GONE
 from pa.obligations.preparations import PreparationService
+from pa.obligations.service import ObligationService
 from pa.ops.config import Settings
 from pa.ops.run_status import RuntimeView
 from pa.skills.registry import LearningMode, SkillRegistry
@@ -617,6 +627,163 @@ def test_a_stale_preparation_is_not_shown_after_a_revision_bump(
     assert detail["preparation"] is None and listed[marker]["prepared"] is False
 
 
+OPTION_KEYS = {
+    "provider",
+    "from",
+    "to",
+    "departure_at",
+    "arrival_at",
+    "price",
+    "stops",
+    "duration_minutes",
+    "baggage",
+    "fare_conditions",
+    "observed_at",
+    "availability_uncertain",
+}
+
+
+def flight(n: int, minor: int, day: int, **over: Any) -> FlightOption:
+    depart = datetime(2026, 12, day, 7, 0, tzinfo=UTC)
+    fields: dict[str, Any] = {
+        "offer_id": f"offer_{n}",
+        "provider": f"Synthetic Air {n}",
+        "page_url": f"https://flights.example.test/zqmurl{n}",
+        "observed_at": T0,
+        "departure_airport": "BRU",
+        "arrival_airport": "LIS",
+        "departure_at": depart,
+        "arrival_at": depart + timedelta(minutes=170),
+        "price": Money(amount_minor=minor, currency="EUR"),
+        "stops": n % 2,
+        "duration_minutes": 170,
+        "fare_conditions": f"zqmfare {n} non-refundable",
+        "baggage": f"zqmbag {n} cabin bag only",
+    }
+    return FlightOption.model_validate(fields | over)
+
+
+def put_offers(rig: Rig, task_id: str, offers: list[FlightOption]) -> None:
+    """A completed specialist run for the task's current revision, the row `stored_offers`
+    reads, with the preparation the rig stored (any valid one will do)."""
+    obligation = ObligationService(rig.w.store).get_obligation(rig.deps.ctx, task_id)
+    assert obligation is not None
+    with rig.w.store.db.reader() as conn:
+        payload = conn.execute("SELECT payload_json FROM preparations LIMIT 1").fetchone()[0]
+        epoch = conn.execute(
+            "SELECT epoch FROM context_versions WHERE owner_id = ?", (OWNER,)
+        ).fetchone()[0]
+    publication = SpecialistPublication(
+        result=SpecialistResult(
+            domain=SpecialistDomain.RESEARCH,
+            status="proposed",
+            next_step="Pick a flight.",
+            source_event_ids=(EventId("evt_1"),),
+            stop_reason="offers found",
+            offers=tuple(offers),
+        ),
+        preparation=PreparedProposal.model_validate_json(payload),
+        trace=SpecialistTrace(
+            episode_id=EpisodeId("ep_1"),
+            budget=EpisodeBudget(episode_id=EpisodeId("ep_1")),
+            protocol_version="test",
+            discovered_tools=(),
+            called_tools=(),
+            orchestrator_calls=0,
+            specialist_calls=0,
+        ),
+    )
+    with rig.w.store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO specialist_runs (owner_id, request_key, request_hash, episode_id,"
+            " owner_epoch, state, output_json)"
+            " VALUES (?, ?, 'sha256:x', 'ep_1', ?, 'completed', ?)",
+            (OWNER, request_key(obligation), epoch, publication.model_dump_json()),
+        )
+
+
+def test_the_task_page_sends_at_most_five_options_cheapest_first_without_a_link(
+    rig: Rig, api_client: TestClient
+) -> None:
+    marker = rig.task_ids["marker"]
+    # Six offers, stored out of order; two share the cheapest price and differ only by day.
+    put_offers(
+        rig,
+        marker,
+        [
+            flight(1, 30_000, 20),
+            flight(2, 12_999, 22),
+            flight(3, 12_999, 19, availability_uncertain=False),
+            flight(4, 45_000, 18),
+            flight(5, 20_050, 21, provider="Air\u202e \x1b[31mzqm\nline"),
+            flight(6, 99_900, 17),
+        ],
+    )
+    raw = api_client.get(f"/api/v1/tasks/{marker}").text
+    preparation = json.loads(raw)["preparation"]
+
+    assert set(preparation) == {"at", "text", "options"}
+    assert preparation["text"].startswith(MARK["prep"])
+    options = preparation["options"]
+    assert [o["price"]["minor"] for o in options] == [12_999, 12_999, 20_050, 30_000, 45_000]
+    assert [o["departure_at"][:10] for o in options[:2]] == ["2026-12-19", "2026-12-22"]
+    assert all(set(o) == OPTION_KEYS for o in options)
+    first = options[0]
+    assert first["from"] == "BRU" and first["to"] == "LIS"
+    assert first["departure_at"] == "2026-12-19T07:00:00Z"
+    assert first["arrival_at"] == "2026-12-19T09:50:00Z"
+    assert first["price"] == {"minor": 12_999, "currency": "EUR"}
+    assert first["stops"] == 1 and first["duration_minutes"] == 170
+    assert first["provider"] == "Synthetic Air 3" and first["availability_uncertain"] is False
+    assert first["baggage"] == "zqmbag 3 cabin bag only"
+    assert first["fare_conditions"] == "zqmfare 3 non-refundable"
+    cleaned = options[2]["provider"]
+    assert "\u202e" not in cleaned and "\x1b" not in cleaned and "\n" not in cleaned
+    assert "zqmurl" not in raw and "page_url" not in raw and "example.test" not in raw
+
+
+def test_options_of_an_older_revision_are_not_shown(rig: Rig, api_client: TestClient) -> None:
+    marker = rig.task_ids["marker"]
+    put_offers(rig, marker, [flight(1, 12_000, 20)])
+    assert len(get_json(api_client, f"/api/v1/tasks/{marker}")["preparation"]["options"]) == 1
+    with rig.w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE obligations SET revision = revision + 1 WHERE obligation_id = ?", (marker,)
+        )
+
+    assert get_json(api_client, f"/api/v1/tasks/{marker}")["preparation"] is None
+
+
+def test_minimal_replies_drop_the_free_text_of_an_option_and_keep_the_numbers(
+    rig: Rig, api_client: TestClient
+) -> None:
+    marker = rig.task_ids["marker"]
+    put_offers(rig, marker, [flight(1, 12_000, 20)])
+    rig.state["minimal"] = True
+    raw = api_client.get(f"/api/v1/tasks/{marker}").text
+    (option,) = json.loads(raw)["preparation"]["options"]
+
+    assert set(option) == OPTION_KEYS
+    assert option["provider"] is None and option["baggage"] is None
+    assert option["fare_conditions"] is None
+    assert option["price"] == {"minor": 12_000, "currency": "EUR"} and option["to"] == "LIS"
+    assert "zqm" not in raw and "Synthetic Air" not in raw
+
+
+def test_options_without_preparation_text_still_make_a_preparation_and_none_is_an_empty_list(
+    rig: Rig, api_client: TestClient
+) -> None:
+    other = rig.task_ids["due_today"]
+    assert get_json(api_client, f"/api/v1/tasks/{other}")["preparation"] is None
+    put_offers(rig, other, [flight(1, 12_000, 20, observed_at=T0 + timedelta(minutes=3))])
+    preparation = get_json(api_client, f"/api/v1/tasks/{other}")["preparation"]
+    assert preparation["text"] is None and len(preparation["options"]) == 1
+    assert preparation["at"] == "2026-10-24T17:08:00Z"  # when the options were read
+
+    marker = get_json(api_client, f"/api/v1/tasks/{rig.task_ids['marker']}")["preparation"]
+    assert marker["options"] == []
+
+
 def test_the_task_page_has_evidence_history_reminders_preparation_and_actions(
     rig: Rig, api_client: TestClient
 ) -> None:
@@ -630,7 +797,7 @@ def test_the_task_page_has_evidence_history_reminders_preparation_and_actions(
     assert evidence["dropped"] is False and evidence["source"] == "Demo chat"
     assert detail["history"][0]["state"] == "active" and detail["history"][0]["revision"] == 1
     assert set(detail["history"][0]) == {"at", "revision", "state", "reason"}
-    assert set(detail["preparation"]) == {"at", "text"}
+    assert set(detail["preparation"]) == {"at", "text", "options"}
     assert detail["preparation"]["text"].startswith(MARK["prep"])
     assert detail["actions"] == []
     assert detail["reminders"] and {r["state"] for r in detail["reminders"]} == {"pending"}
