@@ -108,8 +108,12 @@ def render_approval_request(
     preview: str,
     expires_at: datetime,
     language: str | None = None,
+    phone_link: str | None = None,
 ) -> Styled:
     """The owner message that carries the one-use nonce. Shown once, never stored.
+
+    `phone_link` (`pa.channel.phone_link`) goes above the expiry line, so the three last lines
+    keep their shape.
 
     The three last lines (`Valid until`, `Approve:` and `Deny:`) keep their shape: the terminal,
     the clipper and the adapter's approval entity read them. The approve line is the exact line
@@ -118,6 +122,8 @@ def render_approval_request(
     builder.add(f"{GLYPHS[Marker.WAITING][0]} ")
     builder.add(label("waiting_approval", language), Mark.STRONG)
     builder.add(f"\n{label('approval_rule', language)}\n\n{preview}\n\n")
+    if phone_link:
+        builder.add(f"{label('on_your_phone', language)}: {phone_link}\n\n")
     builder.add(f"{label('valid_until', language)} ").moment(expires_at)
     builder.add("\nApprove: ")
     builder.add(f"/approve {action_id} {payload_hash} {nonce}", Mark.CODE)
@@ -171,7 +177,9 @@ def _due_date(window: TimeWindow) -> date | None:
     return None if day is None else date.fromisoformat(day)
 
 
-def render_new_task_notice(obligation: Obligation, language: str | None = None) -> Styled:
+def render_new_task_notice(
+    obligation: Obligation, language: str | None = None, phone_link: str | None = None
+) -> Styled:
     """The one message the owner gets when triage turns a message into an obligation.
 
         ✈️ Suggested task · due 2026-12-20
@@ -196,11 +204,17 @@ def render_new_task_notice(obligation: Obligation, language: str | None = None) 
     title = one_line(obligation.title)
     if title:
         builder.add("\n").add(title, Mark.STRONG)
+    if phone_link:
+        builder.add(f"\n{label('on_your_phone', language)}: {phone_link}")
     return builder.build()
 
 
 def render_reminder_text(
-    obligation: Obligation, *, was_due: str | None = None, language: str | None = None
+    obligation: Obligation,
+    *,
+    was_due: str | None = None,
+    language: str | None = None,
+    phone_link: str | None = None,
 ) -> Styled:
     """Reminder copy from plan 16. An uncertain window stays uncertain: the source's own words
     are quoted as a label, and no date is made up.
@@ -232,6 +246,8 @@ def render_reminder_text(
     if was_due is not None:
         builder.add(f" \u00b7 {label('was_due', language)} ")
         _was_due(builder, was_due)
+    if phone_link:
+        builder.add(f"\n{label('on_your_phone', language)}: {phone_link}")
     return builder.build()
 
 

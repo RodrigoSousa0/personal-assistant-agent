@@ -32,6 +32,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import ButtonKind, with_buttons
@@ -39,6 +40,7 @@ from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.channel.notifications import MAX_ATTEMPTS, notice_buttons, notify_owner_payload
 from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, label
+from pa.channel.phone_link import phone_task_link
 from pa.channel.previews import render_new_task_notice
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId
@@ -191,6 +193,7 @@ def deliver_new_task_notices(
     clock: Clock,
     *,
     per_hour: int | None = None,
+    data_dir: Path | None = None,
 ) -> NewTaskReport:
     """Send the notice for every obligation created in the look-back that has none yet, within
     the hourly cap; fold what the cap holds back into one "+N more" line. One obligation's
@@ -260,16 +263,6 @@ def deliver_new_task_notices(
         obligation = obligations.get_obligation(ctx, obligation_id)
         if obligation is None:
             continue
-        notice = render_new_task_notice(obligation)
-        payload = notify_owner_payload(
-            ctx.owner_id,
-            target=adapter.chat_id,
-            text=notice.text,
-            template=NEW_TASK_TEMPLATE,
-            obligation_id=obligation.obligation_id,
-            obligation_revision=obligation.revision,
-            format=notice.format(),
-        )
         intent_key = f"new_task:{obligation.obligation_id}:{obligation.revision}"
         # An invitation is decided with accept or dismiss (the /accept and /dismiss service), a
         # task that is already the owner's gets done and later; both get why.
@@ -278,18 +271,33 @@ def deliver_new_task_notices(
             if obligation.state is ObligationState.PROPOSED
             else (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
         )
-        buttoned = with_buttons(payload, notice_buttons(ctx.owner_id, intent_key, kinds))
-        # An older build stored this notice without buttons, or without its style: those come
-        # next, so it is resumed as it was stored.
-        bare = notify_owner_payload(
-            ctx.owner_id,
-            target=adapter.chat_id,
-            text=notice.text,
-            template=NEW_TASK_TEMPLATE,
-            obligation_id=obligation.obligation_id,
-            obligation_revision=obligation.revision,
-        )
-        result = send(buttoned, intent_key, (payload, bare))
+        # The notice with the phone link first, then without it (the link can vanish between two
+        # attempts); each in the order buttoned, unbuttoned, unstyled, so a notice stored by an
+        # older build is resumed as it was stored.
+        link = phone_task_link(data_dir, obligation.obligation_id)
+        variants: list[ActionPayload] = []
+        for phone_link in [link, None] if link else [None]:
+            notice = render_new_task_notice(obligation, phone_link=phone_link)
+            payload = notify_owner_payload(
+                ctx.owner_id,
+                target=adapter.chat_id,
+                text=notice.text,
+                template=NEW_TASK_TEMPLATE,
+                obligation_id=obligation.obligation_id,
+                obligation_revision=obligation.revision,
+                format=notice.format(),
+            )
+            bare = notify_owner_payload(
+                ctx.owner_id,
+                target=adapter.chat_id,
+                text=notice.text,
+                template=NEW_TASK_TEMPLATE,
+                obligation_id=obligation.obligation_id,
+                obligation_revision=obligation.revision,
+            )
+            buttoned = with_buttons(payload, notice_buttons(ctx.owner_id, intent_key, kinds))
+            variants += [buttoned, payload, bare]
+        result = send(variants[0], intent_key, tuple(variants[1:]))
         if result is not None:
             tally(result)
     folded = _fold_overflow(store, ctx, adapter, now, cap, send)

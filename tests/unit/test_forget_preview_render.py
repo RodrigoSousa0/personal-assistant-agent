@@ -511,3 +511,32 @@ def test_the_after_report_uses_the_brussels_date() -> None:
     assert fp.render_outcome(done, SOURCES_AGAIN).startswith(
         "Forgot 1 note and erased 2 messages on 2026-10-25:"
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "store"),
+    [
+        (fp.ScopeKind.CHAT, ErasureStore.MESSAGES),
+        (fp.ScopeKind.NOTE, ErasureStore.NOTES),
+        (fp.ScopeKind.CONNECTION, ErasureStore.MESSAGES),
+    ],
+)
+def test_a_finished_forget_says_the_deletion_record_keeps_it_erased_after_a_restore(
+    kind: fp.ScopeKind, store: ErasureStore
+) -> None:
+    """SF-c idea 6: chat, note and connection forgets all end with the line, after what was
+    removed; a forget that did not read back clean, or changed nothing, does not claim it."""
+    preview = fp.ErasurePreview(
+        kind, {store: 4}, {}, (fp.NotReached.BACKUPS,), fp.ManifestState.NOW, NOW
+    )
+    done = fp.render_outcome(outcome(preview, failure=None, left={}))
+    assert fp.MANIFEST_KEEPS_LINE in done
+    assert done.index(fp.MANIFEST_KEEPS_LINE) < done.index("Not reached:")
+    left = fp.render_outcome(outcome(preview, failure=None, left={store: 1}))
+    assert fp.MANIFEST_KEEPS_LINE not in left
+    failed = fp.render_outcome(
+        outcome(preview, failure=ErrorCategory.VERIFIER_FAILED, left={store: 1})
+    )
+    assert fp.MANIFEST_KEEPS_LINE not in failed
+    nothing = fp.ErasurePreview(kind, {}, {}, (), fp.ManifestState.NOW, NOW)
+    assert fp.MANIFEST_KEEPS_LINE not in fp.render_outcome(outcome(nothing, failure=None, left={}))

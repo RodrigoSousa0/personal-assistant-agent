@@ -45,6 +45,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, new_button_token, with_buttons
@@ -52,6 +53,7 @@ from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService, ProposedAction
 from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, label, task_handle
+from pa.channel.phone_link import phone_task_link
 from pa.channel.previews import digest_item, render_reminder_digest, render_reminder_text
 from pa.channel.quiet_hours import QuietHours, is_urgent
 from pa.channel.result_lines import one_line
@@ -135,7 +137,7 @@ REMINDER_BUTTONS = (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
 FOLLOW_UP_BUTTONS = (ButtonKind.DONE, ButtonKind.WHY)
 
 
-def render_follow_up_text(obligation: Obligation) -> Styled:
+def render_follow_up_text(obligation: Obligation, phone_link: str | None = None) -> Styled:
     """The follow-up notice of a task that waits for someone else (AD-37 section 2): the task, a
     question whether it is still waiting, and the two commands that answer it, as code. Nothing
     changes state by itself; the owner answers with `/resume` or `/done`.
@@ -149,6 +151,8 @@ def render_follow_up_text(obligation: Obligation) -> Styled:
     builder.add(one_line(obligation.title), Mark.STRONG)
     builder.add(f"\n{label('still_waiting')} {label('follow_up_hint')}\n")
     builder.add(f"/resume {handle}", Mark.CODE).add("  ").add(f"/done {handle}", Mark.CODE)
+    if phone_link:
+        builder.add(f"\n{label('on_your_phone')}: {phone_link}")
     return builder.build()
 
 
@@ -212,6 +216,7 @@ def deliver_due_reminders(
     clock: Clock,
     worker_id: str,
     quiet: QuietHours | None = None,
+    data_dir: Path | None = None,
 ) -> ReminderReport:
     """Deliver every reminder job that is due now, then report what happened to each.
 
@@ -222,6 +227,9 @@ def deliver_due_reminders(
     `quiet` (D6.9): inside quiet hours a reminder is held until the window ends unless its task
     is due before then (`is_urgent`). Holding moves the pending job's time, so a crash at any
     point leaves it durable and the one notice still goes out once.
+
+    `data_dir` lets a single-task reminder end with the "On your phone" link (`phone_link`); None
+    never adds one. A digest stands for several tasks and never carries it.
     """
     # Recovery fence (plan 24.7): while the instance is in recovery no reminder is leased or
     # sent. Due reminders are recorded as skipped and stay pending for after the release.
@@ -338,7 +346,7 @@ def deliver_due_reminders(
             held = True  # the rest keep their leases and are looked at after the hold
             break
         try:
-            outcome = _send_single(ctx, actions, outbox, adapter, clock, item)
+            outcome = _send_single(ctx, actions, outbox, adapter, clock, item, data_dir)
         except PaError:
             outcome = ("failed", JobState.FAILED)
         finish(item.job, outcome)
@@ -393,6 +401,7 @@ def _send_single(
     adapter: OwnerChannelAdapter,
     clock: Clock,
     item: _Due,
+    data_dir: Path | None = None,
 ) -> _Outcome:
     """One reminder, with its lateness label when it is late.
 
@@ -400,6 +409,10 @@ def _send_single(
     with the other wording. The candidates are therefore every spelling of the same reminder,
     this pass's first, and a conflict with an earlier spelling moves on to the next."""
     now = clock.now()
+    # The link can appear or vanish between two attempts, so the notice without it is a wording
+    # too: a stored notice with the other content would otherwise answer `ambiguous`.
+    link = phone_task_link(data_dir, item.obligation.obligation_id)
+    links = [link, None] if link else [None]
     if is_follow_up_job(item.job.dedupe_key):
         return _send_notice(
             ctx,
@@ -407,7 +420,7 @@ def _send_single(
             outbox,
             adapter,
             now,
-            texts=[render_follow_up_text(item.obligation)],
+            texts=[render_follow_up_text(item.obligation, phone_link=x) for x in links],
             intent_key=f"reminder:{item.job.dedupe_key}",
             pin=item.obligation,
             buttons=FOLLOW_UP_BUTTONS,
@@ -415,9 +428,11 @@ def _send_single(
     # The late label is the dated form whatever day it is: the weekday form was English, and the
     # clock-only form hid which day (D11.8).
     dated = was_due_forms(item.job.run_at)[2]
-    plain = render_reminder_text(item.obligation)
-    current = render_reminder_text(item.obligation, was_due=dated)
-    ordered = [current, plain] if item.late else [plain, current]
+    ordered: list[Styled] = []
+    for x in links:
+        plain = render_reminder_text(item.obligation, phone_link=x)
+        current = render_reminder_text(item.obligation, was_due=dated, phone_link=x)
+        ordered += [current, plain] if item.late else [plain, current]
     return _send_notice(
         ctx,
         actions,

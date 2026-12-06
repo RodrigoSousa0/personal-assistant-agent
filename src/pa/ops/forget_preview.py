@@ -58,6 +58,9 @@ PREVIEW_LIMIT = 1500  # the worst case is 1,475 since AD-35 added four stores
 _WORST = 9_999_999  # the largest count a report line is measured with
 CONFIRM_CHAT = "Send /forget chat confirm to do it."
 AGAIN_CHAT = "Send /forget chat confirm again to finish."
+# Said after a forget that finished and read back clean (SF-c idea 6): `reapply_deletions` runs on a
+# restored backup, so the restore does not bring the text back.
+MANIFEST_KEEPS_LINE = "The deletion record keeps it erased if a backup is restored."
 
 
 class ScopeKind(StrEnum):
@@ -1276,6 +1279,8 @@ def render_outcome(
     kept = _kept_line(back.kept)
     if kept:
         tail.append(kept)
+    if outcome.complete and not preview.empty:
+        tail.append(MANIFEST_KEEPS_LINE)
     if back.epoch_moved is False and not outcome.halted_at_note:
         tail.append("Prepared work was not set aside as expected.")
     if sources and not outcome.halted_at_note:
