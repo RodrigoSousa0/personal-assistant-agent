@@ -36,7 +36,8 @@ FALLBACK: dict[str, dict[str, str]] = {
             "computer, then restart `john run`."
         ),
         "hosted_credit": (
-            "The Claude API account has no credit left. Add credit in the Anthropic Console."
+            "The Claude API account has no credit left, or reached its spending limit. Check "
+            "both in the Anthropic Console."
         ),
         "hosted_usage": (
             "The usage file of the Claude API cannot be used, so I stopped calling it. Run "
@@ -75,7 +76,8 @@ FALLBACK: dict[str, dict[str, str]] = {
             "computador e depois reinicia o `john run`."
         ),
         "hosted_credit": (
-            "A conta da API do Claude ficou sem crédito. Adiciona crédito na Anthropic Console."
+            "A conta da API do Claude ficou sem crédito ou chegou ao limite de gastos. Verifica "
+            "ambos na Anthropic Console."
         ),
         "hosted_usage": (
             "O ficheiro de utilização da API do Claude não pode ser usado, por isso parei de a "

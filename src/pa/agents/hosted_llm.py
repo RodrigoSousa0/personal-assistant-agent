@@ -92,7 +92,9 @@ _MESSAGES: dict[ErrorCategory, str] = {
     ErrorCategory.PERMISSION_DENIED: "the hosted model refused the stored key",
     ErrorCategory.INVALID_INPUT: "the hosted model rejected the request",
     ErrorCategory.RATE_LIMITED: "the hosted model is rate limited",
-    ErrorCategory.BUDGET_EXHAUSTED: "the hosted model account has no credit left",
+    ErrorCategory.BUDGET_EXHAUSTED: (
+        "the hosted model account has no credit left or reached its spending limit"
+    ),
     ErrorCategory.SOURCE_UNAVAILABLE: "the hosted model is unavailable",
     ErrorCategory.VERIFIER_FAILED: "the hosted model did not finish an answer",
 }

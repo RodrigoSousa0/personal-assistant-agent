@@ -412,11 +412,11 @@ class MenuCommand:
     description: str
 
 
-# The command menu Telegram shows the owner: five commands (D11.7, R3). It is the ONE table the
+# The command menu Telegram shows the owner: six commands (D11.7, R3). It is the ONE table the
 # menu is built from, fixed by code, never model or source text. Every other command is reached
 # through `/tools` (a hub with buttons) or in plain words to John AI, and the full command parser
 # still accepts each of them when typed. `tests/contract/test_telegram_channel.py` fails when a
-# command here is not accepted by `owner_router`, when the menu is not these five, and when a
+# command here is not accepted by `owner_router`, when the menu is not these six, and when a
 # typed command stops parsing; an entry also needs a `john` verb in
 # `pa.cli.program.OWNER_COMMAND_VERBS`.
 OWNER_MENU: tuple[MenuCommand, ...] = (
@@ -424,6 +424,7 @@ OWNER_MENU: tuple[MenuCommand, ...] = (
     MenuCommand("status", "What John AI is doing right now"),
     MenuCommand("tools", "Everything John AI uses: sources, skills, MCP"),
     MenuCommand("new", "Start a fresh chat with John AI"),
+    MenuCommand("stop", "Stop the answer John AI is working on"),
     MenuCommand("help", "What John AI can do for you"),
 )
 

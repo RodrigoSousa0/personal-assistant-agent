@@ -1620,18 +1620,19 @@ def test_typing_to_a_chat_other_than_the_paired_one_is_refused_and_counts_as_rej
 # The menu is one code-owned table (`OWNER_MENU`). These tests keep it in step with what the
 # router accepts and with the command-line verbs, so a command cannot be in one place only.
 
-# The menu is exactly these five commands (D11.7, R3). Everything else is reached through the
-# `/tools` hub or in plain words, and every typed command still parses (`TYPED_SAMPLES`).
+# The menu is exactly these six commands (D11.7, R3; /stop added by the owner on 6 Dec 2026).
+# Everything else is reached through the `/tools` hub or in plain words, and every typed command
+# still parses (`TYPED_SAMPLES`).
 SAMPLE_LINES = {
     "tasks": "/tasks",
     "status": "/status",
     "tools": "/tools",
     "new": "/new",
+    "stop": "/stop",
     "help": "/help",
 }
 TYPED_SAMPLES = {
     **SAMPLE_LINES,
-    "stop": "/stop",
     "accept": "/accept obl_1",
     "dismiss": "/dismiss obl_1",
     "done": "/done obl_1",
@@ -1659,7 +1660,6 @@ _REACHED = "reached through /tools or in plain words (R3); the typed command sti
 NOT_IN_THE_MENU = {
     "start": "Telegram sends /start itself when the bot is opened; it is an alias of /help",
     "forget": "destructive and takes a fixed word (/forget chat); the owner types it on purpose",
-    "stop": "it is typed while a turn runs and the menu stays five commands (R3, AD-38 H3)",
     **{
         word: _REACHED
         for word in [
@@ -1798,9 +1798,16 @@ def test_the_menu_check_reports_a_command_the_router_learns_or_loses(
     assert any(p.startswith("/forget: listed although") for p in menu_problems(forget))
 
 
-def test_telegram_menu_is_the_five_commands() -> None:
-    assert [entry.name for entry in OWNER_MENU] == ["tasks", "status", "tools", "new", "help"]
-    assert len(OWNER_MENU) == 5
+def test_telegram_menu_is_the_six_commands() -> None:
+    assert [entry.name for entry in OWNER_MENU] == [
+        "tasks",
+        "status",
+        "tools",
+        "new",
+        "stop",
+        "help",
+    ]
+    assert len(OWNER_MENU) == 6
 
 
 def test_every_typed_command_still_parses() -> None:
