@@ -142,9 +142,8 @@ export const setup = {
   backup: () => post<Started>("/backup"),
   verifyBackup: (path: string) => post<Started>("/backup/verify", { path }),
   update: () => post<Held>("/update"),
-  /** AD-41: the server answers with the exact command; it runs only on `remoteConfirm`. */
-  remote: (which: "on" | "off") => post<{ confirmation_id: string; command: string }>(`/remote/${which}`, {}),
-  remoteConfirm: (id: string) => post<unknown>("/remote/confirm", { confirmation_id: id }),
+  /** AD-41: a held change; the card shows the exact command and runs it on the one-use code. */
+  remote: (which: "on" | "off") => post<Held>(`/remote/${which}`, {}),
   addSite: (body: { name: string; host: string; family: "course_deadlines" }) => post<Held>("/browser/sites", body),
   siteSignIn: (id: string) => post<Started>(`/browser/sites/${seg(id)}/sign-in`),
   siteWatch: (id: string, on: boolean) => post<{ watching: boolean }>(`/browser/sites/${seg(id)}/watch`, { on }),

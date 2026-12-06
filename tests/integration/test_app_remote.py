@@ -58,7 +58,7 @@ from tests.integration.test_app_pairing import (
 from tests.integration.test_approval_routes import ARig, wire
 from tests.integration.test_appserver_api import settings_for
 from tests.integration.test_confirmation_routes import BASE, PORT, make
-from tests.integration.test_setup_routes import FakePorts
+from tests.integration.test_setup_routes import FakePorts, card, decide
 
 RPORT = PORT + 1
 NAME = "desk-pc.tail1a2b3c.ts.net"
@@ -155,10 +155,8 @@ class RRig:
         desk = self.prig.desk()
         held = desk.post("/api/v1/setup/remote/on")
         assert held.status_code == 202, held.text
-        done = desk.post(
-            "/api/v1/setup/remote/confirm", json={"confirmation_id": held.json()["confirmation_id"]}
-        )
-        assert done.status_code == 200 and done.json()["on"] is True, done.text
+        done = decide(desk, held.json()["confirmation_id"])
+        assert done.status_code == 200 and done.json()["outcome"] == "done", done.text
         self.control.listener.started_at = self.prig.clock.now() - timedelta(minutes=1)
 
     def pair(self) -> Phone:
@@ -215,13 +213,16 @@ def test_turning_on_shows_the_exact_command_and_runs_it_once_on_confirmation(rri
     assert desk.get("/api/v1/setup/remote").json()["on"] is False
     held = desk.post("/api/v1/setup/remote/on")
     assert held.status_code == 202
-    assert held.json()["command"] == f"tailscale serve --bg --https=443 http://127.0.0.1:{RPORT}"
-    assert serve_on_args(RPORT) not in rrig.ran.calls  # nothing ran before the confirmation
     key = held.json()["confirmation_id"]
-    assert (
-        desk.post("/api/v1/setup/remote/confirm", json={"confirmation_id": key}).status_code == 200
-    )
-    again = desk.post("/api/v1/setup/remote/confirm", json={"confirmation_id": key})
+    shown = card(desk, key)  # in the confirmations list, with the fixed command as its preview
+    assert shown["kind"] == "command" and shown["confirm_with"] == "code"
+    command = f"tailscale serve --bg --https=443 http://127.0.0.1:{RPORT}"
+    assert [p["text"] for p in shown["preview"]][-1] == command
+    assert serve_on_args(RPORT) not in rrig.ran.calls  # nothing ran before the confirmation
+    assert decide(desk, key, code=False).status_code == 400  # a Yes needs the one-use code
+    assert serve_on_args(RPORT) not in rrig.ran.calls
+    assert decide(desk, key).json()["outcome"] == "done"
+    again = decide_again(desk, key, shown["digest"])
     assert again.status_code == 409  # one use
     assert rrig.ran.calls.count(serve_on_args(RPORT)) == 1
     status = desk.get("/api/v1/setup/remote").json()
@@ -229,23 +230,28 @@ def test_turning_on_shows_the_exact_command_and_runs_it_once_on_confirmation(rri
     assert rrig.control.wanted()
 
 
+def decide_again(desk: TestClient, key: str, digest: str) -> Any:
+    return desk.post(f"/api/v1/confirmations/{key}", json={"answer": "no", "digest": digest})
+
+
 def test_turning_off_closes_the_listener_and_removes_the_forward(rrig: RRig) -> None:
     rrig.turn_on()
     desk = rrig.prig.desk()
     held = desk.post("/api/v1/setup/remote/off")
-    assert held.json()["command"] == "tailscale serve --https=443 off"
-    done = desk.post(
-        "/api/v1/setup/remote/confirm", json={"confirmation_id": held.json()["confirmation_id"]}
-    )
-    assert done.json()["on"] is False
+    shown = card(desk, held.json()["confirmation_id"])
+    assert [p["text"] for p in shown["preview"]][-1] == "tailscale serve --https=443 off"
+    done = decide(desk, held.json()["confirmation_id"])
+    assert done.json()["outcome"] == "done"
     assert serve_off_args() in rrig.ran.calls
     assert not rrig.control.listener.active and not rrig.control.wanted()
 
 
 def test_turning_on_is_refused_while_the_pc_is_not_ready(rrig: RRig) -> None:
     rrig.ran.status = {**READY, "BackendState": "NeedsLogin"}
-    refused = rrig.prig.desk().post("/api/v1/setup/remote/on")
+    desk = rrig.prig.desk()
+    refused = desk.post("/api/v1/setup/remote/on")
     assert refused.status_code == 409
+    assert desk.get("/api/v1/confirmations").json()["items"] == []
     assert all(call == ("status", "--json") for call in rrig.ran.calls)
 
 
@@ -253,17 +259,24 @@ def test_a_failed_command_leaves_remote_access_off(rrig: RRig) -> None:
     rrig.ran.serve_code = 1
     desk = rrig.prig.desk()
     key = desk.post("/api/v1/setup/remote/on").json()["confirmation_id"]
-    assert (
-        desk.post("/api/v1/setup/remote/confirm", json={"confirmation_id": key}).status_code == 409
-    )
+    assert decide(desk, key).status_code == 409  # not_applied, never a Yes
     assert not rrig.control.listener.active and not rrig.control.wanted()
 
 
-def test_an_unknown_or_malformed_confirmation_runs_nothing(rrig: RRig) -> None:
+def test_the_confirm_route_is_gone(rrig: RRig) -> None:
     desk = rrig.prig.desk()
-    for body in ({"confirmation_id": "nope"}, {"confirmation_id": 5}, {}):
-        assert desk.post("/api/v1/setup/remote/confirm", json=body).status_code == 409
+    assert desk.post("/api/v1/setup/remote/confirm", json={}).status_code in {404, 405}
     assert serve_on_args(RPORT) not in rrig.ran.calls
+
+
+def test_the_status_route_runs_the_program_at_most_once_in_ten_seconds(rrig: RRig) -> None:
+    desk = rrig.prig.desk()
+    for _ in range(5):
+        assert desk.get("/api/v1/setup/remote").status_code == 200
+    assert rrig.ran.calls.count(("status", "--json")) == 1
+    rrig.prig.clock.advance(timedelta(seconds=11))
+    desk.get("/api/v1/setup/remote")
+    assert rrig.ran.calls.count(("status", "--json")) == 2
 
 
 def test_the_switch_is_for_the_desktop_session_only(rrig: RRig) -> None:
@@ -341,7 +354,6 @@ def test_the_remote_listener_never_serves_setup_devices_or_sign_in(rrig: RRig) -
     for method, path in (
         ("GET", "/api/v1/setup/remote"),
         ("POST", "/api/v1/setup/remote/on"),
-        ("POST", "/api/v1/setup/remote/confirm"),
         ("GET", "/api/v1/devices"),
         ("POST", "/api/v1/devices/pairing"),
         ("DELETE", f"/api/v1/devices/{phone.device_id}"),

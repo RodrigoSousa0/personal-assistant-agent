@@ -435,7 +435,12 @@ def create_app(
         port=port,
         remote=remote.listener if remote is not None else None,
     )
-    routes += remote_routes(control=remote, sessions=sessions, blocking=blocking)
+    routes += remote_routes(
+        control=remote,
+        sessions=sessions,
+        blocking=blocking,
+        holds=setup.holds if setup is not None else None,
+    )
     routes.append(Route("/{path:path}", static, methods=["GET"]))
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})
     app.add_middleware(

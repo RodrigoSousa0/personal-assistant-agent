@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import { api } from "@/api/client"
 import { setup } from "@/api/setup"
 import { useI18n } from "@/i18n"
+import { HeldCard } from "@/screens/setup/common"
 
 interface RemoteStatus {
   installed: boolean
@@ -10,20 +11,16 @@ interface RemoteStatus {
   name: string | null
   on: boolean
 }
-interface Held {
-  confirmation_id: string
-  command: string
-}
-
 /**
  * "Use the app away from home" (AD-41, under Advanced, desktop only). Self-contained,
- * placed under Setup → Advanced. Turning on or off shows the exact command first and runs it only
- * after the owner confirms; the server runs fixed commands, nothing here chooses them.
+ * placed under Setup → Advanced. Turning on or off is a held setup change: the confirmation card
+ * shows the exact command and runs it only after the owner's one-use code; the server runs fixed
+ * commands, nothing here chooses them.
  */
 export function RemoteCard() {
   const { t } = useI18n()
   const [status, setStatus] = useState<RemoteStatus | null>(null)
-  const [held, setHeld] = useState<Held | null>(null)
+  const [held, setHeld] = useState<string | null>(null)
   const [problem, setProblem] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -38,31 +35,23 @@ export function RemoteCard() {
     void load()
   }, [load])
 
+  useEffect(() => {
+    if (held === null) return
+    const timer = setInterval(() => void load(), 3000) // the card does not tell this one it was answered
+    return () => clearInterval(timer)
+  }, [held, load])
+
   const ask = async (which: "on" | "off") => {
     setBusy(true)
     setProblem(false)
     try {
-      setHeld(await setup.remote(which))
+      setHeld((await setup.remote(which)).confirmation_id)
     } catch {
       setProblem(true)
     } finally {
       setBusy(false)
     }
   }
-  const confirm = async () => {
-    if (held === null) return
-    setBusy(true)
-    try {
-      await setup.remoteConfirm(held.confirmation_id)
-      setHeld(null)
-      await load()
-    } catch {
-      setProblem(true)
-    } finally {
-      setBusy(false)
-    }
-  }
-
   if (status === null) return null
   const ready = status.installed && status.signed_in && status.https_enabled
   return (
@@ -82,18 +71,8 @@ export function RemoteCard() {
         <li>{status.https_enabled ? t("remoteHttps") : t("remoteNoHttps")}</li>
       </ul>
       {status.on && status.name !== null ? <p className="hy-secondary text-ink">{t("remoteOnAt", { name: status.name })}</p> : null}
-      {held !== null ? (
-        <div role="group" aria-label={t("remoteConfirmLabel")}>
-          <p className="hy-secondary text-ink">{t("remoteRunsThis")}</p>
-          <code>{held.command}</code>
-          <button type="button" className="hy-btn hy-btn--primary min-h-12 md:min-h-10" disabled={busy} onClick={() => void confirm()}>
-            {t("remoteConfirm")}
-          </button>
-          <button type="button" className="hy-btn hy-btn--ghost min-h-12 md:min-h-10" onClick={() => setHeld(null)}>
-            {t("cancel")}
-          </button>
-        </div>
-      ) : status.on ? (
+      {held !== null ? <HeldCard id={held} what={t("remoteRunsThis")} /> : null}
+      {status.on ? (
         <button type="button" className="hy-btn min-h-12 md:min-h-10" disabled={busy} onClick={() => void ask("off")}>
           {t("remoteTurnOff")}
         </button>

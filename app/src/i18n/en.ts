@@ -845,8 +845,6 @@ export const en = {
   remoteNoHttps: "HTTPS certificates are not on yet",
   remoteOnAt: "On. Your phone reaches John at https://{name}",
   remoteRunsThis: "John will run exactly this on this computer:",
-  remoteConfirm: "Run it",
-  remoteConfirmLabel: "Confirm the command",
   remoteTurnOn: "Turn on",
   remoteTurnOff: "Turn off",
   remoteFailed: "That did not work. Check Tailscale and try again.",

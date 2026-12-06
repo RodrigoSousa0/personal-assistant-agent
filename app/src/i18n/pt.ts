@@ -828,8 +828,6 @@ export const pt: Strings = {
   remoteNoHttps: "Os certificados HTTPS ainda não estão ativos",
   remoteOnAt: "Ativo. O teu telemóvel chega ao John em https://{name}",
   remoteRunsThis: "O John vai executar exatamente isto neste computador:",
-  remoteConfirm: "Executar",
-  remoteConfirmLabel: "Confirmar o comando",
   remoteTurnOn: "Ativar",
   remoteTurnOff: "Desativar",
   remoteFailed: "Não funcionou. Verifica o Tailscale e tenta outra vez.",

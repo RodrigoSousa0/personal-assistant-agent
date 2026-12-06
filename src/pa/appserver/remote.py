@@ -1,22 +1,20 @@
 """The app away from home, through the owner's tailnet (AD-41).
 
 Three parts. (1) The `Host` and `Origin` rules of the remote listener: only the PC's tailnet HTTPS
-name. (2) `RemoteControl`, the desktop switch: status, and "turn on / off" held behind a one-use
-confirmation that shows the exact fixed command (`pa.ops.tailscale`). (3) The desktop-only routes
-under `/api/v1/setup/remote`. A request that came in on the remote listener never reaches them:
-the guard keeps `/api/v1/setup` off every network listener.
+name. (2) `RemoteControl`, the desktop switch: status, and the two changes "turn on" and "turn
+off". (3) The desktop-only routes under `/api/v1/setup/remote`. A request that came in on the
+remote listener never reaches them: the guard keeps `/api/v1/setup` off every network listener.
 
-The held confirmation here is this module's own small book (one use, five minutes, the owner is
-the desktop session). It is not yet a kind of the shared confirmation desk; see the slice report.
+Turning on or off is a held setup change (`SetupHolds`, kinds `remote_on` and `remote_off`): it
+shows in the confirmation list with the exact fixed command (`pa.ops.tailscale`) as its preview and
+needs the one-use code, like every other setup change.
 """
 
 from __future__ import annotations
 
 import json
-import secrets
-import threading
-from collections.abc import Callable, Coroutine, Iterable
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -31,15 +29,17 @@ from pa.appserver.api import (
     header_values,
     json_document,
     json_response,
-    load_object,
 )
 from pa.appserver.auth import SessionOrigin, Sessions, bearer_token
+from pa.appserver.codes import session_key
+from pa.channel.card_parts import Origin, Part, fixed_part, quoted_part
 from pa.connectors.whatsapp import write_private
 from pa.core.clock import Clock
 from pa.core.models import OwnerInterface
 from pa.ops.logging import log_activity
 from pa.ops.tailscale import (
     Runner,
+    TailscaleStatus,
     command_text,
     read_status,
     serve_off_args,
@@ -50,10 +50,10 @@ from pa.ops.tailscale import (
 
 if TYPE_CHECKING:
     from pa.appserver.server import RemoteListener
+    from pa.appserver.setup import SetupHolds
 
 REMOTE_SETUP = "/api/v1/setup/remote"
-HOLD_TTL = timedelta(minutes=5)
-MAX_HELD = 4
+STATUS_TTL = timedelta(seconds=10)  # the status route runs a program: at most once in 10 s
 
 
 def remote_host_allowed(values: Iterable[bytes], name: str | None) -> bool:
@@ -95,8 +95,7 @@ class RemoteControl:
     clock: Clock
     state_file: Path
     run: Runner
-    _held: dict[str, tuple[bool, datetime]] = field(default_factory=dict)
-    _lock: threading.Lock = field(default_factory=threading.Lock)
+    _seen: tuple[datetime, TailscaleStatus] | None = None
 
     def wanted(self) -> bool:
         try:
@@ -119,8 +118,14 @@ class RemoteControl:
         self.listener.open()
         return True
 
+    def _cached_status(self) -> TailscaleStatus:
+        now = self.clock.now()
+        if self._seen is None or now - self._seen[0] >= STATUS_TTL:
+            self._seen = (now, read_status(self.run))
+        return self._seen[1]
+
     def status(self) -> dict[str, object]:
-        s = read_status(self.run)
+        s = self._cached_status()
         port = self.listener.port
         return {
             "schema": 1,
@@ -133,92 +138,90 @@ class RemoteControl:
             "command_off": command_text(serve_off_args()),
         }
 
-    def hold(self, on: bool) -> tuple[str, str] | None:
-        """A confirmation id and the exact command, or None when the PC is not ready to turn on."""
+    def prepare(self, on: bool) -> tuple[str, Callable[[], str]] | None:
+        """The exact command and the function that runs it, or None when the PC is not ready to
+        turn on. Nothing runs here: the function runs once the owner's code was spent."""
         if on and not read_status(self.run).ready:
             return None
         args = serve_on_args(self.listener.port) if on else serve_off_args()
-        now = self.clock.now()
-        with self._lock:
-            self._held = {k: v for k, v in self._held.items() if v[1] > now}
-            if len(self._held) >= MAX_HELD:
-                self._held.pop(next(iter(self._held)))
-            key = secrets.token_urlsafe(16)
-            self._held[key] = (on, now + HOLD_TTL)
-        return key, command_text(args)
+        return command_text(args), self._turn_on if on else self._turn_off
 
-    def confirm(self, key: str) -> bool | None:
-        """Run the held command once. Returns the new state, or None for an unknown, used or
-        expired id, a failed command, or a PC that stopped being ready."""
-        with self._lock:
-            held = self._held.pop(key, None)
-        if held is None or held[1] <= self.clock.now():
-            return None
-        if held[0]:
-            status = read_status(self.run)
-            if not status.ready or not turn_on(self.run, self.listener.port):
-                return None
-            self.listener.name = status.name
-            self._remember(True)
-            self.listener.open()
-            log_activity("app", "remote_on")
-            return True
+    def _turn_on(self) -> str:
+        status = read_status(self.run)
+        if not status.ready or not turn_on(self.run, self.listener.port):
+            raise RuntimeError("remote access was not turned on")
+        self._seen = None
+        self.listener.name = status.name
+        self._remember(True)
+        self.listener.open()
+        log_activity("app", "remote_on")
+        return "Remote access is on."
+
+    def _turn_off(self) -> str:
         self.listener.close()  # closed first: a failed command never leaves the listener open
         self._remember(False)
         self.listener.name = None
+        self._seen = None
         log_activity("app", "remote_off")
-        return False if turn_off(self.run) else None
+        if not turn_off(self.run):
+            raise RuntimeError("the Tailscale forward was not removed")
+        return "Remote access is off."
 
 
 def remote_routes(
-    *, control: RemoteControl | None, sessions: Sessions, blocking: BlockingRunner
+    *,
+    control: RemoteControl | None,
+    sessions: Sessions,
+    blocking: BlockingRunner,
+    holds: SetupHolds | None = None,
 ) -> list[Route]:
     if control is None:
         return []
 
-    def desktop(request: Request) -> bool:
-        info = sessions.info(bearer_token(header_values(request.scope, b"authorization")))
-        return (
-            info is not None
-            and info.origin is SessionOrigin.LOOPBACK
-            and info.interface is OwnerInterface.APP
-        )
+    def desktop(request: Request) -> str | None:
+        """The session key of the desktop's loopback app session, else None."""
+        token = bearer_token(header_values(request.scope, b"authorization"))
+        info = sessions.info(token)
+        if (
+            token is None
+            or info is None
+            or info.origin is not SessionOrigin.LOOPBACK
+            or info.interface is not OwnerInterface.APP
+        ):
+            return None
+        return session_key(token)
 
     async def get_status(request: Request) -> Response:
-        if not desktop(request):
+        if desktop(request) is None:
             return error_response(403, "lan_read_only")
         return json_response(200, json_document(await blocking(control.status)))
 
-    def held(on: bool) -> Callable[[Request], Coroutine[None, None, Response]]:
+    def held(on: bool) -> Callable[[Request], Awaitable[Response]]:
         async def handler(request: Request) -> Response:
-            if not desktop(request):
+            owner = desktop(request)
+            if owner is None:
                 return error_response(403, "lan_read_only")
-            made = await blocking(lambda: control.hold(on))
+            if holds is None:
+                return error_response(503, "no_confirmations")
+            made = await blocking(lambda: control.prepare(on))
             if made is None:
                 return error_response(409, "remote_not_ready")
-            key, command = made
-            body = {"schema": 1, "confirmation_id": key, "command": command}
+            command, apply = made
+            preview: list[Part] = [
+                fixed_part("Turn remote access " + ("on" if on else "off") + " by running: "),
+                quoted_part(command, Origin.OWNER),
+            ]
+            kind = "remote_on" if on else "remote_off"
+            item_id, _ = holds.hold(owner, kind, {}, preview, apply)
+            body = {"schema": 1, "confirmation_id": item_id}
             return json_response(202, json_document(body))
 
         return handler
-
-    async def confirm(request: Request) -> Response:
-        if not desktop(request):
-            return error_response(403, "lan_read_only")
-        document = load_object(await request.body()) or {}
-        key = document.get("confirmation_id")
-        if not isinstance(key, str) or not 1 <= len(key) <= 64:
-            return error_response(409, "remote_failed")
-        state = await blocking(lambda: control.confirm(key))
-        if state is None:
-            return error_response(409, "remote_failed")
-        return json_response(200, json_document({"schema": 1, "on": state}))
 
     return [
         Route(REMOTE_SETUP, get_status, methods=["GET"]),
         Route(f"{REMOTE_SETUP}/on", held(True), methods=["POST"]),
         Route(f"{REMOTE_SETUP}/off", held(False), methods=["POST"]),
-        Route(f"{REMOTE_SETUP}/confirm", confirm, methods=["POST"]),
     ]
 
 

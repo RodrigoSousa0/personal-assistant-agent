@@ -937,3 +937,49 @@ def test_john_run_starts_again_from_the_saved_settings_after_an_app_restart(
     args = argparse.Namespace(owner="owner-1", db=None)
     assert app_module._run_runtime(args, settings_for(tmp_path)) == 0  # pyright: ignore[reportPrivateUsage]
     assert served == [(ModelProvider.OLLAMA, None), (ModelProvider.ANTHROPIC, kept)]
+
+
+@pytest.mark.anyio
+async def test_a_stop_signal_after_a_restart_request_cancels_the_restart(tmp_path: Path) -> None:
+    import anyio
+    import anyio.to_thread
+
+    from pa.core.ids import OwnerId
+    from pa.ops.runtime import Supervisor
+    from tests.integration.test_appserver_api import free_port, started, supervisor_rig
+
+    port = free_port()
+    rig = supervisor_rig(tmp_path, app_port=port)
+    sup = Supervisor(rig.settings, rig.parts, owner=OwnerId(OWNER_ID), db_path=rig.db)
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(sup.run)
+            await started(sup, port)
+            await anyio.to_thread.run_sync(sup.request_restart)
+            sup.request_stop()  # Ctrl-C or SIGTERM during the grace period
+    assert sup.restart_requested is False
+
+
+def test_john_run_stops_with_one_typed_line_when_the_saved_settings_no_longer_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import argparse
+
+    import pa.app as app_module
+    from tests.integration.test_appserver_api import settings_for
+
+    env = tmp_path / ".env"
+    env.write_text("PA_APP_PORT=not-a-port\n", encoding="utf-8")
+    monkeypatch.delenv("PA_APP_PORT", raising=False)
+    monkeypatch.setattr(app_module, "env_search_paths", lambda: (env, env))
+    monkeypatch.setattr(app_module, "_runtime_parts", lambda settings, owner: (object(), None))
+
+    async def serve(*_: Any) -> tuple[bool, object]:
+        return True, object()  # asks for a restart
+
+    monkeypatch.setattr(app_module, "_serve_runtime", serve)
+    args = argparse.Namespace(owner="owner-1", db=None)
+    assert app_module._run_runtime(args, settings_for(tmp_path)) == 1  # pyright: ignore[reportPrivateUsage]
+    out = capsys.readouterr().out
+    assert "invalid_input" in out and "not-a-port" not in out
+    assert "Traceback" not in out
