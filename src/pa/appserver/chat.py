@@ -862,8 +862,10 @@ def chat_routes(
             if before is None:
                 return error_response(400, "bad_body")
 
+        everything = params.get("scope") == "all"  # `/new` starts an empty thread; this opts out
+
         def read() -> dict[str, object]:
-            views, more = d.log.history(d.ctx, before, limit)
+            views, more = d.log.history(d.ctx, before, limit, current_session_only=not everything)
             now = d.clock.now()
             with d.store.db.reader() as conn:  # one connection for the whole page
                 turns = [turn_json(d, v, now, full=False, conn=conn) for v in views]

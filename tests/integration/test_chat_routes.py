@@ -830,8 +830,10 @@ def test_e15_history_pages_oldest_first_across_interfaces_and_validates_its_quer
         "/api/v1/chat/turns", params={"limit": 50, "before": page["turns"][0]["turn_id"]}
     ).json()
     assert [t["turn_id"] for t in older["turns"]] == ids[:3] and older["more"] is False
-    chat.log.start_session(owner_ctx())  # `/new` hides nothing
-    assert len(app.get("/api/v1/chat/turns").json()["turns"]) == 6
+    chat.log.start_session(owner_ctx())  # `/new` empties the thread but deletes nothing
+    assert app.get("/api/v1/chat/turns").json() == {"schema": 1, "turns": [], "more": False}
+    assert len(app.get("/api/v1/chat/turns", params={"scope": "all"}).json()["turns"]) == 6
+    assert app.get(f"/api/v1/chat/turns/{ids[0]}").status_code == 200
     for query in (
         {"limit": 0},
         {"limit": 51},

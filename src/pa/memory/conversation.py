@@ -1016,16 +1016,31 @@ class ConversationLog:
             return self._view(conn, ctx, [seq])[0]
 
     def history(
-        self, ctx: TrustedContext, before_seq: int | None, limit: int
+        self,
+        ctx: TrustedContext,
+        before_seq: int | None,
+        limit: int,
+        *,
+        current_session_only: bool = False,
     ) -> tuple[tuple[TurnView, ...], bool]:
         """The owner's turns from all interfaces: the newest `limit` older than `before_seq`,
-        oldest first, and whether an older one exists. A new session hides nothing."""
+        oldest first, and whether an older one exists. `current_session_only` is what the chat
+        thread shows after `/new`: only the turns of the latest session, so an older reply never
+        appears as an answer to the new conversation. The turns stay stored."""
         limit = max(1, min(limit, 50))
         with self._store.db.reader() as conn:
+            session = self._latest_session(conn, ctx) if current_session_only else None
             rows = conn.execute(
                 "SELECT seq FROM conversation_turns WHERE owner_id = ? AND role = 'owner'"
-                " AND event_id IS NOT NULL AND seq < ? ORDER BY seq DESC LIMIT ?",
-                (ctx.owner_id, before_seq if before_seq is not None else 1 << 62, limit + 1),
+                " AND event_id IS NOT NULL AND seq < ? AND (? IS NULL OR session_id = ?)"
+                " ORDER BY seq DESC LIMIT ?",
+                (
+                    ctx.owner_id,
+                    before_seq if before_seq is not None else 1 << 62,
+                    session,
+                    session,
+                    limit + 1,
+                ),
             ).fetchall()
             more = len(rows) > limit
             seqs = sorted(r["seq"] for r in rows[:limit])
