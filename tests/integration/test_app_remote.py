@@ -324,9 +324,11 @@ def test_the_remote_listener_never_serves_setup_devices_or_sign_in(rrig: RRig) -
         ("POST", "/api/v1/session"),
     ):
         response = phone.client.request(method, path, json={})
-        assert response.status_code == 404, (method, path)
+        # Setup answers the fixed `desktop_only` (AD-40 rule 2); the rest is not there at all.
+        expected = 403 if path.startswith("/api/v1/setup") else 404
+        assert response.status_code == expected, (method, path)
     # A signed write does not lift that either.
-    assert signed(rrig.prig, phone, "/api/v1/setup/remote/on", {}).status_code == 404
+    assert signed(rrig.prig, phone, "/api/v1/setup/remote/on", {}).status_code == 403
     assert rrig.ran.calls.count(serve_on_args(RPORT)) == 1  # only the desktop's own turn-on
 
 

@@ -396,6 +396,25 @@ class BrowserSites:
                 timeout_s=timeout_s,
             )
 
+    def check_new(self, family: str, host: str, asset_hosts: tuple[str, ...]) -> bool:
+        """Whether a read-only deadline read may use this host (not an IP, a path or a port), so
+        the owner never confirms a site that could not be added (the app's add route asks)."""
+        if family != COURSE_DEADLINES or len(asset_hosts) > MAX_ASSET_HOSTS:
+            return False
+        try:
+            validate_workflow(bundled_leho_workflow("course_deadlines_x", host, asset_hosts))
+        except (PaError, ValueError):
+            return False
+        return True
+
+    def sign_in_now(self, ctx: TrustedContext, site_id: str) -> bool:
+        """`sign_in` for a worker thread (the app's job), which has no event loop of its own."""
+        return anyio.run(self.sign_in, ctx, site_id)
+
+    def read_now(self, ctx: TrustedContext, site_id: str) -> None:
+        """`read` for a worker thread (the app's job)."""
+        anyio.run(self.read, ctx, site_id)
+
     def approved(self, ctx: TrustedContext, site: BrowserSite) -> bool:
         stored = self._workflows.get(ctx, site.workflow_id, 1)
         return stored is not None and stored.state is WorkflowState.APPROVED

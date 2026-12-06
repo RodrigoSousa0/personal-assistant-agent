@@ -12,8 +12,9 @@ runs at a time.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Protocol
 
-import anyio
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
@@ -26,13 +27,10 @@ from pa.appserver.setup import (
     SetupGate,
     Work,
 )
-from pa.browser.sites import MAX_ASSET_HOSTS, BrowserSite, BrowserSites
 from pa.channel.card_parts import Origin, Part, fixed_part, quoted_part
 from pa.core.models import TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.logging import log_activity
-from pa.workflows.bundled import COURSE_DEADLINES, bundled_leho_workflow
-from pa.workflows.model import validate_workflow
 
 BROWSER_JOB = "browser"  # one kind for sign-in and read: one browser job at a time
 FIELDS = frozenset({"name", "host", "family"})
@@ -41,6 +39,57 @@ STEPS_TEXT = (
     ". John AI opens its start page, waits for the To Do list and reads each item's title, course "
     "and due date. It never types, presses a button that changes anything, or sends anything."
 )
+
+
+COURSE_DEADLINES = "course_deadlines"  # the one family the app may add (AD-42 item 4)
+MAX_ASSET_HOSTS = 3
+
+
+class _State(Protocol):
+    @property
+    def value(self) -> str: ...
+
+
+class BrowserSite(Protocol):
+    """One watched site as the routes read it (`pa.browser.sites.BrowserSite`)."""
+
+    @property
+    def site_id(self) -> str: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def host(self) -> str: ...
+    @property
+    def family(self) -> str: ...
+    @property
+    def signed_in(self) -> bool | None: ...
+    @property
+    def watching(self) -> bool: ...
+    @property
+    def last_read_at(self) -> datetime | None: ...
+    @property
+    def state(self) -> _State: ...
+    @property
+    def items(self) -> int: ...
+
+
+class BrowserSites(Protocol):
+    """The port the supervisor passes in (`pa.browser.sites.BrowserSites`): the app server
+    imports no browser or workflow code (tests/policy/test_appserver_boundaries.py)."""
+
+    def list(self, ctx: TrustedContext) -> tuple[BrowserSite, ...]: ...
+    def get(self, ctx: TrustedContext, site_id: str) -> BrowserSite | None: ...
+    # `site` is one this port returned; typed Any because a parameter cannot be narrowed to the
+    # port's own concrete row type without importing it.
+    def approved(self, ctx: TrustedContext, site: Any) -> bool: ...
+    def check_new(self, family: str, host: str, asset_hosts: tuple[str, ...]) -> bool: ...
+    def add(
+        self, ctx: TrustedContext, name: str, host: str, asset_hosts: tuple[str, ...]
+    ) -> object: ...
+    def set_watch(self, ctx: TrustedContext, site_id: str, on: bool) -> bool: ...
+    def delete(self, ctx: TrustedContext, site_id: str) -> None: ...
+    def sign_in_now(self, ctx: TrustedContext, site_id: str) -> bool: ...
+    def read_now(self, ctx: TrustedContext, site_id: str) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,11 +169,9 @@ def browser_routes(deps: SetupDeps, gate: SetupGate, *, confirmable: bool) -> li
             return error_response(400, "bad_body")
         name, host = name.strip(), host.strip().lower()
         asset_hosts = tuple(str(a).strip().lower() for a in assets)
-        try:
-            # Refused here when the host is not one a read-only deadline read may use (an IP, a
-            # path, a port), so the owner never confirms a site that could not be added.
-            validate_workflow(bundled_leho_workflow("course_deadlines_x", host, asset_hosts))
-        except (PaError, ValueError):
+        # Refused here when the host is not one a read-only deadline read may use (an IP, a path,
+        # a port), so the owner never confirms a site that could not be added.
+        if not sites.check_new(str(family), host, asset_hosts):
             return error_response(400, "bad_body")
         if not 1 <= len(name) <= 40:
             return error_response(400, "bad_body")
@@ -166,7 +213,7 @@ def browser_routes(deps: SetupDeps, gate: SetupGate, *, confirmable: bool) -> li
 
         def work(out: JobOutput) -> dict[str, object]:
             out.line("Sign in in the window that opened, then close it.")
-            done = anyio.run(sites.sign_in, ctx, site.site_id)
+            done = sites.sign_in_now(ctx, site.site_id)
             return {"signed_in": done}
 
         return start_job(posted[0], work)
@@ -193,7 +240,7 @@ def browser_routes(deps: SetupDeps, gate: SetupGate, *, confirmable: bool) -> li
             return site
 
         def work(out: JobOutput) -> dict[str, object]:
-            anyio.run(sites.read, ctx, site.site_id)
+            sites.read_now(ctx, site.site_id)
             after = sites.get(ctx, site.site_id)
             if after is None:
                 raise PaError(ErrorCategory.INVALID_INPUT, "the site was removed")
