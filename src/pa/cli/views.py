@@ -29,6 +29,7 @@ from pa.channel.status import (
     TIDIED_NOTE,
     UNCHECKABLE_ACTION_SQL,
     StatusSnapshot,
+    model_runs_week,
     pending_actions,
     read_status,
 )
@@ -664,6 +665,12 @@ class StatusInputs:
     usage: MonthSummary | None = None
     # The published development numbers (H6-c): read from package data, never from a model.
     evidence: EvidenceState | None = None
+    # Model runs of the owner's last seven days and how many ran on the hosted model; None where
+    # the caller did not read them (hand-built inputs), so no row is drawn.
+    runs_week: int | None = None
+    runs_week_hosted: int = 0
+    # Open tasks that wait on someone else's answer (they are counted in `open_tasks` too).
+    waiting_others: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1314,8 +1321,38 @@ def _runtime_line_rows(
     return rows
 
 
+def _week_row(i: StatusInputs) -> tuple[VRow, ...]:
+    """What the owner can check about the last seven days: how many model runs and how many of
+    them left this computer. Counted from the runs' models, so it is never a promise."""
+    if i.runs_week is None:
+        return ()
+    noun = "model run" if i.runs_week == 1 else "model runs"
+    sent = f"{i.runs_week_hosted} on Claude" if i.runs_week_hosted else "0 left this computer"
+    return (
+        VRow(
+            Marker.DONE,
+            "Last 7 days",
+            f"{i.runs_week} {noun}, {sent}",
+            kind="info",
+            area="model_week",
+            code="runs_week",
+        ),
+    )
+
+
 def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
     rows = [VRow(Marker.DONE, "Open", str(i.open_tasks), kind="info", area="tasks")]
+    if i.waiting_others:
+        rows.append(
+            VRow(
+                Marker.DONE,
+                "Waiting on others",
+                str(i.waiting_others),
+                kind="info",
+                area="tasks",
+                code="waiting_others",
+            )
+        )
     if i.proposed_tasks:
         rows.append(
             VRow(
@@ -1456,7 +1493,7 @@ def build_status_view(
             "Runtime",
             (_runtime_row(i, compact), *_runtime_line_rows(i.runtime.lines, already)),
         ),
-        ("Model", tuple(_model_rows(i, compact))),
+        ("Model", (*_model_rows(i, compact), *_week_row(i))),
         ("Sources", tuple(sources)),
         ("Telegram", (_telegram_row(i, mask),)),
         ("Tasks", tuple(_task_rows(i, compact))),
@@ -1724,7 +1761,11 @@ def gather_status_inputs(
     mail_counts, mail_senders = mail_filter_summary(
         gmail_dir(settings.data_dir), SystemClock(), now
     )
+    runs_week, runs_week_hosted = model_runs_week(store, ctx, now, settings.claude_model)
     return StatusInputs(
+        runs_week=runs_week,
+        runs_week_hosted=runs_week_hosted,
+        waiting_others=sum(1 for o in obligations if o.state is ObligationState.WAITING_EXTERNAL),
         mode=settings.mode.value,
         owner=ctx.owner_id,
         now=now,

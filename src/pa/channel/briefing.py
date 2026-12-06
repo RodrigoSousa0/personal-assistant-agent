@@ -32,9 +32,10 @@ import re
 import sqlite3
 import zoneinfo
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from enum import StrEnum
+from statistics import median
 from typing import Any
 
 import anyio
@@ -79,7 +80,7 @@ from pa.channel.owner_text import (
 )
 from pa.channel.previews import notice_title, render_new_task_notice, render_preview
 from pa.channel.quiet_hours import QuietHours
-from pa.channel.status import read_status, sync_detail
+from pa.channel.status import read_status, sync_detail, week_start
 from pa.channel.transport_language import primary_language
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import ActionId, ConnectionId
@@ -91,12 +92,13 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import PaError
-from pa.db.codec import to_text
+from pa.db.codec import from_text, to_text
 from pa.db.obligations import ObligationRepository
 from pa.db.runs import EpisodeRepository
 from pa.db.store import Store
 from pa.ingest.triage_job import never_reached_model
 from pa.memory.agenda import AgendaReader
+from pa.memory.note_refs import short_id as note_short_id
 from pa.memory.notes import NoteKind, OwnerNotes
 from pa.obligations.service import is_open
 
@@ -109,6 +111,8 @@ DEFAULT_BRIEFING_TIME = time(8, 0)
 BRIEFING_WINDOW = timedelta(hours=6)
 WEEKLY_AT = time(18, 0)  # Sunday evening, local
 STALE_AFTER = timedelta(days=14)
+UNUSED_NOTE_AFTER = timedelta(days=60)
+MAX_UNUSED_NOTES = 3
 MAX_EVENTS = 12
 MAX_TASKS = 12
 MAX_PENDING = 8
@@ -145,6 +149,7 @@ class TaskLine:
     kind: str
     title: str
     due: str | None  # the local due day, ISO, when the due is certain
+    late: bool = False  # waiting on others and the due day has passed
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +167,23 @@ class ProblemLine:
 
 
 @dataclass(frozen=True, slots=True)
+class WeekScore:
+    """The owner's last seven days, counted from the obligation events (no model)."""
+
+    noticed: int
+    receipt: int  # closed with a receipt (closure other than owner_verified)
+    owner_word: int  # closed on the owner's word (closure owner_verified)
+    cancelled: int
+    median_hours: float | None  # first noticed to closed, over the tasks closed this week
+
+
+@dataclass(frozen=True, slots=True)
+class NoteLine:
+    note_id: str
+    text: str  # cleaned like a task title: a note may come from a stranger's message
+
+
+@dataclass(frozen=True, slots=True)
 class BriefingDigest:
     kind: BriefingKind
     day: date
@@ -176,11 +198,24 @@ class BriefingDigest:
     due_more: int = 0
     overdue_more: int = 0
     stale_more: int = 0
+    waiting: tuple[TaskLine, ...] = ()  # waiting on others, late ones first
+    waiting_more: int = 0
+    score: WeekScore | None = None  # weekly only
+    unused_notes: tuple[NoteLine, ...] = ()  # weekly only
+    unused_notes_total: int = 0
 
     @property
     def is_empty(self) -> bool:
+        # The score counts (a week of closed tasks is news); unused notes only ride along.
         return not (
-            self.events or self.due or self.overdue or self.stale or self.pending or self.problems
+            self.events
+            or self.due
+            or self.overdue
+            or self.stale
+            or self.waiting
+            or self.pending
+            or self.problems
+            or self.score
         )
 
 
@@ -333,6 +368,55 @@ def _problem_lines(store: Store, ctx: TrustedContext, now: datetime) -> tuple[Pr
     return tuple(lines[:MAX_PROBLEMS])
 
 
+def _week_score(store: Store, ctx: TrustedContext, now: datetime) -> WeekScore | None:
+    """Tasks noticed, closed and cancelled in the owner's last seven days, from the events."""
+    start, end = to_text(week_start(now)), to_text(now)
+    with store.db.reader() as conn:
+        noticed = conn.execute(
+            "SELECT COUNT(*) FROM obligation_events WHERE owner_id = ? AND revision = 1"
+            " AND recorded_at >= ? AND recorded_at <= ?",
+            (ctx.owner_id, start, end),
+        ).fetchone()[0]
+        ended = conn.execute(
+            "SELECT e.to_state, o.closure, MIN(e.recorded_at) AS at, (SELECT f.recorded_at"
+            " FROM obligation_events f WHERE f.obligation_id = e.obligation_id"
+            " AND f.revision = 1) AS first FROM obligation_events e JOIN obligations o"
+            " ON o.owner_id = e.owner_id AND o.obligation_id = e.obligation_id"
+            " WHERE e.owner_id = ? AND e.to_state IN ('closed', 'cancelled')"
+            " AND e.recorded_at >= ? AND e.recorded_at <= ? GROUP BY e.obligation_id, e.to_state",
+            (ctx.owner_id, start, end),
+        ).fetchall()
+    closed = [r for r in ended if r["to_state"] == "closed"]
+    receipt = sum(1 for r in closed if r["closure"] != "owner_verified")
+    cancelled = len(ended) - len(closed)
+    if not (noticed or closed or cancelled):
+        return None
+    hours = [(from_text(r["at"]) - from_text(r["first"])).total_seconds() / 3600 for r in closed]
+    return WeekScore(
+        noticed, receipt, len(closed) - receipt, cancelled, median(hours) if hours else None
+    )
+
+
+def _unused_notes(
+    store: Store, ctx: TrustedContext, now: datetime
+) -> tuple[tuple[NoteLine, ...], int]:
+    """Notes the owner did not pin that nothing has used for 60 days: the three longest unused
+    and the total. Read only; the owner decides, nothing is forgotten here."""
+    with store.db.reader() as conn:
+        found = conn.execute(
+            "SELECT note_id, text FROM owner_notes WHERE owner_id = ? AND kind IN (?, ?)"
+            " AND source <> 'owner_stated' AND last_used_at < ? ORDER BY last_used_at, note_id",
+            (
+                ctx.owner_id,
+                NoteKind.NOTE.value,
+                NoteKind.PROFILE.value,
+                to_text(now - UNUSED_NOTE_AFTER),
+            ),
+        ).fetchall()
+    lines = tuple(NoteLine(r["note_id"], notice_title(r["text"])) for r in found[:MAX_UNUSED_NOTES])
+    return lines, len(found)
+
+
 def local_midnight(day: date, tz: tzinfo) -> datetime:
     """The UTC instant a local day starts: windows end at the next local midnight, not 24 hours
     on, because a daylight-saving day has 23 or 25."""
@@ -368,17 +452,26 @@ def build_digest(
     due: list[TaskLine] = []
     overdue: list[TaskLine] = []
     stale: list[TaskLine] = []
+    waiting: list[TaskLine] = []
     for obligation in ObligationRepository(store.db).list_obligations(ctx):
         if obligation.state not in _OPEN_TASK_STATES or not is_open(obligation.state):
             continue
         day = _local_day(obligation.due, tz)
-        if day is not None and day < today:
+        if obligation.state is ObligationState.WAITING_EXTERNAL:
+            # Its own section: what others owe the owner is not the owner's overdue or stale.
+            line = _task_line(obligation, day)
+            waiting.append(replace(line, late=day is not None and day < today))
+        elif day is not None and day < today:
             overdue.append(_task_line(obligation, day))
         elif day is not None and (day == today if kind is BriefingKind.DAILY else day <= horizon):
             due.append(_task_line(obligation, day))
         elif kind is BriefingKind.WEEKLY and now - obligation.updated_at > STALE_AFTER:
             stale.append(_task_line(obligation, day))
     key = lambda line: (line.due or "", line.obligation_id)  # noqa: E731 - a sort key
+    # Late first, then dated before undated.
+    waiting_key = lambda t: (not t.late, t.due is None, t.due or "", t.obligation_id)  # noqa: E731
+    weekly_view = kind is BriefingKind.WEEKLY
+    unused, unused_total = _unused_notes(store, ctx, now) if weekly_view else ((), 0)
     return BriefingDigest(
         kind=kind,
         day=today,
@@ -392,6 +485,11 @@ def build_digest(
         due_more=max(0, len(due) - MAX_TASKS),
         overdue_more=max(0, len(overdue) - MAX_TASKS),
         stale_more=max(0, len(stale) - MAX_TASKS),
+        waiting=tuple(sorted(waiting, key=waiting_key)[:MAX_TASKS]),
+        waiting_more=max(0, len(waiting) - MAX_TASKS),
+        score=_week_score(store, ctx, now) if weekly_view else None,
+        unused_notes=unused,
+        unused_notes_total=unused_total,
     )
 
 
@@ -415,6 +513,10 @@ def digest_prompt(
         ("Overdue", [_task_text(t, handles) for t in digest.overdue]),
         ("Stale", [_task_text(t, handles) for t in digest.stale]),
         (
+            "Waiting on others",
+            [_task_text(t, handles) + (" LATE" if t.late else "") for t in digest.waiting],
+        ),
+        (
             "Waiting for you",
             [f"{p.kind} {_shown_ref(p, handles)}: {p.summary}" for p in digest.pending],
         ),
@@ -437,7 +539,7 @@ def _handles(digest: BriefingDigest) -> dict[str, str]:
     it is what the model is given and what the message must repeat. An approval's ref is an
     action ID and stays whole, because an approval binds to the full ID."""
     return task_handles(
-        [t.obligation_id for t in (*digest.due, *digest.overdue, *digest.stale)]
+        [t.obligation_id for t in (*digest.due, *digest.overdue, *digest.stale, *digest.waiting)]
         + [p.ref for p in digest.pending if p.kind == "proposal"]
     )
 
@@ -497,6 +599,8 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
         builder.add(f"\n{kind_glyph(line.kind)} {line.title}")
         if line.due is not None:
             builder.add(" \u00b7 ").date(date.fromisoformat(line.due))
+        if line.late:
+            builder.add(f" \u00b7 {label('briefing_late', language)}")
         builder.add(" \u00b7 ").add(handles[line.obligation_id], Mark.CODE)
 
     if digest.events:
@@ -509,6 +613,7 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
         (due_heading, digest.due, digest.due_more),
         (label("briefing_overdue", language), digest.overdue, digest.overdue_more),
         (label("briefing_stale", language), digest.stale, digest.stale_more),
+        (label("briefing_waiting_others", language), digest.waiting, digest.waiting_more),
     ):
         if lines:
             section(name)
@@ -524,7 +629,33 @@ def render_digest(digest: BriefingDigest, language: str | None = None) -> Styled
         section(label("briefing_sources", language))
         for problem in digest.problems:
             builder.add(f"\n{GLYPHS[Marker.UNKNOWN][0]} {problem.source}: {problem.detail}")
+    _footer(builder, digest, language)
     return _truncate(builder.build(), MAX_MESSAGE_CHARS)
+
+
+def _footer(builder: StyledBuilder, digest: BriefingDigest, language: str | None) -> None:
+    """The weekly facts code owns: the score and the unused notes. The model never words them,
+    so a number cannot be misquoted; they follow the model's text as they follow the list."""
+    score = digest.score
+    if score is not None:
+        parts = [
+            f"{score.noticed} {label('score_noticed', language)}",
+            f"{score.receipt} {label('score_receipt', language)}",
+            f"{score.owner_word} {label('score_owner', language)}",
+            f"{score.cancelled} {label('score_cancelled', language)}",
+        ]
+        if score.median_hours is not None:
+            hours = score.median_hours
+            span = f"{round(hours)} h" if hours < 48 else f"{round(hours / 24)} d"
+            parts.append(f"{label('score_median', language)} {span}")
+        builder.add("\n\n").add(label("briefing_score", language), Mark.STRONG)
+        builder.add("\n" + " \u00b7 ".join(parts))
+    if digest.unused_notes:
+        builder.add("\n\n").add(label("briefing_unused_notes", language), Mark.STRONG)
+        builder.add(f" \u00b7 {digest.unused_notes_total}")
+        for note in digest.unused_notes:
+            builder.add(f"\n{note.text} \u00b7 ")
+            builder.add(f"/memory forget #{note_short_id(note.note_id)}", Mark.CODE)
 
 
 # Structure the briefer's text may not contain, whatever the digest says (review B, M5): a link,
@@ -632,7 +763,11 @@ async def compose(
     if usable is not None and foreign_content(usable, prompt):
         _LOG.warning("briefing composed by code: model text named something not in the digest")
         usable = None
-    return (fallback, False) if usable is None else (Styled(usable), True)
+    if usable is None:
+        return fallback, False
+    builder = StyledBuilder().add(usable)
+    _footer(builder, digest, primary_language(language))
+    return builder.build(), True
 
 
 async def _call(

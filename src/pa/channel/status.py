@@ -8,10 +8,12 @@ look absent.
 
 from __future__ import annotations
 
+import zoneinfo
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 from pa.channel.owner_text import label
+from pa.core.clock import OWNER_TIMEZONE
 from pa.core.ids import ActionId, ConnectionId, FactId
 from pa.core.models import (
     LOCAL_OWNER_PROVIDER,
@@ -233,6 +235,28 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
         unknown_by_hand=by_hand,
         expired_approvals=expired,
     )
+
+
+def week_start(now: datetime) -> datetime:
+    """The UTC instant the owner's last seven days began: local midnight six days before today,
+    so the window follows the owner's calendar through a daylight-saving change."""
+    tz = zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+    first = now.astimezone(tz).date() - timedelta(days=6)
+    return datetime.combine(first, time.min, tzinfo=tz).astimezone(UTC)
+
+
+def model_runs_week(
+    store: Store, ctx: TrustedContext, now: datetime, hosted_model: str
+) -> tuple[int, int]:
+    """`(runs, runs on the hosted model)` over the owner's last seven days. The provider is told
+    from the run's model, as the app's daily line does; counts only, never a prompt."""
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(model_id = ?), 0) FROM runs"
+            " WHERE owner_id = ? AND started_at >= ? AND started_at <= ?",
+            (hosted_model, ctx.owner_id, to_text(week_start(now)), to_text(now)),
+        ).fetchone()
+    return row[0], row[1]
 
 
 def _open_obligation_states() -> tuple[ObligationState, ...]:
