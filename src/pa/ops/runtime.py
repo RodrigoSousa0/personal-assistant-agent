@@ -132,6 +132,7 @@ from pa.core.ids import ActionId, ConnectionId, EntityId, EpisodeId, OwnerId, ne
 from pa.core.models import (
     LOCAL_OWNER_CONNECTION_ID,
     LOCAL_OWNER_PROVIDER,
+    ActionPayload,
     ActionState,
     CapabilityId,
     ConnectionState,
@@ -366,6 +367,8 @@ class VoicePort(Protocol):
     """An owner channel adapter whose notices can be said by the voice (D4.18)."""
 
     def set_voice(self, voice: Callable[[str, str], tuple[str | None, bool]] | None) -> None: ...
+
+    def voice_for(self, payload: ActionPayload) -> Callable[[], ActionPayload] | None: ...
 
 
 @runtime_checkable
@@ -873,7 +876,7 @@ if TYPE_CHECKING:
     from pa.appserver.devices import Devices
     from pa.appserver.remote import RemoteControl
     from pa.appserver.server import LanListener
-    from pa.appserver.setup import SetupDeps
+    from pa.appserver.setup import Jobs, SetupDeps
     from pa.ops.awf_wiring import ChannelRef
 
 
@@ -1021,6 +1024,8 @@ class Supervisor:
         # Its bound address while it serves, recorded in `listening.json` for the phone link.
         self._lan_address: str | None = None
         self._remote: RemoteControl | None = None
+        # The app's setup jobs (their own threads): a stop waits for them within its grace.
+        self._setup_jobs: Jobs | None = None
         self._web: WebServices | None = None
         # One chat agent per (control connection, chat) a turn carries: the Telegram chat, the
         # app's resource, the terminal's. All are built from the one `ChatParts` (AD-38 R1) and
@@ -1899,7 +1904,9 @@ class Supervisor:
         )
         watched = self.browser_sites
         browser = None if watched is None else BrowserSetup(watched, ctx)
-        return setup_deps(ports, self._clock, browser)
+        deps = setup_deps(ports, self._clock, browser)
+        self._setup_jobs = deps.jobs
+        return deps
 
     def _lan_report(self, detail: str | None) -> None:
         lan = self._lan[0]
@@ -1923,10 +1930,18 @@ class Supervisor:
 
     async def _drain(self) -> None:
         self._stopping = True
-        with anyio.move_on_after(self._settings.run_shutdown_grace_s) as scope:
+        grace = self._settings.run_shutdown_grace_s
+        deadline = anyio.current_time() + grace
+        with anyio.move_on_after(grace) as scope:
             await self._idle.wait()
         if scope.cancelled_caught:
             _LOG.warning("shutdown grace expired with work in flight; it is cancelled")
+        jobs = self._setup_jobs
+        if jobs is not None and jobs.running():
+            # The same grace, not a second one: the store closes after this.
+            left = max(0.0, deadline - anyio.current_time())
+            if not await self._parts.blocking(partial(jobs.wait, left)):
+                _LOG.warning("shutdown grace expired with a setup job running; it is cut off")
 
     @contextmanager
     def _work(self) -> Iterator[None]:
@@ -3205,6 +3220,8 @@ class Supervisor:
         adapter = channel.adapter
         if self._voice_on() and isinstance(adapter, VoicePort):
             adapter.set_voice(self._speak_from_thread)
+            # The gateway asks it before a notice is proposed, so no model runs after a claim.
+            self.store.notice_voice = adapter.voice_for
 
     async def _show_confirmations(
         self,

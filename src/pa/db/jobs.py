@@ -14,6 +14,7 @@ records where it went and why.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Collection
 from datetime import datetime, timedelta
@@ -33,6 +34,13 @@ from pa.db.codec import job_from_row, to_text
 from pa.db.connection import Database
 
 DEFAULT_CAPACITY = 1000
+# Leases a job may take before it is failed instead of leased again: a job whose work kills the
+# process would otherwise be leased after every restart for ever. Above the triage worker's own
+# limit (`MAX_JOB_ATTEMPTS`, 20), which ends its window with a recorded failure first. Reminder
+# jobs are exempt: they wait out a paused or busy owner channel by letting their lease expire
+# (`pa.channel.notifications`), and their sends are capped by the notice's attempts.
+MAX_LEASE_ATTEMPTS = 25
+_LOG = logging.getLogger(__name__)
 _FINISHING = frozenset({JobState.SUCCEEDED, JobState.FAILED})
 # The kinds a model may read. Everything else is routed without a job.
 # A watched site's records (AD-42) never go to triage: `project_site_event_in` writes the ledger.
@@ -262,6 +270,22 @@ class JobRepository:
                         "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL"
                         " WHERE job_id = ?",
                         (JobState.CANCELLED.value, row["job_id"]),
+                    )
+                    continue
+                if (
+                    row["attempt"] >= MAX_LEASE_ATTEMPTS
+                    and row["kind"] != JobKind.OBLIGATION_REMINDER.value
+                ):
+                    conn.execute(
+                        "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL"
+                        " WHERE job_id = ?",
+                        (JobState.FAILED.value, row["job_id"]),
+                    )
+                    _LOG.warning(
+                        "a %s job was failed after %d leases (%s)",
+                        row["kind"],
+                        row["attempt"],
+                        ErrorCategory.BUDGET_EXHAUSTED.value,
                     )
                     continue
                 conn.execute(

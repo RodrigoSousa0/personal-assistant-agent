@@ -46,7 +46,7 @@ the Odysseus source adaptation on 23 October 2026; its original license remains 
 | [httpx](https://pypi.org/project/httpx/) | BSD-3-Clause | Ollama native API (`pa doctor`, `pa probe`) |
 | [tzdata](https://pypi.org/project/tzdata/) | Apache-2.0 | IANA time zones on Windows |
 | [keyring](https://pypi.org/project/keyring/) | MIT | Secrets in the Windows Credential Manager (`WinVaultKeyring`); no plaintext fallback |
-| [playwright](https://pypi.org/project/playwright/) | Apache-2.0 | Read-only named synthetic browser workflows, dedicated profiles and request interception |
+| [playwright](https://pypi.org/project/playwright/) | Apache-2.0 | Named synthetic browser workflows, dedicated profiles and request interception; since AD-42 it also drives the installed Microsoft Edge on the sites the owner approved (watched, read-only) |
 | [numpy](https://pypi.org/project/numpy/) | BSD-3-Clause | Exact cosine similarity for the dense retrieval lane (AD-26); approved by Rodrigo 26 Oct 2026 |
 | [rich](https://pypi.org/project/rich/) 15.0 | MIT | Styled terminal output for the `john` command line (`src/pa/cli/`): text styles, the live spinner line and the colour system; layout is computed by this project; added by D11.2 |
 | [prompt_toolkit](https://pypi.org/project/prompt-toolkit/) 3.0.53 | BSD-3-Clause | Interactive `john` session on Windows and POSIX (`src/pa/cli/`): line editing, slash-command completion, history and the bottom toolbar; imported only by the interactive session and menus; added by D11.9c |

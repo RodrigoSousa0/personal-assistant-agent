@@ -142,6 +142,8 @@ def build_rig(tmp_path: Path, *, minimal: bool = False) -> Rig:
     fake = FakeTelegram()
     client = TelegramClient(TOKEN, transport=fake.transport(), owner_chat_id=USER_ID)
     adapter = TelegramOwnerChannel(client, BINDING, CONN, w.clock, minimal_replies=minimal)
+    # As `pa run` wires it: a voice set on the adapter is asked before a notice is proposed.
+    w.store.notice_voice = adapter.voice_for
     loop = OwnerChannelLoop(
         ctx=owner_ctx(),
         store=w.store,

@@ -216,8 +216,10 @@ def time_factor() -> float:
 
 @pytest.fixture(autouse=True)
 def _browser_limits_for_slow_ci(monkeypatch: pytest.MonkeyPatch) -> None:
-    if os.environ.get("CI", "").lower() != "true":
-        return
+    # Always, not only on CI (AUDIT-REL T1, 6 Dec 2026): a loaded developer machine overran the
+    # 1 s click bound too, and a discovery test failed about one run in three locally. These
+    # tests check boundary logic and ordering, not speed; a test that asserts a bound sets or
+    # patches its own value, which wins over this fixture.
     from pa.browser import driver
     from pa.workflows import interpreter
 

@@ -17,9 +17,22 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
+from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 
 CHECKPOINT_PENDING_FLAG = "wal_checkpoint_pending"
+BUSY_TEXT = "the database is busy: another John AI program is writing to it; try again in a moment"
+
+
+class DatabaseBusy(PaError, sqlite3.OperationalError):
+    """The write lock stayed taken for the whole busy timeout (another process writing, such as a
+    terminal command beside `john run`). Nothing was written, so the caller may try again.
+
+    Also an `sqlite3.OperationalError`, so the many handlers that already treat a store fault as
+    transient (`except sqlite3.Error`) keep doing so; a `PaError` handler prints the typed line."""
+
+    def __init__(self) -> None:
+        PaError.__init__(self, ErrorCategory.SOURCE_UNAVAILABLE, BUSY_TEXT)
 
 
 class Writer:
@@ -42,7 +55,12 @@ class Writer:
         with self._lock:
             self._holder = me
             try:
-                self._conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as exc:
+                    if _busy(exc):
+                        raise DatabaseBusy from None
+                    raise
                 try:
                     if self._guard is not None:
                         self._guard(self._conn)
@@ -139,3 +157,12 @@ class Writer:
     def _rollback(self) -> None:
         if self._conn.in_transaction:
             self._conn.execute("ROLLBACK")
+
+
+def _busy(exc: sqlite3.OperationalError) -> bool:
+    """SQLite's "database is locked" / "database is busy" (SQLITE_BUSY), and nothing else."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is not None:
+        return code & 0xFF == sqlite3.SQLITE_BUSY
+    text = str(exc).lower()
+    return "database is locked" in text or "database is busy" in text

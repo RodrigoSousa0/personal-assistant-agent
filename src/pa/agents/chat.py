@@ -431,6 +431,11 @@ def read_facts_report(
 LAN_READ_TOOLS: frozenset[str] = frozenset({"calendar_read", "search", "skill"})
 
 
+# AGENTS.md (local model): at most two output repairs per turn, shared by the tool-call-as-text
+# re-ask, its read fallback and the repeat re-ask; a third failure ends the turn typed.
+MAX_OUTPUT_REPAIRS = 2
+
+
 def build_agent(
     model: Model,
     template: AgentTemplate,
@@ -457,7 +462,7 @@ def build_agent(
         deps_type=ToolDeps,
         instructions=template.body,
         tools=tools,
-        retries=AgentRetries(tools=1, output=3),
+        retries=AgentRetries(tools=1, output=MAX_OUTPUT_REPAIRS),
         end_strategy="early",
     )
 

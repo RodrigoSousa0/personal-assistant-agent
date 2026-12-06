@@ -376,10 +376,13 @@ async def test_a_replay_whose_first_page_is_slower_than_the_old_bound_still_comp
     env = make_env(tmp_path)
     async with env.browser:
         a, _ = await publish(env, workflow_a(), sites.site_a())
-        assert (
-            interpreter_module._GOTO_TIMEOUT_MS < 6500 < interpreter_module._FIRST_GOTO_TIMEOUT_MS
-        )
-        late_search_page(monkeypatch, 6.5)
+        # The production bounds (5 s later, 10 s first) scaled down: the test checks which bound
+        # applies to the first page, not how fast a page loads, so it waits 2 s instead of 6.5 s
+        # and keeps a second of margin on each side.
+        assert interpreter_module._GOTO_TIMEOUT_MS < interpreter_module._FIRST_GOTO_TIMEOUT_MS
+        monkeypatch.setattr(interpreter_module, "_GOTO_TIMEOUT_MS", 1000)
+        monkeypatch.setattr(interpreter_module, "_FIRST_GOTO_TIMEOUT_MS", 4000)
+        late_search_page(monkeypatch, 2.0)
         result = await run(env, a, sites.site_a())
     assert result.stop is WorkflowStop.COMPLETED and result.failure is None, describe_run(
         result, env.browser

@@ -1014,3 +1014,76 @@ def test_john_run_stops_with_one_typed_line_when_the_saved_settings_no_longer_lo
     out = capsys.readouterr().out
     assert "invalid_input" in out and "not-a-port" not in out
     assert "Traceback" not in out
+
+
+# --- AUDIT-REL R2: setup jobs and the restart -------------------------------------------------
+
+
+def test_a_restart_is_refused_while_a_setup_job_runs_and_allowed_after_it(srig: SRig) -> None:
+    from pa.appserver.auth import error_messages
+
+    srig.ports.gate = threading.Event()
+    client = srig.client()
+    job_id = client.post(f"{S}/whatsapp/pair").json()["job_id"]
+    wait_job(client, job_id, until=lambda v: v["result"] is not None)  # its thread is working
+    refused = client.post(f"{S}/restart")
+    assert reason(refused) == (409, "job_running")
+    message = refused.json()["error"]["message"]
+    assert message == "Wait until the setup job finishes, then restart John AI."
+    assert message in error_messages()  # a sentence the terminal may show as it is
+    assert srig.ports.called("restart") == []
+    srig.ports.gate.set()
+    final(client, job_id)
+    item_id = client.post(f"{S}/restart").json()["confirmation_id"]
+    assert decide(client, item_id).json()["outcome"] == "done"
+    assert srig.ports.called("restart") == [()]
+
+
+def test_a_restart_confirmed_while_a_job_started_meanwhile_is_not_applied(srig: SRig) -> None:
+    srig.ports.gate = threading.Event()
+    client = srig.client()
+    item_id = client.post(f"{S}/restart").json()["confirmation_id"]
+    job_id = client.post(f"{S}/whatsapp/pair").json()["job_id"]
+    wait_job(client, job_id, until=lambda v: v["result"] is not None)
+    answered = decide(client, item_id)
+    assert reason(answered) == (409, "ambiguous")  # `not_applied`: taken, never a success
+    assert answered.json()["error"]["message"].startswith("That change could not be confirmed")
+    assert srig.ports.called("restart") == []
+    srig.ports.gate.set()
+    final(client, job_id)
+
+
+def test_jobs_report_the_running_ones_and_wait_for_them_within_a_bound(srig: SRig) -> None:
+    from pa.appserver.setup import Jobs
+
+    gate = threading.Event()
+    jobs = Jobs(srig.clock)
+    assert jobs.start("owner", "backup", lambda out: {"ok": gate.wait(5)}) is not None
+    assert jobs.running() == ("backup",)
+    assert jobs.wait(0.05) is False  # still working: the bound is kept
+    gate.set()
+    assert jobs.wait(5) is True and jobs.running() == ()
+
+
+@pytest.mark.anyio
+async def test_the_supervisor_drain_waits_for_a_running_setup_job(tmp_path: Path) -> None:
+    from pa.appserver.setup import Jobs
+    from pa.core.ids import OwnerId
+    from pa.ops.runtime import Supervisor
+    from tests.integration.test_appserver_api import supervisor_rig
+
+    rig = supervisor_rig(tmp_path)
+    sup = Supervisor(rig.settings, rig.parts, owner=OwnerId(OWNER_ID), db_path=rig.db)
+    finished = threading.Event()
+
+    def work(out: Any) -> dict[str, object]:
+        time.sleep(0.3)
+        finished.set()
+        return {"ok": True}
+
+    jobs = Jobs(rig.parts.clock)
+    sup._setup_jobs = jobs  # pyright: ignore[reportPrivateUsage]  # what `_setup_deps` records
+    sup._idle.set()  # pyright: ignore[reportPrivateUsage]  # no supervisor task is working
+    assert jobs.start("owner", "backup", work) is not None
+    await sup._drain()  # pyright: ignore[reportPrivateUsage]
+    assert finished.is_set() and jobs.running() == ()

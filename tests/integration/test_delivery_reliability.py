@@ -29,7 +29,11 @@ from pa.actions.notice_buttons import CONFIRMATION_TEMPLATE
 from pa.actions.outbox import Outbox
 from pa.channel.confirmations import ConfirmationStatus
 from pa.channel.inbound import HeldReplyReport, LoopOutcome, deliver_held_replies
-from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
+from pa.channel.new_task_notices import (
+    NEW_TASK_TEMPLATE,
+    NewTaskReport,
+    deliver_new_task_notices,
+)
 from pa.channel.notifications import (
     MAX_ATTEMPTS,
     ReminderReport,
@@ -42,10 +46,12 @@ from pa.channel.status import read_status
 from pa.channel.telegram import (
     HOLD_OFFLINE,
     HOLD_STOPPED,
-    HOLD_VOICE,
     TelegramApiError,
     TelegramChannel,
+    TelegramClient,
+    TelegramOwnerChannel,
 )
+from pa.core.canonical import payload_hash as hash_payload
 from pa.core.ids import ActionId, ConnectionId
 from pa.core.models import (
     CapabilityId,
@@ -111,14 +117,11 @@ def attempt_rows(w: World) -> int:
     return count(w.store, "dispatch_attempts")
 
 
-def with_attempts(adapter: Any, w: World) -> None:
-    """What production wires in `build_telegram_channel`: the claimed action's attempt number,
-    read from the row (never an in-memory counter, so a restart cannot cost a notice)."""
-    adapter.set_attempt_reader(
-        lambda action_id: int(
-            rows(w.store, "SELECT attempts FROM actions WHERE action_id = ?", action_id)[0][0]
-        )
-    )
+def with_voice(adapter: Any, w: World, voice: Any) -> None:
+    """What `pa run` wires when the voice is on: the adapter's voice, asked by the gateway
+    before a notice is proposed (`Store.notice_voice`)."""
+    adapter.set_voice(voice)
+    w.store.notice_voice = adapter.voice_for
 
 
 def refused_poll() -> TelegramApiError:
@@ -425,73 +428,107 @@ def test_a_permission_refusal_that_is_not_the_token_is_not_a_stop(w: World) -> N
 # --- 5. the voice ----------
 
 
-def test_5_a_silent_model_for_minutes_still_delivers_notice_and_reminder_once_in_code_text(
-    w: World,
-) -> None:
-    """Voice unavailable for more than three minutes: a refusal on a non-final attempt stays
-    `known_not_sent`; the send that would use the last attempt goes out as code wrote it."""
+def test_5_a_silent_model_sends_notice_and_reminder_at_once_in_code_text(w: World) -> None:
+    """The model is not answering when the notice is built: the code text is proposed and sent
+    on the first attempt (never `known_not_sent` for the voice), counted."""
     fake = FakeTelegram()
     adapter = telegram_adapter(w, fake)
-    with_attempts(adapter, w)
-    adapter.set_voice(lambda text, kind: (None, True))  # the model never answers
-    reports = []
-    reminders = []
-    for _ in range(5):
-        reports.append(deliver_new_task_notices(w.ctx, w.store, adapter, w.clock))
-        reminders.append(deliver_due_reminders(w.ctx, w.store, adapter, w.clock, "worker_1"))
-        w.clock.advance(timedelta(minutes=6))  # past a reminder's lease
-    assert sum(r.delivered for r in reports) == 1 and sum(r.failed for r in reports) == 0
-    assert sum(r.delivered for r in reminders) == 1 and sum(r.failed for r in reminders) == 0
-    assert len(fake.sent) == 2  # each exactly once
-    assert not any(b["text"].startswith("John says") for b in fake.sent)
-    assert adapter.voice_fallbacks == 2  # both went out as code wrote them, counted
+    with_voice(adapter, w, lambda text, kind: (None, True))  # the model never answers
+    report = deliver_new_task_notices(w.ctx, w.store, adapter, w.clock)
+    reminders = deliver_due_reminders(w.ctx, w.store, adapter, w.clock, "worker_1")
+    assert report.delivered == 1 and reminders.delivered == 1
+    assert len(fake.sent) == 2 and attempt_rows(w) == 2  # each once, on its first attempt
+    assert adapter.voice_fallbacks == 2
     assert count(w.store, "actions", "state = 'confirmed'") == 2
-    assert attempt_rows(w) == 6  # three attempts each; the third one sent
 
 
-def test_5_a_voice_that_answers_on_a_later_attempt_still_speaks(w: World) -> None:
+class RecordingVoice:
+    """A voice that counts its calls and can be told that any call now is a failure."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.forbidden = False
+
+    def __call__(self, text: str, kind: str) -> tuple[str | None, bool]:
+        assert not self.forbidden, "the model was called after the dispatch claim"
+        self.calls += 1
+        return f"John says ({self.calls}): {text}", False
+
+
+def test_5_the_voice_runs_before_the_claim_and_execute_makes_no_model_call(w: World) -> None:
     fake = FakeTelegram()
     adapter = telegram_adapter(w, fake)
-    with_attempts(adapter, w)
-    answering = {"on": False}
-
-    def voice(text: str, kind: str) -> tuple[str | None, bool]:
-        return (f"John says: {text}", False) if answering["on"] else (None, True)
-
-    adapter.set_voice(voice)
-    action_id = propose_notice(w, adapter, template="reminder")
-    first = w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now())
-    assert first.outcome is DispatchOutcome.KNOWN_NOT_SENT and fake.count("sendMessage") == 0
-    assert adapter.hold_reason() is None  # the voice is not a hold: no global delay
-    answering["on"] = True
-    sent = w.outbox.retry_known_not_sent(w.ctx, action_id, adapter, w.clock.now())
-    assert sent.outcome is DispatchOutcome.CONFIRMED
-    assert fake.sent[0]["text"].startswith("John says:")
+    voice = RecordingVoice()
+    with_voice(adapter, w, voice)
+    action_id = propose_notice(w, adapter, "Code text", template="reminder")
+    assert voice.calls == 1
+    stored = w.actions.get(w.ctx, action_id)
+    assert stored is not None and stored.payload is not None
+    assert stored.payload.arguments["text"] == "John says (1): Code text"
+    voice.forbidden = True  # from the claim on, the model must not be asked
+    sent = w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now())
+    assert sent.outcome is DispatchOutcome.CONFIRMED and voice.calls == 1
+    assert [b["text"] for b in fake.sent] == ["John says (1): Code text"]
 
 
-def test_5_an_approval_request_and_a_chat_answer_are_not_held_while_the_voice_is_silent(
+def test_5_the_receipt_hash_is_the_hash_of_the_text_that_was_sent(w: World) -> None:
+    fake = FakeTelegram()
+    adapter = telegram_adapter(w, fake)
+    with_voice(adapter, w, RecordingVoice())
+    action_id = propose_notice(w, adapter, "Code text", template="reminder")
+    assert w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now()).outcome is (
+        DispatchOutcome.CONFIRMED
+    )
+    sent_text = fake.sent[0]["text"]
+    assert sent_text != "Code text"
+    expected = hash_payload(
+        notify_owner_payload(OWNER, target=adapter.chat_id, text=sent_text, template="reminder")
+    )
+    receipt = rows(
+        w.store, "SELECT payload_hash FROM action_receipts WHERE action_id = ?", action_id
+    )
+    assert [r[0] for r in receipt] == [expected]
+
+
+def test_5_an_approval_request_a_confirmation_and_a_chat_answer_are_never_rewritten(
     w: World,
 ) -> None:
     fake = FakeTelegram()
     adapter = telegram_adapter(w, fake)
-    adapter.set_voice(lambda text, kind: (None, True))
-    assert adapter.hold_reason() is None
+    voice = RecordingVoice()
+    with_voice(adapter, w, voice)
     for template in ("owner_answer", APPROVAL_TEMPLATE, CONFIRMATION_TEMPLATE):
         action_id = propose_notice(w, adapter, f"text for {template}", template=template)
         assert w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now()).outcome is (
             DispatchOutcome.CONFIRMED
         )
-    assert len(fake.sent) == 3
+    assert voice.calls == 0
+    assert [b["text"] for b in fake.sent] == [
+        f"text for {t}" for t in ("owner_answer", APPROVAL_TEMPLATE, CONFIRMATION_TEMPLATE)
+    ]
 
 
-def test_5_an_exempt_notice_never_waits_for_the_voice_inside_execute(w: World) -> None:
+def test_5_a_replayed_notice_links_to_its_spoken_form_without_asking_the_model_again(
+    w: World,
+) -> None:
+    """A crash between propose and dispatch replays the proposal; a second rewrite would differ
+    and conflict with the first, so the stored spoken payload is reused."""
+    adapter = telegram_adapter(w, FakeTelegram())
+    voice = RecordingVoice()
+    with_voice(adapter, w, voice)
+    first = propose_notice(w, adapter, "Code text", template="reminder")
+    again = propose_notice(w, adapter, "Code text", template="reminder")
+    assert again == first and voice.calls == 1
+
+
+def test_5_minimal_mode_never_rewrites_a_notice_it_cuts_down(w: World) -> None:
     fake = FakeTelegram()
-    adapter = telegram_adapter(w, fake)
-    adapter.set_voice(lambda text, kind: (None, True))
-    action_id = propose_notice(w, adapter, template="owner_answer")
-    assert w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now()).outcome is (
-        DispatchOutcome.CONFIRMED
-    )
+    client = TelegramClient(TOKEN, transport=fake.transport(), owner_chat_id=BINDING.user_id)
+    adapter = TelegramOwnerChannel(client, BINDING, CONTROL_CONN, w.clock, minimal_replies=True)
+    voice = RecordingVoice()
+    with_voice(adapter, w, voice)
+    propose_notice(w, adapter, "New task: Synthetic title", template=NEW_TASK_TEMPLATE)
+    assert voice.calls == 0
 
 
 # --- 6. a real refusal until the cap ----------
@@ -1296,12 +1333,11 @@ def test_18_the_hold_sentences_name_no_chat_token_or_url(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     adapter = telegram_adapter(w, FakeTelegram())
-    adapter.set_voice(lambda text, kind: (None, True))
     adapter.note_poll_refusal(refused_poll())
     adapter.note_poll_refusal(
         TelegramApiError(ErrorCategory.PERMISSION_DENIED, "x", token_rejected=True)
     )
-    sentences = [HOLD_OFFLINE, HOLD_STOPPED, HOLD_VOICE, adapter.hold_reason() or ""]
+    sentences = [HOLD_OFFLINE, HOLD_STOPPED, adapter.hold_reason() or ""]
     for sentence in sentences:
         assert str(BINDING.chat_id) not in sentence and TOKEN not in sentence
         assert "http" not in sentence and "api.telegram.org" not in sentence
@@ -1330,47 +1366,6 @@ def test_wiring_the_built_adapter_is_a_channel_probe(tmp_path: Path) -> None:
     _fake, store, channel = _real_channel(tmp_path)
     try:
         assert isinstance(channel.adapter, ChannelProbe)
-    finally:
-        channel.close()
-        store.close()
-
-
-def test_wiring_the_built_adapter_reads_the_real_attempt_and_sends_code_text_last(
-    tmp_path: Path,
-) -> None:
-    """No hand-set reader: `_attempts_of` reads the attempt a real outbox claim committed, so a
-    silent model costs two refusals and the third send goes out as code wrote it."""
-    from pa.actions.proposals import ActionService
-    from tests.integration.d6_support import ctx as world_ctx
-
-    fake, store, channel = _real_channel(tmp_path)
-    try:
-        adapter = channel.adapter
-        adapter.set_voice(lambda text, kind: (None, True))  # the model never answers
-        payload = notify_owner_payload(
-            OWNER, target=adapter.chat_id, text="Code text of a reminder", template="reminder"
-        )
-        now = datetime(2026, 10, 25, 7, 0, tzinfo=UTC)
-        proposed = ActionService(store).propose(
-            world_ctx(),
-            payload,
-            intent_key="wiring:reminder",
-            now=now,
-            target_connection_id=ConnectionId(adapter.connection_id),
-        )
-        action_id = proposed.proposal.action_id
-        outbox = Outbox(store)
-        first = outbox.dispatch(world_ctx(), action_id, adapter, now)
-        second = outbox.retry_known_not_sent(world_ctx(), action_id, adapter, now)
-        assert (first.outcome, second.outcome) == (
-            DispatchOutcome.KNOWN_NOT_SENT,
-            DispatchOutcome.KNOWN_NOT_SENT,
-        )
-        assert fake.count("sendMessage") == 0 and (first.attempt, second.attempt) == (1, 2)
-        last = outbox.retry_known_not_sent(world_ctx(), action_id, adapter, now)
-        assert last.outcome is DispatchOutcome.CONFIRMED and last.attempt == 3
-        assert [b["text"] for b in fake.sent] == ["Code text of a reminder"]
-        assert adapter.voice_fallbacks == 1
     finally:
         channel.close()
         store.close()

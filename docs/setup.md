@@ -863,6 +863,9 @@ Open it from another window:
 john app
 ```
 
+The app's own screens are in English or Portuguese (no other interface language is planned); the
+chat inside it answers in the language you write in, as in Telegram and the terminal.
+
 `john app` opens an app window (Microsoft Edge in its standard folder; otherwise it prints the link
 for you to open) signed in with a one-time link that works once, for two minutes. If `john run` is
 not running it says so and does nothing else; with `--no-open` it prints the link instead. The

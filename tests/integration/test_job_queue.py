@@ -511,3 +511,29 @@ def test_lease_arguments_are_validated(store: Store, worker: str, lease_for: tim
     with pytest.raises(PaError) as err:
         store.jobs.lease_next(ctx(), worker, T0, lease_for)
     assert err.value.category is ErrorCategory.INVALID_INPUT
+
+
+# --- AUDIT-REL R7: a job whose work kills the process is not leased for ever --------------------
+
+
+def test_a_job_that_keeps_losing_its_lease_is_failed_at_the_cap_not_leased_again(
+    store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    from pa.db.jobs import MAX_LEASE_ATTEMPTS
+
+    record(store, 1)
+    (job,) = store.jobs.materialize_jobs(ctx(), T0)
+    now = T0
+    for attempt in range(1, MAX_LEASE_ATTEMPTS + 1):  # each lease expires unfinished (a crash)
+        leased = store.jobs.lease_next(ctx(), "worker_1", now, MINUTE)
+        assert leased is not None and leased.attempt == attempt
+        now += MINUTE
+    assert store.jobs.lease_next(ctx(), "worker_1", now, MINUTE) is None
+    stored = store.jobs.get_job(ctx(), job.job_id)
+    assert stored is not None
+    assert (stored.state, stored.lease_owner, stored.attempt) == (
+        JobState.FAILED,
+        None,
+        MAX_LEASE_ATTEMPTS,
+    )
+    assert "budget_exhausted" in caplog.text and "synthetic" not in caplog.text

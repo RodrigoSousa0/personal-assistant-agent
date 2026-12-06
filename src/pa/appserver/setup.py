@@ -230,6 +230,8 @@ class Jobs:
         self._clock = clock
         self._jobs: OrderedDict[str, _Job] = OrderedDict()
         self._lock = threading.Lock()
+        self._idle = threading.Event()  # set while no job thread is working
+        self._idle.set()
 
     def _busy(self, kind: str) -> bool:
         running = [j for j in self._jobs.values() if j.state in {"running", "held"}]
@@ -296,7 +298,18 @@ class Jobs:
         thread = threading.Thread(
             target=self._work, args=(job, work), name=f"setup-{job.kind}", daemon=True
         )
+        self._idle.clear()
         thread.start()
+
+    def running(self) -> tuple[str, ...]:
+        """The kinds of the jobs whose thread is working now (a held job has none yet). A restart
+        is refused while any runs, and a stop waits for them (`Supervisor._drain`)."""
+        with self._lock:
+            return tuple(j.kind for j in self._jobs.values() if j.state == "running")
+
+    def wait(self, timeout_s: float) -> bool:
+        """Wait up to `timeout_s` for every running job to finish; True when none is left."""
+        return self._idle.wait(max(0.0, timeout_s))
 
     def note(self, job: _Job, *, line: str | None = None, qr: str | None = None) -> None:
         with self._lock:
@@ -323,6 +336,8 @@ class Jobs:
             if failure is not None and len(job.lines) < MAX_LINES:
                 job.lines.append(failure)
             job.finished_at = self._clock.now()
+            if not any(j.state == "running" for j in self._jobs.values()):
+                self._idle.set()
         log_activity("setup", f"job_{state}", source=job.kind)
 
     def view(self, owner: str, job_id: str) -> dict[str, object] | None:
@@ -1152,8 +1167,15 @@ def setup_routes(
         ]
 
         def apply() -> str:
+            if d.jobs.running():  # one started after the preview: taken, but not made
+                raise PaError(ErrorCategory.PERMISSION_DENIED, "a setup job is running")
             ports.restart()
             return "John AI is restarting."
+
+        if d.jobs.running():
+            # Its thread would be cut off by the stop and its work (a backup, a browser sign-in)
+            # left half done, so the owner waits for it first.
+            return error_response(409, "restart_job_running")
 
         return hold(started[0], "restart", {}, preview, apply)
 
