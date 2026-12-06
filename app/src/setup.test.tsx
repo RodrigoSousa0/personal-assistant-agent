@@ -35,10 +35,27 @@ describe("the Setup hub", () => {
     expect(rows.map((r) => within(r).getAllByRole("link").length)).toEqual([1, 1, 1, 1])
     expect(within(rows[0] as HTMLElement).getByRole("link", { name: "Connect Gmail" })).toHaveAttribute("href", "#/more/setup/google")
     expect(within(rows[3] as HTMLElement).getByRole("link", { name: "Change: Where John thinks" })).toHaveAttribute("href", "#/more/setup/thinks")
+    // The title's count is the number of rows marked "To do"; the done row says "Done".
+    expect(rows.map((r) => within(r).queryByText(/^(Done|To do)$/)?.textContent)).toEqual(["To do", "To do", "To do", "Done"])
+    // WhatsApp reads every chat; the owner picks the ones to leave out (setup.md section 3).
+    expect(list.textContent).not.toMatch(/chats you choose/)
+    expect(within(rows[1] as HTMLElement).getByText(/except any you choose to leave out/)).toBeInTheDocument()
+    expect(screen.getByText(/Set these up one at a time/)).toBeInTheDocument()
+    expect(screen.queryByText(/Four things/)).toBeNull()
     // One accent: only the next thing to do is the primary button.
     expect(list.querySelectorAll(".hy-btn--primary")).toHaveLength(1)
     // No technical words on the hub.
     expect(list.textContent).not.toMatch(/OAuth|[Cc]lient|[Bb]ridge|MCP|john [a-z]/)
+  })
+
+  test("in the demo, Gmail is not offered and the count matches the rows that remain", async () => {
+    mockApi({ "/me": ok({ ...me, mode: "fixture" }) })
+    renderApp("#/more/setup")
+    const list = await screen.findByTestId("setup-essentials")
+    expect(within(list).getByRole("heading", { name: "2 things still to set up" })).toBeInTheDocument()
+    expect(within(list).getAllByRole("listitem").map((r) => r.querySelector("b")?.textContent)).toEqual(["Link WhatsApp", "Link Telegram", "Where John thinks"])
+    expect(within(list).queryByRole("link", { name: "Connect Gmail" })).toBeNull()
+    expect(within(list).getByText(/not available in the demo/)).toBeInTheDocument()
   })
 
   test("Advanced is collapsed by default and holds keys, other programs, the service, backups, updates, the check-up and the export", async () => {

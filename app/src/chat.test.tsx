@@ -476,3 +476,50 @@ describe("CHAT-FIX", () => {
     expect(JSON.stringify(reply)).not.toMatch(/electricity/)
   })
 })
+
+describe("a question waiting for the model", () => {
+  const waiting = (id: string, at: string): Turn => ({
+    ...turnQueued,
+    turn_id: id,
+    asked_at: at,
+    activity: { stage: "waiting", tool: null, calls_used: null, calls_cap: null, seconds: null, since: null },
+  })
+  // Polling re-reads each queued turn by id, so each is served there too.
+  const page = (turns: Turn[]) => ({
+    "/chat/turns?limit=20": ok({ schema: 1, turns, more: false }),
+    ...Object.fromEntries(turns.map((x) => [`/chat/turns/${x.turn_id}`, ok(x)])),
+  })
+
+  test("the first question says the model is not reachable, not that an earlier question is ahead", async () => {
+    mockApi({ ...CHAT, ...page([waiting("turn_301", "2026-11-24T07:20:00Z")]), "/me": ok({ ...me, features: ["chat"], model: "unavailable" }) })
+    renderApp("#/chat")
+    expect(await screen.findByText("John's model is not reachable. Start Ollama, then try again.")).toBeInTheDocument()
+    expect(screen.queryByText("Waiting for an earlier question")).toBeNull()
+    expect(screen.getByTestId("activity")).toHaveTextContent("Getting ready to answer")
+  })
+
+  test("the header says so too while the supervisor still runs", async () => {
+    mockApi({ ...CHAT, "/me": ok({ ...me, features: ["chat"], model: "unavailable" }) })
+    renderApp("#/chat")
+    expect(await screen.findByTestId("run-state")).toHaveTextContent("John is running · its model is not reachable")
+  })
+
+  test("a second question really is behind an earlier one and says so, without the model line", async () => {
+    mockApi({
+      ...CHAT,
+      ...page([waiting("turn_301", "2026-11-24T07:20:00Z"), waiting("turn_302", "2026-11-24T07:21:00Z")]),
+      "/me": ok({ ...me, features: ["chat"], model: "loading" }),
+    })
+    renderApp("#/chat")
+    await screen.findByText("Waiting for an earlier question")
+    expect(screen.getAllByTestId("model-state")).toHaveLength(1)
+    expect(screen.getByTestId("model-state")).toHaveTextContent("waiting for its model to load")
+  })
+
+  test("a resident model adds no line", async () => {
+    mockApi({ ...CHAT, ...page([waiting("turn_301", "2026-11-24T07:20:00Z")]) })
+    renderApp("#/chat")
+    await screen.findByText("Getting ready to answer")
+    expect(screen.queryByTestId("model-state")).toBeNull()
+  })
+})

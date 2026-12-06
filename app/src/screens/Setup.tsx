@@ -108,17 +108,22 @@ function essentialState(data: Onboarding, sections: string[], any?: true): "done
   return done ? "done" : "todo"
 }
 
-const essentialStates = (data: Onboarding) => essentials.map((e) => essentialState(data, e.sections, e.any))
+/** The demo runs on made-up data and cannot reach Google: its sign-in is not offered there. */
+const shownEssentials = (mode?: string) => essentials.filter((e) => !(mode === "fixture" && e.part === "google"))
 
-/** How many of the four essentials are still to do; the hub and Today's banner agree on it. */
-export function essentialsLeft(data: Onboarding | null): number {
-  return data ? essentialStates(data).filter((s) => s === "todo").length : 0
+const essentialStates = (data: Onboarding, mode?: string) => shownEssentials(mode).map((e) => essentialState(data, e.sections, e.any))
+
+/** How many essentials are still to do; the hub rows, the hub title and Today's banner agree on it. */
+export function essentialsLeft(data: Onboarding | null, mode?: string): number {
+  return data ? essentialStates(data, mode).filter((s) => s === "todo").length : 0
 }
 
 function Essentials({ data }: { data: Onboarding }) {
   const { t } = useI18n()
-  const states = essentialStates(data)
-  const left = essentialsLeft(data)
+  const mode = useApp().me.data?.mode
+  const rows = shownEssentials(mode)
+  const states = essentialStates(data, mode)
+  const left = essentialsLeft(data, mode)
   const next = states.indexOf("todo")
   return (
     <section className="hy-glass hy-glass--card max-w-3xl overflow-clip" aria-labelledby="setup-essentials" data-testid="setup-essentials">
@@ -128,7 +133,7 @@ function Essentials({ data }: { data: Onboarding }) {
         </h2>
       </div>
       <ol className="hy-list">
-        {essentials.map(({ part, title, hint, go, icon: Icon }, index) => {
+        {rows.map(({ part, title, hint, go, icon: Icon }, index) => {
           const state = states[index] ?? null
           const action = t(state === "done" ? "setupChange" : go)
           return (
@@ -137,8 +142,8 @@ function Essentials({ data }: { data: Onboarding }) {
                 {state === "done" ? <CircleCheck /> : <Icon />}
               </span>
               <div className="hy-list__body min-w-0 flex-1 basis-48">
-                <b>{t(title)}</b>
-                {state ? <span className="sr-only">: {t(stateKey[state])}</span> : null}
+                <b>{t(title)}</b>{" "}
+                {state ? <Badge tone={stateTone[state]}>{t(stateKey[state])}</Badge> : null}
                 <br />
                 <span className="hy-meta">{t(hint)}</span>
               </div>
@@ -153,6 +158,7 @@ function Essentials({ data }: { data: Onboarding }) {
           )
         })}
       </ol>
+      {mode === "fixture" ? <p className="hy-meta border-t border-line px-4 py-3">{t("setupFixtureGoogle")}</p> : null}
     </section>
   )
 }
@@ -323,7 +329,7 @@ export function SetupBanner() {
   const loopback = useApp().me.data?.origin === "loopback"
   const [dismissed, setDismissed] = useState(bannerHidden)
   const resource = useResource<Onboarding>(loopback && !dismissed ? "/setup/onboarding" : null)
-  const left = essentialsLeft(resource.data)
+  const left = essentialsLeft(resource.data, useApp().me.data?.mode)
   if (!loopback || dismissed || left === 0) return null
   return (
     <aside className="hy-banner hy-banner--warning items-center" aria-label={t("setupBannerLabel")} data-testid="setup-banner">

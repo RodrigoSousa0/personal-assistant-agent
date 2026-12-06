@@ -229,6 +229,12 @@ def me(d: ViewDeps) -> dict[str, object]:
         if d.settings.model_provider is ModelProvider.ANTHROPIC
         else "local",
         "run_state": "running" if inputs.runtime.running else "stopped",
+        # What the supervisor last found of the local model; only a running supervisor's record
+        # means anything. The hosted provider is not Ollama: its waits are not "start Ollama".
+        "model": inputs.runtime.model
+        if inputs.runtime.running and d.settings.model_provider is not ModelProvider.ANTHROPIC
+        else None,
+        "mode": d.settings.mode.value,
         "approvals_waiting": inputs.approvals_waiting,
         "needs_attention": inputs.approvals_waiting + inputs.proposed_tasks + failing,
     }
