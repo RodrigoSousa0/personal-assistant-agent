@@ -82,31 +82,66 @@ describe("the Tools screen", () => {
     for (const name of ["Routines John repeats", "Web sites John may read", "Other programs"]) expect(section(name)).toBeInTheDocument()
   })
 
-  test("skills: Turn off runs at once, Turn on is held and shows the card, learning sends its lines", async () => {
+  test("skills: one labelled switch per row shows the state; off sends disable, on sends enable", async () => {
     const { calls } = api()
     await tools()
     const skills = section("Things John learned to do")
-    const buttons = within(skills).getAllByRole("button", { name: /Turn o(n|ff)$/ })
-    expect(buttons.map((b) => b.textContent)).toEqual(["Turn off", "Turn on"])
-    await go(buttons[0] as HTMLElement, calls)
-    await go(within(skills).getByRole("button", { name: "Turn on" }), calls)
-    await go(within(skills).getByRole("button", { name: "Turn learning on" }), calls)
-    await go(within(skills).getByRole("button", { name: "Turn learning off" }), calls)
-    expect(text(calls)).toEqual([
-      "/skills disable trip-preps",
-      "/skills enable bill-reminders",
-      "/skills learning on",
-      "/skills learning off",
-    ])
+    // No "On" chip next to a "Turn off" button: one switch, named by the skill, says it.
+    expect(within(skills).queryByRole("button", { name: /^Turn o(n|ff)$/ })).toBeNull()
+    expect(within(skills).queryByText("On")).toBeNull()
+    const trip = within(skills).getByRole("switch", { name: "Trip preps" })
+    const bills = within(skills).getByRole("switch", { name: "Bill reminders" })
+    expect(trip).toHaveAttribute("aria-checked", "true")
+    expect(bills).toHaveAttribute("aria-checked", "false")
+    await go(trip, calls)
+    await go(bills, calls)
+    expect(text(calls)).toEqual(["/skills disable trip-preps", "/skills enable bill-reminders"])
+    // The switch is the server's state: a click asks, it never flips before /memory says so.
+    expect(trip).toHaveAttribute("aria-checked", "true")
+  })
+
+  test("learning is one switch: it starts on, turning it off runs and moves it, turning it on again is held", async () => {
+    const { calls } = api()
+    await tools()
+    const skills = section("Things John learned to do")
+    expect(within(skills).queryByRole("button", { name: /learning/i })).toBeNull()
+    const learning = within(skills).getByRole("switch", { name: "Learn new routines" })
+    expect(learning).toHaveAccessibleDescription(/John drafts and tests new routines/)
+    expect(learning).toHaveAttribute("aria-checked", "true")
+    await go(learning, calls)
+    await waitFor(() => expect(learning).toHaveAttribute("aria-checked", "false"))
+    expect(text(calls)).toEqual(["/skills learning off"])
+  })
+
+  test("a held learning change keeps the switch where it was and shows the code card", async () => {
+    const { calls } = api({ "POST /chat/messages": ok(answers.held) })
+    await tools()
+    const skills = section("Things John learned to do")
+    const learning = within(skills).getByRole("switch", { name: "Learn new routines" })
+    await go(learning, calls)
+    expect(await within(skills).findByTestId("confirmation-card")).toBeInTheDocument()
+    expect(learning).toHaveAttribute("aria-checked", "true")
   })
 
   test("a held skill change shows the confirmation card and nothing is decided by the click", async () => {
     const { calls } = api({ "POST /chat/messages": ok(answers.held) })
     await tools()
-    fireEvent.click(within(section("Things John learned to do")).getByRole("button", { name: "Turn on" }))
+    const bills = within(section("Things John learned to do")).getByRole("switch", { name: "Bill reminders" })
+    fireEvent.click(bills)
     const card = await within(section("Things John learned to do")).findByTestId("confirmation-card")
     expect(within(card).getByText("docs.example.org")).toBeInTheDocument()
     expect(posts(calls)).toHaveLength(1)
+    expect(bills).toHaveAttribute("aria-checked", "false")
+  })
+
+  test("routines: one Show button, and the archived checkbox adds the archived ones", async () => {
+    const { calls } = api()
+    await tools()
+    const workflows = section("Routines John repeats")
+    await go(within(workflows).getByRole("button", { name: "Show my routines" }), calls)
+    fireEvent.click(within(workflows).getByRole("checkbox", { name: "Include archived routines" }))
+    await go(within(workflows).getByRole("button", { name: "Show my routines" }), calls)
+    expect(text(calls)).toEqual(["/workflows", "/workflows all"])
   })
 
   test("workflows: list shows the reply as text; on, off, pin send their lines; delete asks first", async () => {
@@ -114,7 +149,7 @@ describe("the Tools screen", () => {
     const { calls } = api({ "POST /chat/messages": ok({ ...answers.command, reply }) })
     await tools()
     const workflows = section("Routines John repeats")
-    await go(within(workflows).getByRole("button", { name: "Show the list" }), calls)
+    await go(within(workflows).getByRole("button", { name: "Show my routines" }), calls)
     await waitFor(() => expect(within(workflows).getByRole("status")).toHaveTextContent("weekly-digest"))
     const name = within(workflows).getByLabelText(/Routine name/)
     for (const label of ["Turn on", "Turn off", "Pin"]) expect(within(workflows).getByRole("button", { name: label })).toBeDisabled()
@@ -151,11 +186,11 @@ describe("the Tools screen", () => {
     type(within(sites).getByLabelText(/Pages/), "/guides /api")
     await go(within(sites).getByRole("button", { name: "Add" }), calls)
     expect(await within(sites).findByTestId("confirmation-card")).toBeInTheDocument()
-    await go(within(sites).getByRole("button", { name: "Refresh all" }), calls)
+    await go(within(sites).getByRole("button", { name: "Read every site again" }), calls)
     type(within(sites).getByLabelText("Web site"), "docs.example.org")
     await go(within(sites).getByRole("button", { name: "Remove" }), calls)
     await go(within(sites).getByRole("button", { name: "Refresh" }), calls)
-    await go(within(sites).getByRole("button", { name: "Show the list" }), calls)
+    await go(within(sites).getByRole("button", { name: "Show the sites John may read" }), calls)
     expect(text(calls)).toEqual([
       "/sites add https://docs.example.org /guides /api",
       "/sites refresh",
@@ -179,7 +214,7 @@ describe("the Tools screen", () => {
     const { calls } = api()
     await tools()
     const mcp = section("Other programs")
-    await go(within(mcp).getByRole("button", { name: "Show the list" }), calls)
+    await go(within(mcp).getByRole("button", { name: "Show the programs" }), calls)
     type(within(mcp).getByLabelText(/Program/), "notes-demo")
     expect(within(mcp).getByRole("button", { name: "Turn tool off" })).toBeDisabled()
     await go(within(mcp).getByRole("button", { name: "Show" }), calls)
@@ -193,7 +228,7 @@ describe("the Tools screen", () => {
     const { calls } = mockApi({ "/memory": ok((await import("@/api/fixtures")).memory) })
     renderApp("#/more/tools")
     await screen.findByText("Trip preps")
-    expect(screen.queryByRole("button", { name: "Show the list" })).toBeNull()
+    expect(screen.queryByRole("button", { name: /^Show (my routines|the sites|the programs)/ })).toBeNull()
     expect(screen.getAllByText(/coming in the next update/).length).toBeGreaterThan(0)
     expect(posts(calls)).toEqual([])
   })
@@ -202,8 +237,9 @@ describe("the Tools screen", () => {
     const { calls } = mockApi({ ...withFeatures(ALL, { origin: "lan" }), "/confirmations": ok(confirmations) })
     renderApp("#/more/tools")
     await screen.findByText("Trip preps")
-    expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "Show the list" })).toBeNull()
+    expect(screen.getByRole("switch", { name: "Trip preps" })).toBeDisabled() // read-only state
+    expect(screen.queryByRole("switch", { name: "Learn new routines" })).toBeNull()
+    expect(screen.queryByRole("button", { name: /^Show (my routines|the sites|the programs)/ })).toBeNull()
     expect(posts(calls)).toEqual([])
     expect(me.origin).toBe("loopback")
   })

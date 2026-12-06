@@ -239,7 +239,8 @@ describe("history", () => {
     expect(await screen.findByText("Move my reminder to Friday")).toBeInTheDocument()
     expect(calls.some((c) => c.path === "/chat/turns?limit=20")).toBe(true)
     expect(screen.getByText(/from Telegram/)).toBeInTheDocument()
-    expect(screen.getByText(/from the terminal/)).toBeInTheDocument()
+    expect(screen.getByText(/from the computer/)).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/terminal/i) // no technical word in an origin label
     fireEvent.click(screen.getByRole("button", { name: "Show earlier" }))
     expect(await screen.findByText("An old question")).toBeInTheDocument()
     expect(calls.some((c) => c.path === "/chat/turns?before=turn_212&limit=20")).toBe(true)

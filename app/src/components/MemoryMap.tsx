@@ -5,10 +5,11 @@ import { skillName } from "@/lib/labels"
 
 // The memory map: a deterministic radial layout in SVG, built only from what `/memory` returns.
 // "You" in the centre, four hubs on the first ring, every note, fact group and skill a leaf on the
-// outer ring, and two origin nodes that show where the notes came from. No link is invented: a note
-// links to its hub (its kind) and to its origin (its source); a fact group and a skill to their hub.
+// outer ring. No link is invented: a note links to its hub (its kind); a fact group and a skill to
+// theirs. Where a note came from is its dot (filled: you told John; hollow: John noticed), and the
+// counts by origin sit in the side panel, so the picture carries three marks and no more.
 
-export type MapNodeKind = "you" | "hub" | "origin" | "note" | "fact" | "skill"
+export type MapNodeKind = "you" | "hub" | "note" | "fact" | "skill"
 
 export interface MapNode {
   id: string
@@ -23,8 +24,6 @@ export interface MapNode {
   on?: boolean
   count?: number
   learnedAt?: string | null
-  /** 0.35 to 1: brighter when used recently. */
-  glow: number
   /** The text the search matches. */
   text: string
 }
@@ -33,14 +32,13 @@ export interface MapEdge {
   id: string
   from: string
   to: string
-  origin: boolean
 }
 
 const R1 = 112
 const R2 = 222
 const DAY = 86_400_000
 
-/** How bright a note is by its last use: recent ones bright, old and unused ones faded. */
+/** How bright a note is by its last use: recent ones bright, old and unused ones faded (the timeline). */
 export function recency(lastUsed: string | null, now: number): number {
   if (lastUsed === null) return 0.4
   const age = now - new Date(lastUsed).getTime()
@@ -50,34 +48,38 @@ export function recency(lastUsed: string | null, now: number): number {
   return 0.55
 }
 
+/** The newest notes by when John learned them: the map labels them and the side panel lists them. */
+export function newestNotes(notes: MemoryNote[], n = 5): MemoryNote[] {
+  return [...notes].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, n)
+}
+
 const short = (text: string, n = 24) => (text.length > n ? `${text.slice(0, n - 1).trimEnd()}…` : text)
 
 /** The layout, as plain data so a test can pin it: same input, same picture. */
-export function layoutMemory(data: Memory, t: T, now: number): { nodes: MapNode[]; edges: MapEdge[] } {
+export function layoutMemory(data: Memory, t: T): { nodes: MapNode[]; edges: MapEdge[] } {
   const about = data.notes.filter((n) => n.kind === "profile")
   const remember = data.notes.filter((n) => n.kind !== "profile")
   const groups: { hub: MapNode; leaves: Omit<MapNode, "x" | "y">[] }[] = [
     {
-      hub: { id: "hub-about", kind: "hub", label: t("aboutYou"), x: 0, y: 0, glow: 1, text: t("aboutYou"), count: about.length },
-      leaves: about.map((note) => noteLeaf(note, t, now)),
+      hub: { id: "hub-about", kind: "hub", label: t("aboutYou"), x: 0, y: 0, text: t("aboutYou"), count: about.length },
+      leaves: about.map((note) => noteLeaf(note, t)),
     },
     {
-      hub: { id: "hub-remember", kind: "hub", label: t("thingsToRemember"), x: 0, y: 0, glow: 1, text: t("thingsToRemember"), count: remember.length },
-      leaves: remember.map((note) => noteLeaf(note, t, now)),
+      hub: { id: "hub-remember", kind: "hub", label: t("thingsToRemember"), x: 0, y: 0, text: t("thingsToRemember"), count: remember.length },
+      leaves: remember.map((note) => noteLeaf(note, t)),
     },
     {
-      hub: { id: "hub-facts", kind: "hub", label: t("mapFacts"), x: 0, y: 0, glow: 1, text: t("mapFacts"), count: data.facts.length },
-      leaves: data.facts.map((fact, i) => ({ id: `fact-${i}`, kind: "fact" as const, label: fact.label, count: fact.count, glow: 0.85, text: fact.label })),
+      hub: { id: "hub-facts", kind: "hub", label: t("mapFacts"), x: 0, y: 0, text: t("mapFacts"), count: data.facts.length },
+      leaves: data.facts.map((fact, i) => ({ id: `fact-${i}`, kind: "fact" as const, label: fact.label, count: fact.count, text: fact.label })),
     },
     {
-      hub: { id: "hub-skills", kind: "hub", label: t("mapSkills"), x: 0, y: 0, glow: 1, text: t("mapSkills"), count: data.skills.length },
+      hub: { id: "hub-skills", kind: "hub", label: t("mapSkills"), x: 0, y: 0, text: t("mapSkills"), count: data.skills.length },
       leaves: data.skills.map((skill) => ({
         id: `skill-${skill.name}`,
         kind: "skill" as const,
         label: skillName(skill.name),
         on: skill.state === "on",
         learnedAt: skill.learned_at,
-        glow: skill.state === "on" ? 1 : 0.55,
         text: skill.name,
       })),
     },
@@ -86,85 +88,56 @@ export function layoutMemory(data: Memory, t: T, now: number): { nodes: MapNode[
   // still has room), starting at the top and going clockwise.
   const slots = groups.map((g) => Math.max(1, g.leaves.length))
   const total = slots.reduce((a, b) => a + b, 0)
-  const nodes: MapNode[] = [{ id: "you", kind: "you", label: t("mapYou"), x: 0, y: 0, glow: 1, text: t("mapYou") }]
+  const nodes: MapNode[] = [{ id: "you", kind: "you", label: t("mapYou"), x: 0, y: 0, text: t("mapYou") }]
   const edges: MapEdge[] = []
   let start = -Math.PI / 2 - Math.PI / total
   groups.forEach((group, gi) => {
     const span = (slots[gi]! / total) * Math.PI * 2
     const mid = start + span / 2
     nodes.push({ ...group.hub, x: Math.cos(mid) * R1, y: Math.sin(mid) * R1 })
-    edges.push({ id: `you-${group.hub.id}`, from: "you", to: group.hub.id, origin: false })
+    edges.push({ id: `you-${group.hub.id}`, from: "you", to: group.hub.id })
     group.leaves.forEach((leaf, li) => {
       const angle = start + ((li + 0.5) / slots[gi]!) * span
       nodes.push({ ...leaf, x: Math.cos(angle) * R2, y: Math.sin(angle) * R2 })
-      edges.push({ id: `${group.hub.id}-${leaf.id}`, from: group.hub.id, to: leaf.id, origin: false })
+      edges.push({ id: `${group.hub.id}-${leaf.id}`, from: group.hub.id, to: leaf.id })
     })
     start += span
   })
-  // Provenance: the owner's notes and the notes John derived, each from its own origin node.
-  const owned = data.notes.filter((n) => n.source === "owner")
-  const derived = data.notes.filter((n) => n.source !== "owner")
-  if (owned.length > 0) {
-    nodes.push({ id: "origin-owner", kind: "origin", label: t("mapToldJohn"), x: -300, y: -240, glow: 1, text: t("mapToldJohn"), count: owned.length })
-    for (const note of owned) edges.push({ id: `origin-owner-${note.id}`, from: "origin-owner", to: `note-${note.id}`, origin: true })
-  }
-  if (derived.length > 0) {
-    nodes.push({
-      id: "origin-derived",
-      kind: "origin",
-      label: t("mapNoticed"),
-      x: 300,
-      y: 240,
-      glow: 1,
-      text: t("mapNoticed"),
-      count: data.conversation_turns,
-    })
-    for (const note of derived) edges.push({ id: `origin-derived-${note.id}`, from: "origin-derived", to: `note-${note.id}`, origin: true })
-  }
   return { nodes, edges }
 }
 
-function noteLeaf(note: MemoryNote, t: T, now: number): Omit<MapNode, "x" | "y"> {
+function noteLeaf(note: MemoryNote, t: T): Omit<MapNode, "x" | "y"> {
   const text = note.text ?? t("hidden")
-  return {
-    id: `note-${note.id}`,
-    kind: "note",
-    label: text,
-    note,
-    source: note.source,
-    pinned: note.pinned,
-    glow: recency(note.last_used_at, now),
-    text,
-  }
+  return { id: `note-${note.id}`, kind: "note", label: text, note, source: note.source, pinned: note.pinned, text }
 }
 
 function nodeName(node: MapNode, t: T): string {
   if (node.kind === "note") return `${node.label}, ${node.source === "owner" ? t("youSaid") : t("johnNoted")}${node.pinned ? `, ${t("pinned")}` : ""}`
   if (node.kind === "skill") return `${node.label}, ${node.on ? t("mapSkillOn") : t("mapSkillOff")}`
   if (node.kind === "fact") return `${node.label}, ${t("mapFactCount", { n: node.count ?? 0 })}`
-  if (node.kind === "origin" && node.id === "origin-derived") return `${node.label}, ${t("mapNoticedCount", { n: node.count ?? 0 })}`
   if (node.count !== undefined) return `${node.label}, ${node.count}`
   return node.label
 }
 
 /**
- * The map itself. Hover or focus lights a node's edges; selecting opens it (the caller shows it in
- * the inspector); search dims what does not match. Every node is focusable in ring order, the arrow
- * keys move along the ring and Enter or Space selects. Nothing animates but the opacity of edges and
- * nodes, which reduced motion turns instant.
+ * The map itself. Hover or focus lights a node's edges and shows its label; selecting opens it (the
+ * caller shows it in the inspector); search dims what does not match. Every node is focusable in
+ * ring order, the arrow keys move along the ring and Enter or Space selects. Nothing animates but the
+ * opacity of edges and nodes, which reduced motion turns instant.
  */
-export function MemoryMap(props: { data: Memory; now: number; needle: string; selected: string | null; onSelect: (node: MapNode) => void }) {
+export function MemoryMap(props: { data: Memory; needle: string; selected: string | null; onSelect: (node: MapNode) => void }) {
   const { t } = useI18n()
-  const { nodes, edges } = useMemo(() => layoutMemory(props.data, t, props.now), [props.data, t, props.now])
+  const { nodes, edges } = useMemo(() => layoutMemory(props.data, t), [props.data, t])
+  const newest = useMemo(() => new Set(newestNotes(props.data.notes).map((n) => `note-${n.id}`)), [props.data.notes])
   const [hot, setHot] = useState<string | null>(null)
   const refs = useRef(new Map<string, SVGGElement>())
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const lit = hot ?? props.selected
-  // Beyond 16 leaves the outer ring is too dense to label every point: a leaf shows its label only
-  // when it is hovered, focused, selected or matches the search (its aria-label always names it).
+  // Beyond 16 leaves the outer ring is too dense to label every point: the five newest notes keep
+  // their label, and any other leaf shows it when hovered, focused, selected or matched by the search.
   const leafCount = nodes.filter((n) => n.kind === "note" || n.kind === "fact" || n.kind === "skill").length
   const matches = (node: MapNode) => props.needle === "" || node.text.toLowerCase().includes(props.needle)
-  // Ring order for the arrow keys: the centre, the hubs, the leaves clockwise, then the origins.
+  // Ring order for the arrow keys: the centre, the hubs, then the leaves clockwise.
   const order = nodes.map((n) => n.id)
 
   const move = (event: KeyboardEvent<SVGGElement>, node: MapNode) => {
@@ -188,7 +161,7 @@ export function MemoryMap(props: { data: Memory; now: number; needle: string; se
   const notes = props.data.notes.length
   return (
     <figure className="jc-map m-0" data-testid="memory-map">
-      <svg viewBox="-400 -290 800 580" role="group" aria-label={t("mapSummary", { notes, facts: props.data.facts.length, skills: props.data.skills.length })}>
+      <svg viewBox="-400 -255 800 510" role="group" aria-label={t("mapSummary", { notes, facts: props.data.facts.length, skills: props.data.skills.length })}>
         <circle className="jc-map__ring" r={R1} aria-hidden="true" />
         <circle className="jc-map__ring" r={R2} aria-hidden="true" />
         <g aria-hidden="true">
@@ -197,22 +170,19 @@ export function MemoryMap(props: { data: Memory; now: number; needle: string; se
             const b = byId.get(edge.to)
             if (!a || !b) return null
             const on = lit !== null && (edge.from === lit || edge.to === lit)
-            // Origin links bow towards the centre, so they read as a different kind of line.
-            const d = edge.origin ? `M${a.x},${a.y} Q${(a.x + b.x) / 4},${(a.y + b.y) / 4} ${b.x},${b.y}` : `M${a.x},${a.y} L${b.x},${b.y}`
             const dim = props.needle !== "" && !(matches(a) && matches(b))
-            return <path key={edge.id} d={d} className={`jc-map__edge${on ? " is-lit" : ""}`} data-origin={edge.origin ? "true" : undefined} opacity={dim ? 0.25 : undefined} />
+            return <path key={edge.id} d={`M${a.x},${a.y} L${b.x},${b.y}`} className={`jc-map__edge${on ? " is-lit" : ""}`} opacity={dim ? 0.25 : undefined} />
           })}
         </g>
         {nodes.map((node) => {
-          const r = node.kind === "you" ? 26 : node.kind === "hub" ? 9 : node.kind === "origin" ? 8 : 6
+          const r = node.kind === "you" ? 26 : node.kind === "hub" ? 9 : 6
           const outward = node.kind === "note" || node.kind === "fact" || node.kind === "skill"
           const right = node.x >= 0
           const lx = node.kind === "you" ? 0 : outward ? node.x + (right ? 12 : -12) : node.x
-          const ly = node.kind === "you" ? 4 : outward ? node.y + 4 : node.kind === "origin" ? node.y + (node.y < 0 ? -16 : 26) : node.y - 16
-          // Origins sit near the corners, so their labels run inwards and never leave the frame.
-          const anchor = node.kind === "you" || node.kind === "hub" ? "middle" : node.kind === "origin" ? (right ? "end" : "start") : right ? "start" : "end"
+          const ly = node.kind === "you" ? 4 : outward ? node.y + 4 : node.y - 16
+          const anchor = node.kind === "you" || node.kind === "hub" ? "middle" : right ? "start" : "end"
           const selected = props.selected === node.id
-          const labelled = !outward || leafCount <= 16 || selected || hot === node.id || (props.needle !== "" && matches(node))
+          const labelled = !outward || leafCount <= 16 || newest.has(node.id) || selected || hot === node.id || (props.needle !== "" && matches(node))
           return (
             <g
               key={node.id}
@@ -220,7 +190,7 @@ export function MemoryMap(props: { data: Memory; now: number; needle: string; se
                 if (el) refs.current.set(node.id, el)
                 else refs.current.delete(node.id)
               }}
-              className={`jc-map__node ${node.kind === "hub" ? "jc-map__hub" : node.kind === "you" ? "jc-map__centre" : node.kind === "origin" ? "jc-map__origin" : ""}${matches(node) ? "" : " is-dim"}`}
+              className={`jc-map__node ${node.kind === "hub" ? "jc-map__hub" : node.kind === "you" ? "jc-map__centre" : ""}${matches(node) ? "" : " is-dim"}`}
               data-kind={node.kind}
               data-node-kind={node.kind}
               data-source={node.source}
@@ -229,7 +199,6 @@ export function MemoryMap(props: { data: Memory; now: number; needle: string; se
               tabIndex={0}
               aria-label={nodeName(node, t)}
               aria-pressed={selected}
-              opacity={node.kind === "note" ? node.glow : undefined}
               onClick={() => props.onSelect(node)}
               onKeyDown={(event) => move(event, node)}
               onPointerEnter={() => setHot(node.id)}
@@ -244,11 +213,7 @@ export function MemoryMap(props: { data: Memory; now: number; needle: string; se
               <circle cx={node.x} cy={node.y} r={Math.max(r, 14)} fill="transparent" />
               {labelled ? (
                 <text className="jc-map__label" x={lx} y={ly} textAnchor={anchor} aria-hidden="true">
-                  {node.kind === "origin" && node.id === "origin-derived"
-                    ? `${short(node.label, 30)} · ${node.count ?? 0}`
-                    : node.kind === "you"
-                      ? node.label
-                      : short(node.label, node.kind === "hub" ? 22 : 24)}
+                  {node.kind === "you" ? node.label : short(node.label, node.kind === "hub" ? 22 : 24)}
                 </text>
               ) : null}
             </g>
