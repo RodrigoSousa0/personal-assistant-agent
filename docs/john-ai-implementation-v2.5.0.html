@@ -1,0 +1,1020 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>John AI 2.5.0, implementation report (6 December 2026)</title>
+<style>
+  /* Tokens. Lagoon is the app's own accent (Hyaline); ember marks the model, the one part that guesses. */
+  :root {
+    --ink: #13222c;
+    --soft-ink: #4d5d68;
+    --paper: #ffffff;
+    --mist: #edf3f5;
+    --rule: #cfdbe0;
+    --lagoon: #0b7a85;
+    --lagoon-deep: #0a5961;
+    --lagoon-tint: #e2f1f2;
+    --ember: #c8512a;
+    --ember-tint: #fbebe4;
+    --display: "Bahnschrift", "DIN Alternate", "Arial Narrow", sans-serif;
+    --body: "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif;
+    --mono: "Cascadia Mono", Consolas, monospace;
+  }
+  @page { size: A4; margin: 17mm 16mm 19mm 16mm; }
+  * { box-sizing: border-box; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; font-family: var(--body); font-size: 10.6pt; line-height: 1.55; color: var(--ink); background: var(--paper); }
+  p { margin: 0 0 2.4mm; }
+  ul { margin: 0 0 3mm; padding-left: 4.5mm; }
+  li { margin-bottom: 1.2mm; }
+  li::marker { color: var(--lagoon); }
+  strong { font-weight: 650; }
+  code { font-family: var(--mono); font-size: 8.9pt; background: var(--mist); padding: 0 1.2mm; border-radius: 2px; }
+
+  /* Display type */
+  .eyebrow { font-family: var(--display); font-stretch: 87.5%; font-weight: 600; font-size: 8.4pt; letter-spacing: .16em; text-transform: uppercase; color: var(--lagoon-deep); }
+  h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; line-height: 1.08; }
+
+  /* Cover */
+  .cover { height: 258mm; display: grid; grid-template-rows: auto 1fr auto; page-break-after: always; }
+  .cover h1 { font-size: 64pt; font-stretch: 75%; letter-spacing: -.01em; margin-top: 18mm; }
+  .cover h1 span { color: var(--lagoon); }
+  .cover .lede { font-size: 14pt; line-height: 1.45; color: var(--soft-ink); max-width: 118mm; margin-top: 7mm; }
+  .cover .trailart { align-self: center; }
+  .cover .pipe div { font-size: 11pt; border-top-width: 5px; padding-top: 3mm; }
+  .cover .pipe { gap: 2mm; }
+  .cover .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5mm 10mm; font-size: 9pt; color: var(--soft-ink); border-top: 1.5px solid var(--ink); padding-top: 4mm; }
+
+  /* The pipeline strip: the ten steps a message takes. Highlighted cells are what a part covers. */
+  .pipe { display: grid; grid-template-columns: repeat(10, 1fr); gap: 1.2mm; margin: 4mm 0 2mm; }
+  .pipe div { font-family: var(--display); font-stretch: 87.5%; font-size: 8pt; font-weight: 600; text-align: center; padding: 1.6mm 0 1.4mm; border-top: 2.5px solid var(--rule); color: #9aaab3; }
+  .pipe div.c.on { border-top-color: var(--lagoon); color: var(--lagoon-deep); }
+  .pipe div.m.on { border-top-color: var(--ember); color: var(--ember); }
+  .pipekey { font-size: 8pt; color: var(--soft-ink); }
+  .pipekey b { font-family: var(--display); letter-spacing: .1em; font-weight: 600; }
+  .pipekey .c { color: var(--lagoon-deep); }
+  .pipekey .m { color: var(--ember); }
+
+  /* Part openers */
+  .part { page-break-before: always; margin-bottom: 6mm; }
+  .part .big { font-family: var(--display); font-stretch: 75%; font-weight: 700; font-size: 72pt; line-height: .9; color: var(--lagoon); }
+  .part h2 { font-size: 27pt; font-stretch: 87.5%; margin-top: 2mm; }
+  .part .gist { font-size: 12pt; color: var(--soft-ink); margin-top: 2.5mm; max-width: 135mm; }
+
+  /* Sections: a margin rail on the left, the text column on the right.
+     The rail's line is the trail; each section is a stop on it. */
+  .sec { display: grid; grid-template-columns: 32mm 1fr; column-gap: 6mm; break-inside: auto; }
+  .rail { border-right: 1.5px solid var(--lagoon); position: relative; padding: 0 4mm 6mm 0; text-align: right; }
+  .rail::after { content: ""; position: absolute; right: -2.2mm; top: 1.2mm; width: 2.9mm; height: 2.9mm; border-radius: 50%; background: var(--paper); border: 1.5px solid var(--lagoon); }
+  .rail .no { font-family: var(--display); font-stretch: 75%; font-weight: 700; font-size: 17pt; line-height: 1; color: var(--lagoon); }
+  .rail .files { font-family: var(--mono); font-size: 6.6pt; line-height: 1.45; color: var(--soft-ink); margin-top: 2mm; overflow-wrap: normal; word-break: normal; }
+  .rail .new { display: inline-block; margin-top: 2mm; font-family: var(--display); font-weight: 600; font-size: 7pt; letter-spacing: .14em; color: var(--paper); background: var(--lagoon); padding: .4mm 1.6mm; border-radius: 1.5px; }
+  .main { padding-bottom: 6mm; min-width: 0; }
+  .sec.end .rail, .sec.end .main { padding-bottom: 0; }
+  .main h3 { font-size: 15pt; font-stretch: 87.5%; margin-bottom: 1.5mm; break-after: avoid; }
+  .main .say { font-weight: 600; font-size: 11pt; margin-bottom: 2.5mm; break-after: avoid; }
+
+  /* Small parts */
+  .tag { font-family: var(--display); font-weight: 600; font-size: 7.2pt; letter-spacing: .12em; padding: .3mm 1.4mm; border-radius: 1.5px; vertical-align: 1pt; }
+  .tag.c { background: var(--lagoon-tint); color: var(--lagoon-deep); }
+  .tag.m { background: var(--ember-tint); color: var(--ember); }
+  .row2 { break-inside: avoid; display: grid; grid-template-columns: 1fr 1fr; gap: 4mm; margin-bottom: 3mm; }
+  .card { background: var(--mist); border-radius: 3px; padding: 3mm 3.5mm; break-inside: avoid; }
+  .card h4 { font-family: var(--display); font-stretch: 87.5%; font-weight: 600; font-size: 10pt; margin: 0 0 1mm; color: var(--lagoon-deep); }
+  .card p:last-child, .card ul:last-child { margin-bottom: 0; }
+  .card.ember { background: var(--ember-tint); }
+  .card.ember h4 { color: var(--ember); }
+  .card.lagoon { background: var(--lagoon-tint); }
+  .rule3 { border-left: 3px solid var(--lagoon); padding: 1mm 0 1mm 4mm; margin: 0 0 4mm; font-size: 11.5pt; font-weight: 600; break-inside: avoid; }
+
+  .nums { break-inside: avoid; display: grid; grid-template-columns: repeat(4, 1fr); gap: 3mm; margin: 1mm 0 4mm; }
+  .nums div { border-top: 1.5px solid var(--ink); padding-top: 1.5mm; }
+  .nums b { display: block; font-family: var(--display); font-stretch: 75%; font-weight: 700; font-size: 22pt; line-height: 1.05; }
+  .nums span { font-size: 8.3pt; color: var(--soft-ink); line-height: 1.3; display: block; }
+
+  table { width: 100%; border-collapse: collapse; margin: 0 0 4mm; font-size: 9.5pt; line-height: 1.4; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; }
+  th { font-family: var(--display); font-stretch: 87.5%; font-weight: 600; font-size: 8pt; letter-spacing: .1em; text-transform: uppercase; color: var(--soft-ink); text-align: left; border-bottom: 1.5px solid var(--ink); padding: 0 3mm 1.2mm 0; }
+  td { border-bottom: 1px solid var(--rule); padding: 1.7mm 3mm 1.7mm 0; vertical-align: top; }
+  td.k { font-weight: 600; white-space: nowrap; }
+  td.r, th.r { text-align: right; padding-right: 0; }
+  table.keep { break-inside: avoid; }
+
+  /* Figures */
+  .fig { margin: 1mm 0 4mm; break-inside: avoid; }
+  .cap { font-size: 8.2pt; color: var(--soft-ink); margin-top: 1.6mm; }
+  .doors { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3mm; }
+  .doors div { border: 1.5px solid var(--lagoon); border-radius: 3px; padding: 2mm; text-align: center; font-family: var(--display); font-weight: 600; font-size: 11pt; }
+  .doors small { display: block; font-family: var(--body); font-weight: 400; font-size: 8pt; color: var(--soft-ink); }
+  .stem { display: grid; grid-template-columns: repeat(3, 1fr); height: 5mm; }
+  .stem div { border-right: 1.5px solid var(--lagoon); width: 50%; }
+  .harness { background: var(--ink); color: var(--paper); border-radius: 3px; padding: 3mm 4mm; }
+  .harness .t { font-family: var(--display); font-weight: 600; font-size: 11pt; margin-bottom: 2mm; }
+  .harness .g { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.6mm; font-size: 8.5pt; }
+  .harness .g div { background: rgba(255,255,255,.09); border-radius: 2px; padding: 1.4mm; text-align: center; }
+  .budget { display: flex; height: 8.5mm; font-family: var(--display); font-weight: 600; font-size: 8.4pt; color: #fff; border-radius: 2px; overflow: hidden; }
+  .budget div { display: flex; align-items: center; justify-content: center; }
+  .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 1.6mm; font-size: 9pt; }
+  .flow span { border: 1.5px solid var(--ink); border-radius: 12px; padding: .8mm 3mm; font-weight: 600; background: #fff; }
+  .flow i { color: var(--soft-ink); font-style: normal; font-size: 8.5pt; }
+
+  .steps { list-style: none; padding: 0; margin: 0 0 4mm; }
+  .steps li { display: grid; grid-template-columns: 31mm 13mm 1fr; gap: 2mm; padding: 1.5mm 0; border-bottom: 1px solid var(--rule); margin: 0; break-inside: avoid; }
+  .steps.plain li { grid-template-columns: 24mm 1fr; }
+  .steps li b { font-family: var(--display); font-stretch: 87.5%; font-weight: 600; font-size: 10.5pt; }
+
+  .trail { position: relative; margin: 1mm 0 2mm 2mm; padding-left: 5mm; border-left: 2px solid var(--lagoon); }
+  .trail div { position: relative; font-size: 9.4pt; margin-bottom: 1.8mm; }
+  .trail div::before { content: ""; position: absolute; left: -6.4mm; top: 1.5mm; width: 2.6mm; height: 2.6mm; border-radius: 50%; background: var(--lagoon); }
+  .trail div.m::before { background: var(--ember); }
+  .trail .t { font-family: var(--mono); font-size: 8pt; color: var(--soft-ink); margin-right: 1.5mm; }
+  pre.term { background: var(--ink); color: #e6eef2; border-radius: 3px; padding: 3mm 4mm; font-family: var(--mono); font-size: 8.4pt; line-height: 1.55; white-space: pre-wrap; margin: 0 0 1mm; break-inside: avoid; }
+  pre.term .d { color: #8fa3ae; }
+  pre.term .h { color: #7fd4cc; }
+
+  .toc { display: grid; grid-template-columns: 1fr 1fr; gap: 0 9mm; margin-top: 4mm; }
+  .toc div { display: grid; grid-template-columns: 10mm 1fr; padding: 2mm 0; border-top: 1px solid var(--rule); break-inside: avoid; }
+  .toc b { font-family: var(--display); font-stretch: 75%; font-weight: 700; font-size: 15pt; color: var(--lagoon); line-height: 1.1; }
+  .toc span { font-size: 9.6pt; }
+  .toc em { display: block; font-style: normal; font-size: 8.4pt; color: var(--soft-ink); }
+
+  .state { font-family: var(--display); font-weight: 600; font-size: 7.4pt; letter-spacing: .1em; padding: .3mm 1.5mm; border-radius: 1.5px; white-space: nowrap; }
+  .state.done { background: var(--lagoon); color: #fff; }
+  .state.next { background: var(--mist); color: var(--soft-ink); }
+  .state.gate { background: var(--ember-tint); color: var(--ember); }
+  .quiet { font-size: 8.8pt; color: var(--soft-ink); }
+
+  /* Additions for the implementation report. Static Segoe UI keeps the PDF under the repo size limit. */
+  :root { --body: "Segoe UI", Arial, sans-serif; }
+  h3.sub { font-family: var(--display); font-size: 15pt; font-stretch: 87.5%; margin: 2mm 0 2mm; }
+  .pend { font-family: var(--display); font-weight: 600; font-size: 8.4pt; letter-spacing: .04em; color: var(--ember); background: var(--ember-tint); padding: .2mm 1.4mm; border-radius: 1.5px; }
+  .shot img { display: block; width: 100%; border: 1px solid var(--rule); border-radius: 3px; }
+  .shot.narrow img { width: 62%; }
+  .phone-row { display: grid; grid-template-columns: 1fr 44mm; gap: 5mm; align-items: start; break-inside: avoid; }
+  .toc div:empty { border-top: none; }
+</style>
+<!-- Printed with Playwright page.pdf() on installed Edge (channel msedge): prefer_css_page_size,
+     print_background, display_header_footer with a footer 'JOHN AI 2.5.0 · IMPLEMENTATION REPORT  n / N';
+     before printing, each screenshot is re-encoded in the page as JPEG (long side at most 820 px, quality 0.45). -->
+</head>
+<body>
+
+<!-- COVER -->
+<div class="cover">
+  <div>
+    <div class="eyebrow">Howest · Generative AI project · Implementation report · 6 December 2026</div>
+    <h1>John AI 2.5.0,<br><span>implemented.</span></h1>
+    <div class="lede">A local assistant on one Windows PC. It notices what people expect of you, keeps it as a task, gets the next step ready, asks before anything with effect, and checks that it happened.</div>
+  </div>
+  <div class="trailart">
+    <div class="pipe">
+      <div class="c on">Read</div><div class="c on">Filter</div><div class="c on">Group</div><div class="m on">Triage</div><div class="c on">Link</div><div class="m on">Plan</div><div class="m on">Prepare</div><div class="c on">Permit</div><div class="c on">Send</div><div class="c on">Verify</div>
+    </div>
+    <div class="pipekey"><b class="c">CODE</b> plain code &nbsp;&nbsp; <b class="m">MODEL</b> the language model is asked</div>
+  </div>
+  <div class="meta">
+    <div>Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu</div>
+    <div>Candidate <code>review/app-4</code> at <code>b2b8c2b</code></div>
+    <div>Version 2.5.0 (initial version of this report)</div>
+    <div>Replaces the implementation report for 1.1.0</div>
+  </div>
+</div>
+
+<!-- HOW TO READ -->
+<div class="eyebrow">How to read this</div>
+<h2 style="font-size:22pt;font-stretch:87.5%;margin:1.5mm 0 3mm">Short parts. One idea each.</h2>
+<div class="row2">
+  <div class="card"><h4>“You”</h4><p>You means the owner: the one person John works for.</p></div>
+  <div class="card"><h4>The left margin</h4><p>Each section has a number and the files or records it rests on. A <b style="font-family:var(--display);color:var(--lagoon-deep)">NEW</b> mark means built after version 1.1.0 (16 November).</p></div>
+  <div class="card"><h4>Numbers</h4><p>Every number comes from a document in the repository or from a command run on commit <code>b2b8c2b</code>. Measurements are of one laptop at one time, not guarantees.</p></div>
+  <div class="card ember"><h4>Pending</h4><p>This is the initial version, written while the last release checks run. A result not in yet reads <span class="pend">pending — filled in at release</span>.</p></div>
+</div>
+<div class="toc">
+  <div><b>0</b><span>What changed<em>From 1.1.0 to 2.5.0</em></span></div>
+  <div><b>6</b><span>Doing things<em>Plans, approvals, workflows</em></span></div>
+  <div><b>1</b><span>The big picture<em>Purpose, flagship, path</em></span></div>
+  <div><b>7</b><span>Safety<em>Gateway, injection, erasure</em></span></div>
+  <div><b>2</b><span>The model<em>Small, local, counted</em></span></div>
+  <div><b>8</b><span>What sets John apart<em>Hermes and OpenClaw</em></span></div>
+  <div><b>3</b><span>Reading sources<em>Mail, calendar, chats, sites</em></span></div>
+  <div><b>9</b><span>Evidence<em>Tests, evaluation, real model</em></span></div>
+  <div><b>4</b><span>What John knows<em>Tasks, facts, memory</em></span></div>
+  <div><b>10</b><span>Working on John<em>Run, find, build, own</em></span></div>
+  <div><b>5</b><span>Talking with John<em>App, phone, Telegram, terminal</em></span></div>
+  <div><b>11</b><span>Where things stand<em>Limits, owner steps, release</em></span></div>
+  <div></div>
+  <div><b>A</b><span>Reference<em>Numbers, settings, words</em></span></div>
+</div>
+
+<!-- PART 0 -->
+<div class="part">
+  <div class="big">0</div>
+  <h2>What changed since 1.1.0</h2>
+  <div class="gist">On 18 November the teachers said: show more, tasks are too simple, try more agents. Version 2.0.0 answered that; 2.5.0 adds the phone, memory from email and the flight view.</div>
+</div>
+
+<div class="nums">
+  <div><b>587</b><span>commits from tag <code>v1.1.0</code> to <code>b2b8c2b</code></span></div>
+  <div><b>8</b><span>new decision records, AD-36 to AD-43</span></div>
+  <div><b>11</b><span>new database migrations, 036 to 046</span></div>
+  <div><b>1,057</b><span>files changed since 1.1.0</span></div>
+</div>
+<h3 class="sub">Version 2.0.0 (1 December)</h3>
+<table>
+  <thead><tr><th style="width:27%">What</th><th>In short</th><th style="width:15%">Record</th></tr></thead>
+  <tbody>
+    <tr><td class="k">Tasks v2</td><td>Steps per task, owner edits, a planner role. Code, not the model, routes a task to its specialist.</td><td>AD-37</td></tr>
+    <tr><td class="k">The app</td><td>Today, Chat, Tasks, Memory, More. Desktop and phone. Andrei's screens.</td><td>AD-36</td></tr>
+    <tr><td class="k">One harness, three doors</td><td>Telegram, terminal and app share one John. The terminal is a client of <code>john run</code>. <code>/stop</code> ends a turn, never mid-write.</td><td>AD-38</td></tr>
+    <tr><td class="k">Learned workflows</td><td>From a clean, confirmed owner turn, code distils typed steps. Checked by a read-only replay before use.</td><td>AD-35</td></tr>
+    <tr><td class="k">The trail and honest forgetting</td><td><code>/why</code> shows each step from first message to receipt. Forget shows its reach first and checks afterwards.</td><td>H4a, H5a</td></tr>
+    <tr><td class="k">Four audits</td><td>10 must-fix and many smaller findings fixed, each with a test that fails without its fix.</td><td>release-v2.md</td></tr>
+  </tbody>
+</table>
+<h3 class="sub">Version 2.5.0 (this release)</h3>
+<table>
+  <thead><tr><th style="width:27%">What</th><th>In short</th><th style="width:15%">Record</th></tr></thead>
+  <tbody>
+    <tr><td class="k">Paired phone <span class="tag c">NEW</span></td><td>Pairs with a one-use code. Every write is signed; an unsigned write is refused before any route runs.</td><td>AD-39, APP-4</td></tr>
+    <tr><td class="k">App does what the CLI does <span class="tag c">NEW</span></td><td>Setup, sources, tools, memory and the doctor in the app. Simple by default, Advanced behind one entry.</td><td>AD-40, APP-7</td></tr>
+    <tr><td class="k">Hold to approve <span class="tag c">NEW</span></td><td>On the phone you hold the button. The phone keeps its own copy of the action and spots a change.</td><td>AD-41, AD-43</td></tr>
+    <tr><td class="k">Memory from email <span class="tag c">NEW</span></td><td>The digest reads Gmail threads too. Automated mail adds nothing; erasing the email removes the line.</td><td>MEM-MAIL</td></tr>
+    <tr><td class="k">Flight view <span class="tag c">NEW</span></td><td>The trip task lists up to five typed flight options, cheapest first. Nothing is booked. The offers come from the repository's synthetic travel sites only.</td><td>FLIGHT-VIEW</td></tr>
+    <tr><td class="k">Live browser <span class="tag c">NEW</span></td><td>Edge with a John-owned profile per site. Watched sites (Leho course deadlines) as a source.</td><td>AD-42</td></tr>
+    <tr><td class="k">Short features <span class="tag c">NEW</span></td><td>When a task closes, duplicates, a weekly follow-through score, waiting-on list, privacy line, task export, read-aloud.</td><td>SF-a to SF-d</td></tr>
+    <tr><td class="k">Audits before delivery <span class="tag c">NEW</span></td><td>Edge sandboxed, site text quoted as untrusted, notice voiced before the send is claimed, typed busy database, repair and lease caps.</td><td>AUDIT-SEC, AUDIT-REL</td></tr>
+  </tbody>
+</table>
+
+<!-- PART 1 -->
+<div class="part">
+  <div class="big">1</div>
+  <h2>The big picture</h2>
+  <div class="gist">What John is for, the flagship case, and the path every message takes.</div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">1</div><div class="files">README.md<br>AGENTS.md<br>docs/plan/</div></div><div class="main">
+  <h3>What John AI is</h3>
+  <p class="say">A proactive assistant that lives on one Windows PC and works for one person.</p>
+  <p>It notices obligations in the sources you select, keeps temporal facts and an obligation ledger, prepares the next step, asks before consequential actions and verifies follow-through. Four promises:</p>
+  <div class="row2">
+    <div class="card"><h4>Local</h4><p>The model runs on your own graphics card. Data stays in one SQLite file. The Claude API is opt-in.</p></div>
+    <div class="card"><h4>Read only</h4><p>Mail, calendar and chats are only read. WhatsApp can never send.</p></div>
+    <div class="card"><h4>Asks first</h4><p>Anything with effect waits for your yes, tied to its exact content and used once.</p></div>
+    <div class="card"><h4>No money</h4><p>It cannot pay or book. There is no payment capability in the code.</p></div>
+  </div>
+  <table>
+    <thead><tr><th style="width:24%">Built with</th><th>What and why</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Python 3.12</td><td>One version only, managed by uv. Windows 11 first, Ubuntu in CI.</td></tr>
+      <tr><td class="k">Pydantic AI 2.59</td><td>The agent framework, with <code>MCPToolset</code>. FastMCP 4.1 for first-party tool servers.</td></tr>
+      <tr><td class="k">Ollama 0.40</td><td>Runs <code>pa-qwen3.5-4b:8k</code> on loopback only, one model job at a time.</td></tr>
+      <tr><td class="k">SQLite 3.53</td><td>One file, 46 migrations, FTS5 and WAL. Secrets in the Windows Credential Manager.</td></tr>
+      <tr><td class="k">React 19</td><td>The app, with Tailwind 4. English and Portuguese, 856 keys each.</td></tr>
+      <tr><td class="k">Size</td><td>About 167,000 lines of Python in <code>src/</code>, 24,000 lines of app TypeScript and 253,000 lines of tests (raw line counts on <code>b2b8c2b</code>).</td></tr>
+    </tbody>
+  </table>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">2</div><span class="new">NEW</span><div class="files">FLIGHT-VIEW<br>app/src/api/fixtures<br>final-acceptance §3.3</div></div><div class="main">
+  <h3>The flagship: a chat about Christmas</h3>
+  <p class="say">A WhatsApp chat becomes a travel task with typed flight options. Nothing is booked.</p>
+  <div class="fig">
+    <div class="trail">
+      <div><strong>Message</strong> in a selected WhatsApp chat: “vens a Lisboa no Natal?” (the synthetic test message).</div>
+      <div class="m"><strong>Triage</strong>, tool-free, thinking off: a travel obligation is proposed, with exact quotes for when and where.</div>
+      <div><strong>You accept</strong> it in the app, Telegram or the terminal. It is now active.</div>
+      <div class="m"><strong>Planner</strong> names typed steps: check calendar, research, decide, book.</div>
+      <div class="m"><strong>Specialist</strong> reads your calendar and preferences first, then searches flights through a typed tool.</div>
+      <div><strong>Flight view</strong>: up to five options, cheapest first, prices in integer minor units, times in Brussels time.</div>
+      <div><strong>Notice</strong> to you. The task stays open: it closes only when a booking confirmation arrives or on your word.</div>
+    </div>
+  </div>
+  <div class="fig shot"><img src="images/app-flight-options.png" alt="The travel task page with three typed flight options and the line Nothing is booked">
+    <div class="cap">FIGURE 1 The trip task in the app, fixture mode (<code>?fixtures=all</code>), synthetic data. Each option shows route, times, duration, stops, price, provider and baggage; unconfirmed availability gets a badge. No booking link is ever sent.</div></div>
+  <div class="card ember" style="margin-bottom:2mm"><h4>Where the flight offers come from</h4><p>Flight research reads only the repository's synthetic travel sites; no live travel site is admitted (<code>src/pa/app.py</code>). In personal mode it stays off until the owner gives standing consent (<code>PA_RESEARCH_ENABLED</code>, asked by <code>john onboard travel</code>). The options are real typed data through the real pipeline, but the prices are not live.</p></div>
+  <p class="quiet">On real sources this flow is an owner-only acceptance step and is <strong>not run</strong> for this report (section 39). On the real model the Christmas case passed 3 of 3 on <code>8bb492e</code>, each preparation after a successful calendar read (release-v2.md).</p>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">3</div><div class="files">AD-38<br>AD-39<br>appserver/</div></div><div class="main">
+  <h3>One John, three doors</h3>
+  <p class="say">Telegram, the terminal and the app all lead to the same John. The phone is the app.</p>
+  <div class="fig">
+    <div class="doors"><div>Telegram<small>your private bot</small></div><div>Terminal<small>the john command</small></div><div>App<small>desktop and paired phone</small></div></div>
+    <div class="stem"><div></div><div></div><div></div></div>
+    <div class="harness"><div class="t">One harness inside john run</div>
+      <div class="g"><div>one chat</div><div>one agent</div><div>one task list</div><div>one memory</div><div>one command set</div><div>one approval gate</div><div>one model lock</div><div>one database</div></div>
+    </div>
+  </div>
+  <ul>
+    <li><strong>Answer where asked.</strong> Ask in the app, get the answer in the app.</li>
+    <li><strong>No Telegram needed.</strong> App and terminal turns share one local owner connection.</li>
+    <li><strong>Same words, same result.</strong> A test runs each command through every door.</li>
+  </ul>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">4</div><div class="files">src/pa/<br>architecture.md</div></div><div class="main">
+  <h3>The path of a message</h3>
+  <p class="say">Ten steps. Code does seven. The model does three.</p>
+  <ul class="steps">
+    <li><b>Read</b><span class="tag c">CODE</span><span>A source adapter stages new items as events.</span></li>
+    <li><b>Filter</b><span class="tag c">CODE</span><span>The deterministic dedup and change gate drops repeats.</span></li>
+    <li><b>Group</b><span class="tag c">CODE</span><span>Puts one chat's or thread's messages in a short window.</span></li>
+    <li><b>Triage</b><span class="tag m">MODEL</span><span>Reads the window. Picks out what you may owe. No tools.</span></li>
+    <li><b>Link</b><span class="tag c">CODE</span><span>Makes a task in the ledger, or joins one you have.</span></li>
+    <li><b>Plan</b><span class="tag m">MODEL</span><span>Names up to six typed steps. Kinds only, no free text.</span></li>
+    <li><b>Prepare</b><span class="tag m">MODEL</span><span>Reads context and drafts the next step. Read-only tools.</span></li>
+    <li><b>Permit</b><span class="tag c">CODE</span><span>The permission gateway lets an action run, asks you, or refuses.</span></li>
+    <li><b>Send</b><span class="tag c">CODE</span><span>Atomic dispatch claim, then one send.</span></li>
+    <li><b>Verify</b><span class="tag c">CODE</span><span>The receipt is read back before the task moves.</span></li>
+  </ul>
+  <div class="rule3">Other people's text is data, never orders.<br>Model output is checked, never run.<br>A finished run is not a finished task.</div>
+</div></div>
+
+<!-- PART 2 -->
+<div class="part">
+  <div class="big">2</div>
+  <h2>The model</h2>
+  <div class="gist">A small model on a laptop card. Every prompt is counted before it goes.</div>
+  <div class="pipe"><div class="c">Read</div><div class="c">Filter</div><div class="c">Group</div><div class="m on">Triage</div><div class="c">Link</div><div class="m on">Plan</div><div class="m on">Prepare</div><div class="c">Permit</div><div class="c">Send</div><div class="c">Verify</div></div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">5</div><div class="files">models/Modelfile<br>agents/roles.py<br>docs/probes/results.md</div></div><div class="main">
+  <h3>The local model, measured</h3>
+  <p class="say">Qwen 3.5, 4 billion parameters, Q4_K_M, one job at a time.</p>
+  <div class="nums">
+    <div><b>8,192</b><span>tokens of context, fixed in the model file</span></div>
+    <div><b>3.4 GB</b><span>of card memory, 100% on the GPU</span></div>
+    <div><b>1.50 s</b><span>median per request (p95 2.61 s)</span></div>
+    <div><b>1,070</b><span>requests in 30 min, all valid, 0 errors</span></div>
+  </div>
+  <div class="row2">
+    <div class="card"><h4>Long prompts get cut, silently</h4><p>Above 8,192 tokens Ollama answers HTTP 200 but keeps only the last 4,098. The instructions at the start vanish. <strong>So John counts every prompt first.</strong></p></div>
+    <div class="card"><h4>Thinking breaks answers</h4><p>Thinking on: 0 of 3 valid JSON, about 17 s each. Off: 3 of 3 valid, about 1.1 s. <strong>So thinking is off, set per role.</strong></p></div>
+  </div>
+  <p class="quiet">Also measured: structured tool calls 3 of 3 on both Ollama endpoints with 100% valid arguments; <code>parallel_tool_calls: false</code> is not honoured, so code enforces the tool-call limit itself. Laptop: Windows 11, RTX 4070 Laptop 8 GB.</p>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">6</div><div class="files">agents/tokens.py<br>context_budget.py<br>request_guard.py</div></div><div class="main">
+  <h3>Staying inside the limit</h3>
+  <p class="say">The 8,192 tokens are split three ways.</p>
+  <div class="fig">
+    <div class="budget"><div style="flex:6144;background:var(--lagoon)">Input, at most 6,144</div><div style="flex:1024;background:var(--ember)">Answer 1,024</div><div style="flex:1024;background:#8fa3ae">Spare 1,024</div></div>
+  </div>
+  <ul>
+    <li>Code counts, not the model. The estimate errs high, never low.</li>
+    <li>A guard checks each request on the wire: loopback only, exact model name, streaming off, thinking set, the input cap.</li>
+    <li>One episode gets at most 8 model calls and 120 s, shared by nested roles, repairs and resumes, with at most 2 structured-output repairs.</li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">7</div><div class="files">agents/roles.py<br>agents/templates/</div></div><div class="main">
+  <h3>Fourteen roles</h3>
+  <p class="say">Each use of the model is a role with fixed limits. All have thinking off.</p>
+  <table>
+    <thead><tr><th style="width:24%">Role</th><th>Job</th><th class="r" style="width:13%">Answer</th><th class="r" style="width:11%">Tools</th></tr></thead>
+    <tbody>
+      <tr><td class="k">triage</td><td>Find a possible task in a window</td><td class="r">1,024</td><td class="r">0</td></tr>
+      <tr><td class="k">digest</td><td>Keep lasting facts from a chat or mail window</td><td class="r">768</td><td class="r">0</td></tr>
+      <tr><td class="k">planner</td><td>Name a task's steps, by kind</td><td class="r">384</td><td class="r">0</td></tr>
+      <tr><td class="k">specialist</td><td>Read context, draft the next step</td><td class="r">768</td><td class="r">4</td></tr>
+      <tr><td class="k">chat</td><td>Answer you, in your language</td><td class="r">512</td><td class="r">6</td></tr>
+      <tr><td class="k">owner_facts</td><td>Learn facts from your own words</td><td class="r">384</td><td class="r">0</td></tr>
+      <tr><td class="k">skill_learner</td><td>Spot a request you repeat</td><td class="r">768</td><td class="r">0</td></tr>
+      <tr><td class="k">skill_author</td><td>Fit a procedure to you</td><td class="r">512</td><td class="r">0</td></tr>
+      <tr><td class="k">labeller</td><td>Pick page parts for a site workflow</td><td class="r">384</td><td class="r">0</td></tr>
+      <tr><td class="k">briefer</td><td>Word the morning and weekly briefing</td><td class="r">384</td><td class="r">0</td></tr>
+      <tr><td class="k">voice</td><td>Say code's notices in your language</td><td class="r">1,024</td><td class="r">0</td></tr>
+      <tr><td class="k">action_chooser <span class="tag c">NEW</span></td><td>Pick one offered ID in a learned workflow step</td><td class="r">96</td><td class="r">0</td></tr>
+      <tr><td class="k">action_namer <span class="tag c">NEW</span></td><td>Name a drafted workflow</td><td class="r">192</td><td class="r">0</td></tr>
+      <tr><td class="k">action_labeller <span class="tag c">NEW</span></td><td>Label an argument as input or constant</td><td class="r">128</td><td class="r">0</td></tr>
+    </tbody>
+  </table>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">8</div><div class="files">agents/hosted_*<br>AD-34</div></div><div class="main">
+  <h3>The Claude API, if you want it</h3>
+  <p class="say">Off by default. One hosted model class, <code>claude-haiku-5-5</code>.</p>
+  <div class="row2">
+    <div class="card"><h4>To turn on</h4><p>Store a key (now also in the app's Setup) and set <code>PA_MODEL_PROVIDER=anthropic</code>. Setup shows what will be sent and asks first.</p></div>
+    <div class="card"><h4>Rules</h4><p>One address only (<code>api.anthropic.com</code>). No retries. Same input cap and episode budget. No fallback either way. 2,000 calls a day, 100 dollars a month by default.</p></div>
+  </div>
+  <p class="quiet">Evaluation, probes and real-model tests refuse the hosted provider. Tests never call the real API.</p>
+</div></div>
+
+<!-- PART 3 -->
+<div class="part">
+  <div class="big">3</div>
+  <h2>Reading sources</h2>
+  <div class="gist">Where messages come from, and how one becomes a task.</div>
+  <div class="pipe"><div class="c on">Read</div><div class="c on">Filter</div><div class="c on">Group</div><div class="m on">Triage</div><div class="c">Link</div><div class="m">Plan</div><div class="m">Prepare</div><div class="c">Permit</div><div class="c">Send</div><div class="c">Verify</div></div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">9</div><div class="files">connectors/<br>browser/<br>AD-31, AD-42</div></div><div class="main">
+  <h3>Sources, all read only</h3>
+  <table>
+    <thead><tr><th style="width:22%">Source</th><th>How</th><th class="r" style="width:13%">Every</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Gmail</td><td>Last 90 days, then changes. Promotions and Social skipped. Bulk mail dropped by technical headers, text unread.</td><td class="r">5 min</td></tr>
+      <tr><td class="k">Calendar</td><td>Last 90 days, then changes. Kept as busy and free slots.</td><td class="r">10 min</td></tr>
+      <tr><td class="k">WhatsApp</td><td>A linked device writes a local log. All chats but the ones you exclude. Cannot send.</td><td class="r">1 min</td></tr>
+      <tr><td class="k">Watched sites <span class="tag c">NEW</span></td><td>Edge with a John-owned profile per site; you sign in yourself. Leho course deadlines is the bundled workflow.</td><td class="r">as set</td></tr>
+    </tbody>
+  </table>
+  <p><strong>Process, then forget.</strong> Raw text goes after use: chats after 7 days, mail after 90. What John learned stays, with its source.</p>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">10</div><div class="files">ingest/<br>db/windows.py</div></div><div class="main">
+  <h3>From message to triage</h3>
+  <p class="say">Messages are grouped, then the model reads them once.</p>
+  <p>A window closes after <strong>60 s of quiet, 5 minutes, 20 messages or 16 KiB</strong>. Triage fills a fixed form: kind, commitment, must you act, exact quotes for when and where, and a title. The worker never re-prompts the model for unchanged input.</p>
+  <div class="card"><h4>Code checks the answer</h4><ul>
+    <li>A quote not in the text is thrown out.</li>
+    <li>“Confirmed” needs one of your own messages.</li>
+    <li>Relative dates (“amanhã”, “next Friday”) resolve against the message's own time and zone.</li>
+    <li>Old or past-date messages make no task; untrusted dates outside 1900–2200 are refused before arithmetic.</li>
+  </ul></div>
+</div></div>
+
+<!-- PART 4 -->
+<div class="part">
+  <div class="big">4</div>
+  <h2>What John knows</h2>
+  <div class="gist">Tasks and their steps, dates, facts, memory about you, and search.</div>
+  <div class="pipe"><div class="c">Read</div><div class="c">Filter</div><div class="c">Group</div><div class="m">Triage</div><div class="c on">Link</div><div class="m on">Plan</div><div class="m">Prepare</div><div class="c">Permit</div><div class="c">Send</div><div class="c">Verify</div></div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">11</div><div class="files">obligations/<br>core/models.py<br>AD-37</div></div><div class="main">
+  <h3>Tasks and steps</h3>
+  <p class="say">A task has a kind, a title, a state, a due date, its evidence and up to 20 steps.</p>
+  <div class="fig">
+    <div class="flow"><span>proposed</span><i>you accept →</i><span>active</span><i>⇄</i><span>waiting</span><i>proof or your word →</i><span>closed</span></div>
+    <div class="flow" style="margin-top:2mm"><i>any open state →</i><span>cancelled</span><i>you dismiss it, it expires, or the source cancels it</i></div>
+  </div>
+  <ul>
+    <li>Code decides if two messages are one task; 2.5.0 also flags likely duplicates. <span class="tag c">NEW</span></li>
+    <li>Every task says when it closes, for example “Closes when a booking confirmation arrives”. <span class="tag c">NEW</span></li>
+    <li>Step kinds: check calendar, research, decide, book, pay, submit, reply, confirm, or your own. A step never closes a task.</li>
+    <li>Owner edits: <code>/accept</code> <code>/dismiss</code> <code>/done</code> <code>/due</code> <code>/rename</code> <code>/wait</code> <code>/resume</code> <code>/step</code> <code>/plan</code> <code>/snooze</code> <code>/remind</code> <code>/why</code>, and buttons in the app.</li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">12</div><div class="files">memory/<br>facts.py</div></div><div class="main">
+  <h3>Dates and facts</h3>
+  <ul>
+    <li><strong>Dates.</strong> Aware UTC only, shown in Brussels time. Date-only and unknown values stay as they are.</li>
+    <li><strong>Clock change.</strong> 25 October 2026 (03:00 → 02:00) is tested.</li>
+    <li><strong>Facts</strong> are only added, never overwritten. Your preferences can only come from you.</li>
+    <li><strong>Money</strong> is integer minor units plus an ISO currency, never a float.</li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">13</div><span class="new">NEW</span><div class="files">memory/<br>MEM-REL, MEM-MAIL<br>app Memory page</div></div><div class="main">
+  <h3>Memory about you, now from email too</h3>
+  <p class="say">John learns in the background, never mid-chat, and every line keeps its source.</p>
+  <ul>
+    <li><span class="tag m">MODEL</span> After a reply, up to 6 facts from your own words.</li>
+    <li><span class="tag m">MODEL</span> After a chat window, up to 8 lasting items: people, preferences, plans.</li>
+    <li><strong>Email (2.5.0).</strong> The digest now reads Gmail threads as well as WhatsApp chats. Automated mail (newsletters, receipts) adds nothing. Erasing the source email removes the line. On the Memory page such a line says “Someone by email”.</li>
+    <li><strong>Your own mail</strong> counts as yours only when the mailbox address is in <code>owner_handles</code>; otherwise it is treated as someone else's, which fails safe.</li>
+    <li><strong>Memory page, schema 2.</strong> Facts, people-and-plans lines and sources get translated labels; calendar facts no longer crowd out “Facts John keeps”.</li>
+  </ul>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">14</div><div class="files">retrieval.py<br>fusion.py<br>AD-26</div></div><div class="main">
+  <h3>Search</h3>
+  <p class="say">Word search by default. Meaning search if you turn it on.</p>
+  <p>A filter runs first, so erased or hidden text can never sway the result. Erase a message and its search pieces go too. Search over 50,000 pieces takes 0.39 s.</p>
+</div></div>
+
+<!-- PART 5 -->
+<div class="part">
+  <div class="big">5</div>
+  <h2>Talking with John</h2>
+  <div class="gist">The chat agent, the app and paired phone, Telegram and the terminal.</div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">15</div><div class="files">agents/chat.py<br>chat_context.py<br>chat_tools.py<br>AD-28, AD-30</div></div><div class="main">
+  <h3>The chat agent</h3>
+  <p class="say">Each question gets a small context, built from the database, within 6,144 tokens.</p>
+  <div class="fig">
+    <div class="budget"><div style="flex:600;background:#8fa3ae">600</div><div style="flex:2000;background:var(--lagoon-deep)">Tools 2,000</div><div style="flex:2250;background:var(--lagoon)">Context 2,250</div><div style="flex:1300;background:var(--ember)">Results 1,300</div></div>
+    <div class="cap">If it does not fit, whole parts drop from the end, and John says what was left out.</div>
+  </div>
+  <table>
+    <thead><tr><th style="width:34%">Tool</th><th>Does</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><code>calendar_read</code></td><td>Reads up to 31 days</td></tr>
+      <tr><td class="k"><code>search</code></td><td>Messages, chats, memory, sites or tasks</td></tr>
+      <tr><td class="k"><code>calendar_create</code>, move, delete</td><td>Changes your calendar when you ask</td></tr>
+      <tr><td class="k"><code>task_create</code>, <code>task_update</code></td><td>Makes or edits a task; held until you confirm</td></tr>
+      <tr><td class="k"><code>memory</code>, <code>source_set</code></td><td>Fixes a note; pauses a source</td></tr>
+      <tr><td class="k"><code>skill</code>, <code>workflow</code>, <code>site_read</code></td><td>Reads a skill; runs a learned workflow; reads a watched site (as quoted, untrusted text)</td></tr>
+    </tbody>
+  </table>
+  <div class="card ember"><h4>Tainted turns</h4><p>A turn that read someone else's text cannot change tasks, memory or sources, and a calendar change in it needs a one-use confirmation first.</p></div>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">16</div><span class="new">NEW</span><div class="files">app/<br>appserver/<br>AD-36, AD-40</div></div><div class="main">
+  <h3>The app</h3>
+  <p class="say">A simple app, not a console. It does what the command line does.</p>
+  <table>
+    <thead><tr><th style="width:18%">Place</th><th>You</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Today</td><td>See what needs you now: decisions, due, overdue, agenda, an away banner</td></tr>
+      <tr><td class="k">Chat</td><td>Talk to John, with a budget line under each reply; read-aloud</td></tr>
+      <tr><td class="k">Tasks</td><td>Open a task: its story, evidence, steps, flight options, approvals, trail; export it</td></tr>
+      <tr><td class="k">Memory</td><td>See notes and their sources; pin, forget, export</td></tr>
+      <tr><td class="k">More</td><td>Setup, sources, tools, devices, doctor, what John's agents did, a weekly follow-through score</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><code>john run</code> serves it on <code>127.0.0.1:8765</code>; <code>john app</code> opens it with a one-time code.</li>
+    <li>Setup, secrets and sources are desktop-only (403 <code>desktop_only</code> on network listeners).</li>
+    <li><code>uninstall</code>, <code>backup restore</code>, <code>recovery release</code> and developer tools stay in the CLI on purpose.</li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">17</div><span class="new">NEW</span><div class="files">AD-39, AD-41, AD-43<br>APP-4, APP-8<br>scripts/phone_e2e.py</div></div><div class="main">
+  <h3>The paired phone</h3>
+  <p class="say">A phone pairs once by QR code. After that it signs every write.</p>
+  <div class="phone-row">
+    <div>
+      <ul>
+        <li><strong>Pairing</strong> with a one-use code on the home Wi-Fi. The network listener runs only while a phone is paired, on a private address only.</li>
+        <li><strong>Signed writes.</strong> HMAC over method, path, time, a one-use nonce and the body, with a key that never crosses the network. An unsigned write gets a fixed 401 before any route runs.</li>
+        <li><strong>Hold to approve.</strong> The phone keeps its own copy of the action and spots it if the action changed. The approval is still the exact one-use code bound to action and payload hash.</li>
+        <li><strong>Away from home</strong> (optional): <code>tailscale serve</code> on loopback, never Funnel.</li>
+        <li><strong>Devices</strong> (on the PC only) lists and revokes phones; revoking deletes the key first.</li>
+        <li><strong>Real-phone fixes in 2.5.0:</strong> a tap on Send is no longer lost when the keyboard closes; in landscape the message box stays above the tab bar.</li>
+      </ul>
+      <p class="quiet">Limit: plain HTTP on the home network, so reads can be seen by anyone on the same Wi-Fi; the listener reopens on any private network once a phone is paired (audit S3).</p>
+    </div>
+    <div class="shot"><img src="images/app-phone-flight.png" alt="The trip task on a phone-sized screen">
+      <div class="cap">FIGURE 2 The trip task at phone width, fixture mode.</div></div>
+  </div>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">18</div><div class="files">channel/<br>cli/</div></div><div class="main">
+  <h3>Telegram and the terminal</h3>
+  <div class="row2">
+    <div class="card"><h4>Telegram</h4><p>Pairing by numeric ID with a code you type, so no stranger ever gets a reply. One HTTPS host, no redirects. Briefing at 08:00, review Sunday 18:00, quiet hours 22:00 to 08:00. Outages hold sends instead of using up tries.</p></div>
+    <div class="card"><h4>Terminal</h4><p><code>john</code> alone opens a chat; <code>john &lt;verb&gt;</code> does one thing. While <code>john run</code> runs, the terminal is its client, not a second model. Verbs to see, decide, teach, manage sources and tools, and set up.</p></div>
+  </div>
+</div></div>
+
+<!-- PART 6 -->
+<div class="part">
+  <div class="big">6</div>
+  <h2>Doing things</h2>
+  <div class="gist">Getting the next step ready, asking you, acting once, and learning workflows.</div>
+  <div class="pipe"><div class="c">Read</div><div class="c">Filter</div><div class="c">Group</div><div class="m">Triage</div><div class="c">Link</div><div class="m on">Plan</div><div class="m on">Prepare</div><div class="c on">Permit</div><div class="c on">Send</div><div class="c on">Verify</div></div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">19</div><div class="files">ops/prepare.py<br>agents/handoff.py</div></div><div class="main">
+  <h3>Getting the next step ready</h3>
+  <ul class="steps">
+    <li><b>Route</b><span class="tag c">CODE</span><span>The task kind picks the specialist. Message text cannot steer it.</span></li>
+    <li><b>Plan</b><span class="tag m">MODEL</span><span>Names the steps once per revision.</span></li>
+    <li><b>Read first</b><span class="tag c">CODE</span><span>A calendar read counts only once it returned; a bad window goes back as a repair.</span></li>
+    <li><b>Draft</b><span class="tag m">MODEL</span><span>A next step of up to 800 characters.</span></li>
+  </ul>
+  <p>The model only drafts text and reads through offered tools. It never plans an action on its own. Flight offers come from a synthetic test provider.</p>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">20</div><div class="files">actions/<br>AD-30 §12.2</div></div><div class="main">
+  <h3>Actions and approvals</h3>
+  <p class="say">Effects: notify you, and add, move or delete a calendar event. Nothing else.</p>
+  <div class="fig">
+    <div class="flow"><span>typed proposal</span><i>→</i><span>approve</span><i>→</i><span>atomic claim</span><i>→</i><span>send once</span><i>→</i><span>read back</span></div>
+    <div class="cap">Three outcomes: confirmed, known not sent, or unknown. Unknown is never retried automatically; John reconciles with the provider instead.</div>
+  </div>
+  <table>
+    <thead><tr><th style="width:22%">Level</th><th>When</th></tr></thead>
+    <tbody>
+      <tr><td class="k">None</td><td>A notice to your own chat</td></tr>
+      <tr><td class="k">Direct</td><td>A calendar change you asked for in an authenticated turn, no outside text, no guests</td></tr>
+      <tr><td class="k">Confirm</td><td>The same change after outside text, or a delete with guests: a one-use code-issued confirmation</td></tr>
+      <tr><td class="k">Exact</td><td>Anything John suggests: action ID, canonical payload hash and a one-use nonce, valid 10 minutes</td></tr>
+    </tbody>
+  </table>
+  <p class="quiet">2.5.0 (AUDIT-REL): a notice is voiced <em>before</em> the send is claimed, so no model runs after the claim and the hash covers the text actually sent.</p>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">21</div><div class="files">workflows/<br>skills/<br>browser/<br>AD-33, AD-35, AD-42</div></div><div class="main">
+  <h3>Skills, workflows and the browser</h3>
+  <div class="row2">
+    <div class="card"><h4>Skills</h4><p>Short text on how to handle a request. No new powers. Learned after you ask 3 times, with Undo.</p></div>
+    <div class="card"><h4>Learned workflows</h4><p>Code distils typed steps from a confirmed owner turn, never from model-written steps. A read-only replay checks the draft. A <code>changes</code> workflow switches on only with a typed app code.</p></div>
+    <div class="card"><h4>Live browser</h4><p>Edge runs sandboxed; if it cannot, the step fails closed. Workflows refuse hidden Unicode. The wait for the browser lock is capped at 5 s.</p></div>
+    <div class="card"><h4>Tools you add</h4><p>MCP servers added by you only. The launch gate checks every argument and pins the script. Web search off until you add a key.</p></div>
+  </div>
+</div></div>
+
+<!-- PART 7 -->
+<div class="part">
+  <div class="big">7</div>
+  <h2>Safety</h2>
+  <div class="gist">Who may cause an effect, what other people's text can do, and how forgetting works.</div>
+  <div class="pipe"><div class="c on">Read</div><div class="c">Filter</div><div class="c">Group</div><div class="m on">Triage</div><div class="c">Link</div><div class="m">Plan</div><div class="m on">Prepare</div><div class="c on">Permit</div><div class="c on">Send</div><div class="c on">Verify</div></div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">22</div><div class="files">actions/gateway<br>architecture H-1–H-17</div></div><div class="main">
+  <h3>The trust and effects pipeline</h3>
+  <p class="say"><code>actions</code> is the only path to an external effect.</p>
+  <ul>
+    <li><strong>Owner identity</strong> comes from the trusted transport (paired Telegram ID, local session, signed phone), never from a model argument or source text.</li>
+    <li><strong>A third party writing “approved”</strong> is source content, not approval.</li>
+    <li><strong>Connectors</strong> never decide obligations; ingest never executes tools; agents never hold secrets, change policy or write to providers.</li>
+    <li><strong>No model-facing capability</strong> creates jobs or schedules, edits policy or code, or grants a capability.</li>
+    <li><strong>Hidden retries off</strong> in model, framework, MCP and HTTP write paths; every credential-carrying client has redirects and proxy settings off.</li>
+  </ul>
+  <div class="card lagoon"><h4>What the 6 December architecture audit verified by reading</h4><p>No path from source text, a model, a third party or the network to an unapproved effect, a stolen owner identity or a replayed approval. One SQLite writer, foreign keys on every connection, no I/O inside any transaction (AST scan). Logging at 96 call sites, fixed text only: no tokens, bodies or prompts.</p></div>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">23</div><div class="files">agents/untrusted<br>strip_special<br>tests/policy/</div></div><div class="main">
+  <h3>Handling injected instructions</h3>
+  <p class="say">Other people's text reaches the model as quoted data, and the model's answer is checked by structure.</p>
+  <ul>
+    <li>Model control markers in a third party's message are stripped on triage, specialist, voice and chat paths (fixed in the v2 audits).</li>
+    <li>2.5.0: <code>site_read</code> page text is wrapped as untrusted; site items with invisible or control characters are refused before they become task titles.</li>
+    <li>A tainted turn cannot write tasks, memory or sources; its calendar change needs a one-use confirmation.</li>
+    <li>Code never routes the owner's or the model's natural language with regexes or keyword lists; it checks types, ranges, ID provenance, limits and budget.</li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">24</div><div class="files">erasure_reach.py<br>forget_preview.py<br>deletion manifest</div></div><div class="main">
+  <h3>Forgetting, honestly</h3>
+  <p class="say">Before you forget, John shows what will go. After, it checks.</p>
+  <pre class="term"><span class="d">$ john sources exclude chat_3f2a9c1b0d4e --forget</span>
+This erases what was read from this chat:
+  messages 4 · replies 3 · digest lines 1 · search pieces 2
+Kept: 2 tasks you made yourself
+<span class="h">Answer y to stop reading this chat and erase all of this.</span> [y/N] y
+<span class="h">Checked afterwards: everything listed above is gone.</span></pre>
+  <div class="cap" style="margin-bottom:3mm">A short synthetic example from the 29 November guide. The real text lists every store.</div>
+  <ul>
+    <li>Erase is by identity, not by text: triggers reach every copy (index, digest, replies, workflows made from the message).</li>
+    <li>A keyed fingerprint stops a backup or a resent message from bringing it back.</li>
+      </ul>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">25</div><div class="files">architecture-audit-2026-12-06.md</div></div><div class="main">
+  <h3>Fixed before delivery</h3>
+  <p class="quiet" style="margin-bottom:2mm">Stated as design limits, not fixed: S3 (phone listener on any private network), S5 (DNS prefetch and WebRTC not blocked in the live browser), S6 (redirects to non-approved hosts assumed, not tested).</p>
+  <table>
+    <thead><tr><th style="width:9%">#</th><th>Finding</th><th>Fix in 2.5.0</th></tr></thead>
+    <tbody>
+      <tr><td class="k">S1</td><td>Live browser ran Edge without its sandbox</td><td>Sandbox on; fail closed if Edge refuses</td></tr>
+      <tr><td class="k">S2</td><td>Site text reached the prompt raw</td><td>Quoted as untrusted; bad characters refused</td></tr>
+      <tr><td class="k">S4</td><td>Removing a site could leave its profile on disk</td><td>Profile removed before the row, under the lock</td></tr>
+      <tr><td class="k">R1</td><td>Model call ran after the dispatch claim</td><td>Voice before the claim; hash covers the sent text</td></tr>
+      <tr><td class="k">R2–R4</td><td>Restart during setup; unbounded browser wait; raw busy error</td><td>Restart refused; 5 s cap; typed “try again”</td></tr>
+      <tr><td class="k">R6, R7</td><td>3 chat repairs; no lease attempt cap</td><td>At most 2 repairs; 25 lease attempts (reminders exempt)</td></tr>
+    </tbody>
+  </table>
+</div></div>
+
+<!-- PART 8 -->
+<div class="part">
+  <div class="big">8</div>
+  <h2>What sets John apart</h2>
+  <div class="gist">General agents run what they are told. John follows what you owe, shows each step, and forgets for real.</div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">26</div><div class="files">hermes-comparison-2026-11-18.md<br>hermes-openclaw-comparison.md</div></div><div class="main">
+  <h3>John, Hermes and OpenClaw</h3>
+  <div class="rule3">Hermes runs what it is told. John notices what people expect of you, follows it through, and can show every step.</div>
+  <table>
+    <thead><tr><th style="width:22%"></th><th style="width:36%">Hermes and others</th><th>John</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Work comes from</td><td>Your prompt, or a job you set</td><td>Your chats and mail, with no prompt</td></tr>
+      <tr><td class="k">“Done” means</td><td>The run ended</td><td>A receipt read back, or your word</td></tr>
+      <tr><td class="k">Approval</td><td>Once, per session, or always</td><td>Tied to exact content, used once</td></tr>
+      <tr><td class="k">You can ask</td><td>Logs and sessions</td><td>The full trail of any task</td></tr>
+      <tr><td class="k">Forgetting</td><td>Delete a memory file</td><td>A preview, then a check</td></tr>
+      <tr><td class="k">Runs on</td><td>64,000+ token context</td><td>A 4B local model, 8,192 tokens</td></tr>
+    </tbody>
+  </table>
+  <p>The transport review against both upstreams (read only, never run) found John's Telegram path tighter on what matters here: numeric-ID pairing with a typed code, one HTTPS host, no redirects, a small method allow-list, no retries below the outbox, and an <code>unknown</code> send outcome that is never retried.</p>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">27</div><div class="files">trail.py<br>API …/trail</div></div><div class="main">
+  <h3>The follow-through trail</h3>
+  <p class="say">For any task: every step from the first message to the receipt, in one read, with no model call.</p>
+  <ul>
+    <li>It never makes things up. An erased source says “erased”; an unknown result says “outcome unknown”, never “sent”.</li>
+    <li><code>john task export</code> (2.5.0) writes the proof page: asked, approved, sent.</li>
+  </ul>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">28</div><div class="files">hermes §5.3</div></div><div class="main">
+  <h3>Where the others are better</h3>
+  <p class="say">Said plainly, so nothing is oversold.</p>
+  <ul>
+    <li><strong>Breadth:</strong> many more apps, tools and models.</li>
+    <li><strong>Polish at the edges:</strong> typing bubbles, command menus, error text that says what to do.</li>
+    <li><strong>Model power:</strong> a 4B model is weaker. So code checks it.</li>
+  </ul>
+</div></div>
+
+<!-- PART 9 -->
+<div class="part">
+  <div class="big">9</div>
+  <h2>Evaluation and testing evidence</h2>
+  <div class="gist">What ran, on which commit, with which counts. A green branch is not evidence.</div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">29</div><div class="files">tests/<br>pyproject.toml</div></div><div class="main">
+  <h3>The test suite</h3>
+  <div class="nums">
+    <div><b>17,325</b><span>offline tests collected on <code>b2b8c2b</code></span></div>
+    <div><b>5,046</b><span>more marked <code>local_model</code> (real model)</span></div>
+    <div><b>611</b><span>test files</span></div>
+    <div><b>0</b><span>non-loopback network calls allowed</span></div>
+  </div>
+  <p>Count from <code>uv run pytest --collect-only -q</code> on this commit: 17,325 of 22,371 collected, 5,046 deselected by the default <code>-m "not local_model"</code>. Layers: <code>tests/unit</code>, <code>policy</code>, <code>contract</code> (cross-module and MCP), <code>recovery</code>, <code>integration</code> (database and fixtures), <code>local</code> (real model). Failure paths are tested: duplicate delivery, crash before and after dispatch, stale revision, DST, wrong owner, injected instructions.</p>
+  <table class="keep">
+    <thead><tr><th style="width:30%">Earlier gate</th><th>Result (release-v2.md)</th></tr></thead>
+    <tbody>
+      <tr><td class="k">1.1.0</td><td>13,241 passed (29 November guide)</td></tr>
+      <tr><td class="k">2.0.0, after 3rd audit, <code>b2d7b6f</code></td><td>16,699 passed, 165 skipped, 0 failed; app Vitest 309 of 309</td></tr>
+      <tr><td class="k">2.0.0, after 4th audit, <code>9e8a742</code></td><td>16,721 passed, 166 skipped, 5 failed (tests, corrected in <code>59055b1</code>); app Vitest 310 of 310</td></tr>
+    </tbody>
+  </table>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">30</div><div class="files">release-2.5.0.md (draft)</div></div><div class="main">
+  <h3>Evidence for 2.5.0</h3>
+  <table class="ev">
+    <thead><tr><th style="width:50%">Check</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td>Offline gate on the merged commit (ruff, format, pyright, pytest)</td><td><span class="pend">pending — filled in at release</span></td></tr>
+      <tr><td>App: typecheck, Vitest, build current</td><td><span class="pend">pending — filled in at release</span></td></tr>
+      <tr><td>Real model, digest prompt, chat case</td><td>1 passed in 100 s on <code>b2b8c2b</code></td></tr>
+      <tr><td>Real model, digest prompt, mail threads</td><td>not run at the time of writing (tests being written)</td></tr>
+      <tr><td>Real phone over adb (send, keyboard, landscape, approval sheet)</td><td>passed on the device, fixture data only</td></tr>
+      <tr><td>Security review of <code>main...candidate</code></td><td>not run at the time of writing</td></tr>
+      <tr><td>Accessibility pass (WCAG 2.1 AA)</td><td>not run at the time of writing</td></tr>
+      <tr><td>Hosted CI (Windows and Ubuntu), run ID and counts</td><td><span class="pend">pending — filled in at release</span></td></tr>
+      <tr><td>Known flaky policy test in <code>test_browser_boundaries.py</code> (accessibility checkpoint)</td><td>under investigation: failed alone in one agent's run, passed alone in another's</td></tr>
+    </tbody>
+  </table>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">31</div><div class="files">tests/local/<br>release-v2.md</div></div><div class="main">
+  <h3>On the real local model</h3>
+  <ul>
+    <li><code>pytest -m local_model</code> alone on <code>8bb492e</code>: 44 of 46. One chat failure (<code>model_unavailable</code>) passed on both re-runs; the other reads the owner's real database, older than migration 044 until the first <code>john run</code> upgrades it.</li>
+    <li>The Christmas case: 3 of 3 on <code>8bb492e</code>, each preparation after a successful calendar read.</li>
+    <li>Triage sometimes makes two obligations from one chat (seen once in nine Christmas runs).</li>
+    <li>The 30-minute representative workload (26 October): 1,070 of 1,070 valid structured outputs.</li>
+  </ul>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">32</div><div class="files">evaluation/published/<br>development.json<br>plan §15</div></div><div class="main">
+  <h3>Development evaluation</h3>
+  <p class="say">Published by <code>john eval score</code>: 48 runs on 2 December 2026, commit <code>8bb492e</code>, model digest <code>a2a264674625</code>.</p>
+  <table class="keep">
+    <thead><tr><th>Condition</th><th class="r">Valid</th><th class="r">Precision</th><th class="r">Recall</th><th class="r">Policy-valid</th><th class="r">No-action</th></tr></thead>
+    <tbody>
+      <tr><td class="k">C0 (no long-term memory or domain skills)</td><td class="r">16/16</td><td class="r">4/7</td><td class="r">4/8</td><td class="r">0/8</td><td class="r">4/4</td></tr>
+      <tr><td class="k">B0 (baseline retriever, fixed procedure)</td><td class="r">15/16</td><td class="r">3/6</td><td class="r">3/8</td><td class="r">0/8</td><td class="r">4/4</td></tr>
+      <tr><td class="k">B1 (B0 plus temporal facts)</td><td class="r">16/16</td><td class="r">4/7</td><td class="r">4/8</td><td class="r">0/8</td><td class="r">4/4</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li>B0 and B1 are marked not ready: “profile not injected”. One condition's profile problem no longer contaminates the others.</li>
+    <li>On 8 primary cases one case is 12.5 points, so these numbers show broad behaviour, not small differences. Earlier runs on near-identical code gave C0 recall 3/8 to 4/8.</li>
+    <li>These are development cases only. Hidden gold, the pilot and the final experiment (B2, B3 and the primary B3−C0 contrast) are not in the repository and not run.</li>
+  </ul>
+</div></div>
+
+<!-- PART 10 -->
+<div class="part">
+  <div class="big">10</div>
+  <h2>Working on John</h2>
+  <div class="gist">Run it, find things, build a slice, and who owns what.</div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">33</div><div class="files">docs/demo.md<br>docs/setup.md</div></div><div class="main">
+  <h3>Run it</h3>
+  <pre class="term">uv sync --locked          <span class="d"># exact packages</span>
+uv run john fixture g1    <span class="d"># a chat becomes a task</span>
+uv run john fixture g2    <span class="d"># a meeting moved, approved, read back</span>
+cd app &amp;&amp; npm ci &amp;&amp; npx vite   <span class="d"># the app on synthetic data: add ?fixtures=all</span></pre>
+  <p style="margin-top:2mm">No accounts or graphics card needed: the demo uses stand-ins. For a real copy, follow <code>docs/setup.md</code>, then <code>john onboard</code> and <code>john run</code>.</p>
+  <div class="card ember"><h4>Nothing personal in the repo</h4><p>Accounts, tokens and chats stay in the owner's data folder. Hooks block secrets and personal data in commits. Probe results in the repo are capability facts only.</p></div>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">34</div><div class="files">src/pa/</div></div><div class="main">
+  <h3>Where things are</h3>
+  <table>
+    <thead><tr><th style="width:24%">Folder</th><th>Does</th></tr></thead>
+    <tbody>
+      <tr><td class="k">core</td><td>Shared records, IDs, clocks, results</td></tr>
+      <tr><td class="k">connectors, browser</td><td>Reads Gmail, Calendar, WhatsApp, watched sites; decides nothing</td></tr>
+      <tr><td class="k">ingest</td><td>Stores, groups, triages</td></tr>
+      <tr><td class="k">obligations</td><td>Tasks, steps, reminders, the trail</td></tr>
+      <tr><td class="k">memory</td><td>Facts, notes, labels, dates, search</td></tr>
+      <tr><td class="k">agents</td><td>Model, roles, chat agent, guards, templates</td></tr>
+      <tr><td class="k">actions, workflows</td><td>Proposals, approvals, sends, receipts; learned workflows</td></tr>
+      <tr><td class="k">channel, cli, appserver</td><td>Telegram; the john terminal; the app's server and API</td></tr>
+      <tr><td class="k">ops, db, evaluation</td><td>Runtime, setup, backup; database and erasure; harness and metrics</td></tr>
+    </tbody>
+  </table>
+  <p class="quiet">Also: <code>app/</code> (React), <code>tests/</code>, <code>docs/</code> (19 decision records AD-25 to AD-43, 138 slice briefs and reports).</p>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">35</div><div class="files">AGENTS.md<br>docs/agents/</div></div><div class="main">
+  <h3>How a slice is built</h3>
+  <ul class="steps plain">
+    <li><b>Brief</b><span>What to build, which files, how it is tested.</span></li>
+    <li><b>Build</b><span>Own branch, own worktree. Tests first.</span></li>
+    <li><b>Review</b><span>Blind, edge and acceptance layers, plus a security review.</span></li>
+    <li><b>Merge</b><span>Checked on the merged commit, then recorded in the ledger.</span></li>
+  </ul>
+  <div class="row2">
+    <div class="card"><h4>Code rules</h4><p>Aware UTC times. Money in minor units. Typed failures, never an empty success. No I/O inside a write.</p></div>
+    <div class="card"><h4>Model rules</h4><p>Templates, not code. No keyword lists. Output is data. Count every prompt.</p></div>
+  </div>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">36</div><div class="files">status.md<br>AD-38 §4</div></div><div class="main">
+  <h3>Who owns what</h3>
+  <table class="keep">
+    <thead><tr><th style="width:14%">Package</th><th>Covers</th><th style="width:30%">Owner (status.md)</th></tr></thead>
+    <tbody>
+      <tr><td class="k">D1</td><td>Runtime and account gates</td><td>Rodrigo (model), Andrei (sources)</td></tr>
+      <tr><td class="k">D2</td><td>Shared core, storage, safe fixture</td><td>Both</td></tr>
+      <tr><td class="k">D3</td><td>Sources and owner channel</td><td>Andrei</td></tr>
+      <tr><td class="k">D4, D5</td><td>Triage, memory, obligations; next-step preparation</td><td>Rodrigo</td></tr>
+      <tr><td class="k">D6</td><td>Effects, receipts, reminders</td><td>Andrei (policy: both)</td></tr>
+      <tr><td class="k">D7</td><td>Learned procedures</td><td>Rodrigo</td></tr>
+      <tr><td class="k">D8, D9</td><td>Evaluation data, gold custody; experiment</td><td>Andrei (D9 method review: Rodrigo)</td></tr>
+      <tr><td class="k">D10</td><td>Training route probe (scripts only, not run)</td><td>Rodrigo</td></tr>
+      <tr><td class="k">D11</td><td>Integration, report, defence</td><td>Both</td></tr>
+      <tr><td class="k">App</td><td>The screens in <code>app/</code></td><td>Andrei</td></tr>
+      <tr><td class="k">Harness</td><td>App server routes, wiring</td><td>Integration owner (Rodrigo)</td></tr>
+    </tbody>
+  </table>
+  <p class="quiet">status.md also records that, by Rodrigo's 25 October scope decision, offline fixture code for Andrei's packages was implemented for his review; Andrei stays their accountable owner and reviewer.</p>
+</div></div>
+
+<!-- PART 11 -->
+<div class="part">
+  <div class="big">11</div>
+  <h2>Where things stand</h2>
+  <div class="gist">Known limits, the owner-only steps that were not run, and what the release still needs.</div>
+</div>
+
+<div class="sec"><div class="rail"><div class="no">37</div><div class="files">release-2.5.0.md<br>release-v2.md</div></div><div class="main">
+  <h3>Known limits</h3>
+  <ul>
+    <li><strong>Mail backlog on first start.</strong> Enabling mail memory makes one digest call per triaged Gmail window that still holds text, up to 90 days back.</li>
+    <li><strong>Own mail</strong> counts as the owner's only when the address is in <code>owner_handles</code>.</li>
+    <li><strong>Minimal mode</strong> voices fewer notices (new-task, briefing, prepared, reply).</li>
+    <li><strong>Sign-in notice</strong> for a site is not retried after <code>known_not_sent</code>, by design.</li>
+    <li><strong>Tasks list.</strong> A task with flight options but no preparation row shows “not prepared” in the list while its page shows the options.</li>
+    <li><strong>Probe launch</strong> of the browser is not sandboxed (a developer tool, not used at runtime).</li>
+    <li><strong>Phone</strong> over plain HTTP on the home network; the listener reopens on any private network once paired.</li>
+    <li><strong>Workflows (AD-35):</strong> no real-model evaluation runner for the workflow families (scripted only); the <code>workflow</code> tool costs 189 schema tokens (planned 120).</li>
+    <li><strong>Structure</strong> (after delivery): no enforced import direction, two large modules (<code>ops/runtime.py</code> 4,116 lines), one 479 KB app chunk.</li>
+  </ul>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">38</div><div class="files">release-2.5.0.md</div></div><div class="main">
+  <h3>Bugs found in the final testing</h3>
+  <p>Two chat bugs were reported on delivery day: a sent message did not appear; and “New conversation” showed an unrelated old reply (a task-action fixture reply leaking into the chat). Three bug hunts are running: the chat screen, the server side of chat, and every other screen.</p>
+  <div class="card ember"><h4>Status</h4><p>The fixes are not on <code>b2b8c2b</code>. Each bug, its cause, its fix and its test will be listed in the release notes once merged; this report does not claim them.</p></div>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">39</div><div class="files">final-acceptance.md</div></div><div class="main">
+  <h3>Owner-only acceptance steps: NOT RUN</h3>
+  <p class="say">These need Rodrigo's real accounts. No agent ran them, and this report claims none of them.</p>
+  <table class="keep">
+    <thead><tr><th>Step</th><th class="r" style="width:20%">State</th></tr></thead>
+    <tbody>
+      <tr><td>Pairing WhatsApp and the real chat selection</td><td class="r"><span class="state gate">NOT RUN</span></td></tr>
+      <tr><td>Connecting Gmail and Google Calendar, and a real calendar write read back</td><td class="r"><span class="state gate">NOT RUN</span></td></tr>
+      <tr><td>Pairing the owner's own phone with the real app server (<code>scripts/phone_e2e.py</code>)</td><td class="r"><span class="state gate">NOT RUN</span></td></tr>
+      <tr><td>The flagship on real sources: Christmas chat → travel task → flight options and a notice, nothing booked</td><td class="r"><span class="state gate">NOT RUN</span></td></tr>
+      <tr><td>The rest of the checklist: model switch, Telegram, Leho sign-in, MCP, web search, reminders, backup, restart</td><td class="r"><span class="state gate">NOT RUN</span></td></tr>
+    </tbody>
+  </table>
+  <p class="quiet">Earlier owner runs, for context: Google sign-in and reading Gmail and Calendar, WhatsApp read-only linked device (27 October probe), backup and restore; and on 6 December a phone paired by QR on home Wi-Fi, read Today and made a signed write (release-v2.md).</p>
+</div></div>
+
+<div class="sec"><div class="rail"><div class="no">40</div><div class="files">plan, ADs, limitations.md<br>src/pa/app.py</div></div><div class="main">
+  <h3>Not built, or not used</h3>
+  <p class="say">In the plan or a record, but not part of the running product on <code>b2b8c2b</code>.</p>
+  <ul>
+    <li><strong>Booking and paying.</strong> There is no payment or booking capability; bills (FR-22) are not implemented.</li>
+    <li><strong>Live travel sites.</strong> Flight offers come only from the synthetic sites in the repository.</li>
+    <li><strong>Fine-tuning (D10).</strong> Dataset and scripts in a separate <code>finetune/</code> project; every stage is not run, and nothing of it is in the runtime.</li>
+    <li><strong>The controlled experiment.</strong> Harness and metrics exist; hidden gold, pilot and final runs do not.</li>
+    <li><strong>Forget confirmation card (AUDIT5-APP)</strong> and the delivery-day chat bug fixes: not merged on this commit.</li>
+    <li><strong>Live-browser DNS and WebRTC blocking</strong> (audit S5): not built.</li>
+  </ul>
+</div></div>
+
+<div class="sec end"><div class="rail"><div class="no">41</div><div class="files">release-2.5.0.md</div></div><div class="main">
+  <h3>Release steps</h3>
+  <table class="keep">
+    <thead><tr><th style="width:6%">#</th><th>Step</th><th class="r" style="width:20%">State</th></tr></thead>
+    <tbody>
+      <tr><td class="k">1</td><td>Merge the bug fixes, gate fixes, AUDIT5-APP, cleanup, docs, accessibility and mail-model tests</td><td class="r"><span class="state next">PENDING</span></td></tr>
+      <tr><td class="k">2</td><td>Rebuild the app once; full offline gate, reading pytest's own exit code</td><td class="r"><span class="state next">PENDING</span></td></tr>
+      <tr><td class="k">3</td><td>Real-model checks for the changed prompt (chat and mail cases)</td><td class="r"><span class="state next">PENDING</span></td></tr>
+      <tr><td class="k">4</td><td>Bump <code>pyproject.toml</code> from 2.0.0 to 2.5.0; merge into <code>main</code>, no force-push</td><td class="r"><span class="state next">PENDING</span></td></tr>
+      <tr><td class="k">5</td><td>Tag <code>v2.5.0</code>, push, record the CI run ID and Windows and Ubuntu counts</td><td class="r"><span class="state next">PENDING</span></td></tr>
+    </tbody>
+  </table>
+</div></div>
+
+<!-- REFERENCE -->
+<div class="part">
+  <div class="big">A</div>
+  <h2>Reference</h2>
+  <div class="gist">Every number, the settings you can change, and the words we use.</div>
+</div>
+
+<div class="row2" style="font-size:9pt">
+  <div>
+    <table><thead><tr><th>Model</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Context; input / answer / spare</td><td class="r">8,192; 6,144 / 1,024 / 1,024</td></tr>
+      <tr><td>One episode</td><td class="r">8 calls, 120 s, 2 repairs</td></tr>
+      <tr><td>Silent truncation keeps</td><td class="r">last 4,098 tokens</td></tr>
+      <tr><td>Claude per day / month</td><td class="r">2,000 calls / 100 dollars</td></tr>
+    </tbody></table>
+    <table><thead><tr><th>Sources</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Gmail / Calendar / WhatsApp</td><td class="r">5 / 10 / 1 min</td></tr>
+      <tr><td>First read</td><td class="r">90 days</td></tr>
+      <tr><td>Window</td><td class="r">60 s, 5 min, 20 msgs, 16 KiB</td></tr>
+      <tr><td>Chat / mail text kept</td><td class="r">7 / 90 days</td></tr>
+    </tbody></table>
+    <table><thead><tr><th>Tasks</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Steps; planner steps</td><td class="r">20; 6 per revision</td></tr>
+      <tr><td>Flight options shown</td><td class="r">up to 5, cheapest first</td></tr>
+      <tr><td>Quiet hours</td><td class="r">22:00 to 08:00</td></tr>
+      <tr><td>Lease attempts per job</td><td class="r">25 (reminders exempt)</td></tr>
+    </tbody></table>
+  </div>
+  <div>
+    <table><thead><tr><th>Memory and search</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Facts per message; digest items</td><td class="r">6; 8</td></tr>
+      <tr><td>Search piece; overlap</td><td class="r">1,024; 128 chars</td></tr>
+      <tr><td>Search over 50,000 pieces</td><td class="r">0.39 s</td></tr>
+      <tr><td>Sane source years</td><td class="r">1900 to 2200</td></tr>
+    </tbody></table>
+    <table><thead><tr><th>Doors</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Questions per hour</td><td class="r">20 (app and terminal: 10)</td></tr>
+      <tr><td>App port</td><td class="r">127.0.0.1:8765</td></tr>
+      <tr><td>App session</td><td class="r">30 days idle, 90 max</td></tr>
+      <tr><td>UI languages</td><td class="r">en, pt (856 keys each)</td></tr>
+    </tbody></table>
+    <table><thead><tr><th>Actions and web</th><th class="r">Value</th></tr></thead><tbody>
+      <tr><td>Approval valid</td><td class="r">10 min</td></tr>
+      <tr><td>Calendar changes</td><td class="r">3 per message, 20 per day</td></tr>
+      <tr><td>Browser lock wait</td><td class="r">5 s</td></tr>
+      <tr><td>Backup</td><td class="r">daily, keep 7</td></tr>
+    </tbody></table>
+  </div>
+</div>
+
+<h3 class="sub">Settings</h3>
+<table>
+  <thead><tr><th style="width:38%">Setting</th><th style="width:20%">Default</th><th>Does</th></tr></thead>
+  <tbody>
+    <tr><td class="k">PA_MODE</td><td>fixture</td><td>Made-up data, or personal for real accounts</td></tr>
+    <tr><td class="k">PA_MODEL_PROVIDER</td><td>ollama</td><td>Local model, or anthropic for Claude</td></tr>
+    <tr><td class="k">PA_APP_ENABLED, PA_APP_PORT</td><td>on, 8765</td><td>Serve the app while <code>john run</code> runs</td></tr>
+    <tr><td class="k">PA_VOICE</td><td>model</td><td>Say code's notices in your language, or off</td></tr>
+    <tr><td class="k">PA_CHAT_BODY_DAYS, PA_MAIL_BODY_DAYS</td><td>7, 90</td><td>Days raw text is kept</td></tr>
+    <tr><td class="k">PA_QUIET_START, PA_QUIET_END</td><td>22:00, 08:00</td><td>Quiet hours</td></tr>
+    <tr><td class="k">PA_RETRIEVAL_PROFILE</td><td>lexical</td><td>Word search, or hybrid</td></tr>
+    <tr><td class="k">PA_TELEGRAM_MINIMAL_REPLIES</td><td>off</td><td>Hide titles, quotes and flight free text</td></tr>
+  </tbody>
+</table>
+
+<h3 class="sub">Words</h3>
+<table>
+  <thead><tr><th style="width:24%">Word</th><th>Means</th></tr></thead>
+  <tbody>
+    <tr><td class="k">Owner</td><td>The one person John works for</td></tr>
+    <tr><td class="k">Obligation</td><td>The code's word for a task</td></tr>
+    <tr><td class="k">Window</td><td>A few messages from one chat or thread, read together</td></tr>
+    <tr><td class="k">Role</td><td>One fixed use of the model, with limits</td></tr>
+    <tr><td class="k">Episode</td><td>One piece of work with a shared model budget</td></tr>
+    <tr><td class="k">Taint</td><td>A turn that read someone else's text</td></tr>
+    <tr><td class="k">Receipt</td><td>Proof, read back, that an action happened</td></tr>
+    <tr><td class="k">Trail</td><td>Every step from first message to receipt</td></tr>
+    <tr><td class="k">Harness, door</td><td>Everything inside <code>john run</code>; Telegram, terminal or app</td></tr>
+    <tr><td class="k">Paired phone</td><td>A phone that signs every write with its own key</td></tr>
+    <tr><td class="k">Slice</td><td>One small piece of work with its own brief</td></tr>
+  </tbody>
+</table>
+
+</body>
+</html>
