@@ -2,11 +2,12 @@ import { useId, useState, type KeyboardEvent } from "react"
 import type { Task } from "@/api/types"
 import { toolLine } from "@/api/toolLines"
 import { useI18n } from "@/i18n"
+import { useLayout } from "@/lib/layout"
+import { btn as kit } from "@/phone/ui"
 import { btn, HeldCard, ReplyText, ToolForm, useToolLine } from "./tools/parts"
 
 type Choice = "due" | "rename" | "remind" | "wait" | "steps"
 
-const chipClass = "hy-chip min-h-12 md:min-h-8"
 
 /**
  * The one "Change" menu of a task (APP-7a, AD-40 rule 1). The choices open below the buttons, never
@@ -19,6 +20,8 @@ export function TaskChange({ task }: { task: Pick<Task, "id" | "state"> }) {
   const [open, setOpen] = useState(false)
   const [choice, setChoice] = useState<Choice | null>(null)
   const panel = useId()
+  const phone = useLayout() === "phone"
+  const chipClass = phone ? kit.chip : "hy-chip min-h-12 md:min-h-8"
   if (line.lan || line.waiting) return null
   const id = task.id
   const send = (text: string) => void line.send(text)
@@ -57,7 +60,7 @@ export function TaskChange({ task }: { task: Pick<Task, "id" | "state"> }) {
       <button
         type="button"
         id={`${panel}-toggle`}
-        className={`${btn} w-fit`}
+        className={phone ? `${kit.secondary} w-full` : `${btn} w-fit`}
         aria-expanded={open}
         aria-controls={panel}
         onClick={() => (open ? close() : setOpen(true))}

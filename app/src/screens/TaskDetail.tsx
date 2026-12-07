@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Bell, Plane } from "lucide-react"
+import { ArrowLeft, ArrowRight, Bell } from "lucide-react"
 import { useEffect, type CSSProperties } from "react"
 import type { Closure, FlightOption, TaskAction, TaskDetail as Detail, TaskTrail } from "@/api/types"
 import { useResource } from "@/api/useResource"
@@ -15,8 +15,9 @@ import { fingerprint, reminderKeys, taskStory, type StoryEntry } from "@/lib/pro
 import { useLayout } from "@/lib/layout"
 import { hrefFor, navigate } from "@/lib/route"
 import { witnessOf } from "@/lib/witness"
+import { PhoneTaskBody } from "@/phone/TaskDetail"
 
-const reasonKeys: Record<string, Key> = {
+export const reasonKeys: Record<string, Key> = {
   created: "reasonCreated",
   linked: "reasonLinked",
   owner_done: "reasonOwnerDone",
@@ -27,7 +28,7 @@ const reasonKeys: Record<string, Key> = {
 export { kindLabel, stateLabel } from "@/lib/labels"
 export { phaseKeys, phasesOn } from "@/lib/phases"
 
-function outcomeOf(action: Pick<TaskAction, "outcome" | "state">, t: T): { text: string; tone: "positive" | "warning" | "danger" | undefined } {
+export function outcomeOf(action: Pick<TaskAction, "outcome" | "state">, t: T): { text: string; tone: "positive" | "warning" | "danger" | undefined } {
   if (action.outcome === "confirmed") return { text: t("outcomeConfirmed"), tone: "positive" }
   if (action.outcome === "known_not_sent") return { text: t("outcomeNotSent"), tone: "warning" }
   if (action.outcome === "unknown") return { text: t("outcomeUnknown"), tone: "danger" }
@@ -35,7 +36,7 @@ function outcomeOf(action: Pick<TaskAction, "outcome" | "state">, t: T): { text:
   return { text: t("outcomePending"), tone: undefined }
 }
 
-const closesKeys: Record<Closure, Key> = {
+export const closesKeys: Record<Closure, Key> = {
   booking_confirmation: "closesBooking",
   payment_match: "closesPayment",
   calendar_readback: "closesCalendar",
@@ -43,9 +44,9 @@ const closesKeys: Record<Closure, Key> = {
   owner_verified: "closesOwner",
 }
 
-type Entry = StoryEntry
+export type Entry = StoryEntry
 type Noticed = Extract<Entry, { kind: "noticed" }>
-type Action = Extract<Entry, { kind: "action" }>
+export type Action = Extract<Entry, { kind: "action" }>
 
 function Evidence({ entry }: { entry: Noticed }) {
   const { t, language, zone } = useI18n()
@@ -113,81 +114,9 @@ function ActionCard({ entry }: { entry: Action }) {
  * The typed flight options John read, cheapest first, as a list whose rows wrap on a phone. The
  * values are observed web data: shown as text, never as a link, and nothing here books anything.
  */
-/**
- * A phone shows each option as a KokonutUI boarding pass: the route in large airport codes with the
- * times under them, a torn edge, and a stub with the baggage and the price. Nothing here is a ticket:
- * the line under the passes says nothing is booked.
- */
-function FlightPass({ o }: { o: FlightOption }) {
-  const { t, language, zone } = useI18n()
-  const stops = o.stops === 0 ? t("flightDirect") : o.stops === 1 ? t("flightOneStop") : t("flightStops", { n: o.stops })
-  return (
-    <li className="jc-pass" data-testid="flight-option">
-      <div className="jc-pass__main">
-        <div className="jc-pass__head">
-          <span className="jc-pass__plane" aria-hidden="true">
-            <Plane />
-          </span>
-          <span className="min-w-0 flex-1 truncate">
-            <Text value={o.provider} />
-          </span>
-        </div>
-        <div className="jc-pass__route">
-          <div className="min-w-0">
-            <p className="jc-pass__code">{o.from}</p>
-            <p className="jc-pass__time hy-num">
-              <time dateTime={o.departure_at}>{formatTime(o.departure_at, zone, language)}</time>
-            </p>
-            <p className="hy-meta">{formatDay(o.departure_at, zone, language)}</p>
-          </div>
-          <div className="jc-pass__line" aria-hidden="true">
-            <span className="jc-pass__dash" />
-            <Plane className="jc-pass__mid" />
-            <span className="jc-pass__dash" />
-          </div>
-          <div className="min-w-0 text-right">
-            <p className="jc-pass__code">{o.to}</p>
-            <p className="jc-pass__time hy-num">
-              <time dateTime={o.arrival_at}>{formatTime(o.arrival_at, zone, language)}</time>
-            </p>
-            <p className="hy-meta">{formatDay(o.arrival_at, zone, language)}</p>
-          </div>
-        </div>
-        <p className="sr-only">
-          {o.from} {t("flightTo")} {o.to}
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="hy-meta hy-num">
-            {formatDuration(o.duration_minutes)} · {stops}
-          </p>
-          {o.availability_uncertain ? <Badge tone="warning">{t("flightUncertain")}</Badge> : null}
-        </div>
-      </div>
-      <div className="jc-pass__stub">
-        <span className="hy-meta min-w-0 truncate">
-          <Text value={o.baggage} />
-        </span>
-        <span className="jc-pass__price hy-num">{formatMoney(o.price.minor, o.price.currency, language)}</span>
-      </div>
-    </li>
-  )
-}
-
 export function FlightOptions({ options }: { options: FlightOption[] }) {
   const { t, language, zone } = useI18n()
-  const phone = useLayout() === "phone"
   if (options.length === 0) return null
-  if (phone)
-    return (
-      <div className="hy-stack mt-2 gap-3" data-testid="flight-options">
-        <ul className="hy-stack gap-3" aria-label={t("flightOptions")}>
-          {options.map((o, n) => (
-            <FlightPass key={n} o={o} />
-          ))}
-        </ul>
-        <p className="hy-meta">{t("nothingBooked")}</p>
-      </div>
-    )
   return (
     <div className="hy-stack mt-2 gap-2" data-testid="flight-options">
       <ul className="divide-y divide-line" aria-label={t("flightOptions")}>
@@ -231,7 +160,7 @@ export function FlightOptions({ options }: { options: FlightOption[] }) {
 }
 
 /** What a phase's station says when nothing proves it yet: what would. */
-const hints: Key[] = ["phaseHintNoticed", "phaseHintRemembered", "phaseHintPrepared", "phaseHintActed", "phaseHintVerified"]
+export const hints: Key[] = ["phaseHintNoticed", "phaseHintRemembered", "phaseHintPrepared", "phaseHintActed", "phaseHintVerified"]
 
 /**
  * The task's story told down the follow-through thread: one station per phase, with the date the
@@ -239,8 +168,8 @@ const hints: Key[] = ["phaseHintNoticed", "phaseHintRemembered", "phaseHintPrepa
  * A phase with entries that prove nothing yet (an outcome that is unknown or not sent) shows them
  * under an open station; a phase with none says what would prove it. Reminders close the story.
  */
-function Story({ detail }: { detail: Detail }) {
-  const { t, language, zone } = useI18n()
+/** The story sorted into the five phases, with the time each phase was proven. Shared by the phone. */
+export function storyParts(detail: Detail) {
   const story = taskStory(detail)
   const lit = phasesOn(detail)
   const last = lit.lastIndexOf(true)
@@ -261,6 +190,12 @@ function Story({ detail }: { detail: Detail }) {
     return buckets[i]?.[0]?.at ?? null
   }
 
+  return { lit, last, buckets, reminders, provenAt }
+}
+
+function Story({ detail }: { detail: Detail }) {
+  const { t, language, zone } = useI18n()
+  const { lit, last, buckets, reminders, provenAt } = storyParts(detail)
   return (
     <div data-testid="task-story">
       <ol className="jc-story">
@@ -369,7 +304,8 @@ function Body({ detail }: { detail: Detail }) {
   // just leaves the line out: it is never an error on this screen.
   const trail = useResource<TaskTrail>(`/tasks/${encodeURIComponent(why.id)}/trail`)
   const awaiting = trail.data?.awaiting
-  const phone = useLayout() === "phone"
+  // A phone renders the kit's own page (src/phone); the trail read above is shared.
+  if (useLayout() === "phone") return <PhoneTaskBody detail={detail} awaiting={awaiting} />
   return (
     <div className="hy-stack gap-5">
       <header className="hy-stack gap-3">
@@ -402,15 +338,7 @@ function Body({ detail }: { detail: Detail }) {
             <div className="col-start-2 hy-stack mt-2 gap-1" data-testid="next-prepared">
               <p className="hy-meta">{t("preparedFound")}</p>
               {/* Options alone come with no text: there is nothing hidden to mark then. */}
-              {detail.preparation.text !== null && detail.preparation.options.length > 0 && phone ? (
-                // A phone shows the typed options as cards; the same list as prose folds away under them.
-                <details className="jc-fold">
-                  <summary className="hy-meta">{t("preparedNote")}</summary>
-                  <p className="whitespace-pre-line text-sm text-ink">
-                    <Text value={detail.preparation.text} />
-                  </p>
-                </details>
-              ) : detail.preparation.text !== null || detail.preparation.options.length === 0 ? (
+              {detail.preparation.text !== null || detail.preparation.options.length === 0 ? (
                 <p className="whitespace-pre-line text-sm text-ink">
                   <Text value={detail.preparation.text} />
                 </p>

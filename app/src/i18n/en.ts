@@ -368,6 +368,7 @@ export const en = {
   chatWelcome: "Ask John about your day",
   nextUp: "Next",
   showAll: "Show all",
+  tasksOpen: "{n} open",
   glanceEmpty: "Nothing is scheduled for today.",
   now: "Now",
   markCalendar: "Calendar",

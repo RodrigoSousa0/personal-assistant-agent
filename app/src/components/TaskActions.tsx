@@ -2,15 +2,20 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent 
 import { command } from "@/api/harness"
 import type { Task } from "@/api/types"
 import { useI18n } from "@/i18n"
+import { useLayout } from "@/lib/layout"
+import { btn as kit } from "@/phone/ui"
 import { useActions } from "@/state/actions"
 import { Waiting } from "./Waiting"
 
-const button = "hy-btn hy-btn--sm min-h-12 md:min-h-8"
+const desk = "hy-btn hy-btn--sm min-h-12 md:min-h-8"
 
 /** A snooze offers three ways: 3 hours, tomorrow morning, or the owner's own words on one line.
  * Escape closes the choices and gives focus back to Snooze. */
 function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boolean; describedBy?: string }) {
   const { t } = useI18n()
+  const phone = useLayout() === "phone"
+  const button = phone ? `${kit.secondary} w-full` : desk
+  const chip = phone ? kit.chip : "hy-chip min-h-12 md:min-h-8"
   const actions = useActions()
   const [open, setOpen] = useState(false)
   const [other, setOther] = useState(false)
@@ -50,7 +55,7 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
   }
 
   return (
-    <span ref={root} className="relative inline-flex" onKeyDown={onKey}>
+    <span ref={root} className={`relative ${phone ? "flex" : "inline-flex"}`} onKeyDown={onKey}>
       <button
         type="button"
         id={`${menuId}-toggle`}
@@ -67,13 +72,13 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
       {open ? (
         <span className="jc-popover hy-stack gap-2">
           <span id={menuId} role="group" aria-label={t("snoozeFor")} className="hy-row gap-2">
-            <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "3h"))}>
+            <button type="button" className={chip} onClick={() => pick(command.snooze(id, "3h"))}>
               {t("snooze3h")}
             </button>
-            <button type="button" className="hy-chip min-h-12 md:min-h-8" onClick={() => pick(command.snooze(id, "tomorrow"))}>
+            <button type="button" className={chip} onClick={() => pick(command.snooze(id, "tomorrow"))}>
               {t("snoozeTomorrow")}
             </button>
-            <button type="button" className="hy-chip min-h-12 md:min-h-8" aria-pressed={other} onClick={() => setOther(!other)}>
+            <button type="button" className={chip} aria-pressed={other} onClick={() => setOther(!other)}>
               {t("snoozeOther")}
             </button>
           </span>
@@ -125,6 +130,7 @@ export function TaskActions(props: {
   const actions = useActions()
   const { t } = useI18n()
   const own = useId()
+  const phone = useLayout() === "phone"
   if (actions.lan) return null
   // A dead control is not drawn: until the route answers, the detail says so once in words.
   if (actions.waiting) return props.hint ? <Waiting feature="commands" handle={props.task.handle} id={own} /> : null
@@ -132,10 +138,12 @@ export function TaskActions(props: {
   const disabled = !actions.enabled || actions.busy
   const send = (text: string) => void actions.run(text)
   const id = props.task.id
-  const first = props.variant === "focus" ? `${button} hy-btn--primary` : button
+  // A phone draws the kit's full-width pills (src/phone/ui); a computer keeps the console's buttons.
+  const button = phone ? kit.secondary : desk
+  const first = props.variant === "focus" ? (phone ? kit.primary : `${desk} hy-btn--primary`) : button
   return (
     <div className="hy-stack gap-2">
-      <div className="hy-row gap-2">
+      <div className={phone ? "flex gap-2 [&>*]:flex-1" : "hy-row gap-2"}>
         {props.task.state === "proposed" ? (
           <>
             <button type="button" className={first} disabled={disabled} aria-describedby={hintId} onClick={() => send(command.accept(id))}>

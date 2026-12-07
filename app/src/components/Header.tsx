@@ -36,6 +36,8 @@ export function searchHint(): string {
  * title, then the date and John's state. `hideTitle` is for a pushed screen that brings its
  * own heading and a way back.
  */
+const owned = new Set<Place>(["today", "tasks"])
+
 export function Header(props: { place: Place; hideTitle: boolean }) {
   const { t, language, zone } = useI18n()
   const { me, today, needs, theme, setTheme, openPalette } = useApp()
@@ -163,7 +165,8 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
         )}
         {tools}
       </div>
-      {props.hideTitle || bar ? null : (
+      {/* A phone page brings its own large title (src/phone Page); the bar only takes it on scroll. */}
+      {props.hideTitle || bar || (phone && owned.has(props.place)) ? null : (
         <>
           <h1 className={props.place === "today" ? "jc-display" : "hy-display-sm"}>{title}</h1>
           {phone && props.place !== "today" ? null : meta}

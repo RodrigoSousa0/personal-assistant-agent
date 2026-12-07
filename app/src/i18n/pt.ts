@@ -357,6 +357,7 @@ export const pt: Strings = {
   chatWelcome: "Pergunte ao John sobre o seu dia",
   nextUp: "A seguir",
   showAll: "Ver tudo",
+  tasksOpen: "{n} em aberto",
   glanceEmpty: "Nada marcado para hoje.",
   now: "Agora",
   markCalendar: "Calendário",

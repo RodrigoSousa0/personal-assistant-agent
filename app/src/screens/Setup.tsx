@@ -30,7 +30,9 @@ import { useResource } from "@/api/useResource"
 import { Badge, DataView, PageTitle, Text } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
+import { useLayout } from "@/lib/layout"
 import { hrefFor, useRoute } from "@/lib/route"
+import { card, muted, strong, Tile } from "@/phone/ui"
 import { BrowserSetup } from "./setup/Browser"
 import { GoogleSetup, TelegramSetup, WhatsAppChats, WhatsAppPair } from "./setup/Connect"
 import { KeysSetup, McpSetup } from "./setup/Keys"
@@ -330,7 +332,26 @@ export function SetupBanner() {
   const [dismissed, setDismissed] = useState(bannerHidden)
   const resource = useResource<Onboarding>(loopback && !dismissed ? "/setup/onboarding" : null)
   const left = essentialsLeft(resource.data, useApp().me.data?.mode)
+  const phone = useLayout() === "phone"
   if (!loopback || dismissed || left === 0) return null
+  const hide = () => {
+    bannerHidden = true
+    setDismissed(true)
+  }
+  // A phone: KokonutUI's inline alert, a quiet card row rather than a tinted band.
+  if (phone)
+    return (
+      <aside className={`${card} flex items-center gap-3 py-2.5 pr-1.5 pl-3`} aria-label={t("setupBannerLabel")} data-testid="setup-banner">
+        <Tile icon={Wrench} tone="warning" />
+        <a href={setupHref()} className="min-w-0 flex-1">
+          <span className={`block text-[14px] font-medium ${strong}`}>{t("setupBannerGo")}</span>
+          <span className={`block text-[13px] ${muted}`}>{t(left === 1 ? "setupBannerOne" : "setupBanner", { n: left })}</span>
+        </a>
+        <button type="button" className={`grid size-11 shrink-0 place-items-center rounded-full ${muted} hover:bg-zinc-100 dark:hover:bg-white/[0.06]`} aria-label={t("setupBannerHide")} onClick={hide}>
+          <X aria-hidden="true" className="size-4" />
+        </button>
+      </aside>
+    )
   return (
     <aside className="hy-banner hy-banner--warning items-center" aria-label={t("setupBannerLabel")} data-testid="setup-banner">
       <Wrench aria-hidden="true" />
@@ -344,10 +365,7 @@ export function SetupBanner() {
         type="button"
         className="hy-btn hy-btn--ghost hy-btn--icon size-11 shrink-0 md:size-9"
         aria-label={t("setupBannerHide")}
-        onClick={() => {
-          bannerHidden = true
-          setDismissed(true)
-        }}
+        onClick={hide}
       >
         <X aria-hidden="true" />
       </button>
