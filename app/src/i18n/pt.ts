@@ -355,6 +355,8 @@ export const pt: Strings = {
   groupApp: "Esta app",
   preparedNote: "Nota do John",
   chatWelcome: "Pergunte ao John sobre o seu dia",
+  nextUp: "A seguir",
+  showAll: "Ver tudo",
   glanceEmpty: "Nada marcado para hoje.",
   now: "Agora",
   markCalendar: "Calendário",

@@ -1,5 +1,6 @@
 import { CircleAlert, Laptop, Monitor, RefreshCw, Send, TriangleAlert, X, type LucideIcon } from "lucide-react"
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { motion } from "motion/react"
+import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 import type { ApiError } from "@/api/client"
 import type { Interface } from "@/api/types"
 import type { Resource } from "@/api/useResource"
@@ -102,6 +103,7 @@ export function SegmentedControl<V extends string>(props: {
   onChange: (value: V) => void
   className?: string
 }) {
+  const pill = useId()
   return (
     <div
       className={`jc-seg ${props.className ?? ""}`}
@@ -111,10 +113,13 @@ export function SegmentedControl<V extends string>(props: {
     >
       {props.options.map((option) => {
         const Icon = option.icon
+        const on = props.value === option.value
         return (
-          <button key={option.value} type="button" aria-pressed={props.value === option.value} onClick={() => props.onChange(option.value)}>
+          <button key={option.value} type="button" aria-pressed={on} onClick={() => props.onChange(option.value)}>
+            {/* KokonutUI Smooth Tab: one pill that slides to the picked option, so the eye follows the change. */}
+            {on ? <motion.span layoutId={pill} className="jc-seg__pill" aria-hidden="true" transition={{ type: "spring", stiffness: 420, damping: 38 }} /> : null}
             {Icon ? <Icon aria-hidden="true" /> : null}
-            {option.label}
+            <span className="relative">{option.label}</span>
           </button>
         )
       })}

@@ -1,10 +1,10 @@
 /*
  * APP-7, the agent console. Hyaline stays the token source; this file re-tunes its tokens for a dense
- * desktop workspace (graphite with a slight teal bias, dark first) and improves its components in the
+ * desktop workspace (neutral graphite, dark first) and improves its components in the
  * `components` layer, so every screen inherits the new look without a second design system.
  *
- * The one rule kept from APP-6: Lagoon marks the next action, the selected item and focus, nothing
- * else. Waiting on the owner is amber, broken is red, prepared or informative is blue, done is green.
+ * The one rule kept from APP-6: the accent (ink-on-ink, no hue: a bright accent read as decoration)
+ * marks the next action, the selected item and focus, nothing else. Waiting on the owner is amber, broken is red, prepared or informative is blue, done is green.
  *
  * APP-9 design rules, inherited by every screen: type scale 16 body, 14 secondary, 12 meta (never
  * smaller, no half sizes), 20 and 26 for titles. Three radii: 6 controls, 10 cards, 999 chips.
@@ -16,50 +16,50 @@
   :root,
   [data-theme="dusk"] {
     color-scheme: dark;
-    --field-base: #0b0e0f;
-    --field-deep: #0b0e0f;
-    --canvas: #0b0e0f;
-    --surface: #111516;
-    --surface-raised: #151a1b;
-    --surface-overlay: #171c1e;
-    --glass-1: #111516;
-    --glass-2: #151a1b;
-    --glass-3: rgb(23 28 30 / 98%);
+    --field-base: #0c0c0d;
+    --field-deep: #0c0c0d;
+    --canvas: #0c0c0d;
+    --surface: #141415;
+    --surface-raised: #18181a;
+    --surface-overlay: #1c1c1e;
+    --glass-1: #141415;
+    --glass-2: #18181a;
+    --glass-3: rgb(28 28 30 / 98%);
     --glass-control: rgb(255 255 255 / 5%);
     --glass-control-hover: rgb(255 255 255 / 9%);
     --glass-rim: rgb(255 255 255 / 7%);
     --glass-edge: rgb(0 0 0 / 40%);
-    --scrim: rgb(3 6 7 / 64%);
-    --ink: #e8eeee;
-    --ink-muted: #96a3a4;
-    --ink-disabled: #5a6566;
+    --scrim: rgb(4 4 5 / 64%);
+    --ink: #ededee;
+    --ink-muted: #9b9ba1;
+    --ink-disabled: #5d5d63;
     --line: rgb(255 255 255 / 7%);
     --line-strong: rgb(255 255 255 / 40%);
-    --focus: #5fe0d0;
-    --positive: #4fd6a0;
-    --warning: #f5b94a;
-    --danger: #ff7b7b;
-    --info: #86b4ff;
-    --accent: #5fe0d0;
-    --on-accent: #03211e;
-    --accent-text: #8cebdf;
-    --accent-soft: rgb(95 224 208 / 13%);
+    --focus: #8fa9c7;
+    --positive: #6bbf94;
+    --warning: #d8a656;
+    --danger: #e07a76;
+    --info: #8aa8d6;
+    --accent: #ededee;
+    --on-accent: #111113;
+    --accent-text: #ededee;
+    --accent-soft: rgb(255 255 255 / 8%);
     --shadow-rim: none;
     --shadow-float: none;
     --shadow-overlay: 0 1px 0 rgb(255 255 255 / 4%) inset, 0 24px 48px -16px rgb(0 0 0 / 70%), 0 2px 8px rgb(0 0 0 / 40%);
     --jc-raise: 0 1px 0 rgb(255 255 255 / 4%) inset, 0 10px 30px -14px rgb(0 0 0 / 70%);
     --jc-hover: rgb(255 255 255 / 3.5%);
-    --jc-select: rgb(95 224 208 / 9%);
-    --jc-stripe-held: #5fe0d0;
-    --jc-thread-on: #96a3a4;
+    --jc-select: rgb(255 255 255 / 6%);
+    --jc-stripe-held: #9b9ba1;
+    --jc-thread-on: #9b9ba1;
     --jc-thread-off: rgb(255 255 255 / 24%);
   }
 
   [data-theme="day"] {
     color-scheme: light;
-    --field-base: #f6f7f7;
-    --field-deep: #f6f7f7;
-    --canvas: #f6f7f7;
+    --field-base: #f5f5f6;
+    --field-deep: #f5f5f6;
+    --canvas: #f5f5f6;
     --surface: #ffffff;
     --surface-raised: #fbfcfc;
     --surface-overlay: #ffffff;
@@ -68,28 +68,28 @@
     --glass-3: rgb(255 255 255 / 99%);
     --glass-control: rgb(13 30 32 / 4%);
     --glass-control-hover: rgb(13 30 32 / 8%);
-    --glass-rim: #e3e8e8;
+    --glass-rim: #e4e4e7;
     --glass-edge: rgb(0 0 0 / 3%);
     --scrim: rgb(13 22 24 / 32%);
-    --ink: #0d1415;
-    --ink-muted: #4d5a5b;
+    --ink: #18181b;
+    --ink-muted: #56565e;
     --ink-disabled: #8b9697;
-    --line: #e3e8e8;
+    --line: #e4e4e7;
     --line-strong: rgb(13 20 21 / 45%);
-    --focus: #0b6b63;
+    --focus: #3d5f86;
     --positive: #0a6b4a;
     --warning: #8a5a00;
     --danger: #b42318;
     --info: #1d4fd1;
-    --accent: #0b6b63;
+    --accent: #18181b;
     --on-accent: #ffffff;
-    --accent-text: #095c55;
-    --accent-soft: rgb(11 107 99 / 10%);
+    --accent-text: #18181b;
+    --accent-soft: rgb(24 24 27 / 6%);
     --shadow-overlay: 0 24px 48px -18px rgb(13 30 32 / 18%), 0 2px 8px rgb(13 30 32 / 6%);
     --jc-raise: 0 10px 30px -16px rgb(13 30 32 / 22%), 0 1px 2px rgb(13 30 32 / 5%);
     --jc-hover: rgb(13 30 32 / 3%);
-    --jc-select: rgb(11 107 99 / 7%);
-    --jc-stripe-held: #0b6b63;
+    --jc-select: rgb(24 24 27 / 5%);
+    --jc-stripe-held: #52525b;
     --jc-thread-on: #4d5a5b;
     --jc-thread-off: rgb(13 20 21 / 34%);
   }
@@ -1638,9 +1638,23 @@
     color: var(--ink);
   }
 
+  .jc-seg > button {
+    position: relative;
+  }
+
+  .jc-seg > button svg {
+    position: relative;
+  }
+
   .jc-seg > button[aria-pressed="true"] {
-    background: var(--surface-overlay);
     color: var(--ink);
+  }
+
+  .jc-seg__pill {
+    position: absolute;
+    inset: 0;
+    border-radius: 6px;
+    background: var(--surface-overlay);
     box-shadow:
       0 0 0 1px var(--line),
       0 1px 2px rgb(0 0 0 / 20%);
@@ -2578,7 +2592,7 @@
   /* In day, raised (#fbfcfc) on the field (#f6f7f7) is too close to see on a phone's small,
      bright screen: white cells on a slightly deeper field, as native grouped lists do. */
   [data-theme="day"] [data-layout="phone"] {
-    --canvas: #eef0f0;
+    --canvas: #f2f2f4;
     --jc-cell: #ffffff;
   }
 
@@ -2642,13 +2656,14 @@
     background: none;
   }
 
-  /* Grouped cell lists: the section's heading sits on the field and its rows share one raised
-     surface with hairlines between them, instead of a bordered card holding bordered rows. */
+  /* A phone's sections are KokonutUI trays: a quiet frame one step off the field, its heading in
+     the frame's strip, and the rows on one card inside with hairlines between them. */
   [data-layout="phone"] .john-panel {
     overflow: visible;
-    border: 0;
-    border-radius: 0;
-    background: none;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--glass-control);
     box-shadow: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -2673,23 +2688,31 @@
   }
 
   [data-layout="phone"] .john-panel > .jc-panel-head {
-    padding: 4px 4px 8px;
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 0;
+  }
+
+  [data-layout="phone"] .john-panel > .jc-panel-head .john-section-title {
+    color: var(--ink);
   }
 
   [data-layout="phone"] .john-panel > :not(.jc-panel-head) {
     background: var(--jc-cell);
+    border-inline: 1px solid var(--line);
   }
 
   [data-layout="phone"] .john-panel > :first-child:not(.jc-panel-head),
   [data-layout="phone"] .john-panel > .jc-panel-head + * {
-    border-top: 0;
-    border-start-start-radius: 10px;
-    border-start-end-radius: 10px;
+    border-top: 1px solid var(--line);
+    border-start-start-radius: 6px;
+    border-start-end-radius: 6px;
   }
 
   [data-layout="phone"] .john-panel > :last-child:not(.jc-panel-head) {
-    border-end-start-radius: 10px;
-    border-end-end-radius: 10px;
+    border-bottom: 1px solid var(--line);
+    border-end-start-radius: 6px;
+    border-end-end-radius: 6px;
   }
 
   [data-layout="phone"] .john-panel > .hy-list > .hy-list__row:first-child {
@@ -2871,10 +2894,10 @@
   /* Coming up: a time that hangs in its own column, the thing beside it (a schedule, not a feed). */
   .jc-agenda {
     display: flex;
-    align-items: baseline;
-    gap: 14px;
-    min-height: 56px;
-    padding: 10px 16px;
+    align-items: center;
+    gap: 12px;
+    min-height: 60px;
+    padding: 8px 12px;
     border-bottom: 1px solid var(--line);
   }
 
@@ -2882,10 +2905,17 @@
     border-bottom: 0;
   }
 
+  /* KokonutUI's date tile, holding a time: the column a glance runs down. */
   .jc-agenda__time {
     flex: none;
-    width: 3.2em;
-    font: 600 16px/1.35 var(--font-text);
+    display: grid;
+    place-items: center;
+    width: 52px;
+    height: 40px;
+    border-radius: 6px;
+    background: var(--glass-control);
+    border: 1px solid var(--line);
+    font: 600 14px/1 var(--font-text);
     color: var(--ink);
   }
 
@@ -3042,6 +3072,273 @@
     align-items: center;
     cursor: pointer;
     text-decoration: underline;
+  }
+
+  /* ------------------------------------------------- phone: Today, KokonutUI patterns */
+  .jc-cells__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .jc-cells__action {
+    min-height: 44px;
+    padding: 0 4px;
+    border: 0;
+    background: none;
+    font: 500 14px/1 var(--font-text);
+    color: var(--ink-muted);
+    cursor: pointer;
+  }
+
+  .jc-cells__action:hover {
+    color: var(--ink);
+  }
+
+  /* The notification stack: stacked, every card shares one grid cell and the springs offset them. */
+  .jc-stack {
+    display: grid;
+    gap: 8px;
+  }
+
+  .jc-stack[data-stacked] {
+    cursor: pointer;
+  }
+
+  .jc-stack[data-stacked] > .jc-stack__card {
+    grid-area: 1 / 1;
+  }
+
+  .jc-stack__card {
+    position: relative;
+    transform-origin: top center;
+    border-radius: 10px;
+    background: var(--jc-cell, var(--surface-raised));
+    border: 1px solid var(--line);
+    box-shadow: 0 1px 0 rgb(255 255 255 / 4%) inset;
+    overflow: hidden;
+  }
+
+  .jc-stack[data-stacked] > .jc-stack__card {
+    box-shadow:
+      0 1px 0 rgb(255 255 255 / 4%) inset,
+      0 8px 20px -12px rgb(0 0 0 / 60%);
+  }
+
+  .jc-stack__card > .hy-list__row {
+    border-bottom: 0;
+  }
+
+  /* The schedule tray: an outer frame one step off the field, a strip, then the card. */
+  .jc-tray {
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--glass-control);
+    border: 1px solid var(--line);
+  }
+
+  .jc-tray__strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 36px;
+    padding: 0 10px;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  .jc-tray__strip h2 {
+    font: 600 14px/1 var(--font-text);
+    color: var(--ink);
+  }
+
+  .jc-tray__card {
+    border-radius: 6px;
+    background: var(--jc-cell, var(--surface-raised));
+    border: 1px solid var(--line);
+    overflow: hidden;
+  }
+
+  .jc-chip {
+    flex: none;
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    font: 500 12px/1 var(--font-text);
+    color: var(--ink);
+  }
+
+  /* Metric cards: two to a row, the number large and the label under it. */
+  .jc-metrics {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .jc-metric {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-height: 104px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--jc-cell, var(--surface-raised));
+    border: 1px solid var(--line);
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  .jc-metric:active {
+    background: color-mix(in srgb, var(--jc-cell, var(--surface-raised)) 88%, var(--ink));
+  }
+
+  .jc-metric__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--ink-muted);
+  }
+
+  .jc-metric__top > svg:first-child {
+    width: 16px;
+    height: 16px;
+  }
+
+  .jc-metric[data-tone="danger"] .jc-metric__top > svg:first-child {
+    color: var(--danger);
+  }
+
+  .jc-metric[data-tone="warning"] .jc-metric__top > svg:first-child {
+    color: var(--warning);
+  }
+
+  .jc-metric__n {
+    margin-top: auto;
+    font: 600 28px/1.1 var(--font-text);
+    letter-spacing: -0.01em;
+  }
+
+  .jc-metric__label {
+    font-size: 14px;
+    color: var(--ink-muted);
+  }
+
+  /* ------------------------------------------------- phone: boarding pass (KokonutUI) */
+  .jc-pass {
+    --stub: 52px;
+    display: flex;
+    flex-direction: column;
+    border-radius: 10px;
+    background: var(--surface-overlay);
+    border: 1px solid var(--line);
+    /* Two notches where the stub tears off. */
+    -webkit-mask:
+      radial-gradient(circle 9px at 0 calc(100% - var(--stub)), transparent 98%, #000) left / 51% 100% no-repeat,
+      radial-gradient(circle 9px at 100% calc(100% - var(--stub)), transparent 98%, #000) right / 51% 100% no-repeat;
+    mask:
+      radial-gradient(circle 9px at 0 calc(100% - var(--stub)), transparent 98%, #000) left / 51% 100% no-repeat,
+      radial-gradient(circle 9px at 100% calc(100% - var(--stub)), transparent 98%, #000) right / 51% 100% no-repeat;
+  }
+
+  .jc-pass__main {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px 12px;
+  }
+
+  .jc-pass__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font: 500 14px/1.3 var(--font-text);
+    color: var(--ink);
+  }
+
+  .jc-pass__plane {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--ink);
+    color: var(--canvas);
+  }
+
+  .jc-pass__plane svg {
+    width: 13px;
+    height: 13px;
+    transform: rotate(45deg);
+  }
+
+  .jc-pass__route {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+  }
+
+  .jc-pass__code {
+    font: 600 30px/1.05 var(--font-text);
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+
+  .jc-pass__line {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 30px;
+    color: var(--ink-muted);
+  }
+
+  .jc-pass__dash {
+    flex: 1;
+    border-top: 1px dashed var(--line-strong);
+    opacity: 0.6;
+  }
+
+  .jc-pass__mid {
+    width: 14px;
+    height: 14px;
+    transform: rotate(45deg);
+  }
+
+  .jc-pass__time {
+    margin-top: 4px;
+    font: 600 14px/1.3 var(--font-text);
+    color: var(--ink);
+  }
+
+  /* On a phone the next step spans the card: what John prepared needs the width, not an indent. */
+  [data-layout="phone"] .jc-next > svg {
+    display: none;
+  }
+
+  [data-layout="phone"] .jc-next {
+    grid-template-columns: 0 minmax(0, 1fr);
+    column-gap: 0;
+  }
+
+  [data-layout="phone"] .jc-next > * {
+    grid-column: 1 / -1;
+  }
+
+  .jc-pass__stub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: var(--stub);
+    padding: 0 16px;
+    border-top: 2px dashed var(--line);
+  }
+
+  .jc-pass__price {
+    font: 600 18px/1 var(--font-text);
+    color: var(--ink);
   }
 
   /* ------------------------------------------------- reduced motion */

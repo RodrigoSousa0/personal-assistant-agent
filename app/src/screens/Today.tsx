@@ -1,4 +1,5 @@
 import { ChevronRight, Clock, Eye, Lightbulb, ShieldCheck, ShieldQuestion, TriangleAlert, type LucideIcon } from "lucide-react"
+import { motion } from "motion/react"
 import { useEffect, useState, type ReactNode } from "react"
 import type { Task, TodayItem } from "@/api/types"
 import { OpenApproval } from "@/components/ApprovalCard"
@@ -9,7 +10,7 @@ import { Waiting } from "@/components/Waiting"
 import { AnswerBy, DataView, FollowThrough, PartialNote, SectionTitle, Text } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
-import { formatDue, formatTime } from "@/lib/format"
+import { formatDay, formatDue, formatTime } from "@/lib/format"
 import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
@@ -97,11 +98,11 @@ function SourceLine({ name }: { name: string | null }) {
  * decision in the focus card (on a phone an approval opens in its sheet); the row never carries a
  * second set of Yes/No buttons. A source to fix is a link to Sources.
  */
-function NeedRow({ need, onOpen }: { need: NeedItem; onOpen: () => void }) {
+function NeedRow({ need, onOpen, as: Tag = "li" }: { need: NeedItem; onOpen: () => void; as?: "li" | "div" }) {
   const { t } = useI18n()
   if (need.kind === "source") {
     return (
-      <li className="hy-list__row john-row jc-stripe items-center gap-3" data-stripe="source" data-testid="need-source">
+      <Tag className="hy-list__row john-row jc-stripe items-center gap-3" data-stripe="source" data-testid="need-source">
         <span className="hy-list__icon hy-list__icon--danger" aria-hidden="true">
           <Eye />
         </span>
@@ -112,13 +113,13 @@ function NeedRow({ need, onOpen }: { need: NeedItem; onOpen: () => void }) {
           <p className="hy-meta">{t("blindSpot")}</p>
         </div>
         {opens}
-      </li>
+      </Tag>
     )
   }
   const Icon = need.kind === "approval" ? ShieldCheck : need.kind === "held" ? ShieldQuestion : Lightbulb
   const title = need.kind === "approval" ? need.approval.preview : need.kind === "held" ? need.item.preview.map((p) => p.text).join("") : need.task.title
   return (
-    <li
+    <Tag
       className="hy-list__row john-row jc-stripe items-center gap-3"
       data-stripe={need.kind === "proposal" ? "suggestion" : "approval"}
       data-testid={`need-${need.kind}`}
@@ -141,19 +142,64 @@ function NeedRow({ need, onOpen }: { need: NeedItem; onOpen: () => void }) {
         </p>
       </div>
       {opens}
-    </li>
+    </Tag>
   )
 }
 
-/** A phone's group of cells (Hyaline CellList): a quiet heading on the field, rows on one surface. */
-function Cells(props: { id: string; title: string; count?: number; children: ReactNode }) {
+const PEEK = 10
+
+/**
+ * KokonutUI's notification stack, for a phone's "Needs you": the first need in front, two more
+ * peeking behind it. A tap on the stack, or "Show all", fans them out into a list; the cards behind
+ * are inert while stacked, so a screen reader and the keyboard meet one card and the button.
+ */
+function NeedStack(props: { needs: NeedItem[]; count: number; onOpen: (need: NeedItem) => void; children?: ReactNode }) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const stacked = !open && props.needs.length > 1
+  const behind = Math.min(props.needs.length - 1, 2)
   return (
-    <section className="jc-cells" aria-labelledby={props.id}>
-      <h2 className="jc-cells__title" id={props.id}>
-        {props.title}
-        {props.count ? <span className="john-count">{props.count}</span> : null}
-      </h2>
-      <div className="hy-glass hy-glass--card hy-cells">{props.children}</div>
+    <section className="jc-cells" aria-labelledby="needs-title">
+      <div className="jc-cells__head">
+        <h2 className="jc-cells__title" id="needs-title">
+          {t("needsYou")}
+          {props.count ? <span className="john-count">{props.count}</span> : null}
+        </h2>
+        {props.needs.length > 1 ? (
+          <button type="button" className="jc-cells__action" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? t("showLess") : t("showAll")}
+          </button>
+        ) : null}
+      </div>
+      <ul
+        className="jc-stack"
+        data-stacked={stacked ? "true" : undefined}
+        style={stacked ? { paddingBottom: behind * PEEK } : undefined}
+        // A tap on the peeking edge (the cards there are inert, so it lands here) fans the stack out.
+        onClick={(event) => {
+          if (stacked && event.target === event.currentTarget) setOpen(true)
+        }}
+      >
+        {props.needs.map((need, depth) => {
+          const hidden = stacked && depth > 0
+          return (
+            <motion.li
+              key={need.key}
+              layout
+              className="jc-stack__card"
+              style={{ zIndex: props.needs.length - depth }}
+              initial={false}
+              animate={{ y: stacked ? depth * PEEK : 0, scale: stacked ? 1 - depth * 0.05 : 1, opacity: stacked && depth > 2 ? 0 : 1 }}
+              transition={{ type: "spring", stiffness: 420, damping: 38 }}
+              aria-hidden={hidden || undefined}
+              inert={hidden || undefined}
+            >
+              <NeedRow need={need} onOpen={() => props.onOpen(need)} as="div" />
+            </motion.li>
+          )
+        })}
+      </ul>
+      {props.children}
     </section>
   )
 }
@@ -167,26 +213,34 @@ function ComingUp({ marks, now, date }: { marks: ReturnType<typeof dayMarks>; no
   // What is past drops off only when the day shown is today in the owner's zone (en-CA reads YYYY-MM-DD).
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(now) === date.slice(0, 10)
   const next = marks.filter((m) => !today || m.at.getTime() >= now).slice(0, 3)
+  // KokonutUI's schedule tray: a quiet frame whose strip names the day, the agenda on a card inside.
   return (
-    <Cells id="coming-title" title={t("comingUp")}>
-      {next.length === 0 ? (
-        <p className="hy-secondary px-4 py-4 text-ink-muted">{t("nothingLater")}</p>
-      ) : (
-        <ul className="hy-list" data-testid="coming-up">
-          {next.map((mark) => (
-            <li key={mark.key} className="jc-agenda" data-kind={mark.kind}>
-              <span className="jc-agenda__time hy-num">{formatTime(mark.at.toISOString(), zone, language)}</span>
-              <span className="min-w-0 flex-1">
-                <span className="jc-agenda__what">
-                  <Text value={mark.label} />
+    <section className="jc-tray" aria-labelledby="coming-title">
+      <div className="jc-tray__strip">
+        <h2 id="coming-title">{t("comingUp")}</h2>
+        <span className="hy-num">{formatDay(date, zone, language)}</span>
+      </div>
+      <div className="jc-tray__card">
+        {next.length === 0 ? (
+          <p className="hy-secondary px-4 py-4 text-ink-muted">{t("nothingLater")}</p>
+        ) : (
+          <ul className="hy-list" data-testid="coming-up">
+            {next.map((mark, i) => (
+              <li key={mark.key} className="jc-agenda" data-kind={mark.kind}>
+                <span className="jc-agenda__time hy-num">{formatTime(mark.at.toISOString(), zone, language)}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="jc-agenda__what">
+                    <Text value={mark.label} />
+                  </span>
+                  <span className="hy-meta">{t(markKeys[mark.kind])}</span>
                 </span>
-                <span className="hy-meta">{t(markKeys[mark.kind])}</span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Cells>
+                {i === 0 && today ? <span className="jc-chip">{t("nextUp")}</span> : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
   )
 }
 
@@ -199,22 +253,25 @@ function Watching(props: { overdue: number; due: number; stale: number }) {
     { key: "stale", n: props.stale, label: t("goneQuiet"), icon: Eye, tone: undefined },
   ].filter((row) => row.n > 0)
   if (rows.length === 0) return null
+  // KokonutUI's metric cards: the number is what a glance reads, the label says what it counts.
   return (
-    <Cells id="watching-title" title={t("watching")}>
-      {rows.map(({ key, n, label, icon: Icon, tone }) => (
-        <a key={key} href={hrefFor("tasks")} className="hy-cellrow" data-tone={tone} data-testid={`watch-${key}`}>
-          <span className="hy-cellrow__icon jc-cell-icon" aria-hidden="true">
-            <Icon />
-          </span>
-          <span className="hy-cellrow__text">
-            {label}
-            <span className="hy-meta">{t("inTasks")}</span>
-          </span>
-          <span className="jc-cell-count hy-num">{n}</span>
-          {opens}
-        </a>
-      ))}
-    </Cells>
+    <section className="jc-cells" aria-labelledby="watching-title">
+      <h2 className="jc-cells__title" id="watching-title">
+        {t("watching")}
+      </h2>
+      <div className="jc-metrics">
+        {rows.map(({ key, n, label, icon: Icon, tone }) => (
+          <a key={key} href={hrefFor("tasks")} className="jc-metric" data-tone={tone} data-testid={`watch-${key}`}>
+            <span className="jc-metric__top">
+              <Icon aria-hidden="true" />
+              {opens}
+            </span>
+            <span className="jc-metric__n hy-num">{n}</span>
+            <span className="jc-metric__label">{label}</span>
+          </a>
+        ))}
+      </div>
+    </section>
   )
 }
 
@@ -267,7 +324,6 @@ export function TodayScreen() {
   const inspector = useHasInspector()
   const [picked, setPicked] = useState<string | null>(null)
   const [sheet, setSheet] = useState<string | null>(null)
-  const [needsOpen, setNeedsOpen] = useState(false)
 
   const now = useNow(15_000, nextExpiry(inbox.data)).getTime()
   const needs = needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data), now)
@@ -396,29 +452,14 @@ export function TodayScreen() {
           }
           // A phone (Hyaline AssistantToday): the one thing first and largest, then three short
           // groups that end. Lists live in Tasks; asking John is the tab bar's centre action.
-          const shownRows = needsOpen ? rows : rows.slice(0, SHOWN)
           return (
             <>
               {partial}
               <FocusCard focus={focus} waiting={needs.length} onAnswer={setSheet} />
               {rows.length > 0 || lan ? (
-                <Cells id="needs-title" title={t("needsYou")} count={needs.length}>
-                  <ul className="hy-list">
-                    {shownRows.map((need) => (
-                      <NeedRow key={need.key} need={need} onOpen={() => openNeed(need)} />
-                    ))}
-                  </ul>
-                  {rows.length > SHOWN ? (
-                    <button type="button" className="hy-cellrow jc-cell-more" aria-expanded={needsOpen} onClick={() => setNeedsOpen(!needsOpen)}>
-                      {needsOpen ? t("showLess") : t("showMore", { n: rows.length - SHOWN })}
-                    </button>
-                  ) : null}
-                  {lan ? (
-                    <div className="px-4 py-3">
-                      <Waiting feature="lan" />
-                    </div>
-                  ) : null}
-                </Cells>
+                <NeedStack needs={rows} count={needs.length} onOpen={openNeed}>
+                  {lan ? <Waiting feature="lan" /> : null}
+                </NeedStack>
               ) : null}
               <ComingUp marks={dayMarks(data, tasks.data?.tasks ?? [], inbox.data, now)} now={now} date={data.date} />
               <Watching overdue={overdue.length} due={dueToday.length} stale={stale.length} />

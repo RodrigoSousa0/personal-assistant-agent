@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Bell } from "lucide-react"
+import { ArrowLeft, ArrowRight, Bell, Plane } from "lucide-react"
 import { useEffect, type CSSProperties } from "react"
 import type { Closure, FlightOption, TaskAction, TaskDetail as Detail, TaskTrail } from "@/api/types"
 import { useResource } from "@/api/useResource"
@@ -113,9 +113,81 @@ function ActionCard({ entry }: { entry: Action }) {
  * The typed flight options John read, cheapest first, as a list whose rows wrap on a phone. The
  * values are observed web data: shown as text, never as a link, and nothing here books anything.
  */
+/**
+ * A phone shows each option as a KokonutUI boarding pass: the route in large airport codes with the
+ * times under them, a torn edge, and a stub with the baggage and the price. Nothing here is a ticket:
+ * the line under the passes says nothing is booked.
+ */
+function FlightPass({ o }: { o: FlightOption }) {
+  const { t, language, zone } = useI18n()
+  const stops = o.stops === 0 ? t("flightDirect") : o.stops === 1 ? t("flightOneStop") : t("flightStops", { n: o.stops })
+  return (
+    <li className="jc-pass" data-testid="flight-option">
+      <div className="jc-pass__main">
+        <div className="jc-pass__head">
+          <span className="jc-pass__plane" aria-hidden="true">
+            <Plane />
+          </span>
+          <span className="min-w-0 flex-1 truncate">
+            <Text value={o.provider} />
+          </span>
+        </div>
+        <div className="jc-pass__route">
+          <div className="min-w-0">
+            <p className="jc-pass__code">{o.from}</p>
+            <p className="jc-pass__time hy-num">
+              <time dateTime={o.departure_at}>{formatTime(o.departure_at, zone, language)}</time>
+            </p>
+            <p className="hy-meta">{formatDay(o.departure_at, zone, language)}</p>
+          </div>
+          <div className="jc-pass__line" aria-hidden="true">
+            <span className="jc-pass__dash" />
+            <Plane className="jc-pass__mid" />
+            <span className="jc-pass__dash" />
+          </div>
+          <div className="min-w-0 text-right">
+            <p className="jc-pass__code">{o.to}</p>
+            <p className="jc-pass__time hy-num">
+              <time dateTime={o.arrival_at}>{formatTime(o.arrival_at, zone, language)}</time>
+            </p>
+            <p className="hy-meta">{formatDay(o.arrival_at, zone, language)}</p>
+          </div>
+        </div>
+        <p className="sr-only">
+          {o.from} {t("flightTo")} {o.to}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="hy-meta hy-num">
+            {formatDuration(o.duration_minutes)} · {stops}
+          </p>
+          {o.availability_uncertain ? <Badge tone="warning">{t("flightUncertain")}</Badge> : null}
+        </div>
+      </div>
+      <div className="jc-pass__stub">
+        <span className="hy-meta min-w-0 truncate">
+          <Text value={o.baggage} />
+        </span>
+        <span className="jc-pass__price hy-num">{formatMoney(o.price.minor, o.price.currency, language)}</span>
+      </div>
+    </li>
+  )
+}
+
 export function FlightOptions({ options }: { options: FlightOption[] }) {
   const { t, language, zone } = useI18n()
+  const phone = useLayout() === "phone"
   if (options.length === 0) return null
+  if (phone)
+    return (
+      <div className="hy-stack mt-2 gap-3" data-testid="flight-options">
+        <ul className="hy-stack gap-3" aria-label={t("flightOptions")}>
+          {options.map((o, n) => (
+            <FlightPass key={n} o={o} />
+          ))}
+        </ul>
+        <p className="hy-meta">{t("nothingBooked")}</p>
+      </div>
+    )
   return (
     <div className="hy-stack mt-2 gap-2" data-testid="flight-options">
       <ul className="divide-y divide-line" aria-label={t("flightOptions")}>

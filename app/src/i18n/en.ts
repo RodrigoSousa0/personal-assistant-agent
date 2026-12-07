@@ -366,6 +366,8 @@ export const en = {
   groupApp: "This app",
   preparedNote: "John's note",
   chatWelcome: "Ask John about your day",
+  nextUp: "Next",
+  showAll: "Show all",
   glanceEmpty: "Nothing is scheduled for today.",
   now: "Now",
   markCalendar: "Calendar",
