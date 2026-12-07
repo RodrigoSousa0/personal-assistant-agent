@@ -1,6 +1,6 @@
 import { Brain, ChevronRight, Ellipsis, GanttChart, List, MessageCircle, Network, Search } from "lucide-react"
 import { AnimatePresence, motion } from "motion/react"
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react"
 import type { Memory, MemoryDigest, MemoryFact, MemoryNote, MemorySource } from "@/api/types"
 import { command } from "@/api/harness"
 import { useResource } from "@/api/useResource"
@@ -38,7 +38,7 @@ function shortNote(text: string, max: number): string {
  * destructive button says what it forgets, Cancel has the focus (the safe default) and Escape is
  * Cancel. The note itself is the row's title right above, so the question never loses its subject.
  */
-function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel: () => void; disabled: boolean }) {
+function ForgetAsk(props: { note: string | null; onForget: (event: MouseEvent<HTMLButtonElement>) => void; onCancel: () => void; disabled: boolean }) {
   const { t } = useI18n()
   const phone = useLayout() === "phone"
   const cancel = useRef<HTMLButtonElement>(null)
@@ -69,7 +69,7 @@ function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel:
     )
   return (
     <div
-      className="hy-stack w-full gap-2 rounded-lg border border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--danger)_6%,var(--surface))] p-3"
+      className="hy-stack w-full gap-2 border border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--danger)_6%,var(--surface))] p-3"
       role="group"
       aria-label={ask}
       onKeyDown={onKey}
@@ -109,6 +109,18 @@ function NoteButtons({ note, labelled = false, onHeld }: { note: MemoryNote; lab
   const actions = useActions()
   const [asking, setAsking] = useState(false)
   const forgetRef = useRef<HTMLButtonElement>(null)
+  // A forgotten note's row leaves with the re-read, and the focus would fall to the page body: it
+  // lands on the row's list if that stays, else on the search field, which every view has.
+  const forgotten = useRef<{ list: HTMLElement | null } | null>(null)
+  useEffect(
+    () => () => {
+      if (forgotten.current === null || (document.activeElement !== null && document.activeElement !== document.body)) return
+      const list = forgotten.current.list
+      const target = list?.isConnected ? list : document.getElementById("memory-search")
+      target?.focus()
+    },
+    [],
+  )
   const disabled = !actions.enabled || actions.busy
   // A dead control is not drawn: while the route waits, the screen says so once.
   if (actions.lan || actions.waiting) return null
@@ -123,10 +135,12 @@ function NoteButtons({ note, labelled = false, onHeld }: { note: MemoryNote; lab
         note={note.text}
         disabled={disabled}
         onCancel={cancel}
-        onForget={() => {
-          setAsking(false)
+        onForget={(event) => {
+          const list = event.currentTarget.closest<HTMLElement>("[data-forget-focus]")
+          cancel()
           void actions.run(command.memoryForget(note.id)).then((a) => {
             if (a?.kind === "held") onHeld(a.confirmation_id)
+            else if (a?.kind === "command" && a.executed) forgotten.current = { list }
           })
         }}
       />
@@ -496,11 +510,13 @@ function Panel(props: { id: string; title: string; count?: number; hint?: string
     return (
       <Section title={props.title} count={props.count}>
         {props.hint ? <p className={`-mt-1 px-1 text-[14px] ${muted}`}>{props.hint}</p> : null}
-        <div className={`${card} [&>ul>li+li]:border-t [&>ul>li+li]:border-kit-border`}>{props.children}</div>
+        <div className={`${card} [&>ul>li+li]:border-t [&>ul>li+li]:border-kit-border`} tabIndex={-1} data-forget-focus="">
+          {props.children}
+        </div>
       </Section>
     )
   return (
-    <section className="hy-glass hy-glass--card john-panel" aria-labelledby={props.id}>
+    <section className="hy-glass hy-glass--card john-panel" aria-labelledby={props.id} tabIndex={-1} data-forget-focus="">
       <div className="jc-panel-head flex-wrap">
         <SectionTitle id={props.id} count={props.count}>
           {props.title}
@@ -601,8 +617,20 @@ const itemOf = (node: MapNode): Item | null =>
 function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data: Memory; linked: MapNode[]; onPick: (id: string) => void }) {
   const { t, zone } = useI18n()
   const day = useDay()
+  // A pick from this rail replaces the button that was pressed: the focus moves to what it opened,
+  // not to the page body.
+  const pane = useRef<HTMLElement>(null)
+  const moveFocus = useRef(false)
+  const pick = (id: string) => {
+    moveFocus.current = true
+    onPick(id)
+  }
+  useEffect(() => {
+    if (moveFocus.current && pane.current) pane.current.focus()
+    moveFocus.current = false
+  }, [node?.id])
   // Nothing picked yet: the panel is never empty, it shows the counts and the newest notes.
-  if (node === null) return <MemorySummary data={data} onPick={onPick} />
+  if (node === null) return <MemorySummary data={data} onPick={pick} />
   const found = itemOf(node)
   // A note acted on since the map was drawn: show its current state.
   const item: Item | null = found?.kind === "note" ? { kind: "note", note: data.notes.find((n) => n.id === found.note.id) ?? found.note } : found
@@ -619,7 +647,7 @@ function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data
             ? t("sumSkills")
             : null
   return (
-    <section className="jc-pane hy-stack gap-4 john-sheet-in" aria-label={node.label} data-testid="memory-node">
+    <section ref={pane} tabIndex={-1} className="jc-pane hy-stack gap-4 john-sheet-in" aria-label={node.label} data-testid="memory-node">
       <div className="hy-stack gap-2">
         {group ? <p className="john-subhead">{group}</p> : null}
         <p className="john-detail-title">
@@ -649,7 +677,7 @@ function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data
           <ul className="hy-stack gap-1" data-testid="node-links">
             {linked.map((n) => (
               <li key={n.id}>
-                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal md:min-h-9" onClick={() => onPick(n.id)}>
+                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal md:min-h-9" onClick={() => pick(n.id)}>
                   <span className="truncate">
                     <Text value={n.label} />
                   </span>

@@ -89,8 +89,9 @@ describe("requests", () => {
   })
 
   test("a question is never a `/` line", async () => {
-    mockApi()
-    await expect(ask("/done obl_x", "en")).rejects.toBeInstanceOf(ApiError)
+    const { calls } = mockApi()
+    await expect(ask("/done obl_x")).rejects.toBeInstanceOf(ApiError)
+    expect(calls).toHaveLength(0)
   })
 
   test("retries a question after a network failure or a 503, up to three times, with the same body", async () => {
@@ -104,9 +105,12 @@ describe("requests", () => {
         return ok({ schema: 1, kind: "question", turn_id: "turn_1", state: "queued", repeated: false, poll_after_ms: 1000 })
       },
     })
-    await expect(sendLine("What is on tomorrow?", "en")).resolves.toMatchObject({ kind: "question" })
+    await expect(sendLine("What is on tomorrow?")).resolves.toMatchObject({ kind: "question" })
     expect(calls).toHaveLength(4)
-    expect(new Set(calls.map((c) => (c.body as { client_id: string }).client_id)).size).toBe(1)
+    // No id given: the default makes one UUID, and every retry repeats it.
+    const id = (calls[0]?.body as { client_id: string }).client_id
+    expect(isUuidV4(id)).toBe(true)
+    for (const call of calls) expect(call.body).toEqual({ client_id: id, text: "What is on tomorrow?", language: "en" })
   })
 
   test("never retries a command line by itself, whatever fails", async () => {
@@ -117,20 +121,22 @@ describe("requests", () => {
       () => failure(503, "source_unavailable", "x"),
     ]) {
       const { calls } = mockApi({ "POST /chat/messages": failing })
-      await expect(sendLine("/done obl_x", "en")).rejects.toBeInstanceOf(ApiError)
+      await expect(sendLine("/done obl_x")).rejects.toBeInstanceOf(ApiError)
       expect(calls).toHaveLength(1)
+      expect(calls[0]?.body).toEqual({ client_id: expect.any(String), text: "/done obl_x", language: "en" })
     }
   })
 
   test("does not retry a refusal", async () => {
     const { calls } = mockApi({ "POST /chat/messages": failure(429, "rate_limited", "x", "hourly_cap") })
-    await expect(sendLine("hello", "en")).rejects.toMatchObject({ category: "rate_limited", reason: "hourly_cap" })
+    await expect(sendLine("hello")).rejects.toMatchObject({ category: "rate_limited", reason: "hourly_cap" })
     expect(calls).toHaveLength(1)
+    expect(isUuidV4((calls[0]?.body as { client_id: string }).client_id)).toBe(true)
   })
 
   test("an answer that is not a chat answer is a failure, not a success", async () => {
     mockApi({ "POST /chat/messages": ok({ schema: 1, something: "else" }) })
-    await expect(sendLine("hello", "en")).rejects.toMatchObject({ category: "source_unavailable" })
+    await expect(sendLine("hello")).rejects.toMatchObject({ category: "source_unavailable" })
   })
 
   test("history pages with before and limit", async () => {
