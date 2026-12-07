@@ -10,7 +10,7 @@
 @import "../../design/hyaline/project/tokens.css" layer(hyaline);
 @import "../../design/hyaline/project/components/bundle.css" layer(hyaline);
 
-/* Latin covers English and Portuguese (U+0000-00FF and common punctuation); other subsets are
+/* Latin covers English and Dutch (U+0000-00FF and common punctuation); other subsets are
    left out to keep the committed build small. */
 @import "@fontsource/geist-sans/latin-400.css";
 @import "@fontsource/geist-sans/latin-500.css";

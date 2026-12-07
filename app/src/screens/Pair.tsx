@@ -31,14 +31,12 @@ function problemKey(error: unknown): Key {
   return "pairWrongCode"
 }
 
-/** `/pair` on the phone: the pairing page, then the app on Today. There is no `/me` before pairing,
- * so the page speaks the browser's language. */
+/** `/pair` on the phone: the pairing page, then the app on Today. */
 export function PairRoute({ pair }: { pair: PairCode | null }) {
   const [paired, setPaired] = useState(false)
   if (paired) return <App />
-  const language = navigator.language.toLowerCase().startsWith("pt") ? "pt" : "en"
   return (
-    <I18nProvider language={language} zone={undefined}>
+    <I18nProvider zone={undefined}>
       <PairPage
         pair={pair}
         onPaired={() => {

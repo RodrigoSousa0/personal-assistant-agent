@@ -1,7 +1,7 @@
 import type { Task } from "@/api/types"
 import type { Language, T } from "@/i18n"
 
-const locale = (language: Language) => (language === "pt" ? "pt-PT" : "en-GB")
+const locale = (_language: Language) => "en-GB"
 
 function dateOnly(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value)

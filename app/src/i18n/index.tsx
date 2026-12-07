@@ -1,15 +1,13 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react"
 import { en, type Strings } from "./en"
-import { pt } from "./pt"
 
-export type Language = "en" | "pt"
+// The app speaks English only; the server may still store "pt" for its own replies.
+export type Language = "en"
 export type Key = keyof Strings
 export type T = (key: Key, params?: Record<string, string | number>) => string
 
-const tables: Record<Language, Strings> = { en, pt }
-
-export function makeT(language: Language): T {
-  const table = tables[language]
+export function makeT(_language: Language = "en"): T {
+  const table: Strings = en
   return (key, params) => {
     const text: string = table[key]
     if (!params) return text
@@ -28,13 +26,9 @@ interface I18n {
 
 const Context = createContext<I18n>({ language: "en", t: makeT("en"), zone: "Europe/Brussels" })
 
-/** The chrome follows `/me.language` (English when null); server text is shown as it comes. */
-export function I18nProvider(props: {
-  language: Language | null | undefined
-  zone: string | undefined
-  children: ReactNode
-}) {
-  const language: Language = props.language === "pt" ? "pt" : "en"
+/** The chrome is English; server text is shown as it comes. */
+export function I18nProvider(props: { zone: string | undefined; children: ReactNode }) {
+  const language: Language = "en"
   const zone = props.zone ?? "Europe/Brussels"
   const value = useMemo(() => ({ language, t: makeT(language), zone }), [language, zone])
   return <Context.Provider value={value}>{props.children}</Context.Provider>

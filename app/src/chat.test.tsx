@@ -216,12 +216,10 @@ describe("polling", () => {
   })
 })
 
-describe("the activity line in Portuguese", () => {
+describe("the activity line", () => {
   test("is written in the app's language", async () => {
-    // The line is a pure function of the fields, so both languages are checked on it directly.
     const { activityLine } = await import("@/screens/Chat")
     const { makeT } = await import("@/i18n")
-    expect(activityLine(makeT("pt"), turnQueued.activity!)).toBe("A ler o teu calendário · 2 de 8 passos · 4 s")
     expect(activityLine(makeT("en"), { ...turnQueued.activity!, stage: "waiting", seconds: null, calls_used: null })).toBe(
       "Waiting for an earlier question",
     )
@@ -271,21 +269,6 @@ describe("chat refusals", () => {
     expect(screen.queryAllByTestId("turn")).toHaveLength(0)
     // The text stays in the box so the owner can change it.
     expect(box()).toHaveValue("A question")
-  })
-
-  test("the same refusals are written in Portuguese", async () => {
-    const r = refusals.queue_full!
-    mockApi({
-      ...withFeatures(["chat"], { language: "pt" }),
-      ...EMPTY,
-      "POST /chat/messages": failure(r.status, r.category, "x", r.reason),
-    })
-    renderApp("#/chat")
-    const field = await screen.findByRole("textbox", { name: "Mensagem para o John" })
-    await waitFor(() => expect(field).toBeEnabled())
-    fireEvent.change(field, { target: { value: "Uma pergunta" } })
-    fireEvent.click(screen.getByRole("button", { name: "Enviar" }))
-    expect(await screen.findByText("Já há cinco perguntas à espera. Espera primeiro por uma resposta.")).toBeInTheDocument()
   })
 
   test("a 503 offers Retry, which sends the same client_id", async () => {

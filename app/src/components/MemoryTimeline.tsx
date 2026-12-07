@@ -110,7 +110,7 @@ export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Me
   const last = Math.max(now, ...stamps)
   const span = Math.max(last - first, 86_400_000)
   const x = (ms: number) => LEFT + ((Math.min(Math.max(ms, first), last) - first) / span) * (W - LEFT - RIGHT)
-  const fmt = new Intl.DateTimeFormat(language === "pt" ? "pt-PT" : "en-GB", { day: "numeric", month: "short", timeZone: zone })
+  const fmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: zone })
   const tickCount = narrow ? 3 : 5
   const ticks = Array.from({ length: tickCount }, (_, i) => first + (span * i) / (tickCount - 1))
   const height = TOP + rows.length * ROW + (lanes.length - 1) * GAP + 12

@@ -204,7 +204,7 @@ export function App({ bootstrap = none }: { bootstrap?: Promise<SessionStart> })
   return (
     // "Simpler look" also stills motion: transforms and layout jumps settle at once, as under the OS setting.
     <MotionConfig reducedMotion={appearance.solid ? "always" : "user"}>
-      <I18nProvider language={me.data?.language} zone={me.data?.zone}>
+      <I18nProvider zone={me.data?.zone}>
         <ErrorBoundary>
           {signedOut ? (
             <SignedOut />

@@ -10,7 +10,7 @@ const base = { installed: true, signed_in: true, https_enabled: true, name: "pc.
 
 function show() {
   render(
-    <I18nProvider language="en" zone="Europe/Brussels">
+    <I18nProvider zone="Europe/Brussels">
       <RemoteCard />
     </I18nProvider>,
   )

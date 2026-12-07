@@ -21,10 +21,9 @@ describe("dates in the owner's zone", () => {
     expect(formatDay("2026-07-14T22:30:00Z", zone, "en")).toBe("Wed 15 Jul")
   })
 
-  test("a date-only value never shifts a day, in English or Portuguese", () => {
+  test("a date-only value never shifts a day", () => {
     expect(formatDay("2026-12-24", zone, "en")).toBe("Thu 24 Dec")
     expect(formatDay("2026-12-24", "Pacific/Kiritimati", "en")).toBe("Thu 24 Dec")
-    expect(formatDay("2026-12-24", zone, "pt")).toContain("24/12")
     const t = makeT("en")
     expect(
       formatDue({ due: "2026-12-24", due_is: "by", due_uncertain: false }, zone, "en", t),

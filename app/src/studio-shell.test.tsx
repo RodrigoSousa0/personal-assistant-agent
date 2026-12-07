@@ -52,10 +52,6 @@ describe("shell and header", () => {
     const first = renderApp("#/today")
     expect(await screen.findByText("Good evening")).toBeInTheDocument()
     first.unmount()
-
-    mockApi({ "/me": ok({ ...me, language: "pt" }) })
-    renderApp("#/today")
-    expect(await screen.findByText("Boa noite")).toBeInTheDocument()
   })
 
   test("a morning in the zone says morning, even when the browser's own hour is another", async () => {

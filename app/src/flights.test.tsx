@@ -53,7 +53,6 @@ describe("flight options on the trip task", () => {
 describe("money and duration", () => {
   test("price comes from integer minor units in the currency's own scale", () => {
     expect(formatMoney(12999, "EUR", "en")).toBe("€129.99")
-    expect(formatMoney(9600, "EUR", "pt").replace(/\s/g, " ")).toBe("96,00 €")
     expect(formatMoney(5, "GBP", "en")).toBe("£0.05")
     // A currency without minor units is not divided by 100.
     expect(formatMoney(1500, "JPY", "en")).toMatch(/1,500$/)

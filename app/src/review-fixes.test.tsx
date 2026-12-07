@@ -195,11 +195,6 @@ describe("untrusted inline text is isolated for bidirectional text", () => {
     expect(within(card).getByText("Unknown source")).toBeInTheDocument()
     expect(within(card).getByText("mystery").tagName).toBe("BDI")
   })
-
-  test("the Portuguese label exists too", async () => {
-    const { pt } = await import("@/i18n/pt")
-    expect(pt.originUnknown).toBe("Origem desconhecida")
-  })
 })
 
 describe("lookups keyed by a server string find only the table's own keys", () => {

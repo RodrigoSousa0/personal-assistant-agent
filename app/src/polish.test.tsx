@@ -99,7 +99,7 @@ describe("plain words and the phone", () => {
   test("the memory timeline fits a phone and fades notes by their last use", () => {
     const now = new Date("2026-11-24T08:00:00Z").getTime()
     const { container } = render(
-      <I18nProvider language="en" zone="Europe/Brussels">
+      <I18nProvider zone="Europe/Brussels">
         <MemoryTimeline data={memory} now={now} needle="" narrow />
       </I18nProvider>,
     )

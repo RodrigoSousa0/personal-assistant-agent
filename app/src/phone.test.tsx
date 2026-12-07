@@ -312,15 +312,6 @@ describe("idea 14: read Today aloud", () => {
     expect(screen.getByRole("button", { name: "Read aloud" })).toBeInTheDocument()
   })
 
-  test("it speaks in the app's language", async () => {
-    mockApi(withFeatures(ALL, { language: "pt" }))
-    renderApp("#/today")
-    fireEvent.click(await screen.findByRole("button", { name: "Ler em voz alta" }))
-    const utterance = speak.mock.calls[0]?.[0] as Utterance
-    expect(utterance.lang).toBe("pt-PT")
-    expect(utterance.text).toMatch(/^(Bom dia|Boa tarde|Boa noite)\./)
-  })
-
   test("it is hidden where the browser has no speech synthesis", async () => {
     vi.unstubAllGlobals()
     mockApi(withFeatures(ALL))
