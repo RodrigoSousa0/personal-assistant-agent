@@ -39,8 +39,8 @@ The repository is private, so the download only works on a phone whose browser i
 GitHub with access to it. To check the file, compare its SHA-256 with `john-ai.apk.sha256` from the
 same release. A phone with a debug build from adb cannot install the release over it (same app id,
 different signing key, so Android reports a package conflict). Uninstall the debug app first; that
-removes the phone's device key, so it must pair again. A newer release installs over the old app (same key, higher version code), and the
-version code is `MAJOR*10000 + MINOR*100 + PATCH` from the tag.
+removes the phone's device key, so it must pair again. A newer release installs over the old app
+(same key, higher version code), and the version code is `MAJOR*10000 + MINOR*100 + PATCH` from the tag.
 
 ## Build
 
@@ -114,15 +114,14 @@ foreach ($n in "JOHN_KEYSTORE_PASSWORD", "JOHN_KEY_PASSWORD") {
     $s = Read-Host $n -AsSecureString   # same value both times (PKCS12)
     Set-Item "env:$n" ([Net.NetworkCredential]::new("", $s).Password)
 }
-cd android-appndroid
+cd android-app\android
 .\gradlew.bat assembleRelease
 ```
 
-Install the APK from `appuild\outputspk
-elease\` with `adb install -r` (uninstall a debug
-build first, see above). On the phone check that the app finds John, scans a pairing QR and opens
-John paired. If a plugin fails, turn `minifyEnabled` off in `android-app/android/app/build.gradle`.
-Only then tag the release.
+Install the APK from `android-app\android\app\build\outputs\apk\release\app-release.apk` with
+`adb install -r` (uninstall a debug build first, see above). On the phone check that the app finds
+John, scans a pairing QR and opens John paired. If a plugin fails, turn `minifyEnabled` off in
+`android-app/android/app/build.gradle`. Only then tag the release.
 
 ## Install
 
