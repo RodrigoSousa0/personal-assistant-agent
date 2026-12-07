@@ -34,9 +34,9 @@ export function deviceKey(secret: Uint8Array): Uint8Array {
   return hmac(sha256, secret, utf8ToBytes("john-device-key-v1"))
 }
 
-/** `proof = HMAC-SHA256(key, "pair:" + code)`, base64url. */
-export function pairProof(key: Uint8Array, code: string): string {
-  return toBase64url(hmac(sha256, key, utf8ToBytes(`pair:${code}`)))
+/** `proof = HMAC-SHA256(key, "pair:" + code + "\n" + label)`, base64url: the label is signed too. */
+export function pairProof(key: Uint8Array, code: string, label: string): string {
+  return toBase64url(hmac(sha256, key, utf8ToBytes(`pair:${code}\n${label}`)))
 }
 
 /** base64url `HMAC-SHA256(key, method \n path \n time \n nonce \n hex(sha256(body)))`, over the exact
@@ -98,7 +98,7 @@ function freshValue(): string {
   return toBase64url(bytes)
 }
 
-/** The AD-39 headers for one write, or none when this browser is not a paired phone. */
+/** The AD-39 headers for one request, or none when this browser is not a paired phone. */
 export function signedHeaders(method: string, path: string, body: string): Record<string, string> {
   const device = readDevice()
   if (device === null) return {}

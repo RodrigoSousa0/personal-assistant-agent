@@ -31,7 +31,7 @@ from pa.core.models import OwnerInterface
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.secrets import SecretStore
 from tests.integration.telegram_support import MemoryBackend
-from tests.integration.test_app_pairing import LAN, LAN_BASE, Phone, signed
+from tests.integration.test_app_pairing import LAN, LAN_BASE, Phone, sign_reads, signed
 from tests.integration.test_confirmation_routes import (
     BASE,
     OWNER_ID,
@@ -256,7 +256,7 @@ class SRig:
         raw = b64url_bytes(fragment["s"], 32)
         assert raw is not None
         key = device_key(raw)
-        proof = b64url(pair_proof(key, fragment["c"]))
+        proof = b64url(pair_proof(key, fragment["c"], "Test phone"))
         lan = TestClient(self.app, base_url=LAN_BASE, raise_server_exceptions=False)
         paired = lan.post(
             "/api/v1/pair", json={"code": fragment["c"], "label": "Test phone", "proof": proof}
@@ -264,6 +264,7 @@ class SRig:
         assert paired.status_code == 200, paired.text
         body = paired.json()
         lan.headers["Authorization"] = f"Bearer {body['token']}"
+        sign_reads(lan, body["device_id"], key, self.base.clock)
         return Phone(lan, body["device_id"], body["token"], key)
 
 

@@ -28,7 +28,6 @@ export function readPairFragment(): PairCode | null {
 
 function problemKey(error: unknown): Key {
   if (!(error instanceof ApiError) || error.status === 0) return "pairUnreachable"
-  if (error.category === "rate_limited") return "pairLocked"
   return "pairWrongCode"
 }
 

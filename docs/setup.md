@@ -878,17 +878,32 @@ commands, answer confirmations and approve changes in it (an approval needs its 
 the terminal). Until you pair a phone, nothing else on your network can reach it, and a browser tab
 on another site cannot either.
 
-**Your phone, on your home Wi-Fi.** In the app, More → Devices → Pair a phone shows a QR code.
+**Your phone, on the same Wi-Fi.** In the app, More → Devices → Pair a phone shows a QR code.
 Scan it with the phone's camera within five minutes, on the same Wi-Fi, and give the phone a name.
-While a phone is paired (or a code is waiting), John AI also listens on this computer's home-network
-address (a private `192.168.x.x`, `10.x.x.x` or `172.16-31.x.x` address, the same port), never on
-a public one; with no private address, pairing says so and nothing opens. A code works once; five
-wrong tries lock pairing for an hour. The phone keeps its own key, and every change it makes
-(a chat message, a command, a confirmation, an approval with its one-use code) is signed with it, so
-nobody else on the Wi-Fi can make one or send one again; anything unsigned is refused. The link is plain HTTP: someone on the
-same Wi-Fi could read what the phone is shown. Revoke a phone in Devices; when the last one is
-revoked, John AI stops listening on the network. The first time, Windows may ask whether Python may
-use the network: allow it on private networks only.
+While a phone is paired (or a code is waiting), John AI also listens on this computer's private
+network address (`192.168.x.x`, `10.x.x.x` or `172.16-31.x.x`, the same port, shown in Devices),
+never on a public one; with no private address, pairing says so and nothing opens. A code works
+once and stops when you close it; five wrong tries end that code, and you make a new one. The phone
+keeps its own key, and every request it makes, reads included, is signed with it, so nobody else on
+the Wi-Fi can make a change, send one again or read with a copied link; anything unsigned is
+refused. The link is plain HTTP: someone on the same Wi-Fi can still see what the phone is shown as
+it travels. Revoke a phone in Devices; when the last one is revoked, John AI stops listening on the
+network.
+
+- **Network type.** Set the Wi-Fi to *Private* in Windows Settings → Network & internet. The first
+  time, Windows may ask whether Python may use the network: allow it on private networks only.
+- **Which networks.** When `john run` starts, it listens for phones only on a network a phone was
+  paired on (home, campus); on any other Wi-Fi it stays closed until you pair again there. Pairing
+  on a second network keeps the first.
+- **Address changes.** If the router gives this computer a new address, pair again (or reserve the
+  address in the router). Opening a new code always picks the current address.
+- **Campus or office Wi-Fi.** Many such networks (eduroam among them) block one device from
+  reaching another. If the phone cannot open the QR link, put both on the phone's hotspot and pair
+  there, or use Tailscale, which works on any network.
+- **Away from home (Tailscale).** Install Tailscale on this computer and the phone, sign in to the
+  same account on both and turn on HTTPS certificates for it. In the app, Setup → Use the app away
+  from home → Turn on, then pair the phone again from Devices. Its code then names the private
+  Tailscale address, so the phone works on any network without opening anything to the internet.
 
 **Setup from the app (on this computer only).** The setup steps of `john onboard` and the admin
 commands (doctor, Google sign-in, WhatsApp pairing and chats, Telegram pairing, keys, MCP servers,

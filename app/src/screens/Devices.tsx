@@ -4,7 +4,7 @@ import qrcode from "qrcode-generator"
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
 import { ApiError } from "@/api/client"
 import { hasFixtureFlag } from "@/api/fixtureFlag"
-import { revokeDevice, startPairing } from "@/api/harness"
+import { cancelPairing, revokeDevice, startPairing } from "@/api/harness"
 import { refusalText } from "@/api/refusals"
 import type { Devices, Pairing, PairedDevice } from "@/api/types"
 import { useResource } from "@/api/useResource"
@@ -176,7 +176,7 @@ function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevic
  * in answer to the owner, and not under reduced motion. The plain-HTTP limit is one line, in full
  * under Details. It sits under the list: the screen leads with what the owner came to do.
  */
-function Network({ pairing, phones }: { pairing: boolean; phones: number }) {
+function Network({ pairing, phones, address }: { pairing: boolean; phones: number; address: string | null }) {
   const { t } = useI18n()
   return (
     <section className="jc-net max-w-3xl" aria-labelledby="net-title" data-testid="network">
@@ -193,6 +193,7 @@ function Network({ pairing, phones }: { pairing: boolean; phones: number }) {
             <Wifi />
             {t("devicesHomeWifi")}
           </span>
+          {address ? <span className="hy-meta tabular-nums">{t("devicesListening", { address })}</span> : null}
         </span>
         <span className="jc-net__node" data-on={phones > 0 ? "true" : undefined}>
           <Smartphone />
@@ -250,6 +251,17 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
     }
   }
 
+  // Closing the QR also ends the code on the server, so a photo of the screen pairs nothing.
+  const close = async () => {
+    setPairing(null)
+    try {
+      await cancelPairing()
+    } catch {
+      // the code still expires on its own within five minutes
+    }
+    resource.retry()
+  }
+
   const revoke = async (device: PairedDevice) => {
     try {
       await revokeDevice(device.id)
@@ -293,7 +305,7 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
               {pairing === null ? pairButton : null}
             </div>
             {pairing ? (
-              <PairingPanel pairing={pairing.answer} renew={() => void pair()} close={() => setPairing(null)} />
+              <PairingPanel pairing={pairing.answer} renew={() => void pair()} close={() => void close()} />
             ) : null}
             <ul className="hy-list relative">
               <AnimatePresence initial={false} mode="popLayout">
@@ -305,7 +317,7 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
           </section>
         )}
       </DataView>
-      <Network pairing={pairing !== null} phones={count} />
+      <Network pairing={pairing !== null} phones={count} address={resource.data?.address ?? null} />
     </>
   )
 }

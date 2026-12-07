@@ -298,6 +298,11 @@ export function displayCode(code: string): string {
 /** `POST /devices/pairing`: a new one-use code; the server starts its home-network listener. */
 export const startPairing = (): Promise<Pairing> => api<Pairing>("/devices/pairing", { method: "POST" })
 
+/** `DELETE /devices/pairing`: the open code stops working now, not when it expires. */
+export const cancelPairing = async (): Promise<void> => {
+  await api<null>("/devices/pairing", { method: "DELETE" })
+}
+
 /** `DELETE /devices/{id}`: the phone's token and key are deleted at once. */
 export const revokeDevice = async (id: string): Promise<void> => {
   await api<null>(`/devices/${path(id)}`, { method: "DELETE" })

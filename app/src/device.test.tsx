@@ -30,7 +30,7 @@ describe("shared test vector (the server's tests pin the same values)", () => {
     const key = deviceKey(SECRET)
     expect(bytesToHex(key)).toBe("ab472a2375e6518a80c3f87d37306a84f636cb79bcf5ab314e302d1cf19a6ddf") // pragma: allowlist secret
     expect(toBase64url(key)).toBe("q0cqI3XmUYqAw_h9NzBqhPY2y3m89asxTjAtHPGabd8") // pragma: allowlist secret
-    expect(pairProof(key, VECTOR.code)).toBe("KgMHA7nvQDRRRVwgOgKq6H35F0i3zG0XG51F8eisQs4") // pragma: allowlist secret
+    expect(pairProof(key, VECTOR.code, "Kitchen phone")).toBe("KhG1C0DLVF7TAVD9lnBiAtMc39AdMkOJRA5m3OOeZOQ") // pragma: allowlist secret
     expect(signature(key, VECTOR.method, VECTOR.path, VECTOR.time, VECTOR.nonce, VECTOR.body)).toBe(
       "WpY_fq82bJXpB7JdW0QaJoxb_lJTEXlUrOgji1HYkHY", // pragma: allowlist secret
     )
@@ -82,7 +82,7 @@ describe("the phone's pairing page", () => {
     const [url, init] = fetchMock.mock.calls[0] ?? []
     expect(url).toBe("/api/v1/pair")
     const sent = String(init?.body)
-    expect(JSON.parse(sent)).toEqual({ code: "ABC123", label: "Kitchen phone", proof: "KgMHA7nvQDRRRVwgOgKq6H35F0i3zG0XG51F8eisQs4" }) // pragma: allowlist secret
+    expect(JSON.parse(sent)).toEqual({ code: "ABC123", label: "Kitchen phone", proof: "KhG1C0DLVF7TAVD9lnBiAtMc39AdMkOJRA5m3OOeZOQ" }) // pragma: allowlist secret
     expect(sent).not.toContain(toBase64url(SECRET))
     expect(sent).not.toContain(toBase64url(deviceKey(SECRET)))
     expect(headersOf(init)).not.toHaveProperty("Authorization")
@@ -102,7 +102,7 @@ describe("the phone's pairing page", () => {
   test.each([
     ["a wrong or used code", failure(400, "invalid_input", "No."), "That code did not work."],
     ["an expired code", failure(410, "approval_expired", "No."), "That code did not work."],
-    ["the hour-long lock", failure(429, "rate_limited", "No."), "Too many tries. Pairing is locked for an hour."],
+    ["a code burned by five misses", failure(401, "permission_denied", "No."), "That code did not work."],
   ])("%s is said in words and nothing is stored", async (_name, answer, words) => {
     mockApi({ "POST /pair": answer })
     render(<PairRoute pair={{ code: "ABC123", secret: SECRET }} />)
@@ -130,7 +130,7 @@ describe("the phone's pairing page", () => {
 })
 
 describe("the signing client", () => {
-  test("a paired phone's writes carry the AD-39 headers over the exact body sent; reads do not", async () => {
+  test("a paired phone signs every request over the exact body sent, reads included", async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
     vi.setSystemTime(new Date("2026-12-05T10:00:00.123Z"))
     try {
@@ -144,7 +144,11 @@ describe("the signing client", () => {
       const [readUrl, readInit] = fetchMock.mock.calls[0] ?? []
       expect(readUrl).toBe("/api/v1/me")
       expect(headersOf(readInit).Authorization).toBe("Bearer tok_fixture")
-      expect(Object.keys(headersOf(readInit)).filter((h) => h.startsWith("X-John"))).toEqual([])
+      // A read is signed too (over the empty body), so a token copied off the Wi-Fi reads nothing.
+      const read = headersOf(readInit)
+      expect(read["X-John-Signature"]).toBe(
+        signature(deviceKey(SECRET), "GET", "/api/v1/me", read["X-John-Time"] ?? "", read["X-John-Nonce"] ?? "", ""),
+      )
 
       const write = headersOf(fetchMock.mock.calls[1]?.[1])
       const body = String(fetchMock.mock.calls[1]?.[1]?.body)

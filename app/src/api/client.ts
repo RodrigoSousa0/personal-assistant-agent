@@ -86,8 +86,8 @@ async function send(path: string, init: Init): Promise<Answer> {
       Accept: "application/json",
       ...(isSignIn(path, init) || readToken() === null ? {} : { Authorization: `Bearer ${readToken()}` }),
       ...(sent === undefined ? {} : { "Content-Type": "application/json" }),
-      // A paired phone signs every write (AD-39); reads carry the bearer token only.
-      ...(method === "GET" || isSignIn(path, init) ? {} : signedHeaders(method, `/api/v1${path}`, sent ?? "")),
+      // A paired phone signs every request, reads included (AD-39), so a sniffed token reads nothing.
+      ...(isSignIn(path, init) ? {} : signedHeaders(method, `/api/v1${path}`, sent ?? "")),
     },
     body: sent,
   })
@@ -161,7 +161,7 @@ export async function pairDevice(code: string, secret: Uint8Array, label: string
   clearToken() // an older token must not pass for this pairing's
   const answer = await api<{ device_id?: unknown } | null>("/pair", {
     method: "POST",
-    json: { code, label, proof: pairProof(key, code) },
+    json: { code, label, proof: pairProof(key, code, label) },
   })
   const id = answer?.device_id
   if (typeof id !== "string" || id === "" || readToken() === null) {

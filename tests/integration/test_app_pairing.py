@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import anyio
+import httpx2 as httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -60,6 +61,35 @@ class Phone:
     key: bytes
 
 
+class SignReads(httpx.Auth):
+    """Signs a phone's GET and HEAD as the app does (AD-39: reads are signed too); writes are left
+    to `signed`, so the tests that send an unsigned write still can."""
+
+    def __init__(self, device_id: str, key: bytes, clock: VirtualClock) -> None:
+        self.device_id, self.key, self.clock = device_id, key, clock
+
+    def auth_flow(self, request: httpx.Request) -> Iterator[httpx.Request]:
+        if request.method in {"GET", "HEAD"} and "X-John-Signature" not in request.headers:
+            moment = utc_text(self.clock.now())
+            once = b64url(secrets.token_bytes(16))
+            path = request.url.raw_path.decode("latin-1")
+            sig = signature(self.key, request.method, path, moment, once, request.content)
+            request.headers.update(
+                {
+                    "X-John-Device": self.device_id,
+                    "X-John-Time": moment,
+                    "X-John-Nonce": once,
+                    "X-John-Signature": b64url(sig),
+                }
+            )
+        yield request
+
+
+def sign_reads(client: TestClient, device_id: str, key: bytes, clock: VirtualClock) -> TestClient:
+    client.auth = SignReads(device_id, key, clock)
+    return client
+
+
 @dataclass
 class PRig:
     arig: ARig
@@ -94,13 +124,14 @@ class PRig:
         raw = b64url_bytes(secret, 32)
         assert raw is not None
         key = device_key(raw)
-        proof = b64url(pair_proof(key, code))
+        proof = b64url(pair_proof(key, code, label))
         response = self.lan_client().post(
             "/api/v1/pair", json={"code": code, "label": label, "proof": proof}
         )
         assert response.status_code == 200, response.text
         body = response.json()
-        return Phone(self.lan_client(body["token"]), body["device_id"], body["token"], key)
+        client = sign_reads(self.lan_client(body["token"]), body["device_id"], key, self.clock)
+        return Phone(client, body["device_id"], body["token"], key)
 
 
 def make_phone_rig(tmp_path: Path) -> PRig:
@@ -195,13 +226,17 @@ def test_pairing_over_http_shows_the_token_once_and_never_the_key(prig: PRig) ->
     key = device_key(raw)
     paired = prig.lan_client().post(
         "/api/v1/pair",
-        json={"code": code, "label": "Test phone", "proof": b64url(pair_proof(key, code))},
+        json={
+            "code": code,
+            "label": "Test phone",
+            "proof": b64url(pair_proof(key, code, "Test phone")),
+        },
     )
     assert paired.status_code == 200, paired.text
     assert set(paired.json()) == {"schema", "device_id", "token"}
     token, device_id = paired.json()["token"], paired.json()["device_id"]
 
-    phone = prig.lan_client(token)
+    phone = sign_reads(prig.lan_client(token), device_id, key, prig.clock)
     me = phone.get("/api/v1/me")
     assert me.status_code == 200 and me.json()["origin"] == "lan"
     later = [
@@ -223,7 +258,7 @@ def test_a_spent_or_expired_code_does_not_pair_over_http(prig: PRig) -> None:
     code, secret = prig.start()
     raw = b64url_bytes(secret, 32)
     assert raw is not None
-    proof = b64url(pair_proof(device_key(raw), code))
+    proof = b64url(pair_proof(device_key(raw), code, "A"))
     lan = prig.lan_client()
     assert lan.post("/api/v1/pair", json={"code": code, "label": "A", "proof": proof}).is_success
     again = lan.post("/api/v1/pair", json={"code": code, "label": "B", "proof": proof})
@@ -235,7 +270,7 @@ def test_a_spent_or_expired_code_does_not_pair_over_http(prig: PRig) -> None:
     prig.clock.advance(timedelta(minutes=5))
     late = lan.post(
         "/api/v1/pair",
-        json={"code": code, "label": "C", "proof": b64url(pair_proof(device_key(raw), code))},
+        json={"code": code, "label": "C", "proof": b64url(pair_proof(device_key(raw), code, "C"))},
     )
     assert error_reason(late) == (401, "permission_denied")
     assert len(prig.devices) == 1
@@ -511,7 +546,9 @@ async def test_john_run_opens_the_listener_at_start_when_a_phone_is_paired(
         assert started is not None
         raw = b64url_bytes(started[1], 32)
         assert raw is not None
-        assert paired.pair(started[0], "Phone", b64url(pair_proof(device_key(raw), started[0])))
+        assert paired.pair(
+            started[0], "Phone", b64url(pair_proof(device_key(raw), started[0], "Phone"))
+        )
         parts = RuntimeParts(registry=SourceRegistry(settings), clock=rig.clock, secrets=store)
         sup = Supervisor(settings, parts, owner=OWNER, db_path=tmp_path / "pa.db")
         sup._store = rig.arig.store  # pyright: ignore[reportPrivateUsage]  # what `_start` does
@@ -553,7 +590,9 @@ async def test_the_listening_file_names_the_phone_address_only_while_the_listene
         assert started is not None
         raw = b64url_bytes(started[1], 32)
         assert raw is not None
-        assert paired.pair(started[0], "Phone", b64url(pair_proof(device_key(raw), started[0])))
+        assert paired.pair(
+            started[0], "Phone", b64url(pair_proof(device_key(raw), started[0], "Phone"))
+        )
         parts = RuntimeParts(registry=SourceRegistry(settings), clock=rig.clock, secrets=store)
         sup = Supervisor(settings, parts, owner=OWNER, db_path=tmp_path / "pa.db")
         sup._store = rig.arig.store  # pyright: ignore[reportPrivateUsage]  # what `_start` does
@@ -655,3 +694,24 @@ async def prig_app_stub(scope: Any, receive: Any, send: Any) -> None:
 
 def utc_now() -> datetime:
     return datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+
+
+def test_closing_the_qr_ends_the_code_and_the_listener_when_no_phone_is_paired(
+    prig: PRig,
+) -> None:
+    code, secret = prig.start()
+    desk = prig.desk()
+    assert desk.get("/api/v1/devices").json()["address"] == LAN
+    assert prig.lan_client().delete("/api/v1/devices/pairing").status_code == 404  # hidden
+    assert desk.delete("/api/v1/devices/pairing").status_code == 204
+    assert not prig.lan._wanted  # pyright: ignore[reportPrivateUsage]
+    raw = b64url_bytes(secret, 32)
+    assert raw is not None
+    proof = b64url(pair_proof(device_key(raw), code, "Late phone"))
+    late = {"code": code, "label": "Late phone", "proof": proof}
+    assert prig.lan_client().post("/api/v1/pair", json=late).status_code == 401
+
+    prig.pair()  # with a phone paired, closing a new code keeps the listener for it
+    prig.start()
+    assert desk.delete("/api/v1/devices/pairing").status_code == 204
+    assert prig.lan._wanted  # pyright: ignore[reportPrivateUsage]

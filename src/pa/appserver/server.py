@@ -28,8 +28,9 @@ import errno
 import ipaddress
 import logging
 import socket
+import sqlite3
 import sys
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping
 from datetime import datetime
 from pathlib import Path
 
@@ -221,7 +222,7 @@ class _Guard:
         except Exception as exc:
             _LOG.warning("a request failed (%s)", type(exc).__name__)
             if not started:
-                kind = "busy" if type(exc).__module__ == "sqlite3" else "failed"
+                kind = "busy" if isinstance(exc, sqlite3.Error) else "failed"
                 status = 503 if kind == "busy" else 500
                 await error_response(status, kind)(scope, receive, guarded_send)
 
@@ -252,29 +253,32 @@ class _Guard:
     async def _device_session(
         self, scope: Scope, device: str, body: bytes, since: datetime | None
     ) -> SessionInfo | None:
-        """A paired phone's standing for this request: `lan` for a read, `loopback` for a write it
-        signed, None (the fixed 401) for any other write, unsigned ones included: an unsigned write
-        never reaches a route, so no unsigned `lan` turn is stored or recalled."""
+        """A paired phone's standing for this request: `lan` for a read it signed, `loopback` for a
+        write it signed, None (the fixed 401) for anything unsigned or badly signed: an unsigned
+        request never reaches a route, so no unsigned `lan` turn is stored or recalled."""
         lan_only = SessionInfo(OwnerInterface.APP, SessionOrigin.LAN)
         headers: dict[bytes, list[bytes]] = {}
         for name, value in scope["headers"]:
             if name in SIGNED_HEADERS:
                 headers.setdefault(name, []).append(value)
-        if scope["method"] in {"GET", "HEAD"}:
-            return lan_only
-        if not headers:
-            return None
         devices = self.devices
-        if devices is None:  # only a network listener gets here
+        if not headers or devices is None:  # only a network listener has devices
             return None
+        # A read is signed too, so a token sniffed on plain HTTP reads nothing; its nonce is not
+        # kept, since replaying a read within the skew window returns only what was on the wire.
+        read = scope["method"] in {"GET", "HEAD"}
         raw_path: bytes = scope.get("raw_path") or scope["path"].encode("utf-8")
         query: bytes = scope.get("query_string", b"")
         signed_path = (raw_path + (b"?" + query if query else b"")).decode("latin-1")
         good = await anyio.to_thread.run_sync(
-            lambda: devices.verify(device, scope["method"], signed_path, headers, body, since)
+            lambda: devices.verify(
+                device, scope["method"], signed_path, headers, body, since, remember=not read
+            )
         )
         if not good:
             return None
+        if read:
+            return lan_only
         log_activity("app", "device_write", ref=device)
         return SessionInfo(OwnerInterface.APP, SessionOrigin.LOOPBACK)
 
@@ -462,7 +466,9 @@ def _file(target: Path) -> Response:
     media = MIME_TYPES.get(target.suffix.lower())
     if media is None:
         media = "application/octet-stream"
-    return FileResponse(target, media_type=media)
+    # The page names hashed asset files: a cached copy after an update asks for files that are gone.
+    fresh = {"Cache-Control": "no-cache"} if target.suffix.lower() == ".html" else None
+    return FileResponse(target, media_type=media, headers=fresh)
 
 
 # --- the uvicorn lifecycle --------------------------------------------------------------------
@@ -659,23 +665,34 @@ class LanListener:
         self._stopped = stopped
         self._wanted = False
         self._close_at: tuple[datetime, Devices] | None = None
+        self._move_to: str | None = None
         self._changed: anyio.Event | None = None
 
     def _kick(self) -> None:
         if self._changed is not None:
             self._changed.set()
 
-    def open(self) -> str | None:
-        """The address the listener serves (or will), or None when this PC has no private one."""
+    def open(self, allowed: Collection[str] | None = None) -> str | None:
+        """The address the listener serves (or will), or None when this PC has no private one, or
+        none in `allowed` (the networks a phone was paired on; None: any). The address is picked
+        again on every call, so a laptop that moved from home to campus pairs on the campus
+        address, and a listener still serving the old one moves to the new one."""
+        picked = self._pick()
+        if picked is None or not is_rfc1918(picked):
+            return None
+        if allowed is not None and picked not in allowed:
+            return None
         if self.address is None:
-            picked = self._pick()
-            if picked is None or not is_rfc1918(picked):
-                return None
             self.address = picked
+        elif picked != self.address or self._move_to is not None:
+            # `run` stops the old server and serves this address next; a pending move is always
+            # replaced, even by the old address, so the server restarts and `started_at` returns.
+            self._move_to = picked
+            self.started_at = None  # `wait_listening` waits for the new address
         self._wanted = True
         self._close_at = None
         self._kick()
-        return self.address
+        return picked
 
     def close(self) -> None:
         self._wanted = False
@@ -731,7 +748,7 @@ class LanListener:
             server_stop = anyio.Event()
 
             async def watch(server_stop: anyio.Event) -> None:
-                while self._wanted and not stop.is_set():
+                while self._wanted and self._move_to is None and not stop.is_set():
                     due = self._due_in()
                     if due is not None and due <= 0:
                         self._wanted = False
@@ -750,7 +767,7 @@ class LanListener:
                     host=self.address,
                 )
                 tg.cancel_scope.cancel()
-            self.address = None
+            self.address, self._move_to = self._move_to, None
             self.started_at = None
             self._close_at = None
             self._stopped()
@@ -777,7 +794,7 @@ class RemoteListener(LanListener):
     def active(self) -> bool:
         return self._wanted and self.name is not None
 
-    def open(self) -> str | None:
+    def open(self, allowed: Collection[str] | None = None) -> str | None:
         self.address = HOST
         self._wanted = True
         self._close_at = None

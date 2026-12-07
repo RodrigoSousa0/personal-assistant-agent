@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -150,7 +151,7 @@ def api_routes(
             body = await blocking(read)
         except Exception as exc:
             _LOG.warning("a read failed (%s)", type(exc).__name__)
-            if type(exc).__module__ == "sqlite3":
+            if isinstance(exc, sqlite3.Error):
                 return error_response(503, "busy")
             return error_response(500, "failed")
         if body is None:

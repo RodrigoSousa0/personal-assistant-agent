@@ -54,6 +54,7 @@ from tests.integration.test_app_pairing import (
     chat_line,
     error_reason,
     make_phone_rig,
+    sign_reads,
     signed,
 )
 from tests.integration.test_approval_routes import ARig, wire
@@ -181,13 +182,14 @@ class RRig:
         raw = b64url_bytes(secret, 32)
         assert raw is not None
         key = device_key(raw)
-        proof = b64url(pair_proof(key, code))
+        proof = b64url(pair_proof(key, code, "Away phone"))
         response = self.remote_client(Origin=f"https://{NAME}").post(
             "/api/v1/pair", json={"code": code, "label": "Away phone", "proof": proof}
         )
         assert response.status_code == 200, response.text
         body = response.json()
         client = self.remote_client(body["token"], Origin=f"https://{NAME}")
+        sign_reads(client, body["device_id"], key, self.prig.clock)
         return Phone(client, body["device_id"], body["token"], key)
 
 
@@ -453,7 +455,15 @@ def test_the_remote_listener_accepts_only_the_tailnet_host_and_origin(rrig: RRig
     plain = rrig.remote_client(token, Origin=f"http://{NAME}")
     assert plain.get("/api/v1/today").status_code == 403
     assert (
-        rrig.remote_client(token, Origin=f"https://{NAME}").get("/api/v1/today").status_code == 200
+        sign_reads(
+            rrig.remote_client(token, Origin=f"https://{NAME}"),
+            phone.device_id,
+            phone.key,
+            rrig.prig.clock,
+        )
+        .get("/api/v1/today")
+        .status_code
+        == 200
     )
 
 

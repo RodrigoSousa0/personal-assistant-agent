@@ -475,6 +475,8 @@ export interface PairedDevice {
 export interface Devices {
   schema: 1
   devices: PairedDevice[]
+  /** The private address the phone listener serves on, or null while it is off. */
+  address?: string | null
 }
 
 /** `POST /devices/pairing`: the QR address (secret in its fragment) and when the code expires. */

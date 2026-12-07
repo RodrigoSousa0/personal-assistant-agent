@@ -1652,7 +1652,9 @@ class Supervisor:
             async with anyio.create_task_group() as tg:
                 if lan is not None and devices is not None:
                     if len(devices) > 0:
-                        lan.open()  # a phone is paired: listen for it from the start (AD-39)
+                        # A phone is paired: listen for it from the start, but only on a
+                        # network one paired on (AD-39), so a café Wi-Fi gets no listener.
+                        lan.open(allowed=devices.networks())
                     tg.start_soon(lan.run, app, self._stop)
                 remote = self._remote
                 if remote is not None:

@@ -5,9 +5,9 @@ paired and last-seen times, never a key or a token. Each device's signing key is
 (the keyring; the in-memory store in fixture mode and tests) under `app-device-key-<id>`.
 
 Pairing lives in memory: one live code and its 32-byte secret for five minutes, spent by the first
-good `POST /api/v1/pair`; five failed attempts lock pairing for an hour. The phone derives the key
-from the secret in the QR code's fragment and sends only a proof, so the key never crosses the
-network; the secret is forgotten once paired.
+good `POST /api/v1/pair`; five failed attempts burn the code (the owner makes a new one). The
+phone derives the key from the secret in the QR code's fragment and sends only a proof, so the key
+never crosses the network; the secret is forgotten once paired.
 
 Encodings both sides share: the secret, key, proof, signature and nonce are base64url without
 padding (padding is accepted); the signed text is `METHOD\\npath\\ntime\\nnonce\\nsha256(body) as
@@ -116,8 +116,9 @@ def device_key(secret: bytes) -> bytes:
     return hmac.new(secret, KEY_LABEL, hashlib.sha256).digest()
 
 
-def pair_proof(key: bytes, code: str) -> bytes:
-    return hmac.new(key, b"pair:" + code.encode("utf-8"), hashlib.sha256).digest()
+def pair_proof(key: bytes, code: str, label: str) -> bytes:
+    """The label is inside the proof, so a proof seen on the Wi-Fi cannot pair another name."""
+    return hmac.new(key, f"pair:{code}\n{label}".encode(), hashlib.sha256).digest()
 
 
 def signature(key: bytes, method: str, path: str, time: str, nonce: str, body: bytes) -> bytes:
@@ -134,7 +135,9 @@ def _label_ok(label: object) -> bool:
         isinstance(label, str)
         and 0 < len(label) <= MAX_LABEL_CHARS
         and label == label.strip()
-        and label.isprintable()
+        # The zero-width joiner builds emoji such as "👩‍💻"; every other format or control
+        # character (bidi overrides included) is still refused.
+        and all(ch.isprintable() or ch == "‍" for ch in label)
     )
 
 
@@ -146,6 +149,7 @@ class _Device:
     paired_at: datetime
     last_seen: datetime | None
     written_seen: datetime | None = None
+    network: str | None = None  # the PC's private address when this phone paired
 
 
 @dataclass
@@ -213,6 +217,7 @@ class Devices:
                     str(item["token_sha256"]),
                     datetime.fromisoformat(item["paired_at"]).astimezone(UTC),
                     None if seen is None else datetime.fromisoformat(seen).astimezone(UTC),
+                    network=item.get("network"),
                 )
                 device.written_seen = device.last_seen
                 found[device.device_id] = device
@@ -231,6 +236,7 @@ class Devices:
                 "token_sha256": d.token_sha256,
                 "paired_at": utc_text(d.paired_at),
                 "last_seen": None if d.last_seen is None else utc_text(d.last_seen),
+                "network": d.network,
             }
             for d in self._devices.values()
         ]
@@ -252,6 +258,18 @@ class Devices:
 
     def __len__(self) -> int:
         return len(self._devices)
+
+    def networks(self) -> frozenset[str] | None:
+        """The PC addresses phones paired on, so start-up listens only on a known network (home,
+        campus); None when a phone paired before addresses were kept, which allows any."""
+        with self._lock:
+            found = [d.network for d in self._devices.values()]
+        return None if None in found else frozenset(n for n in found if n is not None)
+
+    def cancel_pairing(self) -> None:
+        with self._lock:
+            self._pairing = None
+            self._failures = 0
 
     def revoke(self, device_id: str) -> bool:
         """Forget the device at once: its token hash, key and nonces. False when unknown."""
@@ -280,13 +298,16 @@ class Devices:
                 return None
             pairing = _Pairing(new_code(), secrets.token_bytes(32), self.clock.now() + PAIR_TTL)
             self._pairing = pairing
+            self._failures = 0  # misses against an older code never count against this one
             return pairing.code, b64url(pairing.secret), pairing.expires
 
     def pairing_live(self) -> bool:
         pairing = self._pairing
         return pairing is not None and self.clock.now() < pairing.expires
 
-    def pair(self, code: object, label: object, proof: object) -> tuple[str, str] | None:
+    def pair(
+        self, code: object, label: object, proof: object, network: str | None = None
+    ) -> tuple[str, str] | None:
         """`(device ID, token)` for the live code and a proof made with its secret; None for
         anything else, which counts against the live code (five misses burn it)."""
         with self._lock:
@@ -300,7 +321,9 @@ class Devices:
                 and _label_ok(label)
                 and given is not None
                 and hmac.compare_digest(code.encode("utf-8"), pairing.code.encode("utf-8"))
-                and hmac.compare_digest(given, pair_proof(device_key(pairing.secret), code))
+                and hmac.compare_digest(
+                    given, pair_proof(device_key(pairing.secret), code, str(label))
+                )
                 and len(self._devices) < MAX_DEVICES
             )
             if not good or pairing is None or not isinstance(label, str):
@@ -320,7 +343,9 @@ class Devices:
             device_id = "dev_" + secrets.token_hex(8)
             token = secrets.token_urlsafe(32)
             self.secrets.set(KEY_PREFIX + device_id, b64url(key))
-            self._devices[device_id] = _Device(device_id, label, _sha256(token), now, None)
+            self._devices[device_id] = _Device(
+                device_id, label, _sha256(token), now, None, network=network
+            )
             try:
                 self._save()
             except OSError:
@@ -373,9 +398,12 @@ class Devices:
         headers: Mapping[bytes, list[bytes]],
         body: bytes,
         listening_since: datetime | None,
+        *,
+        remember: bool = True,
     ) -> bool:
-        """AD-39 item 4 for one write of `device_id` (the bearer token's device). The nonce is
-        remembered only after the signature is good, so a forged request cannot burn one."""
+        """AD-39 item 4 for one request of `device_id` (the bearer token's device). The nonce is
+        remembered only after the signature is good, so a forged request cannot burn one, and only
+        when `remember` (a write): a read keeps no nonce."""
         values: list[str] = []
         for name in SIGNED_HEADERS:
             found = headers.get(name, [])
@@ -414,7 +442,11 @@ class Devices:
             seen = self._nonces.setdefault(device_id, {})
             for old in [n for n, until in seen.items() if until <= now]:
                 del seen[old]
-            if nonce.rstrip("=") in seen or len(seen) >= MAX_NONCES:
+            if nonce.rstrip("=") in seen:
+                return False
+            if not remember:
+                return True
+            if len(seen) >= MAX_NONCES:
                 return False
             seen[nonce.rstrip("=")] = now + NONCE_TTL
         return True
@@ -473,7 +505,8 @@ def device_routes(
         if not loopback_app(request):
             return error_response(403, "lan_read_only")
         found = await blocking(devices.listing)
-        body = {"schema": 1, "devices": found, "listening": lan.address is not None}
+        address = lan.address
+        body = {"schema": 1, "devices": found, "listening": address is not None, "address": address}
         return json_response(200, json_document(body))
 
     async def revoke(request: Request) -> Response:
@@ -489,10 +522,23 @@ def device_routes(
             lan.close()
         return Response(status_code=204)
 
+    async def cancel(request: Request) -> Response:
+        """The owner closed the QR: the code stops working now, not in five minutes."""
+        if not loopback_app(request):
+            return error_response(403, "lan_read_only")
+        await blocking(devices.cancel_pairing)
+        if len(devices) == 0:
+            lan.close()
+        return Response(status_code=204)
+
     async def pair(request: Request) -> Response:
         document = load_object(await request.body()) or {}
+        server = request.scope.get("server")
+        network = str(server[0]) if server else None  # the address this phone reached
         paired = await blocking(
-            lambda: devices.pair(document.get("code"), document.get("label"), document.get("proof"))
+            lambda: devices.pair(
+                document.get("code"), document.get("label"), document.get("proof"), network
+            )
         )
         if paired is None:
             return error_response(401, "pair_failed")
@@ -503,6 +549,7 @@ def device_routes(
 
     return [
         Route(PAIRING_PATH, start, methods=["POST"]),
+        Route(PAIRING_PATH, cancel, methods=["DELETE"]),
         Route("/api/v1/devices", listing, methods=["GET"]),
         Route("/api/v1/devices/{device_id}", revoke, methods=["DELETE"]),
         Route(PAIR_PATH, pair, methods=["POST"]),
