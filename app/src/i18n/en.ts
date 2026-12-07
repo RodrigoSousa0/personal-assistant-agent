@@ -299,6 +299,8 @@ export const en = {
   paletteAsk: "Ask John",
   paletteHelp: "Up and down to move, Enter to open, Escape to close",
   noResultsPalette: "Nothing matches.",
+  paletteResultOne: "1 result",
+  paletteResults: "{n} results",
   askJohn: "Ask John: {text}",
 
   // waiting states and refusals (one line each, shown until the route answers)

@@ -203,6 +203,8 @@ export function MemoryMap(props: { data: Memory; needle: string; selected: strin
   const leafCount = nodes.filter((n) => n.kind !== "target").length
   const matches = (node: MapNode) => props.needle === "" || node.text.toLowerCase().includes(props.needle)
   const order = nodes.map((n) => n.id)
+  // One Tab stop for the whole map (the arrows move between points): the picked point, else the first.
+  const stop = props.selected !== null && order.includes(props.selected) ? props.selected : order[0]
 
   const move = (event: KeyboardEvent<SVGGElement>, node: MapNode) => {
     const at = order.indexOf(node.id)
@@ -284,7 +286,7 @@ export function MemoryMap(props: { data: Memory; needle: string; selected: strin
               data-source={node.source}
               data-on={node.on === undefined ? undefined : String(node.on)}
               role="button"
-              tabIndex={0}
+              tabIndex={node.id === stop ? 0 : -1}
               aria-label={nodeName(node, t)}
               aria-pressed={selected}
               onClick={() => props.onSelect(node)}

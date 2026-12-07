@@ -258,6 +258,20 @@ export function ChatScreen() {
   const page = useResource<TurnsPage>(on ? "/chat/turns?limit=20" : null)
   const [earlier, setEarlier] = useState<{ turns: Turn[]; more: boolean } | null>(null)
   useEffect(() => setEarlier(null), [chat.epoch])
+  // The newest page read before a new conversation started still lists the old thread until the
+  // re-read lands: neither show it nor page back from it.
+  const epoch = useRef(chat.epoch)
+  epoch.current = chat.epoch
+  const [pageEpoch, setPageEpoch] = useState(chat.epoch)
+  useEffect(() => setPageEpoch(epoch.current), [page.data])
+  const latest = pageEpoch === chat.epoch ? (page.data ?? null) : null
+  const latestRef = useRef(latest)
+  latestRef.current = latest
+  // The newest page is a sliding window: once earlier pages are loaded, keep every turn it has
+  // listed, or the turns that slide out of it (more than a page arriving) leave a gap.
+  useEffect(() => {
+    if (latest) setEarlier((now) => (now ? { turns: merge([now.turns, latest.turns]), more: now.more } : now))
+  }, [latest])
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [earlierFailed, setEarlierFailed] = useState(false)
   const [text, setText] = useState("")
@@ -292,20 +306,23 @@ export function ChatScreen() {
     }
   }, [chat, chat.focusRequested, on])
 
-  const turns = merge([earlier?.turns ?? [], page.data?.turns ?? [], chat.turns])
+  const turns = merge([earlier?.turns ?? [], latest?.turns ?? [], chat.turns])
   // Commands and questions in the order the owner sent them.
   const when = (item: Turn | LocalEntry) => ("turn_id" in item ? item.asked_at : item.at)
   const thread = [...turns, ...chat.local].sort((a, b) => when(a).localeCompare(when(b)))
-  const more = earlier ? earlier.more : (page.data?.more ?? false)
+  const more = earlier ? earlier.more : (latest?.more ?? false)
 
   const showEarlier = async () => {
     const oldest = turns[0]
     if (!oldest || loadingEarlier) return
+    const at = chat.epoch
     setLoadingEarlier(true)
     setEarlierFailed(false)
     try {
       const older = await history(oldest.turn_id)
-      setEarlier((now) => ({ turns: [...older.turns, ...(now?.turns ?? [])], more: older.more }))
+      // A page asked for before a new conversation started belongs to the old one.
+      if (epoch.current !== at) return
+      setEarlier((now) => ({ turns: merge([older.turns, now?.turns ?? [], latestRef.current?.turns ?? []]), more: older.more }))
     } catch {
       setEarlierFailed(true)
     } finally {
@@ -313,12 +330,20 @@ export function ChatScreen() {
     }
   }
 
+  // The owner may type on while a line is sent: clear the box only if it still holds that line.
+  const clearIf = (sent: string) => setText((now) => (now.trim() === sent.trim() ? "" : now))
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
     if (!on || chat.sending || text.trim() === "") return
     stick.current = true
-    if (await chat.send(text, "chat")) setText("")
+    const sent = text
+    if (await chat.send(sent, "chat")) clearIf(sent)
   }
+  const retry = () => void chat.retry().then((sent) => sent !== null && clearIf(sent))
+  // Height follows the text however it changed (typed, or cleared after a send).
+  useLayoutEffect(() => {
+    if (box.current) grow(box.current)
+  }, [text])
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
@@ -340,8 +365,12 @@ export function ChatScreen() {
           near.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
         }}
         role="log"
+        // Only new turns are read out, never the whole thread again on a poll.
         aria-live="polite"
+        aria-relevant="additions"
         aria-label={t("chatThread")}
+        // Focusable so a keyboard can scroll the thread.
+        tabIndex={0}
       >
         <div className="jc-thread mx-auto w-full max-w-3xl">
           {!on ? (
@@ -395,7 +424,7 @@ export function ChatScreen() {
             <span className="flex flex-wrap items-center gap-2">
               {chat.notice.text}
               {chat.notice.retryable ? (
-                <button type="button" className={kit.btn.secondary} onClick={() => void chat.retry().then((ok) => ok && setText(""))}>
+                <button type="button" className={kit.btn.secondary} onClick={retry}>
                   {t("retry")}
                 </button>
               ) : null}
@@ -405,7 +434,7 @@ export function ChatScreen() {
           <p className="hy-banner hy-banner--warning" role="alert">
             <span className="hy-banner__body">{chat.notice.text}</span>
             {chat.notice.retryable ? (
-              <button type="button" className="hy-btn hy-btn--sm" onClick={() => void chat.retry().then((ok) => ok && setText(""))}>
+              <button type="button" className="hy-btn hy-btn--sm" onClick={retry}>
                 {t("retry")}
               </button>
             ) : null}
@@ -447,10 +476,7 @@ export function ChatScreen() {
               aria-describedby={on ? undefined : note}
               className={phone ? `min-h-11 flex-1 resize-none bg-transparent px-2 py-2.5 text-[16px] outline-none placeholder:text-kit-muted-fg ${kit.strong}` : "min-h-11 md:min-h-12"}
               autoComplete="off"
-              onChange={(event) => {
-                setText(event.target.value)
-                grow(event.target)
-              }}
+              onChange={(event) => setText(event.target.value)}
               onKeyDown={onKey}
             />
             <div className={phone ? "contents" : "jc-composer__bar"}>
