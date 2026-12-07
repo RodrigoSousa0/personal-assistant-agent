@@ -420,6 +420,11 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
         "--no-open", action="store_true", help="print the sign-in link instead of opening a window"
     )
     app_command.add_argument(
+        "--json",
+        action="store_true",
+        help="print the sign-in link as one JSON document, for the desktop app",
+    )
+    app_command.add_argument(
         "--db", type=Path, help="SQLite file (default: from PA_DATA_DIR and PA_MODE)"
     )
 
@@ -1387,33 +1392,48 @@ def run_app_command(
 ) -> int:
     """`john app`: mint a one-time sign-in link for the running app and open it.
 
-    Exit 1 when `john run` is not running or the app is off; 0 when the link was opened or, with
+    With `--json` it prints one JSON line and never opens a window. Exit 1 when `john run` is not
+    running or the app is off; 0 when the link was opened or, with
     no window to open, printed. It opens no database and calls no model. The code appears only in
     the link it opens or prints, and a failure prints a fixed sentence, never the code."""
     from pa.appserver.auth import LOGIN_TTL, LoginCodes
     from pa.appserver.files import HOST, find_running_app, login_file
     from pa.ops.file_lock import LockBusy
 
-    if not settings.app_enabled:
-        say("The John AI app is off. Set PA_APP_ENABLED=true and restart john run to turn it on.")
+    as_json = bool(getattr(args, "json", False))
+
+    def fail(error: str, sentence: str) -> int:
+        say(json.dumps({"schema": 1, "error": error}, sort_keys=True) if as_json else sentence)
         return 1
+
+    if not settings.app_enabled:
+        return fail(
+            "app_off",
+            "The John AI app is off. Set PA_APP_ENABLED=true and restart john run to turn it on.",
+        )
     db = getattr(args, "db", None) or database_path(settings)
     running = (
         find_running_app(settings, db, held=held or lock_is_held, alive=alive or pid_alive)
         is not None
     )
     if not running:
-        say(
+        return fail(
+            "not_running",
             "John AI is not running, so there is no app to open. "
-            f"Start it with {owner_command('run')}."
+            f"Start it with {owner_command('run')}.",
         )
-        return 1
     try:
         code = LoginCodes(login_file(settings.data_dir), clock or SystemClock()).mint()
     except (OSError, LockBusy):
-        say("John AI could not write the sign-in link. Check that its data folder can be written.")
-        return 1
+        return fail(
+            "write_failed",
+            "John AI could not write the sign-in link. Check that its data folder can be written.",
+        )
     url = f"http://{HOST}:{settings.app_port}/#login={code}"
+    if as_json:
+        seconds = int(LOGIN_TTL.total_seconds())
+        say(json.dumps({"schema": 1, "url": url, "expires_in_seconds": seconds}, sort_keys=True))
+        return 0
     minutes = int(LOGIN_TTL.total_seconds() // 60)
     if not args.no_open and open_window(url):
         say(f"Opening the John AI app. The link works once, for {minutes} minutes.")
