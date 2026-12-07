@@ -113,7 +113,7 @@ describe("Memory", () => {
     // The "read N messages in this chat" line belongs where a chat is in view, not here.
     expect(screen.queryByText(/messages in this chat/)).toBeNull()
     expect(screen.getByText("Trip preps")).toBeInTheDocument()
-    expect(screen.getByText("Flight budget: EUR 120.00")).toBeInTheDocument()
+    expect(screen.getByText("Flight budget: 120.00 EUR")).toBeInTheDocument()
     expect(screen.getByText("Dinner at Mum's on Sunday")).toBeInTheDocument()
   })
 

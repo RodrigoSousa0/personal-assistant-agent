@@ -255,7 +255,7 @@ describe("the memory map", () => {
     renderApp("#/memory")
     fireEvent.click(await screen.findByRole("button", { name: "Map" }))
     const map = await screen.findByTestId("memory-map")
-    fireEvent.click(within(map).getByRole("button", { name: "Flight budget: EUR 120.00" }))
+    fireEvent.click(within(map).getByRole("button", { name: "Flight budget: 120.00 EUR" }))
     const detail = await screen.findByTestId("memory-node")
     expect(within(detail).getByText("Alex")).toBeInTheDocument()
     expect(within(detail).getByText(/^your message in Telegram, /)).toBeInTheDocument()

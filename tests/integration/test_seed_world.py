@@ -196,7 +196,7 @@ def test_memory_facts_are_the_current_values_and_notes_keep_their_sources(seeded
     assert [f["value"] for f in memory["facts"] if f["predicate"] == "location"] == [
         "Ghent, Leiezicht flat"
     ]
-    assert budget["value"] == "EUR 120.00"
+    assert budget["value"] == "120.00 EUR"
     assert city["superseded_count"] == budget["superseded_count"] == 1
     assert city["sources"] and all(s["label"] for s in city["sources"])
     derived = [n for n in memory["notes"] if n["source"] == "derived"]

@@ -352,7 +352,7 @@ export const memory: Memory = {
       id: "f2",
       subject: "Alex",
       predicate: "preference.travel.max_price",
-      value: "EUR 120.00",
+      value: "120.00 EUR",
       valid_from: "2026-11-15T21:00:00Z",
       valid_to: null,
       valid_label: null,

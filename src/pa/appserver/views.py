@@ -598,8 +598,7 @@ def _fact_value(value: object, names: Mapping[str, str]) -> str | None:
     if isinstance(value, str):
         return clean_line(value, MAX_NOTE)
     if isinstance(value, Money):
-        # shortcut: two decimals for every currency, upgrade when a zero-decimal one is stored.
-        return f"{value.currency} {value.amount_minor // 100}.{value.amount_minor % 100:02d}"
+        return value.display()  # the currency's own decimals, as in chat (JPY has none)
     if isinstance(value, EntityReference):
         return names.get(value.entity_id)
     if isinstance(value, TimeWindow):
