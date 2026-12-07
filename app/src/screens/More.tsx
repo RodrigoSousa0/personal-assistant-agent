@@ -79,29 +79,38 @@ function ProfileCard() {
   const { me, needs } = useApp()
   const running = me.data?.run_state === "running" && me.data.model !== "unavailable"
   const waiting = needs ?? 0
+  // KokonutUI account card: who it is with its state on the avatar's edge, then a footer row.
   return (
     <a href={hrefFor("more", "status")} className="jc-profile" data-testid="more-profile">
-      <span className="john-mark jc-profile__mark" aria-hidden="true">
-        J
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="jc-profile__name" translate="no">
-          {t("appName")}
+      <span className="jc-profile__top">
+        <span className="jc-profile__avatar" aria-hidden="true">
+          J
+          <span className="jc-profile__dot" data-tone={running ? "positive" : "warning"} />
         </span>
-        <span className="jc-profile__state" data-tone={running ? "positive" : "warning"}>
-          {me.data ? (
-            <>
-              {me.data.run_state === "running" ? t("barRunning") : t("barStopped")}
-              {" · "}
-              {me.data.provider === "anthropic" ? t("barClaude") : t("barLocal")}
-            </>
-          ) : (
-            t("loading")
-          )}
+        <span className="min-w-0 flex-1">
+          <span className="jc-profile__name" translate="no">
+            {t("appName")}
+          </span>
+          <span className="jc-profile__state">
+            {me.data ? (
+              <>
+                {me.data.run_state === "running" ? t("barRunning") : t("barStopped")}
+                {" · "}
+                {me.data.provider === "anthropic" ? t("barClaude") : t("barLocal")}
+              </>
+            ) : (
+              t("loading")
+            )}
+          </span>
         </span>
-        <span className="hy-meta">{waiting === 0 ? t("caughtUp") : waiting === 1 ? t("todaySummaryOne") : t("todaySummaryMany", { n: waiting })}</span>
       </span>
-      <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-ink-muted" />
+      <span className="jc-profile__foot">
+        <span className="min-w-0 truncate">{waiting === 0 ? t("caughtUp") : waiting === 1 ? t("todaySummaryOne") : t("todaySummaryMany", { n: waiting })}</span>
+        <span className="jc-profile__go">
+          {t("moreStatus")}
+          <ChevronRight aria-hidden="true" className="size-4" />
+        </span>
+      </span>
     </a>
   )
 }

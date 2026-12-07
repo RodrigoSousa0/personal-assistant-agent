@@ -348,23 +348,6 @@ export function ChatScreen() {
       </div>
       <div className="hy-stack mx-auto w-full max-w-3xl gap-2 pt-2">
         <ChatControls answering={turns.some((turn) => !isFinal(turn.state))} />
-        <div className="jc-suggest" role="group" aria-label={t("chatSuggestions")}>
-          {chips.map((key) => (
-            <button
-              key={key}
-              type="button"
-              className="shrink-0"
-              disabled={!on || chat.sending}
-              aria-describedby={on ? undefined : note}
-              onClick={() => {
-                stick.current = true
-                void chat.send(t(key), "chip")
-              }}
-            >
-              {t(key)}
-            </button>
-          ))}
-        </div>
         {chat.notice?.kind === "commands" ? (
           <Waiting feature="commands" handle={first?.handle} />
         ) : chat.notice ? (
@@ -377,45 +360,65 @@ export function ChatScreen() {
             ) : null}
           </p>
         ) : null}
-        <form className="jc-composer" onSubmit={(event) => void submit(event)}>
-          <textarea
-            ref={box}
-            aria-label={t("chatInput")}
-            placeholder={t("chatPlaceholder")}
-            rows={1}
-            maxLength={MAX_LINE}
-            lang={language}
-            value={text}
-            disabled={!on}
-            aria-describedby={on ? undefined : note}
-            className="min-h-11 md:min-h-12"
-            autoComplete="off"
-            onChange={(event) => {
-              setText(event.target.value)
-              grow(event.target)
-            }}
-            onKeyDown={onKey}
-          />
-          <div className="jc-composer__bar">
-            <span className="hy-meta hidden md:inline">{t("composerHint")}</span>
-            <Tip label={t("send")} shortcut="Enter" align="end" side="top">
+        {/* KokonutUI AI composer: suggestions in a quiet frame, the field on the card inside it. */}
+        <div className="jc-composer-tray">
+          <div className="jc-suggest" role="group" aria-label={t("chatSuggestions")}>
+            {chips.map((key) => (
               <button
-                type="submit"
-                className="hy-btn hy-btn--primary jc-send"
-                disabled={!on || chat.sending || text.trim() === ""}
+                key={key}
+                type="button"
+                className="shrink-0"
+                disabled={!on || chat.sending}
                 aria-describedby={on ? undefined : note}
-                aria-label={t("send")}
-                // Keep focus in the box on a touch press: a blur closes the phone keyboard, the
-                // page grows, the button moves away from the finger and the tap is lost.
-                onPointerDown={(event) => {
-                  if (event.pointerType !== "mouse") event.preventDefault()
+                onClick={() => {
+                  stick.current = true
+                  void chat.send(t(key), "chip")
                 }}
               >
-                <ArrowUp aria-hidden="true" />
+                {t(key)}
               </button>
-            </Tip>
+            ))}
           </div>
-        </form>
+          <form className="jc-composer" onSubmit={(event) => void submit(event)}>
+            <textarea
+              ref={box}
+              aria-label={t("chatInput")}
+              placeholder={t("chatPlaceholder")}
+              rows={1}
+              maxLength={MAX_LINE}
+              lang={language}
+              value={text}
+              disabled={!on}
+              aria-describedby={on ? undefined : note}
+              className="min-h-11 md:min-h-12"
+              autoComplete="off"
+              onChange={(event) => {
+                setText(event.target.value)
+                grow(event.target)
+              }}
+              onKeyDown={onKey}
+            />
+            <div className="jc-composer__bar">
+              <span className="hy-meta hidden md:inline">{t("composerHint")}</span>
+              <Tip label={t("send")} shortcut="Enter" align="end" side="top">
+                <button
+                  type="submit"
+                  className="hy-btn hy-btn--primary jc-send"
+                  disabled={!on || chat.sending || text.trim() === ""}
+                  aria-describedby={on ? undefined : note}
+                  aria-label={t("send")}
+                  // Keep focus in the box on a touch press: a blur closes the phone keyboard, the
+                  // page grows, the button moves away from the finger and the tap is lost.
+                  onPointerDown={(event) => {
+                    if (event.pointerType !== "mouse") event.preventDefault()
+                  }}
+                >
+                  <ArrowUp aria-hidden="true" />
+                </button>
+              </Tip>
+            </div>
+          </form>
+        </div>
       </div>
     </section>
   )

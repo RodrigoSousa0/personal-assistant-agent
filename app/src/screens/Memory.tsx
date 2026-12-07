@@ -1,4 +1,5 @@
-import { Brain, ChevronRight, Ellipsis, GanttChart, List, MessageCircle, Network, Search } from "lucide-react"
+import { Brain, ChevronDown, ChevronRight, Ellipsis, GanttChart, List, MessageCircle, Network, Search } from "lucide-react"
+import { AnimatePresence, motion } from "motion/react"
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
 import type { Memory, MemoryDigest, MemoryFact, MemoryNote, MemorySource } from "@/api/types"
 import { command } from "@/api/harness"
@@ -387,6 +388,51 @@ function ItemRow({ item }: { item: Item }) {
   const day = useDay()
   const [open, setOpen] = useState(false)
   const panel = useId()
+  const phone = useLayout() === "phone"
+  const origin = (
+    <div id={panel} className="hy-stack gap-2 border-l-2 border-line pl-3" data-testid="item-origin">
+      <Origins sources={sourcesOf(item)} owner={ownerSaid(item)} />
+      <ItemFacts item={item} />
+    </div>
+  )
+  if (phone)
+    // KokonutUI AI memory: a dense row, title and one meta line; where it came from opens in place
+    // from the row's own button instead of taking a third line on every row.
+    return (
+      <li className="hy-list__row jc-memrow" data-testid={item.kind}>
+        <div className="hy-stack min-w-0 flex-1 gap-1">
+          <p className="john-row__title">
+            <Text value={itemTitle(item, t, day)} />
+          </p>
+          <ItemMeta item={item} />
+          <AnimatePresence initial={false}>
+            {open ? (
+              <motion.div
+                key="origin"
+                className="overflow-hidden"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: "auto", opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+              >
+                <div className="pt-2">{origin}</div>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
+        </div>
+        {item.kind === "note" ? <NoteActions note={item.note} /> : null}
+        <button
+          type="button"
+          className="hy-btn hy-btn--ghost hy-btn--icon jc-memrow__why"
+          aria-expanded={open}
+          aria-controls={panel}
+          aria-label={t("whereFrom")}
+          onClick={() => setOpen(!open)}
+        >
+          <ChevronDown aria-hidden="true" className={open ? "rotate-180" : undefined} />
+        </button>
+      </li>
+    )
   return (
     <li className="hy-list__row flex-wrap items-start gap-x-3 gap-y-2" data-testid={item.kind}>
       <div className="hy-stack min-w-[11rem] flex-1 basis-0 gap-1.5">
@@ -405,12 +451,7 @@ function ItemRow({ item }: { item: Item }) {
             {t("whereFrom")}
           </button>
         </ItemMeta>
-        {open ? (
-          <div id={panel} className="hy-stack gap-2 border-l-2 border-line pl-3" data-testid="item-origin">
-            <Origins sources={sourcesOf(item)} owner={ownerSaid(item)} />
-            <ItemFacts item={item} />
-          </div>
-        ) : null}
+        {open ? origin : null}
       </div>
       {item.kind === "note" ? <NoteActions note={item.note} /> : null}
     </li>

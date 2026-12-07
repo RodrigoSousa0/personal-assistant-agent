@@ -1793,6 +1793,29 @@
     }
   }
 
+  /* The composer's frame (KokonutUI AI composer): one step off the field, suggestions on top. */
+  .jc-composer-tray {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--glass-control);
+    border: 1px solid var(--line);
+  }
+
+  .jc-composer-tray > .jc-suggest {
+    padding: 2px 2px 0;
+  }
+
+  .jc-composer-tray > .jc-suggest > button {
+    background: var(--surface-raised);
+  }
+
+  .jc-composer-tray > .jc-composer {
+    border-radius: 6px;
+  }
+
   /* --------------------------------------------------------- chat */
   .jc-chat {
     display: flex;
@@ -2788,10 +2811,8 @@
     flex: none;
   }
 
-  [data-layout="phone"] .jc-suggest {
-    margin-inline: -16px;
-    padding-inline: 16px;
-    scroll-padding-inline: 16px;
+  [data-layout="phone"] .jc-composer-tray .jc-suggest {
+    scrollbar-width: none;
   }
 
   /* ------------------------------------------------- phone: Today */
@@ -2988,26 +3009,55 @@
     }
   }
 
-  /* ------------------------------------------------- phone: More */
+  /* ------------------------------------------------- phone: More (KokonutUI account card) */
   .jc-profile {
     display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 16px;
+    flex-direction: column;
     border-radius: 10px;
     background: var(--jc-cell, var(--surface-raised));
+    border: 1px solid var(--line);
     color: var(--ink);
     text-decoration: none;
   }
 
   .jc-profile:active {
-    background: color-mix(in srgb, var(--jc-cell, var(--surface-raised)) 85%, var(--ink));
+    background: color-mix(in srgb, var(--jc-cell, var(--surface-raised)) 88%, var(--ink));
   }
 
-  .jc-profile__mark {
-    width: 52px;
-    height: 52px;
-    font-size: 22px;
+  .jc-profile__top {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 16px;
+  }
+
+  .jc-profile__avatar {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background: var(--glass-control);
+    border: 1px solid var(--line);
+    font: 600 18px/1 var(--font-text);
+    color: var(--ink);
+  }
+
+  .jc-profile__dot {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--warning);
+    box-shadow: 0 0 0 3px var(--jc-cell, var(--surface-raised));
+  }
+
+  .jc-profile__dot[data-tone="positive"] {
+    background: var(--positive);
   }
 
   .jc-profile__name {
@@ -3016,28 +3066,31 @@
   }
 
   .jc-profile__state {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin: 2px 0;
+    display: block;
+    margin-top: 2px;
     font-size: 14px;
     color: var(--ink-muted);
   }
 
-  .jc-profile__state::before {
-    content: "";
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--warning);
+  .jc-profile__foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 12px 0 16px;
+    border-top: 1px solid var(--line);
+    font-size: 14px;
+    color: var(--ink-muted);
   }
 
-  .jc-profile__state[data-tone="positive"]::before {
-    background: var(--positive);
-  }
-
-  .jc-profile .hy-meta {
-    display: block;
+  .jc-profile__go {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    font-weight: 500;
+    color: var(--ink);
   }
 
   /* ------------------------------------------------- phone: Tasks */
@@ -3339,6 +3392,26 @@
   .jc-pass__price {
     font: 600 18px/1 var(--font-text);
     color: var(--ink);
+  }
+
+  /* ------------------------------------------------- phone: Memory rows (KokonutUI AI memory) */
+  .jc-memrow {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .jc-memrow__why {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    margin: -8px -8px -8px 0;
+    color: var(--ink-muted);
+  }
+
+  .jc-memrow__why svg {
+    transition: transform 180ms var(--ease-out);
   }
 
   /* ------------------------------------------------- reduced motion */
