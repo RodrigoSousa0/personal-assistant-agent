@@ -222,7 +222,7 @@ function Advanced({ data }: { data: Onboarding | null }) {
         type="button"
         className="hy-btn hy-btn--ghost -ml-2 min-h-12 w-fit flex-wrap px-2 text-left md:min-h-10"
         aria-expanded={open}
-        aria-controls={id}
+        aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
       >
         {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}

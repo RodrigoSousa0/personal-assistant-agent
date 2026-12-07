@@ -337,13 +337,21 @@ function Body({ detail }: { detail: Detail }) {
           {detail.preparation ? (
             <div className="col-start-2 hy-stack mt-2 gap-1" data-testid="next-prepared">
               <p className="hy-meta">{t("preparedFound")}</p>
-              {/* Options alone come with no text: there is nothing hidden to mark then. */}
-              {detail.preparation.text !== null || detail.preparation.options.length === 0 ? (
+              {detail.preparation.options.length === 0 ? (
                 <p className="whitespace-pre-line text-sm text-ink">
                   <Text value={detail.preparation.text} />
                 </p>
               ) : null}
               <FlightOptions options={detail.preparation.options} />
+              {/* The typed options are the cards; the same list as John wrote it folds away under them. */}
+              {detail.preparation.text !== null && detail.preparation.options.length > 0 ? (
+                <details className="jc-details hy-meta" data-testid="prepared-note">
+                  <summary>{t("preparedNote")}</summary>
+                  <p className="whitespace-pre-line text-sm text-ink">
+                    <Text value={detail.preparation.text} />
+                  </p>
+                </details>
+              ) : null}
             </div>
           ) : null}
         </section>

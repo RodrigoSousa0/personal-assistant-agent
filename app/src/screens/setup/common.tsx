@@ -106,9 +106,37 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+/** One write at a time: a second click or Enter while the first request is out does nothing. The
+ * ref, not the state, is the guard, so two events before the next render still send one request. */
+export function useOnce() {
+  const [busy, setBusy] = useState(false)
+  const running = useRef(false)
+  const run = useCallback(async (work: () => Promise<void>) => {
+    if (running.current) return
+    running.current = true
+    setBusy(true)
+    try {
+      await work()
+    } finally {
+      running.current = false
+      setBusy(false)
+    }
+  }, [])
+  return { busy, run }
+}
+
+/** Poll failures in a row before the screen gives up on a job that is still running in John. */
+export const POLL_TRIES = 3
+
+/** A refused poll that will not get better by asking again: the job is gone, or the request is. */
+const terminal = (error: ApiError): boolean =>
+  error.category === "job_not_found" || (error.status >= 400 && error.status < 500 && error.status !== 429)
+
 /**
  * Starts a job route and polls `GET /setup/jobs/{id}` until it is done or failed, one request at
- * a time. Leaving the screen stops the polling (the job itself runs on in John).
+ * a time. A dropped poll (John busy, the network blinking) is asked again at the same pace; only
+ * `POLL_TRIES` failures in a row, or a refusal that says the job is gone, end it. Leaving the
+ * screen stops the polling (the job itself runs on in John).
  */
 export function useJob<R>() {
   const [current, setCurrent] = useState<Job<R> | null>(null)
@@ -126,10 +154,20 @@ export function useJob<R>() {
     setCurrent(null)
     try {
       const { job_id: id } = await begin()
+      let misses = 0
       while (!mine.signal.aborted) {
         await pause(setupTiming.pollMs, mine.signal)
         if (mine.signal.aborted) return
-        const now = await job<R>(id)
+        let now: Job<R>
+        try {
+          now = await job<R>(id)
+        } catch (caught) {
+          const failed = asError(caught)
+          misses += 1
+          if (terminal(failed) || misses >= POLL_TRIES) throw failed
+          continue
+        }
+        misses = 0
         if (mine.signal.aborted) return
         setCurrent(now)
         if (now.state !== "running") break

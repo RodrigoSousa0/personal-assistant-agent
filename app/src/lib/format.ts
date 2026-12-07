@@ -7,9 +7,10 @@ function dateOnly(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value)
 }
 
-/** A stored value as the owner reads it: a date-only value ("2026-12-24") as a day, else as sent. */
+/** A stored value as the owner reads it: a date as a day, an ISO instant as day and time, else as sent. */
 export function valueText(value: string, zone: string): string {
-  return dateOnly(value) ? formatDay(value, zone) : value
+  if (dateOnly(value)) return formatDay(value, zone)
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value) && !Number.isNaN(Date.parse(value)) ? formatInstant(value, zone) : value
 }
 
 /** "Thu 24 Dec" for a date-only value or an instant, in the owner's zone. */

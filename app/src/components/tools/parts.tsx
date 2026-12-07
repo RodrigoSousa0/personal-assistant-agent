@@ -36,7 +36,7 @@ export function ReplyText({ text }: { text: string | null }) {
   return (
     <figure className="hy-stack gap-1">
       <figcaption className={phone ? kit.label : "hy-meta"}>{t("tcReply")}</figcaption>
-      <pre className={phone ? "whitespace-pre-wrap break-words rounded-kit-md bg-kit-muted p-3 text-[14px] text-kit-fg" : "hy-secondary whitespace-pre-wrap break-words rounded-lg border border-line p-3 text-ink"} role="status">
+      <pre className={phone ? "whitespace-pre-wrap break-words rounded-kit-md bg-kit-muted p-3 text-[14px] text-kit-fg" : "hy-secondary whitespace-pre-wrap break-words border border-line p-3 text-ink"} role="status">
         {text}
       </pre>
     </figure>
