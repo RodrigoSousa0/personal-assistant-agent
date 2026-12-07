@@ -124,7 +124,7 @@ export function McpSetup() {
             </div>
           ) : null}
           <Problem error={error} />
-          <button type="submit" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" disabled={once.busy}>
+          <button type="submit" className="hy-btn hy-btn--primary min-h-12 w-fit lg:min-h-10" disabled={once.busy}>
             {t("setupMcpAdd")}
           </button>
         </form>

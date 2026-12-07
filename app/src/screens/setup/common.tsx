@@ -60,7 +60,7 @@ export function Done({ children }: { children: ReactNode }) {
 export function SetupPage(props: { title: string; hint?: string; children: ReactNode }) {
   const { t } = useI18n()
   const back = (
-    <a href={setupHref()} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10">
+    <a href={setupHref()} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 lg:min-h-10">
       <ArrowLeft aria-hidden="true" />
       {t("setupTitle")}
     </a>
@@ -275,7 +275,7 @@ export function SecretField(props: { name: SecretName; label: string; hint?: str
           aria-describedby={props.hint ? hintId : undefined}
           onChange={() => setStored(false)}
         />
-        <button type="submit" className={phone ? kit.btn.primary : "hy-btn hy-btn--primary min-h-12 md:min-h-10"} disabled={busy}>
+        <button type="submit" className={phone ? kit.btn.primary : "hy-btn hy-btn--primary min-h-12 lg:min-h-10"} disabled={busy}>
           {t("setupStore")}
         </button>
       </div>

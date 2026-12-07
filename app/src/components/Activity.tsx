@@ -107,7 +107,7 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
         {run.task_id ? (
           <a
             href={hrefFor("tasks", run.task_id)}
-            className="hy-secondary inline-flex min-h-11 w-fit items-center gap-1.5 text-ink underline decoration-[color-mix(in_srgb,currentColor_35%,transparent)] underline-offset-4 md:min-h-0"
+            className="hy-secondary inline-flex min-h-11 w-fit items-center gap-1.5 text-ink underline decoration-[color-mix(in_srgb,currentColor_35%,transparent)] underline-offset-4 lg:min-h-0"
           >
             {t("openTask")}
           </a>

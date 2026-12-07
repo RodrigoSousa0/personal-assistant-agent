@@ -73,7 +73,7 @@ function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
-            className={`hy-btn min-h-12 md:min-h-10${needsSignIn ? " hy-btn--primary" : ""}`}
+            className={`hy-btn min-h-12 lg:min-h-10${needsSignIn ? " hy-btn--primary" : ""}`}
             aria-label={`${t("browserSignIn")}: ${site.name}`}
             disabled={!site.approved || !idle}
             onClick={() => void run(signIn.start, () => setup.siteSignIn(site.id))}
@@ -82,14 +82,14 @@ function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
           </button>
           <button
             type="button"
-            className="hy-btn min-h-12 md:min-h-10"
+            className="hy-btn min-h-12 lg:min-h-10"
             aria-label={`${t("browserCheck")}: ${site.name}`}
             disabled={!site.approved || !idle}
             onClick={() => void run(read.start, () => setup.siteRead(site.id))}
           >
             {read.busy ? t("browserChecking") : t("browserCheck")}
           </button>
-          <button type="button" className="hy-btn hy-btn--danger min-h-12 md:min-h-10" aria-label={`${t("browserRemove")}: ${site.name}`} disabled={removing.busy} onClick={() => void remove()}>
+          <button type="button" className="hy-btn hy-btn--danger min-h-12 lg:min-h-10" aria-label={`${t("browserRemove")}: ${site.name}`} disabled={removing.busy} onClick={() => void remove()}>
             {t("browserRemove")}
           </button>
           <span className="flex min-h-11 items-center gap-3">
@@ -207,7 +207,7 @@ function AddSite() {
             </div>
           </details>
           <p className="hy-meta">{t("browserKind")}</p>
-          <button type="submit" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" disabled={!ready || once.busy}>
+          <button type="submit" className="hy-btn hy-btn--primary min-h-12 w-fit lg:min-h-10" disabled={!ready || once.busy}>
             {t("browserAddGo")}
           </button>
           <Problem error={error} />

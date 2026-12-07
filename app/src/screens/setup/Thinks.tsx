@@ -103,7 +103,7 @@ function ThinksForm({ data, reload }: { data: SetupSettings; reload: () => void 
             <p className="hy-secondary text-ink" data-testid="thinks-what">
               {t(toHosted ? "setupWhatHosted" : "setupWhatLocal")}
             </p>
-            <button type="button" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" disabled={busy || needsKey} onClick={() => void save()}>
+            <button type="button" className="hy-btn hy-btn--primary min-h-12 w-fit lg:min-h-10" disabled={busy || needsKey} onClick={() => void save()}>
               {t(toHosted ? "setupThinksUseHosted" : "setupThinksUseLocal")}
             </button>
             {needsKey ? <p className="hy-meta">{t("setupThinksKeyFirst")}</p> : null}
@@ -115,7 +115,7 @@ function ThinksForm({ data, reload }: { data: SetupSettings; reload: () => void 
       {needsRestart && !restartHeld ? (
         <Panel label={t("setupRestart")} testId="restart">
           <p className="hy-secondary text-ink">{t("setupRestartHint")}</p>
-          <button type="button" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" disabled={restarting.busy} onClick={() => void restart()}>
+          <button type="button" className="hy-btn hy-btn--primary min-h-12 w-fit lg:min-h-10" disabled={restarting.busy} onClick={() => void restart()}>
             <RotateCw aria-hidden="true" />
             {t("setupRestart")}
           </button>

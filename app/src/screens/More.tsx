@@ -59,7 +59,7 @@ function Back() {
   const phone = useLayout() === "phone"
   const look = phone
     ? "jc-back inline-flex h-11 items-center gap-1 rounded-kit-md outline-none focus-visible:ring-2 focus-visible:ring-kit-ring"
-    : "hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10"
+    : "hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 lg:min-h-10"
   return (
     <a href={hrefFor("more")} className={look}>
       <ArrowLeft aria-hidden="true" />
@@ -377,7 +377,7 @@ function CopyButton({ text }: { text: string }) {
     <Tip label={t("copyCommand")}>
       <button
         type="button"
-        className="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-11 md:size-8"
+        className="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-11 lg:size-8"
         aria-label={t("copyCommand")}
         onClick={() => {
           navigator.clipboard.writeText(text).then(
@@ -546,7 +546,7 @@ function BrowserScreen() {
             /forget chat
           </code>
         </p>
-        <button type="button" className="hy-btn hy-btn--danger min-h-12 w-fit md:min-h-10" onClick={() => void signOut(true)}>
+        <button type="button" className="hy-btn hy-btn--danger min-h-12 w-fit lg:min-h-10" onClick={() => void signOut(true)}>
           {t("signOutClear")}
         </button>
       </section>
@@ -631,7 +631,7 @@ function SettingsScreen() {
         </Row>
         <hr className="hy-divider" />
         <Row id="set-out" title={t("signOut")} hint={t("signOutHint")}>
-          <button type="button" className="hy-btn hy-btn--danger min-h-12 md:min-h-10" onClick={() => void signOut(false)}>
+          <button type="button" className="hy-btn hy-btn--danger min-h-12 lg:min-h-10" onClick={() => void signOut(false)}>
             {t("signOut")}
           </button>
         </Row>

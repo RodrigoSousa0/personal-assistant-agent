@@ -200,7 +200,7 @@ function AllSteps({ data }: { data: Onboarding }) {
                 </div>
                 <Badge tone={stateTone[section.state]}>{t(stateKey[section.state])}</Badge>
                 {part && section.state !== "done" ? (
-                  <a href={setupHref(part)} className="hy-btn hy-btn--sm min-h-12 md:min-h-8" aria-label={t("setupOpenSection", { title: section.title })}>
+                  <a href={setupHref(part)} className="hy-btn hy-btn--sm min-h-12 lg:min-h-8" aria-label={t("setupOpenSection", { title: section.title })}>
                     {t("setupOpen")}
                   </a>
                 ) : null}
@@ -220,7 +220,7 @@ function Advanced({ data }: { data: Onboarding | null }) {
     <section className="hy-stack max-w-3xl gap-3" aria-label={t("setupGroupAdvanced")}>
       <button
         type="button"
-        className="hy-btn hy-btn--ghost -ml-2 min-h-12 w-fit flex-wrap px-2 text-left md:min-h-10"
+        className="hy-btn hy-btn--ghost -ml-2 min-h-12 w-fit flex-wrap px-2 text-left lg:min-h-10"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
@@ -346,7 +346,7 @@ function Hub() {
   if (useLayout() === "phone") return <PhoneHub resource={resource} />
   return (
     <>
-      <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10">
+      <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 lg:min-h-10">
         <ArrowLeft aria-hidden="true" />
         {t("more")}
       </a>
@@ -382,7 +382,7 @@ export function ComputerOnly({ title }: { title: string }) {
     )
   return (
     <>
-      <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10">
+      <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 lg:min-h-10">
         <ArrowLeft aria-hidden="true" />
         {t("more")}
       </a>
@@ -447,7 +447,7 @@ export function SetupBanner() {
       </span>
       <button
         type="button"
-        className="hy-btn hy-btn--ghost hy-btn--icon size-11 shrink-0 md:size-9"
+        className="hy-btn hy-btn--ghost hy-btn--icon size-11 shrink-0 lg:size-9"
         aria-label={t("setupBannerHide")}
         onClick={hide}
       >

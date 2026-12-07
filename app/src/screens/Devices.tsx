@@ -63,11 +63,11 @@ function PairingPanel(props: { pairing: Pairing; renew: () => void; close: () =>
         )}
         <span className={phone ? "flex gap-2 [&>button]:flex-1" : "hy-row gap-2"}>
           {left.expired ? (
-            <button type="button" className={phone ? btn.primary : "hy-btn hy-btn--primary min-h-12 md:min-h-10"} onClick={props.renew}>
+            <button type="button" className={phone ? btn.primary : "hy-btn hy-btn--primary min-h-12 lg:min-h-10"} onClick={props.renew}>
               {t("devicesNewCode")}
             </button>
           ) : null}
-          <button type="button" className={phone ? btn.secondary : "hy-btn min-h-12 md:min-h-10"} onClick={props.close}>
+          <button type="button" className={phone ? btn.secondary : "hy-btn min-h-12 lg:min-h-10"} onClick={props.close}>
             {t("devicesClose")}
           </button>
         </span>
@@ -91,7 +91,7 @@ function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevic
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const phone = useLayout() === "phone"
-  const ghost = phone ? btn.secondary : "hy-btn hy-btn--ghost min-h-12 md:min-h-9"
+  const ghost = phone ? btn.secondary : "hy-btn hy-btn--ghost min-h-12 lg:min-h-9"
   // Swapping Remove for its question moves focus with it, and Cancel puts it back.
   const moved = useRef(false)
   const focusIfMoved = (el: HTMLButtonElement | null) => {
@@ -136,7 +136,7 @@ function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevic
             <span className={phone ? `w-full text-[14px] ${strong}` : "hy-secondary text-ink"}>{t("devicesRevokeConfirm", { label: device.label })}</span>
             <button
               type="button"
-              className={phone ? btn.danger : "hy-btn hy-btn--danger min-h-12 md:min-h-9"}
+              className={phone ? btn.danger : "hy-btn hy-btn--danger min-h-12 lg:min-h-9"}
               disabled={busy}
               onClick={() => {
                 setBusy(true)
@@ -295,7 +295,7 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
   }
 
   const pairButton = (
-    <button type="button" className={phone ? btn.primary : "hy-btn hy-btn--primary min-h-12 md:min-h-10"} disabled={starting.busy} onClick={() => void pair()}>
+    <button type="button" className={phone ? btn.primary : "hy-btn hy-btn--primary min-h-12 lg:min-h-10"} disabled={starting.busy} onClick={() => void pair()}>
       <Plus aria-hidden="true" />
       {t("devicesPair")}
     </button>
