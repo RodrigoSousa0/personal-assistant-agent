@@ -58,7 +58,7 @@ async function probe(hp) {
   }
 }
 
-function render(found, searching) {
+function render(found, known, searching) {
   foundEl.replaceChildren(
     ...[...found].map((hp) => {
       const li = document.createElement('li');
@@ -66,14 +66,26 @@ function render(found, searching) {
       label.textContent = hp;
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.textContent = 'Open';
-      btn.setAttribute('aria-label', `Open John AI at ${hp}`);
-      btn.addEventListener('click', () => go(hp));
+      // John's device key lives in this WebView's storage for http://<hp>, so only an address this
+      // phone opened before can be paired; opening a new one would show John's page with no key.
+      if (known.includes(hp)) {
+        btn.textContent = 'Open';
+        btn.setAttribute('aria-label', `Open John AI at ${hp}`);
+        btn.addEventListener('click', () => go(hp));
+      } else {
+        btn.textContent = 'Pair with QR';
+        btn.setAttribute('aria-label', `Pair with John AI at ${hp} by QR`);
+        btn.addEventListener('click', pair);
+      }
       li.append(label, btn);
       return li;
     }),
   );
-  if (found.size === 1) statusEl.textContent = 'John AI found on this Wi-Fi.';
+  if (found.size && ![...found].some((hp) => known.includes(hp)))
+    statusEl.textContent =
+      'John AI found on this Wi-Fi, but this phone is not paired with it yet. On the computer, ' +
+      'open More → Devices → Pair a phone, then tap Pair with QR.';
+  else if (found.size === 1) statusEl.textContent = 'John AI found on this Wi-Fi.';
   else if (found.size > 1) statusEl.textContent = 'More than one John AI found. Choose one.';
   else if (searching) statusEl.textContent = 'Looking for John AI on this Wi-Fi…';
   else
@@ -86,11 +98,11 @@ function render(found, searching) {
 async function search() {
   const found = new Set();
   const announced = new Set(); // seen by mDNS with the v=1, path=/ TXT, not just a probe answer
-  render(found, true);
   const known = await loadKnown();
+  render(found, known, true);
   const add = (hp) => {
     found.add(hp);
-    render(found, true);
+    render(found, known, true);
   };
 
   const browse = (async () => {
@@ -113,7 +125,7 @@ async function search() {
     if (await probe(hp)) add(hp);
   });
   await Promise.all([browse, ...probes]);
-  render(found, false);
+  render(found, known, false);
 
   // Auto-open once per app start, only for a John this phone opened before AND that announced
   // itself by mDNS now: any HTTP server at a remembered ip:port on another Wi-Fi is the same
@@ -163,13 +175,15 @@ async function scanQr() {
   await BarcodeScanner.startScan({ formats: ['QR_CODE'] });
 }
 
-retryBtn.addEventListener('click', search);
-$('pair').addEventListener('click', () =>
+function pair() {
   scanQr().catch((e) => {
     console.warn('scan failed', e);
     document.documentElement.classList.remove('scanning');
     $('scanbar').hidden = true;
     statusEl.textContent = 'The camera could not start. Try again.';
-  }),
-);
+  });
+}
+
+retryBtn.addEventListener('click', search);
+$('pair').addEventListener('click', pair);
 search();

@@ -64,3 +64,8 @@ docs/probes/whatsapp-*.json
 
 # Browser-tool screenshots from local testing
 .playwright-mcp/
+
+# The Android release key must never be committed, wherever keytool wrote it
+*.jks
+*.keystore
+*.p12

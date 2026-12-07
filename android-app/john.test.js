@@ -43,4 +43,11 @@ const svc = { port: 8765, ipv4Addresses: ['192.168.1.20', '8.8.8.8'], txtRecord:
 assert.deepEqual(J.serviceHostPorts(svc), ['192.168.1.20:8765']);
 assert.deepEqual(J.serviceHostPorts({ ...svc, txtRecord: { v: '2', path: '/' } }), []);
 assert.deepEqual(J.serviceHostPorts({ ...svc, port: 0 }), []);
+const fromTag = require('./scripts/version.js');
+assert.deepEqual(fromTag('v2.5.0'), { code: 20500, name: '2.5.0' });
+assert.deepEqual(fromTag('v1.1.0'), { code: 10100, name: '1.1.0' });
+assert.deepEqual(fromTag('v10.0.1'), { code: 100001, name: '10.0.1' });
+for (const bad of ['v2.5', '2.5.0', 'v2.5.0-rc1', 'v2.100.0', 'v2.5.100', 'v0.0.0', '', 'vx.y.z']) {
+  assert.equal(fromTag(bad), null, bad);
+}
 console.log('john.test.js: all checks passed');

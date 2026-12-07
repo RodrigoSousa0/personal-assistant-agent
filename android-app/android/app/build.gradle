@@ -13,8 +13,9 @@ android {
     defaultConfig {
         applicationId "be.howest.johnai"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 1
-        versionName "1.0"
+        // CI sets these from the release tag; without them a build is 1 / "1.0" as before.
+        versionCode Integer.parseInt(System.getenv("JOHN_VERSION_CODE") ?: "1")
+        versionName(System.getenv("JOHN_VERSION_NAME") ?: "1.0")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -22,8 +23,24 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // The release key comes only from the environment, and only when all four values are set.
+    def releaseKeyEnv = ["JOHN_KEYSTORE", "JOHN_KEYSTORE_PASSWORD", "JOHN_KEY_ALIAS", "JOHN_KEY_PASSWORD"]
+    def releaseKeyComplete = releaseKeyEnv.every { !(System.getenv(it) ?: "").isEmpty() }
+    if (releaseKeyComplete) {
+        signingConfigs {
+            release {
+                storeFile file(System.getenv("JOHN_KEYSTORE"))
+                storePassword System.getenv("JOHN_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("JOHN_KEY_ALIAS")
+                keyPassword System.getenv("JOHN_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
+            if (releaseKeyComplete) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

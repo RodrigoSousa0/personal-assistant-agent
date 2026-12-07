@@ -176,6 +176,30 @@ function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevic
  * in answer to the owner, and not under reduced motion. The plain-HTTP limit is one line, in full
  * under Details. It sits under the list: the screen leads with what the owner came to do.
  */
+/** The latest release's signed APK. A fixed public address: the install QR carries no secret, the
+ * pairing QR stays the only one that does. */
+export const ANDROID_APP_URL = "https://github.com/RodrigoSousa0/personal-assistant-agent/releases/latest/download/john-ai.apk"
+
+function AndroidApp() {
+  const { t } = useI18n()
+  return (
+    <section className="hy-glass hy-glass--card max-w-3xl" aria-labelledby="android-app-title">
+      <h2 className="hy-title" id="android-app-title">
+        {t("devicesAppTitle")}
+      </h2>
+      <Qr text={ANDROID_APP_URL} label={t("devicesAppQr")} />
+      <a className="hy-meta break-all" href={ANDROID_APP_URL} rel="noreferrer">
+        {ANDROID_APP_URL}
+      </a>
+      <ol className="hy-secondary">
+        <li>{t("devicesAppStep1")}</li>
+        <li>{t("devicesAppStep2")}</li>
+        <li>{t("devicesAppStep3")}</li>
+      </ol>
+    </section>
+  )
+}
+
 function Network({ pairing, phones, address }: { pairing: boolean; phones: number; address: string | null }) {
   const { t } = useI18n()
   return (
@@ -317,6 +341,7 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
           </section>
         )}
       </DataView>
+      <AndroidApp />
       <Network pairing={pairing !== null} phones={count} address={resource.data?.address ?? null} />
     </>
   )
