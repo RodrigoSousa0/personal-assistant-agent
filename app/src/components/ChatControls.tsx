@@ -1,11 +1,14 @@
 import { MoreHorizontal } from "lucide-react"
-import { useId, useState, type KeyboardEvent } from "react"
+import { useState, type KeyboardEvent } from "react"
 import { toolLine } from "@/api/toolLines"
 import { useI18n } from "@/i18n"
+import { useLayout } from "@/lib/layout"
 import { useChat } from "@/state/chat"
 import { HeldCard, ReplyText, ToolForm, useToolBtn, useToolLine } from "./tools/parts"
 
-const chipClass = "hy-chip min-h-12 md:min-h-8"
+const deskChip = "hy-chip min-h-12 md:min-h-8"
+// The kit's chip, filled so the menu reads apart from the outlined suggestions under it.
+const phoneChip = "h-9 shrink-0 rounded-full bg-kit-muted px-3.5 text-[14px] font-medium text-kit-fg whitespace-nowrap transition-colors active:bg-kit-border aria-pressed:bg-kit-primary aria-pressed:text-kit-primary-fg disabled:opacity-40"
 
 /**
  * The chat's own controls (APP-7a): Stop while John is answering, and a small menu with New
@@ -13,17 +16,18 @@ const chipClass = "hy-chip min-h-12 md:min-h-8"
  * the chat route, so Telegram and the terminal give the same result. Nothing is drawn in a `lan`
  * session or while the commands route is waiting (the chat says so itself).
  */
-export function ChatControls({ answering }: { answering: boolean }) {
+export function ChatControls({ answering, open, onClose, menu }: { answering: boolean; open: boolean; onClose: () => void; menu: string }) {
   const btn = useToolBtn()
   const { t } = useI18n()
   const line = useToolLine()
-  const [open, setOpen] = useState(false)
   const [correcting, setCorrecting] = useState(false)
-  const menu = useId()
   const chat = useChat()
+  const chipClass = useLayout() === "phone" ? phoneChip : deskChip
   if (line.lan || line.waiting) return null
+  // Nothing to draw: the toggle lives in the composer, so an idle chat has no empty row here.
+  if (!answering && !open) return null
   const close = () => {
-    setOpen(false)
+    onClose()
     setCorrecting(false)
   }
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -39,24 +43,13 @@ export function ChatControls({ answering }: { answering: boolean }) {
   )
   return (
     <div className="hy-stack gap-2" onKeyDown={onKey}>
-      <div className="flex items-center justify-end gap-2">
-        {answering ? (
+      {answering ? (
+        <div className="flex items-center justify-end gap-2">
           <button type="button" className={btn} disabled={line.off} onClick={() => void line.send(toolLine.stop())}>
             {t("chStop")}
           </button>
-        ) : null}
-        <button
-          type="button"
-          id={`${menu}-toggle`}
-          className={`${btn} px-2`}
-          aria-label={t("chOptions")}
-          aria-expanded={open}
-          aria-controls={menu}
-          onClick={() => (open ? close() : setOpen(true))}
-        >
-          <MoreHorizontal aria-hidden="true" />
-        </button>
-      </div>
+        </div>
+      ) : null}
       {open ? (
         <div id={menu} className="hy-stack gap-2" role="group" aria-label={t("chOptions")}>
           <div className="hy-row gap-2">
@@ -91,5 +84,31 @@ export function ChatControls({ answering }: { answering: boolean }) {
         </div>
       ) : null}
     </div>
+  )
+}
+
+/** The chat menu's toggle, a leading icon button inside the composer (where a messenger keeps its
+ * "more" action), so the menu opens just above the field it acts on. */
+export function ChatOptionsToggle({ open, onToggle, menu }: { open: boolean; onToggle: () => void; menu: string }) {
+  const { t } = useI18n()
+  const line = useToolLine()
+  const phone = useLayout() === "phone"
+  if (line.lan || line.waiting) return null
+  return (
+    <button
+      type="button"
+      id={`${menu}-toggle`}
+      className={
+        phone
+          ? "grid size-9 shrink-0 place-items-center rounded-full text-kit-muted-fg transition-colors active:bg-kit-muted aria-expanded:bg-kit-muted aria-expanded:text-kit-fg [&>svg]:size-5"
+          : "hy-btn hy-btn--ghost hy-btn--icon jc-composer__more"
+      }
+      aria-label={t("chOptions")}
+      aria-expanded={open}
+      aria-controls={menu}
+      onClick={onToggle}
+    >
+      <MoreHorizontal aria-hidden="true" />
+    </button>
   )
 }

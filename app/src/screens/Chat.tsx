@@ -1,9 +1,9 @@
 import { ArrowUp, ListChecks, Quote, TriangleAlert } from "lucide-react"
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react"
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react"
 import { history, isFinal } from "@/api/harness"
 import type { Activity, Turn, TurnsPage } from "@/api/types"
 import { useResource } from "@/api/useResource"
-import { ChatControls } from "@/components/ChatControls"
+import { ChatControls, ChatOptionsToggle } from "@/components/ChatControls"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
 import AITextLoading from "@/components/kokonutui/ai-text-loading"
 import { Waiting } from "@/components/Waiting"
@@ -136,7 +136,7 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
         <p
           className={
             phone
-              ? `pt-0.5 text-[16px] leading-relaxed break-words whitespace-pre-wrap ${turn.state === "answered" ? kit.strong : kit.muted}`
+              ? `pt-0.5 text-[16px] leading-6 break-words whitespace-pre-wrap ${turn.state === "answered" ? kit.strong : kit.muted}`
               : `break-words whitespace-pre-wrap${turn.state === "answered" ? " text-ink" : " text-ink-muted"}`
           }
         >
@@ -191,7 +191,7 @@ function LocalReply({ entry }: { entry: LocalEntry }) {
           J
         </span>
         <div className="hy-stack min-w-0 gap-3">
-          <p className={phone ? `pt-0.5 text-[16px] leading-relaxed break-words whitespace-pre-wrap ${entry.executed ? kit.strong : kit.muted}` : `break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
+          <p className={phone ? `pt-0.5 text-[16px] leading-6 break-words whitespace-pre-wrap ${entry.executed ? kit.strong : kit.muted}` : `break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
             <bdi>{entry.heldId && !held && confirmations.data ? t("refAlreadyDecided") : entry.reply}</bdi>
           </p>
           {held ? <ConfirmationCard item={held} /> : null}
@@ -251,6 +251,8 @@ export function ChatScreen() {
   const { t, language } = useI18n()
   const { features } = useFeatures()
   const chat = useChat()
+  const [options, setOptions] = useState(false)
+  const menu = useId()
   const { confirmations, tasks } = useApp()
   const on = features.chat === "on"
   const page = useResource<TurnsPage>(on ? "/chat/turns?limit=20" : null)
@@ -332,7 +334,7 @@ export function ChatScreen() {
     <section className="john-chat jc-chat" aria-label={t("chatTitle")}>
       <div
         ref={log}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:var(--line)_transparent] [mask-image:linear-gradient(to_bottom,transparent,#000_24px)]"
         onScroll={(event) => {
           const el = event.currentTarget
           near.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
@@ -350,7 +352,7 @@ export function ChatScreen() {
             <>
               {more ? (
                 <div className="flex justify-center">
-                  <button type="button" className={phone ? kit.btn.secondary : "hy-btn hy-btn--sm min-h-12 md:min-h-8"} disabled={loadingEarlier} onClick={() => void showEarlier()}>
+                  <button type="button" className={phone ? `h-9 rounded-full bg-kit-muted px-3.5 text-[14px] font-medium transition-colors active:bg-kit-border disabled:opacity-40 ${kit.strong}` : "hy-btn hy-btn--sm min-h-12 md:min-h-8"} disabled={loadingEarlier} onClick={() => void showEarlier()}>
                     {t("showEarlier")}
                   </button>
                 </div>
@@ -385,7 +387,7 @@ export function ChatScreen() {
         </div>
       </div>
       <div className="hy-stack mx-auto w-full max-w-3xl gap-2 pt-2">
-        <ChatControls answering={turns.some((turn) => !isFinal(turn.state))} />
+        <ChatControls answering={turns.some((turn) => !isFinal(turn.state))} open={options} onClose={() => setOptions(false)} menu={menu} />
         {chat.notice?.kind === "commands" ? (
           <Waiting feature="commands" handle={first?.handle} />
         ) : chat.notice && phone ? (
@@ -416,7 +418,7 @@ export function ChatScreen() {
               <button
                 key={key}
                 type="button"
-                className={phone ? `h-9 shrink-0 rounded-full bg-kit-card px-3.5 text-[14px] whitespace-nowrap ring-1 ring-kit-border disabled:opacity-40 ${kit.strong}` : "shrink-0"}
+                className={phone ? `h-9 shrink-0 rounded-full border border-kit-border bg-kit-card px-3.5 text-[14px] whitespace-nowrap transition-colors active:bg-kit-muted disabled:opacity-40 ${kit.strong}` : "shrink-0"}
                 disabled={!on || chat.sending}
                 aria-describedby={on ? undefined : note}
                 onClick={() => {
@@ -429,10 +431,11 @@ export function ChatScreen() {
             ))}
           </div>
           <form
-            className={phone ? `${kit.card} flex items-end gap-2 rounded-3xl py-1.5 pr-1.5 pl-4` : "jc-composer"}
+            className={phone ? `${kit.card} flex items-end gap-1 rounded-3xl p-1.5` : "jc-composer"}
             data-composer=""
             onSubmit={(event) => void submit(event)}
           >
+            {phone ? <ChatOptionsToggle open={options} onToggle={() => setOptions(!options)} menu={menu} /> : null}
             <textarea
               ref={box}
               aria-label={t("chatInput")}
@@ -443,7 +446,7 @@ export function ChatScreen() {
               value={text}
               disabled={!on}
               aria-describedby={on ? undefined : note}
-              className={phone ? `min-h-10 flex-1 resize-none bg-transparent py-2 text-[16px] outline-none placeholder:text-kit-muted-fg ${kit.strong}` : "min-h-11 md:min-h-12"}
+              className={phone ? `min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-[16px] outline-none placeholder:text-kit-muted-fg ${kit.strong}` : "min-h-11 md:min-h-12"}
               autoComplete="off"
               onChange={(event) => {
                 setText(event.target.value)
@@ -452,6 +455,7 @@ export function ChatScreen() {
               onKeyDown={onKey}
             />
             <div className={phone ? "contents" : "jc-composer__bar"}>
+              {phone ? null : <ChatOptionsToggle open={options} onToggle={() => setOptions(!options)} menu={menu} />}
               <span className="hy-meta hidden md:inline">{t("composerHint")}</span>
               <Tip label={t("send")} shortcut="Enter" align="end" side="top">
                 <button

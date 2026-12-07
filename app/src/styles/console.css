@@ -1740,7 +1740,7 @@
     margin-left: auto;
     width: 34px;
     height: 34px;
-    border-radius: 6px;
+    border-radius: 999px;
     padding: 0;
     transition: transform 140ms var(--ease-out);
   }
@@ -1980,22 +1980,13 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 18px;
-    padding: 0 6px;
-    border-radius: 6px;
     font: 500 12px/1 var(--font-text);
     color: var(--ink-muted);
-    background: var(--glass-control);
-    border: 1px solid var(--line);
   }
 
   .jc-iface svg {
     width: 11px;
     height: 11px;
-  }
-
-  .jc-iface[data-iface="telegram"] {
-    color: var(--info);
   }
 
   /* -------------------------------------------- the decision card */
