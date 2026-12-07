@@ -152,14 +152,14 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
           <div className="hy-row gap-2">
             <button
               type="button"
-              className={phone ? `${kit.btn.primary} min-w-20 flex-1` : "hy-btn hy-btn--primary min-h-12 min-w-20 md:min-h-10"}
+              className={phone ? `${kit.btn.primary} min-w-20 flex-1` : "hy-btn hy-btn--primary min-h-12 min-w-20 lg:min-h-10"}
               disabled={busy}
               aria-describedby={nudge && missing ? `${previewId} ${hintId}` : previewId}
               onClick={yes}
             >
               {t("yes")}
             </button>
-            <button type="button" className={phone ? `${kit.btn.secondary} min-w-20 flex-1` : "hy-btn min-h-12 min-w-20 md:min-h-10"} disabled={busy} aria-describedby={previewId} onClick={() => void reply("no")}>
+            <button type="button" className={phone ? `${kit.btn.secondary} min-w-20 flex-1` : "hy-btn min-h-12 min-w-20 lg:min-h-10"} disabled={busy} aria-describedby={previewId} onClick={() => void reply("no")}>
               {t("no")}
             </button>
           </div>

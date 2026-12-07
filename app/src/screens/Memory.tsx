@@ -23,8 +23,8 @@ import { btn, card, Empty, List as KitList, muted, Page, Row, SearchField, Secti
 // The mail providers a digest line can come from (`fake_mail` and `mail_fixture` in demo mode).
 const MAIL_PROVIDERS: ReadonlySet<string> = new Set(["gmail", "fake_mail", "mail_fixture"])
 
-const small = "hy-btn hy-btn--sm min-h-12 min-w-12 md:min-h-8 md:min-w-0"
-const square = "hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-12 md:size-8"
+const small = "hy-btn hy-btn--sm min-h-12 min-w-12 lg:min-h-8 md:min-w-0"
+const square = "hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-12 lg:size-8"
 const menuItem = `flex min-h-11 w-full items-center rounded-kit-md px-3 text-left text-[14px] ${strong} hover:bg-kit-muted focus-visible:bg-kit-muted outline-none`
 
 /** A note cut to `max` characters, by code point so an emoji is never cut in half. */
@@ -251,14 +251,14 @@ function NoteMenu(props: {
           className={phone ? `${card} absolute right-0 top-full z-20 mt-1 flex min-w-48 flex-col p-1 shadow-[0_8px_24px_rgb(0_0_0/0.12)]` : "hy-glass hy-menu absolute right-0 top-full z-20 mt-1 rounded-[10px]"}
           onKeyDown={onMenuKey}
         >
-          <button type="button" role="menuitem" tabIndex={-1} className={phone ? menuItem : "hy-menu__item min-h-12 rounded-[6px] md:min-h-9"} onClick={() => choose(props.onPin)}>
+          <button type="button" role="menuitem" tabIndex={-1} className={phone ? menuItem : "hy-menu__item min-h-12 rounded-[6px] lg:min-h-9"} onClick={() => choose(props.onPin)}>
             {props.pinLabel}
           </button>
           <button
             type="button"
             role="menuitem"
             tabIndex={-1}
-            className={phone ? `${menuItem} ${toneText.danger}` : "hy-menu__item hy-menu__item--danger min-h-12 rounded-[6px] md:min-h-9"}
+            className={phone ? `${menuItem} ${toneText.danger}` : "hy-menu__item hy-menu__item--danger min-h-12 rounded-[6px] lg:min-h-9"}
             onClick={() => choose(props.onForget)}
           >
             {t("forgetMenu")}
@@ -489,7 +489,7 @@ function ItemRow({ item }: { item: Item }) {
         <ItemMeta item={item}>
           <button
             type="button"
-            className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 px-1 text-xs font-normal text-ink-muted md:min-h-6"
+            className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 px-1 text-xs font-normal text-ink-muted lg:min-h-6"
             aria-expanded={open}
             aria-controls={open ? panel : undefined}
             onClick={() => setOpen(!open)}
@@ -677,7 +677,7 @@ function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data
           <ul className="hy-stack gap-1" data-testid="node-links">
             {linked.map((n) => (
               <li key={n.id}>
-                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal md:min-h-9" onClick={() => pick(n.id)}>
+                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal lg:min-h-9" onClick={() => pick(n.id)}>
                   <span className="truncate">
                     <Text value={n.label} />
                   </span>
@@ -723,7 +723,7 @@ function MemorySummary({ data, onPick }: { data: Memory; onPick?: (id: string) =
           <ul className="hy-stack gap-1" aria-labelledby="memory-newest">
             {newestNotes(data.notes).map((n) => (
               <li key={n.id}>
-                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal md:min-h-9" onClick={() => onPick(`note-${n.id}`)}>
+                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal lg:min-h-9" onClick={() => onPick(`note-${n.id}`)}>
                   <span className="truncate">
                     <Text value={n.text} />
                   </span>
@@ -845,7 +845,7 @@ function MemoryBody({ data: all }: { data: Memory }) {
           />
         </div>
         <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
-          <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" onClick={tell}>
+          <button type="button" className="hy-btn hy-btn--sm min-h-12 lg:min-h-8" onClick={tell}>
             <MessageCircle aria-hidden="true" />
             {t("tellJohn")}
           </button>
@@ -855,7 +855,7 @@ function MemoryBody({ data: all }: { data: Memory }) {
 
       {nothing && needle !== "" ? (
         <EmptyState icon={Search} title={t("noResultsTitle", { q: query.trim() })} body={t("noResultsBody")}>
-          <button type="button" className="hy-btn min-h-12 md:min-h-9" onClick={() => setQuery("")}>
+          <button type="button" className="hy-btn min-h-12 lg:min-h-9" onClick={() => setQuery("")}>
             {t("clearSearch")}
           </button>
         </EmptyState>
@@ -908,7 +908,7 @@ export function MemoryScreen() {
         <EmptyState icon={Brain} title={t("memoryEmptyTitle")} body={t("memoryEmptyBody")}>
           <button
             type="button"
-            className="hy-btn min-h-12 md:min-h-9"
+            className="hy-btn min-h-12 lg:min-h-9"
             onClick={() => {
               chat.requestFocus()
               navigate(hrefFor("chat"))

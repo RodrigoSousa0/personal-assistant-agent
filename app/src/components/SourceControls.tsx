@@ -20,7 +20,7 @@ type Verb = "pause" | "resume"
  */
 export function SourceControls({ sources }: { sources: Source[] }) {
   const btn = useToolBtn()
-  const chip = useLayout() === "phone" ? kit.btn.chip : "hy-chip min-h-12 md:min-h-8"
+  const chip = useLayout() === "phone" ? kit.btn.chip : "hy-chip min-h-12 lg:min-h-8"
   const { t } = useI18n()
   const toasts = useToasts()
   const line = useToolLine()

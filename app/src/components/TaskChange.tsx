@@ -21,7 +21,7 @@ export function TaskChange({ task }: { task: Pick<Task, "id" | "state"> }) {
   const [choice, setChoice] = useState<Choice | null>(null)
   const panel = useId()
   const phone = useLayout() === "phone"
-  const chipClass = phone ? kit.chip : "hy-chip min-h-12 md:min-h-8"
+  const chipClass = phone ? kit.chip : "hy-chip min-h-12 lg:min-h-8"
   if (line.lan || line.waiting) return null
   const id = task.id
   const send = (text: string) => void line.send(text)

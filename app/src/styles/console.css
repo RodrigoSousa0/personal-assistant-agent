@@ -2719,6 +2719,16 @@
     box-shadow: none;
   }
 
+  /* A phone sheet is portaled outside data-layout, so it goes by width; the sheet is already the card. */
+  @media (max-width: 719.98px) {
+    .jc-sheet .jc-decision {
+      border: 0;
+      padding-inline: 0;
+      background: transparent;
+      box-shadow: none;
+    }
+  }
+
   [data-layout="phone"] .john-panel > .jc-panel-head {
     min-height: 40px;
     padding: 8px 16px;

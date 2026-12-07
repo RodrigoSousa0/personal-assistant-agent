@@ -381,7 +381,7 @@ export function ChatScreen() {
             <>
               {more ? (
                 <div className="flex justify-center">
-                  <button type="button" className={phone ? `h-11 rounded-full bg-kit-muted px-4 text-[14px] font-medium transition-colors active:bg-kit-border disabled:opacity-40 ${kit.strong}` : "hy-btn hy-btn--sm min-h-12 md:min-h-8"} disabled={loadingEarlier} onClick={() => void showEarlier()}>
+                  <button type="button" className={phone ? `h-11 rounded-full bg-kit-muted px-4 text-[14px] font-medium transition-colors active:bg-kit-border disabled:opacity-40 ${kit.strong}` : "hy-btn hy-btn--sm min-h-12 lg:min-h-8"} disabled={loadingEarlier} onClick={() => void showEarlier()}>
                     {t("showEarlier")}
                   </button>
                 </div>
@@ -474,7 +474,7 @@ export function ChatScreen() {
               value={text}
               disabled={!on}
               aria-describedby={on ? undefined : note}
-              className={phone ? `min-h-11 flex-1 resize-none bg-transparent px-2 py-2.5 text-[16px] outline-none placeholder:text-kit-muted-fg ${kit.strong}` : "min-h-11 md:min-h-12"}
+              className={phone ? `min-h-11 flex-1 resize-none bg-transparent px-2 py-2.5 text-[16px] outline-none placeholder:text-kit-muted-fg ${kit.strong}` : "min-h-11 lg:min-h-12"}
               autoComplete="off"
               onChange={(event) => setText(event.target.value)}
               onKeyDown={onKey}

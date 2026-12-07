@@ -48,7 +48,7 @@ function Section(props: { id: string; title: string; icon: LucideIcon; count: nu
       {props.more ? <p className="hy-meta border-t border-line px-4 py-3">{t("moreNotShown", { n: props.more })}</p> : null}
       {!props.all && props.children.length > SHOWN ? (
         <div className="border-t border-line px-2 py-1">
-          <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 md:min-h-8" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 lg:min-h-8" aria-expanded={open} onClick={() => setOpen(!open)}>
             {open ? t("showLess") : t("showMore", { n: hidden > 0 ? hidden : props.children.length - SHOWN })}
           </button>
         </div>

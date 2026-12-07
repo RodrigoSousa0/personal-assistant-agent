@@ -7,7 +7,7 @@ import { btn as kit } from "@/phone/ui"
 import { useActions } from "@/state/actions"
 import { Waiting } from "./Waiting"
 
-const desk = "hy-btn hy-btn--sm min-h-12 md:min-h-8"
+const desk = "hy-btn hy-btn--sm min-h-12 lg:min-h-8"
 
 /** A snooze offers three ways: 3 hours, tomorrow morning, or the owner's own words on one line.
  * Escape closes the choices and gives focus back to Snooze. */
@@ -15,7 +15,7 @@ function SnoozeMenu({ id, disabled }: { id: string; disabled: boolean }) {
   const { t } = useI18n()
   const phone = useLayout() === "phone"
   const button = phone ? `${kit.secondary} w-full` : desk
-  const chip = phone ? kit.chip : "hy-chip min-h-12 md:min-h-8"
+  const chip = phone ? kit.chip : "hy-chip min-h-12 lg:min-h-8"
   const actions = useActions()
   const [open, setOpen] = useState(false)
   const [other, setOther] = useState(false)

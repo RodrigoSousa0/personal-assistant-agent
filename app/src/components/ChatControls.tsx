@@ -6,7 +6,7 @@ import { useLayout } from "@/lib/layout"
 import { useChat } from "@/state/chat"
 import { HeldCard, ReplyText, ToolForm, useToolBtn, useToolLine } from "./tools/parts"
 
-const deskChip = "hy-chip min-h-12 md:min-h-8"
+const deskChip = "hy-chip min-h-12 lg:min-h-8"
 // The kit's chip, filled so the menu reads apart from the outlined suggestions under it.
 const phoneChip = "h-11 shrink-0 rounded-full bg-kit-muted px-3.5 text-[14px] font-medium text-kit-fg whitespace-nowrap transition-colors active:bg-kit-border aria-pressed:bg-kit-primary aria-pressed:text-kit-primary-fg disabled:opacity-40"
 

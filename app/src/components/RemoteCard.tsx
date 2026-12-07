@@ -76,11 +76,11 @@ export function RemoteCard() {
       {status.on && status.name !== null ? <p className="hy-secondary text-ink">{t("remoteOnAt", { name: status.name })}</p> : null}
       {held !== null ? <HeldCard id={held} what={t("remoteRunsThis")} /> : null}
       {status.on ? (
-        <button type="button" className={phone ? kit.btn.secondary : "hy-btn min-h-12 md:min-h-10"} disabled={busy} onClick={() => void ask("off")}>
+        <button type="button" className={phone ? kit.btn.secondary : "hy-btn min-h-12 lg:min-h-10"} disabled={busy} onClick={() => void ask("off")}>
           {t("remoteTurnOff")}
         </button>
       ) : (
-        <button type="button" className={phone ? kit.btn.primary : "hy-btn hy-btn--primary min-h-12 md:min-h-10"} disabled={busy || !ready} onClick={() => void ask("on")}>
+        <button type="button" className={phone ? kit.btn.primary : "hy-btn hy-btn--primary min-h-12 lg:min-h-10"} disabled={busy || !ready} onClick={() => void ask("on")}>
           {t("remoteTurnOn")}
         </button>
       )}

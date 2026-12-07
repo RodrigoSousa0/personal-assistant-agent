@@ -76,7 +76,7 @@ function TaskRow({ task, group }: { task: Task; group: GroupName }) {
         </a>
         <Facts task={task} />
         {task.same_source_as?.[0] ? (
-          <a href={hrefFor("tasks", task.same_source_as[0])} className="hy-meta relative z-[1] flex min-h-11 w-fit items-center underline md:min-h-0" data-testid="same-source">
+          <a href={hrefFor("tasks", task.same_source_as[0])} className="hy-meta relative z-[1] flex min-h-11 w-fit items-center underline lg:min-h-0" data-testid="same-source">
             {t("sameSource")}
           </a>
         ) : null}
@@ -110,7 +110,7 @@ function Body({ query, setQuery, filter, setFilter }: Search) {
         <EmptyState icon={ListChecks} title={t("tasksEmptyTitle")} body={t("tasksEmptyBody")}>
           <button
             type="button"
-            className="hy-btn min-h-12 md:min-h-10"
+            className="hy-btn min-h-12 lg:min-h-10"
             onClick={() => {
               chat.requestFocus()
               navigate(hrefFor("chat"))
@@ -173,7 +173,7 @@ function Body({ query, setQuery, filter, setFilter }: Search) {
             </div>
             {groups.length === 0 ? (
               <EmptyState icon={Search} title={t("noResultsTitle", { q: query.trim() })} body={t("noResultsBody")}>
-                <button type="button" className="hy-btn min-h-12 md:min-h-10" onClick={() => { setQuery(""); setFilter("all") }}>
+                <button type="button" className="hy-btn min-h-12 lg:min-h-10" onClick={() => { setQuery(""); setFilter("all") }}>
                   {t("clearSearch")}
                 </button>
               </EmptyState>

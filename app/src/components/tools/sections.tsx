@@ -112,7 +112,7 @@ export function WorkflowsSection() {
         <button type="button" className={btn} disabled={line.off} onClick={() => void line.send(toolLine.workflows(archived))}>
           {t("tcShowWorkflows")}
         </button>
-        <label className={phone ? "inline-flex min-h-11 cursor-pointer items-center gap-2 text-[16px] text-kit-fg" : "hy-secondary inline-flex min-h-12 cursor-pointer items-center gap-2 md:min-h-8"} htmlFor={archivedId}>
+        <label className={phone ? "inline-flex min-h-11 cursor-pointer items-center gap-2 text-[16px] text-kit-fg" : "hy-secondary inline-flex min-h-12 cursor-pointer items-center gap-2 lg:min-h-8"} htmlFor={archivedId}>
           <input id={archivedId} type="checkbox" className={phone ? "size-5 accent-[var(--kit-primary)]" : "size-5 accent-[var(--accent)]"} checked={archived} onChange={(e) => setArchived(e.target.checked)} />
           {t("tcShowArchived")}
         </label>

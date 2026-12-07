@@ -292,7 +292,7 @@ export function Sheet(props: { label: string; onClose: () => void; children: Rea
       >
         <div className="jc-sheet__head">
           <p className="hy-label">{props.label}</p>
-          <IconButton label={t("closeSheet")} icon={X} onClick={onClose} shortcut="Esc" align="end" size="size-11 md:size-9" />
+          <IconButton label={t("closeSheet")} icon={X} onClick={onClose} shortcut="Esc" align="end" size="size-11 lg:size-9" />
         </div>
         <div className="jc-sheet__body">{props.children}</div>
       </aside>
@@ -363,7 +363,7 @@ export function ErrorState({ error, retry }: { error: ApiError | null; retry: ()
       </div>
       {missing ? null : (
         <div className="hy-row">
-          <button type="button" className="hy-btn min-h-12 md:min-h-9" onClick={retry}>
+          <button type="button" className="hy-btn min-h-12 lg:min-h-9" onClick={retry}>
             <RefreshCw aria-hidden="true" />
             {t("retry")}
           </button>
