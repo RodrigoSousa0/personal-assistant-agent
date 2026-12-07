@@ -120,8 +120,8 @@ describe("the feature probes", () => {
     await flush(0)
     expect(probes(calls, "/confirmations")).toBe(1)
     expect(probes(calls, "/chat/turns?limit=1")).toBe(1)
-    await flush(4 * 60_000) // 48 re-reads of /me later
-    expect(calls.filter((c) => c.path === "/me").length).toBeGreaterThan(40)
+    await flush(4 * 60_000) // 12 re-reads of /me later (20 s poll)
+    expect(calls.filter((c) => c.path === "/me").length).toBeGreaterThan(10)
     expect(probes(calls, "/confirmations")).toBe(1)
     await flush(61_000)
     expect(probes(calls, "/confirmations")).toBe(2)
@@ -162,5 +162,25 @@ describe("the feature probes", () => {
     await flush(0)
     expect(screen.getByRole("textbox", { name: "Message John" })).toBeDisabled()
     expect(screen.queryByText("Something went wrong. Reload John AI.")).toBeNull()
+  })
+})
+
+
+describe("custom poll interval", () => {
+  test("a resource given a longer interval is not re-read at the default one", async () => {
+    const { calls } = mockApi()
+    function Slow() {
+      useResource("/memory", POLL_MS * 4)
+      return null
+    }
+    render(<Slow />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+    })
+    expect(calls).toHaveLength(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_MS)
+    })
+    expect(calls).toHaveLength(2)
   })
 })

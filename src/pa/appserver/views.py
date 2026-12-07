@@ -150,10 +150,13 @@ def status(d: ViewDeps) -> dict[str, object]:
 # --- sources ------------------------------------------------------------------------------------
 
 
-def _sources(d: ViewDeps, now: datetime) -> list[dict[str, object]]:
+def _sources(
+    d: ViewDeps, now: datetime, inputs: StatusInputs | None = None
+) -> list[dict[str, object]]:
     from pa.ops.tools_catalog import Mark, build_overview, gather_inputs
 
-    inputs = _status_inputs(d, now)
+    # `me` already holds the inputs: gathering them twice is the idle-poll cost (finding 17).
+    inputs = _status_inputs(d, now) if inputs is None else inputs
     view = build_status_view(inputs)
     rows = {row.area: row for _, group in view.blocks for row in group}
     times = {s.provider: s for s in inputs.sources}
@@ -217,7 +220,7 @@ def _language(d: ViewDeps) -> str | None:
 def me(d: ViewDeps) -> dict[str, object]:
     now = d.clock.now()
     inputs = _status_inputs(d, now)
-    failing = sum(1 for s in _sources(d, now) if s["state"] == "failing")
+    failing = sum(1 for s in _sources(d, now, inputs) if s["state"] == "failing")
     return {
         "schema": 1,
         "app_version": __version__,

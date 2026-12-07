@@ -34,7 +34,7 @@ export function refreshAll(): void {
  * One read of a route is in flight at a time: a slow answer is waited for, never overlapped by the
  * next tick. A forced re-read (retry, refresh) starts a new one and drops the older answer.
  */
-export function useResource<T>(path: string | null): Resource<T> {
+export function useResource<T>(path: string | null, pollMs: number = POLL_MS): Resource<T> {
   const [held, setHeld] = useState<Held<T>>({ path, data: null, error: null })
   const alive = useRef(0)
   const inflight = useRef<number | null>(null)
@@ -83,7 +83,7 @@ export function useResource<T>(path: string | null): Resource<T> {
     const tick = () => {
       if (document.visibilityState === "visible") void load()
     }
-    const timer = window.setInterval(tick, POLL_MS)
+    const timer = window.setInterval(tick, pollMs)
     document.addEventListener("visibilitychange", tick)
     listeners.add(force)
     return () => {
@@ -93,7 +93,7 @@ export function useResource<T>(path: string | null): Resource<T> {
       document.removeEventListener("visibilitychange", tick)
       listeners.delete(force)
     }
-  }, [path, load, force])
+  }, [path, load, force, pollMs])
 
   const mine = held.path === path
   const data = mine ? held.data : null

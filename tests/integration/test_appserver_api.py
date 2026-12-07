@@ -3112,3 +3112,21 @@ def test_a_google_consent_reads_the_data_directory_env_to_find_the_run_database(
 
     assert app_module._run_is_active(argparse.Namespace(db=None)) is True
     assert asked[0].parent == data  # personal mode's database, not the fixture one
+
+
+def test_me_gathers_the_status_inputs_once(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/me` is polled by every tab; a second gather doubled its cost (finding 17)."""
+    from pa.appserver import views
+
+    real = views._status_inputs
+    calls: list[int] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(views, "_status_inputs", spy)
+    assert get_json(api_client, "/api/v1/me")["schema"] == 1
+    assert len(calls) == 1

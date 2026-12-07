@@ -5,6 +5,9 @@ import { readDevice } from "@/api/device"
 import { startSession, type SessionStart } from "@/api/session"
 import type { Confirmations, Inbox, Me, Sources, Tasks, Today } from "@/api/types"
 import { refreshAll, useResource } from "@/api/useResource"
+
+// /me, /today and /sources cost 80-280 ms of server CPU each; a 20 s idle read is enough.
+const SLOW_POLL_MS = 20_000
 import { ErrorBoundary } from "@/components/ErrorBoundary"
 import { Palette } from "@/components/Palette"
 import { Shell } from "@/components/Shell"
@@ -57,10 +60,10 @@ interface WorkspaceProps {
 function Workspace({ me, appearance, signOut }: WorkspaceProps) {
   const { features } = useFeatures()
   const route = useRoute()
-  const today = useResource<Today>("/today")
+  const today = useResource<Today>("/today", SLOW_POLL_MS)
   const tasks = useResource<Tasks>("/tasks")
   const inbox = useResource<Inbox>("/inbox")
-  const sources = useResource<Sources>("/sources")
+  const sources = useResource<Sources>("/sources", SLOW_POLL_MS)
   const confirmations = useResource<Confirmations>(features.confirmations === "on" ? "/confirmations" : null)
   const [palette, setPalette] = useState<{ opener: Element | null } | null>(null)
 
@@ -140,7 +143,7 @@ export function App({ bootstrap = none }: { bootstrap?: Promise<SessionStart> })
   const [ready, setReady] = useState(false)
   const [signedOut, setSignedOut] = useState(false)
   const appearance = useAppearance()
-  const me = useResource<Me>(ready && !signedOut ? "/me" : null)
+  const me = useResource<Me>(ready && !signedOut ? "/me" : null, SLOW_POLL_MS)
 
   // A refused login link is not a sign-out when the browser still holds a token: the token may be
   // valid (the link was old, or used elsewhere). Its own 401 sends the owner to the sign-in screen.

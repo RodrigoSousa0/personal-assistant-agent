@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TypeGuard
 
+import anyio
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
@@ -296,7 +297,13 @@ def approval_routes(
             d.flights.release(flight_key, flight)
 
     async def _wait(flight: Flight, action_id: str) -> Response:
-        arrived = await blocking(lambda: flight.done.wait(d.wait_s))
+        # Poll the flight's threading.Event on the loop: a thread-pool wait would hold a worker
+        # (shared with the supervisor) for up to wait_s. Flight lives in codes.py.
+        arrived = False
+        with anyio.move_on_after(d.wait_s):
+            while not flight.done.is_set():  # noqa: ASYNC110 - Flight.done is a threading.Event (codes.py)
+                await anyio.sleep(0.01)
+            arrived = True
         settled = flight.settled
         if not arrived or settled is None:
             return error_response(503, "busy")  # the first may still end 503: no settled answer
