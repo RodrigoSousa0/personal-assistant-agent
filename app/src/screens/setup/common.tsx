@@ -50,7 +50,7 @@ export function SetupPage(props: { title: string; hint?: string; children: React
   const { t } = useI18n()
   return (
     <>
-      <a href={setupHref()} className="hy-btn hy-btn--ghost -ml-2 min-h-12 w-fit px-2 md:min-h-10">
+      <a href={setupHref()} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10">
         <ArrowLeft aria-hidden="true" />
         {t("setupTitle")}
       </a>

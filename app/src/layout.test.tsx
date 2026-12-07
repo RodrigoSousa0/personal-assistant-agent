@@ -20,7 +20,7 @@ describe("shell layout", () => {
     expect(container.querySelector(".hy-sidebar")).toBeNull()
     expect(container.querySelector(".hy-nav")).toBeNull()
     // The shell never grows wider than the viewport, so nothing scrolls sideways.
-    expect(shell).toHaveClass("w-full", "max-w-full", "overflow-x-hidden")
+    expect(shell).toHaveClass("w-full", "max-w-full", "overflow-x-clip")
     // Tap targets of 48px: every tab carries the 48px minimum.
     for (const link of within(bar).getAllByRole("link")) expect(link).toHaveClass("min-h-12")
   })

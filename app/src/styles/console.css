@@ -755,29 +755,32 @@
     max-width: 960px;
   }
 
+  /* Docked to the bottom edge like a native tab bar: the home indicator's inset is its own
+     padding, so the icons sit above it and the glass runs to the edge. */
   .hy-tabbar {
-    background: color-mix(in srgb, var(--surface-overlay) 96%, transparent);
-    border: 1px solid var(--glass-rim);
-    border-radius: 10px;
-    box-shadow: var(--shadow-overlay);
-    -webkit-backdrop-filter: blur(16px);
-    backdrop-filter: blur(16px);
-    height: 64px;
+    background: color-mix(in srgb, var(--surface-overlay) 88%, transparent);
+    border: 0;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+    -webkit-backdrop-filter: blur(16px) saturate(1.4);
+    backdrop-filter: blur(16px) saturate(1.4);
+    height: calc(60px + env(safe-area-inset-bottom));
+    padding: 4px max(4px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left));
   }
 
   .hy-tabbar__item svg {
     padding: 4px 16px;
   }
 
-  /* The floating tab bar is 64px tall and sits max(12px, the safe area) above the bottom edge: the
-     page ends that far up plus a breath, so its last row is never under the bar (real-phone test). */
+  /* The docked tab bar is 60px plus the home indicator's inset: the page ends that far up plus a
+     breath, so its last row is never under the bar (real-phone test). */
   .jc-clear-tabbar {
-    --jc-tabbar-clear: calc(64px + max(12px, env(safe-area-inset-bottom)) + 24px);
+    --jc-tabbar-clear: calc(60px + env(safe-area-inset-bottom) + 24px);
     padding-bottom: var(--jc-tabbar-clear);
   }
 
   .jc-clear-tabbar--chat {
-    --jc-tabbar-clear: calc(64px + max(12px, env(safe-area-inset-bottom)) + 12px);
+    --jc-tabbar-clear: calc(60px + env(safe-area-inset-bottom) + 8px);
   }
 
   /* While the owner types in the chat on a phone the keyboard is up: the tab bar steps aside and
@@ -790,9 +793,6 @@
     --jc-tabbar-clear: 12px;
   }
 
-  [data-layout="phone"]:has(.jc-composer textarea:focus) .john-chat-main {
-    height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-  }
 
   .hy-tabbar__item {
     position: relative;
@@ -1768,8 +1768,10 @@
   }
 
   [data-layout="phone"] .john-chat-main {
-    /* One scroll area on a phone: the thread scrolls, the page does not (the top inset included). */
-    height: calc(100dvh - 108px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    /* One scroll area on a phone: the thread scrolls, the page does not. The app bar is inside
+       main, so only the tab bar's clearance (12px while typing) comes off. */
+    min-height: 0;
+    height: calc(100dvh - var(--jc-tabbar-clear));
   }
 
   /* A phone on its side is ~410px tall, and the page header sits inside the chat column: a
@@ -2509,6 +2511,211 @@
     }
   }
 
+  /* ========================================================== the phone
+     Hyaline 05-mobile, applied: an app bar on the field, grouped cell lists instead of cards in
+     cards, a docked tab bar, 16px body, 48px targets and press feedback instead of hover. Every
+     rule is under data-layout="phone", so the tablet and the console keep their own shape. */
+  [data-layout="phone"] {
+    -webkit-tap-highlight-color: transparent;
+    --jc-cell: var(--surface-raised);
+  }
+
+  /* In day, raised (#fbfcfc) on the field (#f6f7f7) is too close to see on a phone's small,
+     bright screen: white cells on a slightly deeper field, as native grouped lists do. */
+  [data-theme="day"] [data-layout="phone"] {
+    --canvas: #eef0f0;
+    --jc-cell: #ffffff;
+  }
+
+  /* The header box steps aside, so its top row sticks for the whole page and not only inside
+     the header; its title and status line become rows of main. */
+  [data-layout="phone"] .jc-header {
+    display: contents;
+  }
+
+  [data-layout="phone"] .jc-header__top {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    min-height: calc(56px + env(safe-area-inset-top));
+    margin-inline: calc(-1 * max(1rem, env(safe-area-inset-left))) calc(-1 * max(1rem, env(safe-area-inset-right)));
+    padding: env(safe-area-inset-top) max(0.25rem, env(safe-area-inset-right)) 0 max(1rem, env(safe-area-inset-left));
+    background: var(--canvas);
+    box-shadow: 0 1px 0 transparent;
+    transition: box-shadow 160ms var(--ease-out);
+  }
+
+  [data-layout="phone"] .jc-header__top[data-scrolled="true"] {
+    box-shadow: 0 1px 0 var(--line);
+  }
+
+  /* main's 16px gap is for blocks; the large title and its status line hug the bar. */
+  [data-layout="phone"] .jc-header > h1,
+  [data-layout="phone"] .jc-header__meta {
+    margin-top: -12px;
+  }
+
+  /* The app bar's own title: 18px, one line, faded in as the large title leaves. */
+  [data-layout="phone"] .jc-eyebrow[data-bar="true"] {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font: 600 18px/1.3 var(--font-text);
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    animation: jc-fade 160ms var(--ease-out);
+  }
+
+  [data-layout="phone"] #main .hy-display-sm {
+    font-size: 32px;
+    line-height: 1.1;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+
+  /* A pushed screen's way back lives in the app bar's leading slot, where a phone looks for it. */
+  [data-layout="phone"] .jc-back {
+    position: fixed;
+    top: calc(env(safe-area-inset-top) + 4px);
+    left: max(0.25rem, env(safe-area-inset-left));
+    z-index: 21;
+    margin: 0;
+    padding-inline: 8px 12px;
+    font-size: 16px;
+    font-weight: 500;
+    color: var(--accent-text);
+    background: none;
+  }
+
+  /* Grouped cell lists: the section's heading sits on the field and its rows share one raised
+     surface with hairlines between them, instead of a bordered card holding bordered rows. */
+  [data-layout="phone"] .john-panel {
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  [data-layout="phone"] .john-panel::after {
+    display: none;
+  }
+
+  /* 05-mobile's tier 0: cards are the solid raised surface without a rim, so a screen reads as
+     grouped cells on the field rather than outlined boxes. */
+  [data-layout="phone"] #main .hy-glass--card:not(.john-panel) {
+    border-color: transparent;
+    background: var(--jc-cell);
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  [data-layout="phone"] #main .hy-glass--card::after {
+    display: none;
+  }
+
+  [data-layout="phone"] .john-panel > .jc-panel-head {
+    padding: 4px 4px 8px;
+  }
+
+  [data-layout="phone"] .john-panel > :not(.jc-panel-head) {
+    background: var(--jc-cell);
+  }
+
+  [data-layout="phone"] .john-panel > :first-child:not(.jc-panel-head),
+  [data-layout="phone"] .john-panel > .jc-panel-head + * {
+    border-top: 0;
+    border-start-start-radius: 10px;
+    border-start-end-radius: 10px;
+  }
+
+  [data-layout="phone"] .john-panel > :last-child:not(.jc-panel-head) {
+    border-end-start-radius: 10px;
+    border-end-end-radius: 10px;
+  }
+
+  [data-layout="phone"] .john-panel > .hy-list > .hy-list__row:first-child {
+    border-top: 0;
+  }
+
+  [data-layout="phone"] .john-panel .jc-stripe::before {
+    left: 0;
+    border-radius: 0 3px 3px 0;
+  }
+
+  [data-layout="phone"] .john-section-title {
+    font-size: 14px;
+    color: var(--ink-muted);
+  }
+
+  [data-layout="phone"] .john-row__title,
+  [data-layout="phone"] button.john-row__title {
+    font-size: 16px;
+    line-height: 1.35;
+  }
+
+  /* Touch has no hover: a press shows itself instead. */
+  [data-layout="phone"] .john-row:has(:is(a, button).john-row__title):active:not(:has(.john-row__actions:active)) {
+    background: var(--jc-hover);
+  }
+
+  [data-layout="phone"] :is(.hy-btn, .jc-suggest > button, .jc-seg > button):active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  [data-layout="phone"] .hy-tabbar__item:active svg {
+    transform: scale(0.92);
+  }
+
+  /* A search field's name is its placeholder and its label stays for screen readers, so the
+     list starts a line higher. */
+  [data-layout="phone"] label.john-subhead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* Filters span the width, one equal segment each, like a native segmented control. */
+  [data-layout="phone"] .jc-seg {
+    display: flex;
+    width: 100%;
+  }
+
+  [data-layout="phone"] .jc-seg > button {
+    flex: 1 1 0;
+  }
+
+  /* The chat composer is one row, the field and its send button side by side, as in any
+     messaging app; it grows upward with its text. */
+  [data-layout="phone"] .jc-chat .jc-composer {
+    flex-direction: row;
+    align-items: flex-end;
+    gap: 8px;
+    padding: 4px 4px 4px 14px;
+  }
+
+  [data-layout="phone"] .jc-chat .jc-composer textarea {
+    align-self: center;
+    min-height: 40px;
+    padding: 8px 0;
+  }
+
+  [data-layout="phone"] .jc-chat .jc-composer__bar {
+    flex: none;
+  }
+
+  [data-layout="phone"] .jc-suggest {
+    margin-inline: -16px;
+    padding-inline: 16px;
+    scroll-padding-inline: 16px;
+  }
+
   /* ------------------------------------------------- reduced motion */
   @media (prefers-reduced-motion: reduce) {
     /* No filling: the ring shows full while the press is held, and the timing is the same. */
@@ -2518,6 +2725,7 @@
     }
 
     .jc-composer,
+    .jc-header__top,
     .jc-send,
     .jc-send svg,
     .jc-map__edge,
@@ -2528,8 +2736,14 @@
 
     .jc-sheet,
     .jc-sheet-scrim,
-    .john-sheet-in {
+    .john-sheet-in,
+    .jc-eyebrow[data-bar="true"] {
       animation: jc-fade 1ms linear;
+    }
+
+    [data-layout="phone"] :is(.hy-btn, .jc-suggest > button, .jc-seg > button):active:not(:disabled),
+    [data-layout="phone"] .hy-tabbar__item:active svg {
+      transform: none;
     }
 
     .jc-story__phase,

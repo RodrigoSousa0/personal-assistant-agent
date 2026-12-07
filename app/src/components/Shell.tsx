@@ -166,13 +166,15 @@ export function Shell({ children }: { children: ReactNode }) {
     </motion.main>
   )
 
+  // overflow-x clip, not hidden: hidden makes the shell a scroll box and the phone's app bar
+  // would stop sticking to the window.
   return (
     <div
       data-testid="shell"
       data-layout={layout}
       data-motion={reducedMotion}
       data-reduced-motion={String(Boolean(reduced))}
-      className="jc-shell min-h-dvh w-full max-w-full overflow-x-hidden text-ink"
+      className="jc-shell min-h-dvh w-full max-w-full overflow-x-clip text-ink"
     >
       <a href="#main" className="hy-btn sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50">
         {t("skipToContent")}
@@ -185,7 +187,7 @@ export function Shell({ children }: { children: ReactNode }) {
             {inspector ? <Inspector onTarget={setTarget} /> : null}
           </div>
         ) : (
-          <div className={`jc-page pr-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))] pt-[max(0.75rem,env(safe-area-inset-top))] md:pr-[max(1.5rem,env(safe-area-inset-right))] md:pl-[max(1.5rem,env(safe-area-inset-left))] md:pt-[max(1rem,env(safe-area-inset-top))] ${layout === "phone" ? (chat ? "jc-clear-tabbar jc-clear-tabbar--chat" : "jc-clear-tabbar") : chat ? "pb-6" : "pb-32"}`}>
+          <div className={`jc-page pr-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))] md:pr-[max(1.5rem,env(safe-area-inset-right))] md:pl-[max(1.5rem,env(safe-area-inset-left))] md:pt-[max(1rem,env(safe-area-inset-top))] ${layout === "phone" ? "" : "pt-[max(0.75rem,env(safe-area-inset-top))] "}${layout === "phone" ? (chat ? "jc-clear-tabbar jc-clear-tabbar--chat" : "jc-clear-tabbar") : chat ? "pb-6" : "pb-32"}`}>
             {layout === "tablet" ? (
               <nav className="hy-glass hy-nav mb-5 w-fit max-w-full" aria-label={t("main")}>
                 {places.map(({ place, label, icon: Icon }) => (
@@ -202,7 +204,7 @@ export function Shell({ children }: { children: ReactNode }) {
         )}
       </InspectorContext.Provider>
       {layout === "phone" ? (
-        <nav className="hy-tabbar jc-tabbar fixed right-[max(12px,env(safe-area-inset-right))] bottom-[max(12px,env(safe-area-inset-bottom))] left-[max(12px,env(safe-area-inset-left))] z-30" aria-label={t("main")}>
+        <nav className="hy-tabbar jc-tabbar fixed inset-x-0 bottom-0 z-30" aria-label={t("main")}>
           {places.map(({ place, label, icon: Icon }) => (
             <a key={place} href={hrefFor(place)} className="hy-tabbar__item min-h-12" aria-current={route.place === place ? "page" : undefined}>
               <span className="jc-tab-icon">

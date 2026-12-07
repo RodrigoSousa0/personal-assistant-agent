@@ -1,4 +1,5 @@
 import { Moon, Search, Sun } from "lucide-react"
+import { useEffect, useState } from "react"
 import { TodayReadAloud } from "@/components/ReadAloud"
 import { Tip } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
@@ -7,7 +8,7 @@ import { greetingKey, localHour } from "@/lib/dayTime"
 import { formatDay } from "@/lib/format"
 import { whereRan } from "@/lib/proof"
 import { useLayout } from "@/lib/layout"
-import type { Place } from "@/lib/route"
+import { useRoute, type Place } from "@/lib/route"
 import { useNow } from "@/lib/useNow"
 
 const titles: Record<Place, Key> = {
@@ -42,6 +43,21 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
   const now = useNow(60_000)
   const date = today.data?.date ?? now.toISOString()
   const phone = layout === "phone"
+  const route = useRoute()
+  const chat = props.place === "chat"
+  // A phone's app bar takes the page title once the large one has scrolled under it (iOS large
+  // title). Read from the page, so a pushed screen's own heading works the same way.
+  const [scrolled, setScrolled] = useState<string | null>(null)
+  useEffect(() => {
+    if (!phone) return setScrolled(null)
+    const check = () => {
+      const h1 = document.querySelector("#main h1")
+      setScrolled(h1 !== null && h1.getBoundingClientRect().bottom < 56 ? h1.textContent : null)
+    }
+    check()
+    window.addEventListener("scroll", check, { passive: true })
+    return () => window.removeEventListener("scroll", check)
+  }, [phone, route.place, route.sub, route.part])
   // 48px on a phone, 44px on a tablet's touch screen, 36px with a pointer (the console's density).
   const square = phone ? "size-12" : layout === "tablet" ? "size-11" : "size-9"
 
@@ -105,20 +121,27 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
     </p>
   )
 
+  // On a phone only Today keeps the greeting and the status line; elsewhere they push the content
+  // below the fold. The chat's title lives in the bar, so the thread keeps its height.
+  const bar = phone && chat ? <h1 className="jc-eyebrow" data-bar="true">{title}</h1> : null
+  const lead = props.hideTitle ? null : scrolled !== null ? scrolled : phone && props.place !== "today" ? null : eyebrow
+
   return (
     <header className="jc-header" data-testid="header">
-      <div className="jc-header__top">
+      <div className="jc-header__top" data-scrolled={phone && scrolled !== null ? "true" : undefined}>
         {/* A pushed screen (a task on a phone, a More page) brings its own heading and a way back:
             the place's eyebrow and status line would only push it down. */}
-        <p className="jc-eyebrow min-w-0" data-testid="eyebrow">
-          {props.hideTitle ? null : eyebrow}
-        </p>
+        {bar ?? (
+          <p className="jc-eyebrow min-w-0" data-testid="eyebrow" data-bar={scrolled !== null ? "true" : undefined}>
+            {lead}
+          </p>
+        )}
         {tools}
       </div>
-      {props.hideTitle ? null : (
+      {props.hideTitle || bar ? null : (
         <>
           <h1 className={props.place === "today" ? "jc-display" : "hy-display-sm"}>{title}</h1>
-          {meta}
+          {phone && props.place !== "today" ? null : meta}
         </>
       )}
     </header>
