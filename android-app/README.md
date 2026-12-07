@@ -13,9 +13,9 @@ WebView, so pairing, signing and everything after work exactly as in the phone's
 2. **A John this phone has not opened before** gets a Pair with QR button, not Open: John keeps the
    phone's device key in the WebView's storage for that exact address, so a new address has no key
    and would only show John's unpaired page.
-3. **One John found:** "John AI found on this Wi-Fi" with an Open button. It opens on its own only when
-   this phone opened that John before and John announced itself by mDNS just now (once per app
-   start, so Back does not bounce you into John again). An address that only answered the
+3. **One John found:** "John AI found on this Wi-Fi". An Open button appears only for a John this
+   phone opened before, and it opens on its own only when John announced itself by mDNS just now
+   (once per app start, so Back does not bounce you into John again). An address that only answered the
    remembered-address check is listed and waits for a tap.
 4. **Pair with QR:** scans the QR code from More → Devices → Pair a phone in the app's camera view.
    Only a code of the exact form `http://<private-ip>:<port>/pair#c=…&s=…` is accepted; anything
@@ -37,7 +37,9 @@ release. On the computer, More → Devices shows a "Get the Android app" card wi
 
 The repository is private, so the download only works on a phone whose browser is signed in to
 GitHub with access to it. To check the file, compare its SHA-256 with `john-ai.apk.sha256` from the
-same release. A newer release installs over the old app (same key, higher version code), and the
+same release. A phone with a debug build from adb cannot install the release over it (same app id,
+different signing key, so Android reports a package conflict). Uninstall the debug app first; that
+removes the phone's device key, so it must pair again. A newer release installs over the old app (same key, higher version code), and the
 version code is `MAJOR*10000 + MINOR*100 + PATCH` from the tag.
 
 ## Build
@@ -62,19 +64,24 @@ The release job (`.github/workflows/release.yml`, job `android`) signs the APK w
 repository secrets. When one is missing, the job fails with one line pointing here; the Python
 release is still published.
 
-1. Create the key (PKCS12, keytool's default) and pick a password when keytool asks:
+1. Create the key outside the clone (PKCS12, keytool's default) and pick a password when keytool
+   asks. `$ks` is an absolute path, so every later command finds the same file:
 
    ```powershell
-   keytool -genkeypair -v -keystore john-release.jks -alias john -keyalg RSA -keysize 4096 -validity 10000
+   $ks = "$HOME\john-release.jks"
+   keytool -genkeypair -v -keystore $ks -alias john -keyalg RSA -keysize 4096 -validity 10000
    ```
 
-2. Store the keystore as a secret. Pipe the value in; never pass it as an argument:
+2. Store the keystore as a secret. Run the `gh secret set` lines from inside the clone so gh finds
+   the repository (or add `--repo RodrigoSousa0/personal-assistant-agent`). Pipe the value in; never
+   pass it as an argument:
 
    ```powershell
-   [Convert]::ToBase64String([IO.File]::ReadAllBytes("john-release.jks")) | gh secret set ANDROID_KEYSTORE_BASE64
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes($ks)) | gh secret set ANDROID_KEYSTORE_BASE64
    ```
 
-3. Add the other three, typing each value at the prompt (never on the command line):
+3. Add the other three from the same place, typing each value at the prompt (never on the command
+   line):
 
    ```powershell
    gh secret set ANDROID_KEYSTORE_PASSWORD
@@ -88,15 +95,39 @@ so `ANDROID_KEY_PASSWORD` must hold the same value as `ANDROID_KEYSTORE_PASSWORD
 makes the build fail at signing.
 
 Back up the keystore and its passwords: losing them means every phone uninstalls before it can
-update. Never commit it (`*.jks` and `*.keystore` are git-ignored in `android/.gitignore`).
+update. Never commit it (`*.jks`, `*.keystore` and `*.p12` are git-ignored in the root
+`.gitignore`).
 
-R8 shrinking stays on for release builds. Check the first release APK on a phone: the app finds
-John, scans a QR and opens John. If a plugin fails, turn `minifyEnabled` off in
-`android/app/build.gradle`.
+### Check the release build on a phone, before the first tag
+
+R8 shrinking stays on for release builds and can break a plugin. A broken APK at `latest` needs a
+new tag to fix (the tag must equal the version in `pyproject.toml`), so build and try a signed
+release APK first. Set the build variables in the same PowerShell session, typing the two
+secrets at a prompt so they are never echoed:
+
+```powershell
+$env:JOHN_VERSION_CODE = "<MAJOR*10000 + MINOR*100 + PATCH>"
+$env:JOHN_VERSION_NAME = "<version from pyproject.toml>"
+$env:JOHN_KEYSTORE = $ks
+$env:JOHN_KEY_ALIAS = "john"
+foreach ($n in "JOHN_KEYSTORE_PASSWORD", "JOHN_KEY_PASSWORD") {
+    $s = Read-Host $n -AsSecureString   # same value both times (PKCS12)
+    Set-Item "env:$n" ([Net.NetworkCredential]::new("", $s).Password)
+}
+cd android-appndroid
+.\gradlew.bat assembleRelease
+```
+
+Install the APK from `appuild\outputspk
+elease\` with `adb install -r` (uninstall a debug
+build first, see above). On the phone check that the app finds John, scans a pairing QR and opens
+John paired. If a plugin fails, turn `minifyEnabled` off in `android-app/android/app/build.gradle`.
+Only then tag the release.
 
 ## Install
 
-Turn on USB debugging on the phone, connect it, then:
+Turn on USB debugging on the phone, connect it, then (this debug build and a release install
+cannot replace each other; uninstall one before installing the other):
 
 ```powershell
 adb install -r android\app\build\outputs\apk\debug\app-debug.apk
