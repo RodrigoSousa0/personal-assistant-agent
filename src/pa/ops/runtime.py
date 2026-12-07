@@ -775,8 +775,14 @@ def _require_admission(settings: Settings, guard: StorageGuard | None) -> None:
 
 
 def take_instance_lock(stack: ExitStack, db_path: Path) -> None:
+    """The instance lock, then the terminal's model lock: `john run` owns the model for its whole
+    life, so a terminal turn in flight refuses the start instead of sharing the GPU and having
+    its calendar write marked `unknown` by recovery."""
+    from pa.cli.lazy_ask import MODEL_LOCK_NAME  # local: pa.cli pulls in runtime
+
     try:
         stack.enter_context(instance_lock(db_path))
+        stack.enter_context(instance_lock(db_path.with_name(MODEL_LOCK_NAME)))
     except PaError as exc:
         if exc.category is ErrorCategory.SOURCE_UNAVAILABLE:
             raise InstanceBusy(exc.category, exc.failure.message) from None

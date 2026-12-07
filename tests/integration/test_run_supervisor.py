@@ -458,7 +458,8 @@ async def test_start_up_order_is_gate_lock_manifest_synchronise_then_identity(
     async with running(rig.supervisor()):
         pass
 
-    assert order == ["gate", "lock", "manifest", "synchronise", "verify"]
+    # two locks: the instance lock, then the model lock `john run` holds for its life
+    assert order == ["gate", "lock", "lock", "manifest", "synchronise", "verify"]
 
 
 @pytest.mark.anyio
