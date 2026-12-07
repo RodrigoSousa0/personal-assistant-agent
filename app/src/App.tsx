@@ -190,6 +190,13 @@ export function App({ bootstrap = none }: { bootstrap?: Promise<SessionStart> })
     return () => setUnauthorizedHandler(null)
   }, [])
 
+  // A phone that paired from the signed-out screen holds a device token now: open Today.
+  const paired = useCallback(() => {
+    window.history.replaceState(null, "", "/#/today")
+    setSignedOut(false)
+    refreshAll()
+  }, [])
+
   const signOut = useCallback(async (clear = false) => {
     try {
       await endSession()
@@ -207,7 +214,7 @@ export function App({ bootstrap = none }: { bootstrap?: Promise<SessionStart> })
       <I18nProvider language={me.data?.language} zone={me.data?.zone}>
         <ErrorBoundary>
           {signedOut ? (
-            <SignedOut />
+            <SignedOut onPaired={paired} />
           ) : ready ? (
             <Providers me={me.data}>
               <Workspace me={me} appearance={appearance} signOut={signOut} />

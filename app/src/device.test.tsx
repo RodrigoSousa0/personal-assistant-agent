@@ -1,11 +1,28 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { describe, expect, test, vi } from "vitest"
+import { afterEach, describe, expect, test, vi } from "vitest"
 import { bytesToHex } from "@noble/hashes/utils.js"
 import { api } from "@/api/client"
 import { deviceKey, pairProof, readDevice, signature, toBase64url, writeDevice } from "@/api/device"
 import { devices, me, pairing } from "@/api/fixtures"
-import { PairRoute, readPairFragment } from "@/screens/Pair"
+import { PairRoute, parsePairLink, readPairFragment } from "@/screens/Pair"
 import { failure, mockApi, ok, renderApp, withFeatures, ALL } from "@/test/helpers"
+
+// Vitest's jsdom environment exposes its JSDOM instance: moving the page to a phone's address is
+// the only way to make `window.location` say where a phone opens the app.
+declare const jsdom: { reconfigure(options: { url: string }): void }
+const COMPUTER = window.location.href
+const PHONE = "http://192.168.1.20:48767"
+
+function onPhoneAddress(): void {
+  jsdom.reconfigure({ url: `${PHONE}/` })
+}
+
+afterEach(() => {
+  if (window.location.href.startsWith(PHONE)) {
+    window.localStorage.clear() // the phone address's own storage, before leaving it
+    jsdom.reconfigure({ url: COMPUTER })
+  }
+})
 
 // APP-4 group B (AD-39): the shared test vector, the phone's pairing page, the signing client, the
 // "no longer paired" screen and More → Devices.
@@ -60,6 +77,8 @@ describe("the pairing fragment", () => {
     ["short secret", "#c=ABC123&s=AQEB"],
     ["not base64url", "#c=ABC123&s=%2B%2B%2B"],
     ["odd code", `#c=AB%20C&s=${toBase64url(SECRET)}`],
+    ["an extra key", `#c=ABC123&s=${toBase64url(SECRET)}&x=1`],
+    ["a code twice", `#c=ABC123&c=XYZ789&s=${toBase64url(SECRET)}`],
   ])("%s is no code, and still cleared", (_name, hash) => {
     window.history.replaceState(null, "", `/pair${hash}`)
     expect(readPairFragment()).toBeNull()
@@ -129,6 +148,114 @@ describe("the phone's pairing page", () => {
   })
 })
 
+describe("a pasted pairing link (a home-screen app on an iPhone cannot scan into itself)", () => {
+  const LINK = `${PHONE}/pair#c=ABC123&s=${toBase64url(SECRET)}`
+
+  test("this app's own link gives its code and secret, around spaces and a line break", () => {
+    for (const text of [LINK, `  ${LINK}\n`]) {
+      const pair = parsePairLink(text, PHONE)
+      expect(pair?.code).toBe("ABC123")
+      expect(pair?.secret).toEqual(SECRET)
+    }
+    expect(parsePairLink(`https://desk-pc.tail1a2b3c.ts.net/pair#c=ABC123&s=${toBase64url(SECRET)}`, "https://desk-pc.tail1a2b3c.ts.net")?.code).toBe("ABC123")
+  })
+
+  test.each([
+    ["another host", LINK.replace("192.168.1.20", "192.168.1.99")],
+    ["another port", LINK.replace(":48767", ":48768")],
+    ["another scheme", LINK.replace("http:", "https:")],
+    ["a javascript: link", `javascript:alert(1)//${LINK}`],
+    ["a data: link", `data:text/html,${LINK}`],
+    ["another path", LINK.replace("/pair#", "/today#")],
+    ["a query", LINK.replace("/pair#", "/pair?x=1#")],
+    ["a user and password", LINK.replace("http://", "http://a:b@")],
+    ["no code", `${PHONE}/pair#s=${toBase64url(SECRET)}`],
+    ["no secret", `${PHONE}/pair#c=ABC123`],
+    ["no fragment", `${PHONE}/pair`],
+    ["a short secret", `${PHONE}/pair#c=ABC123&s=AQEB`],
+    ["an extra key", `${LINK}&x=1`],
+    ["a second fragment", `${LINK}#more`],
+    ["text before it", `Link: ${LINK}`],
+    ["text after it", `${LINK} thanks`],
+    ["not a link", "ABC123"],
+    ["nothing", ""],
+  ])("%s is refused", (_name, text) => {
+    expect(parsePairLink(text, PHONE)).toBeNull()
+  })
+})
+
+describe("an unpaired app on a phone's address", () => {
+  const LINK = `${PHONE}/pair#c=ABC123&s=${toBase64url(SECRET)}`
+  const lanMe = ok({ ...me, features: ALL, origin: "lan" })
+
+  test("shows the pairing page with the paste field, never the computer's sign-in", async () => {
+    onPhoneAddress()
+    mockApi({ "/me": failure(401, "permission_denied", "") })
+    renderApp("#/today")
+    expect(await screen.findByRole("heading", { name: "Scan the code on your computer" })).toBeInTheDocument()
+    expect(screen.getByLabelText("Or paste the pairing link")).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: "Sign in from your computer" })).toBeNull()
+    expect(screen.queryByText("john app")).toBeNull()
+  })
+
+  test("a pasted link pairs with the same call (code, name, proof; never the secret) and opens Today at this address", async () => {
+    onPhoneAddress()
+    const { fetchMock } = mockApi({
+      "POST /pair": ok({ schema: 1, device_id: "dev_new01", token: "tok_fixture" }),
+      // Refused until the phone holds a device, as the server does.
+      "/me": () => (readDevice() === null ? failure(401, "permission_denied", "") : lanMe),
+    })
+    renderApp("#/today")
+    const field = await screen.findByLabelText("Or paste the pairing link")
+    fireEvent.change(field, { target: { value: LINK } })
+    fireEvent.click(screen.getByRole("button", { name: "Use this link" }))
+
+    fireEvent.change(await screen.findByLabelText("Name of this phone"), { target: { value: "iPhone" } })
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }))
+    await screen.findByRole("navigation", { name: "Main places" })
+
+    const pairCall = fetchMock.mock.calls.find(([u]) => u === "/api/v1/pair")
+    expect(JSON.parse(String(pairCall?.[1]?.body))).toEqual({ code: "ABC123", label: "iPhone", proof: pairProof(deviceKey(SECRET), "ABC123", "iPhone") })
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(String(url)).not.toContain(toBase64url(SECRET))
+      expect(String(init?.body ?? "")).not.toContain(toBase64url(SECRET))
+    }
+    expect(readDevice()?.key).toEqual(deviceKey(SECRET))
+    expect(window.location.origin).toBe(PHONE) // the pasted address was read, not opened
+    expect(window.location.pathname).toBe("/")
+    expect(window.location.hash).toBe("#/today")
+  })
+
+  test("a pasted code the server refuses goes back to the paste field with the reason, and stores nothing", async () => {
+    onPhoneAddress()
+    mockApi({ "/me": failure(401, "permission_denied", ""), "POST /pair": failure(401, "permission_denied", "No.") })
+    renderApp("#/today")
+    fireEvent.change(await screen.findByLabelText("Or paste the pairing link"), { target: { value: LINK } })
+    fireEvent.click(screen.getByRole("button", { name: "Use this link" }))
+    fireEvent.change(await screen.findByLabelText("Name of this phone"), { target: { value: "iPhone" } })
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("That code did not work.")
+    expect(screen.getByLabelText("Or paste the pairing link")).toHaveValue("")
+    expect(screen.queryByLabelText("Name of this phone")).toBeNull()
+    expect(readDevice()).toBeNull()
+  })
+
+  test("a link for anywhere else is refused in words, the field is emptied and nothing is sent", async () => {
+    onPhoneAddress()
+    const { fetchMock } = mockApi({ "/me": failure(401, "permission_denied", "") })
+    renderApp("#/today")
+    const field = await screen.findByLabelText("Or paste the pairing link")
+    const before = fetchMock.mock.calls.length
+    fireEvent.change(field, { target: { value: LINK.replace("192.168.1.20", "192.168.1.99") } })
+    fireEvent.click(screen.getByRole("button", { name: "Use this link" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("That is not a pairing link for this John.")
+    expect(field).toHaveValue("")
+    expect(screen.queryByLabelText("Name of this phone")).toBeNull()
+    expect(fetchMock.mock.calls.length).toBe(before)
+    expect(window.location.origin).toBe(PHONE)
+  })
+})
+
 describe("the signing client", () => {
   test("a paired phone signs every request over the exact body sent, reads included", async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
@@ -179,12 +306,14 @@ describe("the signing client", () => {
   })
 
   test("a sign-in 401 on a paired phone shows 'no longer paired' with how to pair again, and forgets the device", async () => {
+    onPhoneAddress()
     writeDevice("dev_phone01", deviceKey(SECRET))
     window.localStorage.setItem("john_session_token", "tok_fixture")
     mockApi({ "/me": failure(401, "permission_denied", "Sign in with john app.") })
     renderApp("#/today")
     expect(await screen.findByRole("heading", { name: "This phone is no longer paired" })).toBeInTheDocument()
     expect(screen.getByText(/choose Pair a phone and scan the code/)).toBeInTheDocument()
+    expect(screen.getByLabelText("Or paste the pairing link")).toBeInTheDocument() // and pair again from here
     expect(readDevice()).toBeNull()
     expect(window.localStorage.getItem("john_session_token")).toBeNull()
   })
@@ -208,6 +337,7 @@ describe("the signing client", () => {
     mockApi({ "/me": failure(401, "permission_denied", "") })
     renderApp("#/today")
     expect(await screen.findByRole("heading", { name: "Sign in from your computer" })).toBeInTheDocument()
+    expect(screen.queryByLabelText("Or paste the pairing link")).toBeNull()
   })
 })
 
