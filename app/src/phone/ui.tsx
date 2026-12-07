@@ -6,19 +6,20 @@
  * Tailwind only, so its density and look are decided here and nowhere else.
  */
 import { ChevronRight, Search as SearchIcon, type LucideIcon } from "lucide-react"
+import StatusMark from "@/components/StatusMark"
 import { motion } from "motion/react"
 import { useId, useState, type CSSProperties, type ReactNode } from "react"
 
 export type Tone = "neutral" | "warning" | "danger" | "positive" | "info"
 
-export const card = "rounded-xl border border-kit-border bg-kit-card"
+export const card = "rounded-kit-md border border-kit-border bg-kit-card"
 export const strong = "text-kit-fg"
 export const muted = "text-kit-muted-fg"
 export const divide = "divide-y divide-kit-border"
 const press = "transition-colors duration-100 active:bg-kit-muted"
 const focus = "outline-none focus-visible:ring-2 focus-visible:ring-kit-ring focus-visible:ring-inset"
 const control =
-  "inline-flex h-11 items-center justify-center gap-2 rounded-xl px-4 text-[16px] font-medium transition-[transform,background-color] duration-100 active:scale-[0.98] disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-kit-ring focus-visible:ring-offset-2 focus-visible:ring-offset-kit-bg"
+  "inline-flex h-11 items-center justify-center gap-2 rounded-kit-md px-4 text-[16px] font-medium transition-[transform,background-color] duration-100 active:scale-[0.98] disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-kit-ring focus-visible:ring-offset-2 focus-visible:ring-offset-kit-bg"
 
 export const btn = {
   primary: `${control} bg-kit-primary text-kit-primary-fg`,
@@ -32,7 +33,7 @@ export const btn = {
 /** A text field: the search field's shape without its icon. */
 // 16px text keeps a phone browser from zooming into the field on focus.
 export const input =
-  "h-11 w-full min-w-0 rounded-xl border border-kit-input bg-kit-card px-3.5 text-[16px] text-kit-fg placeholder:text-kit-muted-fg outline-none transition-colors focus:border-kit-ring"
+  "h-11 w-full min-w-0 rounded-kit-md border border-kit-input bg-kit-card px-3.5 text-[16px] text-kit-fg placeholder:text-kit-muted-fg outline-none transition-colors focus:border-kit-ring"
 export const label = "text-[14px] font-medium text-kit-muted-fg"
 
 /** Colour carries state only: success, warning, danger. "Prepared" (info) reads in the text colour. */
@@ -66,9 +67,9 @@ export function Section(props: { title: string; count?: number; action?: ReactNo
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2" data-testid={props.testId}>
       <div className="flex min-h-6 items-center justify-between gap-3 px-1">
-        <h2 id={id} className={`text-[14px] font-medium ${muted}`}>
+        <h2 id={id} className={`flex items-center gap-1.5 text-[14px] font-medium ${muted}`}>
           {props.title}
-          {props.count ? <span className="ml-1.5 tabular-nums">{props.count}</span> : null}
+          {props.count ? <span className={`inline-grid h-5 min-w-5 place-items-center rounded-full bg-kit-muted px-1.5 text-[12px] font-semibold tabular-nums ${strong}`}>{props.count}</span> : null}
         </h2>
         {props.action}
       </div>
@@ -170,7 +171,7 @@ export function Tag({ tone = "neutral", children }: { tone?: Tone; children: Rea
 export function Segmented<V extends string>(props: { label: string; value: V; options: { value: V; label: string; icon?: LucideIcon }[]; onChange: (value: V) => void }) {
   const pill = useId()
   return (
-    <div role="group" aria-label={props.label} className="flex rounded-xl bg-kit-secondary p-1">
+    <div role="group" aria-label={props.label} className="flex rounded-kit-md bg-kit-secondary p-1">
       {props.options.map((o) => {
         const on = o.value === props.value
         const Icon = o.icon
@@ -180,13 +181,13 @@ export function Segmented<V extends string>(props: { label: string; value: V; op
             type="button"
             aria-pressed={on}
             onClick={() => props.onChange(o.value)}
-            className={`relative flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg text-[14px] font-medium transition-colors duration-150 ${on ? strong : muted} outline-none focus-visible:ring-2 focus-visible:ring-kit-ring`}
+            className={`relative flex h-9 flex-1 items-center justify-center gap-1.5 rounded-[8px] text-[14px] font-medium transition-colors duration-150 ${on ? strong : muted} outline-none focus-visible:ring-2 focus-visible:ring-kit-ring`}
           >
             {on ? (
               <motion.span
                 layoutId={pill}
                 aria-hidden="true"
-                className="absolute inset-0 rounded-lg border border-kit-border bg-kit-card"
+                className="absolute inset-0 rounded-[8px] border border-kit-border bg-kit-card"
                 transition={{ type: "spring", stiffness: 420, damping: 38 }}
               />
             ) : null}
@@ -214,7 +215,7 @@ export function SearchField(props: { id: string; label: string; placeholder: str
         placeholder={props.placeholder}
         value={props.value}
         onChange={(event) => props.onChange(event.target.value)}
-        className={`h-11 w-full rounded-xl border border-transparent bg-kit-muted pr-4 pl-10 text-[16px] ${strong} placeholder:text-kit-muted-fg outline-none transition-colors focus:border-kit-ring`}
+        className={`h-11 w-full rounded-kit-md border border-transparent bg-kit-muted pr-4 pl-10 text-[16px] ${strong} placeholder:text-kit-muted-fg outline-none transition-colors focus:border-kit-ring`}
       />
     </div>
   )
@@ -239,17 +240,14 @@ export function Stat(props: { href: string; icon: LucideIcon; tone?: Tone; value
 
 /** Five short segments for how far John has followed a task through; the label names the step. */
 export function Progress(props: { on: boolean[]; label: string; caption?: string }) {
-  const last = props.on.lastIndexOf(true)
+  const share = props.on.filter(Boolean).length / Math.max(props.on.length, 1)
   return (
-    <div className="flex items-center gap-3">
-      <div role="img" aria-label={props.label} className="flex w-24 shrink-0 gap-1">
-        {props.on.map((value, i) => (
-          <span
-            key={i}
-            className={`h-1 flex-1 rounded-full ${i <= last && value ? "bg-kit-fg" : i <= last ? "bg-kit-muted-fg" : "bg-kit-muted"}`}
-          />
-        ))}
-      </div>
+    <div className="flex items-center gap-2">
+      <span role="img" aria-label={props.label} className={`inline-flex ${strong}`}>
+        <span aria-hidden="true" className="inline-flex">
+          <StatusMark status={share >= 1 ? "done" : "running"} progress={share} size={18} doneColor="var(--kit-success)" />
+        </span>
+      </span>
       {props.caption ? <span className={`truncate text-[14px] ${muted}`}>{props.caption}</span> : null}
     </div>
   )

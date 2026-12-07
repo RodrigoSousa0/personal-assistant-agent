@@ -87,7 +87,7 @@ function ProfileCard() {
       <span className="flex items-center gap-3 p-4">
         <span className="relative grid size-11 shrink-0 place-items-center rounded-full bg-kit-primary text-[17px] font-semibold text-kit-primary-fg" aria-hidden="true">
           J
-          <span className={`absolute -right-0.5 -bottom-0.5 size-3 rounded-full ring-2 ring-kit-bg ${running ? "bg-emerald-500" : "bg-amber-500"}`} />
+          <span className={`absolute -right-0.5 -bottom-0.5 size-3 rounded-full ring-2 ring-kit-bg ${running ? "bg-kit-success" : "bg-kit-warning"}`} />
         </span>
         <span className="min-w-0 flex-1">
           <span className={`block text-[16px] font-semibold ${strong}`} translate="no">

@@ -77,7 +77,7 @@ export function merge(lists: Turn[][]): Turn[] {
 // A phone's thread, on the kit: the owner's words in a filled bubble on the right, John's answer
 // as plain text beside a small mark, sources as quiet chips.
 const k = {
-  bubble: "max-w-[85%] rounded-xl rounded-br-md bg-kit-primary px-3.5 py-2 text-[16px] leading-snug text-kit-primary-fg break-words whitespace-pre-wrap",
+  bubble: "max-w-[85%] rounded-kit-lg rounded-br-kit-sm bg-kit-primary px-3.5 py-2 text-[16px] leading-snug text-kit-primary-fg break-words whitespace-pre-wrap",
   answer: "flex items-start gap-2.5",
   mark: "grid size-7 shrink-0 place-items-center rounded-full bg-kit-muted text-[14px] font-semibold text-kit-fg",
   cite: "inline-flex min-h-8 items-center gap-1.5 rounded-full bg-kit-muted px-3 text-[14px] text-kit-fg [&>svg]:size-3.5",

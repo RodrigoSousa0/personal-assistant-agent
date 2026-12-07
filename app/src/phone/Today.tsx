@@ -176,7 +176,7 @@ export function PhoneToday(props: {
             {next.map((mark, i) => (
               <Row
                 key={mark.key}
-                lead={<span className={`w-11 shrink-0 text-[14px] font-semibold tabular-nums ${mark.kind === "approval" ? toneText.warning : strong}`}>{formatTime(mark.at.toISOString(), zone, language)}</span>}
+                lead={<span className={`w-11 shrink-0 self-start text-[14px] leading-[22px] font-semibold tabular-nums ${mark.kind === "approval" ? toneText.warning : strong}`}>{formatTime(mark.at.toISOString(), zone, language)}</span>}
                 title={<Text value={mark.label} />}
                 subtitle={t(markKeys[mark.kind])}
                 trailing={i === 0 && isToday ? <Tag>{t("nextUp")}</Tag> : null}

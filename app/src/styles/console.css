@@ -410,12 +410,19 @@
     border-bottom: 1px solid var(--line);
   }
 
+  /* A plain icon in a fixed column, coloured by its tone: BigBrainUI keeps fills for controls, so a
+     row's icon carries no chip behind it. */
   .hy-list__icon {
     width: 26px;
     height: 26px;
-    border-radius: 6px;
-    background: var(--glass-control);
-    border: 1px solid var(--line);
+    border-radius: 0;
+    background: none;
+    border: 0;
+  }
+
+  .hy-list__icon svg {
+    width: 18px;
+    height: 18px;
   }
 
   .hy-list__body {
@@ -633,7 +640,7 @@
     padding: 0 5px;
     display: inline-grid;
     place-items: center;
-    border-radius: 6px;
+    border-radius: 999px;
     font: 500 12px/1 var(--font-text);
     font-variant-numeric: tabular-nums;
     color: var(--ink-muted);
@@ -871,9 +878,11 @@
     display: inline-grid;
   }
 
+  /* The active tab's indicator: a pill behind the icon (Material 3's active indicator), in the
+     kit's muted fill so the only colour in the bar is a count that needs the owner. */
   .jc-tab-pill {
-    border-radius: 6px;
-    background: var(--accent-soft);
+    border-radius: 999px;
+    background: var(--kit-muted);
   }
 
   /* More -> Sources: one segment per source, grouped by state, over a legend that carries the
@@ -941,11 +950,13 @@
     padding: 0 5px;
     display: inline-grid;
     place-items: center;
-    border-radius: 6px;
+    border-radius: 999px;
     font: 600 12px/1 var(--font-text);
     font-variant-numeric: tabular-nums;
-    color: var(--on-accent);
-    background: var(--warning);
+    color: #fff;
+    background: var(--kit-danger);
+    /* A ring in the bar's colour keeps the badge off the icon it overlaps. */
+    box-shadow: 0 0 0 2px var(--kit-card);
   }
 
   .hy-nav {
@@ -1013,20 +1024,7 @@
     gap: 7px;
   }
 
-  .john-status::before {
-    content: "";
-    width: 7px;
-    height: 7px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--positive);
-  }
 
-  .john-status[data-tone="warning"]::before {
-    border-radius: 1px;
-    background: var(--warning);
-    transform: rotate(45deg);
-  }
 
   .jc-search-btn {
     gap: 8px;
@@ -2615,11 +2613,11 @@
     --jc-cell: var(--surface-raised);
   }
 
-  /* In day, raised (#fbfcfc) on the field (#f6f7f7) is too close to see on a phone's small,
-     bright screen: white cells on a slightly deeper field, as native grouped lists do. */
+  /* The phone's screen and cells are BigBrainUI Mobile's kit colours in both themes. */
+  [data-layout="phone"],
   [data-theme="day"] [data-layout="phone"] {
-    --canvas: #f2f2f4;
-    --jc-cell: #ffffff;
+    --canvas: var(--kit-bg);
+    --jc-cell: var(--kit-card);
   }
 
   /* The header box steps aside, so its top row sticks for the whole page and not only inside
@@ -2824,27 +2822,6 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  .jc-island::before {
-    content: "";
-    flex: none;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--warning);
-  }
-
-  .jc-island[data-tone="positive"]::before {
-    background: var(--positive);
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--positive) 50%, transparent);
-    animation: jc-breathe 2.4s var(--ease-out) infinite;
-  }
-
-  @keyframes jc-breathe {
-    70% {
-      box-shadow: 0 0 0 6px color-mix(in srgb, var(--positive) 0%, transparent);
-    }
   }
 
   /* The bar's lead slot is a paragraph; the island inside it keeps its own type. */
@@ -3466,8 +3443,7 @@
     .jc-sheet,
     .jc-sheet-scrim,
     .john-sheet-in,
-    .jc-eyebrow[data-bar="true"],
-    .jc-island[data-tone="positive"]::before {
+    .jc-eyebrow[data-bar="true"] {
       animation: none;
     }
 

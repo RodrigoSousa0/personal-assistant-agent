@@ -25,7 +25,7 @@ const MAIL_PROVIDERS: ReadonlySet<string> = new Set(["gmail", "fake_mail", "mail
 
 const small = "hy-btn hy-btn--sm min-h-12 min-w-12 md:min-h-8 md:min-w-0"
 const square = "hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-12 md:size-8"
-const menuItem = `flex min-h-11 w-full items-center rounded-xl px-3 text-left text-[14px] ${strong} hover:bg-kit-muted focus-visible:bg-kit-muted outline-none`
+const menuItem = `flex min-h-11 w-full items-center rounded-kit-md px-3 text-left text-[14px] ${strong} hover:bg-kit-muted focus-visible:bg-kit-muted outline-none`
 
 /** A note cut to `max` characters, by code point so an emoji is never cut in half. */
 function shortNote(text: string, max: number): string {

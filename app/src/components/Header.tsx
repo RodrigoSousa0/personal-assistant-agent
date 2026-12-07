@@ -1,6 +1,7 @@
 import { Moon, Search, Sun } from "lucide-react"
 import { useEffect, useState } from "react"
 import { TodayReadAloud } from "@/components/ReadAloud"
+import StatusMark from "@/components/StatusMark"
 import { Tip } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
@@ -113,27 +114,34 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
     </div>
   )
 
+  const healthy = me.data?.run_state === "running" && me.data.model !== "unavailable"
   const state = me.data ? (
     <span
       className={phone ? "jc-island" : "john-status"}
-      data-tone={me.data.run_state === "running" && me.data.model !== "unavailable" ? "positive" : "warning"}
+      data-tone={healthy ? "positive" : "warning"}
       data-testid="run-state"
     >
+      {/* BigBrainUI's StatusMark (React Bits): a drawn check while John is healthy, the dashed ring
+          while he waits. Hidden from a screen reader, which reads the words beside it. */}
+      <span aria-hidden="true" className="inline-flex">
+        <StatusMark status={healthy ? "done" : "pending"} size={14} strokeWidth={2.25} color="var(--warning)" doneColor="var(--positive)" />
+      </span>
       {phone ? (
         // The island has a phone's width to share with two buttons: the sidebar's short words.
-        <>
+        // One span, so the island's flex gap sits after the mark and not around each " · ".
+        <span className="min-w-0 truncate">
           <span translate="no">{t("appName")}</span>
           {" · "}
           {me.data.run_state === "running" ? t("barRunning") : t("barStopped")}
           {" · "}
           {me.data.run_state === "running" && me.data.model === "unavailable" ? t("runModelDown") : me.data.provider === "anthropic" ? t("barClaude") : t("barLocal")}
-        </>
+        </span>
       ) : (
-        <>
+        <span>
           {me.data.run_state === "running" ? t("runStateRunning") : t("runStateOther")}
           {" · "}
           {me.data.run_state === "running" && me.data.model === "unavailable" ? t("runModelDown") : whereRan(t, me.data.provider, me.data.origin === "lan")}
-        </>
+        </span>
       )}
     </span>
   ) : null

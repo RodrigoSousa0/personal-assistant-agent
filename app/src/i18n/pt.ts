@@ -260,7 +260,7 @@ export const pt: Strings = {
   themeDusk: "Escuro",
   themeDay: "Claro",
   solidSurfaces: "Aspeto mais simples",
-  solidHint: "Desliga o vidro transparente. Mais rápido em telemóveis antigos.",
+  solidHint: "Desliga as animações e a transparência. Mais rápido em telemóveis antigos.",
   signOut: "Terminar sessão",
   signOutHint: "Para entrar de novo, abre o John AI no computador.",
   aboutTitle: "Acerca",

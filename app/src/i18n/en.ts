@@ -268,7 +268,7 @@ export const en = {
   themeDusk: "Dark",
   themeDay: "Light",
   solidSurfaces: "Simpler look",
-  solidHint: "Turns off the see-through glass. Faster on older phones.",
+  solidHint: "Turns off animations and transparency. Faster on older phones.",
   signOut: "Sign out",
   signOutHint: "To sign in again, open John AI on your computer.",
   aboutTitle: "About",

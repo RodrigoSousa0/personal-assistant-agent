@@ -150,7 +150,7 @@ export function FocusCard(props: {
         ) : task ? (
           <div className="hy-row items-start gap-2">
             <TaskActions task={task} hint variant="focus" />
-            <a href={hrefFor("tasks", task.id)} className="hy-btn hy-btn--ghost min-h-11 md:min-h-9">
+            <a href={hrefFor("tasks", task.id)} className="hy-btn min-h-11 md:min-h-9">
               {t("openTask")}
             </a>
           </div>

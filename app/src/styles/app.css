@@ -67,6 +67,15 @@
   --color-kit-overlay: var(--kit-overlay);
 }
 
+/* The kit's radii (ExpoKit radius.sm, md, lg, xl), static so the desktop's square cells (its
+   --radius-lg and --radius-xl are 0) never reach a phone control. */
+@theme {
+  --radius-kit-sm: 6px;
+  --radius-kit-md: 12px;
+  --radius-kit-lg: 16px;
+  --radius-kit-xl: 22px;
+}
+
 :root {
   --kit-bg: #09090b;
   --kit-fg: #fafafa;
