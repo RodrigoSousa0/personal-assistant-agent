@@ -181,7 +181,7 @@ export function Segmented<V extends string>(props: { label: string; value: V; op
             type="button"
             aria-pressed={on}
             onClick={() => props.onChange(o.value)}
-            className={`relative flex h-9 flex-1 items-center justify-center gap-1.5 rounded-[8px] text-[14px] font-medium transition-colors duration-150 ${on ? strong : muted} outline-none focus-visible:ring-2 focus-visible:ring-kit-ring`}
+            className={`relative flex h-11 flex-1 items-center justify-center gap-1.5 rounded-[8px] text-[14px] font-medium transition-colors duration-150 ${on ? strong : muted} outline-none focus-visible:ring-2 focus-visible:ring-kit-ring`}
           >
             {on ? (
               <motion.span
@@ -361,7 +361,9 @@ export function Switch(props: { id?: string; checked: boolean; onChange: (on: bo
       aria-describedby={props.describedBy}
       disabled={props.disabled}
       onClick={() => props.onChange(!props.checked)}
-      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors duration-150 disabled:opacity-40 ${props.checked ? "bg-kit-primary" : "bg-kit-input"} outline-none focus-visible:ring-2 focus-visible:ring-kit-ring focus-visible:ring-offset-2 focus-visible:ring-offset-kit-bg`}
+      // The ::before widens the 28px track to a 44px hit area; the off track uses the muted text
+      // colour, the kit's lightest token that still reaches 3:1 against a card in both themes.
+      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors duration-150 before:absolute before:-inset-2 before:content-[''] disabled:opacity-40 ${props.checked ? "bg-kit-primary" : "bg-kit-muted-fg"} outline-none focus-visible:ring-2 focus-visible:ring-kit-ring focus-visible:ring-offset-2 focus-visible:ring-offset-kit-bg`}
     >
       <motion.span
         aria-hidden="true"

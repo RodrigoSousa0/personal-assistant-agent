@@ -56,7 +56,7 @@
     --jc-select: rgb(255 255 255 / 10%);
     --jc-stripe-held: rgb(255 255 255 / 60%);
     --jc-thread-on: rgb(255 255 255 / 60%);
-    --jc-thread-off: rgb(255 255 255 / 24%);
+    --jc-thread-off: rgb(255 255 255 / 45%);
   }
 
   [data-theme="day"] {
@@ -83,8 +83,8 @@
     --focus: rgb(0 0 0 / 25%);
     /* The components' accents (emerald, amber, red; info is a grey), a shade deep enough for text on white. */
     --positive: #047857;
-    --warning: #b45309;
-    --danger: #dc2626;
+    --warning: #92400e;
+    --danger: #b91c1c;
     --info: #52525b;
     --accent: #000000;
     --on-accent: #ffffff;
@@ -97,7 +97,7 @@
     --jc-select: rgb(0 0 0 / 7%);
     --jc-stripe-held: rgb(0 0 0 / 60%);
     --jc-thread-on: rgb(0 0 0 / 60%);
-    --jc-thread-off: rgb(0 0 0 / 30%);
+    --jc-thread-off: rgb(0 0 0 / 45%);
   }
 
   /* Hyaline names the family "Geist"; the bundled Fontsource face is "Geist Sans". */
@@ -141,6 +141,8 @@
 
   @media (max-width: 719.98px) {
     html {
+      /* The phone scrolls the document under a 56px sticky top bar and a docked tab bar. */
+      scroll-padding-top: 64px;
       scroll-padding-bottom: calc(64px + max(12px, env(safe-area-inset-bottom)) + 16px);
     }
   }
@@ -169,10 +171,6 @@
     box-shadow: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-  }
-
-  .hy-glass--card {
-    border-radius: 0;
   }
 
   .hy-glass--3 {
@@ -204,8 +202,8 @@
 
   /* BigBrainUI's section heading: type does the decorating, set tight and flush left. */
   .hy-display-sm {
-    font-size: 40px;
-    line-height: 1;
+    font-size: 26px;
+    line-height: 1.15;
     letter-spacing: -0.045em;
     font-weight: 600;
   }
@@ -552,7 +550,6 @@
     min-height: 0;
     border-right: 1px solid var(--line);
     background: var(--surface);
-    overflow: hidden;
   }
 
   /* The Hyaline sidebar, flattened into a column of the workspace. */
@@ -590,9 +587,7 @@
   }
 
   .hy-sidebar__item[aria-current="page"] {
-    background: var(--glass-control-hover);
     color: var(--ink);
-    box-shadow: none;
   }
 
   .hy-sidebar__item[aria-current="page"] svg {
@@ -609,11 +604,6 @@
     border-radius: 999px;
     font: 500 12px/1 var(--font-text);
     font-variant-numeric: tabular-nums;
-    color: var(--ink-muted);
-    background: var(--glass-control);
-  }
-
-  .hy-sidebar__count {
     color: var(--warning);
     background: color-mix(in srgb, var(--warning) 13%, transparent);
   }
@@ -716,6 +706,15 @@
     flex-direction: column;
     border-left: 1px solid var(--line);
     background: var(--surface);
+  }
+
+  /* A screen with nothing to inspect gives the rail's width back to the page. */
+  .jc-desk[data-wide="true"]:has(.jc-inspector__body:empty) {
+    grid-template-columns: var(--jc-side, 248px) minmax(0, 1fr);
+  }
+
+  .jc-desk[data-wide="true"]:has(.jc-inspector__body:empty) .jc-inspector {
+    display: none;
   }
 
   .jc-inspector__body {
@@ -894,7 +893,7 @@
   }
 
   .jc-health [data-state="ok"] { --jc-health: var(--positive); }
-  .jc-health [data-state="failing"] { --jc-health: var(--warning); }
+  .jc-health [data-state="failing"] { --jc-health: var(--danger); }
   .jc-health [data-state="paused"] { --jc-health: var(--ink-muted); }
   .jc-health [data-state="off"] { --jc-health: color-mix(in srgb, var(--ink-muted) 40%, transparent); }
 
@@ -1121,6 +1120,12 @@
     overflow: clip;
   }
 
+  /* The clip keeps the panel's edges, but an open menu (Snooze, a note's menu) must float past them. */
+  .john-panel:has([aria-expanded="true"]),
+  [data-layout="phone"] .john-panel:has([aria-expanded="true"]) {
+    overflow: visible;
+  }
+
   .john-panel > .hy-list > .hy-list__row:first-child {
     border-top: 1px solid var(--line);
   }
@@ -1203,9 +1208,9 @@
     max-width: min(22rem, calc(100vw - 2rem));
     padding: 10px;
     border: 1px solid var(--line);
-    border-radius: 0;
+    border-radius: 10px;
     background: var(--surface-overlay);
-    box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+    box-shadow: var(--shadow-overlay);
   }
 
   /* In a row the buttons sit at the right edge, so the popover opens leftward from there. */
@@ -1888,6 +1893,11 @@
     line-height: 1.6;
   }
 
+  /* An answer reads at a comfortable line length even when the chat column is wide. */
+  .jc-answer p {
+    max-width: 68ch;
+  }
+
   .jc-answer .hy-msg__mark {
     width: 24px;
     height: 24px;
@@ -1907,6 +1917,8 @@
     font-size: 12px;
     color: var(--ink);
     text-decoration: none;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   a.jc-cite:hover {
@@ -2089,12 +2101,14 @@
     background:
       radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 60%),
       var(--surface);
-    overflow: hidden;
+    overflow: auto hidden;
   }
 
+  /* Below its 800-unit viewBox the map would shrink its labels under 12px; it scrolls instead. */
   .jc-map svg {
     display: block;
     width: 100%;
+    min-width: 800px;
     height: auto;
   }
 
@@ -2223,6 +2237,11 @@
     display: block;
     width: 100%;
     height: auto;
+  }
+
+  /* The wide timeline's text is set in viewBox units: below 760px it would shrink under 12px. */
+  .jc-tl svg[viewBox^="0 0 760 "] {
+    min-width: 760px;
   }
 
   .jc-tl__axis {
@@ -2388,7 +2407,6 @@
     align-items: center;
     gap: 6px;
     padding: 3px 10px;
-    border-radius: 999px;
     border: 1px solid var(--line);
     background: var(--surface-raised);
     font-size: 12px;
@@ -2690,6 +2708,17 @@
     display: none;
   }
 
+  /* The shared states (loading, empty, error, partial, away, decisions) are the kit's card on a
+     phone, so a screen's fallback looks like the screen it replaces. The #main twin outranks the
+     tier-0 card rule above, which would otherwise drop the border. */
+  [data-layout="phone"] :is(.hy-empty, [aria-busy="true"] > .hy-glass--card, .hy-banner, .jc-decision),
+  [data-layout="phone"] #main :is(.hy-empty, [aria-busy="true"] > .hy-glass--card, .hy-banner, .jc-decision) {
+    border: 1px solid var(--kit-border);
+    border-radius: var(--radius-kit-md);
+    background: var(--kit-card);
+    box-shadow: none;
+  }
+
   [data-layout="phone"] .john-panel > .jc-panel-head {
     min-height: 40px;
     padding: 8px 16px;
@@ -2808,30 +2837,6 @@
     margin-left: -4px;
   }
 
-  /* The phone's focus card is the screen's largest object (Hyaline MobileHome "the one thing"). */
-  [data-layout="phone"] [data-testid="focus-card"] {
-    padding: 18px;
-  }
-
-  /* "Open the task" is a real button on a phone, sharing the row with the task's own actions. */
-  [data-layout="phone"] [data-testid="focus-card"] .hy-row > a.hy-btn--ghost {
-    flex: 1 1 auto;
-    background: var(--glass-control);
-    border: 1px solid var(--line);
-  }
-
-  [data-layout="phone"] .john-focus-title {
-    font-size: 20px;
-    line-height: 1.2;
-  }
-
-  /* The eyebrow already names the kind, so a phone gives the icon's column back to the title. The
-     note about missing buttons is said once, under the Tasks list, not in the day's main card. */
-  [data-layout="phone"] [data-testid="focus-card"] > .flex > .hy-list__icon,
-  [data-layout="phone"] [data-testid="focus-card"] .jc-soon {
-    display: none;
-  }
-
   /* Sheets rise from the bottom on a phone (KokonutUI's smooth drawer, Hyaline BottomSheet): the
      thumb is already there, and the page above stays in view. */
   /* Sheets are portaled to the body, outside the shell's data-layout, so this goes by width. */
@@ -2847,6 +2852,11 @@
       border-radius: 10px 10px 0 0;
       animation-name: jc-drawer-in;
       animation-duration: 240ms;
+    }
+
+    /* The drawer takes its height from its content, so a body that grows from 0 would collapse. */
+    .jc-sheet__body {
+      flex: 0 1 auto;
     }
   }
 
@@ -2896,10 +2906,6 @@
     gap: 8px;
     padding: 8px 4px 8px 12px;
     font-size: 14px;
-  }
-
-  [data-layout="phone"] [data-testid="focus-card"] .hy-stack.gap-3 {
-    gap: 8px;
   }
 
   /* A phone's badges are tinted text, not outlined pills: rows carry many, and outlines add noise. */

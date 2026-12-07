@@ -102,17 +102,17 @@
   --kit-card: #ffffff;
   --kit-popover: #ffffff;
   --kit-muted: #f4f4f5;
-  --kit-muted-fg: #71717a;
+  --kit-muted-fg: #67676f;
   --kit-border: #e4e4e7;
   --kit-input: #d4d4d8;
   --kit-primary: #18181b;
   --kit-primary-fg: #fafafa;
   --kit-secondary: #f4f4f5;
   /* The kit's light success, warning and danger are tuned for fills; as text on white they need a
-     shade deeper to reach 4.5:1 (green-700, amber-700, red-600). */
+     shade deeper to reach 4.5:1 (green-700, amber-700, a red between 600 and 700). */
   --kit-success: #15803d;
   --kit-warning: #b45309;
-  --kit-danger: #dc2626;
+  --kit-danger: #c81e1e;
   --kit-ring: #18181b;
   --kit-overlay: rgb(0 0 0 / 40%);
 }
