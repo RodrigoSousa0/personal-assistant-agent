@@ -2,14 +2,15 @@
 
 mod launch;
 
+use std::ffi::OsString;
 use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use launch::{allowed_navigation, find_john, login_url, port_from_env, LaunchError};
+use launch::{allowed_navigation, find_john, john_command, login_url, port_from_env, LaunchError};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::PageLoadEvent;
@@ -21,7 +22,8 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 // Fixed status texts: the start page never shows text that came from a process.
 const MSG_STARTING: &str = "Starting John. This can take up to a minute.";
 const MSG_OPENING: &str = "John is running. Opening the app.";
-const MSG_NOT_FOUND: &str = "Set PA_JOHN_EXE to the full path of john.exe, or put john on PATH.";
+const MSG_NOT_FOUND: &str =
+    "Set PA_JOHN_EXE to the full path of john.exe or john.cmd, or put john on PATH.";
 const MSG_TIMEOUT: &str = "John did not start. Run `john run` in a terminal to see why.";
 const MSG_SPAWN_FAILED: &str = "Could not start John. Run `john run` in a terminal to see why.";
 const MSG_APP_OFF: &str = "John's web app is switched off. Turn it on in John's settings.";
@@ -57,9 +59,14 @@ fn set_status(window: &WebviewWindow, msg: &'static str) {
     let _ = window.eval(js);
 }
 
+fn system_root() -> PathBuf {
+    std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+}
+
+type ProgramArgs = (PathBuf, Vec<OsString>);
+
 fn run_service_task() -> bool {
-    let root =
-        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let root = system_root();
     hidden(
         Command::new(root.join("System32").join("schtasks.exe"))
             .args(["/Run", "/TN", "John AI"])
@@ -72,10 +79,10 @@ fn run_service_task() -> bool {
     .is_ok_and(|s| s.success())
 }
 
-fn spawn_john(john: &Path) -> bool {
+fn spawn_john((program, args): &ProgramArgs) -> bool {
     hidden(
-        Command::new(john)
-            .arg("run")
+        Command::new(program)
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
@@ -85,10 +92,10 @@ fn spawn_john(john: &Path) -> bool {
     .is_ok()
 }
 
-fn ask_login_url(john: &Path, port: u16) -> Result<String, LaunchError> {
+fn ask_login_url((program, args): &ProgramArgs, port: u16) -> Result<String, LaunchError> {
     let out = hidden(
-        Command::new(john)
-            .args(["app", "--json"])
+        Command::new(program)
+            .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::null()),
         CREATE_NO_WINDOW,
@@ -100,12 +107,20 @@ fn ask_login_url(john: &Path, port: u16) -> Result<String, LaunchError> {
 
 /// Runs off the UI thread: make sure John listens, then open the window on a fresh login link.
 fn start(window: WebviewWindow, port: u16) {
-    let Some(john) = find_john(std::env::var_os("PA_JOHN_EXE"), std::env::var_os("PATH")) else {
+    let root = system_root();
+    let commands =
+        find_john(std::env::var_os("PA_JOHN_EXE"), std::env::var_os("PATH")).and_then(|john| {
+            Some((
+                john_command(&john, &["run"], &root)?,
+                john_command(&john, &["app", "--json"], &root)?,
+            ))
+        });
+    let Some((run_cmd, app_cmd)) = commands else {
         return set_status(&window, MSG_NOT_FOUND);
     };
     if !listening(port) {
         set_status(&window, MSG_STARTING);
-        if !run_service_task() && !spawn_john(&john) {
+        if !run_service_task() && !spawn_john(&run_cmd) {
             return set_status(&window, MSG_SPAWN_FAILED);
         }
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -121,7 +136,7 @@ fn start(window: WebviewWindow, port: u16) {
     }
     set_status(&window, MSG_OPENING);
     // The login link carries a one-use code: navigate to it, never log it.
-    match ask_login_url(&john, port)
+    match ask_login_url(&app_cmd, port)
         .and_then(|u| url::Url::parse(&u).map_err(|_| LaunchError::BadReply))
     {
         Ok(url) => {

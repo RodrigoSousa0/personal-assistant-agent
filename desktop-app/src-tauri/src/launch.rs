@@ -1,7 +1,7 @@
 //! Pure start-up logic, kept free of Tauri so `cargo test` covers it.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PORT: u16 = 8765;
 
@@ -59,8 +59,32 @@ pub fn find_john(env_exe: Option<OsString>, path_var: Option<OsString>) -> Optio
         }
     }
     std::env::split_paths(&path_var?)
-        .map(|dir| dir.join("john.exe"))
+        .flat_map(|dir| [dir.join("john.exe"), dir.join("john.cmd")])
         .find(|p| p.is_file())
+}
+
+/// Program and arguments for running `john` with our fixed `args`. A `.cmd`/`.bat` launcher runs
+/// through cmd.exe, which re-parses its command line, so a path with cmd metacharacters is refused.
+pub fn john_command(
+    john: &Path,
+    args: &[&str],
+    system_root: &Path,
+) -> Option<(PathBuf, Vec<OsString>)> {
+    let ext = john.extension()?.to_str()?.to_ascii_lowercase();
+    let rest = args.iter().map(OsString::from);
+    match ext.as_str() {
+        "exe" => Some((john.to_path_buf(), rest.collect())),
+        "cmd" | "bat" => {
+            let text = john.to_str()?;
+            if text.contains(['&', '|', '<', '>', '^', '%', '"', '(', ')', '\n', '\r']) {
+                return None;
+            }
+            let mut argv: Vec<OsString> = vec!["/d".into(), "/c".into(), john.into()];
+            argv.extend(rest);
+            Some((system_root.join("System32").join("cmd.exe"), argv))
+        }
+        _ => None,
+    }
 }
 
 pub fn port_from_env(v: Option<String>) -> u16 {
@@ -196,6 +220,74 @@ mod tests {
         assert_eq!(find_john(None, Some(path_var)), None);
         assert_eq!(find_john(None, None), None);
         std::fs::remove_dir_all(&empty).unwrap();
+    }
+
+    #[test]
+    fn find_john_finds_cmd_launcher_and_prefers_exe() {
+        let base = std::env::temp_dir().join(format!("john-desktop-cmd-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("john.cmd"), b"").unwrap();
+        std::fs::write(b.join("john.exe"), b"").unwrap();
+        // First directory wins, even a .cmd against a later .exe.
+        let path_var = std::env::join_paths([&a, &b]).unwrap();
+        assert_eq!(find_john(None, Some(path_var)), Some(a.join("john.cmd")));
+        // Within one directory .exe beats .cmd.
+        std::fs::write(a.join("john.exe"), b"").unwrap();
+        let path_var = std::env::join_paths([&a]).unwrap();
+        assert_eq!(find_john(None, Some(path_var)), Some(a.join("john.exe")));
+        // PA_JOHN_EXE may name a .bat launcher.
+        let bat = b.join("john.bat");
+        std::fs::write(&bat, b"").unwrap();
+        assert_eq!(find_john(Some(bat.clone().into()), None), Some(bat));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn cmd(name: &str, args: &[&str]) -> Option<(PathBuf, Vec<OsString>)> {
+        john_command(Path::new(name), args, Path::new(r"C:\Windows"))
+    }
+
+    #[test]
+    fn john_command_runs_exe_directly() {
+        let (prog, args) = cmd(r"C:\x\john.exe", &["app", "--json"]).unwrap();
+        assert_eq!(prog, PathBuf::from(r"C:\x\john.exe"));
+        assert_eq!(args, vec![OsString::from("app"), OsString::from("--json")]);
+    }
+
+    #[test]
+    fn john_command_wraps_batch_launchers_in_cmd() {
+        for name in [r"C:\Users\u\.local\bin\john.cmd", r"C:\x\JOHN.BAT"] {
+            let (prog, args) = cmd(name, &["app", "--json"]).unwrap();
+            assert_eq!(
+                prog,
+                Path::new(r"C:\Windows").join("System32").join("cmd.exe")
+            );
+            let want: Vec<OsString> = ["/d", "/c", name, "app", "--json"]
+                .iter()
+                .map(OsString::from)
+                .collect();
+            assert_eq!(args, want);
+        }
+    }
+
+    #[test]
+    fn john_command_refuses_batch_paths_cmd_would_reparse() {
+        for name in [
+            r"C:\a&b\john.cmd",
+            r"C:\a|b\john.cmd",
+            r"C:\a<b\john.cmd",
+            r"C:\a>b\john.cmd",
+            r"C:\a^b\john.cmd",
+            r"C:\%x%\john.cmd",
+            r#"C:\a"b\john.cmd"#,
+            r"C:\a(b)\john.bat",
+            "C:\\a\nb\\john.cmd",
+        ] {
+            assert_eq!(cmd(name, &["run"]), None, "{name}");
+        }
+        // Only .exe, .cmd and .bat are runnable.
+        assert_eq!(cmd(r"C:\x\john.ps1", &["run"]), None);
     }
 
     #[test]
