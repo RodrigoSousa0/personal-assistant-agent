@@ -602,10 +602,6 @@ export const en = {
   pairNoCodeBody: "On your computer, open John AI, then More, Devices, Pair a phone.",
   pairWrongCode: "That code did not work. On your computer, choose Pair a phone again and scan the new code.",
   pairUnreachable: "John did not answer. Check that this phone is on the same Wi-Fi as your computer.",
-  pairPasteLabel: "Or paste the pairing link",
-  pairPasteHelp: "Opened John from your home screen? When your camera shows the code's link, press and hold it to copy it, then paste it here.",
-  pairPasteSubmit: "Use this link",
-  pairPasteWrong: "That is not a pairing link for this John. Copy the link of the code on your computer and paste all of it.",
   unpairedTitle: "This phone is no longer paired",
   unpairedBody: "To pair it again, open John AI on your computer, go to More, Devices, choose Pair a phone and scan the code.",
 

@@ -585,10 +585,6 @@ export const pt: Strings = {
   pairNoCodeBody: "No computador, abra o John AI e depois Mais, Dispositivos, Emparelhar um telemóvel.",
   pairWrongCode: "Esse código não funcionou. No computador, escolha de novo Emparelhar um telemóvel e leia o código novo.",
   pairUnreachable: "O John não respondeu. Confirme que este telemóvel está na mesma rede Wi-Fi que o computador.",
-  pairPasteLabel: "Ou cole a ligação de emparelhamento",
-  pairPasteHelp: "Abriu o John a partir do ecrã principal? Quando a câmara mostrar a ligação do código, toque nela sem soltar para a copiar e cole-a aqui.",
-  pairPasteSubmit: "Usar esta ligação",
-  pairPasteWrong: "Isso não é uma ligação de emparelhamento deste John. Copie a ligação do código no computador e cole-a inteira.",
   unpairedTitle: "Este telemóvel já não está emparelhado",
   unpairedBody: "Para o emparelhar de novo, abra o John AI no computador, vá a Mais, Dispositivos, escolha Emparelhar um telemóvel e leia o código.",
 
