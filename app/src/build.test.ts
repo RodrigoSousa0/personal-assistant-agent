@@ -67,8 +67,10 @@ describe("the built app", () => {
   test("no http(s) address to another host appears in the build", () => {
     // Namespace identifiers and error or licence strings are text, never fetched: the SVG, MathML
     // and XML namespaces, React's error-decoder address, a Tailwind licence comment and a metadata
-    // namespace inside a font. Anything else would be a remote asset and the CSP would refuse it.
-    const allowed = ["www.w3.org", "react.dev", "tailwindcss.com", "c2pa.org"]
+    // namespace inside a font. github.com is the Android app's download link in More → Devices: a link
+    // the owner follows, never an asset the page loads. Anything else would be a remote asset and the
+    // CSP would refuse it.
+    const allowed = ["www.w3.org", "react.dev", "tailwindcss.com", "c2pa.org", "github.com"]
     for (const file of walk(STATIC)) {
       if (!/\.(js|html|css|svg)$/.test(file)) continue
       for (const match of readFileSync(file, "utf8").matchAll(/https?:\/\/([A-Za-z0-9.-]+)/g)) {

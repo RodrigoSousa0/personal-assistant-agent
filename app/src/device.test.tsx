@@ -212,6 +212,23 @@ describe("the signing client", () => {
 })
 
 describe("More → Devices", () => {
+  test("Get the Android app links the latest release's APK and starts no pairing", async () => {
+    const { calls } = mockApi()
+    renderApp("#/more/devices")
+    const card = await screen.findByRole("region", { name: "Get the Android app" })
+    expect(within(card).getByRole("img", { name: "Download link for John's Android app" }).querySelector("path")?.getAttribute("d")).toMatch(/^M\d/)
+    expect(within(card).getByRole("link", { name: "https://github.com/RodrigoSousa0/personal-assistant-agent/releases/latest/download/john-ai.apk" }))
+      .toHaveAttribute("href", "https://github.com/RodrigoSousa0/personal-assistant-agent/releases/latest/download/john-ai.apk")
+    expect(within(card).getByText(/sign in to GitHub/)).toBeInTheDocument()
+    expect(calls.some((c) => c.method === "POST")).toBe(false)
+  })
+
+  test("Get the Android app shows before any phone is paired", async () => {
+    mockApi({ "GET /devices": ok({ ...devices, devices: [] }) })
+    renderApp("#/more/devices")
+    expect(await screen.findByRole("region", { name: "Get the Android app" })).toBeInTheDocument()
+  })
+
   test("lists each device with label, paired and last seen", async () => {
     mockApi()
     renderApp("#/more/devices")
