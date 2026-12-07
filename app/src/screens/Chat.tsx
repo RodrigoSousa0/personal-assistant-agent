@@ -5,6 +5,7 @@ import type { Activity, Turn, TurnsPage } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { ChatControls } from "@/components/ChatControls"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
+import AITextLoading from "@/components/kokonutui/ai-text-loading"
 import { Waiting } from "@/components/Waiting"
 import { Details, InterfaceBadge, Text, Tip } from "@/components/ui"
 import { useLayout } from "@/lib/layout"
@@ -94,19 +95,16 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
           J
         </span>
         <div className="hy-stack min-w-0 gap-1">
-          {phone ? (
-            <span className="flex h-7 items-center gap-1" role="status" aria-label={t("typing")}>
-              {[0, 1, 2].map((i) => (
-                <span key={i} className="size-1.5 animate-pulse rounded-full bg-kit-muted-fg" style={{ animationDelay: `${i * 160}ms` }} />
-              ))}
-            </span>
-          ) : (
-            <span className="hy-typing" role="status" aria-label={t("typing")}>
-              <i />
-              <i />
-              <i />
-            </span>
-          )}
+          {/* BigBrainUI's AI text loading (KokonutUI, unchanged): one phrase with a letter wave, since
+              the activity line under it already says what John is doing. A status takes its name
+              from aria-label only, so the label sits on this wrapper. */}
+          <span role="status" aria-label={t("typing")} className="flex min-h-7 items-center">
+            <AITextLoading
+              texts={[t("typing")]}
+              label={t("typing")}
+              className={phone ? "justify-start text-[16px] font-normal text-kit-muted-fg dark:text-kit-muted-fg" : "justify-start text-[15px] font-normal text-ink-muted dark:text-ink-muted"}
+            />
+          </span>
           {turn.activity ? (
             <p className={phone ? k.meta : "hy-meta hy-num"} data-testid="activity">
               {/* What John is doing, in words; steps and seconds are under Details once it answers. */}

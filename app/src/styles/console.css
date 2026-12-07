@@ -2000,10 +2000,6 @@
     color: var(--info);
   }
 
-  .hy-typing i {
-    background: var(--accent);
-  }
-
   /* -------------------------------------------- the decision card */
   .jc-decision {
     position: relative;
