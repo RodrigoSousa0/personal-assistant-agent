@@ -127,7 +127,7 @@ function MoreIndex() {
   const cell = ({ sub, title, hint, icon: Icon }: (typeof entries)[number]) => {
     const todo = sub === "setup" && left > 0
     return (
-      <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm">
+      <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-12 text-sm">
         <span className={`hy-cellrow__icon${todo ? " text-warning" : ""}`}>
           <Icon aria-hidden="true" />
         </span>

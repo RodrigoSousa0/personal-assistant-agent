@@ -162,7 +162,7 @@ function Body() {
                     <Search aria-hidden="true" />
                     <input
                       id="tasks-search"
-                      className="hy-input h-12 w-full md:h-9"
+                      className="hy-input h-11 w-full md:h-9"
                       type="search"
                       placeholder={t("tasksSearchHint")}
                       autoComplete="off"

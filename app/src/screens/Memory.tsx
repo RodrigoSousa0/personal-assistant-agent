@@ -721,7 +721,7 @@ function MemoryBody({ data: all }: { data: Memory }) {
               <Search aria-hidden="true" />
               <input
                 id="memory-search"
-                className="hy-input h-12 w-full md:h-9"
+                className="hy-input h-11 w-full md:h-9"
                 type="search"
                 placeholder={t("memorySearchHint")}
                 autoComplete="off"
@@ -744,7 +744,7 @@ function MemoryBody({ data: all }: { data: Memory }) {
         {phone ? (
           // A phone gives the ask a whole cell, like a settings row: one tap opens the chat.
           <div className="hy-glass hy-glass--card hy-cells">
-            <button type="button" className="hy-cellrow min-h-14 w-full text-left text-sm" onClick={tell}>
+            <button type="button" className="hy-cellrow min-h-12 w-full text-left text-sm" onClick={tell}>
               <span className="hy-cellrow__icon">
                 <MessageCircle aria-hidden="true" />
               </span>

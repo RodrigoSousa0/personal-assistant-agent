@@ -138,7 +138,7 @@ export function FocusCard(props: {
             // A phone: the code step and Yes/No get the whole screen, in a sheet.
             <button
               type="button"
-              className={`hy-btn min-h-12 w-full${open ? " hy-btn--primary" : ""}`}
+              className={`hy-btn min-h-11 w-full${open ? " hy-btn--primary" : ""}`}
               aria-label={t("answerFor", { what: focus.approval.preview ?? t("hidden") })}
               onClick={() => props.onAnswer?.(focus.approval.id)}
             >
@@ -150,7 +150,7 @@ export function FocusCard(props: {
         ) : task ? (
           <div className="hy-row items-start gap-2">
             <TaskActions task={task} hint variant="focus" />
-            <a href={hrefFor("tasks", task.id)} className="hy-btn hy-btn--ghost min-h-12 md:min-h-9">
+            <a href={hrefFor("tasks", task.id)} className="hy-btn hy-btn--ghost min-h-11 md:min-h-9">
               {t("openTask")}
             </a>
           </div>

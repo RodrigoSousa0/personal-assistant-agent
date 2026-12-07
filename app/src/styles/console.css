@@ -764,31 +764,28 @@
     box-shadow: var(--shadow-overlay);
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
-    height: 68px;
+    height: 56px;
     padding: 0 4px;
   }
 
-  /* The centre action: MobileShell's accent circle, lifted half out of the bar and cut out of it
-     by a ring of the field, so it reads as the one verb and not a sixth place. */
+  /* The centre action: MobileShell's accent circle, inside the bar so the bar stays one quiet
+     strip; the filled circle alone marks it as the one verb and not a sixth place. */
   .jc-tab-action {
     justify-self: center;
+    align-self: center;
     display: grid;
     place-items: center;
-    width: 56px;
-    height: 56px;
-    margin-top: -22px;
+    width: 44px;
+    height: 44px;
     border-radius: 50%;
     background: var(--accent);
     color: var(--on-accent);
-    box-shadow:
-      0 0 0 5px var(--canvas),
-      0 10px 24px color-mix(in srgb, var(--accent) 28%, transparent);
     transition: transform 120ms var(--ease-out);
   }
 
   .jc-tab-action svg {
-    width: 24px;
-    height: 24px;
+    width: 20px;
+    height: 20px;
   }
 
   .jc-tab-action:active {
@@ -804,15 +801,15 @@
     padding: 4px 16px;
   }
 
-  /* The floating tab bar is 68px tall and sits max(12px, the safe area) above the bottom edge: the
+  /* The floating tab bar is 56px tall and sits max(12px, the safe area) above the bottom edge: the
      page ends that far up plus a breath, so its last row is never under the bar (real-phone test). */
   .jc-clear-tabbar {
-    --jc-tabbar-clear: calc(68px + max(12px, env(safe-area-inset-bottom)) + 28px);
+    --jc-tabbar-clear: calc(56px + max(12px, env(safe-area-inset-bottom)) + 24px);
     padding-bottom: var(--jc-tabbar-clear);
   }
 
   .jc-clear-tabbar--chat {
-    --jc-tabbar-clear: calc(68px + max(12px, env(safe-area-inset-bottom)) + 12px);
+    --jc-tabbar-clear: calc(56px + max(12px, env(safe-area-inset-bottom)) + 12px);
   }
 
   /* While the owner types in the chat on a phone the keyboard is up: the tab bar steps aside and
@@ -986,7 +983,7 @@
 
   @media (max-width: 719.98px) {
     .jc-display {
-      font-size: 30px;
+      font-size: 26px;
     }
   }
 
@@ -1662,7 +1659,7 @@
 
   @media (max-width: 719.98px) {
     .jc-seg > button {
-      height: 44px;
+      height: 36px;
       min-width: 44px;
     }
   }
@@ -2659,7 +2656,7 @@
   }
 
   [data-layout="phone"] #main .hy-display-sm {
-    font-size: 32px;
+    font-size: 26px;
     line-height: 1.1;
     font-weight: 600;
     letter-spacing: -0.02em;
@@ -2682,11 +2679,11 @@
   /* A phone's sections are KokonutUI trays: a quiet frame one step off the field, its heading in
      the frame's strip, and the rows on one card inside with hairlines between them. */
   [data-layout="phone"] .john-panel {
-    overflow: visible;
-    padding: 4px;
+    overflow: hidden;
+    padding: 0;
     border: 1px solid var(--line);
     border-radius: 10px;
-    background: var(--glass-control);
+    background: var(--jc-cell);
     box-shadow: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -2711,9 +2708,10 @@
   }
 
   [data-layout="phone"] .john-panel > .jc-panel-head {
-    min-height: 36px;
-    padding: 6px 10px;
+    min-height: 40px;
+    padding: 8px 16px;
     border: 0;
+    border-bottom: 1px solid var(--line);
   }
 
   [data-layout="phone"] .john-panel > .jc-panel-head .john-section-title {
@@ -2721,21 +2719,8 @@
   }
 
   [data-layout="phone"] .john-panel > :not(.jc-panel-head) {
-    background: var(--jc-cell);
-    border-inline: 1px solid var(--line);
-  }
-
-  [data-layout="phone"] .john-panel > :first-child:not(.jc-panel-head),
-  [data-layout="phone"] .john-panel > .jc-panel-head + * {
-    border-top: 1px solid var(--line);
-    border-start-start-radius: 6px;
-    border-start-end-radius: 6px;
-  }
-
-  [data-layout="phone"] .john-panel > :last-child:not(.jc-panel-head) {
-    border-bottom: 1px solid var(--line);
-    border-end-start-radius: 6px;
-    border-end-end-radius: 6px;
+    background: none;
+    border: 0;
   }
 
   [data-layout="phone"] .john-panel > .hy-list > .hy-list__row:first-child {
@@ -2917,8 +2902,8 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    min-height: 60px;
-    padding: 8px 12px;
+    min-height: 52px;
+    padding: 8px 16px;
     border-bottom: 1px solid var(--line);
   }
 
@@ -2926,17 +2911,11 @@
     border-bottom: 0;
   }
 
-  /* KokonutUI's date tile, holding a time: the column a glance runs down. */
+  /* The times are one column a glance runs down. */
   .jc-agenda__time {
     flex: none;
-    display: grid;
-    place-items: center;
-    width: 52px;
-    height: 40px;
-    border-radius: 6px;
-    background: var(--glass-control);
-    border: 1px solid var(--line);
-    font: 600 14px/1 var(--font-text);
+    width: 44px;
+    font: 600 14px/1.3 var(--font-text);
     color: var(--ink);
   }
 
@@ -2949,7 +2928,8 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    font-size: 16px;
+    font-size: 14px;
+    font-weight: 500;
     color: var(--ink);
   }
 
@@ -2973,7 +2953,7 @@
   }
 
   [data-layout="phone"] .john-focus-title {
-    font-size: 22px;
+    font-size: 20px;
     line-height: 1.2;
   }
 
@@ -3027,8 +3007,8 @@
   .jc-profile__top {
     display: flex;
     align-items: center;
-    gap: 14px;
-    padding: 16px;
+    gap: 12px;
+    padding: 12px 16px;
   }
 
   .jc-profile__avatar {
@@ -3036,8 +3016,8 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 48px;
-    height: 48px;
+    width: 40px;
+    height: 40px;
     border-radius: 50%;
     background: var(--glass-control);
     border: 1px solid var(--line);
@@ -3047,10 +3027,10 @@
 
   .jc-profile__dot {
     position: absolute;
-    right: -1px;
-    bottom: -1px;
-    width: 14px;
-    height: 14px;
+    right: -2px;
+    bottom: -2px;
+    width: 12px;
+    height: 12px;
     border-radius: 50%;
     background: var(--warning);
     box-shadow: 0 0 0 3px var(--jc-cell, var(--surface-raised));
@@ -3062,7 +3042,7 @@
 
   .jc-profile__name {
     display: block;
-    font: 600 18px/1.25 var(--font-text);
+    font: 600 16px/1.3 var(--font-text);
   }
 
   .jc-profile__state {
@@ -3077,7 +3057,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    min-height: 44px;
+    min-height: 40px;
     padding: 0 12px 0 16px;
     border-top: 1px solid var(--line);
     font-size: 14px;
@@ -3185,18 +3165,19 @@
 
   /* The schedule tray: an outer frame one step off the field, a strip, then the card. */
   .jc-tray {
-    padding: 4px;
     border-radius: 10px;
-    background: var(--glass-control);
+    background: var(--jc-cell, var(--surface-raised));
     border: 1px solid var(--line);
+    overflow: hidden;
   }
 
   .jc-tray__strip {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 36px;
-    padding: 0 10px;
+    height: 40px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--line);
     font-size: 12px;
     color: var(--ink-muted);
   }
@@ -3207,10 +3188,7 @@
   }
 
   .jc-tray__card {
-    border-radius: 6px;
-    background: var(--jc-cell, var(--surface-raised));
-    border: 1px solid var(--line);
-    overflow: hidden;
+    background: none;
   }
 
   .jc-chip {
@@ -3232,9 +3210,8 @@
   .jc-metric {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    min-height: 104px;
-    padding: 12px 14px;
+    gap: 2px;
+    padding: 12px;
     border-radius: 10px;
     background: var(--jc-cell, var(--surface-raised));
     border: 1px solid var(--line);
@@ -3267,8 +3244,8 @@
   }
 
   .jc-metric__n {
-    margin-top: auto;
-    font: 600 28px/1.1 var(--font-text);
+    margin-top: 4px;
+    font: 600 20px/1.2 var(--font-text);
     letter-spacing: -0.01em;
   }
 
@@ -3279,7 +3256,7 @@
 
   /* ------------------------------------------------- phone: boarding pass (KokonutUI) */
   .jc-pass {
-    --stub: 52px;
+    --stub: 44px;
     display: flex;
     flex-direction: column;
     border-radius: 10px;
@@ -3297,8 +3274,8 @@
   .jc-pass__main {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 14px 16px 12px;
+    gap: 8px;
+    padding: 12px 16px;
   }
 
   .jc-pass__head {
@@ -3333,7 +3310,7 @@
   }
 
   .jc-pass__code {
-    font: 600 30px/1.05 var(--font-text);
+    font: 600 24px/1.1 var(--font-text);
     letter-spacing: -0.02em;
     color: var(--ink);
   }
@@ -3343,7 +3320,7 @@
     flex: 1;
     align-items: center;
     gap: 6px;
-    margin-bottom: 30px;
+    margin-bottom: 28px;
     color: var(--ink-muted);
   }
 
@@ -3390,7 +3367,7 @@
   }
 
   .jc-pass__price {
-    font: 600 18px/1 var(--font-text);
+    font: 600 16px/1 var(--font-text);
     color: var(--ink);
   }
 
@@ -3412,6 +3389,54 @@
 
   .jc-memrow__why svg {
     transition: transform 180ms var(--ease-out);
+  }
+
+  /* ------------------------------------------------- phone: density */
+  /* Rows and cards read as one calm list: medium-weight titles, 4px rhythm inside, 8px between. */
+  [data-layout="phone"] .john-row__title,
+  [data-layout="phone"] button.john-row__title {
+    font-weight: 500;
+  }
+
+  [data-layout="phone"] .hy-list__row {
+    padding-block: 12px;
+  }
+
+  [data-layout="phone"] .hy-cellrow__icon {
+    width: 28px;
+    height: 28px;
+  }
+
+  [data-layout="phone"] .hy-cellrow__icon svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  [data-layout="phone"] .jc-metrics,
+  [data-layout="phone"] .jc-cells {
+    gap: 8px;
+  }
+
+  [data-layout="phone"] .hy-banner {
+    gap: 8px;
+    padding: 8px 4px 8px 12px;
+    font-size: 14px;
+  }
+
+  [data-layout="phone"] [data-testid="focus-card"] .hy-stack.gap-3 {
+    gap: 8px;
+  }
+
+  /* A phone's badges are tinted text, not outlined pills: rows carry many, and outlines add noise. */
+  [data-layout="phone"] .hy-badge {
+    gap: 4px;
+    padding: 1px 6px;
+    border-color: transparent;
+  }
+
+  [data-layout="phone"] .hy-badge::before {
+    width: 5px;
+    height: 5px;
   }
 
   /* ------------------------------------------------- reduced motion */
