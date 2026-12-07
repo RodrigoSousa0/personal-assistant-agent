@@ -15,7 +15,7 @@ import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
 import { hrefFor } from "@/lib/route"
-import { failingSources, focusKey, needFocus, needsYou, nextExpiry, pickFocus, taskFor, type NeedItem } from "@/lib/today"
+import { failingSources, focusKey, needFocus, needsYou, pickFocus, taskFor, type NeedItem } from "@/lib/today"
 import { useNow } from "@/lib/useNow"
 import { useFeatures } from "@/state/features"
 import { SetupBanner } from "./Setup"
@@ -146,7 +146,7 @@ function NeedRow({ need, onOpen }: { need: NeedItem; onOpen: () => void }) {
   )
 }
 
-function TaskRow(props: { item: TodayItem; task: Task | null; hintId: string; stripe: "overdue" | "due" }) {
+function TaskRow(props: { item: TodayItem; task: Task | null; stripe: "overdue" | "due" }) {
   const { t, zone } = useI18n()
   const task = props.task
   return (
@@ -170,7 +170,7 @@ function TaskRow(props: { item: TodayItem; task: Task | null; hintId: string; st
       </div>
       {task ? (
         <div className="john-row__actions">
-          <TaskActions task={task} describedBy={props.hintId} />
+          <TaskActions task={task} />
         </div>
       ) : null}
     </li>
@@ -195,8 +195,11 @@ export function TodayScreen() {
   const inspector = useHasInspector()
   const [picked, setPicked] = useState<string | null>(null)
   const [sheet, setSheet] = useState<string | null>(null)
+  // Bumped on every row press, so pressing the same row again still moves focus to the card.
+  const [jump, setJump] = useState(0)
 
-  const now = useNow(15_000, nextExpiry(inbox.data)).getTime()
+  // Always ticking: a clock that stops with no approval open would leave dues and the day stale.
+  const now = useNow(15_000).getTime()
   const needs = needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data), now)
   const chosen = needs.find((n) => n.key === picked)
   const auto = pickFocus(inbox.data, tasks.data, today.data, now)
@@ -207,15 +210,20 @@ export function TodayScreen() {
   const headed = key !== null && needs.some((n) => n.key === key)
   const rows = needs.filter((n) => n.key !== key)
   const phone = layout === "phone"
+  // The approval sheet is a phone surface: a window widened past phone drops it (the focus card decides there).
+  if (!phone && sheet !== null) setSheet(null)
 
   // A row put its decision in the focus card: move the reader there too.
   useEffect(() => {
-    if (picked !== null) document.querySelector<HTMLElement>('[data-testid="focus-card"]')?.focus()
-  }, [picked])
+    if (jump > 0) document.querySelector<HTMLElement>('[data-testid="focus-card"]')?.focus()
+  }, [jump])
 
   const openNeed = (need: NeedItem) => {
     if (need.kind === "approval" && phone && features.approvals === "on" && !lan) setSheet(need.approval.id)
-    else setPicked(need.key)
+    else {
+      setPicked(need.key)
+      setJump((n) => n + 1)
+    }
   }
 
   return (
@@ -229,7 +237,10 @@ export function TodayScreen() {
           const overdue = section("overdue")
           const dueToday = section("due_today")
           const stale = section("stale")
-          const hintId = "today-commands-line"
+          // The task in the focus card has its Done there; listing it again would draw a second Done.
+          const focused = focus?.kind === "overdue" || focus?.kind === "due_today" ? focus.item : null
+          const overdueRows = overdue.filter((item) => item !== focused)
+          const dueRows = dueToday.filter((item) => item !== focused)
           const first = tasks.data?.tasks.find((x) => x.state !== "proposed")
 
           const partial = tasks.status === "error" || inbox.status === "error" ? <PartialNote /> : null
@@ -254,36 +265,36 @@ export function TodayScreen() {
                 </div>
               ) : features.commands !== "on" && needs.some((n) => n.kind === "proposal") ? (
                 <div className="px-4 py-3">
-                  <Waiting feature="commands" handle={tasks.data?.tasks.find((x) => x.state === "proposed")?.handle} id={hintId} />
+                  <Waiting feature="commands" handle={tasks.data?.tasks.find((x) => x.state === "proposed")?.handle} />
                 </div>
               ) : null}
             </Panel>
           )
           const overduePanel =
-            overdue.length > 0 ? (
-              <Section id="overdue-title" title={t("overdue")} icon={TriangleAlert} count={overdue.length} more={cut("overdue")}>
-                {overdue.map((item, i) => (
-                  <TaskRow key={`o-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} stripe="overdue" />
+            overdueRows.length > 0 ? (
+              <Section id="overdue-title" title={t("overdue")} icon={TriangleAlert} count={overdueRows.length} more={cut("overdue")}>
+                {overdueRows.map((item, i) => (
+                  <TaskRow key={item.task_id ?? `o-${i}`} item={item} task={taskFor(tasks.data, item)} stripe="overdue" />
                 ))}
               </Section>
             ) : null
           const duePanel =
-            dueToday.length > 0 ? (
-              <Section id="due-title" title={t("dueToday")} icon={Clock} count={dueToday.length} more={cut("due_today")}>
-                {dueToday.map((item, i) => (
-                  <TaskRow key={`d-${i}`} item={item} task={taskFor(tasks.data, item)} hintId={hintId} stripe="due" />
+            dueRows.length > 0 ? (
+              <Section id="due-title" title={t("dueToday")} icon={Clock} count={dueRows.length} more={cut("due_today")}>
+                {dueRows.map((item, i) => (
+                  <TaskRow key={item.task_id ?? `d-${i}`} item={item} task={taskFor(tasks.data, item)} stripe="due" />
                 ))}
               </Section>
             ) : null
           const commandsLine =
             (overdue.length > 0 || dueToday.length > 0) && !lan && features.commands !== "on" && first && needs.every((n) => n.kind !== "proposal") ? (
-              <Waiting feature="commands" handle={first.handle} id={hintId} />
+              <Waiting feature="commands" handle={first.handle} />
             ) : null
           const stalePanel =
             stale.length > 0 ? (
               <Section id="stale-title" title={t("stale")} icon={Eye} count={stale.length} more={cut("stale")}>
                 {stale.map((item, i) => (
-                  <Row key={`s-${i}`} href={item.task_id ? hrefFor("tasks", item.task_id) : null}>
+                  <Row key={item.task_id ?? `s-${i}`} href={item.task_id ? hrefFor("tasks", item.task_id) : null}>
                     <Text value={item.text} />
                   </Row>
                 ))}
@@ -314,7 +325,7 @@ export function TodayScreen() {
                     </div>
                   </InspectorSlot>
                 ) : (
-                  <div className="grid items-start gap-3 lg:grid-cols-2" data-testid="today-rail">
+                  <div className={`grid items-start gap-3${stale.length > 0 ? " lg:grid-cols-2" : ""}`} data-testid="today-rail">
                     {day}
                   </div>
                 )}

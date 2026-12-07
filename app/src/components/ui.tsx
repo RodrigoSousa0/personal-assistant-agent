@@ -45,7 +45,11 @@ export function Tip(props: {
       data-side={props.side === "top" || props.side === "right" ? props.side : undefined}
       data-hidden={hidden ? "" : undefined}
       onKeyDown={(event) => {
-        if (event.key === "Escape") setHidden(true)
+        // Prevented only when it hides, so a page's own Escape (TaskDetail goes back) waits for the next press.
+        if (event.key === "Escape" && !hidden) {
+          event.preventDefault()
+          setHidden(true)
+        }
       }}
       onPointerLeave={() => setHidden(false)}
       onBlur={() => setHidden(false)}

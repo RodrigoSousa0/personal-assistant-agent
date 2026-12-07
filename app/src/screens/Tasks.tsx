@@ -62,7 +62,7 @@ function StateBadges({ task }: { task: Task }) {
 
 const stripes: Partial<Record<GroupName, string>> = { proposed: "suggestion", overdue: "overdue", due_today: "due" }
 
-function TaskRow({ task, hintId, group }: { task: Task; hintId: string; group: GroupName }) {
+function TaskRow({ task, group }: { task: Task; group: GroupName }) {
   const { t } = useI18n()
   return (
     <li
@@ -82,21 +82,25 @@ function TaskRow({ task, hintId, group }: { task: Task; hintId: string; group: G
         ) : null}
       </div>
       <div className="john-row__actions">
-        <TaskActions task={task} describedBy={hintId} />
+        <TaskActions task={task} />
       </div>
     </li>
   )
 }
 
-function Body() {
+interface Search {
+  query: string
+  setQuery: (query: string) => void
+  filter: Filter
+  setFilter: (filter: Filter) => void
+}
+
+function Body({ query, setQuery, filter, setFilter }: Search) {
   const { t } = useI18n()
   const { tasks, today, lan } = useApp()
   const { features } = useFeatures()
   const chat = useChat()
   const phone = useLayout() === "phone"
-  const [query, setQuery] = useState("")
-  const [filter, setFilter] = useState<Filter>("all")
-  const hintId = "tasks-commands-line"
 
   return (
     <DataView
@@ -124,7 +128,7 @@ function Body() {
         const allowed = filters.find((f) => f.id === filter)?.groups ?? null
         const groups = groupTasks(data.tasks.filter((task) => match(task.title)), today.data).filter((g) => allowed === null || allowed.includes(g.name))
         const actionable = data.tasks.find((task) => task.state !== "proposed") ?? data.tasks[0]
-        const waiting = lan ? <Waiting feature="lan" /> : actionable && features.commands !== "on" ? <Waiting feature="commands" handle={actionable.handle} id={hintId} /> : null
+        const waiting = lan ? <Waiting feature="lan" /> : actionable && features.commands !== "on" ? <Waiting feature="commands" handle={actionable.handle} /> : null
         if (phone)
           return (
             <PhoneTasks
@@ -184,7 +188,7 @@ function Body() {
                 </div>
                 <ul className="hy-list">
                   {group.tasks.map((task) => (
-                    <TaskRow key={task.id} task={task} hintId={hintId} group={group.name} />
+                    <TaskRow key={task.id} task={task} group={group.name} />
                   ))}
                 </ul>
               </section>
@@ -202,10 +206,13 @@ function Body() {
  * so the detail never squeezes into a side rail; the route stays `#/tasks/<id>`.
  */
 export function TasksScreen({ selected }: { selected: string | null }) {
+  // Held here, not in Body, so the search and filter survive opening a task and coming back.
+  const [query, setQuery] = useState("")
+  const [filter, setFilter] = useState<Filter>("all")
   if (selected) return <TaskDetail id={selected} />
   return (
     <div className="hy-stack min-w-0 gap-3">
-      <Body />
+      <Body query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} />
     </div>
   )
 }

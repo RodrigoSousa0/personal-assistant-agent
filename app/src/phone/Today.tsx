@@ -7,6 +7,7 @@ import { Waiting } from "@/components/Waiting"
 import { AnswerBy, Text } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
+import { dayWindow } from "@/lib/dayTime"
 import { formatDay, formatDue, formatTime } from "@/lib/format"
 import { phaseKeys, rowPhases } from "@/lib/phases"
 import { hrefFor } from "@/lib/route"
@@ -145,7 +146,9 @@ export function PhoneToday(props: {
   const headline = n === 0 ? t("caughtUp") : n === 1 ? t("todaySummaryOne") : t("todaySummaryMany", { n })
   // What is past drops off only when the day shown is today in the owner's zone.
   const isToday = new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(props.now) === props.date.slice(0, 10)
-  const next = props.marks.filter((m) => !isToday || m.at.getTime() >= props.now).slice(0, 3)
+  // Only the day shown: dues and expiries on other days are not "coming up" today.
+  const win = dayWindow(props.date.slice(0, 10), zone)
+  const next = props.marks.filter((m) => m.at >= win.start && m.at < win.end && (!isToday || m.at.getTime() >= props.now)).slice(0, 3)
   const watch = [
     { key: "overdue", n: props.overdue, label: t("overdue"), icon: TriangleAlert, tone: "danger" as Tone },
     { key: "due", n: props.due, label: t("dueToday"), icon: Clock, tone: "warning" as Tone },

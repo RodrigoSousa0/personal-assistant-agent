@@ -1,6 +1,6 @@
 import { Brain, Ellipsis, House, ListChecks, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, type LucideIcon } from "lucide-react"
 import { motion, MotionConfigContext, useReducedMotionConfig } from "motion/react"
-import { useContext, useState, type ReactNode } from "react"
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { InspectorContext } from "@/lib/inspector"
@@ -156,6 +156,17 @@ export function Shell({ children }: { children: ReactNode }) {
   const desktop = layout === "desktop"
   const inspector = desktop && wide && detailed.has(route.place)
 
+  // The desktop centre column is its own scroll box, so it would keep one place's offset on the
+  // next. A new place starts at the top; a list comes back where the owner left it.
+  const center = useRef<HTMLDivElement>(null)
+  const offsets = useRef(new Map<string, number>())
+  const where = `${route.place}/${route.sub ?? ""}`
+  const shown = useRef(where)
+  useLayoutEffect(() => {
+    shown.current = where
+    if (center.current) center.current.scrollTop = route.sub === null ? (offsets.current.get(where) ?? 0) : 0
+  }, [where, route.sub, desktop])
+
   const content = (
     <motion.main
       key={route.place}
@@ -181,14 +192,24 @@ export function Shell({ children }: { children: ReactNode }) {
       data-reduced-motion={String(Boolean(reduced))}
       className="jc-shell min-h-dvh w-full max-w-full overflow-x-clip text-ink"
     >
-      <a href="#main" className="hy-btn sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50">
+      <a
+        href="#main"
+        className="hy-btn sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50"
+        onClick={(event) => {
+          // The app routes on the hash: following "#main" would leave the place for Today.
+          event.preventDefault()
+          document.getElementById("main")?.focus()
+        }}
+      >
         {t("skipToContent")}
       </a>
       <InspectorContext.Provider value={{ enabled: inspector, target: inspector ? target : null }}>
         {desktop ? (
           <div className="jc-desk" data-wide={inspector ? "true" : undefined} data-rail={rail ? "true" : undefined}>
             <Sidebar rail={rail} />
-            <div className="jc-center">{content}</div>
+            <div className="jc-center" ref={center} onScroll={(event) => offsets.current.set(shown.current, event.currentTarget.scrollTop)}>
+              {content}
+            </div>
             {inspector ? <Inspector onTarget={setTarget} /> : null}
           </div>
         ) : (
